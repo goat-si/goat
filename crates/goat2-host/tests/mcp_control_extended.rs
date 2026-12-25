@@ -66,6 +66,7 @@ const CRITICAL_PERSON_ONLY_SETTINGS: &[&str] = &[
     "mcpServers",
     "cuaStrictInputGuards",
     "finalConfirm",
+    "vaultFenceEnabled",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
     "memoryEnabled",

@@ -187,7 +187,7 @@
   "settings.projects.pinLabel": "置顶项目",
   "settings.projects.pinned": "已固定",
   "settings.projects.projectLabel": "项目",
-  "settings.projects.remoteListHint": "文件夹和脚本由 {machine} 管理，因此项目详情只能在该机器的 GOAT 中打开。你可以在这里查看和添加项目。",
+  "settings.projects.remoteListHint": "文件夹和脚本由 {machine} 管理，因此项目详情只能在该设备的 GOAT 中打开。你可以在这里查看和添加项目。",
   "settings.projects.removeAction": "移除",
   "settings.projects.removeDescription": "删除项目记录及其线程。磁盘上的文件不受影响。",
   "settings.projects.removeFailed": "无法移除“{title}”",

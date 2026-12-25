@@ -27,3 +27,14 @@ it("localizes the reset countdown as well as the remaining quota", async () => {
   expect(el.textContent).not.toContain("resets in");
   act(() => root.unmount());
 });
+
+it("names the window and counts down in one language", async () => {
+  await loadWebLocale("de"); setWebLocaleForTest("de");
+  const el = document.createElement("div"); const root = createRoot(el);
+  const item = { id: "3", label: "Weekly", rawLabel: "Gemini Models · Weekly", remainingPercent: 50, paceRemainingPercent: null, pace: null, resetsAt: "2026-01-01T01:29:00Z", resetsIn: null, exhausted: false } as QuotaWindowRowProps["item"];
+  act(() => root.render(<QuotaWindowRow driver="codex" item={item} now={Date.parse("2026-01-01T00:00:00Z")} timestampFormat="locale" />));
+  expect(el.textContent).toContain("Wöchentlich");
+  expect(el.textContent).toContain("1 Std. 29 Min.");
+  expect(el.querySelector('[role="img"]')?.getAttribute("aria-label")).toContain("Gemini Models · Wöchentlich");
+  act(() => root.unmount());
+});

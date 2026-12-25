@@ -329,7 +329,7 @@ pub(super) fn refusal(
         }
         let opened = normalized(url);
         if url_is_blocked(&opened, blocked_hosts) {
-            return Some(super::blocked_host::blocked());
+            return Some(super::blocked_host::blocked(&opened, blocked_hosts));
         }
         if is_tier_a(&opened) {
             return Some(tier_a_refusal());

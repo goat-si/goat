@@ -9573,6 +9573,10 @@
           "$ref": "#/$defs/Goat1ImportReport",
           "description": "Result of `import_goat1_threads` (local UI only). Absent-only."
         },
+        "groupRead": {
+          "$ref": "#/$defs/GroupReadResult",
+          "description": "Result of `mark_group_read`."
+        },
         "handoffTakeOver": {
           "$ref": "#/$defs/HandoffTakeOverResult",
           "description": "Result of `handoff_take_over`. Absent-only; null is invalid."
@@ -10019,6 +10023,10 @@
         "providerAccounts": {
           "$ref": "#/$defs/ProviderAccounts",
           "description": "Result of patch_provider_accounts: the driver's account settings right after the edit."
+        },
+        "providerNotice": {
+          "description": "set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault\nfence is on. A sentence for the person. Absent when everything counts.",
+          "type": "string"
         },
         "publishRepository": {
           "$ref": "#/$defs/PublishRepositoryResult",
@@ -16259,6 +16267,198 @@
       ],
       "type": "object"
     },
+    "GroupKind": {
+      "description": "What a group's threads have in common.",
+      "oneOf": [
+        {
+          "const": "thread",
+          "description": "Threads under one thread: its launches, delegated tasks, side chats and threads moved there.",
+          "type": "string"
+        },
+        {
+          "const": "bot",
+          "description": "Threads of one bot that are under no thread.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "Top-level threads of one project.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "Top-level threads without a project.",
+          "type": "string"
+        }
+      ]
+    },
+    "GroupReadResult": {
+      "additionalProperties": false,
+      "description": "The answer to `mark_group_read`.",
+      "properties": {
+        "groupKey": {
+          "type": "string"
+        },
+        "latestSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "marked": {
+          "description": "Threads this read changed from unread to read.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "description": "The group's unread count afterwards.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "groupKey",
+        "marked",
+        "unread",
+        "latestSeq"
+      ],
+      "type": "object"
+    },
+    "GroupRollupCounts": {
+      "additionalProperties": false,
+      "description": "Counts over threads that are not archived. A thread that needs the person is not also running.",
+      "properties": {
+        "failedUnread": {
+          "description": "Failed threads the person has not read.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needsYou": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "description": "Running or queued.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "running",
+        "needsYou",
+        "failedUnread",
+        "unread"
+      ],
+      "type": "object"
+    },
+    "GroupRollupSummary": {
+      "additionalProperties": false,
+      "description": "One group's row. It replaces the row with the same machine and `groupKey`; `total` 0 removes it.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "failedUnread": {
+          "description": "Failed threads the person has not read.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "groupKey": {
+          "description": "Opaque; unique on one machine.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/GroupKind"
+        },
+        "latestActivityAt": {
+          "description": "Newest update of a counted thread, RFC 3339.",
+          "type": "string"
+        },
+        "latestSeq": {
+          "description": "The rollup sequence of the group's last change: what `mark_group_read` takes as `untilSeq`.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needsYou": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ownerMissing": {
+          "description": "The owner belongs on this machine but is archived or deleted. Omitted when false.",
+          "type": "boolean"
+        },
+        "ownerNodeId": {
+          "description": "The owner's machine when these threads were launched from another one.",
+          "type": "string"
+        },
+        "ownerThreadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The thread these threads are under (kind `thread`)."
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "running": {
+          "description": "Running or queued.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "groupKey",
+        "kind",
+        "total",
+        "running",
+        "needsYou",
+        "failedUnread",
+        "unread",
+        "latestSeq"
+      ],
+      "type": "object"
+    },
     "HandoffPending": {
       "description": "[ThreadCard::handoff_pending]: the pending move's handoff id.",
       "properties": {
@@ -17489,6 +17689,10 @@
           "description": "Extra instructions for generated thread titles (v1 `threadTitleInstructions`,\nsettings.ts:1331, a TrimmedString defaulting to \"\"). Trimmed of ECMAScript whitespace on\nread like v1; at most [THREAD_TITLE_INSTRUCTIONS_MAX_UTF16] UTF-16 units after trimming\n(a GOAT 2 bound; the schema's maxLength counts code points and applies before trimming, so\na padded value serde accepts can fail the schema; serde is authoritative).",
           "maxLength": 4096,
           "type": "string"
+        },
+        "vaultFenceEnabled": {
+          "description": "Whether agents start behind the Vault fence, where they cannot read GOAT's data folders or the\nKeychain. Off by default, and then nothing changes. Turning it on takes these away from a fenced\nagent: Git sign-ins that are only in the Keychain, Docker, Podman and tmux, changes to shell\nstartup files and login items, and synthetic keyboard and pointer input. A session can then not\nbe handed to the provider's own terminal UI. Sessions that GOAT cannot fence run as before, and\nGOAT goes on asking before it uses a saved secret for them. A person's setting, changed in this\ncomputer's window or on a paired phone. Left out of the JSON while off.",
+          "type": "boolean"
         },
         "worktreeCleanup": {
           "$ref": "#/$defs/WorktreeCleanup",
@@ -25851,6 +26055,12 @@
             "null"
           ]
         },
+        "groupKey": {
+          "description": "The group a `projectPage.group` read answers ([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]).\nOmitted on other pages.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        },
         "nodeId": {
           "maxLength": 256,
           "minLength": 1,
@@ -32986,11 +33196,11 @@
           "type": "boolean"
         },
         "blockedBrowserHosts": {
-          "description": "Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains.",
+          "description": "Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains. An entry \":<port>\" blocks that\nport on every host.",
           "items": {
             "type": "string"
           },
-          "maxItems": 256,
+          "maxItems": 272,
           "type": "array"
         },
         "generation": {
@@ -46706,6 +46916,10 @@
         "workspaceFilesThreadScope": {
           "description": "This host accepts thread and machine scope on workspace file frames.",
           "type": "boolean"
+        },
+        "zeroIdleBootstrap": {
+          "description": "[crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]: `projectPage.initial.zeroIdleChildren`. Omitted when false.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -47408,6 +47622,83 @@
         "type",
         "subId",
         "pages"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Exact thread counts per group of one machine (capability [crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]).\nA row replaces the row with the same `nodeId` and `groupKey`; `total` 0 removes it. `totals` and\n`groupCount` cover every group, also those without a row here. At most\n[crate::GROUP_ROLLUP_ROWS_MAX] rows.",
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "The store epoch `seq` and every `latestSeq` belong to. A new epoch always comes with `reset`."
+        },
+        "groupCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nodeId": {
+          "description": "The linked machine these rows belong to; absent for this host.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "omittedCount": {
+          "description": "Threads of a machine without this capability that these counts miss. Omitted when zero.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reset": {
+          "description": "Drop this machine's rows first. Omitted when false.",
+          "type": "boolean"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/GroupRollupSummary"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stale": {
+          "description": "The machine is offline: these are its last known counts. Omitted when false.",
+          "type": "boolean"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "totals": {
+          "$ref": "#/$defs/GroupRollupCounts"
+        },
+        "type": {
+          "const": "group_rollups",
+          "type": "string"
+        },
+        "unreadPending": {
+          "description": "Threads whose unread state is not known yet. Omitted when zero.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "epoch",
+        "seq",
+        "rows",
+        "totals",
+        "groupCount"
       ],
       "type": "object"
     },

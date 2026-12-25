@@ -1,0 +1,133 @@
+//! What a [VaultFencePolicy] says about one session: the folders it works in, and the startup files it must not change.
+
+use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
+
+use super::paths::{Found, holds, real_path};
+use super::plan::{cannot, deepest_above, entry_itself, find, step_path};
+use super::{FenceMount, FenceRefusal, FenceUnavailable, VaultFencePolicy};
+
+/// Most links followed from a startup file whose target is missing.
+const MAX_LINKS: usize = 40;
+
+/// What the startup files of a policy are now.
+#[derive(Default)]
+pub(super) struct Startup {
+    /// Existing files and folders, resolved.
+    pub(super) protected: BTreeSet<PathBuf>,
+    /// Every name of a startup file, existing or not, below resolved folders.
+    pub(super) names: BTreeSet<PathBuf>,
+    /// Missing folders above a missing name.
+    pub(super) parents: BTreeSet<PathBuf>,
+}
+
+/// must_stay_writable tells of a resolved folder that a session cannot do without, such as the home folder. On Linux
+/// an agent can create a missing startup file as a link to one. Only the link is then protected.
+pub(super) fn startup(
+    policy: &VaultFencePolicy,
+    must_stay_writable: impl Fn(&Path) -> bool,
+) -> Result<Startup, FenceRefusal> {
+    let mut out = Startup::default();
+    for given in &policy.startup_paths {
+        let mut next = given.clone();
+        for _ in 0..MAX_LINKS {
+            match find(&next)? {
+                Found::Missing => {
+                    out.add_missing(&next);
+                    break;
+                }
+                Found::At(real) => {
+                    out.names.insert(entry_itself(&next)?);
+                    if !must_stay_writable(&real) {
+                        out.names.insert(real.clone());
+                        out.protected.insert(real);
+                    }
+                    break;
+                }
+                // Whoever creates the target creates the startup file.
+                Found::BrokenLink(link) => {
+                    let target = std::fs::read_link(&link)
+                        .map_err(|err| cannot("read the link", &link, &err))?;
+                    next = link.parent().unwrap_or(Path::new("/")).join(target);
+                    out.names.insert(link);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+impl Startup {
+    fn add_missing(&mut self, path: &Path) {
+        let above = (path.ancestors().skip(1))
+            .find_map(|dir| Some((path.strip_prefix(dir).ok()?, real_path(dir).ok()?)));
+        let Some((rest, folder)) = above else {
+            return;
+        };
+        if rest.components().any(|part| part == Component::ParentDir) {
+            return;
+        }
+        let name = folder.join(rest);
+        let parents = name.ancestors().skip(1).take_while(|dir| **dir != folder);
+        self.parents.extend(parents.map(Path::to_path_buf));
+        self.names.insert(name);
+    }
+}
+
+/// A link that is, or lies in, a data folder, and a resolved path it makes the fence hide or protect.
+#[derive(Clone)]
+pub(super) struct Leading {
+    pub(super) link: PathBuf,
+    pub(super) target: PathBuf,
+}
+
+/// Refuse when the fence would take a work folder away, or something in it because a link leads there.
+pub(super) fn check_workspaces(
+    policy: &VaultFencePolicy,
+    leading: &[Leading],
+    mounts: &[FenceMount],
+) -> Result<(), FenceRefusal> {
+    let refused = |detail: String| {
+        Err(FenceRefusal::new(
+            FenceUnavailable::WorkspaceInDataFolder,
+            detail,
+        ))
+    };
+    for given in &policy.workspaces {
+        let Found::At(workspace) = find(given)? else {
+            continue;
+        };
+        if let Some(Leading { link, .. }) =
+            (leading.iter()).find(|to| to.target != workspace && holds(&workspace, &to.target))
+        {
+            return refused(format!("{link:?} leads into the work folder {given:?}"));
+        }
+        let above = deepest_above(mounts, &workspace);
+        let is_hidden = matches!(
+            above,
+            Some(FenceMount::Cover { .. } | FenceMount::Hide { .. })
+        );
+        let is_read_only = matches!(
+            above,
+            Some(
+                FenceMount::Protect { .. }
+                    | FenceMount::Show {
+                        read_only: true,
+                        ..
+                    }
+            )
+        );
+        let leads_here =
+            |to: &&Leading| above.is_some_and(|step| holds(&to.target, step_path(step)));
+        match leading.iter().find(leads_here) {
+            Some(Leading { link, .. }) if is_hidden || is_read_only => {
+                return refused(format!("{link:?} leads to the work folder {given:?}"));
+            }
+            _ if is_hidden => {
+                return refused(format!("the work folder {given:?} is one GOAT hides"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}

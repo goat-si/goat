@@ -102,13 +102,20 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
             );
         }
     };
+    let config = build_add_config(&decoded);
+    // An account of its own that names nothing is as safe as before.
+    let is_open = |key: &String| key == crate::providers::settings::CODE_MODE;
+    if (decoded.acp_agent_id.is_some() || !config.0.keys().all(is_open))
+        && let Some(refused) = super::refused_by_fence()
+    {
+        return refused;
+    }
     let target =
         match crate::control::remote_settings::resolve_target(host, decoded.host.as_deref()) {
             Ok(t) => t,
             Err(res) => return res,
         };
     let enabled = decoded.enabled.unwrap_or(true);
-    let config = build_add_config(&decoded);
     let isolated_home = !decoded.instance_id.eq_ignore_ascii_case(&decoded.driver);
 
     if let Some(remote) = target {
@@ -271,6 +278,10 @@ pub(super) async fn handle_add(host: &Host, caller: &Caller, args: Value) -> Sur
 
 pub(super) async fn handle_remove(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
     const PATH: &str = "provider.remove";
+    // The saved sign-in of the account goes with it.
+    if let Some(refused) = super::refused_by_fence() {
+        return refused;
+    }
     let decoded: ProviderRemoveArgs = match serde_json::from_value(args) {
         Ok(v) => v,
         Err(err) => {

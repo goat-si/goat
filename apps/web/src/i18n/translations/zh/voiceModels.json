@@ -1,7 +1,7 @@
 {
   "voiceModels.cancelDownload": "取消下载",
   "voiceModels.consentLocal": "语音输入在此设备上运行。从 Hugging Face 下载一次语音模型后，听写即可离线使用，录音不会离开此设备。",
-  "voiceModels.consentRemote": "语音输入在此应用所连接的机器上运行。请在那台机器上从 Hugging Face 下载一次语音模型；录音只会发送到那台机器。",
+  "voiceModels.consentRemote": "语音输入在此应用所连接的设备上运行。请在那台设备上从 Hugging Face 下载一次语音模型；录音只会发送到那台设备。",
   "voiceModels.download": "下载",
   "voiceModels.downloadedOnly": "仅显示已下载",
   "voiceModels.downloading": "正在下载… {percent}% · {done} / {total} MB",

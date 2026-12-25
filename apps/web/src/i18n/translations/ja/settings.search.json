@@ -32,7 +32,7 @@
   "settings.search.computerUseInputGuards.description": "貼り付けを禁止し、チャット送信やウィンドウ外クリック、表セル編集を事前確認します。",
   "settings.search.computerUseInputGuards.title": "厳格な入力ガード",
   "settings.search.computerUseToggle.description": "エージェントによる画面確認とアプリ操作のオン・オフを切り替えます。",
-  "settings.search.computerUseToggle.title": "コンピュータ操作を有効にする",
+  "settings.search.computerUseToggle.title": "コンピューター操作を有効にする",
   "settings.search.connectorsHub.description": "Notion、Linear、Figma、Google Workspace などのサービスを接続します。",
   "settings.search.deleteNow.description": "ストレージのクリーンアップを今すぐ実行してレポートを確認します。",
   "settings.search.deleteNow.title": "今すぐ削除",

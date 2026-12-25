@@ -141,6 +141,7 @@ pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<
             .or_else(|| std::env::var_os(wanted))
     };
     let cwd = (!context.cwd.is_empty()).then(|| std::path::Path::new(&context.cwd));
+    goat2_engine_api::vault_fence::refuse_unasked().ok()?;
     let (resolved, lead_args) = crate::process::resolve_launch(program, &child_var, cwd).ok()?;
     let mut command = tokio::process::Command::new(resolved);
     goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);

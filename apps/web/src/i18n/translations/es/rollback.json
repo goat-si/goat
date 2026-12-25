@@ -16,7 +16,7 @@
   "rollback.checkpoints.reason.diskPressure": "poco espacio en disco en el host",
   "rollback.checkpoints.reason.missingFile": "falta la carpeta o el archivo de punto de control",
   "rollback.checkpoints.reason.permissionDenied": "acceso a la carpeta bloqueado por permisos",
-  "rollback.checkpoints.reason.remoteUnreachable": "máquina remota inaccesible",
+  "rollback.checkpoints.reason.remoteUnreachable": "equipo remoto inaccesible",
   "rollback.checkpoints.reason.runInProgress": "la ejecución sigue en curso",
   "rollback.checkpoints.reason.timeout": "la solicitud agotó el tiempo de espera",
   "rollback.dialog.cancel": "Cancelar",

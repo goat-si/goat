@@ -10,7 +10,7 @@ import { findLocalFleetMachine } from "./fleet/localMachine";
 import type { HostClient } from "./host/client";
 import { useOptionalHostClient } from "./host/HostProvider";
 import type { ConnectionState } from "./host/transport";
-import { t as webT, useWebT, type WebLocale, type WebTranslationKey } from "./i18n/index.ts";
+import { t as webT, useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "./i18n/index.ts";
 import { avatarInitial, useMachineIdentity } from "./identity/machineIdentity.ts";
 import { openIdentityEditor } from "./onboarding/identityEditorStore.ts";
 import { prefetchFirstRunIdentityViews } from "./onboarding/FirstRunIdentityGate.tsx";
@@ -317,7 +317,7 @@ export function RailAccountMenu({
     hostIdentity?.ownerName != null && hostIdentity.ownerName.trim().length > 0
       ? { ownerName: hostIdentity.ownerName, anonymous: hostIdentity.account === "anonymous" }
       : null;
-  const derivedIdentity = deriveRailAccountIdentity({ identity, owner, hostStatus, localMachine });
+  const derivedIdentity = deriveRailAccountIdentity({ identity, owner, hostStatus, localMachine, locale: useWebLocale() });
   const initial = owner && !identity?.name?.trim() ? avatarInitial(owner.ownerName) : "";
   const avatarStyle = initialStyle(initial);
   const avatarClass = `flex shrink-0 items-center justify-center rounded-full text-xs font-semibold leading-none ${

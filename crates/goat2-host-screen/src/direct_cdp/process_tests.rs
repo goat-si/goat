@@ -6,6 +6,7 @@ fn spec(executable: PathBuf) -> LaunchSpec {
     LaunchSpec {
         executable,
         proxy_url: "socks5://127.0.0.1:9".to_owned(),
+        by_pipe: false,
         sandbox: true,
     }
 }
@@ -38,6 +39,150 @@ fn launch_args_force_the_proxy_and_turn_local_dns_off() {
     let mut unsandboxed = spec(PathBuf::from("chrome"));
     unsandboxed.sandbox = false;
     assert!(strings(&unsandboxed).iter().any(|a| a == "--no-sandbox"));
+}
+
+/// An agent behind the Vault fence can connect to every port of this computer but GOAT's own.
+#[cfg(unix)]
+mod with_a_fence {
+    use super::*;
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn fence() -> FixedFence {
+        FixedFence::new(FenceDecision::Plain)
+    }
+
+    #[test]
+    fn the_browser_listens_on_no_port() {
+        assert!(!wants_pipe());
+        let _seen = fence_for_this_thread(fence().shared());
+        assert!(wants_pipe());
+        let spec = LaunchSpec {
+            by_pipe: true,
+            ..spec("chrome".into())
+        };
+        let args = launch_args(&spec, Path::new("/p"));
+        assert!(args.contains(&"--remote-debugging-pipe".into()));
+        let has_port = |arg: &std::ffi::OsString| arg.to_string_lossy().contains("debugging-port");
+        assert!(!args.iter().any(has_port));
+        let without = launch_args(&super::spec("chrome".into()), Path::new("/p"));
+        assert_eq!(args[1..], without[2..]);
+    }
+
+    /// The shell becomes the browser, which gets its arguments as they are and both pipes at their places.
+    #[tokio::test]
+    async fn the_browser_gets_its_pipes_and_talks_over_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("a browser");
+        // It answers only a call that came in on 3, with what it got on 0.
+        let text = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" \"$@\" > '{}/args'\n\
+             call=$(dd bs=1 count=9 <&3 2>/dev/null)\n\
+             if [ \"$call\" = '{{\"id\":1,\"' ] && [ -z \"$(cat)\" ]; then\n\
+             printf '{{\"id\":1,\"result\":{{}}}}\\0' >&4\nfi\nexec sleep 60\n",
+            dir.path().display()
+        );
+        goat2_engine_api::spawn_guard::create_locked(|| {
+            std::fs::write(&program, text).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        });
+        let spec = LaunchSpec {
+            by_pipe: true,
+            ..spec(program)
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let launched = BrowserProcess::launch_guarded(&spec, deadline, WsInstanceGuard::new());
+        let (process, connection, _events) = launched.await.unwrap();
+        assert!(!connection.is_closed());
+        let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(args[0], process.pid.unwrap().to_string());
+        assert_eq!(args[1], "--remote-debugging-pipe");
+        assert_eq!(args[args.len() - 1], "about:blank");
+        process.shutdown().await;
+    }
+
+    /// Whoever starts a browser with a port while a fence is there made a mistake, or the fence went on in between.
+    #[tokio::test]
+    async fn no_browser_with_a_port_stays() {
+        // In a process of its own, because it ends the browsers of every other test here too.
+        const ALONE: &str = "SCREEN_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let name = "direct_cdp::process::tests::with_a_fence::no_browser_with_a_port_stays";
+            let mut alone = tokio::process::Command::new(std::env::current_exe().unwrap());
+            alone.args(["--exact", name]).env(ALONE, "1");
+            let output = alone.kill_on_drop(true).output().await.unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && said.contains("1 passed"),
+                "{said}"
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("browser");
+        goat2_engine_api::spawn_guard::create_locked(|| {
+            std::fs::write(&program, "#!/bin/sh\nexec sleep 60\n").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        });
+        let start = || async {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let started = std::time::Instant::now();
+            let guard = WsInstanceGuard::new();
+            let spec = spec(program.clone());
+            let launched = BrowserProcess::launch_guarded(&spec, deadline, guard);
+            (launched.await.map(drop).unwrap_err(), started.elapsed())
+        };
+        // The one that is ready when the fence goes on ends, and its launch with it.
+        let ends = async {
+            while with_a_port().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep bounded by the launch beside it
+            }
+            end_browsers_with_a_port();
+        };
+        let ((error, took), ()) = tokio::join!(start(), ends);
+        assert!(matches!(error, LaunchError::Exited), "{error}");
+        assert!(took < Duration::from_secs(50));
+        assert!(with_a_port().is_empty());
+        let _seen = fence_for_this_thread(fence().shared());
+        let (error, _) = start().await;
+        assert!(matches!(error, LaunchError::Spawn), "{error}");
+        assert!(with_a_port().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_real_browser_opens_no_port() {
+        let _seen = fence_for_this_thread(fence().shared());
+        let Some(executable) = resolve_browser(None, None) else {
+            eprintln!("NOT RUN: no Chromium on this machine");
+            return;
+        };
+        let spec = LaunchSpec {
+            by_pipe: true,
+            sandbox: !sandbox_disabled(&|key| std::env::var_os(key)),
+            ..spec(executable)
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let launched = BrowserProcess::launch_guarded(&spec, deadline, WsInstanceGuard::new());
+        let (process, connection, _events) = launched.await.unwrap();
+        let targets = connection.call(None, "Target.getTargets", serde_json::json!({}), deadline);
+        assert!(targets.await.unwrap()["targetInfos"].is_array());
+        assert!(!process.profile_dir.join("DevToolsActivePort").exists());
+        process.shutdown().await;
+    }
+
+    #[test]
+    fn a_browser_that_agents_can_change_is_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = dir.path().join("chrome");
+        std::fs::write(&browser, "").unwrap();
+        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(resolve_browser(Some(&browser), None), Some(browser.clone()));
+        let mut fence = fence();
+        fence.writable = dir.path().to_path_buf();
+        let _seen = fence_for_this_thread(fence.shared());
+        assert_eq!(resolve_browser(Some(&browser), None), None);
+    }
 }
 
 #[test]

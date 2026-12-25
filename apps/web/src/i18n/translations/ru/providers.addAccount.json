@@ -13,7 +13,7 @@
   "providers.addAccount.name": "Название аккаунта",
   "providers.addAccount.namePlaceholder": "Работа",
   "providers.addAccount.nameTaken": "Аккаунт с таким названием уже есть.",
-  "providers.addAccount.onMachine": "Компьютер: {machine}",
+  "providers.addAccount.onMachine": "Машина: {machine}",
   "providers.addAccount.privateHint": "Если в браузере уже открыт другой аккаунт, скопируйте ссылку в приватное окно. При отмене ничего не добавится.",
   "providers.addAccount.readyTitle": "{account}: всё готово",
   "providers.addAccount.signInTitle": "Войти в {account}",

@@ -335,6 +335,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ProactiveAction { .. }
         | Command::McpAppRequest { .. }
         | Command::SubscribeCards { .. }
+        // answered by the connection (goat2-host-ws project_pages_rollups), never run as a command
+        | Command::MarkGroupRead { .. }
         | Command::SetPush { .. }
         | Command::SubscribeThread { .. }
         | Command::Unsubscribe { .. }

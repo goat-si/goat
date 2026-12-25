@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
+use crate::engine::fence::{self, Purpose};
 use crate::engine::{
     CodexEngineOptions, base_launch, instance_layout, instance_options, materialize,
 };
@@ -789,7 +790,7 @@ impl Codex {
             if deadline.is_some_and(|until| Instant::now() >= until) {
                 return Err(EXPIRED.into());
             }
-            let codex = match Self::spawn_launch(&effective, &candidate) {
+            let codex = match Self::spawn_launch(&effective, &candidate).await {
                 Ok(codex) => codex,
                 Err(_) => {
                     attempts.failed("could not start");
@@ -847,20 +848,21 @@ impl Codex {
             materialize(layout)?;
         }
         let effective = instance_options(options, target.launch.as_ref());
-        let launch = base_launch(
+        let mut launch = base_launch(
             &effective,
             &effective.program,
             std::env::temp_dir(),
             layout.as_ref(),
         );
+        fence::set(&mut launch, options, Some(target), Purpose::Helper)?;
         Ok((launch, effective))
     }
 
-    fn spawn_launch(
+    async fn spawn_launch(
         options: &CodexEngineOptions,
         launch: &crate::process::Launch,
     ) -> Result<Self, String> {
-        let mut child = ChildProcess::spawn(launch).map_err(|_| FAILED.to_string())?;
+        let mut child = (ChildProcess::start(launch).await).map_err(|_| FAILED.to_string())?;
         let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
             child.kill_group();
             return Err(FAILED.into());

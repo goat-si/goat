@@ -204,10 +204,13 @@ async fn pid_matches_entry_path(pid: u32, entry_path: &str) -> bool {
     #[cfg(target_os = "macos")]
     {
         let pid_str = pid.to_string();
+        let Ok(ps) = goat2_engine_api::vault_fence::program::system("ps") else {
+            return false;
+        };
         let output = tokio::time::timeout(
             Duration::from_secs(5),
             goat2_engine_api::spawn_guard::tokio_output(
-                tokio::process::Command::new("ps")
+                tokio::process::Command::new(ps)
                     .args(["-o", "command=", "-p", &pid_str])
                     .stdin(std::process::Stdio::null())
                     .kill_on_drop(true),

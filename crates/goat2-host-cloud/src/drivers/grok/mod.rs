@@ -312,9 +312,9 @@ impl CloudAgentDriver for GrokCloud {
     ) -> Result<Vec<ProbedRepo>, DriverError> {
         if !has_key(&call.target) {
             // The program cannot list what the account reaches.
-            return Ok(Tools::default()
+            return Tools::default()
                 .probe(repos, false, Some(INTEGRATIONS))
-                .await);
+                .await;
         }
         let list = self.api.ask(call, "/repositories", None, call.left()).await;
         let list = list.map_err(|failed| failed.error)?;

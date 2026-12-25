@@ -683,8 +683,9 @@ pub struct ScreenBrowserPolicy {
     /// Agents may use browser tabs (HostSettings::enable_agent_browser_access and the browser skill). False: every
     /// agent request is refused and agent tabs are closed.
     pub agent_access: bool,
-    /// Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains.
-    #[schemars(length(max = 256))]
+    /// Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains. An entry ":<port>" blocks that
+    /// port on every host.
+    #[schemars(length(max = 272))]
     pub blocked_browser_hosts: Vec<String>,
 }
 

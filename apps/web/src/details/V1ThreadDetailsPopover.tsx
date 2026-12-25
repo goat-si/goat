@@ -1,4 +1,4 @@
-import { useWebT, webT } from "../i18n/index.ts";
+import { useWebLocale, useWebT, webT } from "../i18n/index.ts";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 import { DeferredPreviewSessionStack } from "../preview-sessions/deferredPreviewSessionStack.ts";
 import { AgentScreenCardsToggle } from "../preview-sessions/AgentScreenCardsToggle.tsx";
@@ -188,6 +188,7 @@ function Details({ card, threadId, agents, density, stamp }: {
   readonly stamp?: ReactNode;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const id = ThreadId.make(threadId);
   const client = useOptionalHostClient();
   const navigate = useNavigate();
@@ -217,7 +218,7 @@ function Details({ card, threadId, agents, density, stamp }: {
     envLocked: true, envMode, onEnvModeChange: noop,
     startFromOrigin: false, onStartFromOriginChange: noop,
     onComposerFocusRequest: () => composerHandleRef.current?.focusAtEnd(),
-    availableEnvironments: [{ environmentId: GOAT2_ENVIRONMENT_ID, projectId, label: localMachineLabel(), isPrimary: true, machine: "laptop" as const }],
+    availableEnvironments: [{ environmentId: GOAT2_ENVIRONMENT_ID, projectId, label: localMachineLabel(undefined, locale), isPrimary: true, machine: "laptop" as const }],
   };
   // v1 shows another environment's thread with that environment as its run context (ThreadDetailsPanel.tsx:166-189
   // @ 916b5ccc1b2): its machine and workspace mode, "Worktree · <machine>", the worktree path on hover. GOAT 2: removing

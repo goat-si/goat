@@ -105,7 +105,12 @@ impl FleetUpdater {
         if items.is_empty() {
             return Vec::new();
         }
-        let sem = Arc::new(Semaphore::new(self.config.effective_max_concurrency()));
+        // An update here and one over ssh, which runs behind the Vault fence, refuse each other.
+        let at_once = match goat2_engine_api::vault_fence::active() {
+            Some(_) => 1,
+            None => self.config.effective_max_concurrency(),
+        };
+        let sem = Arc::new(Semaphore::new(at_once));
         let mut join_set: JoinSet<(usize, FleetApplyItemResult)> = JoinSet::new();
 
         for (idx, entry, target) in items {

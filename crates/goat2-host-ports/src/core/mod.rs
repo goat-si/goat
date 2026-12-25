@@ -48,7 +48,6 @@ pub mod instructions;
 /// Attribution of channel inputs and quoting of peer reports.
 pub mod instructions_framing;
 /// Stdio MCP servers that start on first use (moved from goat2-host-core, host free).
-pub mod mcp_lazy;
 pub mod mcp_ops;
 pub mod persistence;
 pub mod phone_wait_request;

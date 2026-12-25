@@ -70,6 +70,7 @@ import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { GoalControlResult } from "./GoalControlResult.ts";
 import type { Goat1ImportReport } from "./Goat1ImportReport.ts";
+import type { GroupReadResult } from "./GroupReadResult.ts";
 import type { HandoffTakeOverResult } from "./HandoffTakeOverResult.ts";
 import type { InputId } from "./InputId.ts";
 import type { IssueCommentPage } from "./IssueCommentPage.ts";
@@ -864,6 +865,11 @@ boardAction?: BoardWsActionResult,
  */
 providerAccounts?: ProviderAccounts,
 /**
+ * set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault
+ * fence is on. A sentence for the person. Absent when everything counts.
+ */
+providerNotice?: string,
+/**
  * Result of `delete_finished_threads`.
  */
 threadCleanup?: ThreadCleanupResult,
@@ -875,6 +881,10 @@ threadOffload?: ThreadOffloadResult,
  * Result of `cloud_agent`.
  */
 cloudAgent?: CloudAgentResult,
+/**
+ * Result of `mark_group_read`.
+ */
+groupRead?: GroupReadResult,
 /**
  * Result of mark_read_many.
  */

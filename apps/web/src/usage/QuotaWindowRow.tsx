@@ -1,3 +1,4 @@
+import { localizeDurationText } from "../durationText.ts";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import type { TimestampFormat } from "@goat2/contracts";
 import type { QuotaWindowItem } from "@goat2/usage-model";
@@ -5,6 +6,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip"
 import { barColor, PaceIcon, usePaceMark } from "../components/usage/UsageLimits";
 import { cn } from "../lib/utils";
 import { formatUpcomingTimestamp } from "../timestampFormat";
+import { localizeUsageWindowLabel } from "../usageWindowLabel.ts";
 import { asV1DriverKind, providerColorForDriver } from "./usageData";
 
 export interface QuotaWindowRowProps {
@@ -24,14 +26,12 @@ export function QuotaWindowRow({
   const locale = useWebLocale();
   const resetTime = item.resetsAt === null ? NaN : Date.parse(item.resetsAt);
   const remainingMs = resetTime - now;
-  const unit = (value: number, name: "day" | "hour" | "minute") =>
-    new Intl.NumberFormat(locale, { style: "unit", unit: name, unitDisplay: "narrow" }).format(value);
-  const minutes = Math.floor(remainingMs / 60000);
-  const duration = minutes >= 1440
-    ? `${unit(Math.floor(minutes / 1440), "day")} ${unit(Math.floor(minutes % 1440 / 60), "hour")}`
+  const minutes = Math.max(0, Math.floor(remainingMs / 60000));
+  const duration = localizeDurationText(minutes >= 1440
+    ? `${Math.floor(minutes / 1440)}d ${Math.floor(minutes % 1440 / 60)}h`
     : minutes >= 60
-      ? `${unit(Math.floor(minutes / 60), "hour")} ${unit(minutes % 60, "minute")}`
-      : unit(Math.max(0, minutes), "minute");
+      ? `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+      : `${minutes}m`, locale);
   const resetsIn = !Number.isFinite(resetTime) ? null
     : remainingMs <= 0 ? t("usage.quota.resetNow")
       : remainingMs < 60000 ? t("usage.quota.resetMomentarily")
@@ -47,7 +47,7 @@ export function QuotaWindowRow({
     resetsIn
       ? (timeLeft === null ? "usage.quota.summaryWithReset" : "usage.quota.summaryPaceWithReset")
       : (timeLeft === null ? "usage.quota.summary" : "usage.quota.summaryPace"),
-    { label: item.rawLabel, percent: item.remainingPercent, pace: timeLeft ?? 0, reset: resetsIn ?? "" },
+    { label: localizeUsageWindowLabel(item.rawLabel, locale), percent: item.remainingPercent, pace: timeLeft ?? 0, reset: resetsIn ?? "" },
   );
 
   return (
@@ -56,7 +56,7 @@ export function QuotaWindowRow({
       className="grid grid-cols-[minmax(5rem,max-content)_minmax(6rem,1fr)_auto] items-center gap-x-4 py-1"
     >
       <span className="whitespace-nowrap text-xs text-muted-foreground">
-        {item.label}
+        {localizeUsageWindowLabel(item.label, locale)}
       </span>
 
       <Tooltip>

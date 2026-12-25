@@ -383,6 +383,17 @@ impl Inner {
         launch.registry = self.launch.processes.clone();
         // PERF-P1-07: the session's CLI gets its own memory-limited scope.
         launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
+        // After both functions above, which look for `--settings` at the end.
+        crate::fence::finish_args(&mut launch.args);
+        let not_started = |error: std::io::Error| {
+            SpawnAttemptError::Fatal(format!(
+                "could not start {}: {error}",
+                self.launch.binary.display()
+            ))
+        };
+        launch.fence = crate::fence::kind(selected).await.map_err(not_started)?;
+        // The host's answer can take a while, so it comes before the permit.
+        let prepared = (ChildProcess::prepare(&launch).await).map_err(not_started)?;
         // P0-01.8: the session's instructions go out in `initialize` below, under the session's
         // gate; argv carries none of them. This check right before the spawn means a start or
         // reopen refused here starts no CLI at all. The permit is held across the spawn only and
@@ -393,14 +404,9 @@ impl Inner {
             })?),
             None => None,
         };
-        let spawned = ChildProcess::spawn(&launch);
+        let spawned = ChildProcess::spawn_prepared(prepared, &launch);
         drop(permit);
-        let mut child = spawned.map_err(|error| {
-            SpawnAttemptError::Fatal(format!(
-                "could not start {}: {error}",
-                self.launch.binary.display()
-            ))
-        })?;
+        let mut child = spawned.map_err(not_started)?;
         // From here the child's own sweeps remove the record.
         if let Some(record) = record {
             record.keep();

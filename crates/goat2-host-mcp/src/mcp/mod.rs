@@ -60,6 +60,7 @@ mod circuit_breaker_wiring_tests;
 mod circuit_guard;
 #[cfg(test)]
 mod core_signature_tests;
+mod fence_rules;
 mod handlers;
 mod http;
 mod listen_sessions;

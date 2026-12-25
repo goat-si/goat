@@ -11,7 +11,7 @@ import {
 } from "@goat2/client";
 import type { ComputerUsePermissions } from "../../host/computerUsePermissions.ts";
 import { derivePlatformReadinessChecklist } from "../../host/computerUseViewModel.ts";
-import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { Button, MUTED, text } from "../../providers/ui.tsx";
 import { SetupChecklistDialog, type SetupChecklistRowView } from "./SetupChecklistDialog.tsx";
 
@@ -45,10 +45,11 @@ const ACTION_LABEL: Readonly<Record<SetupRowAction, WebTranslationKey>> = {
 
 export function ComputerUseSetupDialog(props: ComputerUseSetupDialogProps) {
   const t = useWebT();
+  const locale = useWebLocale();
   const remote = props.remoteLabel !== null;
   const platformItems =
     props.platform === "linux" || props.platform === "windows"
-      ? derivePlatformReadinessChecklist(props.platform, props.permissions).items
+      ? derivePlatformReadinessChecklist(props.platform, props.permissions, locale).items
       : undefined;
   const list = deriveComputerUseSetupChecklist(
     {

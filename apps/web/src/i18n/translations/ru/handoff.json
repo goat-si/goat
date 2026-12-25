@@ -9,8 +9,8 @@
   "handoff.action.stopping": "Остановка...",
   "handoff.action.takeOver": "Взять на себя",
   "handoff.action.takingOver": "Принятие управления…",
-  "handoff.create": "Создать worktree",
-  "handoff.createForThread": "Создать worktree для этой беседы",
+  "handoff.create": "Создать рабочее дерево",
+  "handoff.createForThread": "Создать рабочее дерево для этого треда",
   "handoff.creating": "Создание…",
   "handoff.desktopAccess": "Доступ к рабочему столу: {purpose}",
   "handoff.error.takeOver": "Не удалось взять на себя цель передачи.",
@@ -41,6 +41,6 @@
   "handoff.status.opened": "Выполняется",
   "handoff.status.pending": "Ожидает",
   "handoff.status.withdrawn": "Отозвано",
-  "handoff.worktreeCreated": "Worktree создан.",
-  "handoff.worktreeFailed": "Не удалось создать worktree."
+  "handoff.worktreeCreated": "Рабочее дерево создано.",
+  "handoff.worktreeFailed": "Не удалось создать рабочее дерево."
 }

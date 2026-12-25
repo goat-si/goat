@@ -169,7 +169,7 @@
   "settings.channels.sidecars.error.tokenRequired": "Un jeton Bearer est obligatoire pour un nouveau slot.",
   "settings.channels.sidecars.failedCredentials": "Identifiants refusés",
   "settings.channels.sidecars.lastError": "Dernière erreur",
-  "settings.channels.sidecars.openDm": "Open DM",
+  "settings.channels.sidecars.openDm": "Ouvrir un message direct",
   "settings.channels.sidecars.openDmLimited": "Open DM n’a aucun effet tant que des expéditeurs sont listés. Seuls les expéditeurs listés sont acceptés.",
   "settings.channels.sidecars.openDmOff": "Désactivé",
   "settings.channels.sidecars.openDmOn": "Open DM activé",

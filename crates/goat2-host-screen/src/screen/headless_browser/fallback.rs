@@ -225,6 +225,7 @@ impl FallbackTabPort {
         };
         let port = Arc::downgrade(self);
         let attached = self.desktop.attach_signal();
+        let mut fence = goat2_engine_api::vault_fence::changes();
         runtime.spawn(async move {
             loop {
                 let Some(live) = port.upgrade() else { return };
@@ -240,6 +241,8 @@ impl FallbackTabPort {
                             return;
                         }
                     }
+                    // The host's own ports are closed to agents from now on, or open again.
+                    Ok(()) = fence.changed() => {}
                     () = attached.notified() => {
                         // A desktop attached: one that cannot enforce a restrictive policy loses its agent tabs now.
                         let Some(live) = port.upgrade() else { return };

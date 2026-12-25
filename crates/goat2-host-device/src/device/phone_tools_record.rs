@@ -275,22 +275,25 @@ impl Job {
                 );
                 self.runner
                     .start("adb", &["-s", serial, "shell", &script], StartLine::Stdout)
+                    .await
             }
             Source::Simulator { udid } => {
                 let part = self.part.to_str().ok_or(failed)?;
-                self.runner.start(
-                    "xcrun",
-                    &[
-                        "simctl",
-                        "io",
-                        udid,
-                        "recordVideo",
-                        "--codec=h264",
-                        "--force",
-                        part,
-                    ],
-                    StartLine::Stderr,
-                )
+                self.runner
+                    .start(
+                        "xcrun",
+                        &[
+                            "simctl",
+                            "io",
+                            udid,
+                            "recordVideo",
+                            "--codec=h264",
+                            "--force",
+                            part,
+                        ],
+                        StartLine::Stderr,
+                    )
+                    .await
             }
         }
         .map_err(|_| failed)?;

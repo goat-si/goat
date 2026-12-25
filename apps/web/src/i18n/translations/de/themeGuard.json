@@ -6,7 +6,7 @@
   "themeGuard.keep": "Behalten",
   "themeGuard.layoutChange": "Die Layoutänderung",
   "themeGuard.resetDefault": "Auf Standard zurücksetzen",
-  "themeGuard.reviewDetail": "{name} wird in {seconds} s zurückgesetzt, wenn Sie es nicht behalten.",
+  "themeGuard.reviewDetail": "{name} wird in {seconds} s zurückgesetzt, wenn du es nicht behältst.",
   "themeGuard.reviewTitle": "Dieses Aussehen behalten?",
   "themeGuard.safeCrashLoop": "GOAT ist dreimal mit einem eigenen Aussehen nicht fertig gestartet und startet daher mit dem Standardaussehen.",
   "themeGuard.safeRequested": "Eigene Designs und Layouts sind für diese Sitzung aus.",

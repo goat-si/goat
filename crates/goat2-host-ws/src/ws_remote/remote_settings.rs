@@ -791,6 +791,15 @@ pub(crate) async fn execute_peer_settings_frame(
                     "value": value_json,
                 }))
             }
+            // A linked machine proves which machine it is, and nothing about who sends from there. An agent that runs
+            // without a fence on it could turn this machine's fence off, so the person does it here or on a phone.
+            ClientFrame::UpdateSettings {
+                vault_fence_enabled: Some(_),
+                ..
+            } => Err(command_error(
+                Reason::NotAllowed,
+                "the Vault fence can only be turned on or off in GOAT on that computer or on a phone paired with it",
+            )),
             ClientFrame::UpdateSettings { .. }
             | ClientFrame::SetProviderInstance { .. }
             | ClientFrame::DeleteProviderInstance { .. } => {

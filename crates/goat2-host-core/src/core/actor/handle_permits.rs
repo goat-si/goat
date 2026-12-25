@@ -495,6 +495,13 @@ impl Actor {
                 "The thread's working directory is unavailable.",
             ));
         }
+        // Its program would run without the fence and read what fenced agents wrote.
+        if goat2_engine_api::vault_fence::active().is_some() {
+            return Err(Refusal::passing(
+                Reason::NotAllowed,
+                "The provider's own terminal UI does not open while the Vault fence is on.",
+            ));
+        }
         let (factory, target, _) = self
             .host
             .inner

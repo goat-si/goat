@@ -503,3 +503,41 @@ fn windows_socket_follows_herdr_core_v0122_rules() {
         PathBuf::from(r"\\.\pipe\from-xdg.sock")
     );
 }
+
+/// hc starts every terminal without the fence.
+#[cfg(unix)]
+#[test]
+fn an_hc_that_agents_can_change_does_not_count_while_the_fence_is_on() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use goat2_engine_api::vault_fence::fence_for_this_thread;
+    use goat2_host_kit::fenced_start::test_support::FakeFence;
+
+    struct Var(&'static str, std::ffi::OsString);
+    impl Env for Var {
+        fn var(&self, name: &str) -> Option<std::ffi::OsString> {
+            (name == self.0).then(|| self.1.clone())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (tools, install) = (dir.path().join("tools"), dir.path().join("install"));
+    for folder in [&tools, &install] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("hc"), "#!/bin/sh\n").unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(folder.join("hc"), mode).unwrap();
+    }
+    let on_path = Var("PATH", tools.clone().into());
+    let set = Var("GOAT2_HC_BIN", tools.join("hc").into());
+    {
+        let (_fence, _seen) = FakeFence::working().with_writable(&tools).on_this_thread();
+        assert_eq!(hc_program(&on_path, None), None);
+        assert_eq!(hc_program(&set, None), None);
+        let beside = hc_program(&on_path, Some(&install.join("goat2-host")));
+        assert_eq!(beside, Some(install.join("hc")));
+    }
+    let _none = fence_for_this_thread(None);
+    for env in [&on_path, &set] {
+        assert_eq!(hc_program(env, None), Some(tools.join("hc")));
+    }
+}

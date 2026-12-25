@@ -44,7 +44,17 @@ pub(super) enum Connect {
 }
 
 fn command(ocx: &Path) -> Command {
+    // Not found when agents can change it and the Vault fence is on.
+    let start = goat2_host_kit::fenced_start::unfenced_blocking(ocx);
+    let (ocx, first) = start.unwrap_or_else(|error| {
+        tracing::warn!(%error, "ocx is not started because of the Vault fence");
+        ("/nonexistent/changed-by-agents".into(), Vec::new())
+    });
     let mut cmd = Command::new(ocx);
+    cmd.args(first);
+    if let Some(path) = goat2_engine_api::vault_fence::program::unchangeable_path() {
+        cmd.env("PATH", path);
+    }
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.no_console_window();
     cmd.kill_on_drop(true);

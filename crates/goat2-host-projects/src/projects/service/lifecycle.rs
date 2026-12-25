@@ -10,6 +10,8 @@ use goat2_contracts::{
     ProjectText, ProjectsFile,
 };
 
+use goat2_host_kit::fenced_files::FencedCaller;
+
 use crate::projects::commands::{ProjectCommand, ProjectCreate, ProjectKey, ProjectPatch};
 
 use super::{
@@ -25,7 +27,7 @@ impl Projects {
         if let Some(existing) = self.get_by_workspace_root(&input.workspace_root, false)? {
             return Ok((existing, false));
         }
-        Ok((self.create_locked(input)?.0, true))
+        Ok((self.create_locked(input, None)?.0, true))
     }
 
     /// The host step of v1's open-workspace activation (C5-15 `open_project_folder`;
@@ -102,14 +104,17 @@ impl Projects {
                     detail: "Workspace roots must not be empty.".to_owned(),
                 }
             })?;
-        let (project, _) = self.create_locked(ProjectCreate {
-            project_id,
-            title,
-            workspace_root: workspace_root.to_owned(),
-            create_workspace_root_if_missing: false,
-            scripts: None,
-            key,
-        })?;
+        let (project, _) = self.create_locked(
+            ProjectCreate {
+                project_id,
+                title,
+                workspace_root: workspace_root.to_owned(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key,
+            },
+            None,
+        )?;
         // `open_folder` is only reachable from person-authenticated UI `open_project_folder`
         // (never Bot MCP), so newly opened repos with `goat.json` seed their setup-script digest
         // cleanly without bricking worktree creation or overwriting prior approvals.
@@ -125,7 +130,16 @@ impl Projects {
 
     pub fn update_with_replay(
         &self,
+        patch: ProjectPatch,
+    ) -> Result<(Project, bool), ProjectsError> {
+        self.update_for(patch, None)
+    }
+
+    /// [Self::update_with_replay] for an agent, fenced when it runs behind the Vault fence.
+    pub fn update_for(
+        &self,
         mut patch: ProjectPatch,
+        fenced: Option<&FencedCaller>,
     ) -> Result<(Project, bool), ProjectsError> {
         let _op = self.op_lock();
         let key = patch.key.take();
@@ -145,7 +159,7 @@ impl Projects {
                 project_id: patch.project_id.clone(),
                 detail: "Workspace roots must not be empty.".to_owned(),
             })?;
-            patch.workspace_root = Some(self.normalize(raw.as_str(), false)?);
+            patch.workspace_root = Some(self.normalize_for(raw.as_str(), false, fenced)?);
         }
         // P15-PR5: members resolve against the row under this lock and the root it will have.
         if let Some(inputs) = patch.member_roots.take() {
@@ -156,7 +170,7 @@ impl Projects {
                 &inputs,
                 &current.member_roots,
                 &root,
-                |raw| self.normalize(raw.trim(), false),
+                |raw| self.normalize_for(raw.trim(), false, fenced),
             )?);
         }
         self.commit(ProjectCommand::MetaUpdate(Box::new(patch)), key.as_ref())

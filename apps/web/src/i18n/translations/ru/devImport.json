@@ -3,7 +3,7 @@
   "devImport.bannerDescription": "Скопируйте из GOAT 2 (Dev) экземпляры провайдеров, настройки, проекты и одобренные скрипты настройки. Существующие файлы, секреты, входы в провайдеры, состояние Pen и треды не затрагиваются.",
   "devImport.dismissErrorFallback": "Не удалось закрыть предложение об импорте.",
   "devImport.done": "Готово",
-  "devImport.eyebrow": "На этом компьютере найден GOAT 2 (Dev)",
+  "devImport.eyebrow": "На этой машине найден GOAT 2 (Dev)",
   "devImport.importErrorFallback": "Не удалось импортировать настройки из GOAT 2 (Dev).",
   "devImport.importing": "Импорт…",
   "devImport.item.approvedSetupScripts": "Одобренные скрипты настройки",
