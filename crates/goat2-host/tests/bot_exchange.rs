@@ -90,6 +90,81 @@ async fn a_result_comes_back_exactly_once() {
     w.host.shutdown().await;
 }
 
+/// The bot sent its answer back itself and then ended with a remark. The asker gets the answer, once, and no remark.
+#[tokio::test]
+async fn an_answer_sent_back_is_the_result_and_is_not_repeated() {
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    w.person(&a, "compare the prices").await;
+    let ca = w.caller(&a).await;
+    ok(&w.send(&ca, &b, "what does the plan cost").await);
+    // A second question whose result does come back by itself: once it is here, a repeat of the first would be too.
+    ok(&w.send(&ca, &c, "is the plan still sold").await);
+    w.read(&b, "what does the plan cost").await;
+    w.read(&c, "is the plan still sold").await;
+    w.finish(&a, "Both are checking.").await;
+    let cb = w.caller(&b).await;
+    ok(&w.send(&cb, &a, "It costs 42 dollars.").await);
+    w.finish(&b, "I sent the price.").await;
+    w.finish(&c, "It is still sold.").await;
+    eventually("the other result", || {
+        !w.inputs(&a, "It is still sold.").is_empty()
+    })
+    .await;
+    assert_eq!(w.inputs(&a, "It costs 42 dollars.").len(), 1);
+    assert!(w.inputs(&a, "I sent the price.").is_empty());
+    w.host.shutdown().await;
+}
+
+/// A run that waited for the answer has it. It does not wake the asker again.
+#[tokio::test]
+async fn a_result_read_by_a_waiting_run_does_not_wake_it_again() {
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    w.person(&a, "compare the prices").await;
+    let ca = w.caller(&a).await;
+    let (sent, ()) = tokio::join!(
+        w.send_with(&ca, &b, "what does the plan cost", true),
+        async {
+            w.read(&b, "what does the plan cost").await;
+            w.finish(&b, "It costs 42 dollars.").await;
+        }
+    );
+    ok(&sent);
+    ok(&w.send(&ca, &c, "is the plan still sold").await);
+    w.read(&c, "is the plan still sold").await;
+    w.finish(&c, "It is still sold.").await;
+    eventually("the other result", || {
+        !w.inputs(&a, "It is still sold.").is_empty()
+    })
+    .await;
+    assert!(w.inputs(&a, "It costs 42 dollars.").is_empty());
+    w.host.shutdown().await;
+}
+
+/// The bot gave the work to its worker and said so. Only the answer after the worker's report is the result.
+#[tokio::test]
+async fn interim_text_is_not_the_result_while_a_worker_is_at_work() {
+    let w = World::new().await;
+    let (a, b, _) = w.bots();
+    w.person(&a, "compare the prices").await;
+    let ca = w.caller(&a).await;
+    ok(&w.send(&ca, &b, "what does the plan cost").await);
+    w.read(&b, "what does the plan cost").await;
+    w.finish(&a, "Scout is checking.").await;
+    let worker = worker_of(&w, &w.caller(&b).await, "read the price list").await;
+    w.finish(&b, "Started, I will report back.").await;
+    w.finish(&worker, "The list says 42.").await;
+    w.read(&b, "The list says 42.").await;
+    w.finish(&b, "It costs 42 dollars.").await;
+    eventually("the result", || {
+        !w.inputs(&a, "It costs 42 dollars.").is_empty()
+    })
+    .await;
+    assert!(w.inputs(&a, "I will report back").is_empty());
+    w.host.shutdown().await;
+}
+
 /// `waitForReply` hands the answer to the same run. That run may not ask without end either.
 #[tokio::test]
 async fn answers_taken_inside_a_run_raise_its_hop() {
