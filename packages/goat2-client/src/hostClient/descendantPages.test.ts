@@ -34,6 +34,15 @@ describe("held descendants (launch_pages/3)", () => {
     expect(cards(refused.sent)).toHaveLength(1);
   });
 
+  it("folds external jobs and descendants on one subscription, and keeps the jobs folded when the host refuses descendants", async () => {
+    const { client, sent, deliver } = started([launches], { ...ALL, externalJobs: true });
+    expect(cards(sent)).toHaveLength(1);
+    expect(cards(sent)[0]!.projectPage).toEqual({ kind: "initial", launchChildren: true, crossMachineLaunchChildren: true, foldDescendants: true, foldExternalJobs: true });
+    expect(client.projectPages.partial).toBe(true);
+    deliver({ type: "error", subId: "cards-1", code: "bad_frame", message: "unknown field foldDescendants" });
+    expect(cards(sent).at(-1)!.projectPage).toEqual({ kind: "initial", launchChildren: true, crossMachineLaunchChildren: true, foldExternalJobs: true });
+  });
+
   it("never sends foldDescendants to a host that does not offer it, and steps down when refused", () => {
     expect(JSON.stringify(cards(started([], { launchPages: true, crossMachineLaunchPages: true }).sent))).not.toContain("foldDescendants");
     const { sent, deliver } = started([]);

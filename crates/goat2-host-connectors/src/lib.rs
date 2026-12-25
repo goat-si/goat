@@ -4,7 +4,9 @@
 //! via L4 `goat2-host-ports` so `goat2-host-core` adds 0 internal dependencies and 0 `Inner` fields.
 
 pub mod auto_review;
+mod card_text;
 pub mod catalog;
+pub mod declarative;
 pub mod google_ai_transfer;
 pub mod google_ledger;
 pub mod google_purge;
@@ -19,6 +21,8 @@ pub mod tool_policy;
 
 #[cfg(test)]
 mod approval_scope_tests;
+#[cfg(test)]
+mod microsoft_365_tests;
 
 mod service_approvals;
 mod service_drafts;
@@ -34,6 +38,7 @@ use goat2_contracts::{
 use serde_json::Value;
 
 use crate::catalog::{default_channel_summaries, starter_catalog};
+use crate::declarative::DeclarativeRuntime;
 use crate::health::ConnectorHealthMonitor;
 use crate::peer_proxy::PeerMcpProxyPool;
 use crate::policy::StandingGrantStore;
@@ -117,6 +122,10 @@ pub struct ConnectorService {
     pub google_access: google_ledger::GoogleAccessLedger,
     /// Confirmed disconnects of Google Workspace connectors that have not finished.
     pub google_purges: google_purge::PurgeJournals,
+    /// Installed declarative definitions, and the engine that runs them.
+    packages: declarative::store::PackageStore,
+    pub declarative: DeclarativeRuntime,
+    install_lock: std::sync::Mutex<()>,
     /// The host's tool-less auto-review classifier; unset means every auto review escalates.
     auto_review_classifier: std::sync::OnceLock<Arc<dyn auto_review::AutoReviewClassifier>>,
 }
@@ -124,7 +133,22 @@ pub struct ConnectorService {
 impl ConnectorService {
     /// Opens persistent connector stores under `<data_dir>`.
     pub fn open(data_dir: &Path) -> Result<Arc<Self>, String> {
+        Self::open_with(data_dir, DeclarativeRuntime::default())
+    }
+
+    /// [Self::open] with other address rules for declarative connectors, for test servers on this machine.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_with_network(
+        data_dir: &Path,
+        network: declarative::net::Network,
+    ) -> Result<Arc<Self>, String> {
+        Self::open_with(data_dir, DeclarativeRuntime::new(network))
+    }
+
+    fn open_with(data_dir: &Path, declarative: DeclarativeRuntime) -> Result<Arc<Self>, String> {
         let registry = ConnectorRegistry::open(data_dir).map_err(|e| e.to_string())?;
+        let packages = declarative::store::PackageStore::open(data_dir, &registry.known_ids())
+            .map_err(|e| e.to_string())?;
         let standing_grants = StandingGrantStore::open(data_dir).map_err(|e| e.to_string())?;
         let tool_tiers = tool_policy::ToolTierStore::open(data_dir).map_err(|e| e.to_string())?;
         let bot_read_only_allows =
@@ -135,6 +159,9 @@ impl ConnectorService {
         let google_purges = google_purge::PurgeJournals::open(data_dir)?;
         Ok(Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
+            packages,
+            declarative,
+            install_lock: std::sync::Mutex::new(()),
             google_access,
             google_purges,
             registry,

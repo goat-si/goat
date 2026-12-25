@@ -24,10 +24,12 @@ use goat2_contracts::{
     CONNECTORS_OAUTH_LOGIN_PATH, CONNECTORS_OAUTH_REVOKE_PATH, CONNECTORS_RESTART_PATH,
     CONNECTORS_SNAPSHOT_PATH, CONNECTORS_STANDING_GRANT_REVOKE_PATH, CONNECTORS_UNINSTALL_PATH,
     CONNECTORS_UPDATE_PATH, CONNECTORS_VAULT_SECRET_PATH, ConnectorAccountRef,
-    ConnectorApprovalDecisionRequest, ConnectorOnboardingState, ConnectorPlacement,
+    ConnectorApprovalDecisionRequest, ConnectorOnboardingState, ConnectorPlacement, ConnectorTier,
     is_valid_connector_account_id, is_valid_connector_id,
 };
 use goat2_host_ports::connectors::ConnectorService;
+use goat2_host_ports::connectors::catalog::{find_catalog_entry, reserves_server_name};
+use goat2_host_ports::connectors::declarative::TemplateConfig;
 use goat2_host_ports::connectors::provenance::ApprovalActor;
 use goat2_host_ports::connectors::registry::RegistryError;
 use serde::Deserialize;
@@ -41,10 +43,17 @@ use crate::api::WsHost;
 use crate::http_guard::HttpGuard;
 use crate::peer_http_proxy::{PeerHttpRequest, proxy_peer_http, valid_machine_id};
 
+#[path = "connectors_import_http.rs"]
+mod import;
+#[cfg(test)]
+#[path = "connectors_import_http_tests.rs"]
+mod import_tests;
 #[path = "connectors_oauth_http.rs"]
 mod oauth;
 #[path = "google_ai_transfer_http.rs"]
 pub(crate) mod transfer;
+
+pub use import::{CONNECTORS_IMPORT_PATH, CONNECTORS_TEMPLATES_PATH};
 
 pub const PEER_CONNECTORS_SNAPSHOT_PATH: &str = "/peer/connectors/snapshot";
 pub const CONNECTORS_BOTS_PATH: &str = "/api/connectors/bots";
@@ -93,6 +102,14 @@ pub fn router(
         .route(
             CONNECTORS_INSTALL_PATH,
             post(post_install).options(preflight_post),
+        )
+        .route(
+            CONNECTORS_IMPORT_PATH,
+            post(import::post_import).options(preflight_post),
+        )
+        .route(
+            CONNECTORS_TEMPLATES_PATH,
+            get(import::get_templates).options(preflight_get),
         )
         .route(
             CONNECTORS_UPDATE_PATH,
@@ -677,6 +694,9 @@ struct InstallRequest {
     preset_id: String,
     #[serde(default)]
     machine_id: Option<String>,
+    /// What a declarative connector needs from the person: an address for a template, a tenant for Microsoft 365.
+    #[serde(default)]
+    config: Option<TemplateConfig>,
 }
 
 async fn post_install(
@@ -699,6 +719,50 @@ async fn post_install(
         Ok(v) => v,
         Err(r) => return *r,
     };
+    let taken = import::configured_servers(&s);
+    if find_catalog_entry(&req.preset_id).is_some_and(|e| e.tier == ConnectorTier::Tier2Declarative)
+    {
+        if req
+            .machine_id
+            .as_deref()
+            .is_some_and(|m| !m.trim().is_empty())
+        {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({
+                        "code": "machine_not_supported",
+                        "message": "This connector runs on the machine it is installed on. Install it from that machine.",
+                    }),
+                ),
+            );
+        }
+        let config = req.config.unwrap_or_default();
+        let response = match svc.install_builtin(&req.preset_id, &config, &taken) {
+            Ok(record) => import::register(&s, &svc, record).await,
+            Err(refusal) => import::refusal_response(&refusal),
+        };
+        return finish(&s, &headers, response);
+    }
+    // A server the person configured before GOAT had a connector of this name is not replaced.
+    if taken.contains(&req.preset_id)
+        && !reserves_server_name(&req.preset_id)
+        && svc.registry.get(&req.preset_id).is_none()
+    {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::CONFLICT,
+                json!({
+                    "code": "name_in_use",
+                    "message": format!("An MCP server named '{}' is configured. Rename or remove it first.", req.preset_id),
+                }),
+            ),
+        );
+    }
     let placement = match req.machine_id {
         Some(m) if !m.trim().is_empty() => ConnectorPlacement::MachineBound { machine_id: m },
         _ => ConnectorPlacement::RemoteUrl,
@@ -1045,6 +1109,25 @@ async fn post_uninstall(
             ),
         );
     }
+    // A record that cannot be read may have been a declarative one, so its secrets and package go too.
+    let declarative = svc.registry.is_corrupt(&req.connector_id)
+        || svc
+            .registry
+            .get(&req.connector_id)
+            .is_some_and(|rec| rec.tier == ConnectorTier::Tier2Declarative);
+    if declarative
+        && let Some(api) = s.host.mcp_oauth_api()
+        && let Err(code) = api.remove_connector_install_secrets(&req.connector_id)
+    {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::CONFLICT,
+                json!({ "code": "secret_remove_failed", "message": code.message() }),
+            ),
+        );
+    }
     // P1-5: Clean up MCP server settings, proxy slots, and registry together.
     let rid = format!("conn-uninstall-{}", uuid::Uuid::new_v4().simple());
     if let Err(err) = s
@@ -1074,7 +1157,12 @@ async fn post_uninstall(
         .get(&req.connector_id)
         .and_then(|record| record.catalog_preset_id);
     let google = preset.unwrap_or_else(|| req.connector_id.clone());
-    match svc.registry.remove(&req.connector_id) {
+    let removed = if declarative {
+        svc.remove_declarative(&req.connector_id)
+    } else {
+        svc.registry.remove(&req.connector_id)
+    };
+    match removed {
         Ok(removed) => {
             let mut answer = json!({ "removed": removed });
             if goat2_contracts::google_workspace_connector(&google).is_some() {
@@ -1595,7 +1683,22 @@ async fn post_vault_secret(
             ),
         );
     }
-    let key = format!("connector-vault-{}-{}", req.connector_id, req.slot_name);
+    let key = match s.host.connectors_service() {
+        Some(svc) => match svc.vault_key(&req.connector_id, &req.slot_name) {
+            Ok(key) => key,
+            Err(e) => {
+                return finish(
+                    &s,
+                    &headers,
+                    json_response(
+                        StatusCode::BAD_REQUEST,
+                        json!({ "code": e.code(), "message": e.to_string() }),
+                    ),
+                );
+            }
+        },
+        None => format!("connector-vault-{}-{}", req.connector_id, req.slot_name),
+    };
     // P1-11: Seal BYO client secrets and connector vault secrets under the OS keychain / master
     // key via McpOAuthApi (AES-256-GCM, fail-closed if store locked), never plaintext file store.
     if let Some(api) = s.host.mcp_oauth_api() {
@@ -1648,6 +1751,14 @@ async fn post_vault_secret(
         let mut live = s.live_secrets.lock().unwrap_or_else(|e| e.into_inner());
         live.insert(key, group);
     }
+    let declarative = s
+        .host
+        .connectors_service()
+        .and_then(|svc| svc.registry.get(&req.connector_id))
+        .is_some_and(|rec| rec.tier == ConnectorTier::Tier2Declarative);
+    if declarative {
+        import::verify(&s, &req.connector_id).await;
+    }
     // Strictly write-only: never echo `req.value` back.
     finish(
         &s,
@@ -1667,19 +1778,26 @@ mod tests {
     use goat2_host_ports::connectors::provenance::{TurnProvenance, TurnProvenanceSource};
     use std::collections::HashSet;
 
-    struct FakeConnectorsHost {
-        svc: Arc<ConnectorService>,
-        store: Arc<dyn goat2_host_store::ThreadStore>,
-        bots: std::sync::Mutex<Vec<goat2_contracts::BotProfile>>,
-        upserted_mcp: std::sync::Mutex<Vec<(String, bool)>>,
-        patched_mcp: std::sync::Mutex<Vec<(String, Option<bool>)>>,
-        removed_mcp: std::sync::Mutex<Vec<String>>,
+    pub(super) struct FakeConnectorsHost {
+        pub(super) svc: Arc<ConnectorService>,
+        pub(super) store: Arc<dyn goat2_host_store::ThreadStore>,
+        pub(super) bots: std::sync::Mutex<Vec<goat2_contracts::BotProfile>>,
+        pub(super) upserted_mcp: std::sync::Mutex<Vec<(String, bool)>>,
+        pub(super) patched_mcp: std::sync::Mutex<Vec<(String, Option<bool>)>>,
+        pub(super) removed_mcp: std::sync::Mutex<Vec<String>>,
+        pub(super) settings: goat2_contracts::HostSettings,
+        pub(super) oauth: Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>>,
+        /// The settings cannot be saved.
+        pub(super) refuses_servers: bool,
     }
 
     #[async_trait::async_trait]
     impl WsHost for FakeConnectorsHost {
         fn connectors_service(&self) -> Option<Arc<ConnectorService>> {
             Some(self.svc.clone())
+        }
+        fn mcp_oauth_api(&self) -> Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>> {
+            self.oauth.clone()
         }
         fn ui_token(&self) -> String {
             "tok-secret".to_owned()
@@ -1725,6 +1843,15 @@ mod tests {
             frame: goat2_contracts::ClientFrame,
         ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
             match frame {
+                goat2_contracts::ClientFrame::UpsertMcpServer { .. } if self.refuses_servers => {
+                    Err(goat2_contracts::CommandError {
+                        code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+                        reason: "settings_not_saved".into(),
+                        message: "Settings could not be saved.".into(),
+                        retryable: true,
+                        details: None,
+                    })
+                }
                 goat2_contracts::ClientFrame::UpsertMcpServer { name, server, .. } => {
                     let enabled = match server {
                         goat2_contracts::McpServerInput::Http { enabled, .. }
@@ -1780,7 +1907,7 @@ mod tests {
             tokio::sync::watch::channel(Vec::new()).1
         }
         fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
-            tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
+            tokio::sync::watch::channel(self.settings.clone()).1
         }
         fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
             tokio::sync::watch::channel(0).1
@@ -1790,7 +1917,7 @@ mod tests {
         }
     }
 
-    async fn serve(app: Router) -> String {
+    pub(super) async fn serve(app: Router) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -1827,6 +1954,9 @@ mod tests {
             upserted_mcp: std::sync::Mutex::new(Vec::new()),
             patched_mcp: std::sync::Mutex::new(Vec::new()),
             removed_mcp: std::sync::Mutex::new(Vec::new()),
+            settings: Default::default(),
+            oauth: None,
+            refuses_servers: false,
         });
         let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));
         let data_dir = dir.path().to_path_buf();
@@ -1897,6 +2027,9 @@ mod tests {
             upserted_mcp: std::sync::Mutex::new(Vec::new()),
             patched_mcp: std::sync::Mutex::new(Vec::new()),
             removed_mcp: std::sync::Mutex::new(Vec::new()),
+            settings: Default::default(),
+            oauth: None,
+            refuses_servers: false,
         });
         let peer = axum::Extension(AuthenticatedPeerNode("node-1".into()));
         let base = serve(peer_router(host).layer(peer)).await;
@@ -1945,6 +2078,9 @@ mod tests {
             upserted_mcp: std::sync::Mutex::new(Vec::new()),
             patched_mcp: std::sync::Mutex::new(Vec::new()),
             removed_mcp: std::sync::Mutex::new(Vec::new()),
+            settings: Default::default(),
+            oauth: None,
+            refuses_servers: false,
         });
         let host: Arc<dyn WsHost> = fake_host.clone();
         let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));

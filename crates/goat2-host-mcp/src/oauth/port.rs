@@ -105,6 +105,24 @@ impl McpOAuthApi for McpOAuthBroker {
         McpOAuthBroker::save_sealed_connector_secret(self, slot_key, plaintext)
     }
 
+    fn remove_connector_install_secrets(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
+        McpOAuthBroker::remove_connector_install_secrets(self, server)
+    }
+
+    async fn hold_connector_changes(
+        &self,
+        server: &str,
+        payload: &serde_json::Value,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        McpOAuthBroker::hold_connector_changes(self, server, payload).await
+    }
+
+    async fn verify_connector(&self, server: &str) -> Result<(), String> {
+        self.verify_and_sync_connector_surface(server, None, true, None)
+            .await
+            .map(|_| ())
+    }
+
     async fn resolve_peer_draft(
         &self,
         server: &str,
@@ -112,6 +130,7 @@ impl McpOAuthApi for McpOAuthBroker {
         allow_legacy_fallback: bool,
         upstream_url: &str,
         draft_id: &str,
+        mailbox: Option<&str>,
     ) -> Option<serde_json::Value> {
         McpOAuthBroker::resolve_peer_draft(
             self,
@@ -120,6 +139,7 @@ impl McpOAuthApi for McpOAuthBroker {
             allow_legacy_fallback,
             upstream_url,
             draft_id,
+            mailbox,
         )
         .await
     }

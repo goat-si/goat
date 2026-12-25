@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { blankCard } from "../host/fakeHost.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { ContextUsageRing } from "../threads/ContextUsageRing.tsx";
-import { Popover } from "~/popup/base-ui/popover.ts";
+import { Popover } from "~/lib/base-ui/popover.ts";
 import { useEscEmergencyStop } from "./ComputerUseEscStopNotice.tsx";
 import { escapeOwnedAbove, openEscapeOwner } from "../ui-state/escapeStack.ts";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";

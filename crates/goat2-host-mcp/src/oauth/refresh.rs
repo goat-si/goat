@@ -290,6 +290,7 @@ impl McpOAuthBroker {
             ("refresh_token", refresh_token.as_str()),
             ("resource", rec.resource.as_str()),
         ];
+        super::entra::drop_resource(&mut form, &rec.issuer);
         let basic = Self::client_auth(
             &rec.client_id,
             rec.client_secret.as_deref(),

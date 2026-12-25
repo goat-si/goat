@@ -160,7 +160,7 @@
       "name": "long-thread-500turns-open",
       "bucket": "B3",
       "ring": "B",
-      "ceilingWire": 2320,
+      "ceilingWire": 2384,
       "ceilingDecoded": 27968,
       "floorRatio": 0.069,
       "targetWire": 3888

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { validatePasskeyOriginAndPolicy, validatePasskeyRpId } from "./policy.ts";
 import { MAX_UNIX_SOCKET_PATH_BYTES, PasskeyBridgeServer } from "./PasskeyBridgeServer.ts";
@@ -590,8 +590,15 @@ describe("PasskeyBridgeServer", () => {
     await server.dispose();
   });
 
-  it("derives a short owner-only /tmp socket path when runtimeDir exceeds SUN_LEN bounds and rejects long explicit socketPath", async () => {
+  it("derives a short owner-only /tmp socket path when runtimeDir exceeds SUN_LEN bounds and rejects long explicit socketPath", async (t) => {
     const dir = makeTempDir();
+    // With XDG_RUNTIME_DIR set the socket goes straight into that folder, which is the person's own: never use it here,
+    // and never remove a folder this test did not make.
+    const runtimeDirBefore = process.env["XDG_RUNTIME_DIR"];
+    delete process.env["XDG_RUNTIME_DIR"];
+    t.after(() => {
+      if (runtimeDirBefore !== undefined) process.env["XDG_RUNTIME_DIR"] = runtimeDirBefore;
+    });
     const longRuntimeDir = join(dir, "a".repeat(50), "b".repeat(50));
     const server = new PasskeyBridgeServer({
       executor: makeReadyExecutor(async () => {
@@ -606,6 +613,7 @@ describe("PasskeyBridgeServer", () => {
       `socket path too long: ${conn.socketPath}`,
     );
     const fallbackDir = dirname(conn.socketPath);
+    assert.match(basename(fallbackDir), /^g2pk-/u);
     tempDirs.push(fallbackDir);
     assert.equal(statSync(fallbackDir).mode & 0o777, 0o700);
     assert.equal(statSync(conn.socketPath).mode & 0o777, 0o600);

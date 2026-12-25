@@ -46,6 +46,97 @@ macro_rules! client_frame_workspace_files {
                 #[schemars(length(min = 1, max = 256))]
                 sub_id: String,
             },
+            /// Subscribe to this host's external jobs (host status `externalJobs`): `external_jobs` now, then again after
+            /// each change.
+            #[serde(deserialize_with = "closed_subscribe_external_jobs")]
+            #[schemars(extend("additionalProperties" = false))]
+            SubscribeExternalJobs {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                sub_id: String,
+            },
+            /// One page of this host's external jobs, latest launch first. Answer: `value.externalJobList`.
+            #[serde(deserialize_with = "closed_external_job_list")]
+            #[schemars(extend("additionalProperties" = false))]
+            ExternalJobList {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                state: crate::ExternalJobListState,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                cursor: Option<String>,
+                /// 1..=[crate::EXTERNAL_JOB_PAGE_MAX]; absent means [crate::EXTERNAL_JOB_PAGE_DEFAULT].
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32")]
+                limit: Option<u32>,
+            },
+            /// One external job with its threads, pull requests and artifacts. `completedCursor` asks for the next page of
+            /// completed threads only. Answer: `value.externalJobDetail`, or `job_not_found`.
+            #[serde(deserialize_with = "closed_external_job_detail")]
+            #[schemars(extend("additionalProperties" = false))]
+            ExternalJobDetail {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                job_id: crate::ExternalJobId,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                completed_cursor: Option<String>,
+            },
+            /// Mark every thread of an external job read, on whichever machine each runs. Answer: `value.externalJobAction`.
+            #[serde(deserialize_with = "closed_external_job_mark_read")]
+            #[schemars(extend("additionalProperties" = false))]
+            ExternalJobMarkRead {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                job_id: crate::ExternalJobId,
+            },
+            /// Stop the current run of every running thread of an external job, as `stop_thread` does for each. Answer:
+            /// `value.externalJobAction`.
+            #[serde(deserialize_with = "closed_external_job_stop_running")]
+            #[schemars(extend("additionalProperties" = false))]
+            ExternalJobStopRunning {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                job_id: crate::ExternalJobId,
+            },
+            /// Archive an external job or bring it back. Its threads are not archived. Answer: `value.externalJobAction`.
+            #[serde(deserialize_with = "closed_external_job_archive")]
+            #[schemars(extend("additionalProperties" = false))]
+            ExternalJobArchive {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                job_id: crate::ExternalJobId,
+                archived: bool,
+            },
             /// The person's orchestration change on this host (host status `threadGroups`): create, change or
             /// delete a thread group (answered with `value.threadGroup` or `value.threadGroupDeleted`), or force
             /// stop a thread (`value.forceStop`: the run ends at once, the queue is held, the engine process is

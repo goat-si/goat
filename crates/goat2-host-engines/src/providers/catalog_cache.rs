@@ -139,28 +139,33 @@ pub struct DiskCatalogPayload {
 
 impl DiskCatalogPayload {
     pub fn write(&self) -> std::io::Result<()> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| std::io::Error::other("catalog cache path has no parent"))?;
-        std::fs::create_dir_all(parent)?;
         let bytes = serde_json::to_vec_pretty(&self.disk).map_err(std::io::Error::other)?;
-        let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = parent.join(format!(".{CACHE_FILE}.{}.{seq}.tmp", std::process::id()));
-        if let Err(err) = write_private_file(&tmp, &bytes) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err);
-        }
-        if let Err(err) = std::fs::rename(&tmp, &self.path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err);
-        }
-        #[cfg(unix)]
-        if let Ok(dir) = std::fs::File::open(parent) {
-            let _ = dir.sync_all();
-        }
-        Ok(())
+        write_atomic(&self.path, &bytes)
     }
+}
+
+/// Replaces `path` with a private (0600) file holding `bytes`, never leaving a partial one.
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(std::io::Error::other("cache path has no parent"));
+    };
+    std::fs::create_dir_all(parent)?;
+    let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = name.to_string_lossy();
+    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    if let Err(err) = write_private_file(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

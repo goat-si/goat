@@ -408,4 +408,23 @@ pub struct ThreadChanged {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub bot_api_origin: Option<crate::bot_api::BotApiOriginStamp>,
+    /// The outside MCP client that started the thread; the fold copies it to `ThreadCard.originClient`.
+    /// Host-written only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::OriginClient")]
+    pub origin_client: Option<crate::OriginClient>,
+    /// The external job the thread was put in; the fold copies it to `ThreadCard.externalJobId`. Host-written only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ExternalJobId")]
+    pub external_job_id: Option<crate::ExternalJobId>,
 }

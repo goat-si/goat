@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "id": "generic-rest-api-key",
+  "displayName": "REST API",
+  "version": "1.0.0",
+  "description": "Reads JSON from a REST service with an API key.",
+  "baseUrl": "https://api.example.com",
+  "auth": {
+    "type": "bearer",
+    "secret": "api_key"
+  },
+  "secrets": [
+    {
+      "name": "api_key",
+      "label": "API key"
+    }
+  ],
+  "tools": [
+    {
+      "name": "get_json",
+      "description": "Reads one address below the base address of the service.",
+      "effect": "read",
+      "input": {
+        "path": {
+          "type": "string",
+          "description": "Path below the base address, for example projects/42.",
+          "required": true,
+          "format": "path"
+        },
+        "parameters": {
+          "type": "object",
+          "description": "Query parameters, as text, numbers or true and false."
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/{{path}}",
+        "queryFrom": "parameters"
+      }
+    }
+  ]
+}

@@ -279,8 +279,9 @@ Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
 - Merged again with `goat2` at `6cf5b5f705` and `7d4c0c8129`. For the line budget these moved out of `goat2-host-core` unchanged:
   `stop_on_signals` to `goat2-host-service`, `cua_event_lines` to `goat2-host-screen`, `portable_fork_input` and
   `unoffered_model` to `goat2-host-ports`.
-- Merged again with `goat2` up to `039284051d` on 2026-12-25. Upstream had moved some of the same helpers, so its
-  copies are used.
+- Merged again with `goat2` up to `35f7f0c3a7` on 2026-12-25. Upstream had moved some of the same helpers, so
+  its copies are used. A connector made from the new REST template runs in the same gateway, so one that
+  points at Google is checked by its address, at install and on each call.
 - Memory takes nothing from a chat with Google data, not even what the person said. A reply quotes the
   answer, and an answer after a restart repeats the agent's question, so both would carry Google content.
 - Looking through an old thread no longer changes its `updatedAt`. It moved old chats to the top of

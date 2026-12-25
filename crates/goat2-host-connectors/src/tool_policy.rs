@@ -145,6 +145,18 @@ impl ToolTierStore {
         Ok(())
     }
 
+    /// Drops every tier of one connector.
+    pub fn forget_connector(&self, connector_id: &str) -> Result<(), ToolPolicyError> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = guard.clone();
+        next.tiers.retain(|t| t.connector_id != connector_id);
+        if next.tiers.len() != guard.tiers.len() {
+            atomic_write(&self.path, &next)?;
+            *guard = next;
+        }
+        Ok(())
+    }
+
     /// Accepts only NeedsApproval, AutoReview, or None (clear).
     pub fn set_default_write_tier(
         &self,
@@ -234,6 +246,18 @@ impl BotReadOnlyAllowStore {
         if !guard.allows.iter().any(|a| a == &stored) {
             let mut next = guard.clone();
             next.allows.push(stored);
+            atomic_write(&self.path, &next)?;
+            *guard = next;
+        }
+        Ok(())
+    }
+
+    /// Drops every record of one connector.
+    pub fn forget_connector(&self, connector_id: &str) -> Result<(), ToolPolicyError> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = guard.clone();
+        next.allows.retain(|a| a.connector_id != connector_id);
+        if next.allows.len() != guard.allows.len() {
             atomic_write(&self.path, &next)?;
             *guard = next;
         }

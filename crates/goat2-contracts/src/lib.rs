@@ -51,6 +51,7 @@ pub mod dev_import;
 pub mod device_settings;
 pub mod discord_tools;
 pub mod execution_machine;
+pub mod external_job;
 pub mod fleet_control;
 pub mod fleet_routing;
 pub mod fleet_update;
@@ -227,6 +228,7 @@ pub use desktop_apps::{
 pub use dev_import::*;
 pub use device_settings::*;
 pub use discord_tools::*;
+pub use external_job::*;
 pub use fleet_control::*;
 pub use fleet_routing::*;
 pub use fleet_update::*;

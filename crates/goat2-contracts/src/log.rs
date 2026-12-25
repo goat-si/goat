@@ -322,6 +322,17 @@ pub struct Fold {
     pub running_child_ids: Vec<ThreadId>,
     /// Outcome of the last finished run, for the `failed` status after later events.
     pub last_run_outcome: Option<RunOutcome>,
+    /// The run `lastRunOutcome` belongs to: the newest turn that finished, whatever its outcome,
+    /// restart settlement included. Absent-only; null is invalid; checkpoints and card files
+    /// written before this field read as absent, which means unknown.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "RunId")]
+    pub last_settled_turn_id: Option<RunId>,
     pub counters: FoldCounters,
     /// Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):
     /// native history, keyed by (driver, subagentId). Each item.completed, including late
