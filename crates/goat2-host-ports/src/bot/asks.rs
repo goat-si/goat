@@ -171,6 +171,22 @@ fn answer_words(v: &Value) -> Option<String> {
     }
 }
 
+/// An agent's own question that is only its summary: it has no waiting item, so nobody was given a
+/// question id to answer by.
+pub fn asks_without_questions(r: &RequestOpened) -> bool {
+    is_agent_ask(r) && r.kind == RequestKind::Question && r.item_id.is_none() && r.item.is_none()
+}
+
+/// The words in answers that no question explains, joined as one answer's choices are.
+pub fn words_without_questions(answers: &serde_json::Map<String, Value>) -> Option<String> {
+    let words: Vec<String> = answers
+        .values()
+        .filter_map(answer_words)
+        .filter(|w| !w.trim().is_empty())
+        .collect();
+    (!words.is_empty()).then(|| words.join(", "))
+}
+
 /// The answer input's text: one line per question, in the order asked.
 pub fn answers_text(
     questions: &[UserInputQuestion],
@@ -319,5 +335,29 @@ mod tests {
             answers_text(&qs, &answers, None),
             "\n- scope?: Unit\n- pr?: One"
         );
+    }
+
+    #[test]
+    fn words_of_answers_without_questions() {
+        let words = |v: Value| words_without_questions(v.as_object().unwrap());
+        assert_eq!(
+            words(serde_json::json!({"ask_1": "Canary"})).as_deref(),
+            Some("Canary")
+        );
+        assert_eq!(
+            words(serde_json::json!({"ask_1": ["Canary", "Nightly"]})).as_deref(),
+            Some("Canary, Nightly")
+        );
+        assert_eq!(
+            words(serde_json::json!({"a": {"answers": ["Canary"]}, "b": " ", "c": "Edge"}))
+                .as_deref(),
+            Some("Canary, Edge")
+        );
+        for empty in [
+            serde_json::json!({}),
+            serde_json::json!({"a": " ", "b": [], "c": null, "d": {"answers": [""]}}),
+        ] {
+            assert_eq!(words(empty), None);
+        }
     }
 }

@@ -8277,6 +8277,77 @@ async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
     b.host.shutdown().await;
 }
 
+/// A person answers, from another machine, a worker's question that is only its summary. The answer
+/// comes as released phones send it, under the request's id and without text, and the worker gets
+/// the person's words.
+#[tokio::test]
+async fn an_answer_from_another_machine_to_a_question_without_questions_arrives_as_words() {
+    use goat2_host::api::{AskKind, RequestAskArgs};
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "words-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (tid, _) = remote_launch_running(&a, &b, &coord, "remote-words-1").await;
+    let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    let asked = b
+        .host
+        .mcp()
+        .request_ask(
+            &worker,
+            RequestAskArgs {
+                kind: AskKind::Question,
+                summary: "What should it be called?".into(),
+                detail: None,
+                options: Vec::new(),
+                recommended: None,
+                questions: Vec::new(),
+                expires_at: None,
+                non_blocking: None,
+                client_request_id: Some("words-ask-1".into()),
+            },
+        )
+        .await;
+    let SurfaceResult::NeedsHuman { handoff, .. } = asked else {
+        panic!("{asked:?}")
+    };
+    let answer: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "resolve_request", "reqId": "r", "clientRequestId": "words-answer", "threadId": tid,
+        "machine": {"nodeId": "peer-b", "name": "peer-b"}, "requestId": handoff.handoff_id,
+        "outcome": "answered", "answers": {handoff.handoff_id.as_str(): "Canary"},
+    }))
+    .unwrap();
+    a.host.command(answer).await.unwrap();
+    b.fake.finish_turn(&tid, "asked");
+    let start = Instant::now();
+    while !b
+        .fake
+        .turn_texts(&tid)
+        .iter()
+        .any(|x| x.contains("Answer: Canary\nAnswered by: the person"))
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the worker never got the words: {:?}",
+            b.fake.turn_texts(&tid)
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
 /// Lane goat2_decision_free_text: a machine before remote_dispatch.decisions/1 takes neither a
 /// person's typed decision answer nor an agent's decision.read / decision.answer, and its
 /// decisions are listed as unavailable: refused here, nothing sent.

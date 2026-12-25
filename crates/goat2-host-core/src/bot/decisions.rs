@@ -276,6 +276,11 @@ pub fn closed(host: &Host, card: &ThreadCard) -> Result<Vec<DecisionItem>, Inbox
                 item.status = closed_status(&r, &done.outcome, done.text.as_deref());
                 item.answer = match (&done.option_id, &done.answers, &done.text) {
                     (Some(option), _, _) => Some(option.clone()),
+                    // No question names these answers: show the words. They come before the text,
+                    // which is the reason when an agent answered.
+                    (None, Some(answers), text) if super::asks::asks_without_questions(&r) => {
+                        super::asks::words_without_questions(answers).or_else(|| text.clone())
+                    }
                     (None, Some(answers), _) => serde_json::to_string(answers).ok(),
                     (None, None, text) => text.clone(),
                 };
