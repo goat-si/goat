@@ -320,7 +320,7 @@ public final class ThreadsViewModel {
     /// (`ThreadListFilters.tsx:320-322,404`); no piece of the key ever prints.
     public func selectedProjectLabel(in options: [ThreadProjectOption]) -> String? {
         guard let key = scopedProjectKey(in: options) else { return nil }
-        return options.first(where: { $0.key == key })?.label
+        return options.first(where: { $0.key == key })?.displayLabel
     }
 
     // MARK: Search (RN ThreadsTabHeader.tsx:40-118)

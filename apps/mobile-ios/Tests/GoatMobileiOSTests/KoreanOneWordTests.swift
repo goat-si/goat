@@ -75,9 +75,9 @@ final class KoreanOneWordTests: XCTestCase {
         func row(_ title: String, _ kind: WorkspaceCommandPaletteItem.Kind) -> WorkspaceCommandPaletteItem {
             WorkspaceCommandPaletteItem(id: title, kind: kind, title: title, symbol: "circle", action: .settingsTab)
         }
-        let items = [row("프로젝트를 골라 새 대화", .action), row("새 스레드 이름 고치기", .thread), row("사용량", .action)]
-        XCTAssertEqual(Set(WorkspaceCommandPalette.results(items, query: "새 스레드").map(\.title)), ["프로젝트를 골라 새 대화", "새 스레드 이름 고치기"])
-        XCTAssertEqual(WorkspaceCommandPalette.results(items, query: "> 새 채팅").map(\.title), ["프로젝트를 골라 새 대화"])
+        let items = [row("새 대화를 시작할 프로젝트 선택…", .action), row("새 스레드 이름 고치기", .thread), row("사용량", .action)]
+        XCTAssertEqual(Set(WorkspaceCommandPalette.results(items, query: "새 스레드").map(\.title)), ["새 대화를 시작할 프로젝트 선택…", "새 스레드 이름 고치기"])
+        XCTAssertEqual(WorkspaceCommandPalette.results(items, query: "> 새 채팅").map(\.title), ["새 대화를 시작할 프로젝트 선택…"])
 
         let sections = SettingsHubModel.sections(SettingsHubInput(machines: [], capabilities: .notExposed), locale: ko)
         for query in ["머신", "기기"] {

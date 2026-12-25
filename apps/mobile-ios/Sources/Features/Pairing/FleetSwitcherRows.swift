@@ -213,13 +213,13 @@ public enum OfflineHubRecoveryCopy {
         case .offline:
             return pair(
                 en: "\(offlineHubLabel) is offline. This phone moves back to it automatically when it returns.",
-                ko: "\(offlineHubLabel)이(가) 오프라인이에요. 다시 연결되면 이 휴대폰이 자동으로 돌아가요.",
+                ko: "\(offlineHubLabel)이(가) 오프라인이에요. 다시 연결되면 이 앱이 그 기기로 자동으로 돌아가요.",
                 locale: locale
             )
         case .checking:
             return pair(
                 en: "Checking whether \(offlineHubLabel) is back. This phone moves back to it automatically.",
-                ko: "\(offlineHubLabel)이(가) 돌아왔는지 확인하고 있어요. 이 휴대폰이 자동으로 돌아가요.",
+                ko: "\(offlineHubLabel)이(가) 돌아왔는지 확인하고 있어요. 이 앱이 그 기기로 자동으로 돌아가요.",
                 locale: locale
             )
         case .back:
@@ -255,7 +255,7 @@ public enum OfflineHubRecoveryCopy {
     ) -> String {
         let base = pair(
             en: "Make \(standbyLabel) your primary Hub? \(offlineHubLabel) stays saved on this phone and will reconnect automatically when it returns.",
-            ko: "\(standbyLabel)을(를) 기본 허브로 설정할까요? \(offlineHubLabel)은(는) 이 휴대폰에 그대로 유지되며 돌아오면 자동으로 다시 연결돼요.",
+            ko: "\(standbyLabel)을(를) 기본 허브로 설정할까요? \(offlineHubLabel)은(는) 이 앱에 그대로 유지되며 돌아오면 자동으로 다시 연결돼요.",
             locale: locale
         )
         guard isSleepProne else { return base }

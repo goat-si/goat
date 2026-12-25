@@ -16829,7 +16829,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "프로젝트를 골라 새 대화"
+            "value" : "새 대화를 시작할 프로젝트 선택…"
           }
         },
         "pt-BR" : {
@@ -122570,7 +122570,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 기기에는 제어 권한이 없어요."
+            "value" : "이 앱에는 제어 권한이 없어요."
           }
         },
         "pt-BR" : {
@@ -122747,7 +122747,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 기기에서는 라이브 화면을 제어할 수 없어요."
+            "value" : "이 앱에서는 라이브 화면을 제어할 수 없어요."
           }
         },
         "pt-BR" : {
@@ -124163,7 +124163,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 기기에는 라이브 화면을 볼 권한이 없어요."
+            "value" : "이 앱에는 라이브 화면을 볼 권한이 없어요."
           }
         },
         "pt-BR" : {
@@ -138228,7 +138228,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "다른 컴퓨터 연결"
+            "value" : "다른 기기 연결"
           }
         },
         "pt-BR" : {
@@ -138346,7 +138346,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "새 기기가 연결되면 현재 기기는 이 휴대폰에서 제거됩니다."
+            "value" : "새 기기가 연결되면 현재 기기는 이 앱에서 제거됩니다."
           }
         },
         "pt-BR" : {
@@ -145724,7 +145724,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 휴대폰에서 제거할까요?"
+            "value" : "이 앱에서 제거할까요?"
           }
         },
         "pt-BR" : {
@@ -145783,7 +145783,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 휴대폰에서 %1$@ 및 캐시된 스레드를 지웁니다. 저장해 두려면 제거하지 말고 꺼 두세요."
+            "value" : "이 앱에서 %1$@ 및 캐시된 스레드를 지웁니다. 저장해 두려면 제거하지 말고 꺼 두세요."
           }
         },
         "pt-BR" : {
@@ -146196,7 +146196,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 환경은 더 이상 이 기기에 저장되어 있지 않습니다."
+            "value" : "이 환경은 더 이상 이 앱에 저장되어 있지 않습니다."
           }
         },
         "pt-BR" : {
@@ -146787,7 +146787,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "기본 컴퓨터"
+            "value" : "기본 기기"
           }
         },
         "pt-BR" : {
@@ -146905,7 +146905,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@(이 컴퓨터)"
+            "value" : "%1$@(연결된 기기)"
           }
         },
         "pt-BR" : {
@@ -147495,7 +147495,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "기본 컴퓨터를 선택하려면 %1$@을(를) 업데이트하세요."
+            "value" : "기본 기기를 선택하려면 %1$@을(를) 업데이트하세요."
           }
         },
         "pt-BR" : {
@@ -205145,6 +205145,126 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有项目"
+          }
+        }
+      }
+    },
+    "source:What should we work on?" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Woran sollen wir arbeiten?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What should we work on?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿En qué trabajamos?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur quoi devons-nous travailler ?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "何に取り組みましょうか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "무엇을 작업할까요?"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No que vamos trabalhar?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Над чем поработаем?"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我们要做什么？"
+          }
+        }
+      }
+    },
+    "source:on %1$@" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "auf %1$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "on %1$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "en %1$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sur %1$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ で"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@에서"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "em %1$@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "на %1$@"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 %1$@ 上"
           }
         }
       }
