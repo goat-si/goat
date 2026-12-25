@@ -150,11 +150,16 @@ pub async fn eligible(
             return (Vec::new(), notes);
         }
     };
-    let mut args = vec!["check-ignore".to_owned(), "--".to_owned()];
-    args.extend(folders.iter().map(|f| format!("{f}/")));
+    // NUL-separated both ways: in lines git quotes a name that is not ASCII.
+    let args = ["check-ignore", "-z", "--stdin"];
+    let names: String = folders.iter().map(|f| format!("{f}/\0")).collect();
+    let asked = GitOptions {
+        stdin: Some(names),
+        ..opts()
+    };
     // check-ignore exits 0 when some path is ignored, 1 when none is, 128 on an error.
     let ignored = match git
-        .run("worktree.buildArtifacts", worktree, &args, opts())
+        .run("worktree.buildArtifacts", worktree, &args, asked)
         .await
     {
         Ok(out) if out.exit_code == Some(0) || out.exit_code == Some(1) => out.stdout,
@@ -166,7 +171,10 @@ pub async fn eligible(
             return (Vec::new(), notes);
         }
     };
-    let ignored: Vec<&str> = ignored.lines().map(|l| l.trim_end_matches('/')).collect();
+    let ignored: Vec<&str> = ignored
+        .split('\0')
+        .map(|l| l.trim_end_matches('/'))
+        .collect();
     let mut ok = Vec::new();
     let mut notes = Vec::new();
     for folder in folders {

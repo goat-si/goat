@@ -6,7 +6,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import org.json.JSONObject
+import si.goat.mobile.R
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.secrets.SecretAnswerPath
@@ -93,7 +95,7 @@ fun ThreadSecretRequestCard(
             SecretRequestKey.of(request.environmentId, request.threadId, request.requestId)
         },
         kind = request.kind,
-        request = SecretRequestDescription(request.label, request.reason, request.placeholder, request.providers),
+        request = SecretRequestDescription(if (request.label == "Secret requested") stringResource(R.string.b33_secret_requested) else request.label, request.reason, request.placeholder, request.providers),
         canRespond = request.responseCapability == RequestResponseCapability.LIVE,
         canOperateThread = canOperateThread,
         responding = responding,

@@ -1,0 +1,16 @@
+{
+  "artifactAi.allow": "Allow",
+  "artifactAi.ask": "This page wants to use AI. Model: {model}",
+  "artifactAi.askNote": "The page's text goes to the model on your account, up to {count} calls a day. The model can't use tools or read your files.",
+  "artifactAi.changed": "The page changed since you allowed AI.",
+  "artifactAi.decline": "Not now",
+  "artifactAi.failed": "Couldn't change the AI setting.",
+  "artifactAi.off": "This page can use AI. Model: {model}",
+  "artifactAi.on": "AI is on. Model: {model}. Calls left today: {count}",
+  "artifactAi.pause": "Pause for all artifacts",
+  "artifactAi.paused": "AI is paused for all artifacts.",
+  "artifactAi.resume": "Resume",
+  "artifactAi.stop": "Turn off",
+  "artifactAi.unavailable": "This page can use AI, but no model on this machine is ready for it.",
+  "artifactAi.workspaceData": "This page may hold Google Workspace data that the AI model on this machine isn't allowed to receive."
+}

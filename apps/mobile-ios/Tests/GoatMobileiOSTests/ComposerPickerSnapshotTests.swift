@@ -146,7 +146,8 @@ final class ComposerPickerSnapshotTests: XCTestCase {
                                     config: ComposerConfiguration(modelID: "gpt-6-3-astra", modelLabel: "GPT-6.3 Astra", effort: .high),
                                     supportsEffort: true,
                                     providerLabel: "OpenAI"
-                                )
+                                ),
+                                isExpanded: true
                             )
                             ComposerRailPhraseView(
                                 phrase: ComposerRailPhrase(
@@ -173,14 +174,16 @@ final class ComposerPickerSnapshotTests: XCTestCase {
                                     ],
                                     supportsEffort: true,
                                     providerLabel: "OpenAI"
-                                )
+                                ),
+                                isExpanded: true
                             )
                             ComposerRailPhraseView(
                                 phrase: ComposerRailPhrase(
                                     config: ComposerConfiguration(modelID: "claude-haiku-4-5", modelLabel: "Claude Haiku 4.5"),
                                     supportsEffort: false,
                                     providerLabel: "Anthropic"
-                                )
+                                ),
+                                isExpanded: true
                             )
                         }
                         .padding(.horizontal, 12)

@@ -9,6 +9,10 @@ pub enum PrRead {
     ViewedFiles(goat2_contracts::PullRequestRef),
     CheckLog(goat2_contracts::PullRequestRef, String),
     WorkflowRuns(goat2_contracts::PullRequestRef, Option<u64>, bool),
+    BuildArtifacts(
+        goat2_contracts::PullRequestRef,
+        goat2_contracts::PullRequestArtifactQuery,
+    ),
     Deployments(goat2_contracts::PullRequestRef),
     Diff(goat2_contracts::PullRequestDiffArgs),
     Contents(goat2_contracts::PullRequestDiffFileContentsArgs),
@@ -82,6 +86,7 @@ pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
             pull_request,
             run_id,
             include_workflows,
+            artifacts,
             thread_id,
             ..
         } => (
@@ -89,7 +94,12 @@ pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
             client_request_id,
             cwd,
             thread_id,
-            PrRead::WorkflowRuns(pull_request, run_id, include_workflows.unwrap_or(false)),
+            match artifacts {
+                Some(query) => PrRead::BuildArtifacts(pull_request, query),
+                None => {
+                    PrRead::WorkflowRuns(pull_request, run_id, include_workflows.unwrap_or(false))
+                }
+            },
         ),
         ClientFrame::PullRequestCheckLog {
             req_id,
@@ -159,6 +169,8 @@ pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
             path,
             revision,
             merge_proof,
+            patches_deferred,
+            paths,
             ..
         } => (
             req_id,
@@ -172,6 +184,8 @@ pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
                 path,
                 revision,
                 merge_proof,
+                patches_deferred,
+                paths,
             }),
         ),
         ClientFrame::PullRequestDiffFileContents {
@@ -259,6 +273,14 @@ pub async fn execute(
             result.pull_request_workflow_runs = Some(Box::new(
                 forge
                     .pull_request_workflow_runs(cwd, reference, run_id, include_workflows)
+                    .await
+                    .map_err(map_forge_error)?,
+            ));
+        }
+        PrRead::BuildArtifacts(reference, query) => {
+            result.pull_request_workflow_runs = Some(Box::new(
+                forge
+                    .pull_request_build_artifacts(cwd, reference, query)
                     .await
                     .map_err(map_forge_error)?,
             ));

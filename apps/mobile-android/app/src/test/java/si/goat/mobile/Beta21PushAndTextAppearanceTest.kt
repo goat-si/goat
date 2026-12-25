@@ -110,7 +110,10 @@ class Beta21PushAndTextAppearanceTest {
         assertEquals(setOf("env/a", "env/b", "env/c"), tags())
         val ask = manager.activeNotifications.single { it.tag == "env/a" }.notification
         assertEquals("req-a", ask.extras.getString("goat.request"))
-        assertEquals(listOf("Reply", "Approve", "Deny"), ask.actions.map { it.title.toString() })
+        assertTrue("A question here can also be a decision or a newer kind, so it opens the app", ask.actions.isNullOrEmpty())
+        poster.onAttention("env", attention(event("d", 4, "approval", request = "req-d")), safe)
+        val approval = manager.activeNotifications.single { it.tag == "env/d" }.notification
+        assertEquals(listOf("Approve", "Deny"), approval.actions.map { it.title.toString() })
     }
 
     @Test

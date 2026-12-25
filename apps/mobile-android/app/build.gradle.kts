@@ -217,6 +217,7 @@ val wave21RequiredUniFfiExports = listOf(
     "func_approval_phone_bind_session_v1_transcript",
     "func_approval_temp_web_grant_v1_transcript",
     "func_classify_approval_qr_payload",
+    "func_composer_rank_slash_menu",
     "func_composer_rank_trigger_candidates",
     "func_composer_score_trigger_fields",
     "func_composer_serialize_app_link",
@@ -954,8 +955,9 @@ val hasCliTestFilter = gradle.startParameter.taskRequests.any { req ->
 val isolatedComposeUnitTestVariants = listOf("PreviewDebug", "DevDebug", "DevCutoverDebug", "ProductionDebug")
 
 tasks.withType<Test>().configureEach {
-    // 2,200+ Robolectric tests across SDK 34/35 exceed Gradle's default 512 MB test worker heap.
-    maxHeapSize = "2g"
+    // 5,600+ Robolectric tests share this JVM. Each of the 31 values of instrumentedPackages loads the app's classes once more, and they
+    // stay. With 2 GB the JVM did nothing but collect garbage near the end, and tests that wait in real time failed.
+    maxHeapSize = "3g"
     if (name == "testPreviewDebugUnitTest") {
         contactSheetTestPatterns.forEach { filter.excludeTestsMatching(it) }
     }

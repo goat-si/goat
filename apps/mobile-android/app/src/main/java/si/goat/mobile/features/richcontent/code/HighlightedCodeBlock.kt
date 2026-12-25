@@ -30,6 +30,7 @@ import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.selection.asSelectionBlock
 
 private val CodePadding = 12.dp
 
@@ -80,7 +81,8 @@ fun HighlightedCodeBlock(
             enabled = highlightable,
         )
     }
-    val highlighted = cachedHighlighted ?: asyncHighlighted ?: plainFallback
+    val shown = cachedHighlighted ?: asyncHighlighted ?: plainFallback
+    val highlighted = remember(shown) { shown.asSelectionBlock() }
     val insideSelection = LocalInsideSelectionContainer.current
 
     CodeBlockFrame(

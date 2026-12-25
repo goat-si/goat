@@ -41,7 +41,6 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -115,26 +114,21 @@ fun MediaStudioDestination(
         mediaCallsFor(coreClient, route.environmentId, fleetTransportEnvId, relayedNotice.orEmpty())
     }
 
-    val scope = rememberCoroutineScope()
-    val controller = remember(route.environmentId, routedHostCalls) {
-        MediaStudioController(
-            environmentId = route.environmentId,
-            hostCalls = routedHostCalls,
-            scope = scope,
-        )
+    val hostScopeTag = remember(coreClient) {
+        if (LiveHostRuntimeRegistry.reachesLiveHosts(coreClient)) "live"
+        else "client@${System.identityHashCode(coreClient)}"
     }
-    DisposableEffect(controller) {
-        onDispose { controller.dispose() }
+    // The session outlives this screen, so leaving it cancels no picture or video that is being made.
+    val session = remember(route.environmentId, routedHostCalls, hostScopeTag) {
+        MediaStudioSessions.open(hostScopeTag, route.environmentId, routedHostCalls)
     }
+    val controller = session.controller
+    LaunchedEffect(session) { if (session.isKept) controller.reopen() }
 
     val appContext = LocalContext.current.applicationContext
     remember(appContext) {
         UnifiedMediaCache.initCacheDir(appContext.cacheDir)
         true
-    }
-    val hostScopeTag = remember(coreClient) {
-        if (LiveHostRuntimeRegistry.reachesLiveHosts(coreClient)) "live"
-        else "client@${System.identityHashCode(coreClient)}"
     }
     val loadBitmap: suspend (String, Int) -> ImageBitmap? = remember(route.environmentId, routedHostCalls, hostScopeTag) {
         { path, targetWidthPx ->

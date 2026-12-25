@@ -52,6 +52,12 @@ pub trait WorktreeRuntimePort: Send + Sync + 'static {
 
     fn cleanup_start_schedule(&self, host: &Host);
 
+    async fn clean_build_outputs(
+        &self,
+        host: &Host,
+        dry_run: bool,
+    ) -> Result<goat2_contracts::BuildOutputCleanup, String>;
+
     fn handoff_check_interrupt(
         &self,
         data_dir: &Path,

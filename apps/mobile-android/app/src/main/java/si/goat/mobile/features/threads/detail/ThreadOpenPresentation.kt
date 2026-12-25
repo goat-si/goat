@@ -14,6 +14,7 @@ import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.transport.LiveFastRecovery
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 
 /** The connection to the computer that runs the thread. */
@@ -47,7 +48,7 @@ internal data class ThreadOpenSignals(
 internal object ThreadOpenTiming {
     const val SKELETON_MS = 150L
     const val SYNCING_MS = 800L
-    const val SLOW_MS = 4_000L
+    const val SLOW_MS = LiveFastRecovery.SLOW_MS
     const val OFFLINE_MS = 5_000L
     const val MIN_LABEL_MS = 600L
 }

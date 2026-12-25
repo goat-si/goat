@@ -540,6 +540,11 @@ pub(super) fn parse_usage_window(raw: &str, json: bool) -> Result<UsageLedgerWin
 }
 
 pub(super) fn parse_usage(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    if let Some((head, rest)) = args.split_first()
+        && head == "receipt"
+    {
+        return parse_receipt(rest, json);
+    }
     let mut window = UsageLedgerWindow::Today;
     let mut refresh = false;
     let mut idx = 0;

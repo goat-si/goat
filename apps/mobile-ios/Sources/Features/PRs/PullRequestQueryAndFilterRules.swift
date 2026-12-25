@@ -530,7 +530,7 @@ public final class PullRequestDiffTargetSeeker {
             if let notice = page.truncationNotice, !notice.isEmpty { truncationNotice = notice }
             return true
         } catch {
-            moreError = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: "Could not load more files.")
+            moreError = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: GoatL10n.sourceText("Could not load more files."))
             return false
         }
     }

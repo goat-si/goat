@@ -364,7 +364,7 @@ pub(super) async fn start_fresh(
     .map_err(|e| kept_note(RestoreErrorKind::VerifyFailed, e))?;
 
     if let Some(row) = &snapshot {
-        apply_snapshot_to_worktree(&git, &new_path, &row.snapshot_sha)
+        apply_snapshot_to_worktree(&git, &new_path, &row.snapshot_sha, new_lease.hold())
             .await
             .map_err(|e| kept_note(RestoreErrorKind::GitFailed, e))?;
         verify_restored_worktree(

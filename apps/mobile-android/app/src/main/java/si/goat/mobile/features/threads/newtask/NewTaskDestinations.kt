@@ -237,6 +237,8 @@ internal data class HostDirectoryEntry(
 internal data class HostDirectoryBrowseResult(
     val currentDir: String,
     val entries: List<HostDirectoryEntry>,
+    /** The host left folders out, so this list does not hold them all. */
+    val truncated: Boolean = false,
 )
 
 internal data class HostDirectoryCreatedResult(
@@ -261,36 +263,39 @@ internal suspend fun browseHostDirectory(
     }
     return when (val res = rpc.performLiveViewRpc(environmentId, "browse_directory", params, "crq-${UUID.randomUUID()}")) {
         is CoreValueResult.Failure -> res
-        is CoreValueResult.Success -> {
-            val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-            val payload = root.optJSONObject("directoryBrowse")
-                ?: root.optJSONObject("value")?.optJSONObject("directoryBrowse")
-                ?: root
-            val currentDir = payload.optString("parentPath", trimmed).trim().ifEmpty { trimmed }
-            val arr = payload.optJSONArray("entries")
-            val entries = buildList(arr?.length() ?: 0) {
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val entry = arr.optJSONObject(i)
-                        if (entry != null) {
-                            val name = entry.optString("name", "").trim()
-                            val fullPath = entry.optString("fullPath", entry.optString("path", "")).trim()
-                                .ifEmpty { if (name.isNotEmpty()) "${currentDir.trimEnd('/')}/$name" else "" }
-                            if (fullPath.isNotEmpty()) {
-                                add(HostDirectoryEntry(name = name.ifEmpty { fullPath.substringAfterLast('/') }, fullPath = fullPath))
-                            }
-                        } else {
-                            val str = arr.optString(i, "").trim()
-                            if (str.isNotEmpty()) {
-                                add(HostDirectoryEntry(name = str.substringAfterLast('/').ifEmpty { str }, fullPath = str))
-                            }
-                        }
+        is CoreValueResult.Success -> CoreValueResult.Success(parseDirectoryBrowse(res.value, trimmed))
+    }
+}
+
+/** Reads a `directoryBrowse` answer. The folder is [asked] when the answer names none. */
+internal fun parseDirectoryBrowse(raw: String, asked: String): HostDirectoryBrowseResult {
+    val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+    val payload = root.optJSONObject("directoryBrowse")
+        ?: root.optJSONObject("value")?.optJSONObject("directoryBrowse")
+        ?: root
+    val currentDir = payload.optString("parentPath", asked).trim().ifEmpty { asked }
+    val arr = payload.optJSONArray("entries")
+    val entries = buildList(arr?.length() ?: 0) {
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val entry = arr.optJSONObject(i)
+                if (entry != null) {
+                    val name = entry.optString("name", "").trim()
+                    val fullPath = entry.optString("fullPath", entry.optString("path", "")).trim()
+                        .ifEmpty { if (name.isNotEmpty()) "${currentDir.trimEnd('/')}/$name" else "" }
+                    if (fullPath.isNotEmpty()) {
+                        add(HostDirectoryEntry(name = name.ifEmpty { fullPath.substringAfterLast('/') }, fullPath = fullPath))
+                    }
+                } else {
+                    val str = arr.optString(i, "").trim()
+                    if (str.isNotEmpty()) {
+                        add(HostDirectoryEntry(name = str.substringAfterLast('/').ifEmpty { str }, fullPath = str))
                     }
                 }
             }
-            CoreValueResult.Success(HostDirectoryBrowseResult(currentDir = currentDir, entries = entries))
         }
     }
+    return HostDirectoryBrowseResult(currentDir = currentDir, entries = entries, truncated = payload.optBoolean("truncated", false))
 }
 
 /**

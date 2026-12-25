@@ -85,6 +85,7 @@ extension LiveVoiceV2SessionController {
         rtcTask = nil
         rtc?.stop()
         rtc = nil
+        interruptedAt = nil
         isProviderChannelOpen = false
     }
 
@@ -105,6 +106,10 @@ extension LiveVoiceV2SessionController {
         case .level(let level):
             audioLevel = isMicrophoneClosed ? 0 : level
             audioLevels = VoiceInputMetering.appendNormalizedLevel(audioLevel, to: audioLevels)
+        case .interrupted(let isInterrupted):
+            guard isInterrupted != isMicrophoneInterrupted else { return }
+            interruptedAt = isInterrupted ? .now : nil
+            await applyMicrophone()
         case .failed(let cause):
             // A connection that worked and went away gets one new try. A microphone the system took is final.
             if call.isConnected, cause == nil { return scheduleUnexpectedSocketDrop(token: token) }
@@ -236,8 +241,10 @@ extension LiveVoiceV2SessionController {
                     await replySpeaker.speak(spoken)
                 }
             }
+        } catch is CancellationError {
+            // A read that was given up is no reason to keep the microphone closed. An ended call stops at the next line.
         } catch {
-            guard !(error is CancellationError), isCurrent(token) else { return }
+            guard isCurrent(token) else { return }
             let isOffline = if case GoatCoreError.environmentOffline = error { true } else { error as? LiveVoiceV2Error == .environmentOffline }
             await failSession(cause: isOffline ? .hostOffline : .disconnected, detail: error.localizedDescription, token: token)
             return

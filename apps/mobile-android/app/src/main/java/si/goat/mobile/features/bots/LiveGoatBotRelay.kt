@@ -35,11 +35,13 @@ internal object LiveGoatBotRelay {
         if (!route.isRemoteHub) return runtime.subscribeForScreen(HostScopedThreadId(transport, rawThreadId), loadInitialPage = false)
         val hub = route.effectiveEnvId ?: return
         val scoped = HostScopedThreadId(hub, rawThreadId)
-        val ownScope = "bot-thread:${scoped.compositeId}"
+        val ownScope = "${LiveGoatCoreClientRuntime.BOT_THREAD_SCOPE}${scoped.compositeId}"
         val reachedThrough = runtime.resolveTransportAndMachine(hub).first
         if (reachedThrough == null || !runtime.isDirectlyConnected(reachedThrough)) {
             if (unlisted.put(scoped.compositeId, socketId) == socketId) return
             val params = JSONObject().put("threadId", rawThreadId).withRoute(route, runtime, includeExpectedPoolOwner = false)
+            // The computer sends its newest lines and does not say what it left out.
+            runtime.frames.coverage.subscribes(scoped.compositeId, hasCursor = false)
             runtime.subscribeOnHost(ownScope, transport, LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD, params)
             return
         }

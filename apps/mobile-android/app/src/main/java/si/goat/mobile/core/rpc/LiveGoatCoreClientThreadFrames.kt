@@ -312,7 +312,7 @@ internal class LiveGoatCoreClientThreadFrames(
                 runBoundaries = emptyList(),
                 pendingResends = emptyList(),
                 pendingApprovals = emptyList(),
-                pendingUserInputs = emptyList(),
+                pendingUserInputs = emptyList(), gaps = emptyList(),
                 hasLoadedHistory = false,
                 hasMoreHistory = false,
                 oldestSeq = null,
@@ -324,6 +324,15 @@ internal class LiveGoatCoreClientThreadFrames(
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
             environmentId = environmentId, threadId = scopedId, eventKind = "reset", isStreaming = false, nowMs = clockMs(),
         )
+    }
+
+    /** The replay is over: what it was to bring is here, except for the lines the computer says it left out. */
+    fun noteReplayGap(scopedId: String, closed: LiveThreadCoverage.Hole?, left: ThreadReplayGap?) {
+        if (closed == null && left == null) return
+        threadFlows[scopedId]?.update { shown ->
+            val gaps = if (closed == null) shown?.gaps else shown?.gaps?.without(closed.after + 1, closed.before - 1)
+            shown?.copy(gaps = if (left == null) gaps.orEmpty() else gaps.orEmpty().withGap(left.fromSeq - 1, left.toSeq + 1))
+        }
     }
 
     fun handleThreadCaughtUp(
@@ -427,6 +436,7 @@ internal class LiveGoatCoreClientThreadFrames(
         val written = live.logHolds(scopedId, past.items)
         threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }.update { current ->
             (current ?: defaultThreadSnapshot(scopedId)).forNewLog().withoutRows(written).withHistory(past.items, past.runBoundaries, known, hasOlder)
+                .let { if (minAppliedSeq == null) it else it.copy(gaps = it.gaps.without(minAppliedSeq, past.maxSeq)) }
         }
         if (reqId.isNotEmpty()) pendingBackfillWaiters.remove(reqId)?.deferred?.complete(minAppliedSeq)
     }

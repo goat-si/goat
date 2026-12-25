@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_l6_discard_title">¿Descartar los cambios?</string>
+    <string name="b33_l6_discard_message">Lo que escribiste aquí no se ha guardado y se perderá.</string>
+    <string name="b33_l6_discard_keep">Seguir editando</string>
+    <string name="b33_l6_discard">Descartar</string>
+</resources>

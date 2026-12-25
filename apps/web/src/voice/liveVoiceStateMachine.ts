@@ -114,7 +114,8 @@ export function formatLiveVoiceElapsed(startedAtMs: number | null, nowMs = Date.
 
 export interface HeldWorkAnnouncement {
   readonly id: string;
-  readonly summary: string;
+  /** The words, or how to find them when they are said: what a call may quote can change while they wait. */
+  readonly summary: string | (() => string);
   readonly threadId?: string | undefined;
   readonly createdAtMs: number;
 }
@@ -181,7 +182,7 @@ export class LiveVoiceHeldWorkQueue {
 export const LIVE_VOICE_SHORTCUTS = Object.freeze({ mute: "Alt+M", stopSpeaking: "Alt+.", type: "Alt+T", collapse: "Esc" });
 
 export interface HeldWorkNotifier {
-  readonly enqueue: (id: string, summary: string) => void;
+  readonly enqueue: (id: string, summary: string | (() => string)) => void;
   /** Announces the next held notice when the line is quiet. */
   readonly flushIfQuiet: () => void;
   /** The reply that carried a notice finished. */
@@ -204,7 +205,7 @@ export function createHeldWorkNotifier(deps: {
     const next = queue.takeWhenLineIdle(deps.micQuietMs(), true);
     if (!next) return;
     startedAtMs = Date.now();
-    deps.announce(next.summary);
+    deps.announce(typeof next.summary === "string" ? next.summary : next.summary());
   };
   return {
     enqueue(id, summary) {
@@ -273,6 +274,7 @@ export const LIVE_VOICE_IDLE_SNAPSHOT: LiveVoiceUiSnapshot = Object.freeze({
   limitAtMs: null,
   targetMode: "follow",
   replyPaused: false,
+  linkedChatsAllowed: false,
   phase: null,
   noticeCause: null,
   typing: false,

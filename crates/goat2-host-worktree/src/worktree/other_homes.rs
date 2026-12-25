@@ -206,18 +206,39 @@ fn read_goat2_home(home: &Path, out: &mut OtherHomeBindings) {
             }
         };
         match serde_json::from_slice::<serde_json::Value>(&bytes) {
-            Ok(value) => {
-                if let Some(path) = value
-                    .get("workspace")
-                    .and_then(|w| w.get("worktreePath"))
-                    .and_then(serde_json::Value::as_str)
-                {
-                    out.bind(path);
-                }
-            }
+            Ok(value) => match card_folder(&value) {
+                Ok(Some(path)) => out.bind(path),
+                Ok(None) => {}
+                Err(UnknownCard) => out.unreadable.push(card),
+            },
             Err(_) => out.unreadable.push(card),
         }
     }
+}
+
+/// A thread's card in a shape this version does not know.
+struct UnknownCard;
+
+/// The folder a thread's card names, as this host matches its own threads: the worktree, else the
+/// folder it works in. The store writes {"v", "card", "fold"}; a bare card is an older file.
+fn card_folder(value: &serde_json::Value) -> Result<Option<&str>, UnknownCard> {
+    use serde_json::Value;
+    let fields = match (value.get("card"), value.get("v")) {
+        (Some(card), _) => card,
+        (None, Some(_)) => return Err(UnknownCard),
+        (None, None) => value,
+    };
+    let workspace = match fields.as_object().ok_or(UnknownCard)?.get("workspace") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(workspace) => workspace.as_object().ok_or(UnknownCard)?,
+    };
+    let folder = |key| match workspace.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(path)) => Ok(Some(path.as_str())),
+        Some(_) => Err(UnknownCard),
+    };
+    let (worktree, root) = (folder("worktreePath")?, folder("root")?);
+    Ok(worktree.or(root))
 }
 
 fn read_goat1_database(file: &Path, out: &mut OtherHomeBindings) {
@@ -288,6 +309,48 @@ mod tests {
             read(&own).reason(&wt).as_deref(),
             Some("another GOAT app on this machine uses this worktree")
         );
+    }
+
+    #[test]
+    fn a_card_as_the_thread_store_writes_it_binds_its_worktree() {
+        let (dir, own, wt) = home();
+        let thread = dir.path().join(".goat2-dev/threads/thr_1");
+        std::fs::create_dir_all(&thread).unwrap();
+        std::fs::write(
+            thread.join("card.json"),
+            serde_json::json!({"v": 1, "card": {"workspace": {"worktreePath": wt}}, "fold": {}})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            read(&own).reason(&wt).as_deref(),
+            Some("another GOAT app on this machine uses this worktree")
+        );
+        // A thread that only names the folder it works in.
+        let write = |card: serde_json::Value| {
+            std::fs::write(thread.join("card.json"), card.to_string()).unwrap();
+            read(&own).reason(&wt)
+        };
+        let root = serde_json::json!({"root": wt.join("sub"), "worktreePath": null});
+        let found = write(serde_json::json!({"v": 1, "card": {"workspace": root}}));
+        assert_eq!(
+            found.as_deref(),
+            Some("another GOAT app on this machine uses this worktree")
+        );
+        assert_eq!(write(serde_json::json!({"v": 1, "card": {}})), None);
+        // A shape nobody knows says nothing, so every worktree stays.
+        for odd in [
+            serde_json::json!({"v": 9, "card": null}),
+            serde_json::json!([]),
+            serde_json::json!({"v": 9, "thread": {"workspace": {"root": "/x"}}}),
+            serde_json::json!({"v": 9, "card": {"workspace": "/x"}}),
+            serde_json::json!({"v": 9, "card": {"workspace": {"worktreePath": {"path": "/x"}}}}),
+        ] {
+            assert_eq!(
+                write(odd).as_deref(),
+                Some("another GOAT app's data on this machine could not be checked")
+            );
+        }
     }
 
     #[test]

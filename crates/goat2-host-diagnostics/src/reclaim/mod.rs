@@ -28,6 +28,7 @@ mod refs;
 mod schedule;
 mod tree;
 
+pub use in_use::{Holder, holder_within, holders};
 pub use schedule::{Gate, spawn};
 
 use tree::{NotRemoved, Reads, Tree};

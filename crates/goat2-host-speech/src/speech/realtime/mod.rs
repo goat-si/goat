@@ -885,6 +885,15 @@ impl LiveVoiceManager {
             return Err(LiveVoiceError::ShuttingDown);
         }
         self.spawn_attach_reaper(&session);
+        let linked_chats_allowed = match req.transport {
+            // The host checks each text the page writes for Codex again.
+            LiveVoiceTransportKind::CodexWebrtcV3Byos => {
+                (speech.live_action_port()).is_some_and(|port| port.may_quote_linked_chats("codex"))
+            }
+            _ => page_call
+                .as_ref()
+                .is_some_and(page_text::PageCall::linked_chats_allowed),
+        };
         if let Some(call) = page_call {
             self.end_when_refused(call, &session);
         }
@@ -901,6 +910,7 @@ impl LiveVoiceManager {
             voices,
             auth_policy,
             consumer_oauth_proxying_allowed: CONSUMER_OAUTH_PROXYING_ALLOWED,
+            linked_chats_allowed,
         })
     }
 

@@ -180,7 +180,8 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
             .put("machine", JSONObject().put("nodeId", REMOTE).put("name", "macmini"))
 
         fun start(
-            scope: TestScope, scopes: List<String> = listOf("orchestration:read", "orchestration:operate"), pairsMacmini: Boolean = false, hello: JSONObject.() -> Unit = {},
+            scope: TestScope, scopes: List<String> = listOf("orchestration:read", "orchestration:operate"), pairsMacmini: Boolean = false, saysHello: Boolean = true,
+            hello: JSONObject.() -> Unit = {},
         ): Beta26Computer {
             fun paired(env: String, label: String, node: String) = JSONObject().put("environmentId", env).put("label", label).put("nodeId", node)
                 .put("remoteNoisePubB64", "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=").put("deviceId", "phone-1")
@@ -210,6 +211,7 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
             )
             scope.runCurrent()
             pc.connect(ENV)
+            if (!saysHello) return pc
             pc.hello(scopes, hello)
             pc.relaysMacmini()
             pc.showBot()

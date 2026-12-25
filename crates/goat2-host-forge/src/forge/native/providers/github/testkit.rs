@@ -13,7 +13,9 @@ use serde_json::Value;
 use super::backend::GitHubBackend;
 use crate::forge::credentials::{CredentialIdentity, CredentialMetadata, CredentialSnapshot};
 use crate::forge::native::ForgeHttpConfig;
-use crate::forge::native::replay::{ContractFixture, ReceivedRequest, run_contract};
+use crate::forge::native::replay::{
+    ContractFixture, Exchange, ReceivedRequest, ReplayServer, run_contract,
+};
 use crate::forge::{DispatchFence, State};
 use crate::secrets::SecretValue;
 
@@ -164,4 +166,24 @@ pub(crate) fn fixtures(folder: &str) -> Vec<String> {
         .collect();
     files.sort();
     files
+}
+
+/// Run one RPC against the given upstream exchanges, all of which it must use.
+pub(crate) async fn exchange(
+    method: &'static str,
+    params: Value,
+    exchanges: Vec<Exchange>,
+) -> Result<Value, crate::forge::ForgeError> {
+    let server = ReplayServer::start(exchanges, TOKEN).await;
+    let backend = backend(server.origin(), Some(GH_VERSION));
+    let cx = backend.test_context(
+        &identity("github.com", "octocat"),
+        &SecretValue::new(TOKEN),
+        "github.com",
+    )?;
+    let result = GitHubBackend::call(cx, method, params).await;
+    if let Err(problem) = server.finish() {
+        panic!("{problem} (answer: {result:?})");
+    }
+    result
 }

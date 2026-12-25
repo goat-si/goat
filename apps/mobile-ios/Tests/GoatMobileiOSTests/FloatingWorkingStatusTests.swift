@@ -66,7 +66,6 @@ final class FloatingWorkingStatusTests: XCTestCase {
         var input = FloatingWorkingStatusInput()
         input.availableWidth = 390
         input.agentsLabel = "1/1"
-        input.queuedCount = 1
         XCTAssertTrue(FloatingWorkingStatus.canFitBackground(input))
         input.availableWidth = 260
         input.showScrollToEnd = true

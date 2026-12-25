@@ -81,6 +81,8 @@ extension ThreadsViewModel {
             await startThreadOnBranch(row, destinations: destinations)
         case .moveUnderThread:
             threadGroups.parentPickerThread = thread
+        case .moveToProject:
+            threadGroups.projectMoveThread = thread
         case .moveToTopLevel:
             await setThreadParent(thread, to: nil, client: client, refresh: refresh)
         case .setGroupMembership(let groupID, let included):
@@ -266,7 +268,7 @@ extension ThreadsViewModel {
     func beginAction(on threadID: String, _ action: ThreadRowAction) -> UInt64 {
         switch action {
         case .copyThread, .copyThreadID, .rename, .delete, .customSnooze, .arrange, .newThreadOnBranch,
-             .moveUnderThread, .setGroupMembership, .newGroupWithThread, .fork:
+             .moveUnderThread, .moveToProject, .setGroupMembership, .newGroupWithThread, .fork:
             return actionGenerations[threadID, default: 0]
         default:
             let next = actionGenerations[threadID, default: 0] &+ 1

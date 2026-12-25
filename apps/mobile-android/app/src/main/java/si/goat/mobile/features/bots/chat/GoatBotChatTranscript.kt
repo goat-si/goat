@@ -40,8 +40,15 @@ import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.threads.detail.JumpToBottomPill
 import si.goat.mobile.features.threads.detail.ThreadFeedEndFollow
+import si.goat.mobile.features.threads.detail.ThreadOlderHistory
+import si.goat.mobile.features.threads.detail.ThreadOlderHistoryRow
 import si.goat.mobile.features.threads.detail.dismissKeyboardOnTouch
 import si.goat.mobile.features.threads.find.ConversationFindMatch
+
+private const val TRAILING_STEPS_KEY = "goat-bot-steps-trailing"
+private const val STREAMING_TAIL_KEY = "streaming-tail"
+private const val OLDER_FAILED_KEY = "older-history-failed"
+private const val OLDER_LOADING_KEY = "loading-older-history"
 
 private sealed interface TranscriptRenderSlot {
     val key: String
@@ -198,9 +205,21 @@ internal fun GoatBotTranscript(
             entry?.tone == GoatBotBotTone.REPLY
         }
     }
+    val hasTrailingSteps = transcript.showsTaskSteps && transcript.activityPlacement.trailing != null
+    // In the order of the list below.
+    val listKeys = remember(reversedSlots, hasTrailingSteps, transcript.streamingId, transcript.hasStreaming, transcript.olderHistoryFailed, transcript.isLoadingOlderHistory) {
+        buildList(reversedSlots.size + 4) {
+            if (hasTrailingSteps) add(TRAILING_STEPS_KEY)
+            if (transcript.hasStreaming) add(transcript.streamingId ?: STREAMING_TAIL_KEY)
+            reversedSlots.mapTo(this) { it.key }
+            if (transcript.olderHistoryFailed) add(OLDER_FAILED_KEY)
+            if (transcript.isLoadingOlderHistory) add(OLDER_LOADING_KEY)
+        }
+    }
     GoatBotScrollAnchorEffects(
         anchor = anchor,
         list = listState,
+        keys = listKeys,
         tailKey = transcript.streamingId ?: rows.lastOrNull()?.key,
         streamingKey = transcript.streamingId,
         replyIndex = if (replySlot < 0) -1 else replySlot + trailingOffset,
@@ -240,33 +259,7 @@ internal fun GoatBotTranscript(
         }
     }
 
-    var lastRequestedOlderKey by remember { mutableStateOf<String?>(null) }
-    val oldestKey = rows.firstOrNull()?.key
-
-    val nearTop by remember(listState) {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val total = info.totalItemsCount
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            total > 0 && lastVisible >= (total - 2).coerceAtLeast(0) &&
-                (listState.firstVisibleItemIndex > 0 || info.visibleItemsInfo.size >= total)
-        }
-    }
-    LaunchedEffect(nearTop) {
-        if (!nearTop) lastRequestedOlderKey = null
-    }
-    LaunchedEffect(nearTop, transcript.hasMoreHistory, oldestKey) {
-        if (
-            nearTop &&
-            transcript.hasMoreHistory &&
-            !transcript.isLoadingOlderHistory &&
-            oldestKey != null &&
-            oldestKey != lastRequestedOlderKey
-        ) {
-            lastRequestedOlderKey = oldestKey
-            onLoadOlderHistory()
-        }
-    }
+    GoatBotOlderHistoryEffect(listState, transcript, onLoadOlderHistory)
 
     val effectiveFocusedId = focusedFindMatch?.entryId ?: focusedEntryId
     LaunchedEffect(effectiveFocusedId, focusedFindMatch?.occurrence) {
@@ -305,7 +298,7 @@ internal fun GoatBotTranscript(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         ) {
             if (placement.trailing != null) {
-                item(key = "goat-bot-steps-trailing") {
+                item(key = TRAILING_STEPS_KEY) {
                     GoatBotStepsAbove(
                         mark = placement.trailing,
                         conversationKey = conversationKey,
@@ -315,7 +308,7 @@ internal fun GoatBotTranscript(
                 }
             }
             if (transcript.hasStreaming) {
-                item(key = transcript.streamingId ?: "streaming-tail") {
+                item(key = transcript.streamingId ?: STREAMING_TAIL_KEY) {
                     GoatBotStreamingTailRow(
                         streamingFlow = streamingFlow, botName = botName, canAnswer = transcript.canAnswer,
                         bodyState = bodyState, placement = placement, stepsOpenState = stepsOpenState,
@@ -360,7 +353,7 @@ internal fun GoatBotTranscript(
                                         onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
                                         onQuoteMessage = onQuoteMessage, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
                                         replyFold = replyFold,
-                                        isFound = focusedFindMatch?.entryId == row.entry.id,
+                                        isFound = focusedFindMatch?.entryId == row.entry.id, onReadGap = onRefresh,
                                     )
                                 }
                             }
@@ -368,8 +361,11 @@ internal fun GoatBotTranscript(
                     }
                 }
             }
+            if (transcript.olderHistoryFailed) {
+                item(key = OLDER_FAILED_KEY) { ThreadOlderHistoryRow(ThreadOlderHistory.FAILED, onRetry = onLoadOlderHistory) }
+            }
             if (transcript.isLoadingOlderHistory) {
-                item(key = "loading-older-history") {
+                item(key = OLDER_LOADING_KEY) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -408,7 +404,7 @@ internal fun GoatBotTranscript(
 
         if (newBelow.pillCount == 0 && isAwayFromEnd) {
             JumpToBottomPill(
-                onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                onClick = { scope.launch { anchor.goToNewest() } },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(horizontal = 16.dp, vertical = 10.dp),
             )
         }
@@ -417,7 +413,7 @@ internal fun GoatBotTranscript(
                 count = newBelow.pillCount,
                 onJumpToNewest = {
                     newBelow = reduceGoatBotNewBelow(newBelow, GoatBotNewBelowAction.CaughtUp)
-                    scope.launch { listState.animateScrollToItem(0) }
+                    scope.launch { anchor.goToNewest() }
                 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

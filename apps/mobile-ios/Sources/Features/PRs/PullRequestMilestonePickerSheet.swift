@@ -187,7 +187,7 @@ public struct PullRequestMilestonePickerSheet: View {
             hasSearchedRemotely = (search != nil)
         } catch {
             guard gen == loadGeneration, !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 
@@ -201,7 +201,7 @@ public struct PullRequestMilestonePickerSheet: View {
             onUpdated()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 }

@@ -10,7 +10,7 @@ struct ComposerEffortStageView: View {
 
     private var title: String {
         if let previewIndex, state.displayedSliderSteps.indices.contains(previewIndex) {
-            return state.displayedSliderSteps[previewIndex].label
+            return ComposerPickerL10n.hostLabel(state.displayedSliderSteps[previewIndex].label)
         }
         return state.effortTitle
     }
@@ -111,7 +111,7 @@ struct ComposerEffortStageView: View {
                             .frame(width: 36, height: 36)
                     )
                     .contentShape(Rectangle())
-                    .accessibilityLabel(ComposerPickerL10n.speed(state.speedLevel.rawValue.capitalized))
+                    .accessibilityLabel(ComposerPickerL10n.speed(ComposerPickerL10n.hostLabel(state.speedLevel.rawValue.capitalized)))
             }
         } else {
             // Keeps the title centred when the model has no speed choices (PHIL-04).

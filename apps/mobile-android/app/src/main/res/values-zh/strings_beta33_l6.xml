@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_l6_discard_title">放弃更改？</string>
+    <string name="b33_l6_discard_message">你在此处输入的内容尚未保存，将会丢失。</string>
+    <string name="b33_l6_discard_keep">继续编辑</string>
+    <string name="b33_l6_discard">放弃</string>
+</resources>

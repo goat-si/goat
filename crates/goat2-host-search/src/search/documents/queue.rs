@@ -73,6 +73,19 @@ CREATE VIRTUAL TABLE IF NOT EXISTS document_pairs USING fts5(
 CREATE TABLE IF NOT EXISTS document_threads (thread_id TEXT PRIMARY KEY) WITHOUT ROWID;
 ";
 
+/// The text indexes above, which [refill] fills again from `document_text`.
+pub(in crate::search) const TEXT_INDEXES: [&str; 2] = ["document_search", "document_pairs"];
+
+pub(in crate::search) fn refill(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let mut rows =
+        tx.prepare("SELECT rowid, text FROM document_text WHERE indexed = 1 ORDER BY rowid")?;
+    let mut rows = rows.query([])?;
+    while let Some(row) = rows.next()? {
+        index_text(tx, row.get(0)?, &row.get::<_, String>(1)?)?;
+    }
+    Ok(())
+}
+
 /// Empties every table above (a rebuild).
 pub(in crate::search) const CLEAR: &str = "
 INSERT INTO document_search (document_search) VALUES ('delete-all');
@@ -714,9 +727,15 @@ fn insert_piece(tx: &Transaction<'_>, document: i64, row: &Row, piece: &str) -> 
         row.name,
         piece,
     ])?;
+    index_text(tx, rowid, piece)?;
+    Ok(())
+}
+
+/// Puts the text of one `document_text` row in both text indexes.
+fn index_text(tx: &Transaction<'_>, rowid: i64, text: &str) -> rusqlite::Result<()> {
     tx.prepare_cached("INSERT INTO document_search (rowid, text) VALUES (?1, ?2)")?
-        .execute(params![rowid, piece])?;
-    let pairs = rules::pair_terms(piece);
+        .execute(params![rowid, text])?;
+    let pairs = rules::pair_terms(text);
     if !pairs.is_empty() {
         tx.prepare_cached("INSERT INTO document_pairs (rowid, terms) VALUES (?1, ?2)")?
             .execute(params![rowid, pairs])?;

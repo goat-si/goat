@@ -8,6 +8,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.InboxSecretKind
 
@@ -73,6 +74,7 @@ class RemoteVaultTest {
         for ((reason, failure) in listOf(
             "approve_on_vault_host" to RemoteVaultFailure.APPROVE_THERE, "already_answered" to RemoteVaultFailure.REQUEST_CLOSED,
             "peer_unreachable" to RemoteVaultFailure.FAILED, null to RemoteVaultFailure.UNKNOWN,
+            RPC_OUTCOME_UNKNOWN to RemoteVaultFailure.UNKNOWN, "unknown_outcome" to RemoteVaultFailure.UNKNOWN,
         )) {
             response = CoreValueResult.Failure("no", errorCode = reason)
             assertEquals(failure, calls.use(path, "req", expected, RemoteVaultAction.SEND_ONCE))

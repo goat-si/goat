@@ -25,12 +25,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
@@ -149,13 +151,14 @@ fun GoatHeaderMenuButton(
     title: String? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val menu = stringResource(R.string.b25_a4_menu)
     Box(modifier = modifier) {
         GoatHeaderCircleButton(
             icon = icon,
             contentDescription = contentDescription,
             onClick = { expanded = true },
             enabled = enabled,
-            modifier = Modifier.semantics { stateDescription = "Menu" },
+            modifier = Modifier.semantics { stateDescription = menu },
         )
         GoatMenu(expanded = expanded, onDismissRequest = { expanded = false }, items = items, title = title)
     }
@@ -172,13 +175,14 @@ fun GoatHeaderMenuButton(
     title: String? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val menu = stringResource(R.string.b25_a4_menu)
     Box(modifier = modifier) {
         GoatHeaderCircleButton(
             iconRes = iconRes,
             contentDescription = contentDescription,
             onClick = { expanded = true },
             enabled = enabled,
-            modifier = Modifier.semantics { stateDescription = "Menu" },
+            modifier = Modifier.semantics { stateDescription = menu },
         )
         GoatMenu(expanded = expanded, onDismissRequest = { expanded = false }, items = items, title = title)
     }
@@ -238,10 +242,11 @@ private fun GoatMenuActionRow(action: GoatMenuAction, onDismissRequest: () -> Un
 @Composable
 private fun GoatMenuSubmenuRow(group: GoatMenuGroup, onClick: () -> Unit) {
     val colors = GoatTheme.colors
+    val submenu = stringResource(R.string.b23_set_submenu)
     DropdownMenuItem(
         text = { GoatMenuRowText(group.title.orEmpty(), null) },
         onClick = onClick,
-        modifier = Modifier.semantics { stateDescription = "Submenu" },
+        modifier = Modifier.semantics { stateDescription = submenu },
         leadingIcon = group.icon?.let { icon -> { Icon(icon, null, Modifier.size(MenuIconSize)) } },
         trailingIcon = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(MenuIconSize)) },
         colors = MenuDefaults.itemColors(
@@ -258,7 +263,7 @@ private fun GoatMenuBackRow(title: String, onClick: () -> Unit) {
     DropdownMenuItem(
         text = { Text(title, style = GoatType.SectionTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         onClick = onClick,
-        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", Modifier.size(MenuIconSize)) },
+        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back), Modifier.size(MenuIconSize)) },
         colors = MenuDefaults.itemColors(textColor = colors.foreground, leadingIconColor = colors.icon),
     )
 }

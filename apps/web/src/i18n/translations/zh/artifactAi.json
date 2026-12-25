@@ -1,0 +1,16 @@
+{
+  "artifactAi.allow": "允许",
+  "artifactAi.ask": "此页面想使用 AI。模型：{model}",
+  "artifactAi.askNote": "页面文本会通过你的账户发送给模型，每天最多调用 {count} 次。模型不能使用工具，也不能读取你的文件。",
+  "artifactAi.changed": "你允许使用 AI 后，页面已更改。",
+  "artifactAi.decline": "暂不",
+  "artifactAi.failed": "无法更改 AI 设置。",
+  "artifactAi.off": "此页面可以使用 AI。模型：{model}",
+  "artifactAi.on": "AI 已开启。模型：{model}。今日剩余调用次数：{count}",
+  "artifactAi.pause": "暂停所有产物的 AI",
+  "artifactAi.paused": "所有产物的 AI 已暂停。",
+  "artifactAi.resume": "恢复",
+  "artifactAi.stop": "关闭",
+  "artifactAi.unavailable": "此页面可以使用 AI，但此设备上没有可用的模型。",
+  "artifactAi.workspaceData": "此页面可能包含 Google Workspace 数据，不允许发送给此设备上的 AI 模型。"
+}

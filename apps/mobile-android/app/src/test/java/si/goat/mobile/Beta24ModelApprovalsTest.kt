@@ -47,7 +47,6 @@ import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.detail.ThreadDetailScreen
 import si.goat.mobile.features.threads.detail.ThreadFeedActions
 import si.goat.mobile.features.threads.detail.ThreadFeedController
-import si.goat.mobile.features.threads.detail.ThreadMessageActionSheetHost
 import si.goat.mobile.features.threads.detail.ThreadMessageActionTarget
 import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.threads.detail.declineApprovalWithDraft
@@ -347,7 +346,7 @@ class Beta24ModelApprovalsTest : Beta23BranchingHarness() {
             onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null,
         )
         fun menu(target: ThreadFeedItem, verify: Ui.() -> Unit) = shown({
-            ThreadMessageActionSheetHost(ThreadMessageActionTarget(target.id, target, isUser = false, target.body, target.runId), noActions, { _, _ -> }, {})
+            MessageMenuOf(ThreadMessageActionTarget(target.id, target, isUser = false, target.body, target.runId), noActions, { _, _ -> })
         }, verify)
         menu(item) { assertTrue("${texts()}", has("Read aloud")) }
         menu(item.copy(isStreaming = true)) { assertFalse("It is still being written", has("Read aloud")) }

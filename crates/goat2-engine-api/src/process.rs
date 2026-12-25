@@ -22,6 +22,9 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     "GOAT2_HOST_PORT",
     // Optional webhook ingress listener. A child host keeps its own address.
     "GOAT2_WEBHOOK_LISTEN_ADDR",
+    // Where this host's artifact links listen, and their public address.
+    "GOAT2_ARTIFACT_SHARE_LISTEN_ADDR",
+    "GOAT2_ARTIFACTS_PUBLISH_ENDPOINT",
     "GOAT2_HOST_OWNER",
     "GOAT2_APP_OWNER_ID",
     "GOAT2_SERVICE_UNIT",
@@ -673,6 +676,8 @@ mod tests {
             "GOAT2_HOST_PORT",
             "GOAT2_WEBHOOK_LISTEN_ADDR",
             "goat2_webhook_listen_addr",
+            "GOAT2_ARTIFACT_SHARE_LISTEN_ADDR",
+            "GOAT2_ARTIFACTS_PUBLISH_ENDPOINT",
             "GOAT2_HOST_OWNER",
             "GOAT2_APP_OWNER_ID",
             "GOAT2_ENGINE_HELPER_ENTRY",

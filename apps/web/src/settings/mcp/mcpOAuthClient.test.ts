@@ -157,6 +157,9 @@ describe("MCP OAuth client store", () => {
     expect(await h.store.signIn("linear", "  static-1  ")).toBe(false);
     const last = h.calls.at(-1);
     expect(JSON.parse(String(last?.init?.body))).toEqual({ server: "linear", clientId: "static-1" });
+    await h.store.signIn("linear", undefined, "work");
+    expect(JSON.parse(String(h.calls.at(-1)?.init?.body))).toEqual({ server: "linear", accountId: "work" });
+    await h.store.signIn("linear", "static-1");
     expect(h.store.getSnapshot().failure?.code).toBe("pkce_unsupported");
     expect(h.opened).toEqual([]);
   });

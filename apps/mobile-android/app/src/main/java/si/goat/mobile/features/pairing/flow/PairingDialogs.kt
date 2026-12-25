@@ -24,7 +24,7 @@ internal fun PairingDialogs(
         null -> Unit
         is PairingDialog.RemoveOldHub -> PairingAlert(
             title = tr("Remove ${dialog.hubLabel}?"),
-            message = tr("The new hub is connected. ${dialog.notice}"),
+            message = listOfNotNull(stringResource(R.string.b33_pair_remove_body, dialog.hubLabel), dialog.notice?.let(tr)).joinToString("\n\n"),
             dismissLabel = tr("Keep ${dialog.hubLabel}"),
             onDismiss = { onConfirmRemoveOldHub(false) },
             confirmLabel = stringResource(R.string.action_remove),
