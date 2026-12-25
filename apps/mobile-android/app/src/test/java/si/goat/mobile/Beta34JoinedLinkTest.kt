@@ -30,6 +30,7 @@ import si.goat.mobile.core.transport.SupervisorAction
 import si.goat.mobile.core.transport.SupervisorFleetBinding
 import si.goat.mobile.core.transport.SupervisorFleetConfig
 import si.goat.mobile.core.transport.SupervisorHostSpec
+import si.goat.mobile.core.transport.SupervisorHostState
 
 /**
  * Android .34 with the link rules of the shared library. With the host library (native/goat-pen-rs/scripts/build-host-test-ffi.sh)
@@ -141,6 +142,30 @@ class Beta34JoinedLinkTest {
         }
     }
 
+    /** Two computers share the one place for a second dial. A socket that opens for the first must not push the dial of the other out. */
+    @Test
+    fun rustKeepsTheRouteOfTheOtherComputer() = rustSupervisor().use { sup ->
+        val link = sup.link!!
+        val ids = listOf(ENV, OTHER)
+        sup.syncCatalog(ids.map { SupervisorHostSpec(it, it, isHub = it == ENV, enabled = true, isDirectLan = false) }, ENV)
+        link.setParallelReplacementEnabled(true, START)
+        for (id in ids) {
+            sup.requestConnect(id, START)
+            sup.onSocketConnected(id, START)
+        }
+        link.onNetworkPathChange(START + 1_000)
+        val first = sup.tick(START + 1_000).filterIsInstance<SupervisorAction.DialSocket>().single().environmentId
+        val other = ids.single { it != first }
+        link.onKeepalivePong(first, (sup.hostState(first) as SupervisorHostState.Connected).socketId, START + 1_200)
+        val leg = sup.tick(START + 1_300).filterIsInstance<SupervisorAction.DialSocket>().single()
+        assertEquals("The place is free again", other, leg.environmentId)
+        sup.onSocketConnected(first, START + 1_400)
+        link.onReplacementClosed(other, leg.socketId, 1006, "network_error", START + 1_500)
+        sup.onSocketClosed(other, 1006, "network_error", START + 1_600)
+        val again = sup.requestConnect(other, START + 12_000)
+        assertTrue("${sup.hostState(other)}", again.any { it is SupervisorAction.DialSocket && it.environmentId == other })
+    }
+
     // ---- The app over it ----
 
     /** The answer to the question of the old network says nothing about the new one, so a check that runs asks again. */
@@ -218,6 +243,24 @@ class Beta34JoinedLinkTest {
         assertTrue("And again after that one failed", p.dials() > dials)
     }
 
+    /** The network changes twice, and the socket of the first change opens. The supervisor waits for another one by then. */
+    @Test
+    fun aSocketOfAnEarlierNetworkChangeOutlivesTheCheckOfTheOlderOne() = phone { p, bridge ->
+        p.connect()
+        bridge.answers = false
+        p.client.onNetworkAvailable()
+        advanceTimeBy(600)
+        p.client.onNetworkAvailable()
+        runCurrent()
+        bridge.answers = true
+        val second = p.connect()
+        repeat(20) {
+            advanceTimeBy(1_000)
+            assertFalse("Closed after ${it + 1} s", p.isClosed(second))
+        }
+        assertEquals(second, p.attached())
+    }
+
     /** The open socket answered, so the supervisor gave the second one up. That one fails, and later the open one ends. */
     @Test
     fun aSocketThatEndsAfterAGoodNetworkChangeIsDialledAgain() = phone { p, _ ->
@@ -290,6 +333,7 @@ class Beta34JoinedLinkTest {
 
     private companion object {
         const val ENV = "env-joined"
+        const val OTHER = "env-other"
         const val START = 100_000L
     }
 }

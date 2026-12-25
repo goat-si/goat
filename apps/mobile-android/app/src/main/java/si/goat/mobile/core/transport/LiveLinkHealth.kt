@@ -118,8 +118,8 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
 
     // ---- The second socket ----
 
-    /** The supervisor asked for the second socket that is on its way, and knows it by its own id. */
-    fun isSecondAnnounced(environmentId: String): Boolean = legs.containsKey(environmentId)
+    /** The supervisor asked for the second socket that is on its way, and still waits for that one. */
+    fun isSecondAnnounced(environmentId: String): Boolean = legs[environmentId]?.let { it == rt.reconnect.trackedSocketId(environmentId) } == true
 
     private fun hasSecond(environmentId: String) = rt.attachedSockets.containsKey(environmentId) && rt.hasPendingSocket(environmentId)
 

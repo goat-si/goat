@@ -112,6 +112,7 @@ internal class LiveGoatCoreClientReconnect(
     internal fun nowMs(): Long = boundClockMs?.invoke() ?: clockMs()
     internal fun isForeground(): Boolean = foreground
     internal fun activeSupervisorSocketCount(): Int = supervisor.activeSocketCount()
+    internal fun trackedSocketId(environmentId: String): String? = supervisor.trackedSocketId(environmentId)
     internal fun supervisorState(environmentId: String): SupervisorHostState = supervisor.hostState(environmentId)
     internal fun hasActiveKeepaliveMonitor(): Boolean = fleetTickerJob?.isActive == true
     internal fun hasActiveOfflineWatchdog(): Boolean = offlineWatchdogJob?.isActive == true

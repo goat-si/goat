@@ -267,6 +267,8 @@ private class DirectNativeSupervisorFleetBinding(
         }
         val clampedNow = nowMs.coerceAtLeast(0L).toULong()
         var sockId = trackedSocketByEnv[envId]
+        // It counts on the open socket already. A dial made up beside that would push the second dial of another computer out.
+        if (sockId == null && hostStateLocked(envId) is SupervisorHostState.Connected) return@synchronized drainCommandsLocked()
         if (sockId == null) {
             val ids = guardFfi("requestConnect($envId)", emptyList()) {
                 handle.requestConnect(envId, candidatesForLocked(envId), clampedNow)
@@ -411,6 +413,8 @@ private class DirectNativeSupervisorFleetBinding(
     override fun activeSocketCount(): Int = synchronized(lock) {
         guardFfi("stats", 0) { handle.stats().activeSockets.toInt() }
     }
+
+    override fun trackedSocketId(environmentId: String): String? = synchronized(lock) { trackedSocketByEnv[clampUtf8Bytes(environmentId)] }
 
     // ---- Wave 17-D: Cross-host Hub failover & one-hop machine interest folding ----
 
