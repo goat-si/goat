@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings.account
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -44,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -65,7 +68,7 @@ internal data class AccountPlanBillingSummary(
     val tierHeadline: String,
     val relayStatusLabel: String,
     val relayStatusValue: String,
-    val billingNote: String,
+    @StringRes val planNote: Int,
     val activeRunsNote: String?,
     val deletionHoldNote: String?,
 )
@@ -210,22 +213,11 @@ internal object AccountRecoveryLogic {
             ko -> "로컬 및 Tailscale 직접 연결"
             else -> "Local & Tailscale direct"
         }
-        val billingNote = when (account.plan) {
-            SettingsAccountPlan.ULTRA, SettingsAccountPlan.PRO -> if (ko) {
-                "구독, 결제 수단, 영수증 관리는 데스크톱 또는 웹의 GOAT Cloud 계정 설정에서 진행할 수 있습니다."
-            } else {
-                "Subscription, payment methods, and invoices are managed in GOAT Cloud settings on desktop or web."
-            }
-            SettingsAccountPlan.FREE -> if (ko) {
-                "로컬 및 페어링된 머신 사용은 무료입니다. 플랜 업그레이드와 결제는 GOAT Desktop 또는 웹에서 관리됩니다."
-            } else {
-                "Local and paired machine usage is free. Plan upgrades and billing are managed on GOAT Desktop or web."
-            }
-            SettingsAccountPlan.WAITLIST -> if (ko) {
-                "클라우드 릴레이 접근 권한을 대기 중입니다. 로컬 및 Tailscale 페어링은 즉시 사용할 수 있습니다."
-            } else {
-                "Cloud relay access is queued on the waitlist. Local and Tailscale pairing remain available immediately."
-            }
+        // Google Play does not let an app point to a purchase outside of it, so no note says where a plan is bought, changed or paid.
+        val planNote = when (account.plan) {
+            SettingsAccountPlan.ULTRA, SettingsAccountPlan.PRO -> R.string.b33_account_plan_paid
+            SettingsAccountPlan.FREE -> R.string.b33_account_plan_free
+            SettingsAccountPlan.WAITLIST -> R.string.b23_acct_billing_waitlist
         }
         val activeRunsNote = if (account.activeRunsCount > 0) {
             if (ko) "연결된 머신에서 실행 중인 에이전트 작업 ${account.activeRunsCount}건"
@@ -241,7 +233,7 @@ internal object AccountRecoveryLogic {
             tierHeadline = tierHeadline,
             relayStatusLabel = if (ko) "릴레이 권한" else "Relay entitlement",
             relayStatusValue = relayValue,
-            billingNote = billingNote,
+            planNote = planNote,
             activeRunsNote = activeRunsNote,
             deletionHoldNote = deletionHoldNote,
         )
@@ -620,7 +612,7 @@ internal fun AccountPlanBillingCard(account: SettingsAccountState) {
                     )
                 }
                 Text(
-                    text = localizedSettingsText(summary.billingNote),
+                    text = stringResource(summary.planNote),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                     color = colors.foregroundMuted,
                 )

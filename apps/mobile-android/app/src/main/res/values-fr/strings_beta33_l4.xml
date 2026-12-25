@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_notification_reply">Répondre</string>
+    <string name="b33_notification_approve">Approuver</string>
+    <string name="b33_notification_deny">Refuser</string>
+    <string name="b33_notification_failed">Impossible d’envoyer la réponse. Touchez pour ouvrir GOAT.</string>
+    <string name="b33_notification_answer_in_app">Rien n’a été envoyé. Touchez pour répondre dans GOAT.</string>
+    <string name="b33_pair_remove_body">Le nouvel ordinateur est connecté. Si vous retirez %1$s, ses brouillons, messages non envoyés et tâches sont supprimés de ce téléphone.</string>
+    <string name="b33_sign_out_title">Se déconnecter de GOAT ?</string>
+    <string name="b33_sign_out_body">Les ordinateurs ajoutés avec ce compte sont retirés de ce téléphone, avec leurs brouillons, messages non envoyés et tâches. Les ordinateurs associés par code QR restent.</string>
+    <string name="b33_sign_out_confirm">Se déconnecter et retirer</string>
+    <string name="b33_account_plan_free">L’utilisation en local et sur les machines associées est gratuite.</string>
+    <string name="b33_account_plan_paid">Ce forfait est associé à votre compte GOAT.</string>
+    <string name="b33_report_intro">Quel est le problème avec cette réponse ?</string>
+    <string name="b33_report_reason_harmful">Nuisible ou dangereuse</string>
+    <string name="b33_report_reason_hateful">Haine ou harcèlement</string>
+    <string name="b33_report_reason_sexual">Contenu sexuel</string>
+    <string name="b33_report_reason_misleading">Fausse ou trompeuse</string>
+    <string name="b33_report_reason_private">Révèle des informations privées</string>
+    <string name="b33_report_reason_other">Autre chose</string>
+    <string name="b33_report_details">Détails (facultatif)</string>
+    <string name="b33_report_details_hint">Facultatif. Décrivez le problème ou collez le passage concerné.</string>
+    <string name="b33_report_consent">J’accepte de partager ce signalement avec l’équipe GOAT.</string>
+    <string name="b33_report_create">Créer le signalement</string>
+    <string name="b33_report_ready_title">Signalement prêt</string>
+    <string name="b33_report_ready_body">Rien n’a encore été envoyé, car GOAT ne peut pas envoyer de signalement depuis l’application. Copiez-le et envoyez-le par e-mail à %1$s.</string>
+    <string name="b33_report_copy">Copier le signalement</string>
+    <string name="b33_report_copied">Signalement copié</string>
+    <string name="b33_report_done">Terminé</string>
+    <string name="b33_report_line_reason">Motif : %1$s</string>
+    <string name="b33_report_line_details">Détails : %1$s</string>
+    <string name="b33_report_line_app">GOAT pour Android %1$s</string>
+    <string-array name="b33_connection_text">
+        <item>Cet appareil n’a pas pu préparer la connexion</item>
+        <item>GOAT sur {0} n’a pas accepté cet appareil</item>
+        <item>Le relais limite les connexions à {0}</item>
+        <item>{0} est hors ligne</item>
+        <item>Cet appareil ne peut pas joindre GOAT sur {0}</item>
+        <item>Associez de nouveau ce téléphone à {0}.</item>
+        <item>Redémarrez GOAT sur cet appareil.</item>
+        <item>Si l’échec persiste, retirez {0} de cet appareil, puis ajoutez-le de nouveau.</item>
+        <item>Vérifiez que GOAT est en cours d’exécution sur {0}.</item>
+        <item>Si GOAT est en cours d’exécution sur {0}, associez-lui de nouveau ce téléphone.</item>
+        <item>Patientez une minute. GOAT réessaie de lui-même.</item>
+        <item>Sur le même réseau, ajoutez une adresse directe pour {0}.</item>
+        <item>Allumez {0} et connectez-le à Internet.</item>
+        <item>Vérifiez la connexion Internet de cet appareil.</item>
+        <item>Réessayez. Si l’échec persiste, copiez le diagnostic.</item>
+        <item>Cet appareil</item>
+        <item>Relais Pen</item>
+        <item>GOAT sur {0}</item>
+        <item>Échec</item>
+        <item>Non vérifié</item>
+        <item>Cause</item>
+        <item>Tentatives</item>
+        <item>Prochain essai</item>
+        <item>Itinéraire</item>
+        <item>Version de l’application</item>
+        <item>Erreur</item>
+        <item>Désactivé</item>
+        <item>Connecté · {0}</item>
+        <item>Connexion…</item>
+        <item>Reconnexion…</item>
+        <item>Association refusée. Associez de nouveau</item>
+        <item>Hors ligne</item>
+        <item>LAN direct</item>
+        <item>Tailscale</item>
+        <item>Relais Pen</item>
+    </string-array>
+</resources>

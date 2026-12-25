@@ -258,15 +258,14 @@ class Beta28StoreComplianceTest {
             menu(isUser = false) {
                 assertTrue("${texts()}", has(REPORT))
                 click(REPORT)
-                assertTrue("${texts()}", texts().any { NOTHING_SENT in it })
-                assertEquals("Nothing opens before the person agrees", emptyList<String>(), opened)
-                click(OPEN)
-                assertFalse(texts().any { NOTHING_SENT in it })
+                assertTrue("${texts()}", has(INTRO))
+                click("취소")
+                assertFalse(has(INTRO))
             }
         } finally {
             scope.cancel()
         }
-        assertEquals(listOf("https://trygoat.ai/legal/"), opened)
+        assertEquals("The report stays in the app", emptyList<String>(), opened)
     }
 
     @Test
@@ -277,22 +276,19 @@ class Beta28StoreComplianceTest {
             )
         }) {
             accessibilityAction(REPORT)
-            assertTrue("${texts()}", texts().any { NOTHING_SENT in it })
+            assertTrue("${texts()}", has(INTRO))
             click("취소")
-            assertFalse(texts().any { NOTHING_SENT in it })
-            assertEquals(emptyList<String>(), opened)
-            accessibilityAction(REPORT)
-            click(OPEN)
+            assertFalse(has(INTRO))
         }
-        assertEquals(listOf("https://trygoat.ai/legal/"), opened)
+        assertEquals("The report stays in the app", emptyList<String>(), opened)
     }
 
     @Test
     fun theReportIsInEveryLanguage() {
-        val english = stringsOf("").filterKeys { it.startsWith("b28_report_") }
+        val english = stringsOf("").filterKeys { "_report_" in it && (it.startsWith("b28_") || it.startsWith("b33_")) }
         assertTrue(english.isNotEmpty())
         for (locale in LOCALES - "") {
-            val own = stringsOf(locale).filterKeys { it.startsWith("b28_report_") }
+            val own = stringsOf(locale).filterKeys { it in english }
             assertEquals(locale, english.keys, own.keys)
             assertTrue(locale, own.none { (key, text) -> text == english[key] })
         }
@@ -331,8 +327,7 @@ class Beta28StoreComplianceTest {
 
     private companion object {
         const val REPORT = "AI 응답 신고"
-        const val NOTHING_SENT = "자동으로 전송되지 않"
-        const val OPEN = "문의 페이지 열기"
+        const val INTRO = "이 응답에 어떤 문제가 있나요?"
 
         /** In pixels, as on the emulator (Android 15, 420 dpi). The system takes every touch above it. */
         const val STATUS_BAR = 136
