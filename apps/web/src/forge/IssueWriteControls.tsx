@@ -1,7 +1,7 @@
 import { useLatestRef } from "../lib/useLatest";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { beginIssueCreate, finishIssueCreate, issueCreateState, subscribeIssueCreates } from "./issueCreateGuard.ts";
+import { beginIssueCreate, finishIssueCreate, issueCreateState, issueRepositoryName, subscribeIssueCreates } from "./issueCreateGuard.ts";
 import { useWebT } from "../i18n/index.ts";
 import { Button } from "../components/ui/button";
 import { PlusIcon } from "../components/solar";
@@ -29,6 +29,9 @@ const unknown = (error: unknown): boolean => typeof error === "object" && error 
 
 export type CreatedIssue = { number: number; url: string };
 
+/** One repository in one folder. */
+const repositoryKey = (repository: IssueRepository) => JSON.stringify([repository.cwd, issueRepositoryName(repository)]);
+
 export function IssueCreatedNotice({ issue }: { issue: CreatedIssue }) {
   const t = useWebT();
   return <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.issueCreated", { number: issue.number })} {issue.url ? <a className="text-foreground underline" href={issue.url} target="_blank" rel="noopener noreferrer">{t("pullRequestPanel.issueOpenCreated")}</a> : null}</p>;
@@ -42,7 +45,11 @@ export function IssueCreatedNotice({ issue }: { issue: CreatedIssue }) {
 export function NewIssueButton({ repositories, execute, onCreated, labelClassName, inlineNotice = true }: { repositories: readonly IssueRepository[]; execute: IssueExecute; onCreated?: ((issue: CreatedIssue) => void) | undefined; labelClassName?: string | undefined; inlineNotice?: boolean | undefined }) {
   const t = useWebT();
   const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState(0);
+  // The chosen repository itself, never its place in the list: the list changes under the open form, and the text must
+  // not go to another repository. While the list does not have it, nothing can be created.
+  const [chosen, setChosen] = useState<IssueRepository | null>(null);
+  const chosenKey = chosen ? repositoryKey(chosen) : "";
+  const repository = repositories.find((item) => repositoryKey(item) === chosenKey);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [labels, setLabels] = useState<string[]>([]);
@@ -55,10 +62,9 @@ export function NewIssueButton({ repositories, execute, onCreated, labelClassNam
   const [created, setCreated] = useState<CreatedIssue | null>(null);
   const sequence = useRef(0);
   const writing = useRef(false);
-  const load = (index: number) => {
-    const repository = repositories[index];
+  const load = (repository: IssueRepository | undefined) => {
     const id = ++sequence.current;
-    setSelected(index); setLabels([]); setAssignees([]); setQuery(""); setCapabilities(null); setCandidates(null); setMessage(null);
+    setChosen(repository ?? null); setLabels([]); setAssignees([]); setQuery(""); setCapabilities(null); setCandidates(null); setMessage(null);
     if (!repository) return;
     const target = { ...repository, number: 1 };
     void execute(target, { kind: "capabilities" }).then(async (result) => {
@@ -71,7 +77,8 @@ export function NewIssueButton({ repositories, execute, onCreated, labelClassNam
     }).catch(() => { if (sequence.current === id) setMessage(t("pullRequestPanel.issueLoadFailed")); });
   };
   const toggle = (value: string, selectedValues: string[], update: (values: string[]) => void) => update(selectedValues.includes(value) ? selectedValues.filter((item) => item !== value) : [...selectedValues, value]);
-  const repository = repositories[selected];
+  // Text that is still in the form was written for the repository chosen then.
+  const openForm = () => { setOpen(true); setCreated(null); load(chosen && (title.trim() || body.trim()) ? chosen : repositories[0]); };
   const createState = useSyncExternalStore(subscribeIssueCreates, () => issueCreateState(repository), () => null);
   const search = () => {
     if (!repository || !capabilities || !query.trim()) return;
@@ -81,12 +88,13 @@ export function NewIssueButton({ repositories, execute, onCreated, labelClassNam
   };
   return <>
     {created && inlineNotice ? <IssueCreatedNotice issue={created} /> : null}
-    {labelClassName === undefined ? <Button size="sm" variant="outline" disabled={repositories.length === 0} onClick={() => { setOpen(true); setCreated(null); load(0); }}><PlusIcon aria-hidden className="size-3.5" />{t("pullRequestPanel.issueNew")}</Button>
-      : <Tooltip><TooltipTrigger render={<Button size="sm" variant="outline" disabled={repositories.length === 0} onClick={() => { setOpen(true); setCreated(null); load(0); }} />}><PlusIcon aria-hidden className="size-3.5" /><span className={labelClassName}>{t("pullRequestPanel.issueNew")}</span></TooltipTrigger><TooltipPopup side="bottom">{t("pullRequestPanel.issueNew")}</TooltipPopup></Tooltip>}
+    {labelClassName === undefined ? <Button size="sm" variant="outline" disabled={repositories.length === 0} onClick={openForm}><PlusIcon aria-hidden className="size-3.5" />{t("pullRequestPanel.issueNew")}</Button>
+      : <Tooltip><TooltipTrigger render={<Button size="sm" variant="outline" disabled={repositories.length === 0} onClick={openForm} />}><PlusIcon aria-hidden className="size-3.5" /><span className={labelClassName}>{t("pullRequestPanel.issueNew")}</span></TooltipTrigger><TooltipPopup side="bottom">{t("pullRequestPanel.issueNew")}</TooltipPopup></Tooltip>}
     <Dialog open={open} onOpenChange={(next) => { if (!busy) { setOpen(next); if (!next) sequence.current++; } }}>
       <DialogPopup><DialogHeader><DialogTitle>{t("pullRequestPanel.issueNew")}</DialogTitle><DialogDescription>{t("pullRequestPanel.issueNewDescription")}</DialogDescription></DialogHeader>
         <DialogPanel><div className="space-y-3">
-          <label className="block text-xs">{t("pullRequestPanel.issueRepository")}<select disabled={busy} className="w-full rounded-sm border border-border bg-background p-2" value={selected} onChange={(event) => load(Number(event.target.value))}>{repositories.map((item, index) => <option key={`${item.cwd}:${item.host}:${item.repository}`} value={index}>{item.title} · {item.repository}</option>)}</select></label>
+          <label className="block text-xs">{t("pullRequestPanel.issueRepository")}<select disabled={busy} className="w-full rounded-sm border border-border bg-background p-2" value={chosenKey} onChange={(event) => load(repositories.find((item) => repositoryKey(item) === event.target.value))}>{chosen && !repository ? <option value={chosenKey} disabled>{chosen.title} · {chosen.repository} ({t("pullRequestPanel.unavailableShort")})</option> : null}{repositories.map((item) => <option key={repositoryKey(item)} value={repositoryKey(item)}>{item.title} · {item.repository}</option>)}</select></label>
+          {chosen && !repository ? <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.issueRepositoryUnavailable")}</p> : null}
           <label className="block text-xs">{t("pullRequestPanel.issueTitle")}<input aria-label={t("pullRequestPanel.issueTitle")} className="w-full rounded-sm border border-border bg-background p-2" maxLength={1024} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
           <label className="block text-xs">{t("pullRequestPanel.issueDescription")}<textarea aria-label={t("pullRequestPanel.issueDescription")} className="w-full rounded-sm border border-border bg-background p-2" maxLength={65536} value={body} onChange={(event) => setBody(event.target.value)} /></label>
           {capabilities?.metadata ? <div className="flex gap-2"><input aria-label={t("pullRequestPanel.issueSearchCandidates")} className="min-w-0 flex-1 rounded-sm border border-border bg-background p-2 text-xs" maxLength={100} value={query} onChange={(event) => setQuery(event.target.value)} /><Button size="xs" variant="outline" disabled={busy || !query.trim()} onClick={search}>{t("pullRequestPanel.issueSearchCandidates")}</Button></div> : null}

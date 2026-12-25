@@ -155,6 +155,7 @@
   "pullRequestPanel.issueRefreshList": "Обновить задачи",
   "pullRequestPanel.issueReopen": "Открыть задачу снова",
   "pullRequestPanel.issueRepository": "Репозиторий",
+  "pullRequestPanel.issueRepositoryUnavailable": "Этот репозиторий сейчас недоступен. Можно продолжить, когда он снова появится в списке, или выбрать другой.",
   "pullRequestPanel.issueSave": "Сохранить изменения",
   "pullRequestPanel.issueSearchCandidates": "Поиск меток и исполнителей",
   "pullRequestPanel.issueTextTruncated": "Текст сокращён.",

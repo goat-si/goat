@@ -155,6 +155,7 @@
   "pullRequestPanel.issueRefreshList": "Issues aktualisieren",
   "pullRequestPanel.issueReopen": "Issue wieder öffnen",
   "pullRequestPanel.issueRepository": "Repository",
+  "pullRequestPanel.issueRepositoryUnavailable": "Dieses Repository ist gerade nicht verfügbar. Sobald es wieder in der Liste steht, kannst du weitermachen, oder du wählst ein anderes.",
   "pullRequestPanel.issueSave": "Änderungen speichern",
   "pullRequestPanel.issueSearchCandidates": "Labels und Zuständige suchen",
   "pullRequestPanel.issueTextTruncated": "Text gekürzt.",
