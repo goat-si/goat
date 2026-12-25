@@ -13,11 +13,13 @@
 //! - `keeper` collects what one program needs unchanged, with the packages of Homebrew. `libraries` finds the libraries that a
 //!   program loads, `binary` reads their names, and `loader_cache` reads the cache in which Linux finds them.
 //! - `eligibility` answers for one session, and later says whether its fence holds.
-//! - `running` lists what runs behind the fence, for as long as this process lives.
+//! - `running` lists what runs behind the fence, for as long as this process lives. `background` finds what agents
+//!   left running, which no list has.
 //!
 //! While the setting is off, or [VAULT_FENCE_OFFERED] is false, nothing here makes a folder or starts a program, and every
 //! answer is the one GOAT gives without a fence.
 
+mod background;
 mod binary;
 mod compiled;
 mod eligibility;

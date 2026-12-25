@@ -196,7 +196,7 @@ Open:
   library there that counts after the administrator's next `ldconfig`. And a provider that bun installs together with
   `sharp` is refused, because a folder that `sharp` lists does not exist and an agent could make it.
 - [ ] Programs that a fenced agent leaves running in the background are not known to GOAT. They cannot change what was
-  recorded before, and they can change what is installed or recorded later.
+  recorded before, and they can change what is installed or recorded later. macOS: done, see section 10. Linux: open.
 - [x] **The settings of the accounts choose what is protected.** With the setting on, GOAT reads the provider accounts before it
   starts its first program (`crates/goat2-host-engines/src/providers/fence_choices.rs`). Programs, scripts and homes that the
   settings name by a full path are written down before the login shell runs, names after it, on the `PATH` it gives. An
@@ -559,6 +559,10 @@ Part 2 is #7403. This work is on top of it.
 - **The log of a decommission** is opened without following a link.
 - **Programs without the fence.** They look for other programs in folders that agents cannot write to before the person's own ones, so a planted `git` does not
   stand in for the system's. Git runs no `core.fsmonitor` program there, and agents only read `~/.gitconfig` and `~/.config/git`.
+- **Programs that agents leave running (macOS).** Every fence profile denies the lookup of one service that does not exist. The kernel answers for each process whether it
+  denies that name and no other, so GOAT finds such a program without a list, also after the host has started again. Before GOAT writes a program down it asks whether one of
+  them may write to it, and it installs nothing while one runs. A development server that an agent left running therefore holds up an install, and not the programs that were
+  written down before. On Linux GOAT does not find them yet.
 - **The setting** is refused by a build that cannot put agents behind the fence. It would come on later with an update.
 
 An independent audit of all open boxes (Opus 5.6, high) at 8b80aafe29 found most of them done. **One decision is open:** what `Enforced` promises while an agent session without the fence, such as

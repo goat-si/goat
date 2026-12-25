@@ -9,7 +9,9 @@ use goat2_engine_api::vault_fence::{
 };
 use goat2_sandbox::FenceUnavailable;
 
+use super::super::background::Background;
 use super::super::programs::Programs;
+use super::super::running::Running;
 use super::super::{
     FenceConfig, ProgramRefusal, SessionFence, VaultFence, ended_by, mcp_cache_folder,
 };
@@ -396,4 +398,117 @@ fn the_real_launcher_starts_in_an_open_folder_and_discards_output() {
     };
     assert_eq!(status.code(), Some(7));
     assert!(host.running.is_empty());
+}
+
+/// A program that an agent left running, for as long as this says so.
+#[derive(Clone, Default)]
+struct LeftRunning(Arc<std::sync::atomic::AtomicBool>);
+
+impl LeftRunning {
+    fn set(&self, runs: bool) {
+        self.0.store(runs, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Background for LeftRunning {
+    fn is_running(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn lets_change(&self, paths: &[PathBuf]) -> bool {
+        self.is_running() && !paths.is_empty()
+    }
+}
+
+#[tokio::test]
+async fn a_program_left_running_counts_although_no_list_has_it() {
+    let mut host = Host::new();
+    let left = LeftRunning::default();
+    host.running = Running::with(Box::new(left.clone()));
+    file(&claude(&host), "native");
+    let fence = on(&host);
+    assert!(fence.hold_for_install().is_some() && host.running.is_empty());
+
+    left.set(true);
+    assert!(fence.hold_for_install().is_none() && !host.running.is_empty());
+    // The refused try holds nothing back.
+    host.running.check_no_install().unwrap();
+    let refused = fence.unfenced_start(&claude(&host), &[], None);
+    assert_eq!(refused.unwrap_err(), agents_running(&host));
+
+    // Nobody says when it ends, and whoever waits finds out.
+    let ends = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        left.set(false);
+    };
+    let (program, limit) = (claude(&host), Duration::from_secs(30));
+    let begun = Instant::now();
+    let (started, ()) = tokio::join!(fence.unfenced_start_within(&program, &[], limit), ends);
+    assert!(started.unwrap().is_some());
+    assert!(begun.elapsed() < limit / 2);
+}
+
+/// Needs the launcher of this checkout.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "starts the real launcher: run cargo build -p goat2-sandbox first"]
+fn a_real_program_left_running_cannot_choose_what_is_trusted_later() {
+    let mut host = Host::new();
+    host.running = Running::with(Box::new(super::super::background::OnThisMachine));
+    file(&claude(&host), "native");
+    let fence = VaultFence::new(host.with_the_real_launcher());
+    (fence
+        .programs
+        .record(&host.path(&["own"]), host.chosen.clone()))
+    .unwrap();
+    let start = || fence.unfenced_start(&claude(&host), &[], None);
+    // Other tests may start fenced programs meanwhile, and those could change this file.
+    let settles = |ask: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !ask() {
+            assert!(Instant::now() < deadline, "{:?}", start());
+            // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    settles(&|| start().is_ok());
+
+    // Its session has ended, and it has no parent and a group of its own.
+    let script = r#"/usr/bin/perl -e 'use POSIX; exit if fork; POSIX::setsid();
+        if (my $p = fork) { print $p; exit } close STDIN; close STDOUT; close STDERR; sleep 300'"#;
+    let leave_running = || {
+        let command = FencedCommand::new(request(&fence), "/bin/sh").args(["-c", script]);
+        let child = command.spawn_std().unwrap().confirm_blocking().unwrap();
+        let output = child.wait_with_output().unwrap();
+        let pid = String::from_utf8_lossy(&output.stdout);
+        Killed(pid.trim().parse().unwrap())
+    };
+
+    // What was written down before it started stays as it is, so nothing has to wait for it.
+    let left = leave_running();
+    settles(&|| start().is_ok());
+    drop(left);
+
+    // It could write to a program that comes later, so GOAT does not write that one down.
+    std::fs::remove_file(claude(&host)).unwrap();
+    let left = leave_running();
+    update(&host, &fence);
+    assert!(start().is_err() && fence.hold_for_install().is_none());
+    drop(left);
+    settles(&|| {
+        update(&host, &fence);
+        start().is_ok()
+    });
+}
+
+/// A process that ends with the test.
+#[cfg(target_os = "macos")]
+struct Killed(i32);
+
+#[cfg(target_os = "macos")]
+impl Drop for Killed {
+    fn drop(&mut self) {
+        // SAFETY: a process that this test left running.
+        unsafe { libc::kill(self.0, libc::SIGKILL) };
+    }
 }

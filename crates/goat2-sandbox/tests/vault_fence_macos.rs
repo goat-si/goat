@@ -570,3 +570,57 @@ fn every_folder_whose_name_begins_as_one_of_goats_is_hidden() {
     assert!(temp.join("g2-own").is_dir());
     assert!(!temp.join("g2x-new").exists());
 }
+
+/// Leaves a program running that has left its group and has no parent, and prints its number.
+const LEAVE_BEHIND: &str = r#"/usr/bin/perl -e '
+    use POSIX; exit if fork; POSIX::setsid(); if (my $p = fork) { print $p; exit }
+    close STDIN; close STDOUT; close STDERR; sleep 60'"#;
+
+#[test]
+fn a_program_that_an_agent_leaves_running_is_found_with_what_it_may_change() {
+    let fixture = Fixture::new();
+    let find = |pid: i32| {
+        let all = goat2_sandbox::fenced_processes().unwrap();
+        all.into_iter().find(|process| process.pid() == pid)
+    };
+    let number = |text: &[u8]| -> i32 {
+        let text = String::from_utf8_lossy(text);
+        text.trim().parse().unwrap_or_else(|_| panic!("{text:?}"))
+    };
+    let end = |pid: i32| {
+        // SAFETY: a process that this test started.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    };
+
+    let pid = number(&fixture.run(&fixture.policy(&[1]), LEAVE_BEHIND).stdout);
+    let left = find(pid);
+    let project = fixture.data.join("worktrees/w1");
+    std::os::unix::fs::symlink(project.join("file"), project.join("link")).unwrap();
+    let answers = left.map(|left| {
+        let may = |path: PathBuf| (left.may_write(&path), left.may_replace(&path));
+        [
+            may(project.join("file")),
+            may(project.join("link")),
+            may(fixture.data.join("settings.json")),
+            may(fixture.install.join("goat2-host")),
+            // The kernel alone would say "denied" here.
+            may(project.join("missing")),
+        ]
+    });
+    end(pid);
+    let (open, closed) = ((true, true), (false, false));
+    assert_eq!(answers, Some([open, open, closed, closed, open]));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while find(pid).is_some() {
+        assert!(Instant::now() < deadline, "it has ended and is still found");
+        // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // The same program without a fence is none of them.
+    let pid = number(unfenced(LEAVE_BEHIND).as_bytes());
+    let found = find(pid);
+    end(pid);
+    assert!(found.is_none());
+}

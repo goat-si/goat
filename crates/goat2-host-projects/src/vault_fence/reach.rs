@@ -118,20 +118,20 @@ impl Disk {
     }
 
     /// Whether this user can change a file, or what a folder holds. An owner can give itself the permission.
-    fn is_changeable(&self, path: &Path) -> bool {
+    pub(super) fn is_changeable(&self, path: &Path) -> bool {
         let Ok(seen) = self.see(path) else {
             return true;
         };
         *(seen.is_changeable).get_or_init(|| lets_this_user_change(path, &seen.meta))
     }
 
-    fn can_be_replaced(&self, entry: &Path) -> bool {
+    pub(super) fn can_be_replaced(&self, entry: &Path) -> bool {
         entry
             .parent()
             .is_some_and(|folder| self.is_changeable(folder))
     }
 
-    fn has_second_name(&self, path: &Path) -> bool {
+    pub(super) fn has_second_name(&self, path: &Path) -> bool {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;

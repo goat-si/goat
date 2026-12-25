@@ -61,6 +61,10 @@ const OWN_PROCESSES_ONLY: &[&str] = &[
     "mach-task-inspect",
 ];
 
+/// The name of a service that does not exist. Only a fence profile denies its lookup, which is how the host finds what still
+/// runs behind one (`macos_fenced_processes`).
+pub(crate) const FENCE_MARKER: &str = "si.goat.vault-fence.marker";
+
 /// Compile the Seatbelt profile for a plan.
 pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxError> {
     let mut out = String::from("(version 1)\n(allow default)\n");
@@ -150,7 +154,7 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
         rule("deny", "file-write-unlink", "literal", dir)?;
     }
 
-    for service in DENIED_SERVICES {
+    for service in DENIED_SERVICES.iter().chain([&FENCE_MARKER]) {
         out.push_str(&format!("(deny mach-lookup (global-name \"{service}\"))\n"));
     }
     for starter in DENIED_STARTERS {
