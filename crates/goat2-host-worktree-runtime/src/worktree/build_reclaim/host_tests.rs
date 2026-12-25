@@ -424,6 +424,87 @@ async fn what_changed_since_the_plan_keeps_the_output() {
     h.host.shutdown().await;
 }
 
+/// A refusal ends the trimming to below the limit: 7 GiB stay, and the 9 GiB left are within 10.
+#[tokio::test]
+async fn an_output_that_stays_does_not_push_the_next_one_out() {
+    let h = home().await;
+    h.finish_a_run().await;
+    std::fs::write(h.wt.join(".gitignore"), "target\n").unwrap();
+    // Found only when its turn comes: until then the remembered size counts. Written before the
+    // other builds, so this output is the oldest.
+    std::fs::write(h.wt.join("target/debug/deps/x.sqlite"), "x").unwrap();
+    for name in ["a", "b"] {
+        let app = h.wt.join(name);
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        build(&app);
+    }
+    sh(&h.wt, &["add", "."]);
+    h.settings(|s| s.storage_cleanup.worktree_build_output_budget_gib = Some(10));
+    h.later(3);
+    h.run(true, false).await;
+    let file = h.f.data.join(SIZES_FILE);
+    let mut sizes: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let wt = std::fs::canonicalize(&h.wt).unwrap();
+    for (folder, gib) in [("", 7u64), ("a", 5), ("b", 4)] {
+        let key = wt.join(folder).join("target/debug");
+        sizes[key.to_str().unwrap()]["bytes"] = json!(gib << 30);
+    }
+    std::fs::write(&file, sizes.to_string()).unwrap();
+    let done = h.automatic().await;
+    assert_eq!((done.removed, done.kept), (0, 3), "{done:?}");
+    // Without the part that holds the database, the rest is not worth a rebuild.
+    assert_eq!(done.rows[0].reason, "would free too little", "{done:?}");
+    h.host.shutdown().await;
+}
+
+/// A dry run lists what is known already instead of reading all of it again.
+#[tokio::test]
+async fn a_dry_run_uses_a_recent_size() {
+    let h = home().await;
+    h.finish_a_run().await;
+    h.later(25);
+    assert_eq!(h.run(true, true).await.removed, 1);
+    let file = h.f.data.join(SIZES_FILE);
+    let mut sizes: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let entry = sizes.as_object_mut().unwrap().values_mut().next().unwrap();
+    entry["bytes"] = json!(5u64 << 30);
+    std::fs::write(&file, sizes.to_string()).unwrap();
+    let dry = h.run(true, true).await;
+    assert_eq!((dry.removed, dry.bytes_freed), (1, 5 << 30));
+    // The removal itself counts what is really there.
+    let done = h.run(false, true).await;
+    assert_eq!(done.removed, 1);
+    assert!(done.bytes_freed < 10 * MIB as u64, "{done:?}");
+    h.host.shutdown().await;
+}
+
+#[test]
+fn reading_sizes_leaves_half_of_what_is_left() {
+    let now = std::time::Instant::now();
+    let ends = |sizes, left| {
+        let time = super::Time {
+            sizes: Duration::from_secs(sizes),
+            end: now + Duration::from_secs(left),
+        };
+        (time.sizes_end(now) - now).as_secs()
+    };
+    assert_eq!((ends(60, 600), ends(20, 40), ends(20, 10)), (60, 20, 5));
+    let over = super::Time {
+        sizes: HOUR,
+        end: now,
+    };
+    assert_eq!(over.sizes_end(now + HOUR), now + HOUR);
+}
+
+#[test]
+fn a_late_answer_speaks_of_a_removal_only_when_there_is_one() {
+    assert!(!super::late(true).contains("removal"));
+    assert!(super::late(false).contains("removal"));
+}
+
 /// Folders whose names are not ASCII, and what the pass never takes beside them.
 #[tokio::test]
 async fn a_project_in_a_named_folder_goes_and_other_output_stays() {

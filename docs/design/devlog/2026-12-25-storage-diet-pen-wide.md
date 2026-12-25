@@ -224,14 +224,19 @@ for 2 to 6 hours once the 50 GiB limit applies. None of the Cargo output there w
 
 ### Tests that notice a broken check
 
-Removed or broken on purpose, one at a time, each caught: the second look after the rename, unlocking by name, keeping
-database files, leaving out our own locks.
+Removed or broken on purpose, one at a time, each caught by a test that passes without the change (13):
+
+- removal: the second look after the rename, unlocking by name, keeping database files, leaving out our own locks
+- planning: a refusal ends trimming in the planner, and the pass tells the planner about it
+- sizes: a dry run uses a recent size, a remembered small size never refuses, reading sizes leaves half of the time
+- other GOAT apps: a thread that only names its folder counts; an unknown wrapper, a malformed folder or a card of unknown
+  shape keeps every worktree
 
 ## Code review round 1 (fresh Opus 5.6 high): GO-WITH-FIXES, 0 P0, 1 P1
 
 | Finding | Resolution |
 |---|---|
-| P1-1 a remembered small size keeps output for ever once a compiler cache lets go of its copy | sizes are good for 6 hours and never refuse; the removal and a dry run read again |
+| P1-1 a remembered small size keeps output for ever once a compiler cache lets go of its copy | sizes are good for 6 hours and never refuse; the removal always reads again, a dry run does for small or unknown sizes |
 | P2-1 renames made leftovers look new | the profile folder's own time no longer counts |
 | P2-2, P2-5 time spent on sizes | half of a pass at most, 15 s per output, longest waiting first; answer within 50 s; the CLI asks again |
 | P2-3 output that cannot go pushed others out | only what may go counts, planned again after each removal or refusal |
@@ -244,9 +249,25 @@ database files, leaving out our own locks.
 
 ## Code review round 2 (same reviewer): PASS, 0 P0, 0 P1
 
-Fixed after the verdict, each with a test or an existing one, and not reviewed again: R2-1 (after a refusal only what is over the
-whole limit goes), R2-2 (a dry run uses recent sizes), R2-3 (time for sizes starts after git and the open files), R2-8 (another
-app's card of unknown shape keeps everything; a thread that only names its folder counts). R2-4 to R2-7 and R2-9 are open below.
+Fixed after the verdict: R2-1 (after a refusal only what is over the whole limit goes), R2-2 (a dry run uses recent sizes), R2-3
+(time for sizes starts after git and the open files), R2-8 (another app's card of unknown shape keeps everything; a thread that
+only names its folder counts). R2-4 to R2-7 and R2-9 are open below.
+
+## Final code review (fresh Opus 5.6 high, 2f47bad29455): PASS, 0 P0, 0 P1
+
+| Finding | Resolution |
+|---|---|
+| P2-1 the check for a repository GOAT keeps, and giving a lease back after a refusal, ran on async workers | both on blocking threads |
+| P3-1 this file said every fix after round 2 had a test; R2-1 in the pass, R2-2 and R2-3 had none | tests added, see the list above |
+| P3-2 only a card that was no object counted as unknown | an unknown wrapper and a malformed workspace or folder count too. A renamed "workspace" still reads as none |
+| P3-3 reading sizes could use up a request | at most half of the time left when it starts; the CLI asks again when a look found nothing yet, and says so when it ends that way |
+| P3-4 a late dry run spoke of a removal | its own text |
+
+## Found by the full test run after that review
+
+goat2-host-ws tests/wire_budget.rs failed: the two new settings made the answers every client loads at start 7 to 55 bytes larger than
+their limits. The limits stay. The host now leaves both settings out while they have their defaults, as it does with
+automaticAccountSwitching; null still means off, and clients read an absent one as its default.
 
 ## Open Gaps
 

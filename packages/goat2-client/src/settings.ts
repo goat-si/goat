@@ -80,8 +80,6 @@ const defaults = {
     worktreeKeepRecent: 15,
     worktreeCleanupPreview: true,
     worktreeSnapshotDays: 30,
-    worktreeBuildOutputHours: 24,
-    worktreeBuildOutputBudgetGib: 50,
   },
   snoozePresets: [
     { kind: "after", minutes: 60 },

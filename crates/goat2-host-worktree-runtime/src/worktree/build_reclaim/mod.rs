@@ -289,10 +289,28 @@ async fn outputs(git: &Git, worktree: &Path) -> Vec<Output> {
 /// How long a pass may take.
 #[derive(Debug, Clone, Copy)]
 struct Time {
-    /// Reading sizes.
+    /// Reading sizes, at most.
     sizes: Duration,
     /// Everything.
     end: Instant,
+}
+
+impl Time {
+    /// When reading sizes ends if it starts at "now": git and the open files took their own time
+    /// before it, and half of what is left stays for the removals.
+    fn sizes_end(&self, now: Instant) -> Instant {
+        now + self.sizes.min(self.end.saturating_duration_since(now) / 2)
+    }
+}
+
+/// The git to use in "repository", which may be one GOAT keeps without a work tree.
+async fn git_for(git: &Git, data_dir: &Path, repository: &Path) -> Result<Git, String> {
+    let (git, data_dir) = (git.clone(), data_dir.to_path_buf());
+    let repository = repository.to_path_buf();
+    blocking(move || {
+        goat2_host_worktree::managed_repo::git_for_verified_root(&git, &data_dir, &repository)
+    })
+    .await
 }
 
 /// Reads when each output changed, what holds it, and how much it would free: from "sizes" while
@@ -305,8 +323,7 @@ fn measure(found: &mut Vec<Found>, sizes: &mut Sizes, now: SystemTime, time: Tim
     } else {
         holders()
     };
-    // From here, not from the start of the pass: git and the open files took their own time.
-    let deadline = time.end.min(Instant::now() + time.sizes);
+    let deadline = time.sizes_end(Instant::now());
     let mut kept = Sizes::new();
     found.retain_mut(|item| {
         let Some(changed) = producers::newest_change(&item.output) else {
@@ -372,11 +389,7 @@ async fn find(host: &Host, git: &Git, now: SystemTime, time: Time) -> Result<Vec
     .await?;
     let mut found = Vec::new();
     for (facts, worktree, last) in idle {
-        let repo_git = goat2_host_worktree::managed_repo::git_for_verified_root(
-            git,
-            &data_dir,
-            &facts.entry.repository,
-        );
+        let repo_git = git_for(git, &data_dir, &facts.entry.repository).await?;
         let idle = last
             .and_then(|at| u64::try_from(at).ok())
             .map_or(Duration::MAX, |at| {
@@ -428,25 +441,10 @@ async fn remove(
     let Some(lease) = blocking(move || lease::try_lease(&path)).await? else {
         return Err("its thread is running or has pending work".into());
     };
-    let users = Users::read(host).await?;
-    let facts = still_listed(git, &users.ctx, &entry.path, Some(&entry.repository))
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("the worktree is gone")?;
-    if blocking(move || users.last_use(&facts)).await?? != found.last {
-        return Err(Kept::Changed.reason());
-    }
-    let repo_git = goat2_host_worktree::managed_repo::git_for_verified_root(
-        git,
-        &host.options().data_dir,
-        &entry.repository,
-    );
-    // Still the same parts of a folder git ignores, reached through real folders only.
-    if !outputs(&repo_git, &found.worktree)
-        .await
-        .contains(&found.output)
-    {
-        return Err(Kept::Changed.reason());
+    if let Err(why) = still_planned(host, git, found).await {
+        // Giving a lease back can remove its file.
+        blocking(move || drop(lease)).await?;
+        return Err(why);
     }
     let (worktree, output, planned) = (found.worktree.clone(), found.output.clone(), found.changed);
     blocking(move || {
@@ -464,6 +462,28 @@ async fn remove(
     })
     .await?
     .map_err(|kept| kept.reason())
+}
+
+/// Whether all the plan read is still so; the caller holds the worktree's lease.
+async fn still_planned(host: &Host, git: &Git, found: &Found) -> Result<(), String> {
+    let entry = &found.facts.entry;
+    let users = Users::read(host).await?;
+    let facts = still_listed(git, &users.ctx, &entry.path, Some(&entry.repository))
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("the worktree is gone")?;
+    if blocking(move || users.last_use(&facts)).await?? != found.last {
+        return Err(Kept::Changed.reason());
+    }
+    let repo_git = git_for(git, &host.options().data_dir, &entry.repository).await?;
+    // Still the same parts of a folder git ignores, reached through real folders only.
+    if !outputs(&repo_git, &found.worktree)
+        .await
+        .contains(&found.output)
+    {
+        return Err(Kept::Changed.reason());
+    }
+    Ok(())
 }
 
 /// What a removal would free now, for a dry run; None when that took too long to read.
@@ -502,7 +522,6 @@ async fn pass(host: &Host, ask: Ask, stop: Arc<AtomicBool>) -> Result<BuildOutpu
     let git = Git::default();
     let now = clock(&host.options().data_dir);
     let time = Time {
-        // At most half of the pass, so there is some left to remove with.
         sizes: MEASURE_FOR.min(ask.work / 2),
         end: deadline,
     };
@@ -613,7 +632,16 @@ pub async fn requested(host: &Host, dry_run: bool) -> Result<BuildOutputCleanup,
     match tokio::time::timeout(ANSWER_WITHIN, done).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(Kept::Stopped.reason()),
-        Err(_) => Err("a large removal is still under way: ask again in a minute".into()),
+        Err(_) => Err(late(dry_run).into()),
+    }
+}
+
+/// What an answer after [ANSWER_WITHIN] says.
+fn late(dry_run: bool) -> &'static str {
+    if dry_run {
+        "reading the build output takes long: ask again in a minute"
+    } else {
+        "a large removal is still under way: ask again in a minute"
     }
 }
 

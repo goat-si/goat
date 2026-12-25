@@ -68,7 +68,7 @@ pub async fn execute(data_dir: &Path, dry_run: bool, yes: bool) -> CliOutcome {
             break;
         };
         idle = if pass.removed > 0 { 0 } else { idle + 1 };
-        let again = !look && pass.remaining > 0 && idle < MAX_IDLE_PASSES;
+        let again = ask_again(look, &pass, idle);
         total = Some(match total {
             None => *pass,
             Some(sum) => merge(sum, *pass),
@@ -83,6 +83,12 @@ pub async fn execute(data_dir: &Path, dry_run: bool, yes: bool) -> CliOutcome {
         (None, Some(total)) => outcome(&total, dry_run, yes),
         (None, None) => CliOutcome::error("unexpected_reply", "the host ran no pass"),
     }
+}
+
+/// Whether the host has more to do. A look needs no second one once it found something: that would
+/// be the same output again.
+fn ask_again(look: bool, pass: &BuildOutputCleanup, idle: usize) -> bool {
+    pass.remaining > 0 && idle < MAX_IDLE_PASSES && !(look && pass.removed > 0)
 }
 
 /// What an error of the host connection means here.
@@ -139,6 +145,15 @@ fn merge(sum: BuildOutputCleanup, next: BuildOutputCleanup) -> BuildOutputCleanu
 fn outcome(total: &BuildOutputCleanup, dry_run: bool, yes: bool) -> CliOutcome {
     let mut value = serde_json::to_value(total).unwrap_or_else(|_| json!({}));
     value["dryRun"] = json!(!yes);
+    if total.removed == 0 && total.remaining > 0 && !yes {
+        return CliOutcome::error(
+            "not_finished",
+            format!(
+                "the host had no time to check {} build output(s): run this again in a minute",
+                total.remaining
+            ),
+        );
+    }
     if yes || dry_run || total.removed == 0 {
         return CliOutcome::Applied(value);
     }
@@ -273,6 +288,22 @@ mod tests {
             assert!(
                 text.contains("700 B") && text.contains("not measured"),
                 "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_look_that_found_nothing_yet_is_not_the_answer() {
+        assert!(ask_again(true, &cleanup(0, 0, 2), 1));
+        assert!(!ask_again(true, &cleanup(1, 700, 2), 0));
+        assert!(!ask_again(true, &cleanup(0, 0, 0), 1));
+        assert!(ask_again(false, &cleanup(1, 700, 2), 0));
+        assert!(!ask_again(false, &cleanup(0, 0, 2), MAX_IDLE_PASSES));
+        for dry_run in [false, true] {
+            let unfinished = outcome(&cleanup(0, 0, 2), dry_run, false);
+            assert!(
+                matches!(&unfinished, CliOutcome::Error { code, .. } if code == "not_finished"),
+                "{unfinished:?}"
             );
         }
     }

@@ -30,6 +30,14 @@ fn default_build_output_hours() -> Option<u32> {
 fn default_build_output_budget_gib() -> Option<u32> {
     Some(crate::limits::DEFAULT_WORKTREE_BUILD_OUTPUT_BUDGET_GIB)
 }
+// Not sent while they have their defaults: every client loads the settings when it starts, and the
+// wire budget of that has no room for them (goat2-host-ws tests/wire_budget.rs).
+fn is_default_build_output_hours(hours: &Option<u32>) -> bool {
+    *hours == default_build_output_hours()
+}
+fn is_default_build_output_budget_gib(gib: &Option<u32>) -> bool {
+    *gib == default_build_output_budget_gib()
+}
 fn yes() -> bool {
     true
 }
@@ -109,13 +117,23 @@ pub struct StorageCleanupSettings {
     pub worktree_snapshot_days: Option<u32>,
     /// Hours a worktree is idle before the debug output a build tool made in it goes (never under 2;
     /// the worktree and its files stay); null turns that cleanup off.
-    #[serde(default = "default_build_output_hours", with = "output_hours")]
-    #[ts(as = "Option<u32>")]
+    /// Absent on the wire while it has its default.
+    #[serde(
+        default = "default_build_output_hours",
+        skip_serializing_if = "is_default_build_output_hours",
+        with = "output_hours"
+    )]
+    #[ts(as = "Option<u32>", optional = nullable)]
     #[schemars(with = "Option<u32>", range(min = 2, max = 8760))]
     pub worktree_build_output_hours: Option<u32>,
     /// GiB of such output idle worktrees may hold before the oldest goes sooner; null: no limit.
-    #[serde(default = "default_build_output_budget_gib", with = "output_gib")]
-    #[ts(as = "Option<u32>")]
+    /// Absent on the wire while it has its default.
+    #[serde(
+        default = "default_build_output_budget_gib",
+        skip_serializing_if = "is_default_build_output_budget_gib",
+        with = "output_gib"
+    )]
+    #[ts(as = "Option<u32>", optional = nullable)]
     #[schemars(with = "Option<u32>", range(min = 1, max = 100000))]
     pub worktree_build_output_budget_gib: Option<u32>,
 }
