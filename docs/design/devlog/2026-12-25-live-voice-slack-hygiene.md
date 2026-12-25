@@ -29,9 +29,11 @@ Baseline `1636d966ec` (2026-12-25), read in the code. #7355, #7360 and #7359 lan
   A message without a phase stays. The same rule is in the page and in the host's `context.rs`.
 - Voice never quotes a card's excerpt. It does not say whether it is an answer, and a completed run can end with a working
   note (plan audit, round 1). A sibling chat is summarized with its last loaded answer, or with its title and state only.
-- Slack: `settle` removes directive lines before inline marks, holds back a directive that is still being written, and holds
-  back the spaces that open a line, because a directive may follow them. `unshown`, the one step both Slack runtimes post
-  through, gets the same rule. A line that has no words for a person after that is not posted, and the cursor still moves on.
+- Slack: `settle` removes directive lines before inline marks. While a message is written it holds back a last line that has only
+  spaces or a colon so far or that opens with `::`, until the line ends. Before that, a brace inside a value can make a
+  directive look like prose, and Slack takes nothing back (code review, P1). `unshown`, the one step both Slack runtimes
+  post through, gets the same rule. A line that has no words for a person after that is not posted, and the cursor still
+  moves on.
 - `collect_slack_scan_items` keeps every line as it is: a Hub matches its replies by position and exact text (plan audit,
   round 1). Hub replies for Slack pass `unshown` on the machine that posts them.
 - Text of a linked machine's chat is withheld by default: title, branch, folder and messages. The chat counts as linked by its
@@ -42,6 +44,8 @@ Baseline `1636d966ec` (2026-12-25), read in the code. #7355, #7360 and #7359 lan
   plan first left this out, since the page had no answer to read. Round 2 of the plan audit asked for it once #7355 was in.
 - The page takes a missing answer as no and asks anew for every session. The first items are built when the channel opens, so
   they follow the answer. What goes to the host in the start request is built before it and stays without such chats.
+- A "thread finished" notice that waits for a quiet moment is worded when it is said, so it follows the answer of the session
+  that hears it (code review, P2).
 - The host watches the consent it told the page about and ends the OpenAI call when it is withdrawn. Text for Codex goes
   through the host, which checks each one.
 - Phones do not get the field: they refuse a v2 start reply with a field they do not know, and they quote no chats.

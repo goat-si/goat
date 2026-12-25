@@ -349,12 +349,12 @@ const heldWork = createHeldWorkNotifier({
   announce: (summary) => void pushLiveVoiceContextUpdate(`Background update: ${summary}`),
 });
 
-export function enqueueLiveVoiceWorkNotice(id: string, summary: string): void {
+export function enqueueLiveVoiceWorkNotice(id: string, summary: string | (() => string)): void {
   if (isLiveVoiceSessionActive()) heldWork.enqueue(id, summary);
 }
 
 /** A sibling thread finished: one card in the transcript, and a spoken notice when the line is quiet. */
-export function noteLiveVoiceThreadFinished(thread: { readonly id: string; readonly title: string; readonly notice: string; readonly seq: number }): void {
+export function noteLiveVoiceThreadFinished(thread: { readonly id: string; readonly title: string; readonly notice: () => string; readonly seq: number }): void {
   if (!isLiveVoiceSessionActive()) return;
   upsertLiveActivity("notice:" + thread.id + ":" + thread.seq, {
     activity: "notice",

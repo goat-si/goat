@@ -140,7 +140,7 @@ export function LiveVoiceWorkspaceHost({
             noteLiveVoiceThreadFinished({
               id: key,
               title: redactVoiceContextText(card.title || card.id).slice(0, 64),
-              notice: liveVoiceFinishedNotice(card),
+              notice: () => liveVoiceFinishedNotice(card),
               seq: card.appliedSeq,
             });
           }

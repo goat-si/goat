@@ -100,8 +100,8 @@ export function formatSiblingSummary(client: HostClient, cards: readonly ThreadC
     const branch = card.workspace?.branch && mayQuoteChat(card) ? ` (${truncateText(card.workspace.branch, 64)})` : "";
     const needs = card.needsYou ? ` needs:${truncateText(card.needsYou.kind, 32)}` : "";
     // The card's own excerpt does not say whether it is an answer or a working note, so only loaded messages are quoted.
-    const answer = extractRecentTurns(client, keyOf(card)).findLast((turn) => turn.role === "assistant");
-    const excerpt = answer ? ` — ${truncateText(answer.text, MAX_EXCERPT_CHARS)}` : "";
+    const answer = lastAnswer(client, keyOf(card));
+    const excerpt = answer ? ` — ${truncateText(answer, MAX_EXCERPT_CHARS)}` : "";
     lines.push(
       `- ${marker} id=${truncateText(keyOf(card), 160)} kind=${card.kind} status=${card.status}${needs}${machine}${branch} ${spokenTitle(card, 64)}${excerpt}`.trim(),
     );
@@ -109,30 +109,48 @@ export function formatSiblingSummary(client: HostClient, cards: readonly ThreadC
   return lines.join("\n");
 }
 
+interface SpokenTurn {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+}
+
 /**
- * The latest messages of a chat open in this page. An agent's working notes and the raw directives its engine leaked are
- * not for the voice model.
+ * The messages of a chat open in this page, latest first. An agent's working notes and the raw directives its engine leaked
+ * are not for the voice model.
  */
-export function extractRecentTurns(
-  client: HostClient,
-  threadId: string | null,
-): Array<{ readonly role: "user" | "assistant"; readonly text: string }> {
-  if (!threadId) return [];
-  const snap = client.getSnapshot();
-  const view = snap.state.threads[threadId];
-  const card = snap.state.cards[threadId];
-  if (!view || !(card ? mayQuoteChat(card) : threadKeyParts(threadId) === null)) return [];
-  const turns: Array<{ readonly role: "user" | "assistant"; readonly text: string }> = [];
-  for (const line of view.lines) {
-    if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
-    if (line.item.type === "user_message" && line.item.text.trim()) {
-      turns.push({ role: "user", text: truncateText(line.item.text, MAX_TURN_CHARS) });
+function* latestTurns(client: HostClient, threadId: string): Generator<SpokenTurn> {
+  const { cards, threads } = client.getSnapshot().state;
+  const lines = threads[threadId]?.lines ?? [];
+  const card = cards[threadId];
+  if (!(card ? mayQuoteChat(card) : threadKeyParts(threadId) === null)) return;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    if (line?.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
+    if (line.item.type === "user_message") {
+      const text = truncateText(line.item.text, MAX_TURN_CHARS);
+      if (text) yield { role: "user", text };
     } else if (line.item.type === "assistant_message" && line.item.phase !== "commentary") {
       const text = truncateText(stripLeafDirectives(line.item.text), MAX_TURN_CHARS);
-      if (text) turns.push({ role: "assistant", text });
+      if (text) yield { role: "assistant", text };
     }
   }
-  return turns.slice(-MAX_HISTORY_TURNS);
+}
+
+export function extractRecentTurns(client: HostClient, threadId: string | null): SpokenTurn[] {
+  const turns: SpokenTurn[] = [];
+  if (!threadId) return turns;
+  for (const turn of latestTurns(client, threadId)) {
+    turns.unshift(turn);
+    if (turns.length === MAX_HISTORY_TURNS) break;
+  }
+  return turns;
+}
+
+function lastAnswer(client: HostClient, threadId: string): string | null {
+  for (const turn of latestTurns(client, threadId)) {
+    if (turn.role === "assistant") return turn.text;
+  }
+  return null;
 }
 
 /**

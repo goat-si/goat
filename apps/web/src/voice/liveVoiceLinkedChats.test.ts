@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { threadKey } from "../host/threadIdentity.ts";
 import { resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
+import { liveVoiceFinishedNotice } from "./liveVoiceContext.ts";
 import { DEFAULT_LIVE_VOICE_PREFERENCES, LIVE_V2_SWITCH_STORAGE_KEY, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
 import { getLiveVoiceSnapshot, noteLiveVoiceThreadFinished, reconnectLiveVoiceSession, registerLiveVoiceWorkspaceBridge, startLiveVoiceSession, stopLiveVoiceSession } from "./liveVoiceSession.ts";
 import { FakeSocket } from "./voiceTestFakes.ts";
@@ -133,11 +134,20 @@ describe("chats of linked machines in an OpenAI call", () => {
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", linkedChatsAllowed: false });
   });
 
-  it("tells the model only the notice it was given when another chat finished", async () => {
-    await start(1, v1());
+  it("words a waiting notice by the answer of the session that hears it", async () => {
+    await start(1, v1(true), v1());
+    const say = (event: object) => FakeSocket.instances.at(-1)?.emit(event);
+    const finished = () => liveVoiceFinishedNotice(cards[key] as never);
+    expect(finished()).toContain("Mail from Dana");
+    // The assistant is speaking, so the notice waits, and the connection is renewed meanwhile.
+    say({ type: "state_changed", turnId: 1, state: "speaking" });
+    noteLiveVoiceThreadFinished({ id: key, title: "Mail from Dana", notice: finished, seq: 3 });
     provider = [];
-    noteLiveVoiceThreadFinished({ id: key, title: "Mail from Dana", notice: "A thread on studio finished (idle).", seq: 3 });
-    await vi.waitFor(() => expect(provider.join("\n")).toContain("A thread on studio finished"), { timeout: 5_000 });
+    await reconnectLiveVoiceSession();
+    await vi.waitFor(() => {
+      say({ type: "state_changed", turnId: 1, state: "listening" });
+      expect(provider.join("\n")).toContain("A thread on studio finished");
+    }, { timeout: 4_000 });
     expect(provider.join("\n")).not.toMatch(words);
   });
 });

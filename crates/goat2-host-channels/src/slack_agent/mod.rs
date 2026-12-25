@@ -669,7 +669,7 @@ impl LiveText {
         let text = if self.ended {
             strip_inline_marks(&shown)
         } else {
-            strip_inline_marks_streaming(without_open_indent(&shown))
+            strip_inline_marks_streaming(without_open_directive(&shown))
         };
         if text.starts_with(&self.text[..self.sent]) {
             self.text = text.into_owned();
@@ -679,12 +679,14 @@ impl LiveText {
     }
 }
 
-/// `text` without the spaces of a last line that has nothing else yet: a directive may follow them, and then the whole
-/// line goes.
-fn without_open_indent(text: &str) -> &str {
-    let held = text.trim_end_matches(' ');
-    if held.is_empty() || held.ends_with('\n') {
-        held
+/// `text` without a last line that is still open and may turn out to be a directive: one that has only spaces or one
+/// colon so far, or one that opens with `::`. A brace inside a value can make such a line look like prose until its last character, and
+/// Slack takes nothing back.
+fn without_open_directive(text: &str) -> &str {
+    let start = text.rfind('\n').map_or(0, |at| at + 1);
+    let line = text[start..].trim_start_matches(' ');
+    if matches!(line, "" | ":") || line.starts_with("::") {
+        &text[..start]
     } else {
         text
     }
@@ -782,6 +784,16 @@ mod tests {
             ),
             (format!("One.\n   {leak}  \n\n  Two."), "One.\n\n  Two."),
             (leak.to_owned(), ""),
+            // A brace inside a value looks like the end of the directive for a while.
+            (
+                "Done.\n::code-comment{title=\"x\" body=\"Use {foo} and bar\"}\nAll pass."
+                    .to_owned(),
+                "Done.\nAll pass.",
+            ),
+            (
+                "::x{a={b}} is prose.\nBye.".to_owned(),
+                "::x{a={b}} is prose.\nBye.",
+            ),
             (
                 "Use :mark[it]{rank=1}:\n```\n::x{}\n```\n::x y\nEnd ::".to_owned(),
                 "Use it:\n```\n::x{}\n```\n::x y\nEnd ::",
@@ -800,7 +812,10 @@ mod tests {
                     assert!(!item.broken, "{answer:?} by {step} after {slack:?}");
                     slack.push_str(&item.text[item.sent..]);
                     item.sent = item.text.len();
-                    assert!(!slack.contains("::browser"), "{slack:?}");
+                    assert!(
+                        !slack.contains("::browser") && !slack.contains("::code"),
+                        "{slack:?}"
+                    );
                 }
                 item.ended = true;
                 item.settle();

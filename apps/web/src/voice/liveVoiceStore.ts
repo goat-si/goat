@@ -52,9 +52,9 @@ export interface LiveVoiceUiSnapshot {
   readonly targetMode: "follow" | "pinned";
   /** A reply was interrupted and the transport has not shown where the next one begins. */
   readonly replyPaused: boolean;
-  /** The v2 host's phase, when the session runs on the v2 wire. */
   /** The host said this call may quote chats of linked machines. False until it says so, for every session anew. */
   readonly linkedChatsAllowed: boolean;
+  /** The v2 host's phase, when the session runs on the v2 wire. */
   readonly phase: { readonly input: LiveV2InputPhase; readonly output: LiveV2OutputPhase } | null;
   /** A recoverable problem the host reported; the call continues. */
   readonly noticeCause: LiveVoiceErrorCause | null;
