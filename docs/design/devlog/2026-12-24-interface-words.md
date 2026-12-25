@@ -43,6 +43,25 @@ work log and many other places in every language but English.
 - Five chat files are pinned to GOAT 1's bytes by tests. `apps/web/src/timeline/testing/interfaceWords.ts` records each
   changed place, and the pins and their checksums stay as they were.
 
+## One word for one thing in Korean (2026-12-25)
+
+The owner chose the words. `apps/web/src/i18n/koreanOneWord.test.ts` keeps them.
+
+| Thing | Word | Former words |
+|---|---|---|
+| a computer in the fleet | 기기 | 머신, and 컴퓨터 in the sidebar and the panel of a bot and in the standby backup |
+| a real phone, beside a simulator | 실물 기기 | 실기기, 실제 기기, 실물 폰 |
+| a phone, tablet, simulator or emulator, its panel and its settings page | 모바일 기기 | 디바이스, 폰 · 디바이스, 기기 패널 |
+| a chat a person starts, and the tabs of a bot | 새 대화, 대화 | 새 스레드, 새 채팅, 채팅 |
+| a thread that exists, or that a routine or a Slack channel starts | 스레드 | |
+
+- 컴퓨터 stays for computer use, for a computer in general, and on the settings page for phones, where "이 기기" could mean the phone.
+- 가상 머신 stays. Inside the phone panel a sentence about the phone on screen still says 기기 ("기기가 잠겨 있습니다").
+- Settings search and the palette still find everything by the former words
+  (`settingsSearchSynonyms.ts`, `apps/web/src/palette/formerKoreanWords.ts`).
+- The phone apps keep the former words until the owner decides. Lines with them, without tests: iOS 15 머신, 20 새 스레드,
+  3 새 채팅. Android 54 머신, 18 새 스레드, 1 새 채팅. The shared Rust client core has 3 머신.
+
 ## Limits
 
 - The eight other languages were written by a language model. NOT RUN: a review by native speakers.
@@ -65,13 +84,8 @@ On eff715e13f221ae03465024c3fe3eaf917500ffa, on Linux.
 
 Found in 92 Korean pictures of cb65585344 and in the pictures of eff715e13f on a Mac, and left as they are.
 
-- Times in the bot panel show English units ("4m 12s") in three places: `slot-features/bot-inspector/BotInspector.tsx`
-  line 262 and `BotOverviewTasks.tsx` lines 222 and 251. `localizeDurationText` is the fix.
-- Settings > Memory, "외부 소스": older Korean texts read like a dictionary ("새로 고치다", "제거하다", "준비가 된", "없어진",
-  "{count} 파일", "라벨(선택사항)", "지수 한도에 도달함"), keys `settings.memory.v3.*`.
 - About 2,000 older Korean texts end in 합니다 where the app speaks in 해요.
-- One word for one thing is a decision for the owner: 머신, 기기 and 디바이스, then 새 대화, 새 스레드 and 새 채팅, then 검토자
-  and 리뷰.
+- Side chats and the library of a bot say 채팅 (사이드 채팅, 이 채팅의 파일). 검토자 and 리뷰 are both in use.
 - The host sends finished English that the web app cannot translate safely: the usage line of a dreaming run
   ("3 turns · 1.4s") and a provider's sign-in label.
 - The one-line usage summary in the thread details shows a short window name ("7d", "5h") that is English in every language.

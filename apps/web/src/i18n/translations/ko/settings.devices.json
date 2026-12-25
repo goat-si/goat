@@ -49,7 +49,7 @@
   "settings.devices.phoneSetup.progress": "{ready} / {total} 준비됨",
   "settings.devices.phoneSetup.ready": "준비됨",
   "settings.devices.phoneSetup.runtime.failed": "휴대폰 런타임이 시작되지 않았어요. 다시 확인해 주세요.",
-  "settings.devices.phoneSetup.runtime.off": "이 기기에서 기기 지원이 꺼져 있어요.",
+  "settings.devices.phoneSetup.runtime.off": "이 기기에서 모바일 기기 지원이 꺼져 있어요.",
   "settings.devices.phoneSetup.runtime.ready": "휴대폰과 시뮬레이터를 조작할 준비가 됐어요.",
   "settings.devices.phoneSetup.runtime.starting": "휴대폰 런타임 시작 중…",
   "settings.devices.phoneSetup.runtime.title": "휴대폰 자동화 런타임",
