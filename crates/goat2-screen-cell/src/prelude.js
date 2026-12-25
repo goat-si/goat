@@ -3164,11 +3164,7 @@ const __phoneRatio = (value) => Number.isFinite(value) && value > 0 && value <= 
 const __phonePositive = (value) => Number.isFinite(value) && value > 0;
 const __phoneText = (value) => typeof value === 'string' && value.trim().length > 0;
 const __phoneOneOf = (...names) => (value) => names.includes(value);
-const __phoneSwitch = (name, options) => {
-  const checked = __only(name + ' options', options, ['enabled']);
-  __phoneOption(name, checked, 'enabled', (value) => typeof value === 'boolean', 'true or false');
-  return checked;
-};
+const __phoneFlag = (value) => typeof value === 'boolean';
 const __phoneGesture = (name, options) => {
   __phoneOption(name, options, 'durationMs', __phoneWhole(1, 30000), 'an integer from 1 to 30000');
   __phoneOption(name, options, 'coordSpace', __phoneOneOf('logical', 'screenshot'), '"logical" or "screenshot"');
@@ -3455,8 +3451,16 @@ const __phone = (bound) => {
         throw new ScreenError('invalid_argument', 'phone.record({ action, maxMs? }) requires action "start" or "stop"; nothing was sent.', true);
       return phoneCall('phone_record', checked);
     },
-    dnd: (opts = {}) => phoneCall('phone_dnd', __phoneSwitch('phone.dnd', opts)),
-    voiceover: (opts = {}) => phoneCall('phone_voiceover', __phoneSwitch('phone.voiceover', opts)),
+    dnd: (opts = {}) => {
+      const checked = __only('phone dnd options', opts, ['enabled']);
+      __phoneOption('phone.dnd', checked, 'enabled', __phoneFlag, 'true or false');
+      return phoneCall('phone_dnd', checked);
+    },
+    voiceover: (opts = {}) => {
+      const checked = __only('phone voiceover options', opts, ['enabled']);
+      __phoneOption('phone.voiceover', checked, 'enabled', __phoneFlag, 'true or false');
+      return phoneCall('phone_voiceover', checked);
+    },
     files: (opts) => {
       const checked = __only('phone files options', opts, ['action', 'id', 'path']);
       const needed = { list: undefined, pull: 'id', remove: 'id', push: 'path' };

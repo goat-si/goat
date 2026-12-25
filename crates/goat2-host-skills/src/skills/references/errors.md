@@ -116,6 +116,14 @@ If an element-resolution failure happens after the input already started, the br
   - `ambiguous_app`, `app_not_found`: the name given to `phone.openApp` fits several installed apps, or none exactly; nothing was launched. Pass the `bundleId` of one of the returned `candidates`, or call `phone.listApps({ query })`.
   - `app_list_unavailable`: the phone's driver could not list the installed apps; pass the exact bundle or package ID.
   - `assertion_failed`: a `phone.assert` condition does not hold; `detail` names it. Nothing was sent, so observe and decide.
+  - `phone_tool_unsupported`: this phone cannot do that call; section 1 of `references/phone.md` says which phones can.
+  - `log_unavailable`, `log_app_unsupported`: the phone gave no log, or the app shares its identity with the system.
+  - `recording_active`, `recording_not_found`: stop the running recording first, or start one in this thread.
+  - `recording_failed`, `recording_unverified`: nothing was kept; the second means the phone could not say which apps were shown meanwhile.
+  - `setting_unavailable`, `setting_not_applied`, `setting_state_unknown`, `screen_reader_not_installed`: the phone kept or hides the setting; ask the person.
+  - `file_not_found`, `file_rejected`, `file_too_large`, `file_save_failed`, `phone_files_unavailable`, `companion_app_outdated`: list again, resend once, or ask the person to open or update GOAT Bridge.
+  - `file_path_refused`: only regular files of the workspace go to a phone, never credentials.
+  - `file_outcome_unknown`: the file may be in `Download/GOAT`; ask before sending it again.
   - `launch_rejected`: the app could not be launched; check that the bundle or package ID is installed.
 - **Secrets and people**:
   - `wait_auth_required`: a policy guard wants a person to do this step; ask them, then observe.

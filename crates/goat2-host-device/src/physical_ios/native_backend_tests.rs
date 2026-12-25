@@ -839,8 +839,8 @@ fn elements_from_detail_drops_secure_values_even_if_the_driver_sent_one() {
     assert_eq!(elements[1].text.as_deref(), Some("Alice"));
 }
 
-/// The pinned agent-iphone cannot start iOS live video, so the native backend refuses to hand
-/// out a stream endpoint instead of returning one that would stay black.
+/// Live video comes from the socket of the driver's daemon. This backend has only an in-process
+/// driver and no daemon, so it refuses to hand out an endpoint, which would stay black.
 #[tokio::test]
 async fn native_backend_stream_endpoint_is_an_honest_unavailable_error() {
     let driver = ContractPhoneDriver::new(NATIVE_UDID);
