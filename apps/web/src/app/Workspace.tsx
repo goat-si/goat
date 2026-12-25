@@ -60,7 +60,7 @@ import { providersSearch, setProvidersOpener } from "../providers/navigation.ts"
 import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
 import { UpdateRecoveryBanner } from "../desktop/RestartCoordinators.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
-import { SETTINGS_ABOUT_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SKILLS_MCP_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
+import { SETTINGS_ABOUT_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_SECRETS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
 import { onOpenMediaStudio } from "../media-gen/studio.ts";
 import { useMemoryDreamReview } from "../settings/memory/useMemoryDreamReview.ts";
 import { routineBotOptions } from "../settings/routines/botOptions.ts";
@@ -980,13 +980,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         {!scene && !isHostedLive && !workspaceBlocked ? <DevImportOfferBanner /> : null}
         {!scene && !isHostedLive && !workspaceBlocked && !initialAccountPending ? <><FirstRunIdentityGate onHome={openGoatHome} /><CodeJoinGate /></> : null}
         {commandPalette}
-        <AppConnectionsHost
-          onOpenChannel={(platform) => leaveBotFor(platform === "github"
-            ? { mode: "settings", settingsPath: SETTINGS_PROJECTS_GIT_PATH, settingsSearch: {} }
-            : { mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: { channel: platform } })}
-          onOpenAdvanced={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_SKILLS_MCP_PATH, settingsSearch: {} })}
-          onSwitchAi={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: main?.botId ?? "main", ...(main?.card?.machine ? { scopeMachine: main.card.machine.nodeId } : {}) } })}
-        />
+        <AppConnectionsHost main={main} onOpenSettings={(settingsPath, settingsSearch) => leaveBotFor({ mode: "settings", settingsPath, settingsSearch })} />
         <HelpDocsDialog open={helpDialogs.helpOpen} topic={helpDialogs.helpTopic} onOpenSettings={(path, hash) => { setSettingsHash(hash ?? ""); setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) })); }} />
         <ReportProblemDialog open={helpDialogs.reportOpen} activeThreadId={activeReportThreadId} build={reportBuildStamp} />
         <KeyboardShortcutsDialog open={shortcutsHelpOpen} onOpenSettings={() => { setSettingsHash(""); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_KEYBINDINGS_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} />
