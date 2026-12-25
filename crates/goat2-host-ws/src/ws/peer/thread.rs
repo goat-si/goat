@@ -289,6 +289,21 @@ pub(super) async fn thread_peer_connection(
                                 }
                             });
                         }
+                        Ok(frame @ (ClientFrame::SubscribeCards { .. } | ClientFrame::MarkGroupRead { .. })) => {
+                            while pages.try_join_next().is_some() {}
+                            if pages.len() >= MAX_PEER_SUBSCRIPTIONS {
+                                error(&tx, None, None, "busy", "too many reads on this stream");
+                                continue;
+                            }
+                            let may = |capability| app.access.peer_may(&peer.node_id, capability);
+                            pages.spawn(crate::ws::project_pages_rollups::serve_peer(
+                                app.host.clone(),
+                                tx.clone(),
+                                frame,
+                                may(PeerCapability::ReadCards),
+                                may(PeerCapability::ControlThreads),
+                            ));
+                        }
                         Ok(ClientFrame::Pong { .. }) => {}
                         Ok(_) | Err(_) => error(&tx, None, None, "bad_frame", "not available to a peer"),
                     },
@@ -385,14 +400,24 @@ pub(super) async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<P
                         {
                             error(&tx, Some(sub_id), None, "bad_frame", "too many card subscriptions on this stream");
                         }
-                        Ok(ClientFrame::SubscribeCards { sub_id, after, .. }) => {
+                        Ok(ClientFrame::SubscribeCards { sub_id, after, options, .. }) => {
+                            // its own drop flag: the cards feed must not clear the one that tells rows were dropped
+                            let rows = options
+                                .filter(|o| o.group_rollups)
+                                .map(|_| crate::ws::project_pages_rollups::peer_rows(app.host.clone(), tx.for_subscription(), sub_id.clone()));
                             tracing::info!(target: "goat2_host_ws::ws::peer", node = %peer.node_id, sub = %sub_id, "peer subscribed to cards");
                             // The old subscription's task stops and its queued frames are skipped.
                             subs.remove(&sub_id);
                             let (host, sub_tx, id) = (app.host.clone(), tx.for_subscription(), sub_id.clone());
                             let live = sub_tx.live.clone();
                             // includeRemote is forced off: a peer gets this host's own cards only
-                            let handle = tokio::spawn(async move { cards(host, sub_tx, id, after, None, None).await });
+                            let handle = tokio::spawn(async move {
+                                let cards = cards(host, sub_tx, id, after, None, None);
+                                match rows {
+                                    Some(rows) => { tokio::join!(cards, rows); }
+                                    None => cards.await,
+                                }
+                            });
                             subs.insert(sub_id, crate::ws::Sub::new(handle, None, live));
                         }
                         Ok(ClientFrame::Unsubscribe { sub_id }) => {

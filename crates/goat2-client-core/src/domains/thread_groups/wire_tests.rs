@@ -177,3 +177,54 @@ fn a_kind_and_fields_from_a_newer_host_do_not_break_the_frame() {
     assert!(held.apply(rollups(None, "e", 1, true, vec![newer])));
     assert_eq!(held.row(None, "g").map(|r| r.total), Some(4));
 }
+
+#[test]
+fn the_host_and_the_phone_agree_on_every_frame_of_thread_groups() {
+    use goat2_contracts::{ClientFrame, HostFrame};
+    // what the host writes, the phone reads
+    let host: HostFrame = serde_json::from_str(include_str!(
+        "../../../../goat2-contracts/tests/fixtures/host_frame/group_rollups.json"
+    ))
+    .expect("a host frame");
+    let mut held = GroupRollups::new();
+    assert!(held.apply(frame(serde_json::to_value(host).expect("json"))));
+    let node = Some("machine-2");
+    assert!(held.is_stale(node));
+    let row = held.row(node, "thread:t").expect("the thread's group");
+    assert_eq!(
+        (
+            row.total,
+            row.running,
+            row.needs_you,
+            row.unread,
+            row.latest_seq
+        ),
+        (25, 1, 1, 4, 812)
+    );
+    let seen = held.seen(node, "thread:t").expect("row on screen");
+
+    // what the phone writes, the host reads
+    let zero_idle =
+        PagingSupport::from_capabilities(&[goat2_contracts::ZERO_IDLE_BOOTSTRAP_CAPABILITY]);
+    assert_eq!(zero_idle, PagingSupport::ZeroIdle);
+    for page in [
+        initial_page_request(zero_idle),
+        group_page_request("thread:t", None, GroupPageFilter::All, None),
+        group_page_request("thread:t", node, GroupPageFilter::Active, Some("c1")),
+        group_page_request("thread:t", node, GroupPageFilter::Completed, None),
+    ] {
+        let sent = json!({"type": "subscribe_cards", "subId": "c", "after": null, "includeRemote": true,
+            "projectPage": page});
+        let read: ClientFrame = serde_json::from_value(sent.clone()).expect("the host reads it");
+        assert_eq!(
+            serde_json::to_value(read).expect("json")["projectPage"],
+            sent["projectPage"]
+        );
+    }
+    let mut read = mark_group_read_request(&seen, Some("B"));
+    read["type"] = json!("mark_group_read");
+    read["reqId"] = json!("r");
+    read["clientRequestId"] = json!("k");
+    let back: ClientFrame = serde_json::from_value(read.clone()).expect("the host reads it");
+    assert_eq!(serde_json::to_value(back).expect("json"), read);
+}

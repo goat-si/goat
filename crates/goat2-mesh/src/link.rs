@@ -69,6 +69,8 @@ pub enum SourceFrame {
     },
     /// `cards_reset`: the remote's store answered with another epoch; its cards follow.
     Reset(Epoch),
+    /// `group_rollups`: the remote's exact counts per group.
+    Rollups(Box<crate::rollups::RollupFrame>),
     /// `cards_caught_up` with the remote's cursor.
     CaughtUp {
         epoch: Epoch,
@@ -157,6 +159,12 @@ impl Drop for RetryWait {
 pub trait CardConn: Send {
     /// The next card frame; None when the stream ended. Must be cancel safe (a batch window may drop it).
     fn next(&mut self) -> impl Future<Output = Option<SourceFrame>> + Send;
+
+    /// Whether the machine reports its group rows on this connection. True when not known (the default): the rows it
+    /// sent before are then kept.
+    fn reports_rollups(&self) -> bool {
+        true
+    }
 
     /// True when this connection's session runs through a relay. False when it is direct or not known (the default),
     /// and such a connection never tries to move.
@@ -419,6 +427,9 @@ pub async fn run_link_with_retry<S: CardSource>(
             }
             s.connected = true;
         }
+        if !conn.reports_rollups() {
+            feed.forget_rollups();
+        }
         feed.set_reachable(true);
         source.link_status_changed(MachineLinkStatus {
             phase: MachineLinkPhase::Connected,
@@ -604,13 +615,18 @@ async fn pump<S: CardSource>(
         {
             feed.bots_changed();
         }
+        let mut rollups = Vec::new();
         let wanted = feed.apply(|p| {
             let mut out = Vec::new();
             for frame in batch {
-                out.extend(apply(p, frame));
+                match frame {
+                    SourceFrame::Rollups(frame) => rollups.push(*frame),
+                    frame => out.extend(apply(p, frame)),
+                }
             }
             (out, p.replay_reason())
         });
+        feed.rollups(rollups);
         if let Some(reason) = due(wanted) {
             return Some(reason);
         }
@@ -623,7 +639,7 @@ async fn pump<S: CardSource>(
 
 fn apply(p: &mut MachineCards, frame: SourceFrame) -> Vec<CardChange> {
     match frame {
-        SourceFrame::BotsChanged => Vec::new(),
+        SourceFrame::BotsChanged | SourceFrame::Rollups(_) => Vec::new(),
         SourceFrame::Changed(card) => p.changed(*card),
         SourceFrame::Removed {
             thread_id,

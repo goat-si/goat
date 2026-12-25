@@ -179,7 +179,9 @@ impl Store {
             sync_group: SyncGroup::default(),
             writers: Mutex::new(crate::writers::Writers::new(max_open_logs)),
             flush_waker: Mutex::new(None),
+            passes: Default::default(),
         };
+        store.seed_rollups();
         let mut report = StartupReport::empty();
         report.read_only = store.read_only.as_ref().map(|p| p.message.clone());
 
@@ -330,6 +332,7 @@ impl Store {
             shared.loading = false;
             report.threads = shared.cards.len();
         }
+        store.finish_rollups();
         report.logs_opened = store.logs_opened.load(std::sync::atomic::Ordering::Relaxed);
         timings.total_ms = ms(t_total);
         report.timings = timings;

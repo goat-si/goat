@@ -3340,6 +3340,19 @@ export const client_frame__machine_join_invite = {
   "type": "machine_join_invite"
 } satisfies ClientFrame;
 
+export const client_frame__mark_group_read = {
+  "clientRequestId": "c",
+  "epoch": "store-epoch",
+  "groupKey": "thread:t",
+  "machine": {
+    "name": "Studio",
+    "nodeId": "machine-2"
+  },
+  "reqId": "r",
+  "type": "mark_group_read",
+  "untilSeq": 812
+} satisfies ClientFrame;
+
 export const client_frame__mark_read = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -9893,6 +9906,50 @@ export const host_frame__git_action_progress = {
   },
   "reqId": "req-git-action-1",
   "type": "git_action_progress"
+} satisfies HostFrame;
+
+export const host_frame__group_rollups = {
+  "epoch": "store-epoch",
+  "groupCount": 2,
+  "nodeId": "machine-2",
+  "reset": true,
+  "rows": [
+    {
+      "failedUnread": 1,
+      "groupKey": "thread:t",
+      "kind": "thread",
+      "latestActivityAt": "2026-12-24T10:00:00Z",
+      "latestSeq": 812,
+      "needsYou": 1,
+      "ownerThreadId": "t",
+      "running": 1,
+      "total": 25,
+      "unread": 4
+    },
+    {
+      "failedUnread": 0,
+      "groupKey": "project:p",
+      "kind": "project",
+      "latestSeq": 7,
+      "needsYou": 0,
+      "projectId": "p",
+      "running": 0,
+      "total": 3,
+      "unread": 0
+    }
+  ],
+  "seq": 812,
+  "stale": true,
+  "subId": "cards",
+  "totals": {
+    "failedUnread": 1,
+    "needsYou": 1,
+    "running": 1,
+    "total": 28,
+    "unread": 4
+  },
+  "type": "group_rollups",
+  "unreadPending": 2
 } satisfies HostFrame;
 
 export const host_frame__history_backfill = {

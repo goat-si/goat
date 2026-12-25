@@ -56,19 +56,23 @@ fn options_check_bounds_known() {
     };
     let ok = CardsOptions {
         known: Some(known(vec![remote("a"), remote("b")], KNOWN_CARDS_MAX)),
+        ..Default::default()
     };
     assert_eq!(ok.check(false), Ok(()));
     assert!(ok.check(true).is_err(), "known only without a cursor");
     let unsorted = CardsOptions {
         known: Some(known(vec![remote("b"), remote("a")], 1)),
+        ..Default::default()
     };
     assert!(unsorted.check(false).is_err());
     let repeated = CardsOptions {
         known: Some(known(vec![remote("a"), remote("a")], 1)),
+        ..Default::default()
     };
     assert!(repeated.check(false).is_err());
     let too_many = CardsOptions {
         known: Some(known(vec![], KNOWN_CARDS_MAX + 1)),
+        ..Default::default()
     };
     assert!(too_many.check(false).is_err());
 }

@@ -257,8 +257,8 @@ class Beta20FfiWire3HostFramesTest {
     fun r19C_exhaustiveHostFrameRouterAndZeroParseFastSkip() {
         val wireTypes = LiveGoatCoreClientFrames.knownHostFrameWireTypes()
         // Two of them belong to the check with six digits (machine_check_code and machine_check_ended).
-        assertEquals(90, wireTypes.size)
-        assertEquals(90, wireTypes.toSet().size)
+        assertEquals(91, wireTypes.size)
+        assertEquals(91, wireTypes.toSet().size)
 
         val (frames, _, _) = newFrames()
         var routedCalls = 0

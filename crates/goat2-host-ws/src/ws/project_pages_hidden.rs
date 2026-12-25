@@ -14,6 +14,8 @@ pub(in crate::ws) struct Hidden {
     pub(in crate::ws) archived: archived::ArchivedFold,
     /// `foldDescendants`: the held descendants. The sets above then hold only project roots.
     fold: Option<Arc<Mutex<fold::Fold>>>,
+    /// A zero-idle subscription names what it was sent: the threads it was not sent are too many to name.
+    shown: Option<Arc<Mutex<HashSet<ChildKey>>>>,
 }
 
 #[derive(Default)]
@@ -33,6 +35,63 @@ impl Hidden {
             fold: fold.map(|fold| Arc::new(Mutex::new(fold))),
             ..Self::default()
         }
+    }
+
+    /// Of a zero-idle subscription. Every read on its connection adds its cards here too.
+    pub(in crate::ws) fn shown_only() -> Self {
+        Self {
+            shown: Some(Arc::default()),
+            ..Self::default()
+        }
+    }
+
+    fn shown(&self) -> Option<std::sync::MutexGuard<'_, HashSet<ChildKey>>> {
+        self.shown.as_ref().map(|shown| {
+            shown
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+    }
+
+    pub(in crate::ws) fn show(&self, node: Option<&str>, id: &ThreadId) {
+        if let Some(mut shown) = self.shown() {
+            shown.insert((node.map(str::to_owned), id.clone()));
+        }
+    }
+
+    pub(in crate::ws) fn is_shown(&self, node: Option<&str>, id: &ThreadId) -> bool {
+        self.shown()
+            .is_some_and(|shown| shown.contains(&(node.map(str::to_owned), id.clone())))
+    }
+
+    /// Whether the client had been sent the thread.
+    pub(in crate::ws) fn forget_shown(&self, node: Option<&str>, id: &ThreadId) -> bool {
+        self.shown()
+            .is_some_and(|mut shown| shown.remove(&(node.map(str::to_owned), id.clone())))
+    }
+
+    pub(in crate::ws) fn forget_machine(&self, node: &str) {
+        if let Some(mut shown) = self.shown() {
+            shown.retain(|(on, _)| on.as_deref() != Some(node));
+        }
+    }
+
+    pub(in crate::ws) fn forget_all_shown(&self) {
+        if let Some(mut shown) = self.shown() {
+            shown.clear();
+        }
+    }
+
+    pub(in crate::ws) fn shown_on(&self, node: &str) -> Vec<ThreadId> {
+        self.shown()
+            .map(|shown| {
+                shown
+                    .iter()
+                    .filter(|(on, _)| on.as_deref() == Some(node))
+                    .map(|(_, id)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub(in crate::ws) fn cross_machine_launch(&self) -> bool {
@@ -158,6 +217,7 @@ impl Hidden {
     }
 
     pub(in crate::ws) fn reveal(&self, id: &ThreadId) {
+        self.show(None, id);
         self.coverage().ids.remove(id);
     }
 
@@ -292,6 +352,7 @@ impl Hidden {
     }
 
     pub(in crate::ws) fn remote_reveal(&self, node: &str, id: &ThreadId) {
+        self.show(Some(node), id);
         if let Some(hidden) = self.remote_map().get(node) {
             hidden.reveal(id);
         }
