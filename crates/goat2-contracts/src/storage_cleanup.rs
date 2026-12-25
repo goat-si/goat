@@ -157,6 +157,21 @@ impl Default for StorageCleanupSettings {
     }
 }
 
+impl StorageCleanupSettings {
+    /// These settings for somebody who reads them: with the values the wire leaves out while they
+    /// have their defaults.
+    pub fn shown(&self) -> serde_json::Value {
+        let mut value = serde_json::json!(self);
+        if let Some(fields) = value.as_object_mut() {
+            let hours = serde_json::json!(self.worktree_build_output_hours);
+            let budget = serde_json::json!(self.worktree_build_output_budget_gib);
+            fields.insert("worktreeBuildOutputHours".into(), hours);
+            fields.insert("worktreeBuildOutputBudgetGib".into(), budget);
+        }
+        value
+    }
+}
+
 /// A closed update: absent leaves a value alone; null clears nullable values.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

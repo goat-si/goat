@@ -165,8 +165,8 @@ Plan state after round 3: 0 open P0, 0 open P1.
 | Host | `build_reclaim/{mod,remove}.rs`; one `WorktreeRuntimePort` method | inventory, report | `storage_compact.rs` calls it through `WsHost` |
 | Surface | settings read/update, one host log line per pass | Storage page numbers | `goat2 storage` |
 
-Field chain: `storage_cleanup.rs` (default, bounds, patch, apply), `packages/contracts/src/storageCleanupSettings.ts`, defaults in
-`packages/goat2-client/src/settings.ts` and `apps/web/src/host/fake-host/helpers.ts`; blessed schemas, generated TypeScript,
+Field chain: `storage_cleanup.rs` (default, bounds, patch, apply), `packages/contracts/src/storageCleanupSettings.ts`, which fill in the
+defaults when the host leaves the fields out (the client's table of what a host sends leaves them out too); blessed schemas, generated TypeScript,
 `fixtures.gen.ts`; fixtures `storage_cleanup_settings`, `host_settings_file`, `normalize`, `host_frame/settings`; test
 `c537_storage_cleanup.rs`. Kotlin reads known keys only; no Swift reader found. Bounds: hours 2-8760, budget 1-100000.
 
@@ -268,6 +268,17 @@ only names its folder counts). R2-4 to R2-7 and R2-9 are open below.
 goat2-host-ws tests/wire_budget.rs failed: the two new settings made the answers every client loads at start 7 to 55 bytes larger than
 their limits. The limits stay. The host now leaves both settings out while they have their defaults, as it does with
 automaticAccountSwitching; null still means off, and clients read an absent one as its default.
+
+Follow-up review of that change and the fixes above (same reviewer, e1f2b2044e): PASS, 0 P0, 0 P1. Its findings:
+
+| Finding | Resolution |
+|---|---|
+| P2-1 a reader no longer saw the two settings at their defaults | settings_read, "goat2 settings get" and "goat2 config export" always show both |
+| P3-1 a chosen value equal to the default is not stored, so a new default would change it | said beside the constants |
+| P3-2 the field chain above named the removed client defaults | corrected |
+
+These three were fixed after that review and not reviewed again. check:parity asks for a client change beside a new wire shape. There is
+none to make: no screen shows the settings and only the CLI asks for this cleanup. A Parity-Waiver line in the commit says so.
 
 ## Open Gaps
 
