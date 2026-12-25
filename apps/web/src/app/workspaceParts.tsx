@@ -130,6 +130,22 @@ export function WorkspaceStatusBannerFallback() {
   );
 }
 
+/** The host refused this device: why that can be, what helps, and Try again. */
+function RefusedDevice() {
+  const webT = useWebT();
+  const client = useClient();
+  const trying = useHostSelector((s) => s.connection === "connecting", Object.is);
+  return (
+    <div data-device-refused="" style={{ alignItems: "center", display: "flex", flexDirection: "column", gap: 12, maxWidth: 420, textAlign: "center" }}>
+      <div role="alert" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <div className="goat-boot-title" style={{ color: "var(--goat2-ink)" }}>{webT("app.deviceRefused")}</div>
+        <div style={DOWN_HINT_STYLE}>{webT(readGoat2DesktopBridge() ? "app.deviceRefusedDesktopHint" : "app.deviceRefusedHint")}</div>
+      </div>
+      <button type="button" className="goat-boot-button" data-device-refused-retry="" disabled={trying} onClick={bootRetry(client) ?? (() => window.location.reload())}>{webT("app.boot.retry")}</button>
+    </div>
+  );
+}
+
 export function Disconnected() {
   const webT = useWebT();
   const connection = useHostSelector((s) => s.connection, Object.is);
@@ -137,7 +153,7 @@ export function Disconnected() {
   const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 24, textAlign: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
-      <div>{refused ? webT("app.deviceRefused") : connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}</div>
+      {refused ? <RefusedDevice /> : <div>{connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}</div>}
       <HostDownDiagnostic />
     </div>
   );
@@ -155,7 +171,7 @@ export function BootDisconnected() {
   const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
   const hostDown = useSyncExternalStore(subscribeDesktopDownReason, readDesktopHostDown, () => false);
   if (refused) {
-    return <BootScreen busy={false}><p className="goat-boot-text" role="alert">{webT("app.deviceRefused")}</p></BootScreen>;
+    return <BootScreen busy={false}><RefusedDevice /></BootScreen>;
   }
   if (downReason !== null) return <BootScreen busy={false}><HostDownDiagnostic /></BootScreen>;
   if (hostDown) {

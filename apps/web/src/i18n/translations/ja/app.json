@@ -15,6 +15,8 @@
   "app.demoCommit": "デモ · {commit}",
   "app.demoTooltip": "GOAT ホストに接続されていません。このプロトタイプはページ内でデモ用ホストを実行しています。",
   "app.deviceRefused": "GOAT はこのデバイスを受け入れませんでした。",
+  "app.deviceRefusedDesktopHint": "このコンピューターのGOATが再起動または入れ替えられた可能性があります。もう一度お試しください。続く場合はGOATを終了して開き直してください。",
+  "app.deviceRefusedHint": "アクセス権が終了したか、削除された可能性があります。接続先のコンピューターでGOATを開き、このデバイスをもう一度追加してください。",
   "app.disconnectedBots": "GOAT ホストに接続されていません。送信したメッセージは、接続されるまでここで待機します。",
   "app.errorBoundary.copied": "詳細をコピーしました",
   "app.errorBoundary.copyDetails": "エラーの詳細をコピー",
