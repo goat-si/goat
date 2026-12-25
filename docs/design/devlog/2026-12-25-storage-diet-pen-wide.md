@@ -280,6 +280,9 @@ Follow-up review of that change and the fixes above (same reviewer, e1f2b2044e):
 These three were fixed after that review and not reviewed again. check:parity asks for a client change beside a new wire shape. There is
 none to make: no screen shows the settings and only the CLI asks for this cleanup. A Parity-Waiver line in the commit says so.
 
+CI on e6bd7b6353 found an import that only Unix code used, which failed the Windows check; it is now named where it is used. The
+other fast checks passed there, the wire budget included.
+
 ## Open Gaps
 
 - NOT RUN: macOS and Windows builds and tests, SwiftPM output made by a real build, a removal on live data.

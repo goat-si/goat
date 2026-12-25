@@ -10,7 +10,7 @@ use std::time::{Instant, SystemTime};
 use goat2_host_core::diagnostics::reclaim::{Holder, holder_within};
 use goat2_host_kit::safe_delete::safe_remove_dir_all;
 
-use super::producers::{ASIDE_PREFIX, CARGO_LOCKS, FINGERPRINT, Output, newest_change};
+use super::producers::{ASIDE_PREFIX, FINGERPRINT, Output, newest_change};
 use crate::worktree::disk_usage;
 
 const MAX_ENTRIES: u64 = 4_000_000;
@@ -173,7 +173,7 @@ impl Locks {
         use std::os::unix::fs::OpenOptionsExt;
         // Each is unlocked by [Drop] from here on, also when a later one is taken.
         let mut held = Self(Vec::new());
-        for name in CARGO_LOCKS {
+        for name in super::producers::CARGO_LOCKS {
             let path = folder.join(name);
             let file = fs::OpenOptions::new()
                 .read(true)
