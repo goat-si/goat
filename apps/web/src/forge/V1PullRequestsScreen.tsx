@@ -26,13 +26,13 @@ import { useWebT } from "../i18n/index.ts";
 import { summaryToRef, useForgePort, usePortSupport } from "./forgePort.ts";
 import { usePullRequestPushRows } from "./pullRequestPushRows.ts";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
-import { V1IssuesScreen } from "./V1IssuesScreen.tsx";
+import { V1IssuesScreen, type IssueListFilters } from "./V1IssuesScreen.tsx";
 import { PullRequestListSkeleton, V1PullRequestsRow } from "./V1PullRequestsRow.tsx";
 import { COMPACT_LABEL_CLASS, V1PullRequestsToolbar } from "./V1PullRequestsToolbar.tsx";
 import { ForgeListViewSwitch } from "./ForgeListViewSwitch.tsx";
 import { PullsDetailPaneControls } from "./PullsDetailPaneControls.tsx";
 import { IssueCreatedNotice, NewIssueButton, type CreatedIssue } from "./IssueWriteControls.tsx";
-import { issueExecutor, issueRepositoriesForPages } from "./issueWritePort.ts";
+import { issueExecutor, issueRepositoriesForPages, useIssueWrite } from "./issueWritePort.ts";
 import { useGitHubPullRequestSearch } from "./useGitHubPullRequestSearch.ts";
 import {
   availablePullRequestInvolvement, buildListedPullRequests,
@@ -102,6 +102,13 @@ export interface V1PullRequestsScreenProps {
   readonly onFiltersChange?: ((filters: PullRequestScreenFilters) => void) | undefined;
   readonly hideToolbarSearch?: boolean | undefined;
   readonly externalSearchInputRef?: RefObject<HTMLInputElement | null> | undefined;
+  /** The issues side of the page when a sidebar owns it: whether it shows, and its repository, search and status. */
+  readonly issues?: {
+    readonly shown: boolean;
+    readonly onShownChange: (shown: boolean) => void;
+    readonly filters: IssueListFilters;
+    readonly onFiltersChange: (filters: IssueListFilters) => void;
+  } | undefined;
 }
 
 export function V1PullRequestsScreen(props: V1PullRequestsScreenProps) {
@@ -113,7 +120,7 @@ export function V1PullRequestsScreen(props: V1PullRequestsScreenProps) {
 
 function ScopedPullRequestsScreen({
   projects, projectsUnavailable, externalFilters, externalFiltersVersion, externalSubmitVersion,
-  onFiltersChange, hideToolbarSearch = false, externalSearchInputRef,
+  onFiltersChange, hideToolbarSearch = false, externalSearchInputRef, issues,
 }: V1PullRequestsScreenProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -159,7 +166,9 @@ function ScopedPullRequestsScreen({
   const [refreshTick, setRefreshTick] = useState(0);
 
   const [selectedEntry, setSelectedEntry] = useState<ListedPullRequest | null>(null);
-  const [showIssues, setShowIssues] = useState(false);
+  const [ownShowIssues, setOwnShowIssues] = useState(false);
+  const showIssues = issues?.shown ?? ownShowIssues;
+  const setShowIssues = issues?.onShownChange ?? setOwnShowIssues;
   const [createdIssue, setCreatedIssue] = useState<CreatedIssue | null>(null);
   const [detailTab, setDetailTab] = useState<PullRequestDetailTab>("summary");
   const [detailMaximized, setDetailMaximized] = useState(false);
@@ -170,7 +179,7 @@ function ScopedPullRequestsScreen({
   const search = useGitHubPullRequestSearch(port, { setEntries, setErrors, setLoading, setLoadingMore, setHasLoadedOnce }, requestSeqRef);
   // Read through the port's store: a plain call in render would be cached by the port's identity once compiled.
   const supportsListInvolvement = usePortSupport(port, (current) => current.supportsPullRequestListInvolvement?.());
-  const supportsIssueWrite = usePortSupport(port, (current) => current.supportsIssueWrite?.());
+  const issueWrite = useIssueWrite(port);
   const availableInvolvement = availablePullRequestInvolvement(effectiveFilters.involvement, supportsListInvolvement, search.scope === "github");
   if (availableInvolvement !== effectiveFilters.involvement) setFilters({ ...effectiveFilters, involvement: availableInvolvement });
   const userDismissedDetailRef = useRef(false);
@@ -625,6 +634,12 @@ function ScopedPullRequestsScreen({
       ) {
         return;
       }
+      // In a text field Escape leaves the field; the next one closes the pane.
+      if (event.key === "Escape" && selectedEntryRef.current !== null && isEditableKeyboardTarget(event.target)) {
+        event.preventDefault();
+        (event.target as HTMLElement).blur();
+        return;
+      }
       if (event.key === "Escape" && !event.repeat && selectedEntryRef.current !== null) {
         event.preventDefault();
         event.stopPropagation();
@@ -717,7 +732,7 @@ function ScopedPullRequestsScreen({
     setDetailMaximized(false);
   };
 
-  if (showIssues) return <V1IssuesScreen port={port} projects={workspaceProjects} repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} version={version} onBack={() => setShowIssues(false)} />;
+  if (showIssues) return <V1IssuesScreen port={port} projects={workspaceProjects} repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} version={version} onBack={() => setShowIssues(false)} {...(issues ? { filters: issues.filters, onFiltersChange: issues.onFiltersChange, submitVersion: externalSubmitVersion } : {})} />;
   return (
     <div
       data-pulls-screen=""
@@ -748,7 +763,7 @@ function ScopedPullRequestsScreen({
               scope={search.scope}
               onScopeChange={(scope) => { if (scope === "github" && (filters.involvement === "assigned" || filters.involvement === "mentions")) updateFilters({ involvement: "all" }); search.setScope(scope); }}
               leading={<ForgeListViewSwitch view="pulls" onChange={() => setShowIssues(true)} />}
-              trailing={enabled && supportsIssueWrite && port.issueWrite ? <NewIssueButton repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} execute={issueExecutor(port)} labelClassName={COMPACT_LABEL_CLASS} inlineNotice={false} onCreated={setCreatedIssue} /> : null}
+              trailing={issueWrite.shown ? <NewIssueButton place="pulls" online={issueWrite.online} repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} execute={issueExecutor(port)} labelClassName={COMPACT_LABEL_CLASS} inlineNotice={false} onCreated={setCreatedIssue} /> : null}
             />
             {createdIssue ? <IssueCreatedNotice issue={createdIssue} /> : null}
             {labelsUnavailable ? <p data-pulls-label-unavailable="" role="status" className="text-sm text-muted-foreground">{webT("pulls.filter.labelUnavailable")}</p> : null}

@@ -16,6 +16,7 @@ import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   activePullsSidebarProjects,
   PullsSidebar,
+  type IssuesSidebarStatusPreset,
   type PullsSidebarStatusPreset,
 } from "./PullsSidebar.tsx";
 import "../motion/microMotion.css";
@@ -181,6 +182,8 @@ export function PullsMode({
     externalFilters: {},
   }));
   const [submitVersion, setSubmitVersion] = useState(0);
+  const [showIssues, setShowIssues] = useState(false);
+  const [issueStatus, setIssueStatus] = useState<{ readonly state: "open" | "closed"; readonly assigned: boolean }>({ state: "open", assigned: false });
   const syncedFilters = syncState.filters;
 
   const sidebarProjects = activePullsSidebarProjects(projects);
@@ -236,7 +239,12 @@ export function PullsMode({
     <PullsSidebar
       searchQuery={syncedFilters.query}
       activeStatus={derivePullsSidebarStatus(syncedFilters)}
-      selectedProjectId={effectiveProjectId}
+      // Issues are listed one repository at a time: the first until one is chosen.
+      selectedProjectId={showIssues ? effectiveProjectId || (sidebarProjects[0]?.id ?? "") : effectiveProjectId}
+      issues={showIssues ? {
+        activeStatus: issueStatus.state === "open" ? (issueStatus.assigned ? "assigned" : "open") : issueStatus.assigned ? null : "closed",
+        onSelectStatus: (preset: IssuesSidebarStatusPreset) => setIssueStatus({ state: preset === "closed" ? "closed" : "open", assigned: preset === "assigned" }),
+      } : undefined}
       projects={sidebarProjects}
       projectsUnavailable={projectsUnavailable}
       searchInputRef={sidebarSearchRef}
@@ -288,6 +296,15 @@ export function PullsMode({
             externalSubmitVersion={submitVersion}
             hideToolbarSearch
             externalSearchInputRef={sidebarSearchRef}
+            issues={{
+              shown: showIssues,
+              onShownChange: setShowIssues,
+              filters: { projectId: effectiveProjectId, query: syncedFilters.query, ...issueStatus },
+              onFiltersChange: ({ projectId, query, state, assigned }) => {
+                setIssueStatus({ state, assigned });
+                if (projectId !== effectiveProjectId || query !== syncedFilters.query) applySidebarPatch({ projectId, query });
+              },
+            }}
             onFiltersChange={(next) =>
               setSyncState((prev) => ({
                 ...prev,
