@@ -7,6 +7,8 @@ import type { ThreadCard } from "../../host/wire.ts";
 import { threadKey } from "../../host/threadIdentity.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../../host/remoteThreadContextCapability.ts";
 import { useComposerDock } from "../../requests/useDock.tsx";
+import { quoteFor } from "../../quote/quotedMessage.ts";
+import { toastManager } from "../../components/ui/toast.tsx";
 import { draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "../mainComposer.ts";
 import { useWebLocale, webT, useWebT } from "../../i18n/index.ts";
 import { FROM_SIDE_CHAT_PREFIX } from "./constants.ts";
@@ -45,7 +47,7 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
   const followUpRef = useLatestRef(followUp);
   const cardRef = useLatestRef(card);
   // Ask's insert goes through the same path as typing (dock.onInput), so an open question's typed answer follows it.
-  const typeRef = useLatestRef({ draft, onInput: dock.onInput, setQuote: composer.setQuotedMessage, quotes: dock.active !== "question" && !editing });
+  const typeRef = useLatestRef({ draft, onInput: dock.onInput, setQuote: composer.setQuotedMessage, asking: dock.active === "question", editing: editing !== null });
   // The new-thread page publishes too (under NEW_THREAD_COMPOSER), so a Browser tab's Ask can start a thread about a page;
   // it has no thread to follow up yet, so its send never goes out (only a real thread's composer is asked to send).
   const publishes = card === null ? sideChatOf === undefined && !pending : !card.sideChatOf && sideChatOf === undefined;
@@ -63,7 +65,8 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
             )
           : Promise.resolve(false),
       quote: (quote) => {
-        if (!typeRef.current.quotes) return false;
+        if (typeRef.current.asking) return false;
+        if (typeRef.current.editing) { toastManager.add({ type: "warning", title: webT("threadView.quoteFinishEdit") }); return true; }
         typeRef.current.setQuote(quote);
         requestAnimationFrame(() => inputRef.current?.focusAtEnd());
         return true;
@@ -114,7 +117,7 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
     }
     setSendingToMain(true);
     await (async () => {
-      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`, { ...(snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : {}), ...(snapshot.quotedMessage ? { quotedMessage: { ...snapshot.quotedMessage, sourceThreadId: snapshot.quotedMessage.sourceThreadId ?? sideChatOf.id } } : {}) })) {
+      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`, { ...(snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : {}), ...(snapshot.quotedMessage ? { quotedMessage: quoteFor(sideChatOf.id, snapshot.quotedMessage, card?.id) } : {}) })) {
         setError(null);
         void noteSentSecrets(threadKey(sideChatOf.id, sideChatOf.machine), text).catch(() => undefined);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage);

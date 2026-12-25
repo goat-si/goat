@@ -288,6 +288,7 @@ function keyed(enc: Encoded, owners: ItemIdOwners, runId: string | null, key: st
   if (key === enc.id) return enc;
   const e = { ...enc } as Record<string, unknown>;
   e["id"] = key;
+  if (typeof e["messageId"] === "string") e["hostMessageId"] ??= e["messageId"];
   if (typeof e["messageId"] === "string") e["messageId"] = e["messageId"] === enc.id ? key : String(e["messageId"]) + key.slice(String(enc.id).length);
   if (typeof e["parentItemId"] === "string") e["parentItemId"] = owners.key(e["parentItemId"], runId);
   return e as unknown as Encoded;
@@ -364,7 +365,7 @@ export function composeGoat2History(sources: ReadonlyArray<Pick<Goat2ThreadInput
         id,
         runId: item.runId === null ? null : qualify(item.runId),
         parentItemId: parent === null ? null : qualifyHistoryItemId(source.threadId, parent.itemId, parent.runId),
-        ...( "messageId" in item ? { messageId: qualifyHistoryMessageId(source.threadId, original.messageId ?? item.messageId, item.runId) } : {}),
+        ...( "messageId" in item ? { messageId: qualifyHistoryMessageId(source.threadId, original.messageId ?? item.messageId, item.runId), hostMessageId: item.hostMessageId ?? original.messageId ?? item.messageId } : {}),
       };
       visibleTurnItems.push({ ...row, position: visibleTurnItems.length, visibility: source.inherited ? "inherited" : row.visibility, sourceItemId: id, item: qualified } as OrchestrationV2ProjectedTurnItem);
     }
@@ -622,6 +623,7 @@ export function projectGoat2Lines(
         creationSource: a.from !== "child" && a.createdBy === "agent" ? a.creationSource ?? "mcp" : "web",
         ...(a.senderThreadId ? { senderThreadId: a.senderThreadId } : {}),
         messageId: a.clientRequestId ? userMessageIdForRequest(a.clientRequestId) : inputId,
+        hostMessageId: inputId,
         inputIntent: intent,
         text: a.text,
         attachments: attachmentMetadata(a.attachments ?? []),
@@ -772,7 +774,7 @@ export function projectGoat2Lines(
             break;
           }
           if (acceptedInput?.clientRequestId) {
-            const rewritten = { ...echo, messageId: userMessageIdForRequest(acceptedInput.clientRequestId) };
+            const rewritten = { ...echo, hostMessageId: item.messageId, messageId: userMessageIdForRequest(acceptedInput.clientRequestId) };
             place(keyed(fromTurnItem(rewritten, null, acceptedInput.quotedMessage), owners, line.runId, owners.claim(item.id, line.runId)));
             break;
           }

@@ -456,6 +456,16 @@ fn native_fork_fallback_only_allows_unsupported_and_input_size_rejects_oversized
         authority: None,
     };
     assert!(validate_rewind_request_input_size(&big_req).is_err());
+
+    // The quote of the edited message counts too, before the session is retired.
+    let mut near = RewindBranchReq {
+        new_text: Some("x".repeat(goat2_contracts::limits::BLOB_THRESHOLD_BYTES - 1_000)),
+        ..big_req
+    };
+    assert!(validate_rewind_request_input_size(&near).is_ok());
+    near.quoted_message =
+        serde_json::from_value(serde_json::json!({ "excerpt": "가".repeat(600) })).unwrap();
+    assert!(validate_rewind_request_input_size(&near).is_err());
 }
 
 #[test]

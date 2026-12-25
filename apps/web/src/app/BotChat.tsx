@@ -36,7 +36,7 @@ import { useBotChatRowsFilter } from "../bot-home/useBotChatRowsFilter.ts";
 import type { OutboxEntry } from "../host/outbox.ts";
 import { botTargetRecord, chatAddressesBots, isSessionCommand, otherBotTarget, outboxBotTarget } from "../composer/botTargetRecord.ts";
 import { ComposerBotTargetBar } from "../composer/ComposerBotTargetBar.tsx";
-import { BotChatTranscriptLayer, useBotChatPolish } from "../bot-home/BotChatPolish.tsx"; import { ComposerQuote } from "../quote/ComposerQuote.tsx"; import { quoteMessage } from "../quote/quotedMessage.ts"; import { fallbackText } from "@goat2/client/quoted-reply";
+import { BotChatTranscriptLayer, useBotChatPolish } from "../bot-home/BotChatPolish.tsx"; import { ComposerQuote } from "../quote/ComposerQuote.tsx"; import { toastManager } from "../components/ui/toast.tsx"; import { quoteMessage } from "../quote/quotedMessage.ts"; import { fallbackText } from "@goat2/client/quoted-reply";
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "../bot-home/BotEmptyState.tsx";
 import { BotLiveStatusFooter, hasActiveBotTool, hasStreamedBotAssistantText } from "../bot-home/BotLiveStatusFooter.tsx";
 import { useBotActiveWork } from "../bot-home/botActiveWork.ts";
@@ -178,7 +178,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const timelineMounted = useDeferredMount();
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
   // W3-Chat S2g: message Reply (a quote on the composer) and Copy, table copy, the unread jump pill and the document viewer.
-  const polish = useBotChatPolish({ threadId: chatKey, lines: view?.lines, resultSeed: view?.botResultSeed, caughtUp: view?.caughtUp === true, onReply: (answer) => { composer.setQuotedMessage(quoteMessage({ markdown: answer.text, messageId: answer.key, authorKind: "bot", authorLabel: bot.name, authorBotId: bot.botId })); inputRef.current?.focusAtEnd(); } });
+  const polish = useBotChatPolish({ threadId: chatKey, lines: view?.lines, resultSeed: view?.botResultSeed, caughtUp: view?.caughtUp === true, onReply: (answer) => { if (editing !== null || dock.active === "question") { toastManager.add({ type: "warning", title: webTForLocale(editing !== null ? "threadView.quoteFinishEdit" : "threadView.answerQuestionFirst", undefined, locale) }); return; } composer.setQuotedMessage(quoteMessage({ markdown: answer.text, messageId: answer.key, authorKind: "bot", authorLabel: bot.name, authorBotId: bot.botId })); inputRef.current?.focusAtEnd(); } });
   const botCardSeq = bot.card?.appliedSeq ?? null;
   const botCardMachine = bot.card?.machine ?? null;
   const markBotRead = useStableCallback(() => {

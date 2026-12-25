@@ -54,10 +54,14 @@ fn sent(id: &str, text: &str, quote: Option<Value>) -> Value {
 }
 
 fn answer(id: &str, text: &str) -> Value {
+    answer_of("r1", id, text)
+}
+
+fn answer_of(run: &str, id: &str, text: &str) -> Value {
     json!({
-        "type": "item.completed", "runId": "r1", "engineLocator": null,
+        "type": "item.completed", "runId": run, "engineLocator": null,
         "item": {
-            "id": format!("item-{id}"), "threadId": "t", "runId": "r1", "providerThreadId": null,
+            "id": format!("item-{id}"), "threadId": "t", "runId": run, "providerThreadId": null,
             "providerTurnId": null, "nativeItemRef": null, "parentItemId": null, "ordinal": 0,
             "status": "completed", "title": null, "startedAt": null, "completedAt": null,
             "updatedAt": "2026-01-01T00:00:00Z", "type": "assistant_message", "messageId": id,
@@ -212,6 +216,179 @@ fn a_turn_with_many_quotes_stays_bounded() {
         .map(|b| b.as_ref().unwrap().contains(r#"text="full""#))
         .collect();
     assert_eq!(forms, [true, true, false]);
+}
+
+#[test]
+fn selections_and_lookups_of_one_turn_share_their_limits() {
+    let (_dir, store) = store();
+    let t = create(&store, "t", None);
+    add(&store, &t, answer("m1", "the original"));
+    let ask = || {
+        asking(
+            "why?",
+            json!({ "excerpt": "stored", "selectedText": "b".repeat(8_000) }),
+        )
+    };
+    let batch: Vec<QueuedInput> = (0..8).map(|_| ask()).collect();
+    let blocks = prompt_blocks(&store, &t, &batch);
+    let whole = |block: &Option<String>| block.as_deref().unwrap().matches('b').count() >= 8_000;
+    assert_eq!(blocks.iter().filter(|block| whole(block)).count(), 6);
+    assert!(
+        blocks[7]
+            .as_deref()
+            .unwrap()
+            .contains("<original>\nstored\n</original>")
+    );
+
+    let quote: QuotedMessage =
+        serde_json::from_value(json!({ "excerpt": "the original", "messageId": "m1" })).unwrap();
+    let mut lines = 1;
+    assert_eq!(
+        find_original(&store, &t, &quote, &mut lines).as_deref(),
+        Some("the original")
+    );
+    assert_eq!(lines, 0, "the next lookup of the turn reads nothing more");
+    assert_eq!(find_original(&store, &t, &quote, &mut lines), None);
+}
+
+#[test]
+fn an_id_used_again_by_a_later_run_never_names_another_message() {
+    let (_dir, store) = store();
+    let t = create(&store, "t", None);
+    let quoted =
+        |excerpt: &str| block(&store, &t, json!({ "excerpt": excerpt, "messageId": "m1" }));
+    add(&store, &t, answer_of("r1", "m1", TABLE));
+    // The only message with the ID is meant, also when the words shown differ from those stored.
+    assert!(quoted("zzz").contains(TABLE));
+
+    add(&store, &t, answer_of("r2", "m1", "Done. Then I found it."));
+    add(&store, &t, answer_of("r3", "m1", "Done. All tests pass."));
+    let table = quoted(
+        "Found it. The Nowon show is its own version. Guide
+Nowon · Arts Center",
+    );
+    assert!(
+        table.contains(r#"text="full""#) && table.contains(TABLE),
+        "{table}"
+    );
+    assert!(quoted("Done. All tests pass.").contains(r#"text="full""#));
+    // Two messages start with the first word and none has the second.
+    for unclear in ["Done…", "zzz"] {
+        let block = quoted(unclear);
+        assert!(block.contains(r#"text="excerpt""#), "{block}");
+        assert!(!block.contains("tests pass"), "{block}");
+    }
+}
+
+/// Every text a later model reads as history carries the excerpt of a quote, or "fix this" is all that is
+/// left of a reply.
+#[test]
+fn every_transcript_keeps_the_quoted_words() {
+    use crate::core::{branch, fork::history, handoff, pre_compaction, side_chat};
+    use goat2_host_secrets::approval_values::ApprovalValues;
+
+    let (_dir, store) = store();
+    let t = create(&store, "t", None);
+    let run = |id: &str| json!({ "type": "run.started", "runId": id, "inputIds": ["in-1"], "generation": 1, "engineRef": null });
+    let quote = json!({ "excerpt": "the quoted words", "messageId": "gone" });
+    add(&store, &t, sent("in-1", "fix this", Some(quote.clone())));
+    add(&store, &t, run("r1"));
+    add(
+        &store,
+        &t,
+        json!({ "type": "input.delivered", "inputId": "in-1", "runId": "r1", "as": "turn", "outcome": "accepted" }),
+    );
+    add(&store, &t, answer("m1", "Fixed."));
+    let end = add(
+        &store,
+        &t,
+        json!({ "type": "run.finished", "runId": "r1", "outcome": "completed" }),
+    );
+    let values = ApprovalValues::default();
+    let card = store.card(&t).unwrap();
+    let next = RunId::new("r2");
+    let pending: goat2_contracts::PendingHandoff = serde_json::from_value(json!({
+        "contextHandoffId": "h1", "fromProviderInstanceId": "codex", "toProviderInstanceId": "claudeAgent",
+        "fromModelSelection": { "instanceId": "codex", "model": "m" }, "strategy": "full_thread_summary",
+        "at": "2026-12-01T00:00:00Z",
+    }))
+    .unwrap();
+    let lineage = ForkedFrom {
+        epoch: store.thread_epoch(&t),
+        thread_id: t.clone(),
+        seq: end,
+        run_id: Some(RunId::new("r1")),
+    };
+    let lines = store.read_after(&t, 0).unwrap();
+    let read = json!({ "lines": lines });
+    let told = [
+        (
+            "handoff",
+            handoff::prepare_provider_handoff(&store, &t, &card, &pending, &next, &[], &values)
+                .unwrap()
+                .prompt_context
+                .unwrap(),
+        ),
+        (
+            "carryover",
+            branch::prepare_branch_carryover(
+                &store,
+                &t,
+                &RunId::new("r1"),
+                &next,
+                &[],
+                &values,
+                &[],
+            )
+            .unwrap()
+            .unwrap(),
+        ),
+        (
+            "compaction",
+            pre_compaction::build_structured_checkpoint_summary(
+                &store,
+                &t,
+                Some(&next),
+                &values,
+                &[],
+            )
+            .unwrap()
+            .all_user_messages
+            .join("\n"),
+        ),
+        (
+            "side chat",
+            side_chat::read_parent(&store, &t, Vec::new()).unwrap(),
+        ),
+        (
+            "fork",
+            history::portable_context(&store, &lineage, &lines, None).unwrap(),
+        ),
+        (
+            "remote",
+            crate::remote_thread_context::format_remote_read_content(&read, 10_000).1,
+        ),
+    ];
+    for (name, text) in told {
+        assert!(
+            text.contains("the quoted words") && text.contains("fix this"),
+            "{name}: {text}"
+        );
+    }
+
+    // A message still waiting is told as pending work, with its quote.
+    add(&store, &t, sent("in-2", "and this", Some(quote)));
+    let summary =
+        pre_compaction::build_structured_checkpoint_summary(&store, &t, None, &values, &[])
+            .unwrap();
+    assert!(
+        summary
+            .pending_tasks
+            .iter()
+            .any(|task| task.contains("the quoted words") && task.contains("and this")),
+        "{:?}",
+        summary.pending_tasks
+    );
 }
 
 #[test]

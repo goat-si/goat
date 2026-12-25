@@ -24,7 +24,7 @@ export interface TimelineBranchContextValue {
   readonly resolveLocalRunId: (projectedRunId: string) => string | null;
   readonly onSwitchBranch: (targetRunId: string) => void;
   /** Opens the inline editor on user message `messageId`, which rewinds to its run `runId`. */
-  readonly onOpenRewind: (target: { readonly runId: string; readonly messageId: string; readonly messageText: string; readonly legacyQuote?: QuotedMessageView | undefined }) => void;
+  readonly onOpenRewind: (target: { readonly runId: string; readonly messageId: string; readonly messageText: string; readonly legacyQuote?: QuotedMessageView | undefined; readonly inputId?: string | undefined }) => void;
   /** The user message being edited in place, or null. */
   readonly editing: RewindBranchDialogRequest | null;
   readonly editBusy: boolean;

@@ -76,6 +76,8 @@ export interface ChatMessage {
   readonly id: MessageId;
   readonly role: "user" | "assistant" | "system";
   readonly text: string;
+  /** The host's own id, when id is another one: what a quote or an edit names. */
+  readonly hostMessageId?: string | undefined;
   /** The message this one quotes. */
   readonly quotedMessage?: import("@goat2/contracts").QuotedMessageView | undefined;
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;

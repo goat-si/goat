@@ -50,6 +50,10 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (this.refuseCardPages(frame)) return;
     if (frame.type === "error" && frame.reqId === undefined && frame.subId === undefined && this.onAnonymousRejection(frame.code, frame.message)) return;
+    if (frame.type === "error" && frame.reqId !== undefined && this.outbox.onError(frame.reqId, frame.code, frame.message)) {
+      this.flushOutbox();
+      return;
+    }
     // Another machine's cleanup feed (its own subIds) first: the local branches below take every cleanup frame.
     if (this.remoteStorage.handleFrame(frame)) return;
     if (frame.type === "storage_cleanup_report") {

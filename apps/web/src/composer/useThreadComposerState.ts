@@ -490,13 +490,14 @@ export function useThreadComposerState(input: {
       }
       return false;
     }
-    const result = stashPromptAction({ prompt: text, largePastes: pastes, botTarget });
+    const result = stashPromptAction({ prompt: text, largePastes: pastes, botTarget, quotedMessage: persisted.quotedMessage });
     if (!result.written) return false;
     for (const paste of pastes) {
       releasePasteUpload(paste.id);
     }
     setHistoryCursor(null);
     setDraftWithPastes("", [], null);
+    setQuotedMessage(null);
     return true;
   };
 
@@ -507,7 +508,7 @@ export function useThreadComposerState(input: {
     // Atomically swap in storage before modifying the composer so QuotaExceededError never loses the active draft.
     const result = swapStashAction(
       entry.id,
-      hasCurrentDraft ? { prompt: currentText, largePastes: currentPastes, botTarget } : null,
+      hasCurrentDraft ? { prompt: currentText, largePastes: currentPastes, botTarget, quotedMessage: persisted.quotedMessage } : null,
     );
     if (!result.written || !result.entry) return;
     for (const paste of currentPastes) {
@@ -515,6 +516,8 @@ export function useThreadComposerState(input: {
     }
     setHistoryCursor(null);
     setDraftWithPastes(result.entry.prompt, result.entry.largePastes, botTargets ? result.entry.botTarget ?? null : null);
+    // An empty composer keeps the quote it has, so a stashed text can answer it.
+    if (hasCurrentDraft || result.entry.quotedMessage) setQuotedMessage(result.entry.quotedMessage ?? null);
     for (const restoredPaste of result.entry.largePastes) {
       onPasteUploadRef.current?.(restoredPaste);
     }

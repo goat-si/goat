@@ -31,6 +31,7 @@ import type { WorktreeSetupSnapshot } from "@goat2/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
 import {
   type AssistantCitation,
+  type QuotedMessageView,
   type EnvironmentId,
   type MessageId,
   type OrchestrationV2TurnItem,
@@ -182,8 +183,6 @@ export interface MessagesTimelineHistoryControls {
   readonly onLoadEarlier: (throughEntryId?: string) => void;
 }
 interface MessagesTimelineProps {
-  /** The timeline's id of a message the host names in a quote. */
-  resolveMessageId?: (hostId: string) => string;
   citationRequest?: AssistantCitationRequest | null;
   citationHistory?: CitedHistory;
   onCiteAssistantText?: (
@@ -313,7 +312,6 @@ export function MessagesTimeline(props: MessagesTimelineProps) {
   );
 }
 const ConversationTimeline = memo(function ConversationTimeline({
-  resolveMessageId,
   citationRequest = null,
   citationHistory = CITED_HISTORY_LOADING,
   onCiteAssistantText,
@@ -1218,8 +1216,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const stableForkFromRun = useStableCallback((...args: Parameters<NonNullable<typeof onForkFromRun>>) => onForkFromRun!(...args));
   const stableRollbackCheckpoint = useStableCallback(onRollbackCheckpoint);
   const stableRetryWorkspacePreparation = useStableCallback((...args: Parameters<NonNullable<typeof onRetryWorkspacePreparation>>) => onRetryWorkspacePreparation!(...args));
-  const stableRevealMessage = useStableCallback((messageId: string) =>
-    revealMessage({ rows, messageId: resolveMessageId?.(messageId) ?? messageId, list: listRef.current, container: timelineViewportElement, onNavigate: navigateTimeline, viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET }));
+  const stableRevealMessage = useStableCallback((quote: QuotedMessageView) =>
+    revealMessage({ rows, quote, threadId: citationThreadRef?.threadId, list: listRef.current, container: timelineViewportElement, onNavigate: navigateTimeline, viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET }));
   const sharedState: TimelineRowSharedState = {
     citationRequest: readyCitationRequest,
     listRef,

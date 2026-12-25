@@ -209,6 +209,7 @@
   "threadView.providerUnauthenticated": "{name} is unauthenticated",
   "threadView.providerUnavailable": "{name} provider is unavailable.",
   "threadView.providerUnsupported": "{name} {version} is unsupported",
+  "threadView.quoteFinishEdit": "Finish editing the queued message first",
   "threadView.quoteRemove": "Remove quote",
   "threadView.quoteShow": "Show the quoted message",
   "threadView.quotedMessage": "Quoted message",

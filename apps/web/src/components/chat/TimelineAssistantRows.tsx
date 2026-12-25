@@ -424,7 +424,7 @@ function AssistantReplyButton({
       button,
       quoteMessage({
         markdown: message.text,
-        messageId: message.id,
+        messageId: message.hostMessageId ?? message.id,
         authorKind: "agent",
         sourceThreadId: sourceThreadId === threadRef.threadId ? undefined : sourceThreadId,
       }),

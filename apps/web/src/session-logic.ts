@@ -496,6 +496,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         id: item.messageId,
         role: item.type === "user_message" ? "user" : "assistant",
         text: item.text,
+        ...(item.hostMessageId !== undefined ? { hostMessageId: item.hostMessageId } : {}),
         ...(item.type === "user_message" && item.context ? { context: item.context } : {}),
         ...(item.type === "user_message" && item.quotedMessage ? { quotedMessage: item.quotedMessage } : {}),
         ...((item.attachments?.length ?? 0) > 0

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { LogLine } from "../host/wire.ts";
-import { userMessageIdForRequest } from "../host/botNotifyDedup.ts";
+import { deriveMessagesTimelineRows } from "../components/chat/MessagesTimeline.logic.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../session-logic.ts";
+import { composeGoat2History } from "../timeline/projectThread.ts";
 import { projectGoat2Thread } from "../timeline/testing/projectGoat2Thread.ts";
-import { quoteMessage, sanitizeQuotedMessage, shownQuote, storedQuoteText } from "./quotedMessage.ts";
-import { hostInputId, timelineMessageId } from "./revealMessage.ts";
+import { quoteFor, quoteMessage, sanitizeQuotedMessage, shownQuote, storedQuoteText } from "./quotedMessage.ts";
+import { quotedRow, quotedRowIndex } from "./revealMessage.ts";
 
 const LEGACY = [
   "> Found it. **The hall staged its own version.** [Hall guide](https://example.com/programs/1)",
@@ -63,13 +64,59 @@ describe("quoted messages in the timeline", () => {
     expect(message([accepted(LEGACY, { createdBy: "agent", senderThreadId: "t-2" }), started]).text).toBe(LEGACY);
   });
 
-  it("maps the host's id of a person's message to its row and back", () => {
-    const lines = [accepted("Hi")];
-    const row = userMessageIdForRequest("c-1");
-    expect(timelineMessageId(lines, "i-1")).toBe(row);
-    expect(timelineMessageId(lines, "a-1")).toBe("a-1");
-    expect(hostInputId(lines, row)).toBe("i-1");
-    expect(hostInputId(lines, "other")).toBeUndefined();
+  it("names a message by the host's id in a thread and in a fork, whatever the row is called", () => {
+    const answer = (seq: number, runId: string, text: string) => line(seq, {
+      type: "item.completed", runId, engineLocator: null,
+      item: {
+        id: "a-1", threadId: "t", runId, providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: 1,
+        status: "completed", title: null, startedAt: null, completedAt: null, updatedAt: "2026-12-25T00:00:03Z",
+        type: "assistant_message", messageId: "a-1", text, streaming: false,
+      },
+    });
+    const parent = [accepted("Which one?"), started, answer(3, "r-1", "The **first** answer.")];
+    const own = [
+      line(1, { type: "input.accepted", inputId: "i-2", clientRequestId: "c-2", from: { kind: "user" }, mode: "followup", text: "And now?" }),
+      line(2, { type: "run.started", runId: "r-2", inputIds: ["i-2"], generation: 1, engineRef: null }),
+      { ...answer(3, "r-2", "The second answer."), item: { ...(answer(3, "r-2", "The second answer.") as { item: object }).item, id: "a-2", messageId: "a-2", threadId: "fork" } } as unknown as LogLine,
+    ];
+    const composed = composeGoat2History([{ threadId: "t", lines: parent, inherited: true }, { threadId: "fork", lines: own }]);
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: composed.visibleTurnItems, optimisticMessages: [] } as never);
+    const messages = entries.flatMap((entry) => (entry.kind === "message" ? [entry.message] : []));
+    expect(messages.map((m) => m.hostMessageId)).toEqual(["i-1", "a-1", "i-2", "a-2"]);
+    expect(messages.map((m) => quotedRow(entries, m.id, "fork"))).toEqual([
+      { messageId: "i-1", sourceThreadId: "t" }, { messageId: "a-1", sourceThreadId: "t" }, { messageId: "i-2" }, { messageId: "a-2" },
+    ]);
+
+    const rows = deriveMessagesTimelineRows({ timelineEntries: entries, isWorking: false, runningRunId: null, turnDiffSummaries: [], supportsConversationRollback: false, expandedRunIds: new Set() } as never);
+    const shownAt = (quote: object) => {
+      const row = rows[quotedRowIndex(rows, { excerpt: "x", ...quote }, "fork")];
+      return row?.kind === "message" ? row.message.hostMessageId : undefined;
+    };
+    expect(shownAt({ messageId: "a-1", sourceThreadId: "t" })).toBe("a-1");
+    expect(shownAt({ messageId: "i-2" })).toBe("i-2");
+    expect(shownAt({ messageId: "a-1", sourceThreadId: "elsewhere" })).toBeUndefined();
+    expect(shownAt({ messageId: "a-2", sourceMachineId: "other" })).toBeUndefined();
+    expect(shownAt({})).toBeUndefined();
+
+    // An old log that used one id in two runs: the quoted words decide.
+    const reused = projectGoat2Thread({ threadId: "t", lines: [...parent, line(4, { type: "run.started", runId: "r-3", inputIds: [], generation: 1, engineRef: null }), answer(5, "r-3", "Another answer.")], streaming: {} });
+    const twice = deriveMessagesTimelineRows({ timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: reused.visibleTurnItems, optimisticMessages: [] } as never), isWorking: false, runningRunId: null, turnDiffSummaries: [], supportsConversationRollback: false, expandedRunIds: new Set(["r-1", "r-3"]) } as never);
+    const textAt = (excerpt: string) => {
+      const row = twice[quotedRowIndex(twice, { excerpt, messageId: "a-1" }, "t")];
+      return row?.kind === "message" ? row.message.text : undefined;
+    };
+    expect(textAt("The first answer.")).toBe("The **first** answer.");
+    expect(textAt("Another answer.")).toBe("Another answer.");
+    // A quote made right after sending names the request.
+    expect(quotedRowIndex(twice, { excerpt: "x", messageId: "c-1" }, "t")).toBe(quotedRowIndex(twice, { excerpt: "x", messageId: "i-1" }, "t"));
+  });
+
+  it("names the thread a quote comes from when it goes to another one", () => {
+    const quote = { excerpt: "x", messageId: "a-1" };
+    expect(quoteFor("main", quote, "side")).toEqual({ ...quote, sourceThreadId: "side" });
+    // A side chat shows the main thread's rows too: such a quote goes home.
+    expect(quoteFor("main", { ...quote, sourceThreadId: "main" }, "side")).toEqual(quote);
+    expect(quoteFor("main", { ...quote, sourceThreadId: "older" }, "side")).toEqual({ ...quote, sourceThreadId: "older" });
   });
 });
 

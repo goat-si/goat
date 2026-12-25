@@ -319,6 +319,48 @@ async fn usage_limit_session_retry_replays_latest_failed_run() {
 }
 
 #[tokio::test]
+async fn usage_limit_retry_keeps_the_quote_of_the_message() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "ul-quote-start", None).await;
+    let quote = serde_json::json!({ "excerpt": "the quoted words", "messageId": "m-1" });
+    let send = serde_json::from_value(serde_json::json!({
+        "type": "send_input", "reqId": "q", "clientRequestId": "ul-quote", "threadId": id,
+        "text": "why?", "mode": "followup", "quotedMessage": quote,
+    }))
+    .unwrap();
+    t.host.command(send).await.unwrap();
+    eventually("run active", || running(&t, &id)).await;
+    emit_usage_limited(&t, &id, "limit", Some(future_rfc3339(600_000)));
+    fail_active_turn(&t, &id, "limit");
+    eventually("failed", || {
+        run_finishes(&t, &id).len() == 1 && open_usage_limits(&t, &id).len() == 1
+    })
+    .await;
+    t.host
+        .command(ClientFrame::RetryThread {
+            machine: None,
+            req_id: "r-ul-quote-retry".into(),
+            client_request_id: "ul-quote-retry".into(),
+            thread_id: id.clone(),
+            skip_setup: None,
+            expected_run_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("retry starts", || run_starts(&t, &id).len() == 2).await;
+    let quotes: Vec<_> = events(&t, &id)
+        .into_iter()
+        .filter_map(|event| match event {
+            LogEvent::InputAccepted(input) => {
+                Some(serde_json::to_value(input.quoted_message).unwrap())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(quotes, [quote.clone(), quote]);
+}
+
+#[tokio::test]
 async fn usage_limit_session_retry_refuses_without_failed_run() {
     let t = setup(manual()).await;
     let id = start_user_thread(&t, "ul-session-success-start", Some("finished")).await;

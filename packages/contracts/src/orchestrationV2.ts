@@ -1388,6 +1388,9 @@ export const OrchestrationV2ModelSwitch = Schema.Struct({
 });
 export type OrchestrationV2ModelSwitch = typeof OrchestrationV2ModelSwitch.Type;
 
+/** GOAT 2: the host's own id of a message, on a row whose messageId is another one (a request id, a fork's row). */
+const HostMessageId = Schema.optional(Schema.String);
+
 /** The message a user message quotes (GOAT 2's QuotedMessage). legacy: it was saved as a > block above the text. */
 export const QuotedMessageView = Schema.Struct({
   excerpt: Schema.String,
@@ -1487,6 +1490,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     type: Schema.Literal("user_message"),
     messageId: MessageId,
     quotedMessage: Schema.optional(QuotedMessageView),
+    hostMessageId: HostMessageId,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),
     /** Kept so stored rows and older clients decode; the server no longer writes or reads it. */
@@ -1509,6 +1513,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     phase: ForwardCompatibleOptional(AssistantMessagePhase),
     /** The provider sent this mid-turn, apart from the turn's answer. */
     delivery: Schema.optional(Schema.Literal("async")),
+    hostMessageId: HostMessageId,
     messageId: MessageId,
     channel: ForwardCompatibleOptional(ChannelMessageMeta),
     text: Schema.String,
@@ -2448,6 +2453,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     type: Schema.Literal("user_message"),
     messageId: MessageId,
     quotedMessage: Schema.optional(QuotedMessageView),
+    hostMessageId: HostMessageId,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),
     /** Kept so stored rows and older clients decode; the server no longer writes or reads it. */
@@ -2467,6 +2473,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     type: Schema.Literal("assistant_message"),
     phase: ForwardCompatibleOptional(AssistantMessagePhase),
     delivery: Schema.optional(Schema.Literal("async")),
+    hostMessageId: HostMessageId,
     messageId: MessageId,
     channel: ForwardCompatibleOptional(ChannelMessageMeta),
     text: Schema.String,

@@ -10,14 +10,14 @@ import { storedQuoteText } from "./quotedMessage.ts";
 export function SentQuote({ quote, onReveal }: {
   readonly quote: QuotedMessageView;
   /** Scrolls to the message; false when it is not on screen. */
-  readonly onReveal: (messageId: string) => boolean;
+  readonly onReveal: (quote: QuotedMessageView) => boolean;
 }) {
   const t = useWebT();
   const anchor = useRef<HTMLDivElement>(null);
   const [stored, setStored] = useState(false);
   const author = quoteAuthor(quote, t);
   const onOpen = () => {
-    if (quote.messageId === undefined || quote.sourceMachineId !== undefined || !onReveal(quote.messageId)) setStored(true);
+    if (!onReveal(quote)) setStored(true);
   };
   return (
     <div ref={anchor} data-sent-quote="" className="mb-2 select-none">

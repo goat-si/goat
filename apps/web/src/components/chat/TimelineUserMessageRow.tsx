@@ -729,7 +729,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           </Tooltip>
           <div className="flex items-center gap-0.5">
             {canRewindThisRow ? (
-              <EditUserMessageButton disabled={branchDisabled} editing={editing !== null} onClick={() => branchCtx.onOpenRewind({ runId, messageId: row.message.id, messageText: plainText, ...(row.message.quotedMessage?.legacy ? { legacyQuote: row.message.quotedMessage } : {}) })} />
+              <EditUserMessageButton disabled={branchDisabled} editing={editing !== null} onClick={() => branchCtx.onOpenRewind({ runId, messageId: row.message.id, messageText: plainText, inputId: row.message.hostMessageId, ...(row.message.quotedMessage?.legacy ? { legacyQuote: row.message.quotedMessage } : {}) })} />
             ) : null}
             {canForkThisRow ? <ForkUserMessageButton messageId={row.message.id} itemId={row.projectedItem ? String(row.projectedItem.item.id) : null} /> : null}
             {copyButton}

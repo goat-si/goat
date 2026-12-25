@@ -2,13 +2,11 @@
 // @goat2/client/quoted-reply, which every client shares.
 import type { QuotedMessageView } from "@goat2/contracts";
 import type { QuotedMessage } from "@goat2/contracts-rs";
-import { QUOTE_SELECTION_MAX, quoteExcerpt, splitLegacyQuote } from "@goat2/client/quoted-reply";
+import { QUOTE_SELECTION_MAX, quoteExcerpt, splitLegacyQuote, withoutControls } from "@goat2/client/quoted-reply";
 
 const LABEL_MAX = 200;
 
-/** Without control characters except a new line and a tab, which the host refuses. */
-const clean = (text: string): string =>
-  text.replace(/\r\n?/g, "\n").replace(/\p{Cc}/gu, (c) => (c === "\n" || c === "\t" ? c : ""));
+const clean = (text: string): string => withoutControls(text.replace(/\r\n?/g, "\n"));
 
 const head = (text: string, max: number): string => (text.length <= max ? text : [...text].slice(0, max).join(""));
 
@@ -30,7 +28,7 @@ export function quoteMessage(source: QuoteSource): QuotedMessage {
   const selected = head(clean(source.selected ?? "").trim(), QUOTE_SELECTION_MAX);
   const label = head(clean(source.authorLabel ?? "").replace(/\s+/g, " ").trim(), LABEL_MAX);
   return {
-    excerpt: quoteExcerpt(selected || clean(source.markdown)),
+    excerpt: quoteExcerpt(selected || source.markdown),
     messageId: source.messageId,
     ...(selected ? { selectedText: selected } : {}),
     ...(label ? { authorLabel: label } : {}),
@@ -50,6 +48,13 @@ export function shownQuote(
   const legacy = splitLegacyQuote(text, hasAttachments);
   if (!legacy) return { text };
   return { text: legacy.body, quotedMessage: { excerpt: legacy.excerpt, selectedText: legacy.quoted, legacy: true } };
+}
+
+/** The quote as another thread receives it: it names the thread that holds the message, unless that is the receiver. */
+export function quoteFor(receiver: string, quote: QuotedMessage, from: string | undefined): QuotedMessage {
+  const { sourceThreadId, ...rest } = quote;
+  const source = sourceThreadId ?? from;
+  return source === undefined || source === receiver ? rest : { ...rest, sourceThreadId: source };
 }
 
 const PROMPT_BLOCK = "\n\n<quoted_message ";

@@ -1,7 +1,9 @@
 // Jumping from a quote to its message: scroll the virtual list to the row, then tint it briefly.
 import type { LegendListRef } from "@legendapp/list/react";
 import type { MessagesTimelineRow } from "../components/chat/MessagesTimeline.logic.ts";
-import type { LogLine } from "../host/wire.ts";
+import type { QuotedMessageView } from "@goat2/contracts";
+import { quoteExcerpt } from "@goat2/client/quoted-reply";
+import type { TimelineEntry } from "../session-logic.ts";
 import { userMessageIdForRequest } from "../host/botNotifyDedup.ts";
 import { prefersReducedMotion } from "../lib/reducedMotion.ts";
 
@@ -9,35 +11,42 @@ const TINT_MS = 1600;
 /** Frames to wait for the row after the scroll ended: the list draws a far row late. */
 const WAIT_FRAMES = 30;
 
-/** The timeline's id of a message the host names: a person's message is drawn under its request id. */
-export function timelineMessageId(lines: readonly LogLine[], hostId: string): string {
-  const input = lines.find((line) => line.type === "input.accepted" && line.inputId === hostId);
-  return input?.type === "input.accepted" && input.clientRequestId ? userMessageIdForRequest(input.clientRequestId) : hostId;
+/** The host's names for the message in row messageId, for a quote of it. */
+export function quotedRow(entries: readonly TimelineEntry[], messageId: string, threadId: string): { readonly messageId: string; readonly sourceThreadId?: string } {
+  const entry = entries.find((e) => e.kind === "message" && e.message.id === messageId);
+  if (entry?.kind !== "message") return { messageId };
+  const source = entry.projectedItem?.item.threadId;
+  return { messageId: entry.message.hostMessageId ?? messageId, ...(source && source !== threadId ? { sourceThreadId: source } : {}) };
 }
 
-/** The host's id of a person's message in the timeline; undefined when its log line is not loaded. */
-export function hostInputId(lines: readonly LogLine[], timelineId: string): string | undefined {
-  for (const line of lines) {
-    if (line.type !== "input.accepted") continue;
-    if (line.inputId === timelineId || (line.clientRequestId && userMessageIdForRequest(line.clientRequestId) === timelineId)) return line.inputId;
-  }
-  return undefined;
-}
-
-export function messageRowIndex(rows: readonly MessagesTimelineRow[], messageId: string): number {
-  return rows.findIndex((row) => row.kind === "message" && (row.message.id === messageId || row.projectedItem?.item.id === messageId));
+/** The row of the message a quote names. Old logs use one id in several runs, so the copy with the quoted words wins. */
+export function quotedRowIndex(rows: readonly MessagesTimelineRow[], quote: QuotedMessageView, threadId: string | undefined): number {
+  const id = quote.messageId;
+  if (id === undefined || quote.sourceMachineId !== undefined) return -1;
+  const source = quote.sourceThreadId;
+  const found = rows.flatMap((row, index) => {
+    if (row.kind !== "message") return [];
+    const { message, projectedItem } = row;
+    // A quote made right after sending names the message by its request.
+    const names = [message.hostMessageId, message.id, projectedItem?.item.id].includes(id) || message.id === userMessageIdForRequest(id);
+    const holder = projectedItem?.item.threadId;
+    return names && (source === undefined || source === threadId || holder === undefined || holder === source) ? [{ index, message }] : [];
+  });
+  const exact = found.length > 1 ? found.find(({ message }) => quoteExcerpt(message.text) === quote.excerpt) : undefined;
+  return (exact ?? found.at(-1))?.index ?? -1;
 }
 
 /** False when the message has no row now: not loaded, gone, or folded away. */
 export function revealMessage(input: {
   readonly rows: readonly MessagesTimelineRow[];
-  readonly messageId: string;
+  readonly quote: QuotedMessageView;
+  readonly threadId: string | undefined;
   readonly list: LegendListRef | null;
   readonly container: HTMLElement | null;
   readonly onNavigate: () => void;
   readonly viewOffset: number;
 }): boolean {
-  const index = messageRowIndex(input.rows, input.messageId);
+  const index = quotedRowIndex(input.rows, input.quote, input.threadId);
   const row = input.rows[index];
   if (!row || !input.list) return false;
   input.onNavigate();

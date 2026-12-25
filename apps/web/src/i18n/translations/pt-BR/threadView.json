@@ -209,6 +209,7 @@
   "threadView.providerUnauthenticated": "{name} não está autenticado",
   "threadView.providerUnavailable": "O provedor {name} não está disponível.",
   "threadView.providerUnsupported": "{name} {version} não é compatível",
+  "threadView.quoteFinishEdit": "Termine primeiro de editar a mensagem na fila",
   "threadView.quoteRemove": "Remover citação",
   "threadView.quoteShow": "Mostrar a mensagem citada",
   "threadView.quotedMessage": "Mensagem citada",

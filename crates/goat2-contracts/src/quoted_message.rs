@@ -97,6 +97,12 @@ impl QuotedMessage {
     }
 }
 
+/// White space as every client counts it: Rust's and JavaScript's sets differ in U+0085 and U+FEFF, and
+/// neither is a space here.
+pub fn is_quote_space(c: char) -> bool {
+    c.is_whitespace() && c != '\u{85}'
+}
+
 fn check_text(field: &str, value: &str, max: usize) -> Result<(), String> {
     if value.trim().is_empty() {
         return Err(format!("quotedMessage.{field} must be non-empty"));
@@ -126,10 +132,10 @@ fn check_line(field: &str, value: Option<&str>, max: usize) -> Result<(), String
 /// `_`, `-` or `:` up to a space or the end. A path (`/tmp/a.log`) is not one. A command never carries
 /// a quote, because everything after its name is its argument.
 pub fn is_slash_command(text: &str) -> bool {
-    let Some(rest) = text.trim_start().strip_prefix('/') else {
+    let Some(rest) = text.trim_start_matches(is_quote_space).strip_prefix('/') else {
         return false;
     };
-    let name = rest.split(char::is_whitespace).next().unwrap_or_default();
+    let name = rest.split(is_quote_space).next().unwrap_or_default();
     name.starts_with(|c: char| c.is_ascii_alphabetic())
         && name
             .chars()
@@ -157,8 +163,8 @@ pub fn transcript_text(quote: Option<&QuotedMessage>, text: &str) -> String {
 
 fn block_quote(source: &str, text: &str) -> String {
     let mut out = String::new();
-    for line in source.trim().lines() {
-        if line.trim().is_empty() {
+    for line in source.trim_matches(is_quote_space).lines() {
+        if line.chars().all(is_quote_space) {
             out.push_str(">\n");
         } else {
             out.push_str("> ");
@@ -242,6 +248,8 @@ mod tests {
             "/ note",
             "/1",
             "a /goal",
+            "\u{feff}/goal",
+            "/goal\u{85}pause",
             "/요약",
             "",
         ] {

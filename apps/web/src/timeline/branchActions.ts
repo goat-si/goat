@@ -27,6 +27,8 @@ export interface RewindBranchDialogRequest {
   readonly messageText: string;
   /** The quote saved in the message's own text: the edit writes it back above the new text. */
   readonly legacyQuote?: QuotedMessageView | undefined;
+  /** The host's id of the message. */
+  readonly inputId?: string | undefined;
   /** Ready checkpoint turn matching the rewind parent (0 for before Turn 1, or parent run's turn); null if unavailable. */
   readonly checkpointTurn: number | null;
 }
@@ -189,8 +191,8 @@ export function useTimelineBranchController(input: {
   readonly supportsConversationRollback: boolean;
   readonly threadStartCheckpointAvailable: boolean;
   readonly completedRunCount: number;
-  /** The host's id of a user message in the timeline; undefined when its log line is not loaded. */
-  readonly hostMessageId: (messageId: string) => string | undefined;
+  /** Whether the log line of this input is loaded, so the host is sure to know it in its run. */
+  readonly isLoadedInput: (inputId: string) => boolean;
   /** Asks before restoring files to `turn` (CheckpointRollbackDialog) when no previewed plan was confirmed inline. */
   readonly onConfirmRestoreFiles: (turn: number) => void;
 }) {
@@ -209,7 +211,7 @@ export function useTimelineBranchController(input: {
     supportsConversationRollback,
     threadStartCheckpointAvailable,
     completedRunCount,
-    hostMessageId,
+    isLoadedInput,
     onConfirmRestoreFiles,
   } = input;
   const [dialog, setDialog] = useState<EditTarget | null>(null);
@@ -241,9 +243,9 @@ export function useTimelineBranchController(input: {
     }),
   };
 
-  const openRewind = (next: { readonly runId: string; readonly messageId: string; readonly messageText: string; readonly legacyQuote?: QuotedMessageView | undefined }) => {
+  const openRewind = (next: { readonly runId: string; readonly messageId: string; readonly messageText: string; readonly legacyQuote?: QuotedMessageView | undefined; readonly inputId?: string | undefined }) => {
     if (!enabled || isWorking || isRevertingCheckpoint || inFlightRef.current) return;
-    setDialog({ threadId, targetRunId: next.runId, messageId: next.messageId, messageText: next.messageText, legacyQuote: next.legacyQuote, planServed: planSupported });
+    setDialog({ threadId, targetRunId: next.runId, messageId: next.messageId, messageText: next.messageText, legacyQuote: next.legacyQuote, inputId: next.inputId, planServed: planSupported });
   };
 
   const switchBranch = (targetRunId: string) => {
@@ -281,7 +283,7 @@ export function useTimelineBranchController(input: {
       threadId: request.threadId,
       targetRunId: activeDialog.targetRunId,
       newText: request.legacyQuote ? fallbackText(request.legacyQuote, params.newText) : params.newText,
-      editedInputId: hostMessageId(request.messageId),
+      editedInputId: request.inputId !== undefined && isLoadedInput(request.inputId) ? request.inputId : undefined,
       restoreCheckpointTurn: params.restoreCheckpointTurn,
       expectedPlanHash: params.expectedPlanHash,
       completedRunCount,

@@ -3,8 +3,8 @@
 //! their own (docs/design/devlog/2026-12-25-quote-reply-ux.md). Both files work on Unicode scalar
 //! values and answer the same, held by tests/fixtures/quoted-reply.json.
 
-use goat2_contracts::QUOTE_EXCERPT_MAX_CHARS;
 use goat2_contracts::inline_marks::strip_inline_marks;
+use goat2_contracts::{QUOTE_EXCERPT_MAX_CHARS, is_quote_space};
 pub use goat2_contracts::{fallback_text, is_slash_command};
 
 /// Only this much of a message is read for its excerpt.
@@ -50,6 +50,10 @@ pub fn split_legacy_quote(text: &str, has_attachments: bool) -> Option<LegacyQuo
     })
 }
 
+fn is_blank(text: &str) -> bool {
+    text.chars().all(is_quote_space)
+}
+
 fn normal(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
@@ -60,7 +64,7 @@ fn split_lines(text: &str, has_attachments: bool) -> Option<(String, String)> {
         .iter()
         .position(|l| !l.starts_with('>'))
         .unwrap_or(lines.len());
-    if end == 0 || lines.get(end).is_some_and(|line| !line.trim().is_empty()) {
+    if end == 0 || lines.get(end).is_some_and(|line| !is_blank(line)) {
         return None;
     }
     let quoted: Vec<&str> = lines[..end]
@@ -68,16 +72,21 @@ fn split_lines(text: &str, has_attachments: bool) -> Option<(String, String)> {
         .map(|line| line[1..].strip_prefix(' ').unwrap_or(&line[1..]))
         .collect();
     let quoted = quoted.join("\n");
-    let rest = lines[end..].iter().position(|line| !line.trim().is_empty());
+    let rest = lines[end..].iter().position(|line| !is_blank(line));
     let body = rest.map_or(String::new(), |skip| lines[end + skip..].join("\n"));
-    if quoted.trim().is_empty() || (body.is_empty() && !has_attachments) {
+    if is_blank(&quoted) || (body.is_empty() && !has_attachments) {
         return None;
     }
     Some((quoted, body))
 }
 
 fn plain(source: &str) -> String {
-    let read: String = source.chars().take(READ_MAX_CHARS).collect();
+    // The host refuses control characters in a quote.
+    let read: String = source
+        .chars()
+        .take(READ_MAX_CHARS)
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
     let lines: Vec<&str> = read.split('\n').collect();
     let mut out: Vec<String> = Vec::new();
     let mut at = 0;
@@ -92,7 +101,7 @@ fn plain(source: &str) -> String {
                 if fence(inner).is_some_and(|(m, n, l)| m == mark && n >= count && l.is_empty()) {
                     break;
                 }
-                if first.is_none() && !inner.trim().is_empty() {
+                if first.is_none() && !is_blank(inner) {
                     first = Some(spaced(inner));
                 }
             }
@@ -131,7 +140,7 @@ fn fence(line: &str) -> Option<(char, usize, &str)> {
     let start = line.trim_start_matches(' ');
     let mark = start.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let count = start.chars().take_while(|c| *c == mark).count();
-    let info = start[count..].trim();
+    let info = start[count..].trim_matches(is_quote_space);
     if count < 3 || line.len() - start.len() > 3 || info.contains('`') {
         return None;
     }
@@ -142,7 +151,7 @@ fn is_table_rule(line: &str) -> bool {
     line.contains('|')
         && line.contains('-')
         && line
-            .trim()
+            .trim_matches(is_quote_space)
             .chars()
             .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
 }
@@ -168,7 +177,7 @@ fn cells(line: &str) -> Vec<String> {
 
 /// The line without its quote, heading, list and task marks.
 fn block_text(line: &str) -> &str {
-    let mut rest = line.trim();
+    let mut rest = line.trim_matches(is_quote_space);
     loop {
         let next = if let Some(quoted) = rest.strip_prefix('>') {
             quoted
@@ -187,7 +196,7 @@ fn block_text(line: &str) -> &str {
             if !rest[marker..].starts_with([' ', '\t']) {
                 return rest;
             }
-            let text = rest[marker..].trim_start();
+            let text = rest[marker..].trim_start_matches(is_quote_space);
             if (1..=6).contains(&hashes) {
                 let open = text.trim_end_matches('#');
                 if open.is_empty() || open.ends_with([' ', '\t']) {
@@ -202,12 +211,15 @@ fn block_text(line: &str) -> &str {
                     .unwrap_or(text)
             }
         };
-        rest = next.trim();
+        rest = next.trim_matches(is_quote_space);
     }
 }
 
 fn spaced(line: &str) -> String {
-    line.split_whitespace().collect::<Vec<_>>().join(" ")
+    line.split(is_quote_space)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn inline(line: &str) -> String {
@@ -315,7 +327,7 @@ fn closing_ticks(text: &[char], mut at: usize, count: usize) -> Option<usize> {
 /// Whether the marks touch a word on the inside and, for the marks that also occur inside words
 /// (`2*3`, `snake_case`), none on the outside.
 fn opens(text: &[char], at: usize, count: usize) -> bool {
-    let next = text.get(at + count).is_some_and(|c| !c.is_whitespace());
+    let next = text.get(at + count).is_some_and(|c| !is_quote_space(*c));
     let before = at.checked_sub(1).map(|i| text[i]);
     next && count <= 3
         && match text[at] {
@@ -335,7 +347,7 @@ fn closing_mark(text: &[char], from: usize, mark: char, count: usize) -> Option<
         let found = run(text, at);
         let after = text.get(at + found);
         let inside_word = mark == '_' && after.is_some_and(|c| c.is_ascii_alphanumeric());
-        if found == count && !text[at - 1].is_whitespace() && !inside_word {
+        if found == count && !is_quote_space(text[at - 1]) && !inside_word {
             return Some(at);
         }
         at += found;
@@ -398,13 +410,13 @@ fn clamp(text: &str) -> String {
     let limit = QUOTE_EXCERPT_MAX_CHARS - 1;
     let space = (limit - WORD_LOOKBACK..=limit)
         .rev()
-        .find(|i| chars[*i].is_whitespace());
+        .find(|i| is_quote_space(chars[*i]));
     let mut cut = space.unwrap_or(limit);
     while cut > 0 && !may_cut(&chars, cut) {
         cut -= 1;
     }
     let head: String = chars[..cut].iter().collect();
-    format!("{}{ELLIPSIS}", head.trim_end())
+    format!("{}{ELLIPSIS}", head.trim_end_matches(is_quote_space))
 }
 
 /// Whether nothing the reader sees as one character spans the cut before `at`.

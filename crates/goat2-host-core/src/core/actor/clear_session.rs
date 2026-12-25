@@ -349,7 +349,12 @@ impl Actor {
                     "target run not found in this thread",
                 )
             })?;
-            if req.new_text.is_some() {
+            // A command takes no quote (accept refuses to show one the engine does not get).
+            if req
+                .new_text
+                .as_deref()
+                .is_some_and(|text| !goat2_contracts::is_slash_command(text))
+            {
                 let (store, id) = (self.host.inner.store.clone(), self.id.clone());
                 let (run, edited) = (req.target_run_id.clone(), req.edited_input_id.clone());
                 req.quoted_message = tokio::task::spawn_blocking(move || {

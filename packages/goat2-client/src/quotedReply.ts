@@ -23,7 +23,25 @@ export interface LegacyQuote {
   readonly body: string;
 }
 
-const isSpace = (c: string | undefined): boolean => c !== undefined && c.trim() === "";
+/** White space as Rust counts it too: the two languages' sets differ in U+0085 and U+FEFF, and neither is a space here
+ * (goat2-contracts is_quote_space). */
+const ONE_SPACE = /[\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+const SPACES = /[\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+const isSpace = (c: string | undefined): boolean => c !== undefined && ONE_SPACE.test(c);
+function trim(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && isSpace(text[start])) start++;
+  while (end > start && isSpace(text[end - 1])) end--;
+  return text.slice(start, end);
+}
+function trimEnd(text: string): string {
+  let end = text.length;
+  while (end > 0 && isSpace(text[end - 1])) end--;
+  return text.slice(0, end);
+}
+/** Without the control characters the host refuses in a quote. */
+export const withoutControls = (text: string): string => text.replace(/\p{Cc}/gu, (c) => (c === "\n" || c === "\t" ? c : ""));
 const isWord = (c: string | undefined): boolean => c !== undefined && /^[A-Za-z0-9]$/.test(c);
 const isPunctuation = (c: string | undefined): boolean => c !== undefined && /^[!-/:-@[-`{-~]$/.test(c);
 const normal = (text: string): string => text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
@@ -45,30 +63,33 @@ export function splitLegacyQuote(text: string, hasAttachments: boolean): LegacyQ
 
 /** A slash, a letter, then letters, digits, _, - or : up to a space: a command never carries a quote. */
 export function isSlashCommand(text: string): boolean {
-  return /^\/[A-Za-z][A-Za-z0-9_:-]*(?:\s|$)/.test(text.trimStart());
+  const command = /^\/[A-Za-z][A-Za-z0-9_:-]*/.exec(trim(text));
+  if (!command) return false;
+  const next = trim(text)[command[0].length];
+  return next === undefined || isSpace(next);
 }
 
 /** The text with the quote written above it: what a host without host_status.quotedReply receives. */
 export function fallbackText(quote: { readonly excerpt: string; readonly selectedText?: string | undefined }, text: string): string {
   if (isSlashCommand(text)) return text;
-  const lines = normal(quote.selectedText ?? quote.excerpt).trim().split("\n");
-  return lines.map((line) => (line.trim() === "" ? ">\n" : "> " + line + "\n")).join("") + "\n" + text;
+  const lines = trim(normal(quote.selectedText ?? quote.excerpt)).split("\n");
+  return lines.map((line) => (trim(line) === "" ? ">\n" : "> " + line + "\n")).join("") + "\n" + text;
 }
 
 function splitLines(text: string, hasAttachments: boolean): { quoted: string; body: string } | null {
   const lines = text.split("\n");
   const found = lines.findIndex((line) => !line.startsWith(">"));
   const end = found < 0 ? lines.length : found;
-  if (end === 0 || (lines[end] ?? "").trim() !== "") return null;
+  if (end === 0 || trim(lines[end] ?? "") !== "") return null;
   const quoted = lines.slice(0, end).map((line) => line.slice(line[1] === " " ? 2 : 1)).join("\n");
-  const skip = lines.slice(end).findIndex((line) => line.trim() !== "");
+  const skip = lines.slice(end).findIndex((line) => trim(line) !== "");
   const body = skip < 0 ? "" : lines.slice(end + skip).join("\n");
-  return quoted.trim() === "" || (body === "" && !hasAttachments) ? null : { quoted, body };
+  return trim(quoted) === "" || (body === "" && !hasAttachments) ? null : { quoted, body };
 }
 
 function plain(source: string): string {
   // A code point is at most two units, so the slice bounds the spread.
-  const lines = [...source.slice(0, READ_MAX * 2)].slice(0, READ_MAX).join("").split("\n");
+  const lines = withoutControls([...source.slice(0, READ_MAX * 2)].slice(0, READ_MAX).join("")).split("\n");
   const out: string[] = [];
   for (let at = 0; at < lines.length;) {
     const line = lines[at++] ?? "";
@@ -102,13 +123,13 @@ function fence(line: string): { mark: string; count: number; lang: string } | nu
   if ((mark !== "`" && mark !== "~") || indent > 3) return null;
   let end = indent;
   while (line[end] === mark) end++;
-  const info = line.slice(end).trim();
+  const info = trim(line.slice(end));
   if (end - indent < 3 || info.includes("`")) return null;
   return { mark, count: end - indent, lang: info.split(" ")[0] ?? "" };
 }
 
 const isTableRule = (line: string | undefined): boolean =>
-  line !== undefined && line.includes("|") && line.includes("-") && /^[|\-: \t]+$/.test(line.trim());
+  line !== undefined && line.includes("|") && line.includes("-") && /^[|\-: \t]+$/.test(trim(line));
 
 function isRule(line: string): boolean {
   const marks = line.replace(/[ \t]/g, "");
@@ -128,25 +149,25 @@ function cells(line: string): string[] {
 
 /** The line without its quote, heading, list and task marks. */
 function blockText(line: string): string {
-  let rest = line.trim();
+  let rest = trim(line);
   for (;;) {
     if (rest.startsWith(">")) {
-      rest = rest.slice(1).trim();
+      rest = trim(rest.slice(1));
       continue;
     }
     const marker = /^(?:(#{1,6})|[-*+]|\d{1,9}[.)])[ \t]/.exec(rest);
     if (!marker) return rest;
-    let text = rest.slice(marker[0].length).trim();
+    let text = trim(rest.slice(marker[0].length));
     if (marker[1]) {
       let end = text.length;
       while (text[end - 1] === "#") end--;
       if (end === 0 || text[end - 1] === " " || text[end - 1] === "\t") text = text.slice(0, end);
     } else if (/^\[[ xX]\] /.test(text)) text = text.slice(4);
-    rest = text.trim();
+    rest = trim(text);
   }
 }
 
-const spaced = (line: string): string => line.trim().split(/\s+/).join(" ");
+const spaced = (line: string): string => trim(line).split(SPACES).join(" ");
 
 function inline(text: readonly string[], depth = 0): string {
   const out: string[] = [];
@@ -290,7 +311,7 @@ function clamp(text: string): string {
   while (cut >= limit - WORD_LOOKBACK && !isSpace(chars[cut])) cut--;
   if (cut < limit - WORD_LOOKBACK) cut = limit;
   while (cut > 0 && !mayCut(chars, cut)) cut--;
-  return chars.slice(0, cut).join("").trimEnd() + "…";
+  return trimEnd(chars.slice(0, cut).join("")) + "…";
 }
 
 const isFlag = (c: string | undefined): boolean => {

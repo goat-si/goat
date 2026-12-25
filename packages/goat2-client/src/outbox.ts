@@ -195,19 +195,26 @@ export class Outbox {
     return entry;
   }
 
-  /** Send every queued entry whose target resolves to a thread. Each entry is persisted as sending first. */
+  /** Send every queued entry whose target resolves to a thread. Each entry is persisted as sending first. A message that
+   * has to wait holds back the later ones of its thread, so they arrive in the order they were written. */
   flush(
     resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null,
     send: (f: ClientFrame) => void,
     beforeSend?: (entry: OutboxEntry) => "defer" | string | null,
   ) {
+    const waiting = new Set<string>();
     for (const e of [...this.entries]) {
       if (e.status !== "queued") continue;
       const threadId = resolveThread(e.target, e.clientRequestId);
       this.onTrace?.({ clientRequestId: e.clientRequestId, stage: "target_gate", targetResolved: threadId !== null });
       if (!threadId) continue;
+      const thread = JSON.stringify([e.target.machine?.nodeId ?? null, threadId]);
+      if (waiting.has(thread)) continue;
       const decision = beforeSend?.(e) ?? null;
-      if (decision === "defer") continue;
+      if (decision === "defer") {
+        waiting.add(thread);
+        continue;
+      }
       if (decision) {
         this.update(e.clientRequestId, (x) => ({ ...x, status: "failed", error: decision }));
         continue;
@@ -242,6 +249,13 @@ export class Outbox {
       ...(e.contextRecords?.length ? { contextRecords: e.contextRecords } : {}),
       ...(e.modelOverride ? { modelOverride: e.modelOverride } : {}),
     });
+  }
+
+  /** An error frame names the request it refused. Only a refused quote is acted on: the entry goes out once more, as text. */
+  onError(reqId: string, code: string, message: string): boolean {
+    if (code !== "bad_frame") return false;
+    const quoted = this.entries.some((x) => x.quoteForm === "field" && x.reqIds.includes(reqId));
+    return quoted && this.onResult({ type: "command_result", reqId, ok: false, error: { reason: "bad_frame", message } } as CommandResult);
   }
 
   /** command_result for any reqId of an entry. Results for unknown reqIds are ignored. True when the entry waits to be
