@@ -1107,6 +1107,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             sidebar_auto_settle_keep_pull_requests: None,
             keep_awake_while_agents_work: None,
             keep_awake_display: None,
+            artifact_storage_limit_gib: None,
             hub_standby_replication: None,
             hub_standby_machines: None,
             lan_connections: None,

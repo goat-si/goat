@@ -477,6 +477,16 @@ artifacts?: boolean,
  */
 remoteArtifacts?: boolean,
 /**
+ * This host serves the artifact library: `artifact_query`, `artifact_facets`,
+ * `artifact_previews`, `artifact_set_archived`, `artifact_set_purpose` and
+ * `artifact_mark_opened`. Omitted when false, which is also what a host before it sends.
+ */
+artifactLibrary?: boolean,
+/**
+ * This host forwards those frames to the machine they name. Omitted when false.
+ */
+remoteArtifactLibrary?: boolean,
+/**
  * This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
  * `thread_group.*` and `thread.force_stop` agent tools (capability
  * [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.

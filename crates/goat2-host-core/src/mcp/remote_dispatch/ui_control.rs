@@ -4,6 +4,7 @@
 
 use super::*;
 use goat2_host_peer::rpc::outdated_if_bad_frame;
+use goat2_host_peer::thread_commands::{ThreadCommandKind as Kind, clear_thread_command_machine};
 
 pub(crate) async fn ui_thread_control(
     host: &Host,
@@ -28,19 +29,8 @@ pub(crate) async fn ui_thread_control(
         _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
     };
     let artifact_command = matches!(
-        frame,
-        goat2_contracts::ClientFrame::ArtifactList { .. }
-            | goat2_contracts::ClientFrame::ArtifactGet { .. }
-            | goat2_contracts::ClientFrame::ArtifactReadText { .. }
-            | goat2_contracts::ClientFrame::ArtifactCreate { .. }
-            | goat2_contracts::ClientFrame::ArtifactPromote { .. }
-            | goat2_contracts::ClientFrame::ArtifactRestore { .. }
-            | goat2_contracts::ClientFrame::ArtifactDelete { .. }
-            | goat2_contracts::ClientFrame::ArtifactRename { .. }
-            | goat2_contracts::ClientFrame::ArtifactUpdate { .. }
-            | goat2_contracts::ClientFrame::ArtifactSetStarred { .. }
-            | goat2_contracts::ClientFrame::ArtifactSaveToWorkspace { .. }
-            | goat2_contracts::ClientFrame::ArtifactSetPinned { .. }
+        goat2_host_peer::thread_commands::forwarded_kind(&frame),
+        Some(Kind::Artifacts | Kind::ArtifactLibrary)
     );
     let mut client =
         open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), &machine.node_id)
@@ -61,9 +51,6 @@ pub(crate) async fn ui_thread_control(
             "The remote machine identity changed",
         ));
     }
-    use goat2_host_peer::thread_commands::{
-        ThreadCommandKind as Kind, clear_thread_command_machine,
-    };
     let outdated = |message: &str| goat2_contracts::CommandError {
         code: ErrorCode::FailedPrecondition,
         reason: "remote_outdated".into(),
@@ -84,6 +71,13 @@ pub(crate) async fn ui_thread_control(
         Some(Kind::Artifacts) => (
             client.supports_ui_thread_artifacts,
             remote_to("use its artifacts"),
+        ),
+        Some(Kind::ArtifactLibrary) => (
+            client.supports(goat2_host_peer::peer::MESH_CAP_UI_ARTIFACT_LIBRARY),
+            format!(
+                "Update GOAT 2 on {} to browse its artifact library",
+                client.peer_name
+            ),
         ),
         Some(Kind::MergeReceipts) => (client.supports_ui_merge_receipts, update.clone()),
         Some(Kind::RemoveWorktree) => (client.supports_ui_remove_worktree, update.clone()),

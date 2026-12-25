@@ -13,7 +13,9 @@ import {
   desktopFeedExpiresAt,
   MAX_DESKTOP_FEED_LIFETIME_MS,
   parseFeedSerialFromJson,
+  desktopFeedRollout,
   signDesktopFeed,
+  validateDesktopFeedRollout,
   type SignableDesktopFeedManifest,
   type SignedDesktopFeedChannel,
 } from "./desktop-feed.ts";
@@ -113,6 +115,8 @@ export interface PromotionInput {
   readonly trustedMldsa65PublicKeyPem?: string;
   readonly signingPrivateKeyPem?: string;
   readonly preSignedFeedJson?: string;
+  /** GOAT2_DESKTOP_ROLLOUT_HOURS: how long a promotion to stable takes to reach every machine, from the promotion on. */
+  readonly rolloutHours?: string;
   readonly hotfixOverride?: string;
   readonly requestedSerial?: number;
   readonly execute: boolean;
@@ -331,6 +335,7 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
       channel: targetPaths.feedChannel,
       serial: updaterSerial.nextSerial,
       expiresAt: desktopFeedExpiresAt(nowIso),
+      ...(input.toStage === "stable" ? desktopFeedRollout(nowIso, input.rolloutHours) : {}),
       ...(verified.desktopFeed.minOs !== undefined ? { minOs: verified.desktopFeed.minOs } : {}),
       ...(verified.desktopFeed.minimumSystemVersion !== undefined ? { minimumSystemVersion: verified.desktopFeed.minimumSystemVersion } : {}),
     };
@@ -361,6 +366,14 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
         (verified.desktopFeed.serial !== undefined && candidate.serial < verified.desktopFeed.serial)
       ) {
         throw new PromotionGateError("Pre-signed desktop feed carries a non-monotonic serial.");
+      }
+      if (candidate.rollout !== undefined) {
+        if (input.toStage !== "stable") throw new PromotionGateError("Pre-signed desktop feed carries a rollout window outside stable.");
+        try {
+          validateDesktopFeedRollout(candidate.rollout, candidate.expiresAt);
+        } catch (error) {
+          throw new PromotionGateError(`Pre-signed desktop feed: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
       if (JSON.stringify(candidate.platforms) !== JSON.stringify(promotedUnsigned.platforms)) {
         throw new PromotionGateError("Pre-signed desktop feed platforms do not match verified immutable release artifacts.");
@@ -724,6 +737,7 @@ async function runCli(): Promise<void> {
       trustedMldsa65PublicKeyPem,
       signingPrivateKeyPem,
       preSignedFeedJson,
+      rolloutHours: NodeProcess.env.GOAT2_DESKTOP_ROLLOUT_HOURS,
       hotfixOverride: cli.hotfixOverride,
       execute: cli.execute,
     },

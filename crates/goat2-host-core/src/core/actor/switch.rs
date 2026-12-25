@@ -351,7 +351,9 @@ impl Actor {
                 },
             )));
         }
-        events.extend(self.withdraw_usage_limit_events("provider switched"));
+        if !self.keep_usage_limit {
+            events.extend(self.withdraw_usage_limit_events("provider switched"));
+        }
         self.write_durable(events)?;
         Ok(())
     }

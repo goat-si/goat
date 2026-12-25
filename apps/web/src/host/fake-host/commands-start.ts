@@ -294,7 +294,8 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       }
       case "patch_provider_accounts": {
         if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
-        const patched = fakePatchProviderAccounts(this.settings, this.world.providers, frame.driver, frame.edit);
+        const patched = fakePatchProviderAccounts(this.settings, this.world.providers, frame.driver, frame.edit,
+          Object.values(this.world.threads).filter(({ card }) => !card.archivedAt && (card.activeRunId || card.needsYou?.kind === "usage_limit")).map(({ card }) => card.engine.providerInstanceId));
         if (!patched.ok) return { type: "command_result", ok: false, error: { code: "failed_precondition", reason: patched.reason, message: patched.message, retryable: false } };
         this.settings = patched.settings;
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });

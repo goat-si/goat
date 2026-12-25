@@ -271,7 +271,7 @@ fn message(answer: &Value) -> &str {
 
 /// Every command that changes an account or a policy, without a host option.
 const CHANGES: [&[&str]; 9] = [
-    &["provider", "use", "codex", "codex-2"],
+    &["provider", "use", "codex", "codex-2", "--move-threads"],
     &["provider", "pause", "codex:work", "--on"],
     &["provider", "rename", "codex:WORK", "Client"],
     &["provider", "order", "codex", "codex-2,codex"],
@@ -365,7 +365,7 @@ async fn each_command_explains_itself_and_the_general_help_lists_it() {
     }
     let policy = help(&["provider", "policy"]).await.stdout;
     assert!(
-        policy.contains("no effect on running sessions yet"),
+        policy.contains("restart (the default): they move"),
         "{policy}"
     );
     assert!(policy.contains("Claude usage"), "{policy}");
@@ -710,5 +710,27 @@ async fn a_row_says_why_and_until_when_an_account_is_closed_and_what_is_left() {
     assert!(
         line("cursor").contains("closed (signed out, paused)"),
         "{people}"
+    );
+}
+
+#[test]
+fn use_says_what_the_threads_of_the_other_accounts_do() {
+    let command = args::ProviderCommand::Use {
+        driver: "codex".into(),
+        account: "codex-2".into(),
+        move_threads: false,
+        host: None,
+    };
+    let said = |threads: Value| {
+        let mut value = json!({"driver": "codex", "defaultAccount": {"instanceId": "codex-2", "alias": "Work"}});
+        value["threads"] = threads;
+        crate::cli::output::provider::render_human(&value, &command).unwrap()
+    };
+    assert!(!said(Value::Null).contains("Threads"));
+    assert!(said(json!({"count": 3, "moving": true})).contains("moving to it"));
+    let stay = said(json!({"count": 3, "moving": false}));
+    assert!(
+        stay.contains("3") && stay.contains("--move-threads"),
+        "{stay}"
     );
 }

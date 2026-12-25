@@ -371,7 +371,10 @@ impl AsideEngine {
         let Ok(mut slot) = tokio::time::timeout_at(deadline, self.session.lock()).await else {
             return Ran::NotSent;
         };
-        if epoch.is_none() && self.ensure_session(&mut slot, deadline).await.is_err() {
+        // Starting `aside mcp` gets the cold budget, never the caller's whole deadline: nothing has
+        // reached a page yet, so the next engine can still serve the open.
+        let cold_deadline = deadline.min(Instant::now() + self.cold_budget);
+        if epoch.is_none() && self.ensure_session(&mut slot, cold_deadline).await.is_err() {
             *slot = None;
             self.forget_ready();
             return Ran::Refused(ScreenTabRefusalReason::Unavailable);
@@ -430,6 +433,9 @@ impl AsideEngine {
                 "  let raw = JSON.stringify(p);\n",
                 "  if (__goatBytes(raw) > __goatMaxBytes) {{\n",
                 "    p.truncated = true;\n",
+                // Title and url first: a long one must not take the room the page text pages through.
+                "    p.title = __goatSlice(p.title, {max_title});\n",
+                "    p.url = __goatSlice(p.url, {max_url});\n",
                 "    if (__goatBytes(JSON.stringify(p)) > __goatMaxBytes) __goatFitStr(p, 'text', __goatMaxBytes);\n",
                 "    for (const k of Object.keys(p)) {{\n",
                 "      if (k === 'url' || k === 'title' || k === 'text') continue;\n",
@@ -747,7 +753,8 @@ fn parse_result(text: &str, mark: &str) -> Option<Value> {
         .and_then(|json| serde_json::from_str(json.trim()).ok())
 }
 
-/// read_page's text window: `offset` and `max_chars` count characters.
+/// read_page's text window: `offset` and `max_chars` count characters. `nextOffset` is always past
+/// `offset`: an answer that cannot advance says `zeroProgress` instead, so a paging caller ends.
 pub(super) fn read_page_value(value: Value, offset: Option<u32>, max_chars: Option<u32>) -> Value {
     read_page_value_with_pre_redaction_chars(value, offset, max_chars, None)
 }
@@ -764,6 +771,7 @@ fn read_page_value_with_pre_redaction_chars(
         .unwrap_or_default()
         .to_owned();
     let js_truncated = value.get("truncated") == Some(&Value::Bool(true));
+    let counted = value.get("totalChars").is_some();
     let limit = max_chars
         .map_or(READ_PAGE_DEFAULT_CHARS, |m| m as usize)
         .min(READ_PAGE_MAX_CHARS);
@@ -790,13 +798,18 @@ fn read_page_value_with_pre_redaction_chars(
         }
     };
     let truncated = js_truncated || end < total;
+    // Nothing was read before the end of the page, or the page script had no room for text at all.
+    let stuck = end <= start && (start < total || (js_truncated && !counted));
     if let Some(obj) = value.as_object_mut() {
         obj.insert("text".into(), Value::String(window));
         obj.insert("format".into(), json!("text"));
         obj.insert("offset".into(), json!(start));
         obj.insert("totalChars".into(), json!(total));
         obj.insert("truncated".into(), json!(truncated));
-        if end < total {
+        if stuck {
+            obj.insert("zeroProgress".into(), json!(true));
+        }
+        if end < total && !stuck {
             obj.insert("nextOffset".into(), json!(end));
         } else {
             obj.remove("nextOffset");

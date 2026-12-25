@@ -18,6 +18,7 @@ import {
   GOAT2_SANDBOX_BINARY,
   findDsymEntries,
   serverHelpersForTarget,
+  THIRD_PARTY_NOTICES_FILE,
   speechEngineEntries,
   SPEECH_ENGINE_DIR,
   cliArchiveFileName,
@@ -342,6 +343,10 @@ export async function buildCliArchive(
       await assertRegularFile(srcLegal, legalFile);
       await copyFile(srcLegal, join(stageDir, legalFile));
     }
+    // The signed app carries it too (build-dev-app.sh), and both hold the same file.
+    const notices = join(resourcesDir, THIRD_PARTY_NOTICES_FILE);
+    await assertRegularFile(notices, THIRD_PARTY_NOTICES_FILE);
+    await copyFile(notices, join(stageDir, THIRD_PARTY_NOTICES_FILE));
 
     const runtimeManifest: RuntimeManifest = {
       schemaVersion: 1,

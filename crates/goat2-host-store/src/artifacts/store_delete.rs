@@ -153,14 +153,15 @@ impl ArtifactStore {
             let conn = self.writer();
             let changed = conn
                 .execute(
-                    "UPDATE artifacts SET title = ?2, updated_at_ms = ?3 WHERE artifact_id = ?1",
-                    params![artifact_id.as_str(), title, to_i64(self.now())],
+                    "UPDATE artifacts SET title = ?2, updated_at_ms = ?3, title_key = ?4, purpose_rule = NULL WHERE artifact_id = ?1",
+                    params![artifact_id.as_str(), title, to_i64(self.now()), schema_v5::title_key(&title)],
                 )
                 .map_err(sql)?;
             if changed == 0 {
                 return Err(err(Code::NotFound, "artifact not found"));
             }
         }
+        self.apply_rules(artifact_id);
         self.detail(artifact_id)
     }
 

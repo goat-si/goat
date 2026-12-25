@@ -25,7 +25,9 @@
         "penConnected"
       ],
       "optionalKeys": [
-        "activePackage"
+        "activePackage",
+        "accessibilityDisconnectReason",
+        "notificationDisconnectReason"
       ]
     },
     {
@@ -165,6 +167,33 @@
         "op": "open_app",
         "params": {
           "packageName": "com.example.notes"
+        }
+      },
+      "result": {
+        "activePackage": "com.example.notes"
+      }
+    },
+    {
+      "name": "resolve_url",
+      "request": {
+        "id": "r18",
+        "op": "resolve_url",
+        "params": {
+          "url": "https://example.com/page"
+        }
+      },
+      "result": {
+        "packageName": "com.example.notes"
+      }
+    },
+    {
+      "name": "open_app with an address",
+      "request": {
+        "id": "r19",
+        "op": "open_app",
+        "params": {
+          "packageName": "com.example.notes",
+          "url": "https://example.com/page"
         }
       },
       "result": {
