@@ -39,6 +39,7 @@ import {
   type FileUpdateStorage,
 } from "./FileUpdateStorage.ts";
 import { createFileFeedSerialStore } from "./feedSerial.ts";
+import { createRolloutSeed } from "./updateRollout.ts";
 import {
   detectUpdateEnvironment,
   resolveMacAppBundlePath,
@@ -505,6 +506,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     requireSignature: true,
     requireSignedManifest: options.isPackaged,
     admitFeedSerial: (params) => feedSerialStore.admitFeedSerial(params),
+    rolloutSeed: createRolloutSeed(updatesDir),
     trustedPublicKeysPem: releaseKeyResolution.ok ? releaseKeyResolution.keysPem : [],
     ...(releaseKeyResolution.ok ? {} : { trustedPublicKeysError: () => releasePublicKeyError(releaseKeyResolution) }),
     verifyDownloadedArtifact: async (downloadedFile) => {

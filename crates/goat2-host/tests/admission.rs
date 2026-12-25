@@ -1248,6 +1248,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         archived_pages: false,
         remote_assets: false,
         remote_artifacts: false,
+        artifact_library: false,
+        remote_artifact_library: false,
         thread_groups: false,
         external_jobs: false,
         codex_hooks: false,

@@ -40,7 +40,7 @@ describe("threadConfirmations (confirmThreadUnpin / confirmThreadArchive / confi
     expect(deletePrompt).toEqual({
       message: 'Delete thread "Auth fix"?\nYou can restore it from Recently deleted in Settings for 7 days.',
       variant: "destructive",
-      confirmLabel: "Delete",
+      labels: { confirm: "Delete" },
     });
     expect(deletePrompt.message.toLowerCase()).not.toContain("permanent");
     expect(threadConfirmationPrompt("archive", "   ").message).toBe('Archive thread "this thread"?');
@@ -50,7 +50,7 @@ describe("threadConfirmations (confirmThreadUnpin / confirmThreadArchive / confi
     expect(threadConfirmationPrompt("delete", "Auth fix", { softDeleteReceipts: false })).toEqual({
       message: 'Delete thread "Auth fix"?\nThis permanently clears conversation history for this thread.',
       variant: "destructive",
-      confirmLabel: "Delete",
+      labels: { confirm: "Delete" },
     });
     expect(threadConfirmationPrompt("delete", "Auth fix", { softDeleteReceipts: true }).message).toContain("for 7 days");
     // No status yet, or a host before softDeleteReceipts (it may run with soft delete off): no recovery promised.
@@ -58,7 +58,7 @@ describe("threadConfirmations (confirmThreadUnpin / confirmThreadArchive / confi
       expect(unknown).toEqual({
         message: 'Delete thread "Auth fix"?\nIt may be deleted permanently: this host has not said whether it keeps deleted threads for 7 days.',
         variant: "destructive",
-        confirmLabel: "Delete",
+        labels: { confirm: "Delete" },
       });
     }
   });
@@ -109,7 +109,7 @@ describe("threadConfirmations (confirmThreadUnpin / confirmThreadArchive / confi
     });
     expect(confirmDelete).toHaveBeenCalledWith(
       'Delete thread "Old thread"?\nYou can restore it from Recently deleted in Settings for 7 days.',
-      { variant: "destructive", confirmLabel: "Delete" },
+      { variant: "destructive", labels: { confirm: "Delete" } },
     );
     expect(onDelete).not.toHaveBeenCalled();
     await Promise.resolve();

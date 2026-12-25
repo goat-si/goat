@@ -903,7 +903,7 @@ const boot = () => {
     // The first window is loading: menu, tray and system-wake hooks build while its renderer starts (SB-01).
     const applicationMenuActions = desktopMenuActions({
       DISPLAY_NAME, IS_DEV_CHANNEL, desktopUpdaterBackend, lazy, startHost, restartHost,
-      zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow, applicationUrl,
+      zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow, applicationUrl, keepOnTop: mainIpc.keepOnTop,
       ...helpMenuActions({ shell, clipboard, dialog, log, dataDir: DATA_DIR, logsDir, crashDir: crashDumps.dir, window: mainWindow,
         run: () => ({ displayName: DISPLAY_NAME, versionLabel, channel: CHANNEL.channel, commit: build.commit, host: supervisor.state }) }),
     });

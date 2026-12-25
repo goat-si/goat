@@ -27,6 +27,7 @@ impl CuaDriver {
         let (pid, child_lifecycle, overlay_tx, overlay_tasks, client) = if launch.helper.is_some() {
             let manifest_path = launch.manifest_path();
             let fd_arg = OVERLAY_CHILD_FD.to_string();
+            let rest_arg = cursor_rest::rest_arg_from_env();
             let mut args: Vec<&std::ffi::OsStr> = vec![
                 std::ffi::OsStr::new("--mcp"),
                 std::ffi::OsStr::new("--capability-manifest"),
@@ -39,6 +40,9 @@ impl CuaDriver {
             }
             if mcp_flags.read_only {
                 args.push(std::ffi::OsStr::new("--read-only"));
+            }
+            if let Some(rest) = &rest_arg {
+                args.push(std::ffi::OsStr::new(rest));
             }
             let spawned =
                 macos_spawn::spawn_helper(&launch.executable, &args, &env, &launch.state_dir)

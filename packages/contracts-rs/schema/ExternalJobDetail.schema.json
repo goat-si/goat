@@ -60,9 +60,54 @@
         }
       ]
     },
+    "ArtifactPurpose": {
+      "anyOf": [
+        {
+          "enum": [
+            "report",
+            "plan",
+            "design",
+            "guide",
+            "app",
+            "visual",
+            "code",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactPurposeSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "person",
+            "agent",
+            "rule"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ArtifactRecord": {
       "description": "A durable artifact: identity and metadata. Its text lives in its versions.",
       "properties": {
+        "archivedAtMs": {
+          "description": "When it was archived; omitted while it is not.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "artifactId": {
           "$ref": "#/$defs/ArtifactId"
         },
@@ -83,6 +128,16 @@
         },
         "kind": {
           "$ref": "#/$defs/ArtifactKind"
+        },
+        "lastOpenedAtMs": {
+          "description": "When a person last opened it (`artifact_mark_opened`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "latestVersion": {
           "format": "uint32",
@@ -111,6 +166,45 @@
             "string",
             "null"
           ]
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactPurpose"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it is for (`artifact_set_purpose`). A host before the library omits it."
+        },
+        "purposeSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactPurposeSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceId": {
+          "description": "The thread or bot id of `sourceKind`; cleared when that thread is deleted for good.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSourceKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What made it; omitted when that is not known."
         },
         "starred": {
           "description": "The person's bookmark on the whole artifact (`artifact_set_starred`), apart from a version's\nretention pin. Omitted when false; a host before it never sends it.",
@@ -161,6 +255,21 @@
         "updatedAtMs"
       ],
       "type": "object"
+    },
+    "ArtifactSourceKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "thread",
+            "bot",
+            "person"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ArtifactStatus": {
       "anyOf": [

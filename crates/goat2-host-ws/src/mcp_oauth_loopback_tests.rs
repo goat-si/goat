@@ -2,6 +2,7 @@
 //! browser hold, the page and the logs. A browser is a raw HTTP/1.1 client; timed cases run on a
 //! paused clock (in-memory streams where a request is in flight, so time only moves when idle).
 
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -16,6 +17,7 @@ use tokio::sync::Notify;
 
 use super::*;
 use crate::http_guard::{HttpGuard, HttpGuardConfig};
+use crate::mcp_oauth_loopback_socket::{PREFERRED_PORT_RECLAIM_BACKOFF_MS, bind_both};
 use crate::mcp_oauth_relay::{RelayAnswer, RelayFailure};
 
 const STATE: &str = "STATE-CANARY-7f3a9c1e5b2d4f6a8c0e1b3d5f7a9c1e";
@@ -147,11 +149,11 @@ async fn armed(
     port
 }
 
-/// The address a reserved listener's socket is bound to.
-fn bound_addr(listeners: &LoopbackListeners, listener: &Reservation) -> SocketAddr {
+/// The addresses a reserved listener's sockets are bound to.
+fn bound_addrs(listeners: &LoopbackListeners, listener: &Reservation) -> Vec<SocketAddr> {
     let registry = listeners.shared.lock();
     match &registry.slots[&listener.id].held {
-        Held::Reserved(Some(socket)) => socket.local_addr().unwrap(),
+        Held::Reserved(Some(sockets)) => sockets.each().map(|s| s.local_addr().unwrap()).collect(),
         _ => panic!("the reservation holds no socket"),
     }
 }
@@ -229,7 +231,7 @@ async fn wait_refused(port: u16) -> bool {
     false
 }
 
-/// Each listener listens on 127.0.0.1 alone; 8 wait for one machine and 32 in all, a newer sign-in
+/// Each listener listens on loopback addresses alone; 8 wait for one machine and 32 in all, a newer sign-in
 /// of the same server replaces its listener instead of taking a slot, and a listener given back
 /// unarmed frees its slot and closes its socket at once.
 #[tokio::test]
@@ -238,9 +240,12 @@ async fn listeners_bind_loopback_only_and_are_capped_per_machine_and_in_total() 
     let mut held = Vec::new();
     for i in 0..MAX_PER_MACHINE {
         let listener = listeners.reserve("cap2", &format!("s{i}")).await.unwrap();
-        let addr = bound_addr(&listeners, &listener);
-        assert_eq!(addr.ip(), std::net::IpAddr::from(Ipv4Addr::LOCALHOST));
-        assert_eq!(addr.port(), port_of(&listener));
+        let addrs = bound_addrs(&listeners, &listener);
+        assert_eq!(addrs[0].ip(), std::net::IpAddr::from(Ipv4Addr::LOCALHOST));
+        for addr in addrs {
+            assert!(addr.ip().is_loopback(), "{addr}");
+            assert_eq!(addr.port(), port_of(&listener));
+        }
         assert!(is_loopback_callback_uri(&listener.redirect_uri()));
         held.push(listener);
     }
@@ -520,6 +525,96 @@ async fn replaced_listener_falls_back_to_ephemeral_port_if_preferred_stays_taken
     assert_eq!(attempts.len(), PREFERRED_PORT_RECLAIM_BACKOFF_MS.len() + 2);
 }
 
+fn has_ipv6_loopback() -> bool {
+    std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok()
+}
+
+async fn exchange_v6(port: u16, request: &str) -> Answer {
+    let mut stream = TcpStream::connect((Ipv6Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    read_answer(&mut stream).await.unwrap()
+}
+
+/// Both addresses answer, each for its own `Host` only.
+#[tokio::test]
+async fn the_callback_is_answered_on_both_loopback_addresses_under_their_own_host() {
+    if !has_ipv6_loopback() {
+        return;
+    }
+    let listeners = LoopbackListeners::default();
+    let owner = Owner::signs_in("linear");
+    let port = armed(&listeners, "dual", "linear", owner.clone()).await;
+    let v4 = callback(port, &format!("state={STATE}&code=c"));
+    let as_host = |host: &str| v4.replace("Host: 127.0.0.1:", &format!("Host: {host}:"));
+    for host in [
+        "127.0.0.1",
+        "localhost",
+        "[::]",
+        "[::ffff:127.0.0.1]",
+        "evil.example",
+    ] {
+        let answer = exchange_v6(port, &as_host(host)).await;
+        assert_eq!(answer.status, 400, "{host} on [::1]");
+    }
+    for host in ["[::1]", "localhost", "0.0.0.0", "[::ffff:127.0.0.1]"] {
+        let answer = exchange(port, &as_host(host)).await.unwrap();
+        assert_eq!(answer.status, 400, "{host} on 127.0.0.1");
+    }
+    assert!(owner.codes().is_empty());
+    let answer = exchange_v6(port, &as_host("[::1]")).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(owner.codes(), [Some("c".to_owned())]);
+    // One answer closes both.
+    assert!(wait_refused(port).await);
+    assert!(
+        TcpStream::connect((Ipv6Addr::LOCALHOST, port))
+            .await
+            .is_err()
+    );
+}
+
+/// `[::1]` missing or taken leaves 127.0.0.1; `[::1]` alone only where 127.0.0.1 does not exist; a port in use or a refused
+/// permission on 127.0.0.1 never moves the redirect to `[::1]`.
+#[test]
+fn ipv6_alone_is_used_only_without_an_ipv4_loopback() {
+    use std::io::{Error, ErrorKind};
+    let bind = |v4: Option<ErrorKind>, v6: Option<ErrorKind>| {
+        let mut asked = Vec::new();
+        let bound = bind_both(4100, |ip, port| {
+            asked.push(ip);
+            assert!(ip.is_loopback());
+            match if ip.is_ipv4() { v4 } else { v6 } {
+                Some(kind) => Err(Error::from(kind)),
+                None => Ok((port, ip)),
+            }
+        });
+        (
+            bound.map(|(_, s)| (s.redirect_host(), s.each().count())),
+            asked.len(),
+        )
+    };
+    let ok = |r: Result<(LoopbackHost, usize), Error>| r.unwrap();
+    assert_eq!(ok(bind(None, None).0), (LoopbackHost::V4, 2));
+    for kind in [ErrorKind::AddrInUse, ErrorKind::AddrNotAvailable] {
+        assert_eq!(ok(bind(None, Some(kind)).0), (LoopbackHost::V4, 1));
+    }
+    assert_eq!(
+        ok(bind(Some(ErrorKind::AddrNotAvailable), None).0),
+        (LoopbackHost::V6, 1)
+    );
+    for kind in [ErrorKind::AddrInUse, ErrorKind::PermissionDenied] {
+        let (bound, asked) = bind(Some(kind), None);
+        assert_eq!(bound.unwrap_err().kind(), kind);
+        assert_eq!(asked, 1);
+    }
+    assert!(is_loopback_callback_uri(&format!(
+        "http://{}:4100{MCP_OAUTH_CALLBACK_PATH}",
+        LoopbackHost::V6.literal()
+    )));
+}
+
 /// A missing, different or repeated `state`, and a request that is not the browser's navigation to
 /// this listener, gets an error page and reaches nobody. The matching answer is handed over once:
 /// a replay while the owner is still exchanging the code finds it taken.
@@ -698,6 +793,7 @@ async fn the_browser_tab_waits_at_most_30_s_for_the_owner() {
     let (mut browser, server) = tokio::io::duplex(256 * 1024);
     let served = tokio::spawn(serve(
         Conn {
+            host: LoopbackHost::V4,
             stream: server,
             head_in: Arc::default(),
             _live: None,
@@ -731,6 +827,7 @@ async fn stalled_and_oversized_request_heads_are_dropped() {
     let (mut browser, server) = tokio::io::duplex(256 * 1024);
     let served = tokio::spawn(serve(
         Conn {
+            host: LoopbackHost::V4,
             stream: server,
             head_in: Arc::default(),
             _live: None,
@@ -750,6 +847,7 @@ async fn stalled_and_oversized_request_heads_are_dropped() {
     let (mut browser, server) = tokio::io::duplex(256 * 1024);
     let served = tokio::spawn(serve(
         Conn {
+            host: LoopbackHost::V4,
             stream: server,
             head_in: Arc::default(),
             _live: None,

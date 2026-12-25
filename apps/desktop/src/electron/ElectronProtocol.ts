@@ -62,6 +62,7 @@ export function makeLiveVisualShellContentSecurityPolicy(): string {
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
+    "webrtc 'block'",
     "frame-ancestors 'self'",
     "sandbox allow-scripts allow-forms",
   ].join("; ");

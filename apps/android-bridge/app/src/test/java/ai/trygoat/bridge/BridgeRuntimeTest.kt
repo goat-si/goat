@@ -1,11 +1,17 @@
 package ai.trygoat.bridge
 
+import android.content.ComponentName
 import android.content.Context
+import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
+import ai.trygoat.bridge.access.AgentPresenceOverlay
+import ai.trygoat.bridge.access.DeviceControlAccessibilityService
 import ai.trygoat.bridge.control.Origin
 import ai.trygoat.bridge.control.PausedBy
+import ai.trygoat.bridge.diag.AccessibilityDisconnect
 import ai.trygoat.bridge.net.BridgeTransport
 import ai.trygoat.bridge.net.LinkState
+import ai.trygoat.bridge.notify.NotificationBridgeService
 import ai.trygoat.bridge.pairing.PairingLink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -20,6 +26,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -115,6 +122,43 @@ class BridgeRuntimeTest {
         assertFalse(runtime.guard.isBlocked("com.android.settings"))
         runtime.setAppAllowed("com.android.settings", false)
         assertTrue(runtime.guard.isBlocked("com.android.settings"))
+    }
+
+    private fun health(): JSONObject {
+        listener!!.onText("""{"id":"why","op":"health"}""")
+        return sent.last { it.optString("id") == "why" }.getJSONObject("result")
+    }
+
+    @Test
+    fun theReasonForAMissingServiceFollowsTheSwitchAndTheWayItLeft() {
+        connect()
+        assertEquals("turned_off", health().getString("accessibilityDisconnectReason"))
+        assertEquals("notification_access_off", health().getString("notificationDisconnectReason"))
+
+        val own = ComponentName(context, DeviceControlAccessibilityService::class.java)
+        val other = "com.example/.Reader"
+        fun switchOn(value: String) = Settings.Secure.putString(context.contentResolver, "enabled_accessibility_services", value)
+        switchOn(other)
+        assertEquals("turned_off", health().getString("accessibilityDisconnectReason"))
+        switchOn(other + ":" + own.flattenToString())
+        assertEquals("not_connected_yet", health().getString("accessibilityDisconnectReason"))
+
+        val port = FakeDevice(emptyList())
+        val service = Robolectric.buildService(DeviceControlAccessibilityService::class.java).get()
+        runtime.attachDevice(port, AgentPresenceOverlay(service, runtime.control, scope) { SCREEN })
+        assertFalse(health().has("accessibilityDisconnectReason"))
+        runtime.detachDevice(port, AccessibilityDisconnect.UNBOUND)
+        val told = sent.last { it.optString("event") == "service_state" }.getJSONObject("payload")
+        assertFalse(told.getBoolean("accessibilityEnabled"))
+        assertEquals("service_unbound", told.getString("accessibilityDisconnectReason"))
+        runtime.detachDevice(port, AccessibilityDisconnect.DESTROYED)
+        assertEquals("the first reason stays", "service_unbound", health().getString("accessibilityDisconnectReason"))
+        switchOn(other)
+        assertEquals("turned_off", health().getString("accessibilityDisconnectReason"))
+
+        val listeners = own.packageName + "/" + NotificationBridgeService::class.java.name
+        Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", listeners)
+        assertEquals("notification_listener_unbound", health().getString("notificationDisconnectReason"))
     }
 
     @Test

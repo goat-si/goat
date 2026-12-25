@@ -399,6 +399,11 @@ pub enum EngineError {
         reason: RefusalReason,
         message: String,
     },
+    /// The answer could not satisfy the required output schema
+    /// ([crate::SCHEMA_ENFORCEMENT_FAILED]). The driver already used its retries
+    /// ([crate::retry_schema_failures]), so callers do not add their own. Fixed, value-free text.
+    #[error("the answer did not match its schema: {message}")]
+    SchemaEnforcement { message: String },
 }
 
 /// Why a provider refused a request for good ([EngineError::Refused]).

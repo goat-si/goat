@@ -91,7 +91,7 @@ pub(crate) async fn wait_for_active_caller(
 
 /// A registered bot's own session thread, created the way the app creates bots, with a synthetic
 /// run ([active]).
-async fn bot_caller(host: &Host, key: &str) -> Caller {
+pub(crate) async fn bot_caller(host: &Host, key: &str) -> Caller {
     let thread = bot_thread(host, key).await;
     active(host, &thread, ThreadKind::Bot)
 }

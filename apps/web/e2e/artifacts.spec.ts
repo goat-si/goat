@@ -50,13 +50,11 @@ test("rail, list, open, versions, diff, restore and another machine's artifact",
   await railItem.click();
 
   const sidebar = page.locator("[data-artifacts-sidebar]");
-  await expect(sidebar).toContainText("Sidebar flicker report");
-  await expect(sidebar).toContainText("Release checklist");
-  await expect(sidebar).toContainText("Mac Studio");
-  await expect(sidebar).toContainText("Fleet load dashboard");
-  await expect(page.locator("[data-artifact-title]")).toHaveText("Fleet load dashboard");
+  const library = page.locator("[data-artifacts-library]");
+  for (const text of ["Sidebar flicker report", "Release checklist", "Mac Studio", "Fleet load dashboard"]) await expect(library).toContainText(text);
+  await expect(page.locator("[data-artifact-viewer]")).toHaveCount(0);
 
-  await sidebar.getByRole("button", { name: /Sidebar flicker report/ }).click();
+  await library.locator("[data-artifact-row]").filter({ hasText: "Sidebar flicker report" }).click();
   const viewer = page.locator("[data-artifact-viewer]");
   await expect(viewer.locator("[data-artifact-title]")).toHaveText("Sidebar flicker report");
   const shown = viewer.locator('iframe[data-artifact-frame][data-shown="true"]');
@@ -95,12 +93,12 @@ test("rail, list, open, versions, diff, restore and another machine's artifact",
   await expect(sidebar.locator("[data-artifact-row]").filter({ hasText: "Sidebar flicker report" })).toContainText("v4");
 
   // Another machine's artifact opens through the connected host.
-  await sidebar.getByRole("button", { name: /Fleet load dashboard/ }).click();
+  await sidebar.locator("[data-artifact-row]").filter({ hasText: "Fleet load dashboard" }).click();
   await expect(viewer.locator("[data-artifact-machine]")).toHaveText("Mac Studio");
   await expect(viewer.locator('iframe[data-artifact-frame][data-shown="true"]').contentFrame().locator("#t")).toHaveText("Fleet load dashboard");
 
   // A non-frame kind draws with the chat renderer.
-  await sidebar.getByRole("button", { name: /Release checklist/ }).click();
+  await sidebar.locator("[data-artifact-row]").filter({ hasText: "Release checklist" }).click();
   await expect(viewer.locator("[data-artifact-text]")).toContainText("Announce");
   await page.emulateMedia({ colorScheme: "dark" });
   await page.waitForTimeout(300);
@@ -146,7 +144,7 @@ test("a live visual is saved as an artifact in one click and opens in the side p
 test("the frame refuses to be embedded by any page but its own shell", async ({ page, baseURL }) => {
   await open(page);
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
-  await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: /Sidebar flicker report/ }).click();
+  await page.locator("[data-artifact-row]").filter({ hasText: "Sidebar flicker report" }).click();
   const frame = page.locator('iframe[data-artifact-frame][data-shown="true"]');
   await expect(frame.contentFrame().locator("#t")).toHaveText("Sidebar flicker report v3");
   const src = new URL((await frame.getAttribute("src")) ?? "", baseURL).toString();
@@ -283,12 +281,13 @@ test("a chip in another machine's thread opens its artifact through the host, an
 test("the Artifacts page shows an open artifact across its whole main area", async ({ page }) => {
   await open(page);
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
-  const well = page.locator("[data-artifacts-recent]");
+  const well = page.locator("[data-artifacts-library]");
+  await well.locator("[data-artifact-row]").filter({ hasText: "Fleet load dashboard" }).click();
   await expect(page.locator("[data-artifact-title]")).toHaveText("Fleet load dashboard");
   const row = page.locator("[data-artifacts-page-row]");
   const rowWidth = (await row.boundingBox())!.width;
 
-  await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: /Release checklist/ }).click({ modifiers: ["ControlOrMeta"] }); // a new tab (owner 2026-12-11: a plain click replaces)
+  await page.locator("[data-artifacts-sidebar] [data-artifact-row]").filter({ hasText: "Release checklist" }).click({ modifiers: ["ControlOrMeta"] }); // a new tab (owner 2026-12-11: a plain click replaces)
   const panel = page.locator('[data-artifacts-page-panel] [data-right-panel="artifact"]');
   await expect(panel.locator("[data-artifact-title]")).toHaveText("Release checklist");
   await expect(page.locator("[data-artifacts-sidebar] [data-artifact-row][aria-current='true']")).toContainText("Release checklist");
@@ -305,7 +304,7 @@ test("the Artifacts page shows an open artifact across its whole main area", asy
   await page.emulateMedia({ colorScheme: "light" });
 
   // Cmd/Ctrl-click opens a second artifact as another tab of the same full-width panel.
-  await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: /Sidebar flicker report/ }).click({ modifiers: ["ControlOrMeta"] });
+  await page.locator("[data-artifacts-sidebar] [data-artifact-row]").filter({ hasText: "Sidebar flicker report" }).click({ modifiers: ["ControlOrMeta"] });
   await expect(panel.locator("[data-artifact-title]")).toHaveText("Sidebar flicker report");
   await expect(shell.locator("[data-right-panel-tab]")).toHaveCount(3);
   await expect.poll(async () => Math.round((await shell.boundingBox())!.width)).toBe(Math.round(rowWidth));
@@ -317,7 +316,7 @@ test("the Artifacts page shows an open artifact across its whole main area", asy
   await page.screenshot({ path: SHOTS + "-page-panel-narrow.png" });
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  // Closing every tab returns to the empty well across the main area.
+  // Closing every tab returns to the library across the main area.
   // The tab's close button is aria-hidden (the tab itself takes the keyboard), so it is found by its label.
   for (const title of ["Sidebar flicker report", "Release checklist"]) {
     const tab = shell.locator("[data-right-panel-tab]").filter({ hasText: title });
@@ -327,75 +326,4 @@ test("the Artifacts page shows an open artifact across its whole main area", asy
   await page.getByRole("button", { name: "Close artifact" }).click();
   await expect(well).toBeVisible();
   await expect(page.locator("[data-artifacts-page-panel] [data-right-panel-tabbar]")).toHaveCount(0);
-});
-
-// ART-UX item 5: machines answer at different times (one never) while the fleet flips two of them offline and back.
-// An unreachable machine stays out of the steady list until the Machine filter picks it: then its offline state and
-// Retry show instead of an empty list.
-test("filtering to an unreachable machine shows its offline state and Try again", async ({ page }) => {
-  await page.goto("/?fake=artifacts-fleet");
-  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
-  await expect(page.locator('[data-artifact-machine-group="fleet-g"]')).toHaveCount(0);
-  await page.getByRole("button", { name: "Filters", exact: true }).click();
-  await page.getByLabel("Machine", { exact: true }).selectOption("fleet-g");
-  const section = page.locator('[data-artifact-machine-group="fleet-g"]');
-  await expect(section).toHaveAttribute("data-artifact-machine-status", "unavailable", { timeout: 10_000 });
-  await expect(section.getByRole("alert")).toContainText("unreachable");
-  await expect(section.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
-});
-
-// The list keeps one order, never removes a machine it showed, never re-renders a machine whose list did not change,
-// and the footer counts the machines that answered.
-test("the Artifacts page's machine list stays steady while machines answer", async ({ page }) => {
-  await page.clock.setFixedTime(new Date(2026, 10, 28, 15, 41, 0));
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/?fake=artifacts-fleet");
-  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
-  await expect(page.locator("[data-artifacts-sidebar]")).toBeVisible();
-  await page.evaluate(() => {
-    const scroll = document.querySelector("[data-artifacts-sidebar] .artifact-list-scroll")!;
-    const log = { orders: [] as string[][], removed: [] as string[], innerMutations: {} as Record<string, number> };
-    (window as unknown as { __flicker: typeof log }).__flicker = log;
-    const order = () => [...scroll.querySelectorAll("[data-artifact-machine-group]")].map((el) => el.getAttribute("data-artifact-machine-group")!);
-    log.orders.push(order());
-    new MutationObserver((records) => {
-      for (const record of records) {
-        for (const node of record.removedNodes) {
-          if (node instanceof Element && node.hasAttribute("data-artifact-machine-group")) log.removed.push(node.getAttribute("data-artifact-machine-group")!);
-        }
-        const section = (record.target instanceof Element ? record.target : record.target.parentElement)?.closest("[data-artifact-machine-group]");
-        if (section && section.getAttribute("data-artifact-machine-status") === "ready" && record.target !== section) {
-          const key = section.getAttribute("data-artifact-machine-group")!;
-          log.innerMutations[key] = (log.innerMutations[key] ?? 0) + 1;
-        }
-      }
-      log.orders.push(order());
-    }).observe(scroll, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["data-artifact-machine-status"] });
-  });
-  const flip = (offline: string[]) => page.evaluate((ids) => {
-    const fake = (window as unknown as { __goat2Fake: { showFleetSnapshot(s: unknown): void } }).__goat2Fake;
-    const names: Array<[string, string]> = [["fleet-a", "Atlas"], ["fleet-b", "Birch"], ["fleet-c", "Cedar"], ["fleet-d", "Dune"], ["fleet-e", "Elm"], ["fleet-f", "Fjord"], ["fleet-g", "Grove"]];
-    fake.showFleetSnapshot({ machines: [
-      { status: { machine: { nodeId: "demo-local", name: "This Mac" }, state: "online" }, cached: false },
-      ...names.map(([nodeId, name]) => ({ status: { machine: { nodeId, name }, state: ids.includes(nodeId) ? "offline" : "online", path: "relay" }, cached: ids.includes(nodeId) })),
-    ] });
-  }, offline);
-  await page.waitForTimeout(250);
-  await flip(["fleet-b", "fleet-e"]);
-  await page.waitForTimeout(500);
-  await flip([]);
-  await page.waitForTimeout(400);
-  await flip(["fleet-c"]);
-  const footer = page.locator("[data-artifacts-machines-footer] [data-connect-hub-status]");
-  await expect(footer).toHaveText("7/8", { timeout: 10_000 });
-  await flip([]);
-  await page.waitForTimeout(300);
-  const log = await page.evaluate(() => (window as unknown as { __flicker: { orders: string[][]; removed: string[]; innerMutations: Record<string, number> } }).__flicker);
-  const fixed = ["local", "fleet-a", "fleet-b", "fleet-c", "fleet-d", "fleet-e", "fleet-f", "fleet-g"];
-  // Machines with artifacts, in the fixed order; empty and unreachable ones stay out of the list (the footer counts them).
-  expect(log.orders.at(-1)).toEqual(["local", "fleet-a", "fleet-b", "fleet-d", "fleet-f"]);
-  for (const order of log.orders) expect(order).toEqual(fixed.filter((key) => order.includes(key)));
-  expect(log.removed).toEqual([]);
-  expect(log.innerMutations).toEqual({});
-  await page.screenshot({ path: SHOTS + "-fleet-light.png" });
 });

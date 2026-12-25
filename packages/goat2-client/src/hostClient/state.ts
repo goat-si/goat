@@ -155,7 +155,10 @@ export abstract class HostClientState {
   /** Pull request refresh epochs (C-3b, pullRequestRefreshes.ts): subscribed while host_status says threadPrTracking. */
   protected readonly pullRequestRefreshesFeed = new PullRequestRefreshesFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** Durable artifacts per machine (GOAT Artifacts P1-D, artifacts.ts): subscribed while a view uses a machine. */
-  protected readonly artifactsFeed = new ArtifactsFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed, (frame) => this.command(frame));
+  protected readonly artifactsFeed = new ArtifactsFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed, (frame) => this.command(frame), {
+    setTimeout: (run, ms) => this.platform.timers.setTimeout(run, ms),
+    clearTimeout: (timer) => this.platform.timers.clearTimeout(timer),
+  });
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
   protected readonly memoryFeed = new MemoryStatusFeedController(this.sendFrame, () => this.nextSubId("memory"), this.timers);
   /** Every machine's provider limits (fleetUsageFeed.ts): subscribed only while host_status.fleetUsage says the host serves it. */

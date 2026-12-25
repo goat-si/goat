@@ -426,12 +426,24 @@ impl ArtifactKv {
         Ok(())
     }
 
-    pub fn sweep_orphans(&self, keep: &dyn Fn(&ArtifactId) -> bool) -> Result<u64, KvError> {
-        let mut rates = self.lock()?;
-        if !self.directory(false)? {
-            return Ok(0);
+    /// Removes every storage file whose artifact is not kept.
+    #[cfg(test)]
+    fn sweep_orphans(&self, keep: &dyn Fn(&ArtifactId) -> bool) -> Result<u64, KvError> {
+        let mut removed = 0;
+        for id in self.stored_ids()?.iter().filter(|id| !keep(id)) {
+            self.remove_artifact(id)?;
+            removed += 1;
         }
-        let mut ids = std::collections::HashSet::new();
+        Ok(removed)
+    }
+
+    /// The artifacts that have a storage file.
+    pub(super) fn stored_ids(&self) -> Result<Vec<ArtifactId>, KvError> {
+        let _rates = self.lock()?;
+        if !self.directory(false)? {
+            return Ok(Vec::new());
+        }
+        let mut ids = std::collections::BTreeSet::new();
         for entry in std::fs::read_dir(&self.inner.dir).map_err(io)? {
             let entry = entry.map_err(io)?;
             // Inspect every entry so an unreadable entry cannot silently evade the sweep.
@@ -451,15 +463,7 @@ impl ArtifactKv {
                 }
             }
         }
-        let mut removed = 0;
-        for id in ids {
-            if !keep(&id) {
-                remove_files(&self.path(&id)?)?;
-                rates.remove(&id);
-                removed += 1;
-            }
-        }
-        Ok(removed)
+        Ok(ids.into_iter().collect())
     }
 }
 

@@ -61,6 +61,20 @@
           "additionalProperties": false,
           "description": "What the artifact may do when it runs; all off by default."
         },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "report",
+            "plan",
+            "design",
+            "guide",
+            "app",
+            "visual",
+            "code",
+            "other"
+          ],
+          "description": "What it is for; left out, the host decides from title, kind and content. A person can change it."
+        },
         "clientRequestId": {
           "type": "string",
           "minLength": 1,
@@ -237,8 +251,8 @@
     "path": "artifact.list",
     "name": "goat_artifact_list",
     "summary": "List artifacts on this machine",
-    "description": "List durable artifacts on this machine, newest first, optionally only one thread's, one project's or one kind. Returns metadata only (no text), the link that mentions each one, and nextCursor for the next page.",
-    "guide": "Use to find an artifactId and its latestVersion before artifact.read, artifact.update or artifact.delete. limit is 1 to 100 (default 50); pass nextCursor back as cursor for the next page.",
+    "description": "List durable artifacts on this machine, newest first, optionally only one thread's, one project's or one kind. query, in, purpose, view and sort search and sort the library. Returns metadata only (no text), the link that mentions each one, and nextCursor for the next page.",
+    "guide": "Use to find an artifactId and its latestVersion before artifact.read, artifact.update or artifact.delete. limit is 1 to 100 (default 50), or 1 to 60 (default 40) with query, in, purpose, view or sort; pass nextCursor back as cursor with the same arguments. A search needs every word: in the title, or as the start of a word with in content. indexing: true means content search does not cover every artifact yet. Archived artifacts are left out by those arguments unless view is archived.",
     "effect": "read",
     "requires": "thread",
     "hostRoutable": false,
@@ -284,8 +298,55 @@
         "cursor": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128,
+          "maxLength": 32768,
           "description": "nextCursor of the previous page."
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Words to find."
+        },
+        "in": {
+          "type": "string",
+          "enum": [
+            "title",
+            "content"
+          ],
+          "description": "Where to look, default title."
+        },
+        "purpose": {
+          "type": "string",
+          "enum": [
+            "report",
+            "plan",
+            "design",
+            "guide",
+            "app",
+            "visual",
+            "code",
+            "other"
+          ],
+          "description": "Only this purpose."
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "all",
+            "opened",
+            "starred",
+            "archived"
+          ],
+          "description": "Default all (without archived ones)."
+        },
+        "sort": {
+          "type": "string",
+          "enum": [
+            "updated",
+            "created",
+            "title"
+          ],
+          "description": "Default updated, newest first."
         }
       },
       "required": [],
@@ -296,6 +357,13 @@
         "title": "Newest artifacts",
         "args": {
           "limit": 20
+        }
+      },
+      {
+        "title": "Find a report about a release",
+        "args": {
+          "query": "release",
+          "purpose": "report"
         }
       }
     ]
@@ -375,18 +443,48 @@
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "artifact.list",
-    "annotations": {"title": "Rename artifact", "idempotentHint": false, "openWorldHint": false},
+    "annotations": {
+      "title": "Rename artifact",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
     "inputSchema": {
       "type": "object",
       "properties": {
-        "artifactId": {"type": "string", "minLength": 1, "maxLength": 64},
-        "title": {"type": "string", "minLength": 1, "maxLength": 200},
-        "clientRequestId": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._:-]+$"}
+        "artifactId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:-]+$"
+        }
       },
-      "required": ["artifactId", "title", "clientRequestId"],
+      "required": [
+        "artifactId",
+        "title",
+        "clientRequestId"
+      ],
       "additionalProperties": false
     },
-    "examples": [{"title": "Rename a draft", "args": {"artifactId": "art_0123456789abcdef0123456789abcdef", "title": "Final", "clientRequestId": "rename-1"}}]
+    "examples": [
+      {
+        "title": "Rename a draft",
+        "args": {
+          "artifactId": "art_0123456789abcdef0123456789abcdef",
+          "title": "Final",
+          "clientRequestId": "rename-1"
+        }
+      }
+    ]
   },
   {
     "path": "artifact.promote",

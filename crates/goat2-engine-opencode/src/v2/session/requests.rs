@@ -34,16 +34,17 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// A waiting request item (`status: "waiting", completedAt: null`).
+/// A waiting request item (`status: "waiting", completedAt: null`); `call` is the tool call that asks.
 fn waiting_item(
     id: &str,
+    call: Option<&str>,
     turn_id: &str,
     now: &str,
     kind: &str,
     body: Map<String, Value>,
     session: bool,
 ) -> Value {
-    let mut item_base = base(id, id, turn_id, now);
+    let mut item_base = base(id, call.unwrap_or(id), turn_id, now);
     item_base.status = Some("waiting");
     let mut value = item(&item_base, kind, body);
     value["completedAt"] = Value::Null;
@@ -68,6 +69,7 @@ impl Inner {
         let tool = turn
             .and_then(|turn| source.and_then(|source| turn.tool(source)))
             .map(|tool| (tool.name.clone(), tool.input.clone()));
+        let call = source.filter(|_| tool.is_some());
         let turn_id = turn.map(|turn| turn.id.clone());
         let action = text(request, "action");
         let request_kind = permission_kind(action, tool.as_ref().map(|(name, _)| name.as_str()));
@@ -96,7 +98,7 @@ impl Inner {
         match turn_id {
             None => {
                 st.session_requests.insert(id.clone());
-                let value = waiting_item(&id, "", &now, "approval_request", body, true);
+                let value = waiting_item(&id, None, "", &now, "approval_request", body, true);
                 self.sink.session_request_opened(
                     &id,
                     Some(&id),
@@ -106,7 +108,8 @@ impl Inner {
                 );
             }
             Some(turn_id) => {
-                let value = waiting_item(&id, &turn_id, &now, "approval_request", body, false);
+                let value =
+                    waiting_item(&id, call, &turn_id, &now, "approval_request", body, false);
                 self.sink.request_opened(
                     &turn_id,
                     &id,
@@ -163,8 +166,15 @@ impl Inner {
             None => {
                 st.session_requests.insert(id.clone());
                 let session_turn = format!("{}:session", self.engine_ref);
-                let value =
-                    waiting_item(&id, &session_turn, &now, "user_input_request", body, true);
+                let value = waiting_item(
+                    &id,
+                    None,
+                    &session_turn,
+                    &now,
+                    "user_input_request",
+                    body,
+                    true,
+                );
                 self.sink.session_request_opened(
                     &id,
                     Some(&id),
@@ -174,7 +184,8 @@ impl Inner {
                 );
             }
             Some(turn_id) => {
-                let value = waiting_item(&id, &turn_id, &now, "user_input_request", body, false);
+                let value =
+                    waiting_item(&id, None, &turn_id, &now, "user_input_request", body, false);
                 self.sink.request_opened(
                     &turn_id,
                     &id,

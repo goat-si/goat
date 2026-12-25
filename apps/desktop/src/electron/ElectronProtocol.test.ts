@@ -89,6 +89,10 @@ describe("makeDesktopContentSecurityPolicy", () => {
     const appPolicy = contentSecurityPolicyForDesktopPath("goat2", "/index.html");
     assert.equal(appPolicy, makeDesktopContentSecurityPolicy("goat2"));
     assert.doesNotMatch(appPolicy, /script-src[^;]*'unsafe-inline'/);
+    // Offline shells name WebRTC as blocked. The app's own policy must not: Live Voice runs there.
+    assert.match(shellPolicy, /; webrtc 'block'(?:;|$)/u);
+    assert.match(DOC_VIEWER_HEADER_CSP, /; webrtc 'block'(?:;|$)/u);
+    assert.doesNotMatch(appPolicy, /webrtc/u);
   });
 
   it("serves /doc-viewer-shell.html with the document viewer's own zero-exfil policy, never the live visual one", () => {

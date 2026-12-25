@@ -1,0 +1,17 @@
+{
+  "type": "artifact_facets",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "view": "opened",
+  "query": "배포 plan",
+  "in": "title",
+  "kind": "html",
+  "purpose": "report",
+  "projectId": "project-1",
+  "threadId": "thread-1",
+  "sourceKind": "bot",
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

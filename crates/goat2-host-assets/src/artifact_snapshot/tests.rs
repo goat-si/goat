@@ -36,6 +36,12 @@ fn record(ai: bool) -> ArtifactRecord {
         starred: false,
         version_count: None,
         pinned_count: 0,
+        purpose: None,
+        purpose_source: None,
+        source_kind: None,
+        source_id: None,
+        archived_at_ms: None,
+        last_opened_at_ms: None,
         created_at_ms: 1,
         updated_at_ms: 1,
     }

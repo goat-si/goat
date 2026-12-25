@@ -13,4 +13,10 @@ defaultInstanceId?: ProviderInstanceId, order: Array<ProviderInstanceId>, paused
 /**
  * The new name after set_display_name. Absent when it was cleared and for the other edits.
  */
-displayName?: string, };
+displayName?: string,
+/**
+ * How many running or limit-stopped threads use another account of the driver, after a set_default that
+ * changed the default and after move_threads. With the policy restart they are moving, with ask they wait for
+ * the person's answer. Absent when there are none, with keep, and for the other edits.
+ */
+affectedThreads?: number, };

@@ -3,6 +3,7 @@
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { resolveOfferMinOs } from "./minOs.ts";
 import { parseSemver } from "./semver.ts";
+import { parseFeedRollout, type FeedRollout } from "./updateRollout.ts";
 import {
   assertManifestArtifactVersionConsistency, assertManifestChannelConsistency, parseSha512Hex, parseSignatureBytes,
   resolveArtifactFileName, validateFeedUrl, type ValidateFeedUrlOptions,
@@ -23,6 +24,8 @@ export interface PendingOffer {
   readonly expectedSize: number;
   readonly targetFileName: string;
   readonly minOs: string | null;
+  /** The window in which machines take this version one after another; null offers it to all at once. */
+  readonly rollout: FeedRollout | null;
   readonly info: UpdateInfo;
   readonly delta?: DeltaOffer;
 }
@@ -129,6 +132,7 @@ export function parseOfferFromManifest(
   assertManifestArtifactVersionConsistency(version, targetFileName, resolvedArtifactUrl);
 
   const minOs = resolveOfferMinOs(rawManifest, artifact);
+  const rollout = parseFeedRollout(rawManifest["rollout"]);
   const info: UpdateInfo = {
     version,
     ...(rawManifest["releaseNotes"] !== undefined ? { releaseNotes: rawManifest["releaseNotes"] } : {}),
@@ -152,6 +156,7 @@ export function parseOfferFromManifest(
     expectedSize,
     targetFileName,
     minOs,
+    rollout,
     info,
     ...(delta !== undefined ? { delta } : {}),
   };

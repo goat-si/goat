@@ -173,10 +173,52 @@ fn mount_is_readonly(path: &Path) -> io::Result<bool> {
     }
 }
 
-#[cfg(not(unix))]
+/// Asks the volume the folder is on, through links. The read-only attribute of a folder says nothing: Windows sets it on
+/// ordinary folders and does not heed it.
+#[cfg(windows)]
 fn mount_is_readonly(path: &Path) -> io::Result<bool> {
-    let meta = std::fs::metadata(path)?;
-    Ok(meta.permissions().readonly())
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, GetVolumeInformationByHandleW,
+    };
+    const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
+    let folder = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let mut flags = 0;
+    // SAFETY: the handle is open for the call and flags is writable. Every other answer is left out.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            folder.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &mut flags,
+            null_mut(),
+            0,
+        )
+    };
+    if ok != 0 {
+        return Ok(flags & FILE_READ_ONLY_VOLUME != 0);
+    }
+    let error = io::Error::last_os_error();
+    let unknown = [
+        ERROR_INVALID_FUNCTION,
+        ERROR_INVALID_PARAMETER,
+        ERROR_NOT_SUPPORTED,
+    ];
+    // A file system that does not know the question: the update's own writes tell.
+    if (error.raw_os_error()).is_some_and(|code| unknown.iter().any(|known| *known as i32 == code))
+    {
+        return Ok(false);
+    }
+    Err(error)
 }
 
 #[cfg(test)]
@@ -241,28 +283,30 @@ mod tests {
         assert!(probe.readonly_queries.lock().unwrap().is_empty());
     }
 
+    /// path as this system writes it: on Windows it gets the current drive, as every prefix does before it is judged.
+    fn at(path: &str) -> PathBuf {
+        std::path::absolute(path).unwrap()
+    }
+
     #[test]
     fn a_readonly_root_does_not_condemn_a_writable_data_volume() {
         let mut nodes = HashMap::new();
-        nodes.insert("/".into(), Node::Dir { readonly: true });
-        nodes.insert("/Users".into(), Node::Dir { readonly: false });
+        nodes.insert(at("/"), Node::Dir { readonly: true });
+        nodes.insert(at("/Users"), Node::Dir { readonly: false });
         let probe = FakeProbe {
             nodes,
             readonly_queries: Mutex::new(Vec::new()),
         };
         ensure_writable_with(Path::new("/Users/me/GOAT"), &probe).unwrap();
         let queries = probe.readonly_queries.lock().unwrap().clone();
-        assert_eq!(queries, vec![PathBuf::from("/Users")]);
+        assert_eq!(queries, vec![at("/Users")]);
     }
 
     #[test]
     fn permission_errors_do_not_climb_to_root() {
         let mut nodes = HashMap::new();
-        nodes.insert(
-            "/secret".into(),
-            Node::Error(io::ErrorKind::PermissionDenied),
-        );
-        nodes.insert("/".into(), Node::Dir { readonly: true });
+        nodes.insert(at("/secret"), Node::Error(io::ErrorKind::PermissionDenied));
+        nodes.insert(at("/"), Node::Dir { readonly: true });
         let probe = FakeProbe {
             nodes,
             readonly_queries: Mutex::new(Vec::new()),
@@ -277,13 +321,13 @@ mod tests {
     fn a_dangling_symlink_is_judged_on_its_target_volume() {
         let mut nodes = HashMap::new();
         nodes.insert(
-            "/Applications/GOAT.app".into(),
-            Node::Link(PathBuf::from("/Volumes/RO/GOAT.app")),
+            at("/Applications/GOAT.app"),
+            Node::Link(at("/Volumes/RO/GOAT.app")),
         );
-        nodes.insert("/Volumes/RO".into(), Node::Dir { readonly: true });
-        nodes.insert("/".into(), Node::Dir { readonly: false });
-        nodes.insert("/Applications".into(), Node::Dir { readonly: false });
-        nodes.insert("/Volumes".into(), Node::Dir { readonly: false });
+        nodes.insert(at("/Volumes/RO"), Node::Dir { readonly: true });
+        nodes.insert(at("/"), Node::Dir { readonly: false });
+        nodes.insert(at("/Applications"), Node::Dir { readonly: false });
+        nodes.insert(at("/Volumes"), Node::Dir { readonly: false });
         let probe = FakeProbe {
             nodes,
             readonly_queries: Mutex::new(Vec::new()),
@@ -296,5 +340,19 @@ mod tests {
     fn the_real_temp_dir_is_writable() {
         let dir = tempfile::tempdir().unwrap();
         ensure_update_prefix_writable(dir.path()).unwrap();
+    }
+
+    /// Windows sets the read-only attribute on ordinary folders (Documents, Program Files), and it stops no write there.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_the_read_only_attribute_is_not_a_read_only_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut permissions = std::fs::metadata(dir.path()).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(dir.path(), permissions).unwrap();
+        std::fs::write(dir.path().join("file"), "").unwrap();
+        ensure_update_prefix_writable(dir.path()).unwrap();
+        // Nothing there yet: the nearest folder answers.
+        ensure_update_prefix_writable(&dir.path().join("a/b")).unwrap();
     }
 }

@@ -1905,6 +1905,93 @@ export const client_frame__artd_artifact_update = {
   "type": "artifact_update"
 } satisfies ClientFrame;
 
+export const client_frame__artl_artifact_facets = {
+  "clientRequestId": "c",
+  "in": "title",
+  "kind": "html",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "projectId": "project-1",
+  "purpose": "report",
+  "query": "배포 plan",
+  "reqId": "r",
+  "sourceKind": "bot",
+  "threadId": "thread-1",
+  "type": "artifact_facets",
+  "view": "opened"
+} satisfies ClientFrame;
+
+export const client_frame__artl_artifact_mark_opened = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "type": "artifact_mark_opened"
+} satisfies ClientFrame;
+
+export const client_frame__artl_artifact_previews = {
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "type": "artifact_previews",
+  "versionIds": [
+    "artv_0123456789abcdef0123456789abcdef"
+  ]
+} satisfies ClientFrame;
+
+export const client_frame__artl_artifact_query = {
+  "clientRequestId": "c",
+  "cursor": "next",
+  "in": "title",
+  "kind": "html",
+  "limit": 10,
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "projectId": "project-1",
+  "purpose": "report",
+  "query": "배포 plan",
+  "reqId": "r",
+  "sort": "title",
+  "sourceKind": "bot",
+  "threadId": "thread-1",
+  "type": "artifact_query",
+  "view": "opened"
+} satisfies ClientFrame;
+
+export const client_frame__artl_artifact_set_archived = {
+  "archived": true,
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "type": "artifact_set_archived"
+} satisfies ClientFrame;
+
+export const client_frame__artl_artifact_set_purpose = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "purpose": null,
+  "reqId": "r",
+  "type": "artifact_set_purpose"
+} satisfies ClientFrame;
+
 export const client_frame__board_action = {
   "action": {
     "action": "join_thread",
@@ -6710,6 +6797,19 @@ export const device_settings__default = {
 export const device_settings__opted_in = {
   "blockSensitiveApps": true,
   "phoneSecureScreenCurtain": true
+} satisfies DeviceSettings;
+
+export const device_settings__protected_apps = {
+  "blockSensitiveApps": true,
+  "phoneSecureScreenCurtain": false,
+  "protectedApps": {
+    "added": [
+      "com.example.diary"
+    ],
+    "excluded": [
+      "com.kakaobank.channel"
+    ]
+  }
 } satisfies DeviceSettings;
 
 export const dictation_stealth_handoff_result__macos_stealth = {

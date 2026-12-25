@@ -46,7 +46,6 @@ import { findForMessageMatch } from "../components/chat/threadFindStore.ts";
 import { selectProjectGroupingSettings } from "../logicalProject.ts";
 import { usePagedThreadSearch } from "./usePagedThreadSearch.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
-import { useSidebarArtifactFeed } from "./SidebarProjectArtifacts.tsx";
 import { openOrchestrationBoard, useKeptThreadGroups } from "../features/orchestration/index.ts";
 import { DeferredTopSectionDialog } from "../orchestration/lazy.ts";
 import { OrchestrationBoardHost } from "../orchestration/OrchestrationBoardHost.tsx";
@@ -198,7 +197,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const launchPages = useSidebarLaunchPages(pager);
   const heldUnread = heldUnreadOf(launchPages);
   const budgets = useProjectBudgets();
-  const artifactFeed = useSidebarArtifactFeed(hostClient, cards); // GOAT Artifacts P1-D: the "Artifacts (N)" rows
   const threadGroups = useKeptThreadGroups(hostClient); // P15-6 (#5498): projects view sections, "Move to section"
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const projectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
@@ -843,7 +841,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             onOpenProjectSettings={openProjectSettings}
             onAddProject={props.onAddProject}
             onError={props.onError}
-            artifactFeed={artifactFeed.known && artifactFeed.available ? artifactFeed : null}
             activeThreadId={activeThreadId}
             threadGroups={threadGroups}
             orchestration={hostClient}

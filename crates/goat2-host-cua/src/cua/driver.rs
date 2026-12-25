@@ -26,6 +26,8 @@ mod calls;
 mod capabilities;
 #[cfg(unix)]
 mod child_process;
+#[cfg(target_os = "macos")]
+mod cursor_rest;
 mod daemon;
 mod embedded_start;
 mod envelope;
