@@ -25,6 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.ffi.DirectLinkHealthUniFfi
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.ffi.NativeChangeKind
@@ -208,7 +209,8 @@ class Beta33FastRecoveryTest {
         p.answer(p.newestReads().last(), page(1..3))
         assertEquals(3, p.texts().size)
         val quick = p.client.runtime.attachedSockets.getValue(HUB).socketId
-        advanceTimeBy(13_000)
+        // The Rust supervisor keeps its patience until the computer answers a question, which this one never does.
+        advanceTimeBy(if (DirectLinkHealthUniFfi.IS_DIRECT_COMPILED) 45_000 else 13_000)
         assertTrue("After a page the first question counts again", p.isClosed(quick))
     }
 

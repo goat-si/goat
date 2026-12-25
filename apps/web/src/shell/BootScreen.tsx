@@ -14,9 +14,31 @@ const PHASE_LABEL = {
   connecting: "app.boot.connecting",
 } as const satisfies Record<BootPhase, string>;
 
-/** Aligns the boot fade-ins with page load (time 0), where the HTML copy started them. Read once per mount. */
-export function useBootClock(): CSSProperties {
-  const [clock] = useState(() => ({ "--goat-boot-t": `${-Math.round(performance.now())}ms` }) as CSSProperties);
+/** When the wait on screen began, by the page's clock: the page load at the first start, where the HTML copy began. */
+let waitStart = 0;
+let screens = 0;
+let lastGoneAt: number | null = null;
+/** Boot screens that follow each other within this time are one wait: another cause or client, or a frame between two. */
+const SAME_WAIT_MS = 1_000;
+
+function waitedMs(): number {
+  const now = performance.now();
+  if (screens === 0 && lastGoneAt !== null && now - lastGoneAt > SAME_WAIT_MS) waitStart = now;
+  return now - waitStart;
+}
+
+function countScreen(node: HTMLDivElement | null) {
+  if (!node) return;
+  screens += 1;
+  return () => {
+    screens -= 1;
+    lastGoneAt = performance.now();
+  };
+}
+
+/** Aligns the boot fade-ins and the late text with the start of this wait. Read once per mount. */
+function useBootClock(): CSSProperties {
+  const [clock] = useState(() => ({ "--goat-boot-t": `${-Math.round(waitedMs())}ms` }) as CSSProperties);
   return clock;
 }
 
@@ -51,7 +73,7 @@ export function BootScreen({
   const t = useWebT();
   const clock = useBootClock();
   return (
-    <div className="goat-boot" data-boot-shell="react" data-boot-phase={phase ?? ""} aria-busy={busy} style={clock}>
+    <div className="goat-boot" data-boot-shell="react" data-boot-phase={phase ?? ""} aria-busy={busy} ref={countScreen} style={clock}>
       <BootStage busy={busy} />
       <BootBelow>
         {phase ? <p className="goat-boot-text" role="status">{t(PHASE_LABEL[phase])}</p> : null}

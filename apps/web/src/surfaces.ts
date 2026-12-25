@@ -14,7 +14,7 @@ export {
   resolveKeybindingCommand, RestartActiveWorkDialog, RestartProgressOverlay, setGoat2InboxSource, setHostProjectClones,
   setV1Location, setV1Navigator, shortcutActionToast, showUpdateAppliedToast, SidebarResizeHandle, startWorkspaceFocus,
   StorageSettingsScreen, ThreadTitlebarControls, toggleShortcutsHelp, toggleThreadBrowser, toggleThreadDiffPanel,
-  toggleThreadRightPanel, toggleThreadRightPanelMaximized, unmodifiedKeybindingCommands, UpdateRecoveryBanner,
+  toggleThreadRightPanel, toggleThreadRightPanelMaximized, unmodifiedKeybindingCommands, UpdateReadyBanner, UpdateRecoveryBanner,
   useForgeCapability, usePublishHostProjects, useRailJumpShortcutLabels, useShortcutsHelpOpen,
   useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useV1InboxSummary,
   V1Alert, V1AlertDescription, V1AppRootOverlay, V1BotFace, V1BotFaceAt, V1Boundary, V1CommandPalette,

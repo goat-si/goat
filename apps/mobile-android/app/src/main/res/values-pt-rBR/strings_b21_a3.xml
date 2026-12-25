@@ -117,7 +117,7 @@
     <string name="b21_machine_title">Máquina padrão em %1$s</string>
     <string name="b21_machine_detail">Novos trabalhos começam aqui, a menos que você escolha outra máquina.</string>
     <string name="b21_machine_last">Última usada</string>
-    <string name="b21_machine_hub">Hub</string>
+    <string name="b21_machine_hub">Computador principal</string>
     <string name="b21_machine_offline">Offline</string>
     <string name="b21_machine_update">Atualize o GOAT em %1$s para escolher uma máquina padrão.</string>
     <string name="b21_machine_not_saved">O computador não salvou a configuração.</string>

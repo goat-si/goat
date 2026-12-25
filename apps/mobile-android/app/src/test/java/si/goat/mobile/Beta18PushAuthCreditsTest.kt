@@ -121,11 +121,11 @@ class Beta18PushAuthCreditsTest {
             mapOf("kind" to "artifact", "environmentId" to "env-1", "artifactId" to "art-55", "version" to "3", "eventId" to "ev-art-1"),
         )
 
-        val active = manager.activeNotifications
+        val active = manager.phoneAlerts()
         assertEquals("All 6 non-thread push kinds must post notifications", 6, active.size)
 
         fun tapLinkFor(eventId: String): GoatDeepLink? {
-            val sbn = active.single { it.tag.endsWith(eventId) }
+            val sbn = manager.alertOf(eventId)
             val intent = shadowOf(sbn.notification.contentIntent).savedIntent
             val dataUri = intent.dataString
             assertNotNull("PendingIntent must carry canonical data URI for $eventId", dataUri)
@@ -237,7 +237,7 @@ class Beta18PushAuthCreditsTest {
             assertNull("Silent dismiss payload must never navigate", GoatPushMessageHandler.extractDeepLinkFromPushExtras(dismissBundle))
         }
 
-        // FULL-privacy headings for decision and handoff use "Needs you", not "Finished"
+        // A decision and a handoff say what they wait for
         val manager = context.getSystemService(NotificationManager::class.java)!!
         manager.cancelAll()
         val poster = PhoneAlertPoster(context, foreground = { false })
@@ -251,9 +251,9 @@ class Beta18PushAuthCreditsTest {
             """{"type":"phone_alert","eventId":"ev-hnd-full","kind":"handoff","requestId":"r-2","preview":"Finish 2FA","viaPush":false}""",
             NotificationPrivacyMode.FULL,
         )
-        val decTitle = manager.activeNotifications.single { it.tag.endsWith("ev-dec-full") }.notification.extras.getString("android.title")
-        val hndTitle = manager.activeNotifications.single { it.tag.endsWith("ev-hnd-full") }.notification.extras.getString("android.title")
-        assertEquals("Needs you", decTitle)
+        val decTitle = manager.alertOf("ev-dec-full").notification.extras.getString("android.subText")
+        val hndTitle = manager.alertOf("ev-hnd-full").notification.extras.getString("android.subText")
+        assertEquals("Choice needed", decTitle)
         assertEquals("Needs you", hndTitle)
 
         // Push without environmentId must NOT leak synthetic "fcm" into PendingIntent URI
@@ -263,7 +263,7 @@ class Beta18PushAuthCreditsTest {
             context,
             mapOf("kind" to "decision", "requestId" to "req-no-env", "eventId" to "ev-no-env"),
         )
-        val noEnvIntent = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
+        val noEnvIntent = shadowOf(manager.phoneAlerts().single().notification.contentIntent).savedIntent
         assertFalse(
             "Synthetic fcm tag must never be synthesized as environmentId in tap URI: ${noEnvIntent.dataString}",
             noEnvIntent.dataString.orEmpty().contains("environmentId=fcm"),

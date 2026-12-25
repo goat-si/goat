@@ -72,6 +72,33 @@ function SettingsSearchTargetProvider({
 }
 
 let pendingTargetScroll: AbortController | undefined;
+let heldTarget: AbortController | undefined;
+
+/** How long a page may still load above a target before it stays where it is. */
+const HOLD_TARGET_MS = 4_000;
+
+/** Follows a target while the page above it loads and grows, until the person scrolls, clicks or types. */
+function holdInView(target: HTMLElement, scroll: () => void): void {
+  heldTarget?.abort();
+  if (typeof ResizeObserver === "undefined") return;
+  const controller = new AbortController();
+  heldTarget = controller;
+  const { signal } = controller;
+  const scroller = target.closest<HTMLElement>("[data-settings-page]") ?? document.body;
+  const place = () => target.getBoundingClientRect().top + scroller.scrollTop;
+  let last = place();
+  const observer = new ResizeObserver(() => {
+    if (!target.isConnected) return controller.abort();
+    const now = place();
+    if (Math.abs(now - last) < 1) return;
+    last = now;
+    scroll();
+  });
+  for (let above = target.parentElement; above !== null && above !== scroller; above = above.parentElement) observer.observe(above);
+  const timer = setTimeout(() => controller.abort(), HOLD_TARGET_MS);
+  signal.addEventListener("abort", () => { observer.disconnect(); clearTimeout(timer); }, { once: true });
+  for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) window.addEventListener(type, () => controller.abort(), { capture: true, passive: true, signal });
+}
 
 function scrollAndFocusSettingsTarget(target: HTMLElement, highlight = true): void {
   pendingTargetScroll?.abort();
@@ -89,9 +116,11 @@ function scrollAndFocusSettingsTarget(target: HTMLElement, highlight = true): vo
   const scroll = () =>
     scrollTarget.scrollIntoView({
       behavior: reduceMotion ? "auto" : "smooth",
-      block: "center",
+      // A whole section can be taller than the window; its middle would hide its heading.
+      block: scrollTarget.getBoundingClientRect().height > window.innerHeight * 0.8 ? "start" : "center",
     });
   scroll();
+  holdInView(target, scroll);
   const panel = target.parentElement?.closest<HTMLElement>(
     '[data-slot="collapsible-panel"][data-open]',
   );

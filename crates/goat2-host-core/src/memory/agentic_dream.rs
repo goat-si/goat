@@ -68,6 +68,7 @@ mod tests {
                             prompt: Some("cat /etc/passwd".into()),
                             reason: None,
                             options: None,
+                            exact: false,
                         },
                     ))),
                 });
@@ -85,6 +86,7 @@ mod tests {
                             prompt: Some("mcp__goat__memory_edit".into()),
                             reason: None,
                             options: None,
+                            exact: false,
                         },
                     ))),
                 });

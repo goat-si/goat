@@ -70,16 +70,16 @@
     <string name="b22_pairing_relay_limit">現在リレーが接続を制限しています。1 分ほど待ってから、もう一度お試しください。</string>
     <string name="b22_pairing_step_tailscale">Tailscale</string>
     <string name="b22_pairing_step_network">ネットワーク</string>
-    <string name="b22_pairing_step_hub">ハブの応答</string>
+    <string name="b22_pairing_step_hub">コンピューターの応答</string>
     <string name="b22_pairing_step_code">ペアリングコード</string>
     <string name="b22_pairing_state_passed">成功</string>
     <string name="b22_pairing_state_failed">失敗</string>
     <string name="b22_pairing_state_unchecked">未確認</string>
     <string name="b22_pairing_advice_offline">この端末はオフラインです。Wi-Fi またはモバイル通信に接続してからやり直してください。</string>
-    <string name="b22_pairing_advice_tailnet">Tailscale 経由でハブに接続できません。この端末で Tailscale を開いてオンにし、ハブと同じ tailnet にサインインしてください。オンの場合はハブが起動しているか確認してください。</string>
-    <string name="b22_pairing_advice_network">このアドレスに接続できません。端末がハブと同じネットワークにあるか確認するか、ハブの Tailscale QR コードを使用してください。</string>
-    <string name="b22_pairing_advice_hub">アドレスから応答がありましたが、このアプリで使用できる GOAT ハブではありません。アドレスとハブ側の GOAT が最新か確認してください。</string>
-    <string name="b22_pairing_advice_code">ハブがペアリングコードを拒否しました。使用済みか期限切れの可能性があります。ハブで新しい QR コードを表示して再スキャンしてください。</string>
+    <string name="b22_pairing_advice_tailnet">Tailscale 経由でコンピューターに接続できません。この端末で Tailscale を開いてオンにし、コンピューターと同じ tailnet にサインインしてください。オンの場合はコンピューターが起動しているか確認してください。</string>
+    <string name="b22_pairing_advice_network">このアドレスに接続できません。端末がコンピューターと同じネットワークにあるか確認するか、コンピューターの Tailscale QR コードを使用してください。</string>
+    <string name="b22_pairing_advice_hub">アドレスから応答がありましたが、このアプリで使用できる GOAT が動作するコンピューターではありません。アドレスとコンピューター側の GOAT が最新か確認してください。</string>
+    <string name="b22_pairing_advice_code">コンピューターがペアリングコードを拒否しました。使用済みか期限切れの可能性があります。コンピューターで新しい QR コードを表示して再スキャンしてください。</string>
     <!-- Settings, Channels -->
     <string name="b22_channels_mode_full">フルアクセス</string>
     <string name="b22_channels_mode_auto">自動</string>

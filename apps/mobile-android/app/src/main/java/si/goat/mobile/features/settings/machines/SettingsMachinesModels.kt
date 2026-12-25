@@ -112,9 +112,9 @@ internal object OfflineHubRecoveryEvaluator {
 
     fun title(recovery: OfflineHubRecovery): String? = when (recovery) {
         OfflineHubRecovery.None -> null
-        is OfflineHubRecovery.FailedOverToStandby -> "Connected through standby Hub ${recovery.standby.label}"
-        is OfflineHubRecovery.HubOfflineStandbyAvailable -> "Hub (${recovery.offlineHub.label}) is offline"
-        is OfflineHubRecovery.HubOfflineNoStandby -> "Hub (${recovery.offlineHub.label}) is offline"
+        is OfflineHubRecovery.FailedOverToStandby -> "Connected through standby computer ${recovery.standby.label}"
+        is OfflineHubRecovery.HubOfflineStandbyAvailable -> "Main computer (${recovery.offlineHub.label}) is offline"
+        is OfflineHubRecovery.HubOfflineNoStandby -> "Main computer (${recovery.offlineHub.label}) is offline"
     }
 
     fun detail(recovery: OfflineHubRecovery): String? = when (recovery) {
@@ -128,7 +128,7 @@ internal object OfflineHubRecoveryEvaluator {
                 "${recovery.offlineHub.label} is back. Moving back to it shortly."
         }
         is OfflineHubRecovery.HubOfflineStandbyAvailable ->
-            "Switch to ${recovery.standby.label} now or promote it as your primary Hub."
+            "Switch to ${recovery.standby.label} now or make it your main computer."
         is OfflineHubRecovery.HubOfflineNoStandby ->
             "Bring it back online or manage your saved machines."
     }

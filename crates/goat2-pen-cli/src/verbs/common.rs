@@ -365,6 +365,13 @@ pub(super) fn short(node_id: &str) -> &str {
     node_id.get(..8).unwrap_or(node_id)
 }
 
+/// Names an account by its email, which an account may not share (Sign in with Apple; Go `shownEmail`).
+pub(super) fn shown_email(email: &str) -> String {
+    if email.is_empty() {
+        return "an account without an email".into();
+    }
+    sanitize(email)
+}
 /// `sanitizeQRLabel`: terminal and bidi controls dropped.
 pub(super) fn sanitize(s: &str) -> String {
     s.chars()

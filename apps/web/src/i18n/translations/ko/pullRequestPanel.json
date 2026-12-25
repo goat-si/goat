@@ -155,6 +155,7 @@
   "pullRequestPanel.issueRefreshList": "이슈 새로고침",
   "pullRequestPanel.issueReopen": "이슈 다시 열기",
   "pullRequestPanel.issueRepository": "저장소",
+  "pullRequestPanel.issueRepositoryUnavailable": "이 저장소를 지금 사용할 수 없어요. 목록에 다시 나타나면 이어서 만들 수 있고, 다른 저장소를 직접 고를 수도 있어요.",
   "pullRequestPanel.issueSave": "변경사항 저장",
   "pullRequestPanel.issueSearchCandidates": "라벨 및 담당자 검색",
   "pullRequestPanel.issueTextTruncated": "텍스트가 축약되었습니다.",

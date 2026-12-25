@@ -3965,6 +3965,7 @@ async fn registered_values_are_removed_from_live_and_stored_approvals() {
             label: "allow SECRET_CANARY".into(),
             warning: Some("warning TOKEN_CANARY".into()),
         }]),
+        exact: false,
     };
     let (mut live, _) = t.host.watch_thread(&id);
     assert!(t.fake.emit(
@@ -10448,6 +10449,7 @@ async fn an_engine_approval_with_a_waiting_card_opens_a_request_and_the_run_fini
             prompt: Some("ls".into()),
             reason: None,
             options: None,
+            exact: false,
         },
     };
     assert!(t.fake.emit(

@@ -4,6 +4,7 @@ import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.storage.SQLiteCatalogMetadataProvider
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.transport.SocketLinkHealth
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
@@ -52,6 +53,8 @@ class UniFFINativeClientBridge internal constructor(
     private val zstdOfferLock = Any()
     private val offeredZstdSockets = HashSet<String>()
     private val offeredCapabilityKeys = HashSet<String>()
+    /** Sockets Rust opened and offers everything on by itself, `client-ping/1` too. It refuses a second offer. */
+    private val managedSockets = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile private var inboundFrameListener: ((String, String, String) -> Unit)? = null
     @Volatile private var inboundBinaryFrameListener: ((String, String, ByteArray) -> Boolean)? = null
@@ -158,7 +161,15 @@ class UniFFINativeClientBridge internal constructor(
                 passthroughDispatcher.onTextFrame(frame.socketId, frame.rawJson)
             }
         }
-        if (session.openManagedSocketWithOptions(environmentId, options, managedOptions, listener, nowMs)) return
+        managedSockets.add(options.socketId) // It can be open before the call returns.
+        val isManaged = try {
+            session.openManagedSocketWithOptions(environmentId, options, managedOptions, listener, nowMs)
+        } catch (error: Throwable) {
+            managedSockets.remove(options.socketId)
+            throw error
+        }
+        if (isManaged) return
+        managedSockets.remove(options.socketId)
         val dispatcher = UniFFIPenSocketProxy.Dispatcher(
             environmentId = environmentId,
             callbackExecutor = socketCallbackExecutor(environmentId),
@@ -173,7 +184,7 @@ class UniFFINativeClientBridge internal constructor(
             onInboundBinaryFrame = { socketId, data -> inboundBinaryFrameListener?.invoke(environmentId, socketId, data) == true },
             onOpenPath = { socketId, path -> socketOpenPathListener?.invoke(environmentId, socketId, path) },
             onOfferZstd = if (isSpeechRoute) null else { sid ->
-                offerTransportCapabilities(sid, "transport-$sid", includeZstd = true, includeSchemaBinary = false, includeTerminalBinary = true)
+                offerTransportCapabilitiesWithPing(sid, "transport-$sid")
             },
         )
         session.openPenSocket(environmentId, options, dispatcher, nowMs)
@@ -199,6 +210,7 @@ class UniFFINativeClientBridge internal constructor(
     override fun clearHostRevocation(environmentId: String): Boolean = session.clearHostRevocation(environmentId)
 
     private fun clearOfferedSocketState(socketId: String) {
+        managedSockets.remove(socketId)
         synchronized(zstdOfferLock) {
             offeredZstdSockets.remove(socketId)
             offeredCapabilityKeys.removeAll { it.startsWith("$socketId|") }
@@ -224,14 +236,30 @@ class UniFFINativeClientBridge internal constructor(
         includeZstd: Boolean,
         includeSchemaBinary: Boolean,
         includeTerminalBinary: Boolean,
+    ): Boolean = offerTransportCapabilitiesWithPing(socketId, reqId, includeZstd, includeSchemaBinary, includeTerminalBinary, includeClientPing = false)
+
+    override fun isClientPingGranted(socketId: String): Boolean = DirectLinkHealthUniFfi.isClientPingGranted(penTransport, socketId)
+    override fun sendClientPing(socketId: String): Long? = DirectLinkHealthUniFfi.sendClientPing(penTransport, socketId)
+    override fun socketLinkHealth(socketId: String): SocketLinkHealth? = DirectLinkHealthUniFfi.socketLinkHealth(penTransport, socketId)
+
+    override fun offerTransportCapabilitiesWithPing(
+        socketId: String,
+        reqId: String,
+        includeZstd: Boolean,
+        includeSchemaBinary: Boolean,
+        includeTerminalBinary: Boolean,
+        includeClientPing: Boolean,
     ): Boolean {
         if (socketId.isBlank() || reqId.isBlank()) return false
+        if (socketId in managedSockets) return true
         val capKey = "$socketId|$includeZstd|$includeSchemaBinary|$includeTerminalBinary"
         synchronized(zstdOfferLock) {
             if (capKey in offeredCapabilityKeys) return true
             val transport = penTransport ?: return false
             val offered = runCatching {
-                DirectWave19BinaryWsAndPushUniFfi.offerTransportCapabilities(
+                (if (includeClientPing) DirectLinkHealthUniFfi.offerTransportCapabilitiesWithPing(
+                    transport, socketId, reqId, includeZstd, includeSchemaBinary, includeTerminalBinary, includeClientPing = true,
+                ) else null) ?: DirectWave19BinaryWsAndPushUniFfi.offerTransportCapabilities(
                     transport, socketId, reqId, includeZstd, includeSchemaBinary, includeTerminalBinary,
                 )
             }.onFailure { GoatCoreLog.w("transport capabilities offer unavailable socketId=$socketId: ${it.message}") }

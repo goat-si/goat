@@ -61,7 +61,6 @@ internal class LiveGoatCoreClientHostConnector(
     private val terminalsStore: LiveThreadsTerminalsStore,
     private val missingKeyText: (String) -> String,
     private val isVisible: () -> Boolean,
-    private val onPushStateSynced: (Boolean) -> Unit,
     private val clockMs: () -> Long,
     private val sealedPush: SealedPushProvisioner? = null,
 ) {
@@ -222,7 +221,7 @@ internal class LiveGoatCoreClientHostConnector(
         val pairing = pairingControllerProvider()
         val host = pairing.getHost(hostId) ?: return CoreActionResult.Rejected("Unknown host '$hostId'.")
         if (!host.isEnabled) {
-            return CoreActionResult.Rejected("Enable this machine before setting it as Hub.")
+            return CoreActionResult.Rejected("Enable this machine before setting it as main computer.")
         }
         try {
             pairing.saveActiveHostId(host.environmentId)
@@ -272,7 +271,6 @@ internal class LiveGoatCoreClientHostConnector(
         val nodeIds = runtime.frames.localNodeIdToEnvironmentIdSnapshot() // Without the computer its node id has no meaning any more.
         pushController.clearEnvironment(hostId)
         sealedPush?.forget(hostId)
-        onPushStateSynced(pushController.pushRegistrationState.value.registered)
         val pairing = pairingControllerProvider()
         try {
             pairing.removeHost(hostId)
@@ -311,7 +309,6 @@ internal class LiveGoatCoreClientHostConnector(
         val nodeIds = runtime.frames.localNodeIdToEnvironmentIdSnapshot()
         pushController.clearEnvironment(hostId)
         sealedPush?.forget(hostId)
-        onPushStateSynced(pushController.pushRegistrationState.value.registered)
         clearLocalCopies(hostId, nodeIds)
         clearStartupList()
         runtime.rebuildHostList()
@@ -608,7 +605,6 @@ internal class LiveGoatCoreClientHostConnector(
             pushGatewayOverride: LivePushGateway?,
             ioDispatcher: CoroutineDispatcher,
             sealedPush: SealedPushProvisioner?,
-            onPushRegisteredChanged: (Boolean) -> Unit,
         ): LiveFcmPushController = LiveFcmPushController(
             gateway = pushGatewayOverride ?: PenRelayPushGateway(bridge, ioDispatcher),
             connectedEnvironments = { runtime.connectedEnvironmentIds() },
@@ -628,10 +624,7 @@ internal class LiveGoatCoreClientHostConnector(
                     ?: runCatching { pairing.getOrCreatePhoneIdentity().nodeId }.getOrDefault("android-phone")
             },
             entitlementProvider = { cloudAuthController.currentEntitlement() },
-            onStateChanged = { nextState ->
-                onPushRegisteredChanged(nextState.registered)
-                runtime.reportPresenceForAll()
-            },
+            onStateChanged = { runtime.reportPresenceForAll() },
             onRegistered = { envId, accountId, deviceId -> requestPushSealKey(runtime, sealedPush, envId, accountId, deviceId) },
         )
     }

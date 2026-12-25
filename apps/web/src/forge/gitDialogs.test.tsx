@@ -8,6 +8,8 @@ import type { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { V1Boundary } from "../V1Boundary.tsx";
 import { installForgePort, type ForgePort } from "./forgePort.ts";
+import { forgetSentGitDialogText } from "./gitDialogSubmission";
+import { keepGitDialogText, readGitDialogText } from "./gitDialogText";
 import { V1GitActionsControl } from "./V1GitActionsControl.tsx";
 import { __resetNewThreadDraftForTests, beginNewThreadDraft } from "../newThreadDraft.ts";
 
@@ -202,6 +204,48 @@ describe("Git dialogs", () => {
     await show("keeps-a");
     await press(container, "Commit, push & PR");
     expect(typed()).toEqual(["", ""]);
+  });
+
+  it("keeps a typed message when the quick action commits with one the host wrote", async () => {
+    const base = makePort(async () => ({ ...baseGitStatus(), behindCount: 1 }) as GitStatusResult);
+    const run = vi.fn(base.runGitAction);
+    installForgePort({ ...base, runGitAction: run });
+    let generation: ((status: { gitTextGeneration?: boolean }) => void) | undefined;
+    const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }), watchHostStatus: (callback: typeof generation) => { generation = callback; return () => {}; } } as unknown as HostClient;
+    /** The details card opens (again), on a host that writes messages itself or does not. */
+    const card = async (writes: boolean) => {
+      await act(async () => root.render(null));
+      await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="generated" gitCwd="/repo" displayMode="panel" /></V1Boundary></HostProvider>));
+      await flush();
+      await act(async () => generation?.({ gitTextGeneration: writes }));
+    };
+    await card(false);
+    await press(container, "Commit");
+    await type("Commit message", "Typed for later");
+    await press(dialog(), "Cancel");
+    await card(true);
+    await press(container, "Commit");
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]![0]).not.toHaveProperty("commitMessage");
+    await card(false);
+    await press(container, "Commit");
+    expect(field("Commit message")?.value).toBe("Typed for later");
+    // Sent now, so it is used.
+    await press(dialog(), "Commit");
+    expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ commitMessage: "Typed for later" }), expect.anything());
+    await card(false);
+    await press(container, "Commit");
+    expect(field("Commit message")?.value).toBe("");
+  });
+
+  it("forgets a description only when exactly that one was sent", () => {
+    const kept = { message: "Message", title: "Title", body: "    example" };
+    const sent = { action: "commit_push_pr", commitMessage: "Message", prTitle: "Title" } as const;
+    keepGitDialogText(null, "exact", kept);
+    forgetSentGitDialogText(null, "exact", { ...sent, prBody: "example" });
+    expect(readGitDialogText(null, "exact")).toEqual({ message: "", title: "", body: kept.body });
+    forgetSentGitDialogText(null, "exact", { ...sent, prBody: kept.body });
+    expect(readGitDialogText(null, "exact")).toEqual({ message: "", title: "", body: "" });
   });
 
   it("starts the excluded files fresh when the dialog opens again", async () => {

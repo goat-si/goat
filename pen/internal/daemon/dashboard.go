@@ -662,7 +662,7 @@ func (d *Daemon) events(v *mesh.View) []DashEvent {
 				e.Via = *b.Via
 			}
 			if b.Email != nil {
-				e.Email = *b.Email
+				e.Email = mesh.EmailOf(*b.Email)
 			}
 		case mesh.TypeRevoke:
 			e.Kind = "revoke"

@@ -55,6 +55,8 @@ export interface HostStatusFlags {
   readonly cloudAgents: boolean;
   /** host_status.markReadMany: this host takes mark_read_many, for another machine's threads too. */
   readonly markReadMany: boolean;
+  /** host_status.readAttended: this host takes attended on both. */
+  readonly readAttended: boolean;
   readonly remoteThreadContextSupported: boolean | null;
   /** host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   readonly botModelPolicySupported: boolean | null;
@@ -153,6 +155,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     remoteFleetRouting: has("remoteFleetRouting"),
     cloudAgents: on("cloudAgents"),
     markReadMany: on("markReadMany"),
+    readAttended: on("readAttended"),
     remoteThreadContextSupported: errorFalse("remoteThreadContext"),
     botModelPolicySupported: event === "status" ? hostStatusBotModelPolicy(s) : event === "error" ? false : null,
     remoteMarkReadSupported: nullable("remoteMarkRead"),

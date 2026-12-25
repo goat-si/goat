@@ -445,6 +445,7 @@ pub(super) fn build_cua_approval_request_opened(
                         warning: None,
                     },
                 ]),
+                exact: false,
             },
         }))
     } else {

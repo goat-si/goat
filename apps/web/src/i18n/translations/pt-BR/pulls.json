@@ -63,6 +63,7 @@
   "pulls.noProjectsTitle": "Nenhum projeto neste espaço de trabalho",
   "pulls.noRepoDescription": "Nenhum projeto do espaço de trabalho aponta para um remote de forge git configurado.",
   "pulls.noRepoTitle": "Nenhum repositório de forge encontrado",
+  "pulls.offlineDescription": "A lista volta quando a conexão voltar.",
   "pulls.openExternalAria": "Abrir o PR #{number} em {host}",
   "pulls.refreshAria": "Atualizar pull requests",
   "pulls.resetFilters": "Redefinir filtros",

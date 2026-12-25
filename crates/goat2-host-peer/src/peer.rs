@@ -116,6 +116,8 @@ pub const MESH_CAP_UI_MARK_READ: &str = "ui_thread_control.mark_read/1";
 pub const MESH_CAP_GROUP_ROLLUPS: &str = "group_rollups/1";
 /// Peer accepts mark_read_many through [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_MARK_READ_MANY: &str = "ui_thread_control.mark_read_many/1";
+/// Peer takes attended on both. One without it would take every read for a person's own.
+pub const MESH_CAP_UI_READ_ATTENDED: &str = "ui_thread_control.read_attended/1";
 pub const MESH_CAP_UI_THREAD_COMMANDS: &str = "ui_thread_control.commands/1";
 pub const MESH_CAP_UI_THREAD_INTERACTION: &str = "ui_thread_control.interaction_mode/1";
 /// Peer accepts `delete_thread` and `archive_thread` through [MESH_CAP_UI_THREAD_CONTROL] from a full
@@ -501,6 +503,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_ARTIFACT_LIBRARY,
     MESH_CAP_UI_MARK_READ,
     MESH_CAP_UI_MARK_READ_MANY,
+    MESH_CAP_UI_READ_ATTENDED,
     MESH_CAP_UI_THREAD_COMMANDS,
     MESH_CAP_UI_THREAD_INTERACTION,
     MESH_CAP_UI_DELETE_ARCHIVE,

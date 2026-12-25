@@ -20,6 +20,22 @@ fn valid_top_level_genui_and_interactive_card_blocks_pass_unchanged() {
 }
 
 #[test]
+fn an_approval_whose_text_changes_is_no_longer_exact() {
+    for (prompt, exact) in [("npm test", true), ("echo ok\n```genui\nrm x\n```", false)] {
+        let mut line: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/log_line/item_approval_request.json"
+        ))
+        .unwrap();
+        line["item"]["prompt"] = prompt.into();
+        line["item"]["exact"] = true.into();
+        let mut line = serde_json::from_value(line).unwrap();
+        sanitize_log_line(&mut line);
+        let line = serde_json::to_value(&line).unwrap();
+        assert_eq!(line["item"]["exact"] == true, exact, "{prompt}");
+    }
+}
+
+#[test]
 fn accepts_null_optional_collections_matching_ts_validator() {
     let card = r#"{"version":1,"cardId":"null_opts","title":null,"initialState":null,"bindings":null,"intents":null,"root":{"type":"divider","id":"d1"}}"#;
     let md = format!("```genui\n{card}\n```");

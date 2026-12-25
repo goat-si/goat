@@ -102,14 +102,14 @@
         },
         "heldEscalationSecs": {
           "default": 30,
-          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding).",
+          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding). Used only with `when_away`.",
           "format": "uint32",
           "maximum": 300,
           "minimum": 0,
           "type": "integer"
         },
         "hidePreviews": {
-          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners, replacing them with a generic calm placeholder while keeping\nthread routing and notification delivery intact (default `false`).",
+          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners while keeping thread routing and notification delivery intact\n(default `false`). Phones get no text at all and word the alert themselves.",
           "type": "boolean"
         },
         "muteExemptNeedsYou": {
@@ -117,10 +117,23 @@
           "description": "When `true` (default), `needs_you` asks bypass quiet hours.",
           "type": "boolean"
         },
+        "phoneDelivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhoneDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When alerts go to the phone; absent means `always`. A host that knows this member always sends it."
+        },
         "phoneOnlyWhenAway": {
-          "default": true,
-          "description": "Only send non-urgent mobile pushes when the person is away from desktop (default `true`).",
-          "type": "boolean"
+          "description": "The mirror of [Self::phone_delivery] for apps that predate it: true means `when_away`. A host always sends\nit; an app that writes [Self::phone_delivery] writes both.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "quietHours": {
           "anyOf": [
@@ -431,7 +444,8 @@
             "awayAfterSecs": 60,
             "heldEscalationSecs": 30,
             "muteExemptNeedsYou": true,
-            "phoneOnlyWhenAway": true,
+            "phoneDelivery": "always",
+            "phoneOnlyWhenAway": false,
             "turnCompleteMode": "unfocused"
           },
           "description": "Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing)."
@@ -892,6 +906,21 @@
         "rust"
       ],
       "type": "string"
+    },
+    "PhoneDelivery": {
+      "description": "When this computer's alerts go to the person's phone ([HostNotificationSettings::phone_delivery]).",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Right away, also while the computer is on or in use.",
+          "type": "string"
+        },
+        {
+          "const": "when_away",
+          "description": "Alerts wait while the person uses this computer and go out once they step away.",
+          "type": "string"
+        }
+      ]
     },
     "ProactiveBotSettings": {
       "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and `PERSON_ONLY_KEYS`.",

@@ -5,7 +5,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
@@ -327,7 +327,8 @@ it("keeps Copy, Reply, and time accessible below full-width bubbles (folded and 
   await vi.waitFor(() => expect(botBubble(host, "m-visual")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
   await frames(4);
 
-  const checkFullWidthActions = (id: string, chatWidth: string) => {
+  // In a group only the last answer keeps its actions on screen. The others show them on hover, in the gap to the next answer.
+  const checkFullWidthActions = async (id: string, chatWidth: string) => {
     const row = host.querySelector<HTMLElement>(`[data-timeline-row-kind="message"][data-message-id="${id}"]`)!;
     const lane = row.closest<HTMLElement>(".chat-content-lane")!;
     const bubble = row.querySelector<HTMLElement>("[data-thread-find-text]")!;
@@ -335,6 +336,16 @@ it("keeps Copy, Reply, and time accessible below full-width bubbles (folded and 
     const copyBtn = actions.querySelector<HTMLButtonElement>("button[data-bot-copy]")!;
     const replyBtn = actions.querySelector<HTMLButtonElement>("button[data-bot-reply]")!;
     const timeEl = actions.querySelector<HTMLElement>("[data-bot-time]")!;
+    if (id !== "m-visual") {
+      await userEvent.unhover(row);
+      await vi.waitFor(() => expect(Number(getComputedStyle(actions).opacity), `${id} (${chatWidth}) at rest`).toBe(0));
+      actions.scrollIntoView({ block: "center" });
+      await userEvent.hover(bubble);
+      await vi.waitFor(() => expect(Number(getComputedStyle(actions).opacity), `${id} (${chatWidth}) hovered`).toBe(1));
+      const next = host.querySelector<HTMLElement>(`[data-message-id="${id === "m-table" ? "m-code" : "m-visual"}"] [data-thread-find-text]`)!;
+      const gap = box(next).top - Math.max(...[...bubble.parentElement!.children].filter((el) => el !== actions).map((el) => box(el).bottom));
+      expect(gap, `${id} (${chatWidth}) gap to the next answer`).toBeLessThanOrEqual(28);
+    }
     const laneBox = box(lane);
     const bubbleBox = box(bubble);
     const actionsBox = box(actions);
@@ -364,9 +375,9 @@ it("keeps Copy, Reply, and time accessible below full-width bubbles (folded and 
     if (widthMode === "default") document.documentElement.removeAttribute("data-chat-width");
     else document.documentElement.setAttribute("data-chat-width", widthMode);
     await frames(3);
-    checkFullWidthActions("m-table", widthMode);
-    checkFullWidthActions("m-code", widthMode);
-    checkFullWidthActions("m-visual", widthMode);
+    await checkFullWidthActions("m-table", widthMode);
+    await checkFullWidthActions("m-code", widthMode);
+    await checkFullWidthActions("m-visual", widthMode);
   }
   document.documentElement.removeAttribute("data-chat-width");
   await frames(3);
@@ -377,7 +388,14 @@ it("keeps Copy, Reply, and time accessible below full-width bubbles (folded and 
   act(() => foldToggle.click());
   await frames(4);
   expect(host.querySelector<HTMLButtonElement>('[data-message-id="m-table"] button[data-bot-fold-toggle]')?.getAttribute("aria-expanded")).toBe("true");
-  checkFullWidthActions("m-table", "expanded");
+  await checkFullWidthActions("m-table", "expanded");
+
+  // The keyboard reaches the actions of an answer inside a group, and they show while it is there.
+  const middleReply = host.querySelector<HTMLButtonElement>('[data-message-id="m-code"] button[data-bot-reply]')!;
+  await userEvent.unhover(host.querySelector('[data-message-id="m-code"]')!);
+  act(() => middleReply.focus());
+  await vi.waitFor(() => expect(Number(getComputedStyle(middleReply.closest('[data-bot-slot="actions"]')!).opacity)).toBe(1));
+  act(() => middleReply.blur());
 
   // Narrow 320px docked pane inside a 1000px viewport: container query moves even short-bubble actions below the bubble.
   const card = makeBotCard("t-bot-narrow", { status: "idle" } as never);
@@ -402,4 +420,30 @@ it("keeps Copy, Reply, and time accessible below full-width bubbles (folded and 
   expect(box(narrowActions).top).toBeGreaterThanOrEqual(box(narrowBubble).bottom - 1);
   expect(box(narrowActions).right).toBeLessThanOrEqual(box(narrowLane).right + 1);
   expect(narrowLane.scrollWidth).toBeLessThanOrEqual(narrowLane.clientWidth + 1);
+});
+
+it("keeps short answers of one group 24px apart in a narrow pane, with one row of actions under the last", async () => {
+  const card = makeBotCard("t-bot-narrow-group", { status: "idle" } as never);
+  const { transport, client } = connectedClient(card);
+  const { host, unmount } = mountWithHost(
+    client,
+    createElement("div", { style: { width: "320px", height: "560px", display: "flex" } }, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn(), onOpenWork: vi.fn() })),
+  );
+  cleanup.push(unmount);
+  const subId = threadSubId(transport);
+  const ids = ["n-1", "n-2", "n-3"];
+  act(() => {
+    ids.forEach((id, i) => transport.emit({ type: "thread_event", subId, threadId: "t-bot-narrow-group", line: { v: 1, ...answer(i + 1, "r-n", id, "Short answer " + id) } as never }));
+    transport.emit({ type: "thread_caught_up", subId, threadId: "t-bot-narrow-group", cursor: { epoch: "e1", seq: ids.length } });
+  });
+  const actionsOf = (id: string) => host.querySelector<HTMLElement>('[data-message-id="' + id + '"] [data-bot-slot="actions"]')!;
+  await vi.waitFor(() => expect(actionsOf("n-3")).toBeInstanceOf(HTMLElement), { timeout: 15000 });
+  await userEvent.unhover(host);
+  await frames(4);
+  for (const [above, below] of [["n-1", "n-2"], ["n-2", "n-3"]] as const) {
+    const gap = box(botBubble(host, below)!).top - box(botBubble(host, above)!).bottom;
+    expect(gap).toBeGreaterThanOrEqual(22);
+    expect(gap).toBeLessThanOrEqual(26);
+  }
+  expect(ids.map((id) => Number(getComputedStyle(actionsOf(id)).opacity))).toEqual([0, 0, 1]);
 });

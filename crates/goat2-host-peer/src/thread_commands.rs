@@ -80,6 +80,30 @@ impl ThreadCommandKind {
     }
 }
 
+/// The answer to a read nobody attended, for a machine that cannot tell it from a person's own: it is not sent there,
+/// and the next attended read moves that machine's mark too.
+pub fn skipped_read(
+    frame: &ClientFrame,
+    supports: impl Fn(&str) -> bool,
+) -> Option<goat2_contracts::CommandValue> {
+    let mut value = goat2_contracts::CommandValue::default();
+    match frame {
+        ClientFrame::MarkRead {
+            attended: Some(false),
+            thread_id,
+            ..
+        } => value.thread_id = Some(thread_id.clone()),
+        ClientFrame::MarkReadMany {
+            attended: Some(false),
+            ..
+        } => {
+            value.mark_read_many = Some(Box::new(goat2_contracts::MarkReadManyResult::default()));
+        }
+        _ => return None,
+    }
+    (!supports(crate::peer::MESH_CAP_UI_READ_ATTENDED)).then_some(value)
+}
+
 /// Person controls that also require ManageThreads on the owner, before receipt lookup.
 pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
     matches!(

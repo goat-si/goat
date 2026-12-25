@@ -16,7 +16,7 @@ use goat2_pen_proto::identity::{PenIdentity, fill_random};
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::mesh::lines::Msg;
 use goat2_pen_proto::mesh::record::{
-    Card, NONCE_BYTES, Record, RecordFields, TYPE_ADMIT, VIA_GOOGLE,
+    Card, NO_EMAIL, NONCE_BYTES, Record, RecordFields, TYPE_ADMIT, VIA_GOOGLE,
 };
 use goat2_pen_proto::mesh::set::{ERR_FULL, ERR_NOT_MEMBER, RecordSet};
 use goat2_pen_proto::mesh::sync::{VERSION, VERSION_SHARED, take};
@@ -597,7 +597,11 @@ pub(crate) fn admit_account(
     let f = RecordFields {
         card: Some(card.clone()),
         via: VIA_GOOGLE.into(),
-        email: c.email.clone(),
+        email: if c.email.is_empty() {
+            NO_EMAIL.into()
+        } else {
+            c.email.clone()
+        },
         assertion: c.hash.clone(),
         ..RecordFields::default()
     };

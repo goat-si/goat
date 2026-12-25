@@ -34,7 +34,7 @@
     <string name="settings_suite_section_app">Приложение</string>
     <string name="settings_suite_route_account">Аккаунт</string>
     <string name="settings_suite_route_account_delete">Удалить аккаунт</string>
-    <string name="settings_suite_route_hub_devices">Устройства хаба</string>
+    <string name="settings_suite_route_hub_devices">Связанные компьютеры</string>
     <string name="settings_suite_route_paired_hosts">Подключённые хосты</string>
     <string name="settings_suite_route_machines">Компьютеры</string>
     <string name="settings_suite_route_notifications">Уведомления</string>
@@ -119,10 +119,10 @@
     <string name="settings_suite_word_break">Перенос строк</string>
     <string name="settings_suite_quiet_hours">Тихие часы</string>
     <string name="settings_suite_needs_you_bypasses">Срочные запросы обходят тихие часы</string>
-    <string name="settings_suite_only_when_away">Уведомлять телефон только при отсутствии</string>
+    <string name="settings_suite_only_when_away">Уведомлять телефон, только когда меня нет рядом</string>
     <string name="settings_suite_delivery_quiet_hours">Доставка и тихие часы</string>
     <string name="settings_suite_finished_turns">Завершённые ходы</string>
-    <string name="settings_suite_desktop_grace">Пауза на компьютере перед телефоном</string>
+    <string name="settings_suite_desktop_grace">Пауза перед отправкой запросов</string>
     <string name="settings_suite_allow_notifications">Разрешить уведомления</string>
     <string name="settings_suite_send_test_notification">Отправить тестовое уведомление</string>
     <string name="settings_suite_open_system_notifications">Открыть системные настройки уведомлений</string>
@@ -166,9 +166,9 @@
     <string name="settings_suite_version">Версия</string>
     <string name="settings_suite_connection">Подключение</string>
     <string name="settings_suite_reconnect">Переподключить</string>
-    <string name="settings_suite_hub_role">Роль хаба</string>
-    <string name="settings_suite_set_as_hub">Назначить хабом</string>
-    <string name="settings_suite_current_hub">Текущий хаб</string>
+    <string name="settings_suite_hub_role">Роль основного компьютера</string>
+    <string name="settings_suite_set_as_hub">Назначить основным компьютером</string>
+    <string name="settings_suite_current_hub">Текущий основной компьютер</string>
     <string name="settings_suite_worktree_cleanup">Очистка рабочих деревьев</string>
     <string name="settings_suite_check_for_updates">Проверить обновления</string>
     <string name="settings_suite_providers">Провайдеры</string>

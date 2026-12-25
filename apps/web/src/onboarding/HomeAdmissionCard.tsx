@@ -14,6 +14,7 @@ import {
   primaryButtonStyle,
   sasCodeTextStyle,
   sasPlateStyle,
+  secondaryButtonStyle,
   subtitleStyle,
 } from "./onboardingStyles.ts";
 
@@ -34,6 +35,8 @@ export interface HomeAdmissionCardProps {
   readonly pendingAction?: "allow" | "deny" | null | undefined;
   readonly onAllow: (requestId: string) => void;
   readonly onDeny: (requestId: string) => void;
+  /** Puts the card aside without an answer; absent where it cannot be put aside. */
+  readonly onLater?: (() => void) | undefined;
 }
 
 export function HomeAdmissionCard({
@@ -41,6 +44,7 @@ export function HomeAdmissionCard({
   pendingAction = null,
   onAllow,
   onDeny,
+  onLater,
 }: HomeAdmissionCardProps) {
   const webT = useWebT();
   const codeLabelId = useId();
@@ -199,6 +203,11 @@ export function HomeAdmissionCard({
       </div>
 
       <div style={{ display: "flex", gap: 10 }}>
+        {onLater ? (
+          <button type="button" data-onboarding-btn="secondary" data-join-later="" onClick={onLater} style={{ ...secondaryButtonStyle, flex: "1 1 0%" }}>
+            {webT("onboarding.j4.laterAction")}
+          </button>
+        ) : null}
         <button
           type="button"
           data-onboarding-btn="danger"

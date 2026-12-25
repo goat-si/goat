@@ -70,16 +70,16 @@
     <string name="b22_pairing_relay_limit">Le relais limite les connexions pour le moment. Attendez une minute, puis réessayez.</string>
     <string name="b22_pairing_step_tailscale">Tailscale</string>
     <string name="b22_pairing_step_network">Réseau</string>
-    <string name="b22_pairing_step_hub">Réponse du hub</string>
+    <string name="b22_pairing_step_hub">Réponse de l’ordinateur</string>
     <string name="b22_pairing_step_code">Code d’appairage</string>
     <string name="b22_pairing_state_passed">Réussi</string>
     <string name="b22_pairing_state_failed">Échec</string>
     <string name="b22_pairing_state_unchecked">Non vérifié</string>
     <string name="b22_pairing_advice_offline">Ce téléphone est hors ligne. Connectez-vous au Wi-Fi ou aux données cellulaires, puis réessayez.</string>
-    <string name="b22_pairing_advice_tailnet">Impossible de joindre le hub via Tailscale. Ouvrez Tailscale sur ce téléphone, activez-le et connectez-vous au même tailnet que le hub. S\'il est actif, vérifiez que le hub est réveillé.</string>
-    <string name="b22_pairing_advice_network">Impossible de joindre cette adresse. Vérifiez que le téléphone est sur le même réseau que le hub, ou utilisez le code QR Tailscale du hub.</string>
-    <string name="b22_pairing_advice_hub">L\'adresse a répondu, mais pas en tant que hub GOAT utilisable par cette app. Vérifiez l\'adresse et que GOAT est à jour sur le hub.</string>
-    <string name="b22_pairing_advice_code">Le hub a refusé le code de jumelage. Il est peut-être déjà utilisé ou expiré. Affichez un nouveau code QR sur le hub et scannez à nouveau.</string>
+    <string name="b22_pairing_advice_tailnet">Impossible de joindre l’ordinateur via Tailscale. Ouvrez Tailscale sur ce téléphone, activez-le et connectez-vous au même tailnet que l’ordinateur. S’il est actif, vérifiez que l’ordinateur est réveillé.</string>
+    <string name="b22_pairing_advice_network">Impossible de joindre cette adresse. Vérifiez que le téléphone est sur le même réseau que l’ordinateur, ou utilisez le code QR Tailscale de l’ordinateur.</string>
+    <string name="b22_pairing_advice_hub">L’adresse a répondu, mais pas en tant qu’ordinateur avec un GOAT utilisable par cette app. Vérifiez l’adresse et que GOAT est à jour sur l’ordinateur.</string>
+    <string name="b22_pairing_advice_code">L’ordinateur a refusé le code de jumelage. Il est peut-être déjà utilisé ou expiré. Affichez un nouveau code QR sur l’ordinateur et scannez à nouveau.</string>
     <!-- Settings, Channels -->
     <string name="b22_channels_mode_full">Accès complet</string>
     <string name="b22_channels_mode_auto">Automatique</string>

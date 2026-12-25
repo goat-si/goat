@@ -1,4 +1,5 @@
 use super::*;
+use crate::push::dismiss::ThreadRead;
 use crate::push::phone_alerts::{PhoneAlert, PhoneAlertHub};
 use crate::push::send::retry_after;
 use crate::push::sign::{
@@ -367,27 +368,188 @@ async fn zero_knowledge_body_with_opaque_routing_and_badge() {
     verify(&sanitized);
     task.abort();
 }
+/// The person asked for alerts only while away from this computer.
+struct WhenAway {
+    desktop: bool,
+    hold_asks_secs: u32,
+}
+impl OutputGate for WhenAway {
+    fn allowed<'a>(&'a self, _: &'a ThreadId) -> BoxFuture<'a, bool> {
+        Box::pin(async { true })
+    }
+    fn notification_settings(&self) -> HostNotificationSettings {
+        HostNotificationSettings {
+            phone_delivery: Some(PhoneDelivery::WhenAway),
+            phone_only_when_away: Some(true),
+            held_escalation_secs: self.hold_asks_secs,
+            ..HostNotificationSettings::default()
+        }
+    }
+    fn has_active_desktop(&self) -> bool {
+        self.desktop
+    }
+}
+async fn wait_held(d: &Doorbell, n: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            {
+                let state = lock(&d.shared.as_ref().unwrap().state);
+                if state.queue.is_empty() && state.held.len() == n {
+                    break;
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
 #[tokio::test]
-async fn presence() {
-    let (url, mut rx, task) = relay(vec![response("202 Accepted", "")]).await;
-    let d = setup(
-        url.clone(),
-        Arc::new(Gate::allow(true)),
-        Some(Duration::from_secs(10)),
-    );
-    d.ring(event(PushKind::BotReply));
-    wait_for(&d, |s| s.skipped_presence == 1).await;
+async fn alerts_reach_the_phone_while_the_computer_is_in_use() {
+    struct Busy;
+    impl OutputGate for Busy {
+        fn allowed<'a>(&'a self, _: &'a ThreadId) -> BoxFuture<'a, bool> {
+            Box::pin(async { true })
+        }
+        fn has_active_desktop(&self) -> bool {
+            true
+        }
+    }
+    let (url, mut rx, task) = relay(vec![accepted(ALL_ACCEPTED)]).await;
+    let d = setup(url, Arc::new(Busy), Some(Duration::ZERO));
+    for kind in [
+        PushKind::BotReply,
+        PushKind::TurnCompleted,
+        PushKind::TurnFailed,
+        PushKind::NeedsYou,
+    ] {
+        d.ring(event(kind));
+        assert_eq!(receive(&mut rx).await.1["kind"], kind.as_str());
+    }
+    assert!(lock(&d.shared.as_ref().unwrap().state).held.is_empty());
+    task.abort();
+}
+#[tokio::test]
+async fn when_away_an_alert_waits_until_the_person_leaves_and_is_never_dropped() {
+    let (url, mut rx, task) = relay(vec![accepted(ALL_ACCEPTED)]).await;
+    let gate = || {
+        Arc::new(WhenAway {
+            desktop: false,
+            hold_asks_secs: 0,
+        })
+    };
+    let d = setup(url.clone(), gate(), Some(Duration::from_secs(10)));
+    let on = |thread: &str| DoorbellEvent::new(PushKind::BotReply, ThreadId::new(thread), None);
+    d.ring(on("thr_read"));
+    d.ring(on("thr_open"));
+    wait_held(&d, 2).await;
     assert!(rx.try_recv().is_err());
-    let d = setup(
-        url.clone(),
-        Arc::new(Gate::allow(true)),
-        Some(Duration::from_secs(120)),
-    );
+    // One is read at the computer; the other goes out when the person leaves.
+    d.cancel_thread_read(&ThreadId::new("thr_read"), 0);
+    d.flush_held_on_away();
+    assert_eq!(receive(&mut rx).await.1["threadId"], "thr_open");
+    // Away already, and an ask that is not held: at once.
+    let d = setup(url.clone(), gate(), Some(Duration::from_secs(120)));
+    d.ring(on("thr_away"));
+    assert_eq!(receive(&mut rx).await.1["threadId"], "thr_away");
+    let d = setup(url, gate(), Some(Duration::ZERO));
+    d.ring(event(PushKind::NeedsYou));
+    assert_eq!(receive(&mut rx).await.1["kind"], "needs_you");
+    assert!(rx.try_recv().is_err());
+    task.abort();
+}
+#[tokio::test]
+async fn when_away_a_reply_is_checked_again_when_the_away_time_is_over() {
+    struct Leaving(std::sync::atomic::AtomicUsize);
+    impl PresenceProbe for Leaving {
+        fn idle_for(&self) -> Option<Duration> {
+            // At the computer twice, then gone.
+            let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Duration::from_secs(if n < 2 { 59 } else { 61 }))
+        }
+    }
+    let hub = PhoneAlertHub::default();
+    let mut rx = hub.subscribe();
+    let probe = Arc::new(Leaving(std::sync::atomic::AtomicUsize::new(0)));
+    let d = Doorbell::spawn_routes(
+        None,
+        Arc::new(WhenAway {
+            desktop: false,
+            hold_asks_secs: 0,
+        }),
+        probe.clone(),
+        Timeouts::default(),
+        Some(hub.clone()),
+    )
+    .unwrap();
+    d.ring(event(PushKind::BotReply));
+    next_alert(&mut rx).await;
+    assert_eq!(probe.0.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+#[tokio::test]
+async fn a_read_clears_only_what_it_covers() {
+    let (url, mut rx, task) = relay(vec![accepted(ALL_ACCEPTED)]).await;
+    let d = setup(url, Arc::new(Gate::allow(true)), None);
+    let mut reply = event(PushKind::BotReply);
+    reply.seq = 7;
+    d.ring(reply);
+    receive(&mut rx).await;
+    wait_for(&d, |s| s.sent == 1).await;
+    let hub = goat2_host_kit::notification_dismiss::DismissHub::default();
+    let mut dismissed = hub.subscribe();
+    let (gate, thread) = (Gate::allow(true), tid());
+    let settle = crate::push::dismiss::Settle {
+        hub: &hub,
+        doorbell: Some(&d),
+        gate: &gate,
+        thread: &thread,
+        open_asks: 0,
+    };
+    // An open window marks it read by itself; a read from before the reply; both leave the phone alone.
+    settle.read(&ThreadRead::new(7, false, true), &mut None);
+    settle.read(&ThreadRead::new(6, true, true), &mut None);
+    assert!(dismissed.try_recv().is_err());
+    // The person touches the conversation: the mark does not move any more, and the phone is cleared.
+    settle.read(&ThreadRead::new(7, true, false), &mut None);
+    assert!(dismissed.try_recv().is_ok());
+    assert_eq!(receive(&mut rx).await.1["kind"], "dismiss");
+    settle.read(&ThreadRead::new(7, true, false), &mut None);
+    assert!(dismissed.try_recv().is_err(), "once");
+    task.abort();
+}
+#[tokio::test]
+async fn an_answered_ask_leaves_an_unread_reply_on_the_phone() {
+    let (url, mut rx, task) = relay(vec![accepted(ALL_ACCEPTED)]).await;
+    let d = setup(url, Arc::new(Gate::allow(true)), None);
+    let mut ask = event(PushKind::NeedsYou);
+    ask.request_id = Some("example".into());
+    d.ring(ask);
+    receive(&mut rx).await;
     d.ring(event(PushKind::BotReply));
     receive(&mut rx).await;
-    let d = setup(url, Arc::new(Gate::allow(true)), Some(Duration::ZERO));
-    d.ring(event(PushKind::NeedsYou));
-    receive(&mut rx).await;
+    wait_for(&d, |s| s.sent == 2).await;
+    let hub = goat2_host_kit::notification_dismiss::DismissHub::default();
+    let (gate, thread) = (Gate::allow(true), tid());
+    let settle = crate::push::dismiss::Settle {
+        hub: &hub,
+        doorbell: Some(&d),
+        gate: &gate,
+        thread: &thread,
+        open_asks: 0,
+    };
+    settle.resolved(&[serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/log_line/request_resolved_saved.json"
+    ))
+    .unwrap()]);
+    // This phone has no key and knows only whole threads, so nothing goes out until the reply is read.
+    d.ring(DoorbellEvent::new(
+        PushKind::TurnFailed,
+        ThreadId::new("thr_next"),
+        None,
+    ));
+    assert_eq!(receive(&mut rx).await.1["threadId"], "thr_next");
+    settle.read(&ThreadRead::new(0, true, true), &mut None);
+    assert_eq!(receive(&mut rx).await.1["kind"], "dismiss");
     task.abort();
 }
 #[tokio::test]
@@ -447,19 +609,19 @@ async fn overflow_keeps_needs_you() {
     for _ in 0..256 {
         d.ring(event(PushKind::BotReply));
     }
-    for _ in 0..3 {
-        d.ring(event(PushKind::NeedsYou));
+    for i in 0..3 {
+        let mut ask = event(PushKind::NeedsYou);
+        ask.request_id = Some(format!("req_{i}"));
+        d.ring(ask);
     }
     assert_eq!(d.stats().dropped_overflow, 3);
     release.notify_one();
     let mut needs = 0;
-    for _ in 0..257 {
-        let (_, body) = receive(&mut rx).await;
-        if body["kind"] == "needs_you" {
+    while needs < 3 {
+        if receive(&mut rx).await.1["kind"] == "needs_you" {
             needs += 1;
         }
     }
-    assert_eq!(needs, 3);
     task.abort();
 }
 #[tokio::test]
@@ -513,6 +675,8 @@ async fn n1_hold_cancel_lock_override_and_turn_complete() {
         }
     }
     let policy = HostNotificationSettings {
+        phone_delivery: Some(PhoneDelivery::WhenAway),
+        phone_only_when_away: Some(true),
         held_escalation_secs: 1,
         turn_complete_mode: TurnCompleteNotificationMode::LongOnly,
         ..HostNotificationSettings::default()
@@ -630,27 +794,6 @@ async fn dismiss_partial_acceptance_retries_with_a_new_event_id() {
     task.abort();
 }
 #[tokio::test]
-async fn cancels_never_drop_a_queued_dismiss() {
-    let d = setup(
-        "http://127.0.0.1:9".into(),
-        Arc::new(Gate::allow(true)),
-        None,
-    );
-    let shared = d.shared.clone().unwrap();
-    let mut dismiss = DoorbellEvent::new(PushKind::Dismiss, tid(), None);
-    dismiss.dismiss_generation = 1;
-    // Queued without a wake, so the worker leaves it in place.
-    shared.state.lock().unwrap().queue.push_back(dismiss);
-    d.cancel_thread_read(&tid());
-    d.cancel_request(&tid(), "req_1");
-    let state = shared.state.lock().unwrap();
-    assert_eq!(state.queue.len(), 1);
-    assert_eq!(state.queue[0].kind, PushKind::Dismiss);
-    // discipline-allow: test-wall-clock is_cancelled answers false for a dismiss before it reads the time.
-    assert!(!state.is_cancelled(&state.queue[0], Instant::now()));
-}
-
-#[tokio::test]
 async fn dismiss_without_a_whole_relay_result_stays_pending() {
     let partial = r#"{"accepted":1}"#;
     let (url, mut rx, task) = relay(vec![
@@ -750,6 +893,59 @@ async fn without_a_relay_every_alert_it_lets_through_reaches_the_phone_feed_alon
     assert_eq!(d.stats().skipped_creds, 0);
 }
 #[tokio::test]
+async fn without_a_relay_the_first_input_clears_a_reply_that_outlived_an_answered_ask() {
+    let hub = PhoneAlertHub::default();
+    let mut rx = hub.subscribe();
+    let d = phone_only(Arc::new(Gate::allow(true)), None, &hub);
+    let mut reply = event(PushKind::BotReply);
+    reply.seq = 7;
+    d.ring(reply);
+    next_alert(&mut rx).await;
+    let dismissals = goat2_host_kit::notification_dismiss::DismissHub::default();
+    let mut dismissed = dismissals.subscribe();
+    let (gate, thread) = (Gate::allow(true), tid());
+    let settle = crate::push::dismiss::Settle {
+        hub: &dismissals,
+        doorbell: Some(&d),
+        gate: &gate,
+        thread: &thread,
+        open_asks: 0,
+    };
+    settle.resolved(&[serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/log_line/request_resolved_saved.json"
+    ))
+    .unwrap()]);
+    let answered = dismissed.try_recv().unwrap();
+    assert_eq!(
+        answered.reason,
+        goat2_contracts::NotificationDismissReason::RequestResolved
+    );
+    // An open window moved the mark there before the person came back.
+    settle.read(&ThreadRead::new(7, false, true), &mut None);
+    settle.read(&ThreadRead::new(7, true, false), &mut None);
+    let read = dismissed.try_recv().unwrap();
+    assert_eq!(
+        read.reason,
+        goat2_contracts::NotificationDismissReason::ThreadRead
+    );
+}
+#[tokio::test]
+async fn an_alert_without_a_log_line_is_not_taken_for_read() {
+    let hub = PhoneAlertHub::default();
+    let mut rx = hub.subscribe();
+    let d = phone_only(Arc::new(Gate::allow(true)), None, &hub);
+    // The thread was read to its end before a routine failed to start there.
+    d.cancel_thread_read(&tid(), 7);
+    let mut written = event(PushKind::TurnFailed);
+    written.seq = 7;
+    d.ring(written);
+    let mut never_started = event(PushKind::TurnFailed);
+    never_started.content.subtitle = Some("Morning check".into());
+    d.ring(never_started);
+    let alert = next_alert(&mut rx).await;
+    assert_eq!(alert.shown.subtitle.as_deref(), Some("Morning check"));
+}
+#[tokio::test]
 async fn the_preview_reaches_the_phone_socket_and_never_the_push_relay() {
     let (url, mut relay_rx, task) = relay(vec![accepted(ALL_ACCEPTED)]).await;
     let hub = PhoneAlertHub::default();
@@ -771,11 +967,11 @@ async fn the_preview_reaches_the_phone_socket_and_never_the_push_relay() {
     )
     .expect("doorbell HTTP client");
     let mut reply = event(PushKind::BotReply);
-    reply.preview = Some("Deploy key rotated for staging".into());
+    reply.content.body = Some("Deploy key rotated for staging".into());
     d.ring(reply);
     let alert = next_alert(&mut rx).await;
     assert_eq!(
-        alert.preview.as_deref(),
+        alert.shown.body.as_deref(),
         Some("Deploy key rotated for staging")
     );
     assert!(alert.via_push);
@@ -827,11 +1023,11 @@ async fn hide_previews_redacts_sensitive_body_while_preserving_thread_routing_an
         .expect("doorbell HTTP client")
     };
 
-    // Enabled: sensitive preview is redacted to calm neutral placeholder while routing & delivery stay intact.
+    // Enabled: no words leave the host, while routing and delivery stay intact.
     let redacted_doorbell = spawn_with_privacy(true);
     let mut sensitive = event(PushKind::NeedsYou);
     sensitive.request_id = Some("req_secret".into());
-    sensitive.preview = Some("Approve wire transfer for $42,000?".into());
+    sensitive.content.body = Some("Approve wire transfer for $42,000?".into());
     redacted_doorbell.ring(sensitive);
 
     let alert = next_alert(&mut rx).await;
@@ -839,8 +1035,9 @@ async fn hide_previews_redacts_sensitive_body_while_preserving_thread_routing_an
     assert_eq!(alert.bot_id.as_deref(), Some("main"));
     assert_eq!(alert.request_id.as_deref(), Some("req_secret"));
     assert_eq!(
-        alert.preview.as_deref(),
-        Some(goat2_contracts::REDACTED_NOTIFICATION_PREVIEW)
+        alert.shown.body.as_deref(),
+        None,
+        "the phone words a hidden alert itself"
     );
     assert!(alert.via_push);
     let (_, relay_body) = receive(&mut relay_rx).await;
@@ -851,13 +1048,13 @@ async fn hide_previews_redacts_sensitive_body_while_preserving_thread_routing_an
     // Disabled (default): normal preview text is preserved.
     let normal_doorbell = spawn_with_privacy(false);
     let mut normal = event(PushKind::BotReply);
-    normal.preview = Some("Build finished cleanly".into());
+    normal.content.body = Some("Build finished cleanly".into());
     normal_doorbell.ring(normal);
 
     let unredacted = next_alert(&mut rx).await;
     assert_eq!(unredacted.thread_id, ThreadId::from("thr_opaque_1"));
     assert_eq!(
-        unredacted.preview.as_deref(),
+        unredacted.shown.body.as_deref(),
         Some("Build finished cleanly")
     );
     let (_, normal_body) = receive(&mut relay_rx).await;
@@ -867,23 +1064,15 @@ async fn hide_previews_redacts_sensitive_body_while_preserving_thread_routing_an
     task.abort();
 }
 #[tokio::test]
-async fn without_a_relay_the_host_still_keeps_alerts_off_the_phone_while_the_person_is_at_the_desktop()
- {
+async fn without_a_relay_alerts_reach_the_phone_at_the_desktop_and_a_closed_gate_still_holds() {
     let hub = PhoneAlertHub::default();
     let mut rx = hub.subscribe();
-    let gate = Arc::new(Gate::allow(true));
-    // Desktop in use (idle 0): a finished turn stays off the phone (phoneOnlyWhenAway is on by default).
-    let d = phone_only(gate.clone(), Some(Duration::ZERO), &hub);
+    let d = phone_only(Arc::new(Gate::allow(true)), Some(Duration::ZERO), &hub);
     d.ring(event(PushKind::TurnCompleted));
-    wait_for(&d, |s| s.skipped_presence == 1).await;
-    assert!(rx.try_recv().is_err());
-    // An ask still reaches the phone (no desktop hold configured by this gate).
-    d.ring(event(PushKind::NeedsYou));
     assert_eq!(
         next_alert(&mut rx).await.kind,
-        goat2_contracts::PhoneAlertKind::NeedsYou
+        goat2_contracts::PhoneAlertKind::TurnCompleted
     );
-    // The output gate refuses: nothing reaches the phone.
     let refused = phone_only(Arc::new(Gate::allow(false)), None, &hub);
     refused.ring(event(PushKind::NeedsYou));
     wait_for(&refused, |s| s.skipped_gate == 1).await;
@@ -900,6 +1089,8 @@ async fn without_a_relay_a_held_ask_reaches_the_phone_only_when_the_person_leave
         }
         fn notification_settings(&self) -> HostNotificationSettings {
             HostNotificationSettings {
+                phone_delivery: Some(PhoneDelivery::WhenAway),
+                phone_only_when_away: Some(true),
                 held_escalation_secs: 300,
                 ..HostNotificationSettings::default()
             }

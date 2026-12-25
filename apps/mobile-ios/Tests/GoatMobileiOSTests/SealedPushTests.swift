@@ -113,6 +113,32 @@ final class SealedPushTests: XCTestCase {
         return c
     }
 
+    func testAPushWithoutAnEnvelopeIsSaidInThePhonesLanguage() throws {
+        let c = UNMutableNotificationContent()
+        c.title = "GOAT"; c.body = "Needs your attention"; c.threadIdentifier = "env_1:thr_1"; c.badge = 3
+        for (kind, korean, english) in [
+            ("bot_reply", "새 답장이 있어요", "New reply"), ("needs_you", "확인이 필요해요", "Needs you"),
+            ("turn_completed", "새 결과가 있어요", "New result"), ("turn_failed", "중단된 작업이 있어요", "A task stopped"),
+        ] {
+            c.userInfo = ["v": 1, "kind": kind, "eventId": "ev", "threadId": "thr_1", "environmentId": "env_1"]
+            for (language, body) in [("ko", korean), ("en", english)] {
+                let shown = SealedPushContent.unsealed(c, words: try words(language))
+                XCTAssertEqual([shown.title, shown.subtitle, shown.body], ["GOAT", "", body], kind)
+                XCTAssertEqual(shown.threadIdentifier, "env_1:thr_1")
+                XCTAssertEqual(shown.badge, 3)
+                XCTAssertEqual(shown.userInfo["threadId"] as? String, "thr_1", "a tap still opens the conversation")
+                XCTAssertEqual(shown.interruptionLevel, kind == "needs_you" ? .timeSensitive : .active)
+                XCTAssertTrue(["GOAT_UPDATE", "needs_you"].contains(shown.categoryIdentifier), "no buttons")
+            }
+            c.userInfo = ["v": 1, "kind": kind, "eventId": "ev"]
+            XCTAssertTrue(["GOAT_UPDATE", "needs_you"].contains(SealedPushContent.unsealed(c, words: try words("en")).categoryIdentifier), "\(kind) without ids")
+            let burst = SealedPushContent.unsealed(c, quietBurst: { true }, words: try words("en"))
+            XCTAssertEqual(burst.sound == nil, kind != "needs_you", kind)
+        }
+        c.userInfo = ["kind": "something_new"]
+        XCTAssertEqual(SealedPushContent.unsealed(c, words: try words("ko")).body, "Needs your attention", "an unknown kind keeps the relay's words")
+    }
+
     func testVectorsDeriveAndOpen() throws {
         let f = try fixture()
         XCTAssertEqual(f.vectors.count, 2)
@@ -249,8 +275,8 @@ final class SealedPushTests: XCTestCase {
         let e = try XCTUnwrap(SealedPushEnvelope(userInfo: info))
         let opened = try k.open(e)
         for (privacy, language, title, body) in [
-            (SealedPushPrivacy.generic, "en", "GOAT", "Needs your attention"), (.generic, "ko", "GOAT", "확인이 필요합니다"),
-            (.title, "en", "Deploy", "Needs your attention"), (.full, "en", "Deploy", "Ship build 42?"),
+            (SealedPushPrivacy.generic, "en", "GOAT", "Needs you"), (.generic, "ko", "GOAT", "확인이 필요해요"),
+            (.title, "en", "Deploy", "Needs you"), (.full, "en", "Deploy", "Ship build 42?"),
         ] {
             let c = SealedPushContent.content(for: .show(opened), original: original(info), privacy: privacy, words: try words(language))
             XCTAssertEqual([c.title, c.body], [title, body])
@@ -355,7 +381,7 @@ final class SealedPushTests: XCTestCase {
         XCTAssertEqual((info["NSExtension"] as? [String: Any])?["NSExtensionPointIdentifier"] as? String, "com.apple.usernotifications.service")
         XCTAssertTrue(GoatNativeExtensionIdentity.validateIsolation())
         let own = try catalog("Extensions/NotificationService/Localizable.xcstrings"), app = try catalog("Resources/Localizable.xcstrings")
-        XCTAssertEqual(own.count, 5)
+        XCTAssertGreaterThan(own.count, 15)
         for (key, texts) in own {
             XCTAssertEqual(texts, app[key], key)
             XCTAssertEqual(texts.count, 9, key)

@@ -120,6 +120,8 @@ type Options struct {
 	ClientsWaiting func(handshakes int)
 	// PhoneSlots, when set, is told the node-wide count of held phone slots after every change, in order (tests).
 	PhoneSlots func(total int)
+	// PhoneNow, when set, replaces time.Now for how long a phone has been silent (tests).
+	PhoneNow func() time.Time
 	// DirectListen, when set, is the address of this node's direct listener (contract "Direct listener", v1.4), for
 	// example ":47021"; "" runs none. A listener that cannot start (its port is taken) is logged once and the node
 	// runs on its relays. The CLI sets it by default (GOAT2_PEN_DIRECT; cli.DefaultDirectPort).
@@ -481,6 +483,8 @@ type live struct {
 	// the close owner.
 	inv  *serviceInvite
 	slot *phoneSlot
+	// activity tells whether the phone of a client session is still there (nil for others).
+	activity *clientActivity
 	// accountVerified marks a same-account browser client admitted via a login.Assertion in message 1
 	// (not listed in reg.clients); clientID is its derived "web-acct:<16 hex>" identifier.
 	accountVerified bool
@@ -665,6 +669,14 @@ func (d *Daemon) relayURL() string {
 }
 
 func (d *Daemon) now() time.Time { return d.opt.Now() }
+
+// phoneNow is the monotonic clock of phones' silence (activity.go).
+func (d *Daemon) phoneNow() time.Time {
+	if d.opt.PhoneNow != nil {
+		return d.opt.PhoneNow()
+	}
+	return time.Now()
+}
 
 // Run serves until ctx ends, the daemon is stopped, or the node leaves.
 func (d *Daemon) Run(ctx context.Context) error {

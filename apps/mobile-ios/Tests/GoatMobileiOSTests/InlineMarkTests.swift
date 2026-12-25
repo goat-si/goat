@@ -368,7 +368,6 @@ final class InlineMarkTests: XCTestCase {
 
     func testPreviewsAndSpeechReadCleanText() {
         let source = ":mark[careful]{rank=1} now"
-        XCTAssertEqual(HostPhoneAlertEvent.sanitizePreviewLine(source), "careful now")
         XCTAssertEqual(ThreadRemoteReportsParser.previewText(for: source), "careful now")
         XCTAssertEqual(ThreadReadAloud.spokenText(source), "careful now")
         XCTAssertEqual(subagentCardDetail(source), "careful now")

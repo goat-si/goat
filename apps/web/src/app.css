@@ -773,7 +773,13 @@ html:is([data-platform="win32"], [data-platform="linux"]) :is([data-slot="kbd"],
 [data-host-shell] { height: 100%; display: flex; flex-direction: column; }
 [data-host-app] { flex: 1; min-height: 0; }
 /* The account is not confirmed yet after a host restart (host/OwnerPending.tsx): one quiet line above the app. */
-[data-owner-pending] { margin: 0; padding: 6px 80px; border-bottom: var(--hairline-width) solid var(--border-subtle); color: var(--fg-muted); font-size: 12px; line-height: 17px; text-align: center; }
+[data-owner-pending] {
+  margin: 0;
+  /* At the window's top edge: clear of the native buttons, the traffic lights (from OwnerPending.tsx, they do not zoom) or
+     the captions of Windows and Linux. */
+  padding: 6px max(80px, calc(var(--workspace-native-controls-right-inset) + 12px)) 6px max(80px, var(--owner-pending-left, 0px), calc(var(--workspace-native-controls-left-inset) + 12px));
+  border-bottom: var(--hairline-width) solid var(--border-subtle); color: var(--fg-muted); font-size: 12px; line-height: 17px; text-align: center;
+}
 [data-frame] { width: 100vw !important; height: 100vh !important; }
 [data-host-app] [data-frame] { height: 100% !important; }
 [data-frame] > div { width: 100% !important; height: 100% !important; }
@@ -802,6 +808,7 @@ html[data-reduced-motion="true"] { --goat-tree-loading: none; }
 
 /* Desktop shell (hiddenInset): the top bar moves the window; controls stay clickable. */
 [data-desktop] [data-topbar],
+html[data-desktop-client] [data-owner-pending],
 [data-desktop] [data-topbar-left-drag] { -webkit-app-region: drag; }
 /* Electron 44 inherits app-region (GOAT 1 index.css:2150-2158): reset direct children in @layer base so
    they do not add drag rectangles over fixed controls while explicit drag/no-drag utilities still win. */

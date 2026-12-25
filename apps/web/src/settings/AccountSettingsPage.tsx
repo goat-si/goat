@@ -758,7 +758,7 @@ export function AccountSettingsMain({
                 <button
                   type="button"
                   data-account-open-machines=""
-                  onClick={onOpenMachines ?? onOpenFleetControlCenter}
+                  onClick={onOpenFleetControlCenter ?? onOpenMachines}
                   style={SECONDARY_BUTTON}
                 >
                   {webT("settings.account.openFleetLink")}

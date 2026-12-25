@@ -212,7 +212,8 @@ export function SwitchNotice({ notice }: { readonly notice: MediaStudioSwitchNot
 /** What a gallery tile offers on hover or focus: save and download on top, reference, edit and delete at the bottom. */
 export function TileActions({ item, actions, hostedTooLarge }: { readonly item: MediaLibraryItem; readonly actions: MediaGalleryActions; readonly hostedTooLarge: boolean }) {
   const t = useWebT();
-  const [confirm, setConfirm] = useState(false);
+  // The question opens on its safe answer, so Enter twice deletes nothing; "back" returns the focus to Delete.
+  const [asking, setAsking] = useState<"no" | "yes" | "back">("no");
   const saveLabel = item.saved ? t("mediaGen.action.unsave") : t("mediaGen.action.save");
   return (
     <div className="ms-tile-veil">
@@ -252,13 +253,18 @@ export function TileActions({ item, actions, hostedTooLarge }: { readonly item: 
             </HintButton>
           </>
         )}
-        {confirm ? (
-          <button type="button" className="ms-chip-btn" data-media-action="delete-confirm" onClick={() => actions.onDelete(item)} onBlur={() => setConfirm(false)} autoFocus>
-            <TrashIcon className="size-3.5" />
-            <span className="ms-chip-label">{t("mediaGen.action.deleteConfirm")}</span>
-          </button>
+        {asking === "yes" ? (
+          <span style={{ display: "contents" }} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setAsking((now) => (now === "yes" ? "no" : now)); }}>
+            <button type="button" className="ms-chip-btn" data-media-action="delete-confirm" onClick={() => actions.onDelete(item)}>
+              <TrashIcon className="size-3.5" />
+              <span className="ms-chip-label">{t("mediaGen.action.deleteConfirm")}</span>
+            </button>
+            <button type="button" className="ms-chip-btn" data-media-action="delete-cancel" onClick={() => setAsking("back")} autoFocus>
+              <span className="ms-chip-label">{t("mediaGen.pending.cancel")}</span>
+            </button>
+          </span>
         ) : (
-          <HintButton type="button" className="ms-chip-btn" aria-label={t("mediaGen.action.delete")} hint={t("mediaGen.action.delete")} data-media-action="delete" onClick={() => setConfirm(true)}>
+          <HintButton type="button" className="ms-chip-btn" aria-label={t("mediaGen.action.delete")} hint={t("mediaGen.action.delete")} data-media-action="delete" autoFocus={asking === "back"} onClick={() => setAsking("yes")}>
             <TrashIcon className="size-3.5" />
           </HintButton>
         )}

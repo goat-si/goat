@@ -445,14 +445,16 @@ class Beta22HostRebootReconnectTest {
     @Test
     fun reconnectingADeadLinkClosesItSoTheNextRetriesAreNotBlocked() = phoneTest { phone ->
         val dead = phone.connect()
+        phone.bridge.answersLinkQuestions = false
         phone.client.reconnectActiveHost()
         runCurrent()
-        assertTrue(phone.bridge.closedSocketIds.any { it.first == dead })
+        assertFalse("It stays until the new one is open", phone.bridge.closedSocketIds.any { it.first == dead })
         val dials = phone.dials()
         phone.close(HUB, phone.lastSocket(), 1006)
-        assertFalse(phone.isOnline())
         advanceTimeBy(5_000L)
         runCurrent()
+        assertTrue("It gave no answer", phone.bridge.closedSocketIds.any { it.first == dead })
+        assertFalse(phone.isOnline())
         assertTrue("a failed reconnect is retried", phone.dials() > dials)
     }
 

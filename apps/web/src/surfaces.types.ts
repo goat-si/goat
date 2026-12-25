@@ -52,6 +52,7 @@ export declare const V1AppRootOverlay: ComponentType<{ readonly children?: React
 export declare const DesktopRestartCoordinator: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore }>;
 export declare const RestartActiveWorkDialog: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore }>;
 export declare const RestartProgressOverlay: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore; readonly nowMs?: () => number }>;
+export declare const UpdateReadyBanner: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore; readonly nowMs?: () => number }>;
 export declare const UpdateRecoveryBanner: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore; readonly nowMs?: () => number }>;
 export declare function showUpdateAppliedToast(applied: import("./env.d.ts").AppliedDesktopUpdateInfo, onWhatsChanged?: () => void): void;
 /** Asks through the mounted themed ConfirmDialogHost, falling back to window.confirm when none is mounted. */
