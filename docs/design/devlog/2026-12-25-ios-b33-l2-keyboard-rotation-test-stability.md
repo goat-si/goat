@@ -83,7 +83,7 @@ one test and this entry.
   Testing passed. The run before it had one failure, `Build23StorageMediaCacheTests.testStorageMeasuresAndClearsCacheFilesButKeepsStagedAttachments`, which
   measures a folder that other test processes on the Mac write to. It passed 20 of 20 alone.
 - Simulator, the fixed suites on the final code: 54 tests, 9 skipped, 0 failures.
-- Simulator, 118 classes around the composer, terminal, question card and bot face: 1,240 tests, 14 skipped, 2 failures, both in `Build30ComposerQuietTests`
+- Simulator, 117 classes around the composer, terminal, question card and bot face: 1,240 tests, 14 skipped, 2 failures, both in `Build30ComposerQuietTests`
   (Open Gaps).
 - `check-native-mobile-ratchets.ts --ios` and `check-discipline.ts`: 0 findings.
 - Independent review, Claude Opus 5.6, high, reading only, one round on 11ef05e236: PASS, 0 P0, 0 P1, 2 P2, 5 P3. One P2 is fixed by the new gap test, the other is
@@ -97,9 +97,9 @@ NOT RUN: Light and Dark evidence for a pull request.
 
 - **iPad, floating or split keyboard.** The rule wants a keyboard that reaches the bottom edge. If iPadOS posts a show for a floating one, the terminal shows no
   key bar for it any more. Not known, and to be tried once on an iPad.
-- **`Build30ComposerQuietTests` fails on the base too**, when other suites run first: 5 of 6 runs of the base and 2 of 6 of this branch, always with
+- **`Build30ComposerQuietTests` fails on the base too**, when other suites run first: 5 of 7 runs of the base and 4 of 8 of this branch, mostly with
   60 updates of the editor for 15. Alone it passed 12 of 12 on both. Lane 4 of Build 32 saw the same. The cause is not known.
-- `Build22NewTaskAndAttachmentsTests.testAShareOpenedWithoutAProjectGetsOneOnTheNextLaunch` failed in 1 of 9 Simulator runs of this branch, at a load above 90, and
+- `Build22NewTaskAndAttachmentsTests.testAShareOpenedWithoutAProjectGetsOneOnTheNextLaunch` failed in 1 of 8 Simulator runs of this branch, at a load above 90, and
   in none of 7 of the base. Not looked into.
 - After a draft is set from outside, the composer does not know the caret until the person taps or types, as before. Dictation in New Task could put its words
   at the start of a restored draft. Found by reading in the review.
