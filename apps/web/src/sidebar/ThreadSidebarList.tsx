@@ -81,9 +81,7 @@ import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SEC
 import { useWebT } from "../i18n/index.ts";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
 import { CloudSessionsSlot } from "../cloud-agents/CloudSlots.tsx";
-import { ExternalJobRow } from "../external-jobs/ExternalJobRow.tsx";
-import { PastExternalJobs } from "../external-jobs/PastExternalJobs.tsx";
-import { openJobMenu } from "../external-jobs/jobActions.ts";
+import { jobsCode } from "../external-jobs/jobsCode.ts";
 import { jobCardId } from "../external-jobs/model.ts";
 import { SidebarEmptyList } from "./SidebarEmptyList.tsx";
 import "./sidebar.css";
@@ -513,7 +511,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const card = cardByKey.get(key);
     if (!card) return;
     const job = jobs.active.find((entry) => jobCardId(entry.id) === card.id);
-    if (job) return hostClient ? void openJobMenu({ client: hostClient, job, position, open: () => props.onOpenJob?.(job.id) }) : undefined;
+    if (job) return hostClient ? void jobsCode()?.openJobMenu({ client: hostClient, job, position, open: () => props.onOpenJob?.(job.id) }) : undefined;
     openSidebarThreadMenu({
       card, position, fromSearch: from === true, isActiveThread: key === selectedKey, threadsBelow: hasThreadsBelow(card, cards), projectGroups, scopeKeys: search.scopeKeys,
       setScopeKeys: setThreadSidebarScopeKeys, hostClient, forkingRef,
@@ -548,6 +546,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const handleCancelRename = () => setRenaming(null);
   const providerEntries = providerEntriesOf(props.providers);
 
+  const PastJobs = jobsCode()?.PastExternalJobs;
   const { control, more } = useLaunchControls(summaries, groups, remaining);
   const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string, parentVariant?: "card" | "slim", depth = 0): ReactNode => {
     const rowVariant = resolveSidebarRowVariant(section, parentVariant, rowLayout);
@@ -556,9 +555,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const card = cardByKey.get(key);
     if (card === undefined) return null;
     const job = jobs.active.find((entry) => jobCardId(entry.id) === card.id);
-    if (job) {
+    const jobUi = jobsCode();
+    if (job && jobUi) {
       return (
-        <ExternalJobRow key={key} client={hostClient} job={job} thread={thread} card={card} rowKey={key} projectName={rowProject(thread, card).projectDisplayName || job.repo?.split("/").pop() || null}
+        <jobUi.ExternalJobRow key={key} client={hostClient} job={job} thread={thread} card={card} rowKey={key} projectName={rowProject(thread, card).projectDisplayName || job.repo?.split("/").pop() || null}
           active={props.openJobId === job.id} slim={rowVariant === "slim"} detailLine={detailLine} navigationParent={parentKey} childAttention={childAttentionOf(key)}
           expanded={groups.isExpanded(key)} launchGroup={control(key, depth, virtualized ? undefined : (child) => renderRow(child, foldedSectionOf(child), key, rowVariant, depth + 1))}
           onOpen={() => props.onOpenJob?.(job.id)} onMenu={(position) => openMenu(key, position)} />
@@ -986,7 +986,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         </div>
       )}
     </DndContext>
-    {isSearching || archivedOnly ? null : <><PastExternalJobs client={hostClient} openJobId={props.openJobId ?? null} onOpenJob={(id) => props.onOpenJob?.(id)} /><CloudSessionsSlot client={hostClient} /></>}
+    {isSearching || archivedOnly ? null : <>{PastJobs ? <PastJobs client={hostClient} openJobId={props.openJobId ?? null} onOpenJob={(id) => props.onOpenJob?.(id)} /> : null}<CloudSessionsSlot client={hostClient} /></>}
     {isSearching || isGroupedNonActivity || archivedOnly ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}
     {/* v1's Custom snooze dialog, mounted once for every sidebar row's context menu. */}
     <CustomSnoozeDialogHost />

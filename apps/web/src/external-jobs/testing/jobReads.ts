@@ -1,6 +1,6 @@
 // The socket side of a job read, for tests: answers each frame as the host does, by its reqId.
 import type { ClientFrame } from "@goat2/contracts-rs";
-import type { JobsClient } from "../jobContract.ts";
+import type { JobsClient } from "../jobRequests.ts";
 
 type JobRead = Extract<ClientFrame, { type: "external_job_list" | "external_job_detail" }>;
 /** A sent read with the fields of both kinds. */

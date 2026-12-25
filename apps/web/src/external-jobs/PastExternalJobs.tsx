@@ -6,18 +6,16 @@ import { ROW_ACTIVE, ROW_FRAME, ROW_IDLE, ROW_SLIM, ROW_SLIM_RADIUS } from "../s
 import "../i18n/groups/externalJobs.ts";
 import { useWebT } from "../i18n/index.ts";
 import { cn } from "../lib/utils.ts";
-import type { openJobMenu } from "./jobActions.ts";
+import { openJobMenu } from "./jobActions.ts";
 import { JobClientIcon } from "./JobClientIcon.tsx";
-import { loadJobList, useJobList, useJobs, type JobListKind, type JobsHost } from "./jobsStore.ts";
+import { loadJobList, useJobList, type JobListKind } from "./jobLists.ts";
+import { useJobs, type JobsHost } from "./jobsStore.ts";
 
 const LINE = "flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-(--radius-control) px-2 text-left font-medium text-sidebar-muted-foreground text-xs outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default";
 
-/** The menu loads when it is first asked for. */
-const showJobMenu = async (input: Parameters<typeof openJobMenu>[0]) => (await import("./jobActions.ts")).openJobMenu(input);
+export interface PastExternalJobsProps { readonly client: JobsHost | null; readonly openJobId: string | null; readonly onOpenJob: (jobId: string) => void }
 
-interface Props { readonly client: JobsHost | null; readonly openJobId: string | null; readonly onOpenJob: (jobId: string) => void }
-
-export function PastExternalJobs(props: Props) {
+export function PastExternalJobs(props: PastExternalJobsProps) {
   const { client } = props;
   const { pastCount, archivedCount } = useJobs(client);
   const [pastOpen, setPastOpen] = useState(false);
@@ -31,7 +29,7 @@ export function PastExternalJobs(props: Props) {
   );
 }
 
-function Fold({ client, openJobId, onOpenJob, kind, count, open, nested = false, onOpenChange }: Props & { readonly nested?: boolean; readonly client: JobsHost; readonly kind: JobListKind; readonly count: number; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
+function Fold({ client, openJobId, onOpenJob, kind, count, open, nested = false, onOpenChange }: PastExternalJobsProps & { readonly nested?: boolean; readonly client: JobsHost; readonly kind: JobListKind; readonly count: number; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
   const t = useWebT();
   const pages = useJobList(client, kind, open);
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
@@ -48,7 +46,7 @@ function Fold({ client, openJobId, onOpenJob, kind, count, open, nested = false,
               <button type="button" data-past-external-job={job.id} aria-current={openJobId === job.id ? "page" : undefined} onClick={() => onOpenJob(job.id)}
                 onContextMenu={(event) => {
                   event.preventDefault();
-                  void showJobMenu({ client, job, position: { x: event.clientX, y: event.clientY }, open: () => onOpenJob(job.id) });
+                  void openJobMenu({ client, job, position: { x: event.clientX, y: event.clientY }, open: () => onOpenJob(job.id) });
                 }}
                 className={cn(ROW_FRAME, ROW_SLIM, ROW_SLIM_RADIUS, openJobId === job.id ? ROW_ACTIVE : ROW_IDLE)}>
                 <JobClientIcon client={job.client} className="size-4 shrink-0 opacity-60" />

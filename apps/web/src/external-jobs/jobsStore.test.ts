@@ -1,8 +1,10 @@
-import { expect, test, vi } from "vitest";
+import { beforeAll, expect, test, vi } from "vitest";
 import type { ClientFrame, ExternalJob, HostFrame, ThreadCard } from "@goat2/contracts-rs";
 import { activeJob, loadMoreThreads, useJobThreads } from "./jobsStore.ts";
 import { readsAnswered, type SentFrame } from "./testing/jobReads.ts";
 import * as store from "./jobsStore.ts";
+import * as lists from "./jobLists.ts";
+import { loadJobsCode } from "./jobsCode.ts";
 import { wireJob } from "../host/fakeExternalJobs.ts";
 import { createElement } from "react";
 import { act } from "react";
@@ -11,6 +13,8 @@ import { JSDOM } from "jsdom";
 
 const wire = (jobId: string, doneThreads = 60) => wireJob(jobId, { totalThreads: doneThreads + 1, runningThreads: 1, doneThreads });
 const cards = (from: number, count: number) => Array.from({ length: count }, (_, i) => ({ id: "t" + (from + i) }) as ThreadCard);
+
+beforeAll(async () => { await loadJobsCode(); });
 
 function host() {
   const sent: ClientFrame[] = [];
@@ -192,7 +196,7 @@ test("between two connections nothing is read, and a new host that serves no job
   h.status(null);
   h.reopen();
   const view = await mount(h, "j1");
-  await view.act(async () => { await store.loadJob(h.client, "j1"); await store.loadJobList(h.client, "past", false); });
+  await view.act(async () => { await store.loadJob(h.client, "j1"); await lists.loadJobList(h.client, "past", false); });
   expect(h.commands).toEqual([]);
   expect(view.shown()).toMatchObject({ loading: false, error: "Not connected to the host." });
   await view.act(() => h.status({ launchPages: true }));
@@ -204,12 +208,12 @@ test("an open list of finished jobs is read again as far as it was open, and onl
   const h = host();
   const dom = new JSDOM("<div id=root></div>");
   vi.stubGlobal("window", dom.window); vi.stubGlobal("document", dom.window.document); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  let shown: { past: store.JobList; archived: store.JobList } | null = null;
-  function View({ archived }: { readonly archived: boolean }) { store.useJobs(h.client); shown = { past: store.useJobList(h.client, "past", true), archived: store.useJobList(h.client, "archived", archived) }; return null; }
+  let shown: { past: lists.JobList; archived: lists.JobList } | null = null;
+  function View({ archived }: { readonly archived: boolean }) { store.useJobs(h.client); shown = { past: lists.useJobList(h.client, "past", true), archived: lists.useJobList(h.client, "archived", archived) }; return null; }
   const root = createRoot(dom.window.document.getElementById("root")!);
   await act(async () => root.render(createElement(View, { archived: false })));
   await act(async () => { h.status({ externalJobs: true }); h.jobs([]); });
-  await act(async () => store.loadJobList(h.client, "past", true));
+  await act(async () => lists.loadJobList(h.client, "past", true));
   expect(shown!.past.jobs.map((job) => job.id)).toEqual(["past1", "past2"]);
   expect(h.commands.some((frame) => frame.state === "archived")).toBe(false);
   await act(async () => root.render(createElement(View, { archived: true })));

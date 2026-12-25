@@ -3,7 +3,7 @@
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { withJobSummaries } from "../external-jobs/jobSummaries.ts";
+import { jobsCode } from "../external-jobs/jobsCode.ts";
 import { loadMoreThreads, useAllJobThreads, useJobs } from "../external-jobs/jobsStore.ts";
 import { jobIdOfCard } from "../external-jobs/model.ts";
 import type { HostClient } from "../host/client.ts";
@@ -24,7 +24,7 @@ export function useSidebarLaunchGroups({ client, fold, launchSummaryByParentKey,
 }) {
   const jobs = useJobs(client);
   const jobThreads = useAllJobThreads(client);
-  const summaries = withJobSummaries(launchSummaryByParentKey, fold.childrenByParentKey, jobs, keyOfCard);
+  const summaries = jobsCode()?.withJobSummaries(launchSummaryByParentKey, fold.childrenByParentKey, jobs, keyOfCard) ?? launchSummaryByParentKey;
   const jobIdOfKey = (key: string) => jobIdOfCard(cardByKey.get(key)?.id ?? "");
   /** Threads of a group that are not here yet. A job says whether there is a next page, so a thread that has its own row never leaves one over. */
   const remaining = (key: string): number => {

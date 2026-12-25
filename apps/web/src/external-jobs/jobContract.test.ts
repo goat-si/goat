@@ -2,7 +2,8 @@ import { expect, test, vi } from "vitest";
 import type { ClientFrame, ExternalJob, HostFrame } from "@goat2/contracts-rs";
 import { wireJob } from "../host/fakeExternalJobs.ts";
 import { readsAnswered } from "./testing/jobReads.ts";
-import { actOnJob, JobFeed, readCompleted, readJob, readJobList } from "./jobContract.ts";
+import { JobFeed } from "./jobContract.ts";
+import { actOnJob, readCompleted, readJob, readJobList } from "./jobRequests.ts";
 
 const wire = (jobId: string, more: Partial<ExternalJob> = {}) => wireJob(jobId, { totalThreads: 4, runningThreads: 1, needsYouThreads: 1, doneThreads: 2, failedThreads: 1, ...more });
 const answering = (answer: object) => {

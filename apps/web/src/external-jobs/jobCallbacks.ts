@@ -1,6 +1,7 @@
 // Every callback of the thread sidebar passes here, so a job's row can reach no thread command: opening it opens the job, reading it
 // marks the job read in one call, and anything else a thread could do is dropped.
 import type { ThreadSidebarListProps } from "../sidebar/ThreadSidebarList.tsx";
+import { markJobRead } from "./jobActions.ts";
 import type { JobsHost } from "./jobsStore.ts";
 import { jobIdOfCard } from "./model.ts";
 
@@ -24,7 +25,6 @@ export function jobCallbacks(client: JobsHost, props: Callbacks): Omit<Callbacks
       if (jobKeys.length === 0) return props.onMarkThreadsRead(keys);
       const failed = new Set<string>();
       const readJobs = async () => {
-        const { markJobRead } = await import("./jobActions.ts");
         await Promise.all(jobKeys.map(async (key) => { if (!(await markJobRead(client, jobIdOfCard(key) ?? ""))) failed.add(key); }));
       };
       const [threads] = await Promise.all([props.onMarkThreadsRead(keys.filter((key) => jobIdOfCard(key) === null)), readJobs()]);

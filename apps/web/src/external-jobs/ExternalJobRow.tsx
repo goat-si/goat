@@ -15,7 +15,7 @@ import { JobClientIcon } from "./JobClientIcon.tsx";
 import { loadJob, useJobThreads, type JobsHost } from "./jobsStore.ts";
 import type { ExternalJob } from "./model.ts";
 
-interface Props {
+export interface ExternalJobRowProps {
   readonly client: JobsHost | null;
   readonly job: ExternalJob;
   readonly thread: EnvironmentThreadShell;
@@ -47,7 +47,7 @@ function FirstThreads({ client, jobId }: { readonly client: JobsHost; readonly j
   );
 }
 
-export function ExternalJobRow(props: Props) {
+export function ExternalJobRow(props: ExternalJobRowProps) {
   const t = useWebT();
   const { job, active, slim } = props;
   const origin = [props.projectName, job.client.label].filter(Boolean).join(" · ");

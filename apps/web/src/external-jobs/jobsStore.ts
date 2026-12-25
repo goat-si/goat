@@ -7,7 +7,8 @@ import { clientStore } from "../cloud-agents/clientStore.ts";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
-import { JobFeed, readCompleted, readJob, readJobList, type JobDetail } from "./jobContract.ts";
+import { JobFeed, type JobDetail } from "./jobContract.ts";
+import { jobsCode, loadJobsCode } from "./jobsCode.ts";
 import { NO_JOBS, type ExternalJob, type JobsState } from "./model.ts";
 
 export type JobsHost = Pick<HostClient, "command" | "answerPort" | "commandTimeoutMs" | "joinFeed" | "watchHostStatus" | "lookupProjectCards" | "getSnapshot" | "subscribe">;
@@ -37,64 +38,50 @@ const dues = new WeakMap<object, Set<string>>();
 const feeds = new WeakMap<object, JobFeed>();
 /** Clients whose present connection has said that its host serves jobs. A new connection can reach an older host. */
 const ready = new WeakSet<object>();
-const answers = (client: object) => ready.has(client);
+export const answers = (client: object) => ready.has(client);
 
 const dueOf = (client: object) => {
   const known = dues.get(client) ?? new Set<string>();
   dues.set(client, known);
   return known;
 };
-/** Finished jobs as far as they are loaded. */
-export interface JobList { readonly jobs: ReadonlyArray<ExternalJob>; readonly next: string | null; readonly loading: boolean; readonly error: string | null;
-  /** What failed was the page after the loaded ones, so trying again asks for that one. */
-  readonly failedMore: boolean }
-export type JobListKind = "past" | "archived";
-const NO_LIST: JobList = { jobs: [], next: null, loading: false, error: null, failedMore: false };
-const jobList = () => ({
-  store: clientStore<JobList>(NO_LIST),
-  /** How many open lists show it. */
-  views: new WeakMap<object, number>(),
-  /** Counts first-page reads, so an answer that a newer one replaced is dropped. */
-  reads: new WeakMap<object, number>(),
-  /** One subscribe function per client, so a render does not subscribe again. */
-  subscriptions: new WeakMap<object, (listener: () => void) => () => void>(),
-});
-const lists = { past: jobList(), archived: jobList() };
+/** What the open lists of finished jobs (jobLists.ts) hear. changed: as in onJobs. */
+export interface JobsChange { readonly before: JobsState; readonly now: JobsState; readonly changed: ReadonlyArray<string> | null }
+const listeners = new WeakMap<object, Set<(change: JobsChange) => void>>();
+export function onJobsChange(client: object, listener: (change: JobsChange) => void): () => void {
+  const known = listeners.get(client) ?? new Set();
+  listeners.set(client, known.add(listener));
+  return () => { known.delete(listener); };
+}
 
 const watchedOf = (client: object) => {
   const known = watched.get(client) ?? new Map<string, number>();
   watched.set(client, known);
   return known;
 };
-const threadsOf = (client: object, jobId: string) => threads.read(client).get(jobId) ?? NOT_LOADED;
-const put = (client: object, jobId: string, change: Partial<JobThreads>) =>
+export const threadsOf = (client: object, jobId: string) => threads.read(client).get(jobId) ?? NOT_LOADED;
+export const put = (client: object, jobId: string, change: Partial<JobThreads>) =>
   threads.write(client, new Map(threads.read(client)).set(jobId, { ...threadsOf(client, jobId), ...change }));
-const keyOf = (card: ThreadCard) => threadKey(card.id, card.machine);
+export const keyOf = (card: ThreadCard) => threadKey(card.id, card.machine);
 
 /** The host leaves a job's quiet threads out of what it sends, and everything that opens, lists or marks a thread reads its card from
  * the client. While the client's own card read runs, cards may still drop: they are asked for when it ends (restoreCards). */
-async function keepCards(client: JobsHost, keys: ReadonlyArray<string>): Promise<boolean> {
+export async function keepCards(client: JobsHost, keys: ReadonlyArray<string>): Promise<boolean> {
   return !cardsSettled(client.getSnapshot().state) || client.lookupProjectCards(keys).catch(() => false);
 }
-const notConnected = () => localizeHostError("Not connected to the host.");
-const noAnswer = () => localizeHostError("The host did not answer.");
-const cardKeysOf = ({ detail, completed }: Pick<JobThreads, "detail" | "completed">): string[] => [
+export const notConnected = () => localizeHostError("Not connected to the host.");
+export const noAnswer = () => localizeHostError("The host did not answer.");
+export const cardKeysOf = ({ detail, completed }: Pick<JobThreads, "detail" | "completed">): string[] => [
   ...[...(detail?.active ?? []), ...completed].map(keyOf),
   // A pull request opens in its thread's folder, also when that thread is on a later page.
   ...(detail?.pullRequests ?? []).map(({ threadId, machine }) => threadKey(threadId, machine)),
 ];
 
-async function readFirstPage(client: JobsHost, jobId: string): Promise<void> {
-  const answer = await readJob(client, jobId);
-  if (!answer.ok) return put(client, jobId, { error: answer.message, missing: answer.missing, again: true });
-  const detail = answer.value;
-  const before = threadsOf(client, jobId);
-  const fresh = new Set([...detail.active, ...detail.threads].map(keyOf));
-  // Pages a person already opened stay open, unless so many threads finished since that the new page no longer meets them.
-  const paged = before.completed.length > detail.threads.length && before.completed.some((card) => fresh.has(keyOf(card)));
-  const completed = paged ? [...detail.threads, ...before.completed.filter((card) => !fresh.has(keyOf(card)))] : detail.threads;
-  const kept = await keepCards(client, cardKeysOf({ detail, completed }));
-  put(client, jobId, { detail, completed, next: paged ? before.next : detail.next, error: kept ? null : noAnswer(), again: !kept, missing: false });
+/** Reads one page of a job. An open job can be asked for before the host has sent any, so the code may still be on its way. */
+async function readPage(client: JobsHost, jobId: string, next: string | null): Promise<void> {
+  const pages = await loadJobsCode().catch(() => null);
+  if (!pages) return put(client, jobId, { error: noAnswer(), again: next === null });
+  return next === null ? pages.readFirstPage(client, jobId) : pages.readNextPage(client, jobId, next);
 }
 
 /** Reads the job again. What is shown stays until the answer is here, and a change during a read starts one more while a view shows
@@ -106,7 +93,7 @@ export async function loadJob(client: JobsHost, jobId: string): Promise<void> {
   if (!answers(client)) return put(client, jobId, { error: notConnected() });
   put(client, jobId, { loading: true, error: null });
   while (due.delete(jobId)) {
-    await readFirstPage(client, jobId);
+    await readPage(client, jobId, null);
     if (!watchedOf(client).has(jobId)) break;
   }
   put(client, jobId, { loading: false });
@@ -118,13 +105,7 @@ export async function loadMoreThreads(client: JobsHost, jobId: string): Promise<
   if (next === null || loading) return;
   if (!answers(client)) return put(client, jobId, { error: notConnected() });
   put(client, jobId, { loading: true, error: null });
-  const answer = await readCompleted(client, jobId, next);
-  if (answer.ok) {
-    const kept = await keepCards(client, answer.value.threads.map(keyOf));
-    const { completed } = threadsOf(client, jobId);
-    const known = new Set(completed.map(keyOf));
-    put(client, jobId, { completed: [...completed, ...answer.value.threads.filter((card) => !known.has(keyOf(card)))], next: answer.value.next, error: kept ? null : noAnswer(), again: !kept });
-  } else put(client, jobId, { error: answer.message });
+  await readPage(client, jobId, next);
   put(client, jobId, { loading: false });
   if (dueOf(client).has(jobId) && watchedOf(client).has(jobId)) await loadJob(client, jobId);
 }
@@ -140,64 +121,30 @@ function restoreCards(client: JobsHost) {
   }
 }
 
-/** more: the page after the loaded ones; else the list from its start, as far as it was open. What is shown stays until it is here. */
-export async function loadJobList(client: JobsHost, kind: JobListKind, more: boolean): Promise<void> {
-  const { store, reads } = lists[kind];
-  const before = store.read(client);
-  if (!answers(client)) return store.write(client, { ...before, loading: false, error: notConnected(), failedMore: more });
-  if (more && before.loading) return;
-  const read = (reads.get(client) ?? 0) + 1;
-  reads.set(client, read);
-  store.write(client, { ...before, loading: true, error: null });
-  let found: ReadonlyArray<ExternalJob> = more ? before.jobs : [];
-  let next = more ? before.next : null;
-  do {
-    const answer = await readJobList(client, kind, next);
-    if (reads.get(client) !== read) return;
-    if (!answer.ok) return store.write(client, { ...store.read(client), loading: false, error: answer.message, failedMore: more });
-    const ids = new Set(found.map((job) => job.id));
-    found = [...found, ...answer.value.jobs.filter((job) => !ids.has(job.id))];
-    next = answer.value.next;
-  } while (!more && next !== null && found.length < before.jobs.length);
-  store.write(client, { jobs: found, next, loading: false, error: null, failedMore: false });
-}
-
-function watchList(client: JobsHost, kind: JobListKind, listener: () => void) {
-  const { store, views } = lists[kind];
-  const stop = store.subscribe(client, listener);
-  views.set(client, (views.get(client) ?? 0) + 1);
-  void loadJobList(client, kind, false);
-  return () => { stop(); views.set(client, (views.get(client) ?? 1) - 1); };
-}
-
-/** One list of finished jobs while it is open: read on opening, and again when it changes. Closed, nothing is read. */
-export function useJobList(client: JobsHost | null, kind: JobListKind, open: boolean): JobList {
-  return useSyncExternalStore(openList(client, kind, open), () => lists[kind].store.read(client), () => NO_LIST);
-}
-const never = () => () => {};
-function openList(client: JobsHost | null, kind: JobListKind, open: boolean) {
-  if (!client || !open) return never;
-  const { subscriptions } = lists[kind];
-  const known = subscriptions.get(client) ?? ((listener: () => void) => watchList(client, kind, listener));
-  subscriptions.set(client, known);
-  return known;
-}
-
 /** changed: null after a new subscription, when anything may have changed. A job that no view shows is read when one does. */
 function onJobs(client: JobsHost, state: JobsState, changed: ReadonlyArray<string> | null) {
   const before = jobs.read(client);
-  const working = new Set(state.active.map((job) => job.id));
   jobs.write(client, state);
-  for (const [kind, moved] of [["past", state.pastCount !== before.pastCount], ["archived", state.archivedCount !== before.archivedCount]] as const) {
-    if ((lists[kind].views.get(client) ?? 0) > 0 && (changed === null || moved || changed.some((id) => !working.has(id)))) void loadJobList(client, kind, false);
-  }
+  for (const listener of listeners.get(client) ?? []) listener({ before, now: state, changed });
   for (const jobId of changed ?? threads.read(client).keys()) if (threads.read(client).has(jobId)) dueOf(client).add(jobId);
   for (const jobId of watchedOf(client).keys()) if (changed === null || changed.includes(jobId)) void loadJob(client, jobId);
 }
 
+/** The newest jobs of a host while the code that shows them loads. */
+const arriving = new WeakMap<object, JobsState>();
+/** No job is known here before its code is. After a load that failed the next frame tries again, and a reconnect brings one. */
+function receiveJobs(client: JobsHost, state: JobsState, changed: ReadonlyArray<string> | null) {
+  if (jobsCode()) return onJobs(client, state, changed);
+  const waits = arriving.has(client);
+  arriving.set(client, state);
+  if (waits) return;
+  const show = () => { const latest = arriving.get(client); arriving.delete(client); if (latest) onJobs(client, latest, null); };
+  loadJobsCode().then(show, () => arriving.delete(client));
+}
+
 function start(client: JobsHost) {
   if (feeds.has(client)) return;
-  const feed = client.joinFeed((send, nextSubId) => new JobFeed(send, nextSubId, (state, changed) => onJobs(client, state, changed)));
+  const feed = client.joinFeed((send, nextSubId) => new JobFeed(send, nextSubId, (state, changed) => receiveJobs(client, state, changed)));
   feeds.set(client, feed);
   client.watchHostStatus((status) => {
     // Between two connections there is no status: what was known stays, and nothing is asked until the host answers again.
@@ -206,7 +153,7 @@ function start(client: JobsHost) {
     else ready.delete(client);
     if (!status) return;
     served.write(client, serves);
-    if (!serves) { jobs.write(client, NO_JOBS); threads.write(client, NO_THREADS); }
+    if (!serves) { arriving.delete(client); jobs.write(client, NO_JOBS); threads.write(client, NO_THREADS); }
     feed.serve(serves);
   });
   let settled = cardsSettled(client.getSnapshot().state);

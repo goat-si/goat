@@ -7,7 +7,8 @@ import { shortcutActionToast } from "../surfaces.ts";
 import "../i18n/groups/externalJobs.ts";
 import { webT } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
-import { actOnJob, type JobAction, type JobActionResult } from "./jobContract.ts";
+import type { JobActionResult } from "./jobContract.ts";
+import { actOnJob, type JobAction } from "./jobRequests.ts";
 import type { JobsHost } from "./jobsStore.ts";
 import { hasFinished, type ExternalJob } from "./model.ts";
 
