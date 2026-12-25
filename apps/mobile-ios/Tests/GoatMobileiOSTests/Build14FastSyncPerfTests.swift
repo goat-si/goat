@@ -811,6 +811,8 @@ final class Build14FastSyncPerfTests: XCTestCase {
             hasMore: false
         ))
         await emptyColdClient.waitForDrainIdle()
+        emptySpy.inner.sayHello(environmentID: envID, socketID: "sock-empty-1")
+        await emptyColdClient.waitForDrainIdle()
         let emptySub = try XCTUnwrap(emptySpy.subscriptions.last(where: { $0.topic == "subscribe_cards" }))
         XCTAssertNil(emptySub.cursor, "Cold restart without lossless atomic baseline must NOT send cursor")
         XCTAssertNotNil(emptySub.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)?["projectPage"])
@@ -845,6 +847,8 @@ final class Build14FastSyncPerfTests: XCTestCase {
             changes: [.socketStateChanged(environmentID: envID, socketID: "sock-3", state: "connected", detail: nil)],
             hasMore: false
         ))
+        await client.waitForDrainIdle()
+        spy.inner.sayHello(environmentID: envID, socketID: "sock-3")
         await client.waitForDrainIdle()
 
         let postResetSub = try XCTUnwrap(spy.subscriptions.last(where: { $0.topic == "subscribe_cards" }))
