@@ -24,6 +24,7 @@ enum class ErrorCode(val wire: String, val retryable: Boolean = false) {
     BUSY("busy", true),
     ACCESSIBILITY_UNAVAILABLE("accessibility_unavailable", true),
     NOTIFICATION_ACCESS_UNAVAILABLE("notification_access_unavailable", true),
+    NOTIFICATION_LISTENER_UNBOUND("notification_listener_unbound", true),
     STALE_SNAPSHOT("stale_snapshot", true),
     ELEMENT_NOT_FOUND("element_not_found"),
     PASSWORD_FIELD_PROTECTED("password_field_protected"),

@@ -540,6 +540,8 @@ fn multi_window_aggregation_across_all_four_providers() {
             ..Default::default()
         },
         reported_cost_usd: None,
+        accepted: true,
+        credential_header_id: None,
     });
 
     // 3 days ago (in 7d, 30d, all; NOT today): Claude claude-sonnet-5-5
@@ -557,6 +559,8 @@ fn multi_window_aggregation_across_all_four_providers() {
             ..Default::default()
         },
         reported_cost_usd: None,
+        accepted: true,
+        credential_header_id: None,
     });
 
     // 15 days ago (in 30d, all; NOT today/7d): Gemini gemini-4-neon
@@ -574,6 +578,8 @@ fn multi_window_aggregation_across_all_four_providers() {
             ..Default::default()
         },
         reported_cost_usd: None,
+        accepted: true,
+        credential_header_id: None,
     });
 
     // 60 days ago (in all ONLY): Grok grok-4.7
@@ -589,6 +595,8 @@ fn multi_window_aggregation_across_all_four_providers() {
             ..Default::default()
         },
         reported_cost_usd: None,
+        accepted: true,
+        credential_header_id: None,
     });
 
     let snap = ledger.snapshot_at(now);
@@ -843,6 +851,8 @@ fn custom_local_day_start_boundary_for_today_window() {
             ..Default::default()
         },
         reported_cost_usd: None,
+        accepted: true,
+        credential_header_id: None,
     });
 
     // Current time: 2026-11-30T10:00:00+09:00 == 2026-11-30T01:00:00Z.
@@ -1002,6 +1012,8 @@ fn quarter_90d_window_boundaries_and_wire_round_trip() {
             timestamp: Some(in_45d),
             tokens,
             reported_cost_usd: None,
+            accepted: true,
+            credential_header_id: None,
         },
         UsageEvent {
             provider: UsageProvider::Claude,
@@ -1011,6 +1023,8 @@ fn quarter_90d_window_boundaries_and_wire_round_trip() {
             timestamp: Some(at_90d),
             tokens,
             reported_cost_usd: None,
+            accepted: true,
+            credential_header_id: None,
         },
         UsageEvent {
             provider: UsageProvider::Gemini,
@@ -1020,6 +1034,8 @@ fn quarter_90d_window_boundaries_and_wire_round_trip() {
             timestamp: Some(before_90d),
             tokens,
             reported_cost_usd: None,
+            accepted: true,
+            credential_header_id: None,
         },
     ];
 
@@ -2916,6 +2932,8 @@ fn all_providers_external_logs_and_env_overrides_are_discovered_and_parsed() {
             reasoning_tokens: 0,
         },
         reported_cost_usd: Some(0.05),
+        accepted: true,
+        credential_header_id: None,
     });
     let snap_before_reopen = ledger.snapshot_at(direct_ts);
     drop(ledger);

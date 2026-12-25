@@ -6,6 +6,8 @@
   "previewSessions.deviceSimulator": "시뮬레이터",
   "previewSessions.deviceTarget": "기기",
   "previewSessions.expand": "확대",
+  "previewSessions.finalScreenshot": "에이전트 화면, 마지막 모습",
+  "previewSessions.finalScreenshotAlt": "에이전트가 작업을 마쳤을 때의 앱 창",
   "previewSessions.hide": "화면의 에이전트 숨기기",
   "previewSessions.inControl": "일시 중지됨, 직접 제어 중",
   "previewSessions.liveView.giveBack": "제어 돌려주기",

@@ -79,6 +79,58 @@ function mount(element: React.ReactElement) {
 }
 
 describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
+  it("restarts the guard when a new version appears and hides for paused or deferred updates", async () => {
+    let now = 1000;
+    let push: ((state: DesktopUpdateState) => void) | undefined;
+    const install = vi.fn(async () => ({ accepted: true, completed: false, state: makeState() }));
+    const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => makeState(), onUpdateState: (listener: (state: DesktopUpdateState) => void) => { push = listener; return () => {}; }, installUpdate: install } as unknown as Goat2DesktopBridge));
+    const unsub = store.subscribe(() => {});
+    await store.refresh();
+    const view = mount(<UpdateRecoveryBanner store={store} nowMs={() => now} />);
+    now += 1000;
+    act(() => push?.(makeState({ seq: 2, stagedVersion: "3", downloadedVersion: "3", availableVersion: "3" })));
+    now += 499;
+    act(() => view.container.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
+    expect(install).not.toHaveBeenCalled();
+    now++;
+    act(() => view.container.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
+    expect(install).toHaveBeenCalledTimes(1);
+    act(() => push?.(makeState({ seq: 3, installPolicy: "paused" })));
+    expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
+    act(() => push?.(makeState({ seq: 4, pendingRestartReason: "running-work" })));
+    expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
+    view.unmount();
+    unsub();
+  });
+  it("keeps a failed install hidden after the recovery notice is dismissed", async () => {
+    const state = makeState({ notAppliedVersion: "2.1.0" });
+    const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => state, onUpdateState: () => () => {} } as unknown as Goat2DesktopBridge));
+    const unsub = store.subscribe(() => {});
+    await store.refresh();
+    const view = mount(<UpdateRecoveryBanner store={store} />);
+    act(() => view.container.querySelector<HTMLButtonElement>("[data-recovery-dismiss]")?.click());
+    expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
+    view.unmount();
+    unsub();
+  });
+  it("shows a ready update and guards restart at 499ms, allowing it at 500ms", async () => {
+    let now = 1000;
+    const install = vi.fn(async () => ({ accepted: true, completed: false, state: makeState() }));
+    const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => makeState(), onUpdateState: () => () => {}, installUpdate: install } as unknown as Goat2DesktopBridge));
+    const unsub = store.subscribe(() => {});
+    await store.refresh();
+    const view = mount(<UpdateRecoveryBanner store={store} nowMs={() => now} />);
+    const button = view.container.querySelector<HTMLButtonElement>('[data-update-ready-restart]');
+    expect(button).not.toBeNull();
+    now += 499;
+    act(() => button?.click());
+    expect(install).not.toHaveBeenCalled();
+    now += 1;
+    act(() => button?.click());
+    expect(install).toHaveBeenCalledTimes(1);
+    view.unmount();
+    unsub();
+  });
   it("drops stale invoke responses and delayed replies from retired epochs (P1 #6)", async () => {
     const holder: { push: ((s: DesktopUpdateState) => void) | null } = { push: null };
     let resolveOldRefresh!: (s: DesktopUpdateState) => void;

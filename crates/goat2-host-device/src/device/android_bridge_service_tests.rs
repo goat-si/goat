@@ -1365,3 +1365,87 @@ async fn an_absent_companion_phone_is_not_waited_for() {
         std::task::Poll::Pending => panic!("waited for a phone that is on no cable"),
     }
 }
+
+#[tokio::test]
+async fn a_web_address_opens_only_in_the_app_the_phone_named_and_the_host_allows() {
+    let host = host_with(Vec::new()).await;
+    let (paired, epoch) = host.driven().await;
+    let id = paired.id.as_str();
+    let open = || PhoneCommand::OpenUrl {
+        url: "https://example.com/page".to_owned(),
+        target_bundle_id: None,
+    };
+    let done = host.act(id, epoch, open()).await;
+    assert_eq!(done.effect, ActionEffect::Done, "{done:?}");
+    assert_eq!(done.detail["handlerBundleId"], "com.example.browser");
+    let sent = paired.phone.sent("open_app");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0],
+        json!({ "packageName": "com.example.browser", "url": "https://example.com/page" })
+    );
+
+    // A protected handler, a phone that would ask the person, and an older app all open nothing.
+    host.look(id).await;
+    paired.phone.script().url_handler = "com.1password.1password";
+    refused(&host.act(id, epoch, open()).await);
+    for code in ["app_not_found", "unknown_op"] {
+        paired.phone.script().refuse.insert("resolve_url", code);
+        assert_eq!(
+            refused(&host.act(id, epoch, open()).await),
+            "url_handler_blocked",
+            "{code}"
+        );
+    }
+    let script = PhoneCommand::OpenUrl {
+        url: "intent://scan/#Intent;end".to_owned(),
+        target_bundle_id: None,
+    };
+    refused(&host.act(id, epoch, script).await);
+    assert_eq!(paired.phone.sent("open_app").len(), 1);
+}
+
+#[tokio::test]
+async fn a_protected_app_added_in_settings_closes_a_companion_phone_at_once() {
+    let host = host_with(Vec::new()).await;
+    let (paired, epoch) = host.driven().await;
+    let id = paired.id.as_str();
+    let input = DeviceConfigureInput {
+        protected_apps: Some(goat2_contracts::PhoneProtectedApps {
+            added: ["com.example.chat".to_owned()].into(),
+            excluded: Default::default(),
+        }),
+        ..Default::default()
+    };
+    host.svc.configure(input).await.unwrap();
+    refused(&host.act(id, epoch, tap("@e1")).await);
+    let open = PhoneCommand::OpenApp {
+        bundle_id: "com.example.chat".to_owned(),
+    };
+    refused(&host.act(id, epoch, open).await);
+    assert!(paired.phone.sent("tap").is_empty() && paired.phone.sent("open_app").is_empty());
+}
+
+#[test]
+fn a_missing_service_is_named_without_repeating_the_phone() {
+    let health = |extra: Value| {
+        let mut all = json!({
+            "protocol": "goat2-android-bridge/v1", "paused": false, "revoked": false,
+        });
+        if let (Some(all), Some(extra)) = (all.as_object_mut(), extra.as_object()) {
+            all.extend(extra.clone());
+        }
+        serde_json::from_value::<HealthResult>(all)
+            .unwrap()
+            .missing_services()
+    };
+    assert_eq!(health(json!({})), MissingServices::default());
+    let away = health(json!({
+        "accessibilityDisconnectReason": "service_unbound",
+        "notificationDisconnectReason": "notification_listener_unbound",
+    }));
+    assert_eq!(away.accessibility, Some("service_unbound"));
+    assert_eq!(away.notifications, Some("notification_listener_unbound"));
+    let odd = health(json!({ "accessibilityDisconnectReason": "text of a screen" }));
+    assert_eq!(odd.accessibility, Some("other"));
+}

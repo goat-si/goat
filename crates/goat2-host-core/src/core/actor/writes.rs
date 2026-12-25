@@ -543,11 +543,7 @@ impl Actor {
     }
 
     pub(super) fn resend_blocked(&self) -> bool {
-        self.host
-            .inner
-            .store
-            .fold(&self.id)
-            .is_some_and(|f| resend_blocked_in(&f))
+        self.host.inner.store.resend_blocked(&self.id)
     }
 
     pub(super) fn sync_runtime(&self) {

@@ -46,12 +46,13 @@ export async function stopForReplacement(record: HostRecord, bundled: string): P
 }
 
 /** The explicit stop, accepted in every state, also with work running and after a release for an update. The caller
- * has proven the host is this app's and the person agreed to stop its work. The status, 0 without an answer. */
-export async function stopNow(record: HostRecord): Promise<number> {
+ * has proven the host is this app's and the person agreed to stop its work. Unattended, a host that installs something
+ * refuses with 409. The status, 0 without an answer. */
+export async function stopNow(record: HostRecord, unattended = false): Promise<number> {
   try {
     const response = await fetch(`http://127.0.0.1:${record.port}/lifecycle/stop`, {
       method: "POST",
-      headers: { authorization: `Bearer ${record.token}` },
+      headers: { authorization: `Bearer ${record.token}`, ...(unattended ? { "x-goat-unattended": "1" } : {}) },
       signal: AbortSignal.timeout(3_000),
     });
     await response.body?.cancel().catch(() => undefined);

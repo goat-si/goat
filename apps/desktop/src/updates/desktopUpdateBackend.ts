@@ -5,6 +5,7 @@ import { createHostCoreStatus } from "./hostCoreStatus.ts";
 import { localizeHostReason } from "../app/hostReason.ts";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { isPersonAway, type PresencePort } from "./updatePresence.ts";
+import { watchUpdateWindow } from "./updateWindow.ts";
 import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
 import { createPublicKey } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -38,6 +39,7 @@ import {
   type FileUpdateStorage,
 } from "./FileUpdateStorage.ts";
 import { createFileFeedSerialStore } from "./feedSerial.ts";
+import { createRolloutSeed } from "./updateRollout.ts";
 import {
   detectUpdateEnvironment,
   resolveMacAppBundlePath,
@@ -504,6 +506,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     requireSignature: true,
     requireSignedManifest: options.isPackaged,
     admitFeedSerial: (params) => feedSerialStore.admitFeedSerial(params),
+    rolloutSeed: createRolloutSeed(updatesDir),
     trustedPublicKeysPem: releaseKeyResolution.ok ? releaseKeyResolution.keysPem : [],
     ...(releaseKeyResolution.ok ? {} : { trustedPublicKeysError: () => releasePublicKeyError(releaseKeyResolution) }),
     verifyDownloadedArtifact: async (downloadedFile) => {
@@ -553,12 +556,13 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     const personAway = (): boolean =>
       !automatic ||
       (isPersonAway(options.presence) &&
-        updates.getState().installPolicy === "restart-when-idle" &&
-        options.runningWork.count() === 0);
+        (request.force === true
+          ? updates.getState().installPolicy !== "paused" && options.updateWindowDate?.() != null
+          : updates.getState().installPolicy === "restart-when-idle" && options.runningWork.count() === 0));
     // The host's part of a full update. An outcome means that this install does not go on now.
     const stopHost = async (): Promise<QuitAndInstallOutcome> => {
       if (installingOnQuit || request.preserveHost || !options.hostHandoff) return undefined;
-      const result = await options.hostHandoff.stop(info.version, request.force === true);
+      const result = await options.hostHandoff.stop(info.version, request.force === true, automatic);
       if (result.kind === "busy") {
         options.log?.(`updates: the install of ${info.version} waits: ${result.busyThreads} run(s) started meanwhile`);
         return { busy: result.busyThreads };
@@ -700,6 +704,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     // Arm quittingForUpdate ONLY after staging & helper handoff succeeded, right before quitApp()!
     quittingForUpdate = true;
     if (!installingOnQuit) {
+      if (automatic || request.waited) options.quitLimit?.arm(info.version);
       options.quitApp();
     }
     return undefined;
@@ -756,6 +761,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   }
 
   async function cancelHandOff(): Promise<void> {
+    options.quitLimit?.disarm();
     quittingForUpdate = false;
     preservedHost = null;
     await options.rendererRestart?.cancel().catch(() => undefined);
@@ -850,6 +856,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ...(options.presence !== undefined ? { presence: options.presence } : {}),
   });
 
+  let stopWindowWatch: (() => void) | null = null;
   const hostCore = options.hostCore
     ? createHostCoreStatus({ source: options.hostCore, runningWork: options.runningWork, publish: (state) => updates.setHostCore(state) })
     : null;
@@ -910,6 +917,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         return;
       }
       updates.configure();
+      if (options.updateWindowDate) stopWindowWatch ??= watchUpdateWindow(options.updateWindowDate, updates);
     },
     isQuittingForUpdate(): boolean {
       return quittingForUpdate;
@@ -942,6 +950,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       return unlinked;
     },
     dispose(): void {
+      stopWindowWatch?.();
       void invalidatePrepared().catch(() => undefined);
       ipc.dispose();
     },

@@ -1,7 +1,9 @@
 {
   "liveVoiceOrb.approveElsewhere": "Точный запрос пока нельзя показать здесь. Откройте тред, чтобы проверить его.",
+  "liveVoiceOrb.approveQueue": "Отправится после текущей работы",
   "liveVoiceOrb.approveSend": "Отправить",
   "liveVoiceOrb.approveSendTitle": "Отправить в {thread}?",
+  "liveVoiceOrb.approveSteer": "Сразу попадёт в текущую работу",
   "liveVoiceOrb.callAgain": "Позвонить снова",
   "liveVoiceOrb.cancelJob": "Отменить",
   "liveVoiceOrb.cardAccepted": "Принято",

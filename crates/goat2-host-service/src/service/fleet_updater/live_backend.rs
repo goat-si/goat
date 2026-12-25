@@ -34,6 +34,7 @@ impl LiveFleetBackend {
             windows_path: None,
             checked_installs: Mutex::new(HashMap::new()),
             running_updates: Arc::new(Mutex::new(HashSet::new())),
+            installs_closed: Default::default(),
             staged_server: Mutex::new(None),
             update_wait: Duration::from_secs(240),
             // The coordinator's 30-second host deadline must fire first so an unanswered
@@ -403,7 +404,7 @@ impl LiveFleetBackend {
                 &data_dir.join("server-update.log"),
                 not_after_ms,
                 Some(crate::service::auto_update::DialogRelease {
-                    go_file: &go_arg,
+                    go_file: Some(&go_arg),
                     interrupt_running,
                 }),
             )
@@ -586,6 +587,12 @@ impl LiveFleetBackend {
                 .running_updates
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            if self
+                .installs_closed
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err("GOAT is stopping for its own update".to_owned());
+            }
             if !running.insert(key.clone()) {
                 return Err(format!(
                     "an update of {row} on {} is still running; check again when it ends",

@@ -547,6 +547,17 @@ fn validate_work(work: &LiveV2Work) -> Result<(), LiveVoiceDomainError> {
             "invalid work requestId",
         ));
     }
+    if let Some(approval) = work.approval.as_ref()
+        && (!is_valid_id(&approval.action)
+            || !is_valid_id(&approval.digest)
+            || approval.text.trim().is_empty()
+            || !is_valid_text(&approval.text, MAX_LIVE_V2_TEXT_CHARS))
+    {
+        return Err(LiveVoiceDomainError::protocol_error(
+            "invalid_frame",
+            "invalid work approval",
+        ));
+    }
     Ok(())
 }
 

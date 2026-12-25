@@ -3,6 +3,7 @@
 // aside for them (v1 keeps them in one draft scope above the route, GoatBotRouteDrafts.tsx:46-110). Kept per thread
 // (and machine) for the page's life, never carried to another thread or computer.
 import type { PendingUserInputDraftAnswer } from "@goat2/client/user-input-draft";
+import type { PendingArrivals } from "./pendingArrivals.ts";
 
 export type DockDrafts = Record<string, Record<string, PendingUserInputDraftAnswer>>;
 
@@ -12,6 +13,8 @@ export interface KeptDock {
   readonly indexes: Record<string, number>;
   readonly message: string | null;
   readonly shownMode: string | null;
+  /** A dock that lists its requests: the open one and what is new, so coming back finds the same question open. */
+  readonly arrivals?: PendingArrivals | undefined;
 }
 
 export const keptDocks = new Map<string, KeptDock>();

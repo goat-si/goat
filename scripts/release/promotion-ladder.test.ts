@@ -1,4 +1,5 @@
 import * as NodeAssert from "node:assert/strict";
+import { sign } from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeTest from "node:test";
 import {
@@ -525,4 +526,26 @@ NodeTest.test("promotion and rollback workflows enforce pinned actions, workflow
     /needs\.prepare\.outputs\.channel != 'stable' \|\| vars\.GOAT2_STABLE_HOLD != 'true'/,
     "publish job must fail loudly on GOAT2_STABLE_HOLD instead of silently skipping",
   );
+});
+
+NodeTest.test("a promotion to stable starts its own rollout window, and a pre-signed one is checked", async () => {
+  const signedFeed = async (rolloutHours?: string) => {
+    const fixture = makeCanaryToStableFixture();
+    const plan = await planPromotion({ ...fixture.input, ...(rolloutHours === undefined ? {} : { rolloutHours }) }, fixture.ports);
+    NodeAssert.ok(plan.signedDesktopFeedJson);
+    return { json: plan.signedDesktopFeedJson, feed: JSON.parse(plan.signedDesktopFeedJson) as Record<string, unknown> };
+  };
+  NodeAssert.equal("rollout" in (await signedFeed()).feed, false);
+  NodeAssert.equal("rollout" in (await signedFeed("0")).feed, false);
+  const ramped = await signedFeed("24");
+  NodeAssert.deepEqual(ramped.feed["rollout"], { from: NOW_AFTER_25H, until: "2026-12-14T11:00:00.000Z" });
+  await NodeAssert.rejects(() => signedFeed("soon"), /GOAT2_DESKTOP_ROLLOUT_HOURS/u);
+
+  const { signingPrivateKeyPem: _none, ...unsignedInput } = makeCanaryToStableFixture().input;
+  const accept = async (json: string) => (await planPromotion({ ...unsignedInput, preSignedFeedJson: json }, makeCanaryToStableFixture().ports)).signedDesktopFeedJson;
+  NodeAssert.equal(await accept(ramped.json), ramped.json);
+  const { manifestSignature: _s, manifestSignatureAlgorithm: _a, ...fields } = ramped.feed;
+  const resigned = { ...fields, rollout: { from: "2026-12-14T11:00:00.000Z", until: NOW_AFTER_25H } };
+  const manifestSignature = sign(null, createCanonicalManifestPayload(resigned), KEYS.ed25519PrivatePem).toString("base64");
+  await NodeAssert.rejects(() => accept(JSON.stringify({ ...resigned, manifestSignature, manifestSignatureAlgorithm: "ed25519" })), /rollout window/iu);
 });

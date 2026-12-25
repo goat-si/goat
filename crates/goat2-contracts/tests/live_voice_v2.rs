@@ -159,3 +159,24 @@ fn interrupt_is_assistant_only_for_streams_and_snapshots() {
         assert!(jsonschema::validate(&schema, &frame).is_err());
     }
 }
+
+#[test]
+fn approval_payload_is_optional_closed_and_shared_with_the_clients() {
+    let golden: Value = serde_json::from_str(include_str!(
+        "../../goat2-client-core/tests/fixtures/live-v2-approval.json"
+    ))
+    .unwrap();
+    for frame in ["withApproval", "snapshotWithApproval", "withoutApproval"] {
+        round::<LiveV2ServerFrame>(golden[frame].clone());
+    }
+    round::<LiveV2ClientFrame>(golden["decide"].clone());
+    round::<LiveV2ClientFrame>(control("decide", json!({"requestId":"r","approve":true})));
+    for field in ["action", "text", "digest"] {
+        let mut bad = golden["withApproval"].clone();
+        bad["payload"]["approval"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(serde_json::from_value::<LiveV2ServerFrame>(bad).is_err());
+    }
+}

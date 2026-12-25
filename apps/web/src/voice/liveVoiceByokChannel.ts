@@ -42,6 +42,8 @@ export async function createLiveWebRtcOffer(options: {
   /** Opens the microphone, or null where the browser has none to offer. The session owns that call. */
   readonly openMicrophone: () => Promise<MediaStream | null>;
   readonly onRemoteStream: (stream: MediaStream) => void;
+  /** The audio path is gone for good. The browser does not repair it. */
+  readonly onFailed: () => void;
 }): Promise<LiveWebRtcOffer | null> {
   if (typeof RTCPeerConnection === "undefined") return null;
   const peer = new RTCPeerConnection();
@@ -51,6 +53,9 @@ export async function createLiveWebRtcOffer(options: {
     peer.ontrack = (event) => {
       const stream = event.streams[0];
       if (stream) options.onRemoteStream(stream);
+    };
+    peer.onconnectionstatechange = () => {
+      if (peer.connectionState === "failed") options.onFailed();
     };
     media = await options.openMicrophone();
     if (media) {
@@ -161,9 +166,11 @@ function str(value: unknown): string {
 
 /** On the v2 wire the host takes a proposal only for the bound target (v2.rs Request::check); a refusal says why. */
 const V2_UNBOUND_DETAIL = "This call can send only to the thread it is bound to, and only when it is allowed to send there.";
-const V2_PROPOSAL_DETAIL = "Keep the request to at most 240 characters and five lines.";
-/** The host refuses a longer request (dispatch.rs prepare: 240 characters, five lines, no carriage return). */
-const fitsV2Proposal = (text: string) => [...text].length <= 240 && text.split("\n").length <= 5 && !text.includes("\r");
+const V2_PROPOSAL_DETAIL = "Keep the request to at most 240 plain characters and five lines.";
+/** Controls and invisible characters, which would make the shown text differ from the sent one (dispatch.rs deceptive). */
+const DECEPTIVE = /(?![\n\t])[\p{Cc}\u00ad\u034f\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]/u;
+/** The host refuses anything else (dispatch.rs prepare: 240 characters, five lines, nothing deceptive). */
+const fitsV2Proposal = (text: string) => [...text].length <= 240 && text.split("\n").length <= 5 && !DECEPTIVE.test(text);
 
 export function wireByokDataChannel(
   dataChannel: RTCDataChannel,

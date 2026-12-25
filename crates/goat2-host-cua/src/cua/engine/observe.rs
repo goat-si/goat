@@ -74,6 +74,18 @@ impl CuaAppEngine {
         args: &Value,
         capture: bool,
     ) -> Result<AppReply, AppError> {
+        self.observe_as(inner, ctx, args, capture, final_frame::Admission::Ask)
+            .await
+    }
+
+    pub(super) async fn observe_as(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        args: &Value,
+        capture: bool,
+        admission: final_frame::Admission,
+    ) -> Result<AppReply, AppError> {
         // Text-only mode: refuse pixel captures and explicit OCR (via either snake_case or
         // camelCase alias, even if the other alias is null/false) before any window lookup,
         // driver launch, or overlay change.
@@ -103,18 +115,23 @@ impl CuaAppEngine {
         if let Some(err) = self.check_host_pid_exclusion(target_pid) {
             return Err(err);
         }
-        self.approved(inner, ctx, &app).await?;
-        self.activity_handle().touch_session(&ctx.thread);
-        // Promote the admitted target window before driver dispatch (matching `input`) so live
-        // preview cards immediately follow window switches even while the driver call is pending
-        // or if it later returns an error.
-        if target_window_id > 0
-            && let Ok(pid32) = u32::try_from(target_pid)
-        {
-            self.promote_live_target(&ctx.thread, pid32, target_window_id);
+        // The picture at a run's end uses the driver and admission its last input had. It is optional, so its
+        // failure repairs, restarts and marks nothing: the next call finds the driver as it was.
+        let optional = admission == final_frame::Admission::LastInput;
+        if admission == final_frame::Admission::Ask {
+            self.approved(inner, ctx, &app).await?;
+            self.activity_handle().touch_session(&ctx.thread);
+            // Promote the admitted target window before driver dispatch (matching `input`) so live
+            // preview cards immediately follow window switches even while the driver call is pending
+            // or if it later returns an error.
+            if target_window_id > 0
+                && let Ok(pid32) = u32::try_from(target_pid)
+            {
+                self.promote_live_target(&ctx.thread, pid32, target_window_id);
+            }
+            self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
+                .await?;
         }
-        self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
-            .await?;
         let generation = inner.generation;
         let empty = Map::new();
         let args_map = args.as_object().unwrap_or(&empty);
@@ -375,6 +392,8 @@ impl CuaAppEngine {
                             self.capture_cancel_dirty
                                 .store(true, std::sync::atomic::Ordering::SeqCst);
                         }
+                    } else if optional {
+                        capture_guard.suppress("capture_error");
                     } else if hide_err.session_dead {
                         capture_guard.suppress("capture_error");
                         let dead_env = json!({
@@ -409,7 +428,8 @@ impl CuaAppEngine {
                 pre_capture_cursor_synced = inner.cursor_synced.take();
                 deferred_driver_cursor_restore = Some(session.clone());
             }
-            let via = ObserveVia::new(self, driver, session.clone());
+            let mut via = ObserveVia::new(self, driver, session.clone());
+            via.revives = !optional;
             let captured = run_observe(&via, &mut deps, bound, &call, args)
                 .await
                 .map_err(|error| {
@@ -420,7 +440,7 @@ impl CuaAppEngine {
                     app_error(&error.error)
                 });
             let (timed_out, settled, session_revived, session_dead_unrevived) = via.snapshot();
-            ObserveVia::apply_stats(inner, timed_out, settled);
+            ObserveVia::apply_stats(inner, timed_out && !optional, settled);
             if session_revived {
                 inner.session_recycle_pending = false;
                 inner.cursor_synced = None;
@@ -483,7 +503,7 @@ impl CuaAppEngine {
                             self.capture_cancel_dirty
                                 .store(true, std::sync::atomic::Ordering::SeqCst);
                         }
-                    } else if session_dead_unrevived {
+                    } else if session_dead_unrevived && !optional {
                         capture_guard.suppress("capture_error");
                         let _ = self
                             .apply_unrevived_session_dead_locked(inner, Some(&ctx.thread))
@@ -493,7 +513,7 @@ impl CuaAppEngine {
                         // never resurrect the overlay or driver cursor, and mark the driver dirty
                         // when the capture outcome may still be unsettled so the next call
                         // recycles it.
-                        if !evict_bound {
+                        if !evict_bound && !optional {
                             self.capture_cancel_dirty
                                 .store(true, std::sync::atomic::Ordering::SeqCst);
                         }

@@ -60,6 +60,9 @@ echo "==> helpers (hoisted, link-free)"
 pnpm install --frozen-lockfile
 bash scripts/stage-speech-engine.sh build/speech-engine-deploy target/release/goat2-host
 
+echo "==> third-party notices"
+node scripts/release/third-party-notices.ts
+
 echo "==> pinned Node and herdr-core"
 node scripts/release/fetch-server-runtime.ts --platform linux --arch "$ARCH" --out "$RUNTIME" --cache-dir "$DOWNLOADS"
 

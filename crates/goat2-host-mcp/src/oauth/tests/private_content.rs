@@ -120,7 +120,7 @@ async fn no_log_level_holds_answers_arguments_or_classifier_words() {
         // The host's own reads of the same answers: the tool list, a draft and a peer's call.
         let _ =
             r.e.broker
-                .verify_and_sync_connector_surface("fake", None, true)
+                .verify_and_sync_connector_surface("fake", None, true, None)
                 .await;
         let url = format!("{}/mcp", base(&r.e.fake));
         let _ =

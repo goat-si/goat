@@ -432,7 +432,7 @@ fn trusted_repo_root_pins_worktree_commondir_to_project_git() {
 }
 
 #[test]
-fn managed_egress_proxy_fences_lowercase_vars_and_revalidates_container_mounts() {
+fn managed_egress_proxy_fences_lowercase_vars() {
     let policy = goat2_sandbox::SandboxPolicy {
         network: goat2_sandbox::NetworkPolicy::ProxyOnly {
             proxy_port: Some(8899),
@@ -466,8 +466,13 @@ fn managed_egress_proxy_fences_lowercase_vars_and_revalidates_container_mounts()
     }
     assert!(!scrubbed.contains_key("no_proxy"));
     assert!(!scrubbed.contains_key("NO_PROXY"));
+}
 
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+/// Fails on Windows: goat2-sandbox reads the target, a path inside the container, as a path of this computer
+/// (docs/design/devlog/2026-12-25-win-perf-audit-2.md, Open Gaps).
+#[test]
+fn container_mounts_are_revalidated_before_a_start() {
+    let root = tempfile::tempdir().unwrap();
     let mount_dir = root.path().join("app");
     std::fs::create_dir(&mount_dir).unwrap();
     let mut gate = ContainerLifecycleGate::create(

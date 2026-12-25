@@ -82,7 +82,10 @@ pub(super) fn item_target(args: &Value) -> Option<&str> {
 fn refuse(code: &'static str, message: String) -> Response {
     let mut resp = (
         StatusCode::FORBIDDEN,
-        axum::Json(json!({"error": code, "code": code, "message": message})),
+        axum::Json(super::refusal_text::with_message(
+            json!({"error": code, "code": code}),
+            &message,
+        )),
     )
         .into_response();
     resp.headers_mut()

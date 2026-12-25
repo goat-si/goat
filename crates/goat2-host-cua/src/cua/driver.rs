@@ -26,6 +26,8 @@ mod calls;
 mod capabilities;
 #[cfg(unix)]
 mod child_process;
+#[cfg(target_os = "macos")]
+mod cursor_rest;
 mod daemon;
 mod embedded_start;
 mod envelope;
@@ -39,6 +41,7 @@ mod reply;
 mod session;
 mod start;
 mod stdio_start;
+mod tree_diff;
 #[cfg(unix)]
 pub(crate) mod unix_socket_guard;
 pub(crate) mod win_token_guard;

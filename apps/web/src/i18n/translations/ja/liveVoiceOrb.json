@@ -1,7 +1,9 @@
 {
   "liveVoiceOrb.approveElsewhere": "正確な依頼内容はまだここに表示できません。スレッドを開いて確認してください。",
+  "liveVoiceOrb.approveQueue": "現在の作業が終わってから送信します",
   "liveVoiceOrb.approveSend": "送信",
   "liveVoiceOrb.approveSendTitle": "{thread} に送信しますか？",
+  "liveVoiceOrb.approveSteer": "現在の作業にすぐ反映します",
   "liveVoiceOrb.callAgain": "もう一度通話",
   "liveVoiceOrb.cancelJob": "キャンセル",
   "liveVoiceOrb.cardAccepted": "受付済み",

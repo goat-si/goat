@@ -6,6 +6,9 @@ export function serverNodeRelPath(platform: ReleasePlatform): string { return pl
 export function serverHcRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "hc.exe" : "hc"; }
 export function serverOrtRelPath(platform: ReleasePlatform): string | null { return platform === "linux" ? "libonnxruntime.so" : platform === "windows" ? "onnxruntime.dll" : null; }
 
+/** Every third-party license in one file (scripts/release/third-party-notices.ts). New archives must hold it; the installers and the updater do not ask for it. */
+export const THIRD_PARTY_NOTICES_FILE = "THIRD-PARTY-NOTICES.txt";
+
 /** The Pen 2 node (Go, the default) beside goat2-host in a server archive and a desktop bundle (goat2-host finds it there before PATH). */
 export const GOAT2_PEN_BINARY = "goat2-pen";
 /**

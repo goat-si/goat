@@ -2,6 +2,7 @@
 //! per-session backpressure accounting, plus authenticated HTTP speech status, models, and
 //! bounded one-shot transcription endpoints.
 
+mod compressed_audio;
 mod http;
 mod http_transcribe;
 mod oneshot;
@@ -268,6 +269,10 @@ fn router_inner(
         .route(
             v2::SESSIONS_PATH,
             post(live_http::start_v2).options(live_http::preflight_live_post),
+        )
+        .route(
+            v2::STOP_PATH,
+            post(live_http::stop_v2).options(live_http::preflight_live_post),
         )
         .route(v2::WS_PATH, get(live_http::upgrade_v2))
         .merge(byok_no_store_routes)

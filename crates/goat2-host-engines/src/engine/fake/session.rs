@@ -23,26 +23,19 @@ use super::{
 #[async_trait]
 impl EngineSession for FakeSession {
     fn live_capabilities(&self) -> Option<goat2_contracts::ProviderCapabilities> {
-        self.engine
-            .shared
-            .lock()
-            .expect("fake")
-            .live_capabilities
-            .clone()
+        self.engine.lock_shared().live_capabilities.clone()
     }
     async fn native_skill_snapshot(
         &self,
     ) -> Result<Option<std::sync::Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
-        if self.engine.shared.lock().expect("fake").stall_native_skills {
+        if self.engine.lock_shared().stall_native_skills {
             std::future::pending::<()>().await;
         }
         Ok(None)
     }
     fn goal_recorded(&self, goal: Option<goat2_contracts::ProviderGoal>, recorded: bool) {
         self.engine
-            .shared
-            .lock()
-            .expect("fake")
+            .lock_shared()
             .calls
             .push(FakeCall::GoalRecorded {
                 thread_id: self.thread_id.clone(),
@@ -71,7 +64,7 @@ impl EngineSession for FakeSession {
         gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
         let (hold, empty_interrupts_seen, empty_interrupt_notify) = {
-            let mut shared = self.engine.shared.lock().expect("fake");
+            let mut shared = self.engine.lock_shared();
             // An opened (released or dropped) hold holds nothing and counts nothing.
             let hold = shared
                 .all_turn_start_hold
@@ -93,7 +86,7 @@ impl EngineSession for FakeSession {
                 tokio::pin!(interrupted);
                 interrupted.as_mut().enable();
                 let cancelled = {
-                    let mut shared = self.engine.shared.lock().expect("fake");
+                    let mut shared = self.engine.lock_shared();
                     let cancelled = shared.empty_interrupt_cancels_start
                         && self.empty_interrupts.load(Ordering::SeqCst) != empty_interrupts_seen;
                     if cancelled {
@@ -114,7 +107,7 @@ impl EngineSession for FakeSession {
         }
         let gate = match gate {
             Some(gate) => {
-                let mut shared = self.engine.shared.lock().expect("fake");
+                let mut shared = self.engine.lock_shared();
                 if shared.refuse_gated_turns > 0 {
                     shared.refuse_gated_turns -= 1;
                     shared.refused_sends += 1;
@@ -126,7 +119,7 @@ impl EngineSession for FakeSession {
             }
             None => {
                 let (hold, use_session_gate) = {
-                    let mut shared = self.engine.shared.lock().expect("fake");
+                    let mut shared = self.engine.lock_shared();
                     let hold = shared
                         .ungated_turn_hold
                         .clone()
@@ -149,7 +142,7 @@ impl EngineSession for FakeSession {
             Some(gate) => match gate.acquire().await {
                 Ok(permit) => Some(permit),
                 Err(_) => {
-                    self.engine.shared.lock().expect("fake").refused_sends += 1;
+                    self.engine.lock_shared().refused_sends += 1;
                     return TurnStartResult::Declined {
                         reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
                     };
@@ -158,7 +151,7 @@ impl EngineSession for FakeSession {
             None => None,
         };
         let (result, script, started) = {
-            let mut shared = self.engine.shared.lock().expect("fake");
+            let mut shared = self.engine.lock_shared();
             if shared.exited_sessions.contains(&self.thread_id) {
                 return TurnStartResult::Declined {
                     reason: "the agent process has ended".into(),
@@ -281,12 +274,7 @@ impl EngineSession for FakeSession {
                 for event in events {
                     let _ = tx.send(event);
                 }
-                engine
-                    .shared
-                    .lock()
-                    .expect("fake")
-                    .active_turn
-                    .remove(&thread_id);
+                engine.lock_shared().active_turn.remove(&thread_id);
                 let _ = tx.send(EngineEvent::TurnFinished {
                     turn_id,
                     outcome: TurnOutcome::Done,
@@ -308,7 +296,7 @@ impl EngineSession for FakeSession {
             Some(gate) => match gate.acquire().await {
                 Ok(permit) => Some(permit),
                 Err(_) => {
-                    self.engine.shared.lock().expect("fake").refused_sends += 1;
+                    self.engine.lock_shared().refused_sends += 1;
                     return TurnStartResult::Declined {
                         reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
                     };
@@ -326,11 +314,11 @@ impl EngineSession for FakeSession {
         _settings: &TurnSettings,
     ) -> TurnStartResult {
         self.wait_turn_start_hold().await;
-        let delay = self.engine.shared.lock().expect("fake").continuation_delay;
+        let delay = self.engine.lock_shared().continuation_delay;
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        let mut shared = self.engine.shared.lock().expect("fake");
+        let mut shared = self.engine.lock_shared();
         let result = if shared.decline_continuations {
             TurnStartResult::Declined {
                 reason: "continuation no longer available".into(),
@@ -364,7 +352,7 @@ impl EngineSession for FakeSession {
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
         let (result, hold) = {
-            let mut shared = self.engine.shared.lock().expect("fake");
+            let mut shared = self.engine.lock_shared();
             shared
                 .steer_inputs
                 .entry(self.thread_id.clone())
@@ -400,9 +388,7 @@ impl EngineSession for FakeSession {
         locator: &goat2_contracts::EngineItemLocator,
     ) -> Result<TurnItem, EngineError> {
         self.engine
-            .shared
-            .lock()
-            .expect("fake")
+            .lock_shared()
             .read_items
             .get(&(
                 locator.turn_id.clone(),
@@ -418,9 +404,7 @@ impl EngineSession for FakeSession {
     ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
         Ok(self
             .engine
-            .shared
-            .lock()
-            .expect("fake")
+            .lock_shared()
             .subagent_details
             .get(item_id)
             .cloned())
@@ -438,7 +422,7 @@ impl EngineSession for FakeSession {
         &self,
         native_turn_id: &str,
     ) -> Result<goat2_contracts::StopHeldTurnOutcome, EngineError> {
-        let mut shared = self.engine.shared.lock().expect("fake");
+        let mut shared = self.engine.lock_shared();
         shared.calls.push(FakeCall::StopHeldTurn {
             thread_id: self.thread_id.clone(),
             native_turn_id: native_turn_id.to_owned(),
@@ -453,7 +437,7 @@ impl EngineSession for FakeSession {
     ) -> Result<goat2_engine_api::EngineGoalControlResult, EngineError> {
         use goat2_contracts::{GoalControlAction, ProviderGoal, ProviderGoalStatus};
         let (goal, cleared, resumed_turn_id) = {
-            let mut shared = self.engine.shared.lock().expect("fake");
+            let mut shared = self.engine.lock_shared();
             shared.calls.push(FakeCall::GoalControl {
                 thread_id: self.thread_id.clone(),
                 action,
@@ -512,7 +496,7 @@ impl EngineSession for FakeSession {
 
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
         let fail = {
-            let mut shared = self.engine.shared.lock().expect("fake");
+            let mut shared = self.engine.lock_shared();
             shared.calls.push(FakeCall::Answer {
                 thread_id: self.thread_id.clone(),
                 key: key.to_owned(),
@@ -532,39 +516,24 @@ impl EngineSession for FakeSession {
     fn reports_turn_started(&self) -> bool {
         // Like Codex by default: an accepted turn with a run id sends TurnStarted (FakeScript
         // can delay or skip it, or play an engine without it).
-        self.engine
-            .shared
-            .lock()
-            .expect("fake")
-            .script
-            .reports_turn_started
+        self.engine.lock_shared().script.reports_turn_started
     }
 
     fn process_group_id(&self) -> Option<i32> {
         self.engine
-            .shared
-            .lock()
-            .expect("fake")
+            .lock_shared()
             .pgids
             .get(&self.thread_id)
             .copied()
     }
 
     fn group_rss_bytes(&self) -> Option<u64> {
-        self.engine
-            .shared
-            .lock()
-            .expect("fake")
-            .rss
-            .get(&self.thread_id)
-            .copied()
+        self.engine.lock_shared().rss.get(&self.thread_id).copied()
     }
 
     fn running_program(&self) -> Option<RunningProgram> {
         self.engine
-            .shared
-            .lock()
-            .expect("fake")
+            .lock_shared()
             .running_program
             .get(&self.thread_id)
             .cloned()
@@ -572,9 +541,7 @@ impl EngineSession for FakeSession {
 
     fn program_status(&self) -> ProgramStatus {
         self.engine
-            .shared
-            .lock()
-            .expect("fake")
+            .lock_shared()
             .program_status
             .get(&self.thread_id)
             .copied()
@@ -583,15 +550,13 @@ impl EngineSession for FakeSession {
 
     fn is_exited(&self) -> bool {
         self.engine
-            .shared
-            .lock()
-            .expect("fake")
+            .lock_shared()
             .exited_sessions
             .contains(&self.thread_id)
     }
 
     fn is_resumable(&self) -> bool {
-        let mut shared = self.engine.shared.lock().expect("fake");
+        let mut shared = self.engine.lock_shared();
         *shared
             .resumable_queries
             .entry(self.thread_id.clone())
@@ -600,7 +565,7 @@ impl EngineSession for FakeSession {
     }
 
     fn has_pending_background_work(&self) -> bool {
-        let shared = self.engine.shared.lock().expect("fake");
+        let shared = self.engine.lock_shared();
         shared.background_work.contains(&self.thread_id)
     }
 
@@ -612,7 +577,7 @@ impl EngineSession for FakeSession {
         replacement: Option<crate::engine::Instructions>,
     ) -> Result<(), EngineError> {
         let (hold, mark) = {
-            let mut shared = self.engine.shared.lock().expect("fake");
+            let mut shared = self.engine.lock_shared();
             shared
                 .withdrawals
                 .push((self.thread_id.clone(), replacement));
@@ -645,7 +610,7 @@ impl EngineSession for FakeSession {
             wait_for_release(hold).await;
             given_up.0 = None;
         }
-        let mut shared = self.engine.shared.lock().expect("fake");
+        let mut shared = self.engine.lock_shared();
         shared.withdrawal_marks[mark].answered = Some(shared.calls.len());
         if shared.failing_withdrawals.contains(&self.thread_id) {
             return Err(EngineError::Transport("fake withdrawal failure".into()));
@@ -655,9 +620,7 @@ impl EngineSession for FakeSession {
 
     async fn force_shutdown(&self, reason: &str) {
         self.engine
-            .shared
-            .lock()
-            .expect("fake")
+            .lock_shared()
             .calls
             .push(FakeCall::ForceShutdown {
                 thread_id: self.thread_id.clone(),
@@ -687,7 +650,7 @@ impl EngineSession for FakeSession {
 impl FakeSession {
     async fn interrupt_turn(&self, turn_id: &str, pause: bool) -> Result<(), EngineError> {
         let hold = {
-            let mut shared = self.engine.shared.lock().expect("fake");
+            let mut shared = self.engine.lock_shared();
             // An opened (released or dropped) hold holds nothing and counts nothing.
             let hold = shared
                 .interrupt_call_hold
@@ -704,7 +667,7 @@ impl FakeSession {
             wait_for_release(hold).await;
         }
         let was_active = {
-            let mut shared = self.engine.shared.lock().expect("fake");
+            let mut shared = self.engine.lock_shared();
             if pause
                 && (shared.active_turn.get(&self.thread_id).map(String::as_str) != Some(turn_id)
                     || shared
@@ -757,7 +720,7 @@ impl FakeSession {
     /// process end of `force_shutdown`.
     async fn stop_process(&self, may_hang: bool) {
         let (hangs, child) = {
-            let mut shared = self.engine.shared.lock().expect("fake");
+            let mut shared = self.engine.lock_shared();
             shared.calls.push(FakeCall::Shutdown {
                 thread_id: self.thread_id.clone(),
             });
@@ -774,7 +737,7 @@ impl FakeSession {
         }
         if hangs {
             {
-                let mut shared = self.engine.shared.lock().expect("fake");
+                let mut shared = self.engine.lock_shared();
                 *shared
                     .hanging_shutdowns
                     .entry(self.thread_id.clone())

@@ -48,8 +48,18 @@ pub fn validate_managed_egress_env(
     network: &NetworkPolicy,
     env: &EnvPolicy,
 ) -> Result<(), SandboxError> {
-    let NetworkPolicy::ProxyOnly { proxy_port, .. } = network else {
-        return Ok(());
+    let proxy_port = match network {
+        NetworkPolicy::ProxyOnly { proxy_port, .. } => proxy_port,
+        NetworkPolicy::Allowlist { .. } => {
+            let own = |key: &&String| is_proxy_env_key(key) || is_no_proxy_env_key(key);
+            return env.set.keys().find(own).map_or(Ok(()), |key| {
+                Err(SandboxError::InvalidEnvValue {
+                    key: key.clone(),
+                    reason: "the launcher sets the proxy variables for network mode allowlist",
+                })
+            });
+        }
+        NetworkPolicy::Deny | NetworkPolicy::LoopbackOnly { .. } => return Ok(()),
     };
 
     let expected_url = proxy_port.map(managed_egress_proxy_url);
@@ -106,8 +116,14 @@ pub fn apply_managed_egress_env_fence(
     explicit_set: &BTreeMap<String, String>,
     result: &mut BTreeMap<String, String>,
 ) -> Result<(), SandboxError> {
-    let NetworkPolicy::ProxyOnly { proxy_port, .. } = network else {
-        return Ok(());
+    let proxy_port = match network {
+        NetworkPolicy::ProxyOnly { proxy_port, .. } => proxy_port,
+        NetworkPolicy::Allowlist { .. } => {
+            // The launcher adds its own once the proxy runs.
+            result.retain(|k, _| !is_proxy_env_key(k) && !is_no_proxy_env_key(k));
+            return Ok(());
+        }
+        NetworkPolicy::Deny | NetworkPolicy::LoopbackOnly { .. } => return Ok(()),
     };
 
     // Strip every inherited proxy/no_proxy spelling first so inherited attacker/host vars never leak.

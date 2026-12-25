@@ -101,6 +101,14 @@ export function createNodeInPlaceUpdateDeps(): InPlaceUpdateDeps {
         });
       });
     },
+    isProcessAlive: (pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code !== "ESRCH";
+      }
+    },
     killProcess: (pid) => {
       process.kill(pid);
     },

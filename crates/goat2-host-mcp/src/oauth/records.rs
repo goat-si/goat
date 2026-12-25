@@ -9,16 +9,40 @@ use std::sync::Arc;
 
 use goat2_contracts::{HostSettings, McpOAuthErrorCode};
 use goat2_host_secrets::mcp_oauth_store::McpOAuthRecord;
+use goat2_host_secrets::store::StoreError;
 
 use super::McpOAuthBroker;
 
+/// Wait before a reconcile that could not check every record runs again.
+const RECONCILE_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Why a record that could not be read may still hold a sign-in, so it is neither replaced nor deleted: another process
+/// is using the store, or its key cannot be had now. None for a damaged record.
+pub(super) fn unread_for_now(error: &StoreError) -> Option<McpOAuthErrorCode> {
+    if error.is_busy() {
+        Some(McpOAuthErrorCode::Store)
+    } else if error.kind() == "locked" {
+        Some(McpOAuthErrorCode::StoreLocked)
+    } else {
+        None
+    }
+}
+
 impl McpOAuthBroker {
+    /// Runs the reconcile again soon when the store was only busy.
+    fn reconcile_again_if_busy(&self, error: &StoreError) {
+        if error.is_busy() {
+            self.reconcile_again
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     /// Whether `rec` belongs to a server the settings no longer have as an HTTP server at the record's URL.
     fn record_is_stale(settings: &HostSettings, rec: &McpOAuthRecord) -> bool {
         Self::http_url(settings, &rec.server).as_deref() != Some(rec.server_url.as_str())
     }
 
-    /// Signs out `server`'s record when it is stale; true when it did. The caller holds the server's refresh lock, so
+    /// Signs out `server`'s record when it is stale; true when it did. The caller holds the record's lock, so
     /// the record and the settings read here are the ones a refresh or a sign-in would write against. Does nothing
     /// while the settings cannot speak for `server`: the whole file cannot be read (its defaults list no servers), or
     /// `server`'s own entry cannot be read (#5720; every other server is still checked).
@@ -45,8 +69,8 @@ impl McpOAuthBroker {
             // A record that cannot be opened (another seal key, a damaged file) holds nothing usable or revocable. A
             // configured HTTP server's is left for its next sign-in to replace, as before; any other is deleted here.
             Err(error) => {
-                if error.kind() == "locked" {
-                    return Err(McpOAuthErrorCode::StoreLocked);
+                if let Some(code) = unread_for_now(&error) {
+                    return Err(code);
                 }
                 if Self::http_url(&settings, server).is_some() {
                     tracing::warn!(
@@ -99,10 +123,9 @@ impl McpOAuthBroker {
         Ok(true)
     }
 
-    /// [Self::retire_stale_locked] under the server's refresh lock.
+    /// [Self::retire_stale_locked] under the record's lock.
     pub(super) async fn retire_if_stale(&self, server: &str) -> Result<bool, McpOAuthErrorCode> {
-        let lock = self.refresh_lock(server);
-        let _flight = lock.lock().await;
+        let _flight = self.lock_record(server).await?;
         self.retire_stale_locked(server).await
     }
 
@@ -127,6 +150,7 @@ impl McpOAuthBroker {
         let indexed = match self.store.indexed_servers() {
             Ok(servers) => Some(servers),
             Err(error) => {
+                self.reconcile_again_if_busy(&error);
                 tracing::warn!(
                     kind = error.kind(),
                     "MCP OAuth index unreadable; removed servers keep their records"
@@ -142,6 +166,8 @@ impl McpOAuthBroker {
                 Ok(true) => done += 1,
                 Ok(false) => {}
                 Err(code) => {
+                    self.reconcile_again
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
                     tracing::warn!(server = %server, ?code, "MCP OAuth record could not be checked")
                 }
             }
@@ -151,17 +177,20 @@ impl McpOAuthBroker {
         };
         for server in &configured {
             if let Err(error) = self.store.ensure_indexed(server) {
+                self.reconcile_again_if_busy(&error);
                 tracing::warn!(server = %server, kind = error.kind(), "MCP OAuth record not indexed");
             }
         }
         for server in &indexed {
             if let Err(error) = self.store.unindex_if_absent(server) {
+                self.reconcile_again_if_busy(&error);
                 tracing::warn!(server = %server, kind = error.kind(), "MCP OAuth index entry not dropped");
             }
         }
         match self.store.remove_unindexed_records(&configured) {
             Ok(removed) => done += removed,
             Err(error) => {
+                self.reconcile_again_if_busy(&error);
                 tracing::warn!(kind = error.kind(), "unindexed MCP OAuth records not swept")
             }
         }
@@ -187,11 +216,23 @@ impl McpOAuthBroker {
         let mut completed = 0;
         for mut pending in entries {
             // Ensure any crash-leftover matching live record is purged under the server lock.
-            let lock = self.refresh_lock(&pending.server);
-            let _flight = lock.lock().await;
+            let Ok(_flight) = self.lock_record(&pending.server).await else {
+                self.reconcile_again
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                continue;
+            };
             let _ = self.store.load(&pending.server);
             if !force_all && pending.next_retry_at_ms > now {
                 continue;
+            }
+            if let Some(unsaved) = self.unsaved_revocation(&pending.id) {
+                if unsaved.until_ms > now && (unsaved.done || !force_all) {
+                    continue;
+                }
+                if unsaved.done {
+                    self.finish_pending_revocation(&pending.id);
+                    continue;
+                }
             }
             if self.attempt_pending_revocation(&mut pending).await {
                 completed += 1;
@@ -205,7 +246,13 @@ impl McpOAuthBroker {
 
     fn next_pending_revocation_delay(&self) -> Option<std::time::Duration> {
         let entries = self.store.list_pending_revocations().ok()?;
-        let earliest = entries.iter().map(|e| e.next_retry_at_ms).min()?;
+        let due = |e: &goat2_host_secrets::mcp_oauth_store::PendingMcpRevocation| {
+            let unsaved = self.unsaved_revocation(&e.id);
+            unsaved.map_or(e.next_retry_at_ms, |unsaved| {
+                unsaved.until_ms.max(e.next_retry_at_ms)
+            })
+        };
+        let earliest = entries.iter().map(due).min()?;
         let wait_ms = earliest.saturating_sub(super::now_ms()).max(100) as u64;
         Some(std::time::Duration::from_millis(wait_ms))
     }
@@ -230,7 +277,14 @@ impl McpOAuthBroker {
                     live.drain_pending_revocations(true).await;
                     first_pass = false;
                 }
-                let next_delay = live.next_pending_revocation_delay();
+                // A record that could not be locked may belong to an overdue revocation, so its time does not count.
+                let next_delay = match live
+                    .reconcile_again
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    true => Some(RECONCILE_RETRY),
+                    false => live.next_pending_revocation_delay(),
+                };
                 drop(live);
                 match next_delay {
                     Some(delay) => {

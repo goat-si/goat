@@ -182,6 +182,10 @@ pub trait FleetBackend: Send + Sync + 'static {
     async fn ssh_route_configured(&self, _host: &str) -> bool {
         true
     }
+    /// Starts no further installer, unless one runs now (false): this host is about to stop with nobody watching.
+    fn close_installs(&self) -> bool {
+        true
+    }
     /// Discovers local and remote machines, optionally narrowed by `hosts_filter`.
     async fn discover_targets(&self, hosts_filter: Option<&[String]>) -> Vec<FleetTarget>;
 
@@ -679,6 +683,8 @@ pub struct LiveFleetBackend {
     checked_installs: Mutex<HashMap<RowKey, (Option<String>, String)>>,
     /// Installs whose update command is still running after GOAT stopped waiting for it.
     running_updates: Arc<Mutex<HashSet<RowKey>>>,
+    /// Set under running_updates' lock, for good.
+    installs_closed: std::sync::atomic::AtomicBool,
     /// This machine's server release an apply staged; its restart starts when that apply ends
     /// ([FleetBackend::start_staged_server_update]).
     staged_server: Mutex<Option<String>>,
@@ -738,6 +744,11 @@ impl Drop for SettlingHolds {
 }
 
 impl FleetUpdater {
+    /// [FleetBackend::close_installs].
+    pub fn close_installs(&self) -> bool {
+        self.backend.close_installs()
+    }
+
     pub(crate) fn settling(&self, holds: Vec<Box<dyn Send + Sync>>) -> SettlingHolds {
         SettlingHolds {
             holds,

@@ -7,4 +7,13 @@ import type { UserInputQuestion } from "./UserInputQuestion.ts";
 /**
  * v1 `DecisionItem.pending`: the engine request a `pending_request` item projects.
  */
-export type DecisionPending = { threadId: ThreadId, requestId: RequestId, questions: Array<UserInputQuestion>, approval?: DecisionPendingApproval, };
+export type DecisionPending = { threadId: ThreadId, requestId: RequestId, questions: Array<UserInputQuestion>, approval?: DecisionPendingApproval,
+/**
+ * The engine's id of the tool call that asks, when the engine names one ([Self::new]). Absent for
+ * other requests and from hosts that predate the field.
+ */
+toolCallId?: string,
+/**
+ * The tool call that started the agent whose call asks (a subagent's request), when named.
+ */
+parentToolCallId?: string, };

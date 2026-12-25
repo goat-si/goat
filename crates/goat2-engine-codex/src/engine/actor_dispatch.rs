@@ -356,6 +356,17 @@ impl Actor {
             return;
         };
         let busy_turn = self.native_running.clone();
+        // A wait for a turn that no longer runs is over. Left in place it ran out with nothing to
+        // end it, and the actor's timer was due again at once, forever. A second stopped turn in its
+        // place gets what is left of the ten seconds.
+        let waited_until = match quiet_wait {
+            Some((turn, at)) if busy_turn.as_deref() != Some(turn.as_str()) => {
+                let at = *at;
+                *quiet_wait = None;
+                Some(at)
+            }
+            _ => None,
+        };
         if !self.thread_active && busy_turn.is_none() && !self.resume_busy {
             self.clear_start_hold();
             if compact {
@@ -381,7 +392,9 @@ impl Actor {
                     }
                     return;
                 }
-                *quiet_wait = Some((turn.clone(), Instant::now() + self.options.stop_grace));
+                let until =
+                    waited_until.unwrap_or_else(|| Instant::now() + self.options.stop_grace);
+                *quiet_wait = Some((turn.clone(), until));
                 self.spawn_interrupt(&turn);
                 if let Some(run_id) = run_id {
                     self.emit_start_hold(Some(goat2_contracts::RunStartHold {

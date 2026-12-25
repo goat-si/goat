@@ -1299,3 +1299,49 @@ async fn disk_reads_refuse_symlinks_and_oversized_files() {
         assert_eq!(err.code, "not_signed_in");
     }
 }
+
+/// A gateway that takes the connection and hangs up at once: the waits must grow all the same. They
+/// started over at 250 ms on every accept.
+#[tokio::test]
+async fn a_gateway_that_accepts_and_hangs_up_is_reconnected_to_less_and_less_often() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let host = test_host_with_dir(dir.path());
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ws");
+    let addr = listener.local_addr().expect("addr");
+    let gateway = tokio::spawn(async move {
+        let mut taken = Vec::new();
+        while taken.len() < 5 {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.expect("upgrade");
+            taken.push(std::time::Instant::now());
+            let _ = ws.close(None).await;
+        }
+        taken
+    });
+    let remote_mcp = host.mcp_state().remote_mcp();
+    remote_mcp.set_test_overrides(RemoteMcpTestOverrides {
+        auth_url: Some("http://127.0.0.1:9".to_owned()),
+        node_id: Some("node_flap".to_owned()),
+        entitlement_token: Some("eyJhbGciOiJFZERTQSJ9.eyJub2RlSWQiOiJuIn0.sig".to_owned()),
+        ..Default::default()
+    });
+    host.remote_mcp_update_settings(json!({
+        "enabled": true,
+        "defaultScope": "mcp:read",
+        "gatewayUrl": format!("http://{addr}")
+    }))
+    .await
+    .expect("enable remote mcp");
+    let taken = tokio::time::timeout(Duration::from_secs(60), gateway)
+        .await
+        .expect("it keeps reconnecting")
+        .expect("gateway");
+    // Steps of 250, 500, 1000 and 2000 ms, each waited at least by half.
+    let gaps: Vec<Duration> = taken.windows(2).map(|w| w[1] - w[0]).collect();
+    for (gap, least) in gaps.iter().zip([125, 250, 500, 1000]) {
+        assert!(*gap >= Duration::from_millis(least), "{gaps:?}");
+    }
+    host.remote_mcp_update_settings(json!({ "enabled": false }))
+        .await
+        .expect("disable remote mcp");
+}

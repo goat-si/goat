@@ -159,7 +159,7 @@ impl Rig {
     async fn agree(&self, id: &str) {
         self.e
             .broker
-            .verify_and_sync_connector_surface(id, None, true)
+            .verify_and_sync_connector_surface(id, None, true, None)
             .await
             .unwrap();
         let hash = self.svc.registry.get(id).unwrap().surface_hash;
@@ -363,7 +363,7 @@ async fn a_connector_without_its_secret_is_not_connected() {
         .await;
     let missing =
         r.e.broker
-            .verify_and_sync_connector_surface(REST, None, true)
+            .verify_and_sync_connector_surface(REST, None, true, None)
             .await
             .unwrap_err();
     assert!(missing.contains("api_key"), "{missing}");

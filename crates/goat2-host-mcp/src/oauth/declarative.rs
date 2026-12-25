@@ -271,7 +271,7 @@ impl McpOAuthBroker {
     pub(super) async fn declarative_draft(
         &self,
         server: &str,
-        token: &str,
+        token: Option<&str>,
         draft_id: &str,
         mailbox: Option<&str>,
     ) -> Option<Option<Value>> {
@@ -286,7 +286,7 @@ impl McpOAuthBroker {
             "params": { "name": FETCH_DRAFT_TOOL, "arguments": arguments },
         });
         let answer = self
-            .declarative_exchange(server, Some(token), Access::Host, &request)
+            .declarative_exchange(server, token, Access::Host, &request)
             .await?;
         Some(answer.ok().and_then(|answer| {
             let result = answer.get("result")?;
@@ -300,11 +300,11 @@ impl McpOAuthBroker {
     pub(super) async fn declarative_send(
         &self,
         server: &str,
-        token: &str,
+        token: Option<&str>,
         request: &Value,
     ) -> Option<Result<Value, String>> {
         let answer = self
-            .declarative_exchange(server, Some(token), Access::Agent, request)
+            .declarative_exchange(server, token, Access::Agent, request)
             .await?;
         Some(answer.map(redacted).and_then(|answer| {
             if answer.pointer("/result/isError") == Some(&Value::Bool(false)) {

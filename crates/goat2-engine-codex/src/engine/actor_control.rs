@@ -237,6 +237,7 @@ impl Actor {
                     announced: std::cell::Cell::new(false),
                     positions: HashMap::new(),
                     outputs: HashMap::new(),
+                    mcp_progress: Default::default(),
                     completed: HashSet::new(),
                     accepted_steers: HashMap::new(),
                     consumed_client_ids: HashSet::new(),
@@ -489,19 +490,38 @@ impl Actor {
             return;
         }
         // While turn/start (or a steer that adopts a turn) is unanswered, frames for turns not
-        // yet claimed wait for the answer.
-        if matches!(
-            self.dispatch,
-            Some(Dispatch {
-                phase: DispatchPhase::Sending | DispatchPhase::Adopting { .. },
-                ..
-            })
-        ) && self.is_unclaimed(&inbound)
-        {
+        // yet claimed wait for the answer. Once one waits, a child thread's end waits behind it:
+        // applied first, an archive made the child's own spawn be refused and its row never show.
+        let behind = !self.early.is_empty();
+        let waits = match self.dispatch.as_ref().map(|d| &d.phase) {
+            Some(DispatchPhase::Sending | DispatchPhase::Adopting { .. }) => {
+                self.is_unclaimed(&inbound) || (behind && self.is_child_lifecycle(&inbound))
+            }
+            // Compaction is acknowledged but its turn is not named yet: what waited goes on
+            // waiting, so nothing newer may overtake it.
+            Some(DispatchPhase::CompactWaiting { .. }) => {
+                behind && (self.is_unclaimed(&inbound) || self.is_child_lifecycle(&inbound))
+            }
+            _ => false,
+        };
+        if waits {
             self.early.push(inbound);
             return;
         }
         self.handle_inbound(inbound).await;
+    }
+
+    /// Another thread (a native subagent's) was archived, unarchived or closed. These frames name no
+    /// turn, so [Self::is_unclaimed] never holds them.
+    fn is_child_lifecycle(&self, inbound: &Inbound) -> bool {
+        matches!(
+            inbound,
+            Inbound::Notification(
+                Notification::ThreadArchived { thread_id }
+                    | Notification::ThreadUnarchived { thread_id }
+                    | Notification::ThreadClosed { thread_id }
+            ) if *thread_id != self.codex_thread
+        )
     }
 
     pub(super) fn is_unclaimed(&self, inbound: &Inbound) -> bool {

@@ -1,4 +1,5 @@
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { createReadySnooze } from "./readySnooze.ts";
 import { desktopText } from "../i18n/desktopText.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { DesktopUpdateInstallPolicy, DesktopUpdates, UpdateActionResult } from "./DesktopUpdates.ts";
@@ -107,6 +108,8 @@ function normalizeConfirmWorkspaceResult(raw: ConfirmUpdateWorkspaceResult | boo
 
 const HANDLED_UPDATE_CHANNELS = [
   IPC_CHANNELS.UPDATE_GET_STATE,
+  IPC_CHANNELS.UPDATE_READY_SNOOZE_GET,
+  IPC_CHANNELS.UPDATE_READY_SNOOZE,
   IPC_CHANNELS.UPDATE_SET_CHANNEL,
   IPC_CHANNELS.UPDATE_SET_INSTALL_POLICY,
   IPC_CHANNELS.UPDATE_CHECK,
@@ -125,6 +128,14 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
   const { ipcMain, updates, isTrustedInvoke, getBroadcastTargets } = options;
   let disposed = false;
 
+  const readySnooze = createReadySnooze({ notify: (state) => {
+    for (const target of getBroadcastTargets()) {
+      try {
+        if (!target.isDestroyed()) target.send(IPC_CHANNELS.UPDATE_READY_SNOOZE_STATE, state as never);
+      } catch (error) { options.log?.(`updates: failed to broadcast snooze: ${String(error)}`); }
+    }
+  } });
+
   const assertTrusted = (event: TEvent): void => {
     if (!isTrustedInvoke(event)) {
       throw new Error("Untrusted IPC sender.");
@@ -134,6 +145,14 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
   ipcMain.handle(IPC_CHANNELS.UPDATE_GET_STATE, (event): DesktopUpdateState => {
     assertTrusted(event);
     return updates.getState();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.UPDATE_READY_SNOOZE_GET, (event) => { assertTrusted(event); return readySnooze.get(); });
+  ipcMain.handle(IPC_CHANNELS.UPDATE_READY_SNOOZE, (event, version) => {
+    assertTrusted(event);
+    // Not a version: nothing is snoozed.
+    if (typeof version !== "string" || version.trim().length === 0 || version.length > 128) return readySnooze.get();
+    return readySnooze.snooze(version);
   });
 
   ipcMain.handle(
@@ -294,6 +313,7 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      readySnooze.dispose();
       unsubscribe();
       for (const channel of HANDLED_UPDATE_CHANNELS) {
         ipcMain.removeHandler(channel);

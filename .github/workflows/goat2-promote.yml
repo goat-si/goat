@@ -154,6 +154,8 @@ jobs:
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
           GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
           GOAT2_RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.GOAT2_RELEASE_ED25519_PRIVATE_KEY }}
+          # Hours until every desktop has been offered a stable promotion, from the promotion on; unset or 0 is all at once.
+          GOAT2_DESKTOP_ROLLOUT_HOURS: ${{ inputs.to_stage == 'stable' && vars.GOAT2_DESKTOP_ROLLOUT_HOURS || '' }}
         run: |
           set -euo pipefail
           mkdir -p promoted

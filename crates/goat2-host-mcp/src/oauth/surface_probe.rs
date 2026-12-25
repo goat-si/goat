@@ -14,19 +14,19 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 const SESSION_HEADER: &str = "mcp-session-id";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The checked JSON-RPC answer to `tools/list`.
+/// `authorization` is the whole header value. The checked JSON-RPC answer to `tools/list`.
 pub(super) async fn list_tools(
     client: &reqwest::Client,
     url: &url::Url,
     server: &str,
-    token: &str,
+    authorization: &str,
 ) -> Result<Value, String> {
     let list = json!({ "jsonrpc": "2.0", "id": LIST_ID, "method": "tools/list", "params": {} });
     let plain = client
         .post(url.clone())
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, authorization)
         .json(&list)
         .send()
         .await
@@ -38,9 +38,12 @@ pub(super) async fn list_tools(
             .map_err(|_| "Upstream tools/list returned non-JSON body.".to_owned())?
     } else if plain.status().is_success() || matches!(status, 400 | 404 | 406) {
         drop(plain);
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, with_handshake(client, url, token, &list))
-            .await
-            .map_err(|_| "Upstream tools/list did not answer in time.".to_owned())??
+        tokio::time::timeout(
+            HANDSHAKE_TIMEOUT,
+            with_handshake(client, url, authorization, &list),
+        )
+        .await
+        .map_err(|_| "Upstream tools/list did not answer in time.".to_owned())??
     } else {
         return Err(format!("Upstream tools/list returned HTTP {status}."));
     };
@@ -64,7 +67,7 @@ fn check(answer: Value) -> Result<Value, String> {
 async fn with_handshake(
     client: &reqwest::Client,
     url: &url::Url,
-    token: &str,
+    authorization: &str,
     list: &Value,
 ) -> Result<Value, String> {
     let post = |body: &Value, session: Option<&str>| {
@@ -72,7 +75,7 @@ async fn with_handshake(
             .post(url.clone())
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json, text/event-stream")
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::AUTHORIZATION, authorization)
             .json(body);
         if let Some(session) = session {
             request = request

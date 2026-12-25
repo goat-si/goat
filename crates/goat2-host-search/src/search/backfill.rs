@@ -26,6 +26,8 @@ use std::time::Duration;
 use goat2_contracts::{LogLine, ThreadCard, ThreadId};
 use rusqlite::params;
 
+use super::documents::queue::{Carried, enqueue_all, remove_of_thread};
+use super::documents::source::{DocumentRef, named};
 use super::{
     Delivered, Op, Prepared, Progress, SearchError, SearchIndex, SearchResult, alloc_rowid,
     alloc_rowids_below, delete_thread_rows, is_message_text, lock, parse_us, prepare, read_row,
@@ -116,7 +118,7 @@ pub struct State {
 }
 
 /// A message as the whole log leaves it.
-struct SimMessage {
+pub(super) struct SimMessage {
     id: String,
     /// An assistant message's run; empty for a person's message.
     run: String,
@@ -127,16 +129,19 @@ struct SimMessage {
     gone: bool,
 }
 
-/// The messages a thread's log leaves, in log order (the same ops as live indexing).
-fn simulate(items: &[Prepared]) -> Vec<SimMessage> {
+/// The messages a thread's log leaves, in log order, and the files they carry (the same ops as live
+/// indexing).
+pub(super) fn simulate(items: &[Prepared]) -> (Vec<SimMessage>, Vec<Carried>) {
     let mut messages: Vec<SimMessage> = Vec::new();
+    let mut carried: Vec<Carried> = Vec::new();
     // Keyed like the index rows: a person's messages by input id, answers by (id, run).
     let mut by_id: HashMap<String, usize> = HashMap::new();
     for item in items {
         for op in &item.ops {
             match op {
-                Op::Accept { id, text } => {
+                Op::Accept { id, text, attached } => {
                     if !by_id.contains_key(id) {
+                        carry(&mut carried, id, "", "user", &item.at, attached, false);
                         by_id.insert(id.clone(), messages.len());
                         messages.push(SimMessage {
                             id: id.clone(),
@@ -162,10 +167,13 @@ fn simulate(items: &[Prepared]) -> Vec<SimMessage> {
                     {
                         messages[i].gone = true;
                         by_id.remove(id);
+                        carried.retain(|c| c.delivered || c.message != *id || !c.run.is_empty());
                     }
                 }
                 Op::Deliver { id, text } => match by_id.get(id) {
                     Some(&i) if !messages[i].indexed => {
+                        let named = named(&messages[i].text);
+                        carry(&mut carried, id, "", "user", &messages[i].at, &named, true);
                         if is_message_text(&messages[i].text) {
                             messages[i].indexed = true;
                         } else {
@@ -176,6 +184,7 @@ fn simulate(items: &[Prepared]) -> Vec<SimMessage> {
                     Some(_) => {}
                     None => {
                         if let Some(text) = text.as_ref().filter(|t| is_message_text(t)) {
+                            carry(&mut carried, id, "", "user", &item.at, &named(text), true);
                             by_id.insert(id.clone(), messages.len());
                             messages.push(SimMessage {
                                 id: id.clone(),
@@ -194,7 +203,14 @@ fn simulate(items: &[Prepared]) -> Vec<SimMessage> {
                     run,
                     role,
                     text,
+                    attached,
                 } => {
+                    if *role != "user" {
+                        carried.retain(|c| c.message != *id || c.run != *run);
+                    }
+                    let mut documents = attached.clone();
+                    documents.extend(named(text));
+                    carry(&mut carried, id, run, role, &item.at, &documents, true);
                     let key = if run.is_empty() {
                         id.clone()
                     } else {
@@ -211,14 +227,44 @@ fn simulate(items: &[Prepared]) -> Vec<SimMessage> {
                         at: item.at.clone(),
                         text: text.clone(),
                         indexed: true,
-                        gone: false,
+                        gone: !is_message_text(text),
                     });
                 }
             }
         }
     }
     messages.retain(|m| !m.gone);
-    messages
+    (messages, carried)
+}
+
+/// Adds the files of one message; `delivered` also holds for the ones it carried before.
+fn carry(
+    carried: &mut Vec<Carried>,
+    message: &str,
+    run: &str,
+    role: &'static str,
+    at: &str,
+    documents: &[DocumentRef],
+    delivered: bool,
+) {
+    if delivered {
+        for c in carried
+            .iter_mut()
+            .filter(|c| c.message == message && c.run == run)
+        {
+            c.delivered = true;
+        }
+    }
+    if !documents.is_empty() {
+        carried.push(Carried {
+            message: message.to_owned(),
+            run: run.to_owned(),
+            role,
+            at: at.to_owned(),
+            documents: documents.to_vec(),
+            delivered,
+        });
+    }
 }
 
 /// How many times a backfill commit reads the lines appended meanwhile before it gives up on the
@@ -423,7 +469,7 @@ impl SearchIndex {
     ) -> SearchResult<()> {
         let id = &card.id;
         let mut items = prepare(store, id, &lines, &Delivered::new())?;
-        let mut messages = simulate(&items);
+        let (mut messages, mut carried) = simulate(&items);
         // The read covered every line up to here, skipped ones (event types this build does not
         // know) included: at least the head the store had before the read.
         let mut covered = items.last().map_or(0, |i| i.seq).max(head_before_read);
@@ -452,7 +498,7 @@ impl SearchIndex {
                 let head = store.last_seq(id).unwrap_or(0);
                 let tail = store.read_after(id, read_to).map_err(store_err)?;
                 items.extend(prepare(store, id, &tail, &Delivered::new())?);
-                messages = simulate(&items);
+                (messages, carried) = simulate(&items);
                 // That read covered at least the head the store had before it.
                 covered = items
                     .last()
@@ -467,6 +513,8 @@ impl SearchIndex {
                 [id.as_str()],
             )?;
             tx.execute("DELETE FROM messages WHERE thread_id = ?1", [id.as_str()])?;
+            remove_of_thread(&tx, id.as_str())?;
+            enqueue_all(&tx, id.as_str(), &carried)?;
             // One block per microsecond below the threads written before (newer ones).
             let mut per_us: HashMap<i64, i64> = HashMap::new();
             let bases: Vec<i64> = messages.iter().map(|m| rowid_base(&m.at)).collect();
@@ -514,6 +562,7 @@ impl SearchIndex {
             let indexed_seq = row.as_ref().map_or(read_to, |r| r.indexed_seq.max(read_to));
             write_row(&tx, &live, indexed_seq, 0, row.map(|r| r.meta_seq))?;
             tx.commit()?;
+            self.documents.wake_for(&conn);
             self.maybe_maintain_locked(&conn);
             return Ok(());
         }
@@ -678,6 +727,7 @@ impl SearchIndex {
     /// Stop the backfill and wait for it (host shutdown): at most the thread it is reading.
     pub fn stop_backfill(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.stop_documents();
         {
             let _guard = lock(&self.wake.0);
             self.wake.1.notify_all();
@@ -694,7 +744,7 @@ impl SearchIndex {
 
 /// The OS's background priority for this thread (macOS: CPU and I/O background band; Linux:
 /// nice 19 for this thread). Best effort.
-fn lower_thread_priority() {
+pub(super) fn lower_thread_priority() {
     #[cfg(target_os = "macos")]
     // SAFETY: plain syscall on the calling thread.
     unsafe {

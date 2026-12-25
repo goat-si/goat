@@ -234,7 +234,7 @@ impl PhoneEngine for ShotEngine {
                 };
                 let clear = goat2_phone::CurtainSnapshot {
                     active: false,
-                    epoch: 0,
+                    epoch: goat2_phone::CurtainEpoch::default(),
                 };
                 super::observe_image::attach_observe_image(
                     &mut reply,
@@ -355,7 +355,7 @@ fn and17_oversized_screenshot_reencodes_only_after_privacy_checks() {
     let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
     let clear = CurtainSnapshot {
         active: false,
-        epoch: 0,
+        epoch: goat2_phone::CurtainEpoch::default(),
     };
     let reply_with = |locked: bool, secure_element: bool| PhoneReply {
         value: json!({
@@ -415,7 +415,10 @@ fn and17_oversized_screenshot_reencodes_only_after_privacy_checks() {
             false,
             CurtainSnapshot {
                 active: true,
-                epoch: 1,
+                epoch: goat2_phone::CurtainEpoch {
+                    device_epoch: 1,
+                    ..Default::default()
+                },
             },
         ),
     ] {

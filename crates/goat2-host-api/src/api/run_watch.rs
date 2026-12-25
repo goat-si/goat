@@ -8,46 +8,12 @@ use goat2_contracts::{
     AssistantDelivery, AssistantMessagePhase, DeliveryOutcome, InputId, LogEvent, LogLine,
     RequestId, RequestKind, RequestOutcome, RunFinished, RunId, RunOutcome,
     THREAD_REPLY_TEXT_MAX_CHARS, ThreadId, ThreadRepliesNeedsHuman, ThreadRepliesSnapshot,
-    ThreadReplyOutcome, ThreadReplyWait, TurnItemBody,
+    ThreadReplyOutcome, ThreadReplyWait, TurnItemBody, account_move,
 };
 use serde_json::{Value, json};
 
-/// The awaited run: the one the caller pinned, else the active one, else the next one to start.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RunWatch {
-    pub run: Option<RunId>,
-}
-
-impl RunWatch {
-    pub fn new(run: Option<RunId>) -> Self {
-        Self { run }
-    }
-
-    /// Feeds one live line and returns the awaited run's finish. With no run pinned yet, the first
-    /// run that starts becomes the awaited one; a finish with no run pinned is the awaited one.
-    pub fn line(&mut self, event: &LogEvent) -> Option<RunFinished> {
-        match event {
-            LogEvent::RunStarted(started) if self.run.is_none() => {
-                self.run = Some(started.run_id.clone());
-                None
-            }
-            LogEvent::RunFinished(f) if self.run.as_ref().is_none_or(|r| r == &f.run_id) => {
-                Some(f.clone())
-            }
-            _ => None,
-        }
-    }
-
-    /// The awaited run's finish in a thread's log, when a run is pinned and it has finished: for a
-    /// finish written before the watch began or dropped by a lagging broadcast.
-    pub fn in_log(&self, lines: Vec<LogLine>) -> Option<RunFinished> {
-        let run = self.run.as_ref()?;
-        lines.into_iter().rev().find_map(|line| match line.event {
-            LogEvent::RunFinished(f) if &f.run_id == run => Some(f),
-            _ => None,
-        })
-    }
-}
+mod awaited;
+pub use awaited::RunWatch;
 
 /// The `thread.wait` reply for a watched thread: `Some(Some(_))` its run finished, `Some(None)` it is
 /// idle, `None` the wait timed out while it still runs.
@@ -317,7 +283,13 @@ impl ReplyWatch {
                     }
                     Some(_) => false,
                 };
-                if after && awaited {
+                if awaited && account_move::ended(f) {
+                    // Moved to another account: the reply is the one of the message that carries the work on.
+                    if self.input.is_some() {
+                        self.input = Some(account_move::continue_input_id(&f.run_id));
+                        self.run = None;
+                    }
+                } else if after && awaited {
                     return Some(ReplyEnd::Finished {
                         run_id: f.run_id.clone(),
                         outcome: f.outcome.clone(),
@@ -331,6 +303,20 @@ impl ReplyWatch {
             _ => {}
         }
         None
+    }
+
+    pub fn input(&self) -> Option<&InputId> {
+        self.input.as_ref()
+    }
+
+    /// The run that ended is not the last word: next carries its work on with another account.
+    pub fn follow(&mut self, run: &RunId, next: InputId) {
+        if self.input.is_some() {
+            self.input = Some(next);
+            self.run = None;
+        }
+        self.replies.remove(run);
+        self.finished.insert(run.clone());
     }
 
     /// The open request the reply waits on, if any. With an input: one on the run that carries

@@ -9,7 +9,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use goat2_contracts::{HostSettings, MCP_OAUTH_GATEWAY_PREFIX, McpServerConfig};
+use goat2_contracts::{
+    HostSettings, MCP_OAUTH_GATEWAY_PREFIX, McpHttpAuthMode, McpServerConfig, SessionScope,
+};
 use goat2_engine_api::ExternalMcpTransport;
 use goat2_host_gateway::mcp_servers::{McpServerStore, ResolvedExternalMcpBundle};
 use goat2_host_secrets::ReferenceReader;
@@ -68,6 +70,9 @@ impl McpOAuthBroker {
                     }) || goat2_host_ports::connectors::catalog::reserves_server_name(name);
                     // The gateway refuses Google's servers under any other name.
                     let is_google = goat2_contracts::google_connector_of_url(url).is_some();
+                    // A server with its own Authorization header does not use its sign-in.
+                    let has_oauth =
+                        has_oauth && cfg.http_auth_mode() == Some(McpHttpAuthMode::OAuth);
                     (has_oauth || is_managed_connector || is_google).then(|| name.clone())
                 }
                 McpServerConfig::Stdio { .. } => None,
@@ -103,10 +108,10 @@ impl McpOAuthBroker {
         bundle.servers.retain_mut(|server| {
             // Universal host scope enforcement: any server excluded by BotTools or BotConnectorBindings
             // is omitted from the session mount regardless of transport.
-            if !self.scope_allows(session.thread_id, &server.name) {
+            let Some(limits) = self.limits_for(session.thread_id, &server.name) else {
                 tracing::debug!(server = %server.name, "external MCP server outside this thread's scope");
                 return false;
-            }
+            };
             if !gateway.contains(&server.name) {
                 // P1-5 / P1-8: Any managed connector (registered, corrupt manifest, catalog preset,
                 // or when ConnectorService failed to open under a scoped bot) that cannot be
@@ -123,13 +128,24 @@ impl McpOAuthBroker {
                     None => {
                         self.connectors_init_failed()
                             || is_catalog
-                            || self.bot_bindings_for(session.thread_id).is_some()
+                            || limits.bindings.is_some()
                     }
                 };
                 if managed_or_corrupt {
                     tracing::debug!(
                         server = %server.name,
                         "omitting unmediated managed or corrupt-registry connector from direct engine mount"
+                    );
+                    return false;
+                }
+                // GOAT does not see what an engine calls on a server it reaches directly, so a limit there cannot be
+                // kept: the server is left out.
+                if !SessionScope::on_server(limits.bindings.as_ref(), &server.name, None, false)
+                    .is_all()
+                {
+                    tracing::warn!(
+                        server = %server.name,
+                        "external MCP server left out: the bot's limits cannot be enforced on a direct connection"
                     );
                     return false;
                 }

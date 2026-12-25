@@ -62,3 +62,6 @@ include!("tests/driver_features_tests.rs");
 include!("tests/closed_window_tests.rs");
 include!("tests/shot_points_tests.rs");
 include!("tests/action_batch_tests.rs");
+include!("tests/foreground_mark_tests.rs");
+include!("tests/stage_placement_tests.rs");
+include!("tests/final_frame_tests.rs");

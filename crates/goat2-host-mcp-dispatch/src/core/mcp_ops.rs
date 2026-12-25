@@ -941,11 +941,16 @@ impl McpHost for McpSurface {
         self.mcp_report_result(caller, args).await
     }
 
-    async fn offload_thread(
+    async fn person_thread_command(
         &self,
         frame: goat2_contracts::ClientFrame,
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
-        crate::mcp::offload::offload_thread(self, frame).await
+        match frame {
+            goat2_contracts::ClientFrame::DeleteFinishedThreads { .. } => {
+                crate::mcp::thread_cleanup::command(self, frame).await
+            }
+            frame => crate::mcp::offload::offload_thread(self, frame).await,
+        }
     }
 
     fn resume_thread_moves(&self) {
@@ -1756,9 +1761,9 @@ impl McpHost for McpSurface {
             Err(SurfaceResult::Error { error }) => return Err(error),
             Err(_) => {}
         }
-        self.own_child(caller, &args.thread_id)
-            .map(|_| ())
-            .map_err(refusal)
+        let card = self.own_child(caller, &args.thread_id).map_err(refusal)?;
+        crate::core::scope_ceiling::refuse_wider_thread(self, caller, &card)?;
+        Ok(())
     }
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
@@ -1781,6 +1786,9 @@ impl McpHost for McpSurface {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        if let Err(refused) = crate::core::scope_ceiling::refuse_wider_thread(self, caller, &card) {
+            return refused.into();
+        }
         if card.archived_at.is_some() {
             let why = "the thread is archived; only the person can start its queue";
             return SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false);

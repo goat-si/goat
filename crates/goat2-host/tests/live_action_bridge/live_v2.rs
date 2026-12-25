@@ -24,6 +24,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, timeout};
 use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
 
+/// The host refuses a session description without a SHA-256 DTLS fingerprint.
+const SDP: &str = "v=0\r\na=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF\r\n";
+
 #[async_trait::async_trait]
 impl ByokRealtimeBroker for Capture {
     fn configured_providers(&self) -> Vec<LiveVoiceByokProvider> {
@@ -35,7 +38,7 @@ impl ByokRealtimeBroker for Capture {
     ) -> Result<LiveVoiceByokHandshake, ByokRealtimeError> {
         self.0.lock().unwrap().push(request.initial_items);
         Ok(LiveVoiceByokHandshake::WebrtcSdp {
-            sdp_answer: "v=0".into(),
+            sdp_answer: SDP.into(),
         })
     }
 }
@@ -52,7 +55,7 @@ async fn start(dir: &tempfile::TempDir) -> (Running, Arc<FakeEngine>) {
 }
 
 fn offer(target: &Id) -> Value {
-    json!({"targetRef":target,"media":{"kind":"openai_webrtc","offer":"v=0"}})
+    json!({"targetRef":target,"media":{"kind":"openai_webrtc","offer":SDP}})
 }
 
 struct Call {
@@ -306,7 +309,8 @@ async fn owner_reads_decides_receives_completion_notice_and_switches_scope() {
         call.send(
             decision,
             "decide",
-            json!({"requestId":pending.request_id.unwrap(),"approve":approve}),
+            json!({"requestId":pending.request_id.unwrap(),"approve":approve,
+                "approvalDigest":pending.approval.unwrap().digest}),
         )
         .await;
         let result = call
@@ -364,7 +368,7 @@ impl CodexRealtimeStarter for Capture {
     ) -> Result<StartedCodexSession, CodexRealtimeError> {
         self.0.lock().unwrap().push(request.initial_items);
         Ok(StartedCodexSession {
-            sdp_answer: "v=0".into(),
+            sdp_answer: SDP.into(),
             realtime_session_id: None,
             voices: vec![],
             bridge: None,
@@ -400,7 +404,7 @@ async fn seed(host: &Running, target: &Id) -> Arc<Capture> {
 }
 
 fn codex_offer(target: &Id) -> Value {
-    json!({"targetRef":target,"media":{"kind":"codex_webrtc","offer":"v=0"}})
+    json!({"targetRef":target,"media":{"kind":"codex_webrtc","offer":SDP}})
 }
 
 fn check_context(capture: &Capture, title: &str) {
@@ -471,7 +475,7 @@ async fn attach(host: &Running, session: LiveV2Started) -> Call {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let addr = ("127.0.0.1", host.ready.port);
     let mut req = format!(
-        "ws://{}:{}/ws/speech/live/v2/{}",
+        "ws://{}:{}/ws/speech/live/v2/{}?caps=approval",
         addr.0,
         addr.1,
         session.session_id.as_str()

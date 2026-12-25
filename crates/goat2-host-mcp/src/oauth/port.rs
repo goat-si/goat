@@ -92,7 +92,7 @@ impl McpOAuthApi for McpOAuthBroker {
     }
 
     async fn verify_connector(&self, server: &str) -> Result<(), String> {
-        self.verify_and_sync_connector_surface(server, None, true)
+        self.verify_and_sync_connector_surface(server, None, true, None)
             .await
             .map(|_| ())
     }

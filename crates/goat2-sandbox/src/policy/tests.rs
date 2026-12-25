@@ -385,7 +385,7 @@ fn network_allowlist_validation() {
             ports: vec![443],
         },
         NetworkPolicy::Allowlist {
-            hosts: vec!["*.example.com".to_string()],
+            hosts: vec!["*.com".to_string()],
             ports: vec![443],
         },
     ] {

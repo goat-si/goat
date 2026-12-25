@@ -890,6 +890,7 @@ mod tests {
             summary: None,
             links: vec![],
             request_id: None,
+            approval: None,
             actions: vec![],
             notice_id: None,
             result_code: None,
