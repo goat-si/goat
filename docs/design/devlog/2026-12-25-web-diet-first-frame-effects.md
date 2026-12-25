@@ -203,6 +203,7 @@ busy machine, is fixed.
   machine's git wrapper does not run in the environment of cloudHandoff.git.test.ts, which is untouched here.) Only the needs-you retry test
   changed after that run.
 - Client package, whole suite after the merge: 4,225 pass. Contracts agent surface 54 and shared markdown 339 passed before it.
+- Browser project after the fixes and the merge, with the pinned test browser: the 60 files that name the changed surfaces, 447 tests, pass.
 - Browser project, before the review fixes and the merge: the 62 files that use changed surfaces. 34 passed with the desktop browser and the other 28 (212 tests) with the
   pinned test browser. With the desktop browser those 28 fail on the base commit too.
 - `e2e/deferred-surfaces.spec.ts` against the production build, Light and Dark: 8 passed.
