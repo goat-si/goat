@@ -261,7 +261,7 @@ holder proves that it holds the lane before any limit is armed. Time runs on the
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 | --- | --- | --- | --- |
-| `goat/8d5d1390` | this lane | host fixes and tests | not pushed yet (2026-12-26) |
+| `goat/8d5d1390` | this lane | host fixes and tests | in review (2026-12-26) |
 
 `cua/desk/approval.rs` and `cua/approvals.rs` belong to another lane. This lane does not edit them.
 
@@ -278,6 +278,10 @@ that only lists apps waiting for another thread's input.
 Two `goat2-host-screen` tests fail on the lane machine three times out of three on the untouched base `f79941054c` as well:
 `resolve_thread_upload_roots_allows_workspace_scratch_and_downloads_and_blocks_personal_and_sibling` and
 `the_first_document_of_a_frame_is_watched_from_its_start`.
+
+After merging `goat2` @ `15b46e72cf`: `goat2-host-cua` 1254 passed, `goat2-host-screen` 1193 passed and the two known
+failures, `goat2-screen-cell` 225, `goat2-host-skills` 122. Format, Clippy, ratchets, parity, discipline and layers pass.
+One `goat2-host-cua` test failed once in a full run. Its name was not captured, and it did not come back in 11 more runs.
 
 NOT RUN: a probe of a real Open panel (D3, D4). A synthetic app with its own Open panel was started and removed on
 2026-12-26. The lane machine's shell has no Accessibility permission, and its GOAT is a server-only install that
