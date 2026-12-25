@@ -47,19 +47,20 @@ All by the lane unless another source is named. Everything below holds only whil
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_android_b33_l8_fast_5g_recovery_threads_bots` | AND-B33-L8 | everything above | 605fa847e9, d76b18a8f6 and the commit with this line, on 039284051d (2026-12-25), no pull request |
+| `goat2_android_b33_l8_fast_5g_recovery_threads_bots` | AND-B33-L8 | everything above | 605fa847e9, d76b18a8f6 and af5e51feb8 on 039284051d (2026-12-25), no pull request |
 
 ## Verification Proofs
 
 - Tests of the lane over the old code: 32 tests, 17 failed (`Beta33FastRecoveryTest` and the tests around it on 039284051d). With the
   reaction to a new connection taken out of `ConnectionReloads` and `GoatBotLoadRetry`, all 7 tests of `Beta33ReconnectReloadTest` fail.
 - Review findings: the four tests of round 1 fail on 605fa847e9, the four of round 2 fail on d76b18a8f6.
-- `:app:testPreviewDebugUnitTest` on d76b18a8f6: 5443 tests, 24 skipped, 1 failed. That one,
+- `:app:testPreviewDebugUnitTest` on af5e51feb8: 5447 tests, 24 skipped, 1 failed. That one,
   `Wave12FGoatBotFullTest.b2_dayLabelUsesLocaleUsAndUtc`, fails on 039284051d in the same way (date format of the JDK 21 used here).
 - `node scripts/check-native-mobile-ratchets.ts`: pass.
 - The row with its Retry button was drawn without a device in English and Korean, Light and Dark, and looked at.
 - Independent reviews (Opus 5.6, high), reading only. Round 1 on 605fa847e9: one P1 (uploads), one P2, two P3. Round 2 on d76b18a8f6:
-  one P1 (a small download took the patience of a waiting page), two P2, one P3. All were fixed, except that no test runs the native supervisor.
+  one P1 (a small download took the patience of a waiting page), two P2, one P3. All were fixed, except that no test runs the native
+  supervisor. The confirmation on af5e51feb8 found no P0 and no P1.
 - NOT RUN: a phone on 5G or an emulator, a run against a real computer, the native Rust supervisor (its code was read),
   `node scripts/check-ratchets.ts` (this checkout has no node packages), CI.
 
@@ -68,3 +69,5 @@ All by the lane unless another source is named. Everything below holds only whil
 1. Nobody has seen this on a real phone whose connection dies. Next step: Build 33 on 5G, open a thread and a bot chat after the
    phone was asleep, and look for "Replacing a silent connection" in the log.
 2. The tests use the Kotlin supervisor. The native one differs in its own fixed 10 s for an answer, which every prompt clears.
+3. Pull to refresh during an upload over a silent link: when the upload ends between 8 and 10 s after the pull, the connection is
+   replaced at once. The message stays in the outbox. Next step: let a question that saw an upload keep its longer time.
