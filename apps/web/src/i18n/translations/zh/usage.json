@@ -43,6 +43,7 @@
   "usage.fleet.statusUnreachable": "无响应",
   "usage.fleet.statusUnsupported": "旧版 GOAT",
   "usage.fleet.thisMachine": "本机",
+  "usage.fleet.totalCovers": "此合计仅包含 {total} 台机器中的 {reported} 台。其余无法读取。",
   "usage.fleet.unattributedAccount": "未归属账号",
   "usage.fleet.updatedVia": "更新于 {time} · 来自 {machine}",
   "usage.header.allProviders": "所有提供商",

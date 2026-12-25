@@ -43,6 +43,7 @@
   "usage.fleet.statusUnreachable": "Keine Antwort",
   "usage.fleet.statusUnsupported": "Ältere GOAT-Version",
   "usage.fleet.thisMachine": "Dieses Gerät",
+  "usage.fleet.totalCovers": "Diese Summen umfassen {reported} von {total} Rechnern. Die übrigen konnten nicht gelesen werden.",
   "usage.fleet.unattributedAccount": "Nicht zugeordnet",
   "usage.fleet.updatedVia": "Aktualisiert {time} · über {machine}",
   "usage.header.allProviders": "Alle Anbieter",

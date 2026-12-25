@@ -43,6 +43,7 @@
   "usage.fleet.statusUnreachable": "Sin respuesta",
   "usage.fleet.statusUnsupported": "GOAT anterior",
   "usage.fleet.thisMachine": "Este equipo",
+  "usage.fleet.totalCovers": "Estos totales incluyen {reported} de {total} equipos. No se pudieron leer los demás.",
   "usage.fleet.unattributedAccount": "Sin atribuir",
   "usage.fleet.updatedVia": "Actualizado {time} · vía {machine}",
   "usage.header.allProviders": "Todos los proveedores",

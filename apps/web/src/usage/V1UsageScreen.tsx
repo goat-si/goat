@@ -366,10 +366,16 @@ export function V1UsageScreen({
     ) : null;
   // The one-line fleet status stays above the numbers it qualifies (they are this host's only until the fleet answers);
   // the machine list itself goes to the bottom of Tokens & cost.
+  const fleetMachines = fleetReport === null ? 0 : fleetReport.machines.length + fleetReport.omittedMachines;
+  const fleetReporting = fleetReport === null ? 0 : fleetReport.machines.filter((machine) => machine.status === "reporting").length;
   const fleetLedgerStatus =
     fleetReport === null && fleetNote !== null ? (
       <p role="status" data-usage-fleet-ledger-status={scoped?.status} className="text-xs text-muted-foreground">
         {fleetNote}
+      </p>
+    ) : fleetReport !== null && fleetReporting < fleetMachines ? (
+      <p role="status" data-usage-fleet-ledger-status="partial" className="text-xs text-muted-foreground">
+        {t("usage.fleet.totalCovers", { reported: formatCount(fleetReporting), total: formatCount(fleetMachines) })}
       </p>
     ) : null;
 
