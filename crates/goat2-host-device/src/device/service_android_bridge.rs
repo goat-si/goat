@@ -11,7 +11,9 @@ use super::android_bridge_pairing::{
     AcceptedAndroidBridge, AndroidBridgeInvite, AndroidBridgePeer, PairingStore, UpgradeProof,
     is_android_bridge_id,
 };
-use super::android_bridge_protocol::{BridgeNotification, HealthResult, ReplyStatus};
+use super::android_bridge_protocol::{
+    BridgeNotification, HealthResult, MissingServices, ReplyStatus,
+};
 use super::android_bridge_replies::ReplyLedger;
 use super::android_bridge_session::{AndroidBridgeSession, AndroidNotificationReply};
 use super::*;
@@ -776,15 +778,29 @@ async fn register(
 
 /// Ends the connection when the phone stops answering.
 async fn heartbeat(session: Arc<AndroidBridgeSession>) {
+    let mut missing = MissingServices::default();
     loop {
         tokio::time::sleep(HEARTBEAT).await;
         match session.health().await {
+            Ok(health) => note_missing(&mut missing, health.missing_services()),
             Err(err) if err.code != "busy" => {
                 session.close();
                 return;
             }
             _ => {}
         }
+    }
+}
+
+/// Says once which service of the phone is away and why, and once that it is back.
+fn note_missing(known: &mut MissingServices, now: MissingServices) {
+    if *known != now {
+        tracing::info!(
+            accessibility = now.accessibility.unwrap_or("connected"),
+            notifications = now.notifications.unwrap_or("connected"),
+            "companion phone services changed"
+        );
+        *known = now;
     }
 }
 

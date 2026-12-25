@@ -11,12 +11,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_engine_api::owned_groups::{self, OwnedGroup};
-use goat2_engine_api::process::GroupGuard;
 use goat2_engine_api::spawn_guard::create_locked;
 use tokio::process::Child;
 use tokio::sync::mpsc;
 
-use crate::drivers::codex::cli;
+use crate::drivers::codex::cli::{self, Group};
 
 /// Wide, so an address is not broken into two lines.
 const COLUMNS: u16 = 1000;
@@ -26,7 +25,7 @@ pub(super) struct Terminal {
     master: Arc<File>,
     output: mpsc::Receiver<Vec<u8>>,
     child: Child,
-    group: GroupGuard,
+    group: Group,
     _recorded: Option<OwnedGroup>,
 }
 
@@ -74,8 +73,7 @@ impl Terminal {
             .stdout(Stdio::from(slave.try_clone()?))
             .stderr(Stdio::from(slave));
         // This process's copies of the program's end close with the command inside.
-        let child = cli::spawn(command)?;
-        let group = GroupGuard::new(child.id());
+        let (child, group) = cli::spawn(command)?;
         let recorded = owned_groups::register_child(&child)
             .map_err(|why| io::Error::other(why.to_string()))?;
         let master = Arc::new(File::from(master));

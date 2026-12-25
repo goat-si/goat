@@ -32,6 +32,8 @@ pub struct PhoneScript {
     pub paused_on_phone: bool,
     /// Operations answered with this error code.
     pub refuse: HashMap<&'static str, &'static str>,
+    /// The app the phone opens web addresses with.
+    pub url_handler: &'static str,
     /// Operations that get no answer until [FakeBridgePhone::release].
     pub hold: HashSet<&'static str>,
     requests: Vec<Value>,
@@ -104,6 +106,7 @@ impl PhoneScript {
             paused: false,
             paused_on_phone: false,
             refuse: HashMap::new(),
+            url_handler: "com.example.browser",
             hold: HashSet::new(),
             requests: Vec::new(),
             held: Vec::new(),
@@ -141,6 +144,7 @@ impl PhoneScript {
                 "secureScreen": false, "mimeType": "image/jpeg", "width": 54, "height": 120,
                 "dataBase64": STANDARD.encode(&self.picture),
             }),
+            "resolve_url" => json!({ "packageName": self.url_handler }),
             "notifications_list" => json!({ "notifications": self.notifications }),
             "notification_reply" => {
                 let op_id = params["operationId"]

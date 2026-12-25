@@ -1905,6 +1905,93 @@ export const client_frame__artd_artifact_update = {
   "type": "artifact_update"
 } satisfies ClientFrame;
 
+export const client_frame__artl_artifact_facets = {
+  "clientRequestId": "c",
+  "in": "title",
+  "kind": "html",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "projectId": "project-1",
+  "purpose": "report",
+  "query": "배포 plan",
+  "reqId": "r",
+  "sourceKind": "bot",
+  "threadId": "thread-1",
+  "type": "artifact_facets",
+  "view": "opened"
+} satisfies ClientFrame;
+
+export const client_frame__artl_artifact_mark_opened = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "type": "artifact_mark_opened"
+} satisfies ClientFrame;
+
+export const client_frame__artl_artifact_previews = {
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "type": "artifact_previews",
+  "versionIds": [
+    "artv_0123456789abcdef0123456789abcdef"
+  ]
+} satisfies ClientFrame;
+
+export const client_frame__artl_artifact_query = {
+  "clientRequestId": "c",
+  "cursor": "next",
+  "in": "title",
+  "kind": "html",
+  "limit": 10,
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "projectId": "project-1",
+  "purpose": "report",
+  "query": "배포 plan",
+  "reqId": "r",
+  "sort": "title",
+  "sourceKind": "bot",
+  "threadId": "thread-1",
+  "type": "artifact_query",
+  "view": "opened"
+} satisfies ClientFrame;
+
+export const client_frame__artl_artifact_set_archived = {
+  "archived": true,
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "type": "artifact_set_archived"
+} satisfies ClientFrame;
+
+export const client_frame__artl_artifact_set_purpose = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "purpose": null,
+  "reqId": "r",
+  "type": "artifact_set_purpose"
+} satisfies ClientFrame;
+
 export const client_frame__board_action = {
   "action": {
     "action": "join_thread",
@@ -3158,6 +3245,26 @@ export const client_frame__mark_read = {
   "seq": 3,
   "threadId": "t",
   "type": "mark_read"
+} satisfies ClientFrame;
+
+export const client_frame__mark_read_many = {
+  "clientRequestId": "c",
+  "entries": [
+    {
+      "seq": 3,
+      "threadId": "t1"
+    },
+    {
+      "seq": 9,
+      "threadId": "t2"
+    }
+  ],
+  "machine": {
+    "name": "peer-b",
+    "nodeId": "peer-b"
+  },
+  "reqId": "r",
+  "type": "mark_read_many"
 } satisfies ClientFrame;
 
 export const client_frame__mcp_app_request_call_tool = {
@@ -6670,6 +6777,19 @@ export const device_settings__opted_in = {
   "phoneSecureScreenCurtain": true
 } satisfies DeviceSettings;
 
+export const device_settings__protected_apps = {
+  "blockSensitiveApps": true,
+  "phoneSecureScreenCurtain": false,
+  "protectedApps": {
+    "added": [
+      "com.example.diary"
+    ],
+    "excluded": [
+      "com.kakaobank.channel"
+    ]
+  }
+} satisfies DeviceSettings;
+
 export const dictation_stealth_handoff_result__macos_stealth = {
   "markersApplied": [
     "org.nspasteboard.TransientType",
@@ -8458,6 +8578,23 @@ export const host_frame__command_result_list_refs_not_repo = {
       "nextCursor": null,
       "refs": [],
       "totalCount": 0
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_mark_read_many = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "markReadMany": {
+      "failed": [
+        {
+          "code": "not_found",
+          "reason": "thread_not_found",
+          "threadId": "gone"
+        }
+      ]
     }
   }
 } satisfies HostFrame;

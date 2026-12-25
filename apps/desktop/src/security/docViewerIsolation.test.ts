@@ -85,8 +85,10 @@ function setup() {
   const logs: string[] = [];
   const timers: Array<() => void> = [];
   let seq = 0;
+  const pointerGuarded: number[] = [];
   const isolation = createDocViewerIsolation({
     schedule: (run) => void timers.push(run),
+    onGuest: (guest) => void pointerGuarded.push(guest.id),
     fromPartition: (partition) => {
       partitions.push(partition);
       return session;
@@ -99,7 +101,7 @@ function setup() {
   all.set(1, owner.contents);
   const guest = fakeContents(7, { session, hostWebContents: owner.contents });
   all.set(7, guest.contents);
-  return { isolation, state, partitions, owner, guest, all, logs, session, timers };
+  return { isolation, state, partitions, owner, guest, all, logs, session, timers, pointerGuarded };
 }
 
 function request(state: ReturnType<typeof fakeSession>["state"], url: string, resourceType: string, webContentsId?: number) {
@@ -212,7 +214,9 @@ describe("document viewer desktop isolation", () => {
     const env = setup();
     const stranger = fakeContents(9, { session: {} });
     assert.equal(env.isolation.claim(1, stranger.contents), false);
+    assert.deepEqual(env.pointerGuarded, []);
     const { url } = attached(env);
+    assert.deepEqual(env.pointerGuarded, [7], "its presses are checked too (preview/backgroundPointerGuard.ts)");
     assert.deepEqual(env.guest.calls.webrtc, ["disable_non_proxied_udp"]);
     assert.deepEqual(env.guest.calls.openHandler?.({ url: "http://127.0.0.1:9/popup" }), { action: "deny" });
     let prevented = 0;

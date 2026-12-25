@@ -5,6 +5,9 @@
 
 pub mod backpressure;
 pub mod cadence;
+mod credits;
+#[cfg(test)]
+mod credits_tests;
 pub mod envelope;
 pub mod hub;
 #[cfg(test)]

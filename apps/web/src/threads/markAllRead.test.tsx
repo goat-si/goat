@@ -65,10 +65,14 @@ import { UiStore } from "../ui-state/uiState.ts";
 const UI_KEY = "test-ui-state";
 const THREADS = 2000;
 type MarkRead = Extract<ClientFrame, { type: "mark_read" }>;
+type MarkReadMany = Extract<ClientFrame, { type: "mark_read_many" }>;
 
 class StubTransport implements Transport {
   state: ConnectionState = "closed";
   readonly reads: MarkRead[] = [];
+  readonly batches: MarkReadMany[] = [];
+  /** Whether the host takes mark_read_many. */
+  batch = false;
   /** Whether the host takes a read; null leaves it unanswered until `answer`. */
   verdict: (read: MarkRead) => boolean | null = () => true;
   /** The thread's card as the host sends it again when it takes the read. */
@@ -79,7 +83,12 @@ class StubTransport implements Transport {
   send(frame: ClientFrame): void {
     if (frame.type === "subscribe_cards") this.cardsSub = frame.subId;
     if (frame.type === "subscribe_projects") this.emit({ type: "projects", subId: frame.subId, projects: [] });
-    if (frame.type === "subscribe_host_status") this.emit({ type: "host_status", subId: frame.subId, remoteMarkRead: true } as HostFrame);
+    if (frame.type === "subscribe_host_status") this.emit({ type: "host_status", subId: frame.subId, remoteMarkRead: true, markReadMany: this.batch } as HostFrame);
+    if (frame.type === "mark_read_many") {
+      this.batches.push(frame);
+      const answer = { type: "command_result", reqId: frame.reqId, ok: true, value: { markReadMany: { failed: [] } } } as unknown as HostFrame;
+      queueMicrotask(() => this.emit(answer));
+    }
     if (frame.type !== "mark_read") return;
     this.reads.push(frame);
     const verdict = this.verdict(frame);
@@ -160,8 +169,9 @@ async function until(condition: () => boolean) {
   for (let i = 0; i < 1000 && !condition(); i++) await settle();
 }
 
-async function mountThreads(cards: ReadonlyArray<ThreadCard>) {
+async function mountThreads(cards: ReadonlyArray<ThreadCard>, batch = false) {
   const transport = new StubTransport();
+  transport.batch = batch;
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   transport.open();
   transport.cards(cards);
@@ -209,6 +219,18 @@ describe("Mark all read", { timeout: 120_000 }, () => {
     expect(new Set(transport.reads.map((read) => read.threadId)).size).toBe(THREADS);
     expect(counted()).toEqual(ONCE);
     expect(host!.querySelector("[data-testid=sidebar-priority-header]")).toBeNull();
+  });
+
+  it("reads 2,000 local threads with four commands where the host takes batches", async () => {
+    const { transport, store } = await mountThreads(range(THREADS, (i) => unreadCard("batch-" + i)), true);
+    const counted = await markAllRead();
+    await until(() => transport.batches.length === 4);
+    await settle();
+    expect(transport.batches.map(({ entries }) => entries.length)).toEqual([500, 500, 500, 500]);
+    expect(new Set(transport.batches.flatMap(({ entries }) => entries.map(({ threadId }) => threadId))).size).toBe(THREADS);
+    expect(transport.reads).toHaveLength(0);
+    expect(Object.keys(store.get().readPositions ?? {})).toHaveLength(THREADS);
+    expect(counted()).toEqual(ONCE);
   });
 
   it("writes once and draws the list a few times while the host sends every card again as read", async () => {

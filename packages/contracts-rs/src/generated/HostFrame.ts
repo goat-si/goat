@@ -157,6 +157,11 @@ remotePanels?: boolean,
  */
 remoteMarkRead?: boolean,
 /**
+ * This host takes mark_read_many, for its own threads and for another machine's. A client sends
+ * single mark_read to a host without this field. Omitted when false.
+ */
+markReadMany?: boolean,
+/**
  * This host forwards the thread commands that name another machine (change_thread, queue edits,
  * retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
  * to that machine. A host before this field ignores `machine` on the open frames and would act
@@ -476,6 +481,16 @@ artifacts?: boolean,
  * Whether artifact commands can be forwarded to another machine.
  */
 remoteArtifacts?: boolean,
+/**
+ * This host serves the artifact library: `artifact_query`, `artifact_facets`,
+ * `artifact_previews`, `artifact_set_archived`, `artifact_set_purpose` and
+ * `artifact_mark_opened`. Omitted when false, which is also what a host before it sends.
+ */
+artifactLibrary?: boolean,
+/**
+ * This host forwards those frames to the machine they name. Omitted when false.
+ */
+remoteArtifactLibrary?: boolean,
 /**
  * This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
  * `thread_group.*` and `thread.force_stop` agent tools (capability

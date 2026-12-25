@@ -1,0 +1,11 @@
+{
+  "type": "artifact_set_purpose",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "purpose": null,
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

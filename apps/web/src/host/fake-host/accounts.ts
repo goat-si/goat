@@ -7,7 +7,7 @@ export type FakeAccountEdit =
   | { readonly ok: true; readonly settings: HostSettings; readonly value: ProviderAccounts }
   | { readonly ok: false; readonly reason: string; readonly message: string };
 
-export function fakePatchProviderAccounts(settings: HostSettings, providers: FakeProviders, driver: string, edit: ProviderAccountEdit): FakeAccountEdit {
+export function fakePatchProviderAccounts(settings: HostSettings, providers: FakeProviders, driver: string, edit: ProviderAccountEdit, working: readonly string[] = []): FakeAccountEdit {
   const defaults = { ...settings.driverDefaultAccounts };
   const order = { ...settings.providerAccountOrder };
   const paused = { ...settings.pausedAccounts };
@@ -19,7 +19,12 @@ export function fakePatchProviderAccounts(settings: HostSettings, providers: Fak
     if (!entry.enabled) return { ok: false, reason: "account_disabled", message: id + " is turned off. Turn it on before making it the default." };
     if (paused[driver]?.includes(id)) return { ok: false, reason: "account_paused", message: id + " is paused. Resume it before making it the default." };
   }
-  if (edit.kind === "set_default") {
+  // The threads with work on the driver's other accounts, which a host with threads counts.
+  const elsewhere = "instanceId" in edit ? working.filter((w) => w !== edit.instanceId && providers.entries.some((e) => e.instanceId === w && e.driver === driver)).length : 0;
+  const asked = edit.kind === "move_threads" || (edit.kind === "set_default" && (settings.driverDefaultAccounts?.[driver] ?? driver) !== edit.instanceId && settings.runningSessionSwitchPolicy !== "keep");
+  if (edit.kind === "move_threads") {
+    // Only counted: the demo host has no engine to move a thread to.
+  } else if (edit.kind === "set_default") {
     if (edit.instanceId === driver) delete defaults[driver];
     else defaults[driver] = edit.instanceId;
   } else if (edit.kind === "set_order") order[driver] = [...edit.instanceIds];
@@ -32,6 +37,7 @@ export function fakePatchProviderAccounts(settings: HostSettings, providers: Fak
     settings: { ...settings, driverDefaultAccounts: defaults, providerAccountOrder: order, pausedAccounts: paused },
     value: {
       driver, defaultInstanceId: defaults[driver] ?? driver, order: order[driver] ?? [], paused: paused[driver] ?? [],
+      ...(asked && (elsewhere > 0 || edit.kind === "move_threads") ? { affectedThreads: elsewhere } : {}),
       ...(edit.kind === "set_display_name" && edit.displayName.trim() ? { displayName: edit.displayName.trim() } : {}),
     },
   };

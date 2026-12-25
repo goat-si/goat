@@ -49,8 +49,9 @@ impl Settle<'_> {
     }
 
     /// `mark_read`: held thread pushes are cancelled; when the read mark moved, every surface drops
-    /// the thread's non-ask notifications and the phone may get its silent dismiss.
-    pub fn read(&self, advanced: bool) {
+    /// the thread's non-ask notifications and the phone may get its silent dismiss. `badge` is counted
+    /// once for all threads of a batch: reading changes no open ask.
+    pub fn read(&self, advanced: bool, badge: &mut Option<Option<u32>>) {
         if let Some(doorbell) = self.doorbell {
             doorbell.cancel_thread_read(self.thread);
         }
@@ -62,7 +63,7 @@ impl Settle<'_> {
             None,
             NotificationDismissReason::ThreadRead,
             self.open_asks,
-            self.gate.badge_hint(PushKind::Dismiss),
+            *badge.get_or_insert_with(|| self.gate.badge_hint(PushKind::Dismiss)),
         );
         if let Some(doorbell) = self.doorbell {
             doorbell.dismiss(self.thread, self.open_asks);
@@ -127,9 +128,9 @@ mod tests {
             thread: &thread,
             open_asks: 1,
         };
-        settle.read(false);
+        settle.read(false, &mut None);
         assert!(rx.try_recv().is_err());
-        settle.read(true);
+        settle.read(true, &mut None);
         let got = rx.try_recv().unwrap();
         assert_eq!(got.reason, NotificationDismissReason::ThreadRead);
         assert_eq!(

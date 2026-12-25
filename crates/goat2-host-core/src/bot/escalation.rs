@@ -69,6 +69,8 @@ pub struct Policy {
     recipient_mode: RuntimeMode,
     sender_tools: Option<BotTools>,
     recipient_tools: Option<BotTools>,
+    sender_connectors: Option<goat2_contracts::BotConnectorBindings>,
+    recipient_connectors: Option<goat2_contracts::BotConnectorBindings>,
     sender_kind: ThreadKind,
     sender_parent: Option<ThreadId>,
     sender_plan: bool,
@@ -187,8 +189,10 @@ pub(crate) fn snapshot(host: &Host, sender: &ThreadId, recipient: &ThreadId) -> 
         recipient_caps: super::capabilities::effective_thread_capabilities(host, recipient),
         sender_mode: s.engine.runtime_mode.clone(),
         recipient_mode: r.engine.runtime_mode.clone(),
-        sender_tools: sb.and_then(|b| b.tools),
-        recipient_tools: rb.and_then(|b| b.tools),
+        sender_tools: sb.as_ref().and_then(|b| b.tools.clone()),
+        recipient_tools: rb.as_ref().and_then(|b| b.tools.clone()),
+        sender_connectors: sb.and_then(|b| b.connectors),
+        recipient_connectors: rb.and_then(|b| b.connectors),
         sender_kind: s.kind.clone(),
         sender_parent: s.parent.as_ref().map(|p| p.thread_id.clone()),
         sender_plan: host.supplied_card_in_plan_mode(&s),
@@ -229,12 +233,8 @@ fn current_verdict(
         &pending.text,
         super::capabilities::effective_thread_capabilities(host, &pending.sender),
         super::capabilities::effective_thread_capabilities(host, &pending.recipient),
-        crate::core::actor::resolve_owning_bot(host, &sender)
-            .and_then(|b| b.tools)
-            .as_ref(),
-        crate::core::actor::resolve_owning_bot(host, &recipient)
-            .and_then(|b| b.tools)
-            .as_ref(),
+        crate::core::actor::resolve_owning_bot(host, &sender).as_ref(),
+        crate::core::actor::resolve_owning_bot(host, &recipient).as_ref(),
         host.supplied_card_in_plan_mode(&sender),
         true,
     ))

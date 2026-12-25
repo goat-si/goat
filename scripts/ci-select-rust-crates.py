@@ -154,6 +154,8 @@ PR_TEST_HOST_IT_PATH_COMPANIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
 IMPLICIT_REVERSE_DEPS: tuple[tuple[str, str], ...] = (
     ("goat2-screen-cell", "goat2-host-screen"),
     ("goat2-host", "goat2-host-core"),
+    # include_str! of core/prompt_budget.json (goat2 doctor prompt-audit).
+    ("goat2-host-core", "goat2-host-cli"),
     ("goat2-engine-acp", "goat2-host"),
     ("goat2-contracts", "goat2-parity"),
     ("goat2-host", "goat2-parity"),

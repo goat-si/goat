@@ -1,7 +1,7 @@
 //! Host settings a person changes from the UI (docs/structure/71 I-2), kept in
 //! `<dataDir>/settings.json` as [HostSettingsFile].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -252,11 +252,39 @@ impl HostSettings {
         self.direct_mode = Some(mode);
         self.lan_connections = Some(mode == DirectMode::Lan);
     }
+
+    /// What happens to running and limit-stopped threads when a driver's default account changes: the person's
+    /// choice, else they move to the new account (goat-si/goat#7245).
+    pub fn effective_running_session_switch_policy(&self) -> crate::RunningSessionSwitchPolicy {
+        self.running_session_switch_policy.unwrap_or_default()
+    }
+}
+
+/// The apps a person adds to, or takes out of, the list of apps agents may not see or use on phones.
+/// Bundle or package identifiers in lowercase. Only a person changes it (`SETTINGS_ACCESS`
+/// `protectedPhoneApps`); it is no part of any settings patch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhoneProtectedApps {
+    /// Always protected, also while `blockSensitiveApps` is off.
+    #[serde(default)]
+    pub added: BTreeSet<String>,
+    /// Built-in sensitive apps the person allows while `blockSensitiveApps` is on. Password
+    /// managers, authenticators, wallets and sign-in prompts of the system can not be allowed. A
+    /// device driven by the native iPhone helper keeps the helper's own whole list.
+    #[serde(default)]
+    pub excluded: BTreeSet<String>,
+}
+
+impl PhoneProtectedApps {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.excluded.is_empty()
+    }
 }
 
 /// Policy settings for mobile and physical device automation (`Settings -> Devices`). Every guard
 /// here is opt-in and defaults to `false`, so agent device control works hands-free by default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSettings {
     /// Opt-in guard that blocks sensitive banking, wallet, and password apps during device
@@ -266,6 +294,10 @@ pub struct DeviceSettings {
     /// Opt-in privacy curtain on Android `FLAG_SECURE` screens during Phone Use (default `false`).
     #[serde(default)]
     pub phone_secure_screen_curtain: bool,
+    /// The person's own changes to the list of protected apps. Absent while there are none.
+    #[serde(default, skip_serializing_if = "PhoneProtectedApps::is_empty")]
+    #[ts(as = "Option<PhoneProtectedApps>", optional)]
+    pub protected_apps: PhoneProtectedApps,
 }
 
 /// Settings the host applies. Each field has a default, so a file written by an older build reads.
@@ -407,6 +439,18 @@ pub struct HostSettings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub keep_awake_display: bool,
+    /// How much compressed text this machine's artifacts may use, in GiB (1 to 1024); the search
+    /// index comes on top. A lower limit refuses new writes and deletes nothing. Left out of the JSON at its default of 10. A person's setting:
+    /// only the local UI's `update_settings` changes it.
+    #[serde(
+        rename = "artifactStorageLimitGiB",
+        default = "default_artifact_storage_limit_gib",
+        skip_serializing_if = "is_default_artifact_storage_limit",
+        deserialize_with = "artifact_storage_limit_gib"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 1024))]
+    pub artifact_storage_limit_gib: u32,
     /// Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener
     /// and LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);
     /// a person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.
@@ -694,7 +738,8 @@ pub struct HostSettings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub codex_allow_extra_credits: bool,
-    /// What running sessions do when a person switches their driver's account; absent while not chosen.
+    /// What running sessions do when a person switches their driver's account; absent while not chosen, which
+    /// means restart ([Self::effective_running_session_switch_policy]).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -727,6 +772,32 @@ fn default_true() -> bool {
 
 fn is_true(v: &bool) -> bool {
     *v
+}
+
+fn default_artifact_storage_limit_gib() -> u32 {
+    crate::ARTIFACT_DEFAULT_STORAGE_LIMIT_GIB
+}
+
+fn is_default_artifact_storage_limit(gib: &u32) -> bool {
+    *gib == crate::ARTIFACT_DEFAULT_STORAGE_LIMIT_GIB
+}
+
+fn artifact_storage_limit_gib<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let gib = u32::deserialize(d)?;
+    if (1..=crate::ARTIFACT_MAX_STORAGE_LIMIT_GIB).contains(&gib) {
+        Ok(gib)
+    } else {
+        Err(serde::de::Error::custom(
+            "the artifact storage limit is 1 to 1024 GiB",
+        ))
+    }
+}
+
+/// [artifact_storage_limit_gib] for a present key of `update_settings`.
+pub(crate) fn present_artifact_storage_limit_gib<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u32>, D::Error> {
+    artifact_storage_limit_gib(d).map(Some)
 }
 
 fn default_automatic_git_fetch_interval() -> u32 {
@@ -839,6 +910,7 @@ impl Default for HostSettings {
             auto_resume_limited_threads: false,
             keep_awake_while_agents_work: true,
             keep_awake_display: false,
+            artifact_storage_limit_gib: default_artifact_storage_limit_gib(),
             hub_standby_replication: false,
             hub_standby_machines: Vec::new(),
             lan_connections: None,
@@ -958,6 +1030,12 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         keep_awake_while_agents_work: bool,
         #[serde(default)]
         keep_awake_display: bool,
+        #[serde(
+            rename = "artifactStorageLimitGiB",
+            default = "default_artifact_storage_limit_gib",
+            deserialize_with = "artifact_storage_limit_gib"
+        )]
+        artifact_storage_limit_gib: u32,
         #[serde(default)]
         hub_standby_replication: bool,
         #[serde(default, deserialize_with = "hub_standby_machines::deserialize_file")]
@@ -1101,6 +1179,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         auto_resume_limited_threads: f.auto_resume_limited_threads,
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
         keep_awake_display: f.keep_awake_display,
+        artifact_storage_limit_gib: f.artifact_storage_limit_gib,
         hub_standby_replication: f.hub_standby_replication,
         hub_standby_machines: f.hub_standby_machines,
         lan_connections: f.lan_connections,

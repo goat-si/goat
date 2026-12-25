@@ -11,6 +11,8 @@ export interface PreviewPort {
   /** electron webContents.fromId. */
   readonly fromId: (webContentsId: number) => Electron.WebContents | null | undefined;
   readonly platform: NodeJS.Platform;
+  /** Whether the window holding this guest is behind another one (backgroundPointerGuard.ts). */
+  readonly windowInBackground?: (contents: Electron.WebContents) => boolean;
   /** Milliseconds since the epoch (v1 Clock.currentTimeMillis). */
   readonly now: () => number;
   readonly setTimeout: (callback: () => void, delayMs: number) => unknown;

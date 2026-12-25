@@ -128,7 +128,12 @@ fn healthy(params: &Value) -> Option<Value> {
 
 fn make_engine(mode: Mode) -> (AsideEngine, Arc<FakeLauncher>) {
     let launcher = FakeLauncher::new(mode);
-    let engine = AsideEngine::with_budget("mac", launcher.clone(), Duration::from_millis(300));
+    let engine = AsideEngine::with_budgets(
+        "mac",
+        launcher.clone(),
+        Duration::from_millis(300),
+        Duration::from_secs(5),
+    );
     (engine, launcher)
 }
 
@@ -245,7 +250,8 @@ async fn the_cli_messages_map_to_not_running_and_not_signed_in() {
 
 #[tokio::test]
 async fn no_answer_within_the_budget_is_busy() {
-    let (engine, _) = make_engine(serving(|_| None));
+    let launcher = FakeLauncher::new(serving(|_| None));
+    let engine = AsideEngine::with_budget("mac", launcher, Duration::from_millis(300));
     let started = Instant::now();
     let d = engine.diagnose().await;
     assert_eq!(d.state, EngineDiagnosisState::Busy);
@@ -1115,3 +1121,6 @@ async fn cold_probe_survives_past_warm_diagnosis_budget_while_warm_probe_times_o
         "cold timeout reports 6s budget"
     );
 }
+
+#[path = "aside_progress_tests.rs"]
+mod progress;

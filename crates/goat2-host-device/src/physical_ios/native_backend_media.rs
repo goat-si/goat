@@ -250,6 +250,7 @@ impl NativeRustIosBackend {
             url: ep.stream_url(&dev_id),
             bearer_token: ep.token,
             wifi_host: None,
+            tailnet_port: None,
         })
     }
 

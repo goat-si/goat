@@ -124,7 +124,7 @@ impl GlobalSkills {
     /// Calls `listener` after a skill of a root listed before was added, edited or removed on disk,
     /// once per burst of changes. It runs on the watcher's thread, so it should hand its work on.
     pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
-        self.catalog.listen(Arc::new(listener));
+        self.catalog.kept.listen(Arc::new(listener));
     }
 
     pub fn for_data_dir(data_dir: &Path) -> Self {

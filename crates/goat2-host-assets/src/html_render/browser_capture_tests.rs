@@ -38,13 +38,8 @@ async fn stale_profile_cleanup_uses_fifteen_minutes() {
     let dir = tempfile::tempdir_in(root).unwrap();
     let path = dir.path().join("old-profile");
     std::fs::create_dir(&path).unwrap();
-    std::fs::File::open(&path)
-        .unwrap()
-        .set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::SystemTime::now() - Duration::from_secs(20 * 60)),
-        )
-        .unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(20 * 60);
+    super::super::browser_install::tests::set_folder_modified(&path, old);
     super::super::browser_install::remove_stale_dirs(dir.path(), "")
         .await
         .unwrap();
@@ -215,6 +210,27 @@ fn captures_and_clips_console_text_without_splitting_surrogates() {
     );
 }
 
+/// Windows has no private pipe to a browser yet, and a page is never captured another way.
+#[cfg(not(unix))]
+#[tokio::test]
+async fn capture_is_refused_where_no_private_pipe_exists() {
+    let profile = tempfile::tempdir().unwrap();
+    let error = capture_html_screenshot(
+        Path::new("/not-a-browser"),
+        "",
+        320,
+        Appearance::Light,
+        9,
+        profile.path(),
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("unsupported on this platform"));
+    assert_eq!(std::fs::read_dir(profile.path()).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn refuses_nonempty_profile_before_launch() {
     let scratch = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
@@ -589,9 +605,9 @@ async fn pipe_frames_handle_fragmentation_and_disconnect() {
 }
 
 /// Set GOAT2_TEST_CHROME to run this against a real Chrome/Chromium executable.
+#[cfg(unix)]
 #[tokio::test]
 async fn real_browser_capture_when_configured() {
-    #[cfg(unix)]
     let _guard = POOL_TEST_LOCK.lock().await;
     let chrome = std::env::var_os("GOAT2_TEST_CHROME")
         .map(std::path::PathBuf::from)
@@ -649,7 +665,6 @@ async fn real_browser_capture_when_configured() {
         "private server received a request"
     );
     proxy.shutdown().await;
-    #[cfg(unix)]
     if let Some(mut browser) = take_pooled(&PoolKey {
         executable: chrome,
         no_sandbox: std::env::var_os("GOAT_SERVER_BROWSER_SANDBOX").is_some_and(|v| v == "0"),

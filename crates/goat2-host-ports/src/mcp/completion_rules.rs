@@ -2,13 +2,49 @@
 //! which run ends and reports wake the launching thread, and the records kept for it. Moved out of
 //! goat2-host-core (B-14) so host-core keeps only the parts that read the host.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
-use goat2_contracts::{RunId, RunOutcome, ThreadId};
+use goat2_contracts::{LogEvent, RunId, RunOutcome, ThreadId};
 use goat2_host_peer::rpc::OriginReportSource;
 use serde::{Deserialize, Serialize};
 
 use crate::api::{OriginReportStatus, ReportDeliveryMode};
+
+/// Whether a thread was busy at the run end at log position seq, judged from its whole log as it stood then (the
+/// launch watchers and the bot watchdog).
+pub fn busy_in_lines(lines: &[goat2_contracts::LogLine], seq: u64) -> bool {
+    let mut children: HashSet<ThreadId> = HashSet::new();
+    let mut goal_active = false;
+    let mut accepted: HashSet<goat2_contracts::InputId> = HashSet::new();
+    for line in lines {
+        if line.seq < seq {
+            match &line.event {
+                LogEvent::ChildStarted(started) => {
+                    children.insert(started.child_thread_id.clone());
+                }
+                LogEvent::ChildReported(reported) => {
+                    children.remove(&reported.child_thread_id);
+                }
+                LogEvent::GoalUpdated(update) => {
+                    goal_active = update.goal.as_ref().is_some_and(|goal| {
+                        goal.status == goat2_contracts::ProviderGoalStatus::Active
+                    });
+                }
+                LogEvent::InputAccepted(input) => {
+                    accepted.insert(input.input_id.clone());
+                }
+                _ => {}
+            }
+        } else if line.seq > seq
+            && let LogEvent::RunStarted(next) = &line.event
+        {
+            let went_on = next.input_ids.iter().any(|id| accepted.contains(id));
+            return went_on || !children.is_empty() || goal_active;
+        }
+    }
+    !children.is_empty() || goal_active
+}
 
 /// How long a remote machine keeps trying to deliver a completion wake.
 pub const COMPLETION_WAKE_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);

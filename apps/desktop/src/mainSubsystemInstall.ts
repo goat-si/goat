@@ -24,6 +24,7 @@ import {
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
+import { guardBackgroundPointer, isBackgroundWindow } from "./preview/backgroundPointerGuard.ts";
 import {
   PREVIEW_AGENT_TAB_READY_CHANNEL,
   PREVIEW_PERMISSION_REQUEST_CHANNEL,
@@ -74,6 +75,10 @@ export interface DesktopSubsystemInstallDeps {
   /** The managed popups' preload (preview/popupPreload.cts), beside the guests' own. */
   readonly popupPreload: string;
 }
+
+/** Whether the window that holds this guest (or this popup's own window) is behind another one. */
+const guestWindowInBackground = (contents: Electron.WebContents): boolean =>
+  isBackgroundWindow(BrowserWindow.fromWebContents(contents.hostWebContents ?? contents));
 
 export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsystemInstallDeps) {
   const {
@@ -159,6 +164,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     {
       fromId: (id) => webContents.fromId(id),
       platform: process.platform,
+      windowInBackground: guestWindowInBackground,
       now: () => Date.now(),
       setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
       clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -687,6 +693,10 @@ export function buildLateDesktopSubsystems(
   const docViewerIsolation = createDocViewerIsolation({
     fromPartition: (partition) => session.fromPartition(partition) as unknown as DocViewerSessionLike,
     fromId: (id) => (webContents.fromId(id) ?? undefined) as DocViewerContentsLike | undefined,
+    onGuest: (guest) => {
+      const contents = guest as unknown as Electron.WebContents;
+      guardBackgroundPointer(contents, { platform: process.platform, inBackground: () => guestWindowInBackground(contents) });
+    },
     log,
   });
   installDocViewerIpc({
