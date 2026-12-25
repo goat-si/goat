@@ -126,6 +126,7 @@ around it that can be read, whether a history runs there yet or not. One that st
 Code review by Claude Opus 5.6 (high) in a separate thread. Round 1 on `93c73d27ae`, which told only the nearest history
 above: 0 P0, 1 P1, 1 P2, 1 P3. Round 2 on `6a3de9adb5`, where a history that starts asked the frames below it: 0 P0,
 1 P1, 1 P3.
+The last one on `02f16b2526`, the store: 0 P0, 0 P1, 0 P2, 1 P3. The test now uses the name of the store as well.
 
 | Finding | Answer |
 |---|---|

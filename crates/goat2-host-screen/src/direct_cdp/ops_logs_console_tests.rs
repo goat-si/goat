@@ -183,7 +183,7 @@ async fn a_value_a_frame_held_before_the_page_had_a_history_stays_masked() {
     if port_or_skip().is_none() {
         return;
     }
-    const NAME: &str = "__goat2_sensitive_history__";
+    const NAMES: [&str; 2] = ["__goat2_sensitive_history__", "__goat2_sensitive_store__"];
     const FIELD: &str = r#"<input id=v type=password value="hunter2secret">"#;
     const LOG: &str = r#"top.console.log("got:" + s); top.document.querySelector("p").textContent = "page done";"#;
     const GONE: &str = "top.document.querySelector('iframe').remove();";
@@ -193,9 +193,14 @@ async fn a_value_a_frame_held_before_the_page_had_a_history_stays_masked() {
     };
     let shows = |path: &str| format!(r#"<p></p><iframe src="{path}"></iframe>"#);
     let scripted = |path: &str| format!("<script>1</script>{}", shows(path));
-    let named_element = format!(r#"<div id="{NAME}"></div>"#);
+    let named_element = NAMES
+        .map(|name| format!(r#"<div id="{name}"></div>"#))
+        .concat();
     let shows_frame_of_referrer = r#"<script>document.write('<iframe src="' + document.referrer + 'frame"></iframe>')</script>"#;
-    let named_frame = format!(r#"<iframe name="{NAME}"></iframe>{shows_frame_of_referrer}"#);
+    let named_frames = NAMES
+        .map(|name| format!(r#"<iframe name="{name}"></iframe>"#))
+        .concat();
+    let named_frame = format!("{named_frames}{shows_frame_of_referrer}");
     let kept = format!("<script>const s = sessionStorage.s; {LOG}</script>");
     let submits = r#"<script>document.forms[0].onsubmit = () => { sessionStorage.s = v.value; }; document.forms[0].requestSubmit()</script>"#;
     // What it is, the page, /frame, and /next or the page of another origin, which OTHER stands for.
