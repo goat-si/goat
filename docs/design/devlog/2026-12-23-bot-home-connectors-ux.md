@@ -93,7 +93,7 @@ Checked on 2026-12-23 against each service's own sign-in discovery. Nobody compl
 - The secret-access check that came in with `goat2` failed on this branch: the snapshot opened the saved Google client only to say that it exists. It now looks for the sealed entry. The list of secret readers did not grow.
 
 ## Merge with `goat2` on 2026-12-25
-`goat2` at `a3d85aa2e9`, 187 commits after the last merge. Where both sides had changed the same thing:
+`goat2` at `452ae38407`, 191 commits after the last merge. Where both sides had changed the same thing:
 
 | Area | Kept |
 |---|---|
