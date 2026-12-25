@@ -12,6 +12,8 @@ import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
+import { clearComposerDraft, composerDraftKeyForThread, getComposerDraft, setComposerDraftText } from "../composer/composerDraftStore.ts";
+import { deletingHere, forgetDeletedHere } from "./threadsDeletedHere.ts";
 import { forgetLinkedThreadKey, markLinkedThreadKey } from "./linkedThreadKeys.ts";
 import { ThreadMode } from "./ThreadMode.tsx";
 
@@ -47,7 +49,7 @@ async function openThread(threadId: string, ready: (container: HTMLElement, clie
   cleanups.push(() => { act(() => root.unmount()); client.close(); host.close(); container.remove(); });
   await vi.waitFor(() => { if (!ready(container, client)) throw new Error("not ready"); });
   await act(async () => {});
-  return { container, setUi };
+  return { container, setUi, host, client };
 }
 
 describe("a link to a thread that does not exist (#5910)", () => {
@@ -67,5 +69,51 @@ describe("a link to a thread that does not exist (#5910)", () => {
     const { container } = await openThread(UNKNOWN, (_c, client) => client.getSnapshot().state.cardsCaughtUp);
     expect(container.querySelector("[data-thread-not-found]")).toBeNull();
     expect(container.querySelector("[data-thread-not-found-pending]")).toBeNull();
+  });
+});
+
+describe("the open thread is deleted while the person writes in it", () => {
+  const write = (threadId: string | null, text: string) => act(async () => setComposerDraftText(composerDraftKeyForThread(threadId), text));
+  const press = (container: HTMLElement, label: string) => act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === label)!.click());
+  // The host's own removal, as another device's delete_thread causes it.
+  const removeElsewhere = (host: FakeHost, threadId: string) => act(async () => { (host as unknown as { removeThread(id: string): void }).removeThread(threadId); });
+  const loaded = (_c: HTMLElement, client: HostClient) => client.getSnapshot().state.cards["t-billing"] !== undefined;
+  afterEach(() => { for (const id of ["t-billing", null]) clearComposerDraft(composerDraftKeyForThread(id)); });
+
+  it("says that it was deleted and takes the unsent message into a new thread, after what waits there", async () => {
+    const { container, setUi, host } = await openThread("t-billing", loaded);
+    await write(null, "Waiting already");
+    await write("t-billing", "Half a message");
+    expect(container.querySelector("[data-thread-unsent-text]")).toBeNull();
+    await removeElsewhere(host, "t-billing");
+    await vi.waitFor(() => expect(container.querySelector("[data-thread-not-found]")?.textContent).toContain("This thread was deleted"));
+    expect(container.querySelector("[data-thread-unsent-text]")?.textContent).toBe("Half a message");
+    expect(container.textContent).not.toContain("What do you need done");
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await press(container, "Copy text");
+    expect(writeText).toHaveBeenCalledWith("Half a message");
+    await press(container, "Continue in a new thread");
+    expect(setUi).toHaveBeenCalledWith({ threadId: null, nativeAgent: null });
+    expect(getComposerDraft(composerDraftKeyForThread(null)).text).toBe("Waiting already\n\nHalf a message");
+    expect(getComposerDraft(composerDraftKeyForThread("t-billing")).text).toBe("");
+  });
+
+  it("says so without a message too, and offers a new thread", async () => {
+    const { container, host } = await openThread("t-billing", loaded);
+    await removeElsewhere(host, "t-billing");
+    await vi.waitFor(() => expect(container.querySelector("[data-thread-not-found]")?.textContent).toContain("Start a new thread"));
+    expect(container.querySelector("[data-thread-unsent-text]")).toBeNull();
+    expect(container.textContent).not.toContain("Copy text");
+  });
+
+  it("goes on as before when the person deleted it here", async () => {
+    const { container, client } = await openThread("t-billing", loaded);
+    await write("t-billing", "Half a message");
+    await act(async () => { await deletingHere("t-billing", () => client.deleteThread("t-billing")); });
+    await vi.waitFor(() => expect(client.getSnapshot().state.cards["t-billing"]).toBeUndefined());
+    await act(async () => {});
+    expect(container.querySelector("[data-thread-not-found], [data-thread-not-found-pending]")).toBeNull();
+    forgetDeletedHere("t-billing");
   });
 });

@@ -3,6 +3,7 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { findThreadCard, threadKey } from "../host/threadIdentity.ts";
+import { deletingHere } from "./threadsDeletedHere.ts";
 import type { ContextMenuItem, ScopedThreadRef } from "@goat2/contracts";
 import { pinOrderKeyBetween } from "@goat2/client/thread-sort";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -373,7 +374,7 @@ export function useThreadActionMenu(input: {
                 }
                 const wasActive = currentPalettePort()?.activeThreadId === card.id;
                 try {
-                  const res = await client.command({ type: "delete_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) });
+                  const res = await deletingHere(threadKey(card.id, card.machine), () => client.command({ type: "delete_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }));
                   if (!res.ok) {
                     failureToast(
                       webT("thread.action.deleteFailed"),
