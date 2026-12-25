@@ -160,7 +160,7 @@ struct Original {
     /// Its place in the request's parts.
     index: usize,
     data: String,
-    mime: Value,
+    mime: Option<Value>,
     /// It can be decoded within the limits.
     movable: bool,
 }
@@ -287,14 +287,20 @@ impl Recovery {
         }
         for (picture, form) in self.originals.iter_mut().zip(forms) {
             let (data, mime) = match form {
-                Some(jpeg) => (jpeg, Value::String("image/jpeg".into())),
+                Some(jpeg) => (jpeg, Some(Value::String("image/jpeg".into()))),
                 // The last form needs no original after it.
                 None if last_form => (std::mem::take(&mut picture.data), picture.mime.clone()),
                 None => (picture.data.clone(), picture.mime.clone()),
             };
             let part = &mut request[names.parts][picture.index];
             part[names.data] = Value::String(data);
-            part[names.mime] = mime;
+            match (mime, part.as_object_mut()) {
+                (Some(mime), _) => part[names.mime] = mime,
+                (None, Some(part)) => {
+                    part.remove(names.mime);
+                }
+                (None, None) => {}
+            }
         }
         self.epoch += 1;
         self.budget = budget;
@@ -322,7 +328,7 @@ fn take_pictures(request: &mut Value, names: Names) -> Vec<Original> {
             Some(Original {
                 index,
                 data,
-                mime: part.get(names.mime).cloned().unwrap_or(Value::Null),
+                mime: part.get(names.mime).cloned(),
                 movable: false,
             })
         })
@@ -478,11 +484,16 @@ mod tests {
             Err(SizeError::Payload)
         );
         let empty = json!({"type":"image","mimeType":"image/png","data":""});
+        let untyped = json!({"type":"image","data":"AAAA"});
         let sent = Recovery::default()
-            .shrink(json!({"images":[empty, picture(200, 200)]}), "HTTP 413")
+            .shrink(
+                json!({"images":[empty, picture(200, 200), untyped]}),
+                "HTTP 413",
+            )
             .await
             .unwrap();
         assert_eq!(sent["images"][0], empty);
+        assert_eq!(sent["images"][2], untyped);
         assert_eq!(
             recovery
                 .shrink(

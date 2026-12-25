@@ -45,6 +45,16 @@ for line in sys.stdin:
     if step == "cancelled":
         life(uuid, "cancelled")
         continue
+    if step == "exit":
+        sys.exit(1)
+    if step == "queued":
+        continue
+    if step == "drops-follow-up":
+        life(seen[-2], "cancelled")
+        life(uuid, "started")
+        model([{"type": "text", "text": "the answer"}])
+        result([uuid], "the answer")
+        continue
     if step == "never-started":
         life(uuid, "completed")
         continue
@@ -323,7 +333,7 @@ async fn bots_and_old_clis_are_not_followed_up() {
 /// The turn ends with its empty result instead of waiting for a follow-up that never runs.
 #[tokio::test]
 async fn a_follow_up_claude_does_not_run_ends_the_turn() {
-    for verdict in ["cancelled", "never-started"] {
+    for verdict in ["cancelled", "never-started", "exit"] {
         let mut fake = Fake::start(&format!("empty,{verdict}")).await;
         fake.send("hello").await;
         assert_eq!(
@@ -334,6 +344,20 @@ async fn a_follow_up_claude_does_not_run_ends_the_turn() {
         assert_eq!(fake.sent().len(), 2, "{verdict}");
         fake.session.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn a_steer_outlives_a_follow_up_claude_drops() {
+    let mut fake = Fake::start("empty,queued,drops-follow-up").await;
+    let turn = fake.send("hello").await;
+    fake.read(2).await;
+    let steer = fake.session.steer(&turn, prompt("and this")).await;
+    assert_eq!(steer, SteerResult::Accepted);
+    let seen = fake.finished().await;
+    assert_eq!(seen.outcome, TurnOutcome::Done);
+    assert_eq!(seen.texts, ["the answer"]);
+    assert_eq!(fake.sent(), ["hello", FOLLOW_UP, "and this"]);
+    fake.session.shutdown().await;
 }
 
 #[tokio::test]

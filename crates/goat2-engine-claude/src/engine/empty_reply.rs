@@ -127,8 +127,8 @@ impl Inner {
         true
     }
 
-    /// Claude will not run the pending follow-up `uuid`: the turn ends with the empty result it had.
-    /// True when the turn ended here.
+    /// Claude will not run the pending follow-up `uuid`: the turn ends with the empty result it had,
+    /// after any steer Claude still has to read. False when `uuid` is not a pending follow-up.
     pub(super) fn drop_follow_up(&self, state: &mut State, uuid: &str) -> bool {
         let Some(result) = state
             .turn
@@ -138,10 +138,27 @@ impl Inner {
         else {
             return false;
         };
-        if !self.hold_for_interrupt(state, &result) {
-            self.finish(state, &result);
+        if self.hold_for_interrupt(state, &result) {
+            return true;
+        }
+        match state.turn.as_mut() {
+            // The steer still runs: its answer ends the turn, or this result if it is dropped too.
+            Some(turn) if Self::steers_outstanding(turn) => turn.held_result = Some(result),
+            _ => self.finish(state, &result),
         }
         true
+    }
+
+    /// Claude exited before it started a pending follow-up: the turn had already ended.
+    pub(super) fn end_unstarted_follow_up(&self, state: &mut State) {
+        if let Some(turn) = state.turn.as_mut()
+            && !turn.prompt_started
+            && !turn.interrupted
+            && turn.steers.is_empty()
+            && let Some(result) = turn.empty.result.take()
+        {
+            self.finish(state, &result);
+        }
     }
 
     fn note_empty_reply(&self, state: &mut State, turn_id: &str) {
