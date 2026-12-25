@@ -257,8 +257,11 @@ fn the_watcher_ends_with_the_last_handle() {
     let weak = Arc::downgrade(&f.skills.catalog);
     let started = Instant::now();
     drop(f.skills);
-    assert!(weak.upgrade().is_none());
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // The watcher thread may hold the catalog for the moment it handles an event.
+    while weak.upgrade().is_some() {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// `cargo test -p goat2-host-skills --release catalog_bench -- --ignored --nocapture`
