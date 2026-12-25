@@ -191,7 +191,8 @@ final class Build33StartFolderTests: XCTestCase {
     func testAPhoneThatMayNotReadFoldersSendsThePathAsItIs() async throws {
         let (client, bridge) = makeClient()
         bridge.rpcStructuredResponder = { method, _ in
-            method == "browse_directory" ? (false, nil, "not_authorized", "") : (true, #"{"threadId":"thr-new"}"#, nil, nil)
+            if method == "browse_directory" { return (false, nil, "not_authorized", "") }
+            return (true, #"{"threadId":"thr-new"}"#, nil, nil)
         }
         _ = try await client.enqueueNewThread(request("goat2-folder:~/cli-jaw", cwd: "~/cli-jaw"))
         XCTAssertNil(starts(bridge).first?["projectId"])
