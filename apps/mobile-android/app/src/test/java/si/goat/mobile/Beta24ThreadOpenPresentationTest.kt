@@ -64,6 +64,7 @@ class Beta24ThreadOpenPresentationTest {
     private val key = HostScopedThreadId.format(env, "thr-1")
     private val thread = MutableStateFlow<ThreadDetailSnapshot?>(null)
     private val shell = MutableStateFlow(workspace(connected()))
+    private val isLinkSlow = MutableStateFlow(false)
 
     @Before
     @After
@@ -75,19 +76,31 @@ class Beta24ThreadOpenPresentationTest {
     // ---- When ----
 
     @Test
-    fun aQuickLoadSaysNothingAndASlowOneSaysSoAfterFourSeconds() = labels(messages()) { seen ->
+    fun aQuickLoadSaysNothingAndALongOneOnlySaysSyncing() = labels(messages()) { seen ->
         val load = loading()
         advanceTimeBy(799)
         assertEquals("Default is silence", listOf(ThreadLinkState.QUIET), seen)
         advanceTimeBy(2)
         assertEquals(ThreadLinkState.SYNCING, seen.last())
-        advanceTimeBy(3_198)
-        assertEquals(ThreadLinkState.SYNCING, seen.last())
-        advanceTimeBy(2)
-        assertEquals(ThreadLinkState.SLOW, seen.last())
+        advanceTimeBy(60_000)
+        assertEquals("The connection works, however long the list takes", ThreadLinkState.SYNCING, seen.last())
         load.cancel()
         advanceTimeBy(601)
-        assertEquals(listOf(ThreadLinkState.QUIET, ThreadLinkState.SYNCING, ThreadLinkState.SLOW, ThreadLinkState.QUIET), seen)
+        assertEquals(listOf(ThreadLinkState.QUIET, ThreadLinkState.SYNCING, ThreadLinkState.QUIET), seen)
+    }
+
+    @Test
+    fun onlyASlowConnectionIsCalledSlow() = labels(messages()) { seen ->
+        isLinkSlow.value = true
+        runCurrent()
+        assertEquals("Also without a load", ThreadLinkState.SLOW, seen.last())
+        isLinkSlow.value = false
+        advanceTimeBy(601)
+        assertEquals("Not a moment longer over confirmed messages", ThreadLinkState.QUIET, seen.last())
+        drop()
+        isLinkSlow.value = true
+        advanceTimeBy(5_001)
+        assertEquals("Gone is more than slow", ThreadLinkState.OFFLINE, seen.last())
     }
 
     @Test
@@ -143,7 +156,7 @@ class Beta24ThreadOpenPresentationTest {
         ThreadOpenStore.failed(key, ThreadLoadProblem.NO_ANSWER, "Request 'read_page' timed out.")
         load.cancel()
         advanceTimeBy(60_000)
-        assertEquals(listOf(ThreadLinkState.LOADING, ThreadLinkState.SLOW, ThreadLinkState.FAILED), seen)
+        assertEquals(listOf(ThreadLinkState.LOADING, ThreadLinkState.FAILED), seen)
     }
 
     @Test
@@ -175,7 +188,7 @@ class Beta24ThreadOpenPresentationTest {
     @Test
     fun nothingAboutTheConnectionTakesMessagesAway() {
         for (link in ThreadLink.entries) for (down in listOf(false, true)) for (load in ThreadLoadAge.entries) for (problem in ThreadLoadProblem.entries + null) {
-            val signals = ThreadOpenSignals(link, down, load, ThreadOpenRecord(isUnconfirmed = true, problem = problem))
+            val signals = ThreadOpenSignals(link, down, load, isLinkSlow = down, ThreadOpenRecord(isUnconfirmed = true, problem = problem))
             val shown = projectThreadContentPresentation(hasContent = true, loadError = null, signals)
             if (problem == ThreadLoadProblem.DELETED) assertTrue(shown is ThreadContentPresentation.Unavailable)
             else assertTrue("$signals", shown is ThreadContentPresentation.Ready && !shown.confirmsRequests)
@@ -335,7 +348,7 @@ class Beta24ThreadOpenPresentationTest {
         thread.value = first
         val seen = mutableListOf<ThreadLinkState>()
         backgroundScope.launch {
-            threadOpenSignals(key, thread, shell, nowMs = { testScheduler.currentTime }).collect { if (seen.lastOrNull() != it.label) seen += it.label }
+            threadOpenSignals(key, thread, shell, isLinkSlow, nowMs = { testScheduler.currentTime }).collect { if (seen.lastOrNull() != it.label) seen += it.label }
         }
         runCurrent()
         block(seen)

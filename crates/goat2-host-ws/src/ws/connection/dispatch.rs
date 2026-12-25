@@ -9,7 +9,7 @@ use super::*;
     reason = "the arms keep the text they had in the connection loop, where tx and the other locals were owned"
 )]
 pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
-    let FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone, local_window } = cx;
+    let FrameCx { app, tx, thread_tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone, local_window } = cx;
     match frame {
         ClientFrame::ScreenTabReply { id, outcome } => {
             match (app.host.screen_relay(), relay_seq) {
@@ -154,7 +154,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             allow_replay_gap,
         } => {
             subs.remove(&sub_id);
-            let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
+            let host=app.host.clone(); let tx=thread_tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
             let budget = TailBudget::from_subscribe(compact_window, max_turns, max_bytes).with_replay_flags(fold_settled_turns, allow_replay_gap);
             let accept_batches = accept_batches == Some(true);
             // The open thread is the connection's focus: its card is never held (push/1).
@@ -169,6 +169,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
         ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&sub_id); subs.remove(&sub_id); }
         ClientFrame::ResyncItem { sub_id, item_id } => { if let Some(sender)=subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _=sender.send(item_id); } }
         ClientFrame::ReadPage { req_id, thread_id, machine, before, limit, include_inherited, inherited_cursor, max_bytes } => {
+            let tx = thread_tx;
             if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); return; }
             if inherited_cursor.is_some() && include_inherited != Some(true) { error(&tx,None,Some(req_id),"bad_frame","inherited cursor requires opt-in"); return; }
             if let Some(machine) = remote_thread::remote_machine(&*app.host, machine) {
@@ -189,6 +190,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             });
         }
         ClientFrame::HistoryBackfill { req_id, thread_id, machine, from_seq, before_seq, limit, max_bytes } => {
+            let tx = thread_tx;
             if limit == 0 || limit > replay_gap::BACKFILL_MAX_LIMIT { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); return; }
             if from_seq < 1 || before_seq <= from_seq { error(&tx,None,Some(req_id),"bad_frame","fromSeq must be >= 1 and < beforeSeq"); return; }
             if let Some(machine) = remote_thread::remote_machine(&*app.host, machine) {
@@ -717,6 +719,6 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 ),
             );
         }
-        frame => super::dispatch_rest::dispatch_rest(frame, FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone, local_window }).await,
+        frame => super::dispatch_rest::dispatch_rest(frame, FrameCx { app, tx, thread_tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone, local_window }).await,
     }
 }

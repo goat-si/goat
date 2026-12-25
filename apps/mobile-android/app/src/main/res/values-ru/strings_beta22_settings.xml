@@ -70,16 +70,16 @@
     <string name="b22_pairing_relay_limit">Ретранслятор сейчас ограничивает подключения. Подождите минуту и попробуйте снова.</string>
     <string name="b22_pairing_step_tailscale">Tailscale</string>
     <string name="b22_pairing_step_network">Сеть</string>
-    <string name="b22_pairing_step_hub">Ответ хаба</string>
+    <string name="b22_pairing_step_hub">Ответ компьютера</string>
     <string name="b22_pairing_step_code">Код сопряжения</string>
     <string name="b22_pairing_state_passed">Пройдено</string>
     <string name="b22_pairing_state_failed">Сбой</string>
     <string name="b22_pairing_state_unchecked">Не проверено</string>
     <string name="b22_pairing_advice_offline">Телефон не в сети. Подключитесь к Wi-Fi или мобильной сети и повторите попытку.</string>
-    <string name="b22_pairing_advice_tailnet">Не удалось подключиться к хабу через Tailscale. Откройте Tailscale на телефоне, включите его и войдите в тот же tailnet, что и хаб. Если он включён, проверьте, не спит ли хаб.</string>
-    <string name="b22_pairing_advice_network">Не удалось подключиться к этому адресу. Проверьте, что телефон в одной сети с хабом, или используйте QR-код Tailscale.</string>
-    <string name="b22_pairing_advice_hub">Адрес ответил, но не как совместимый хаб GOAT. Проверьте адрес и убедитесь, что GOAT на хабе обновлён.</string>
-    <string name="b22_pairing_advice_code">Хаб отклонил код сопряжения. Возможно, он уже использован или истёк. Покажите новый QR-код на хабе и отсканируйте снова.</string>
+    <string name="b22_pairing_advice_tailnet">Не удалось подключиться к компьютеру через Tailscale. Откройте Tailscale на телефоне, включите его и войдите в тот же tailnet, что и компьютер. Если он включён, проверьте, не спит ли компьютер.</string>
+    <string name="b22_pairing_advice_network">Не удалось подключиться к этому адресу. Проверьте, что телефон в одной сети с компьютером, или используйте QR-код Tailscale.</string>
+    <string name="b22_pairing_advice_hub">Адрес ответил, но это не компьютер с совместимой версией GOAT. Проверьте адрес и убедитесь, что GOAT на компьютере обновлён.</string>
+    <string name="b22_pairing_advice_code">Компьютер отклонил код сопряжения. Возможно, он уже использован или истёк. Покажите новый QR-код на компьютере и отсканируйте снова.</string>
     <!-- Settings, Channels -->
     <string name="b22_channels_mode_full">Полный доступ</string>
     <string name="b22_channels_mode_auto">Автоматически</string>

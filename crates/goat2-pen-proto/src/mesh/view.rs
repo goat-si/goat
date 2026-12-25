@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use super::owner::{self, Owner};
 use super::record::{
     Account, EPOCH_SHARED, Record, TYPE_ACCOUNT, TYPE_ADDRS, TYPE_ADMIT, TYPE_FOUND,
-    TYPE_HOST_KEYS, TYPE_LOCK, TYPE_NAME, TYPE_OWNER, TYPE_REVOKE, account_of, mesh_id_of,
-    node_id_of,
+    TYPE_HOST_KEYS, TYPE_LOCK, TYPE_NAME, TYPE_OWNER, TYPE_REVOKE, account_of, email_of,
+    mesh_id_of, node_id_of,
 };
 use crate::strictjson::{self, Value};
 
@@ -335,7 +335,7 @@ pub fn compute_with(mesh_id: &str, recs: &[&Record], bare: &HashSet<String>, dir
                 };
                 if let Some(via) = &b.via {
                     m.via.clone_from(via);
-                    m.email = b.email.clone().unwrap_or_default();
+                    m.email = email_of(b.email.as_deref().unwrap_or_default()).to_owned();
                 }
                 v.members.insert(c.sign_pub.clone(), m);
                 v.admission.insert(c.sign_pub.clone(), r.hash.clone());

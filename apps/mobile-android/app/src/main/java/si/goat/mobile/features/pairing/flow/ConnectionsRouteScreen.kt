@@ -49,7 +49,7 @@ import si.goat.mobile.designsystem.l10n.appCopy
  * Label for entry points that open the pairing screen without an intent.
  */
 fun connectHubEntryLabel(environments: List<SavedEnvironment>): String =
-    if (environments.isEmpty()) "Connect hub" else "Pair another machine"
+    if (environments.isEmpty()) "Connect computer" else "Pair another machine"
 
 @Immutable
 private data class PendingEnvironmentRemoval(

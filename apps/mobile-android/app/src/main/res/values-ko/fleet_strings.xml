@@ -21,19 +21,19 @@
     <string name="fleet_online_count">%2$s대 중 %1$s대 온라인</string>
     <string name="fleet_needs_count">확인 필요 · %1$s</string>
     <string name="fleet_working_count">%1$s · %2$s개 작업 중</string>
-    <string name="fleet_hub">허브</string>
+    <string name="fleet_hub">메인 기기</string>
     <string name="fleet_no_paired">연결된 기기가 아직 없어요</string>
     <string name="fleet_no_matching">일치하는 기기가 없어요</string>
     <string name="fleet_pair_explanation">데스크톱의 QR 코드를 스캔하면 여기서 봇과 스레드를 제어할 수 있어요.</string>
     <string name="fleet_search_explanation">다른 검색어나 상태 필터를 선택해 보세요.</string>
     <string name="fleet_unpin">%1$s 고정 해제</string>
     <string name="fleet_pin">%1$s 고정</string>
-    <string name="fleet_hub_offline">허브(%1$s)가 오프라인이에요</string>
-    <string name="fleet_hub_switch">지금 %1$s(으)로 전환하거나 기본 허브로 승격할 수 있어요.</string>
-    <string name="fleet_hub_set">%1$s을(를) 허브로 설정</string>
-    <string name="fleet_hub_question">%1$s을(를) 허브로 설정할까요?</string>
-    <string name="fleet_hub_explanation">%1$s을(를) 기본 허브로 설정할까요? %2$s은(는) 이 앱에 그대로 유지되며 돌아오면 자동으로 다시 연결돼요.</string>
-    <string name="fleet_hub_laptop">노트북은 덮개를 닫으면 잠자기에 들어가요. 허브는 Mac Studio, Mac mini, Linux 서버처럼 항상 켜져 있는 기기에 두는 게 가장 좋아요.</string>
-    <string name="fleet_hub_confirm">허브로 설정하기</string>
+    <string name="fleet_hub_offline">메인 기기(%1$s)가 오프라인이에요</string>
+    <string name="fleet_hub_switch">지금 %1$s(으)로 전환하거나 메인 기기로 설정할 수 있어요.</string>
+    <string name="fleet_hub_set">%1$s을(를) 메인 기기로 설정</string>
+    <string name="fleet_hub_question">%1$s을(를) 메인 기기로 설정할까요?</string>
+    <string name="fleet_hub_explanation">%1$s을(를) 메인 기기로 설정할까요? %2$s은(는) 이 앱에 그대로 유지되며 돌아오면 자동으로 다시 연결돼요.</string>
+    <string name="fleet_hub_laptop">노트북은 덮개를 닫으면 잠자기에 들어가요. 메인 기기는 Mac Studio, Mac mini, Linux 서버처럼 항상 켜져 있는 기기가 가장 좋아요.</string>
+    <string name="fleet_hub_confirm">메인 기기로 설정</string>
     <string name="fleet_cancel">취소</string>
 </resources>

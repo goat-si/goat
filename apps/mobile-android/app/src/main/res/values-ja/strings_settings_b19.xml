@@ -14,7 +14,7 @@
 
     <!-- Settings > Machines (S2-P1-14) -->
     <string name="settings_machines_empty_detail">GOAT が稼働しているコンピューターとこのスマートフォンをペアリングすると、ボット・スレッド・承認をここで操作できます。</string>
-    <string name="settings_machines_no_hub_selected">ハブ未選択</string>
+    <string name="settings_machines_no_hub_selected">メインコンピューターが選択されていません</string>
     <string name="settings_machines_hub_summary">フリート、モバイル同期、ボットを調整する常時稼働のプライマリマシンです。</string>
     <string name="settings_machines_fleet_online_count">フリート %1$d/%2$d オンライン</string>
     <string name="settings_machines_saved_environment">保存された環境</string>

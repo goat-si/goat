@@ -21,19 +21,19 @@
     <string name="fleet_online_count">%1$s/%2$s 在线</string>
     <string name="fleet_needs_count">需要处理 · %1$s</string>
     <string name="fleet_working_count">%1$s · %2$s 个运行中</string>
-    <string name="fleet_hub">中心</string>
+    <string name="fleet_hub">主电脑</string>
     <string name="fleet_no_paired">尚未配对任何设备</string>
     <string name="fleet_no_matching">没有匹配的设备</string>
     <string name="fleet_pair_explanation">使用二维码配对桌面端，即可在此控制机器人和线程。</string>
     <string name="fleet_search_explanation">请尝试其他搜索词或状态筛选条件。</string>
     <string name="fleet_unpin">取消置顶 %1$s</string>
     <string name="fleet_pin">置顶 %1$s</string>
-    <string name="fleet_hub_offline">中心（%1$s）已离线</string>
-    <string name="fleet_hub_switch">可立即切换到 %1$s，或将其提升为主中心。</string>
-    <string name="fleet_hub_set">将 %1$s 设为中心</string>
-    <string name="fleet_hub_question">将 %1$s 设为中心？</string>
-    <string name="fleet_hub_explanation">将 %1$s 设为主中心？%2$s 会保留在此手机中，上线后自动重连。</string>
-    <string name="fleet_hub_laptop">笔记本合盖后会休眠。中心最适合部署在 Mac Studio、Mac mini 或 Linux 服务器等常开设备上。</string>
-    <string name="fleet_hub_confirm">设为中心</string>
+    <string name="fleet_hub_offline">主电脑（%1$s）已离线</string>
+    <string name="fleet_hub_switch">立即切换到 %1$s，或将其设为主电脑。</string>
+    <string name="fleet_hub_set">将 %1$s 设为主电脑</string>
+    <string name="fleet_hub_question">要将 %1$s 设为主电脑吗？</string>
+    <string name="fleet_hub_explanation">要将 %1$s 设为主电脑吗？%2$s 仍保存在此手机上，恢复后会自动重新连接。</string>
+    <string name="fleet_hub_laptop">笔记本电脑合盖后会休眠。主电脑最好选用始终开机的设备，例如 Mac Studio、Mac mini 或 Linux 服务器。</string>
+    <string name="fleet_hub_confirm">设为主电脑</string>
     <string name="fleet_cancel">取消</string>
 </resources>

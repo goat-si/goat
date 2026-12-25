@@ -26,6 +26,7 @@ mod feeds_fleet;
 mod feeds_inbox;
 mod feeds_status;
 mod flow_marks;
+mod lanes;
 mod live_access;
 mod live_view_control;
 mod locate_thread;

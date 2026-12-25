@@ -235,7 +235,7 @@ class ThreadsSearchAndFilterPersistenceTest {
             ),
         )
         assertEquals(
-            ThreadsConnectionPill("Hub unreachable", ThreadsConnectionPillKind.DEGRADED),
+            ThreadsConnectionPill("Computer unreachable", ThreadsConnectionPillKind.DEGRADED),
             resolveThreadsConnectionPill(
                 connectionState = CoreConnectionState.Error("Timeout"),
                 isOffline = false,

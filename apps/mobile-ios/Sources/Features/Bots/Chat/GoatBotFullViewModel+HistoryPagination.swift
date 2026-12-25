@@ -300,6 +300,8 @@ extension GoatBotFullViewModel {
             unreadFirstRowID: unreadTracker.dividerRowID,
             unreadCount: unreadTracker.unreadCount
         )
+        let lastBubbles = goatBotLastBubbleIDs(chatListItems)
+        if lastBubbleIDs != lastBubbles { lastBubbleIDs = lastBubbles }
         var index: [String: Int] = [:]
         for (position, item) in feedItems.enumerated() {
             if case .row(let row, _) = item { index[row.id] = position }

@@ -16,6 +16,7 @@ import expo.modules.goatpenrs.core.FfiSupervisorRouteKind
 import expo.modules.goatpenrs.core.FfiSupervisorRoutePreference
 import expo.modules.goatpenrs.core.SupervisorHandle
 import si.goat.mobile.core.models.GoatCoreLog
+import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.SupervisorAction
 import si.goat.mobile.core.transport.SupervisorEvictionKind
 import si.goat.mobile.core.transport.SupervisorFleetBinding
@@ -48,7 +49,7 @@ internal object DirectSupervisorUniFfi {
                 circuitCooldownMs = config.circuitCooldownMs.coerceAtLeast(1L).toULong(),
                 rngSeed = config.rngSeed.toULong(),
             )
-            DirectNativeSupervisorFleetBinding(SupervisorHandle.withConfig(nativeConfig))
+            SupervisorHandle.withConfig(nativeConfig).let { DirectLinkHealthUniFfi.attach(it, DirectNativeSupervisorFleetBinding(it)) }
         } catch (_: LinkageError) {
             MobileCoreStandInSeam.createSupervisor(config)
         }
@@ -86,6 +87,8 @@ private class DirectNativeSupervisorFleetBinding(
     private val catalogHosts = HashMap<String, SupervisorHostSpec>()
     private val trackedSocketByEnv = HashMap<String, String>()
     private val revokedEnvs = HashSet<String>()
+    /** Closed with 4430 and not dialled since. Rust refuses every dial during that pause, so a granted dial ends it. */
+    private val overCapEnvs = HashSet<String>()
     private var trackedHomeHostId: String? = null
 
     private inline fun <T> guardFfi(op: String, fallback: T, block: () -> T): T =
@@ -252,6 +255,7 @@ private class DirectNativeSupervisorFleetBinding(
         }
         if (ids.isNotEmpty()) {
             trackedSocketByEnv[envId] = ids.first()
+            overCapEnvs.remove(envId)
         }
         drainCommandsLocked()
     }
@@ -263,6 +267,8 @@ private class DirectNativeSupervisorFleetBinding(
         }
         val clampedNow = nowMs.coerceAtLeast(0L).toULong()
         var sockId = trackedSocketByEnv[envId]
+        // It counts on the open socket already. A dial made up beside that would push the second dial of another computer out.
+        if (sockId == null && hostStateLocked(envId) is SupervisorHostState.Connected) return@synchronized drainCommandsLocked()
         if (sockId == null) {
             val ids = guardFfi("requestConnect($envId)", emptyList()) {
                 handle.requestConnect(envId, candidatesForLocked(envId), clampedNow)
@@ -275,7 +281,8 @@ private class DirectNativeSupervisorFleetBinding(
                 handle.onSocketConnected(envId, sockId, null, clampedNow)
             }
         }
-        drainCommandsLocked()
+        // The app has this socket open already, so the dial that made it known here must not start another one.
+        drainCommandsLocked().filterNot { it is SupervisorAction.DialSocket && it.socketId == sockId }
     }
 
     override fun onSocketActivity(environmentId: String, nowMs: Long): Boolean = synchronized(lock) {
@@ -297,7 +304,9 @@ private class DirectNativeSupervisorFleetBinding(
         val envId = clampUtf8Bytes(environmentId)
         if (!ensureHostByIdLocked(envId)) return@synchronized SupervisorHostState.Disconnected
         val clampedNow = nowMs.coerceAtLeast(0L).toULong()
-        var sockId = trackedSocketByEnv[envId]
+        // Rust gives a second dial up once the open socket answers. That one is what ends here then. A dial made up beside it would count as
+        // a failed one, and Rust would rest the only route of the phone for five minutes.
+        var sockId = trackedSocketByEnv[envId] ?: (hostStateLocked(envId) as? SupervisorHostState.Connected)?.socketId
         if (sockId == null && catalogHosts[envId]?.enabled != false) {
             val current = hostStateLocked(envId)
             if (current is SupervisorHostState.CircuitOpen && current.cooldownUntilMs > nowMs) {
@@ -318,6 +327,7 @@ private class DirectNativeSupervisorFleetBinding(
                     nowMs = clampedNow,
                 )
             }
+            if (closeCode == LiveGoatCoreClientReconnect.WS_CLOSE_OVER_CAP) overCapEnvs.add(envId)
             trackedSocketByEnv.remove(envId)
         }
         drainCommandsLocked()
@@ -341,10 +351,19 @@ private class DirectNativeSupervisorFleetBinding(
         drainCommandsLocked()
     }
 
+    /**
+     * Ends the ordinary retry pause and the circuit breaker, and keeps the pause the relay asked for with 4430: removing the host
+     * would erase it, and `requestDisconnect` keeps it. Only a removal lifts a revocation, so a revoked host always starts over.
+     */
     override fun clearHostForManualRetry(environmentId: String): List<SupervisorAction> = synchronized(lock) {
         val envId = clampUtf8Bytes(environmentId)
-        revokedEnvs.remove(envId)
+        val wasRevoked = revokedEnvs.remove(envId)
         trackedSocketByEnv.remove(envId)
+        if (envId in overCapEnvs && !wasRevoked) {
+            guardFfi("requestDisconnect($envId)", Unit) { handle.requestDisconnect(envId) }
+            return@synchronized drainCommandsLocked()
+        }
+        overCapEnvs.remove(envId)
         val spec = catalogHosts.remove(envId)
         guardFfi("removeHost($envId)", false) { handle.removeHost(envId) }
         if (spec != null) {
@@ -394,6 +413,8 @@ private class DirectNativeSupervisorFleetBinding(
     override fun activeSocketCount(): Int = synchronized(lock) {
         guardFfi("stats", 0) { handle.stats().activeSockets.toInt() }
     }
+
+    override fun trackedSocketId(environmentId: String): String? = synchronized(lock) { trackedSocketByEnv[clampUtf8Bytes(environmentId)] }
 
     // ---- Wave 17-D: Cross-host Hub failover & one-hop machine interest folding ----
 

@@ -345,7 +345,7 @@ class LiveGoatCoreClient private constructor(
         sealedPush?.let { keys -> runtime.onPushSealKey = { env, socket, raw -> LiveGoatCoreClientHostConnector.onPushSealKey(runtime, keys, env, socket, raw) } }
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
         runtime.onInboundBinaryFrame = { envId, payload -> terminalsStore.handleInboundTerminalBinaryFrame(envId, payload) != null }
-        runtime.frames.onCardsCaughtUp = { envId -> terminalsStore.onCardsCaughtUp(envId); maybeSendSetPushPolicy(envId) }
+        runtime.frames.onCardsCaughtUp = { envId -> runtime.firstCards.noteAnswer(envId); terminalsStore.onCardsCaughtUp(envId); maybeSendSetPushPolicy(envId) }
         runtime.frames.onHostStatusUpdated = { envId, status -> roster.onHostStatusUpdated(envId, status); maybeSendSetPushPolicy(envId) }
         runtime.frames.onEnvironmentDisconnectedCallback = { envId ->
             pushPolicySentSocketByEnv.remove(envId)
@@ -675,9 +675,13 @@ class LiveGoatCoreClient private constructor(
         runtime.scheduleDrain()
     }
 
-    /** Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer. */
-    fun onNetworkAvailable() {
+    /**
+     * Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer, and a
+     * second one is dialled beside each. Without [isPathChange] this is the first network the app sees, which replaces nothing.
+     */
+    fun onNetworkAvailable(isPathChange: Boolean = true) {
         runtime.fastRecovery.onNetworkChanged()
+        if (visible && isPathChange) runtime.linkHealth.onNetworkPathChange()
         runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
         if (visible) runtime.fastRecovery.probeAll()
     }

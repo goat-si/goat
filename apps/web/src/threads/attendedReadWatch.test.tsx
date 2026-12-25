@@ -6,7 +6,7 @@ import type { CommandBody, CommandResult } from "../host/wire.ts";
 
 const state = vi.hoisted(() => ({ client: null as unknown }));
 vi.mock("../host/HostProvider.tsx", () => ({ useClient: () => state.client }));
-import { markThreadUnread, resetManualUnreadForTests, useAttendedRead } from "./useReadBaselines.ts";
+import { markThreadUnread, readByPerson, resetManualUnreadForTests, useAttendedRead } from "./useReadBaselines.ts";
 import "./attendedReadWatch.ts";
 
 const sent: CommandBody[] = [];
@@ -104,4 +104,26 @@ it("does nothing without focus, for a thread marked unread by hand, or for a hos
   attends = false;
   await input();
   expect(sent).toEqual([]);
+});
+
+it("reads again at the same position after a window marked it with nobody there", async () => {
+  await render(<Open id="t1" />);
+  await input();
+  expect(sent).toHaveLength(1);
+  expect(readByPerson(state.client as never, "t1")).toBe(false);
+  await input();
+  expect(sent).toHaveLength(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(sent.map((b) => (b as { seq: number }).seq)).toEqual([5, 5]);
+});
+
+it("reads only what was there at the input, not what arrives while its code loads", async () => {
+  vi.resetModules();
+  const fresh = await import("./useReadBaselines.ts");
+  const Fresh = () => { fresh.useAttendedRead("t1"); return null; };
+  await render(<Fresh />);
+  for (const heard of new Set(listeners)) heard({ isTrusted: true } as Event);
+  seq = 6;
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  expect((sent[0] as { seq: number }).seq).toBe(5);
 });

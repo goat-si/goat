@@ -105,6 +105,8 @@ type program struct {
 	// ended without a verified line 3.
 	identities chan []byte
 	raw        chan []byte
+	// taken, when set, receives each verified connection, which the test then serves and closes instead.
+	taken chan net.Conn
 	// ended, when set, receives how the payload copy of a verified connection ended: nil at the caller's FIN.
 	ended chan error
 	// accepts counts every connection the node made to the program.
@@ -140,10 +142,15 @@ func (p *program) serve() {
 }
 
 func (p *program) handle(c net.Conn) {
+	kept := false
 	if p.finished != nil {
 		defer func() { p.finished <- struct{}{} }()
 	}
-	defer c.Close()
+	defer func() {
+		if !kept {
+			c.Close()
+		}
+	}()
 	var seen bytes.Buffer
 	r := bufio.NewReader(io.TeeReader(c, &seen))
 	line1, err := r.ReadString('\n')
@@ -187,6 +194,11 @@ func (p *program) handle(c net.Conn) {
 		return
 	}
 	p.identities <- append([]byte(nil), j...)
+	if p.taken != nil {
+		kept = true
+		p.taken <- c
+		return
+	}
 	_, err = io.Copy(c, r) // echo the payload
 	if p.ended != nil {
 		p.ended <- err

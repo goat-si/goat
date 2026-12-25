@@ -54,9 +54,20 @@ pub(super) fn assertion(
     sub: &str,
     iat_ms: i64,
 ) -> Value {
+    assertion_of(login, joiner, sub, EMAIL, iat_ms)
+}
+
+/// [assertion] for an account with this email.
+pub(super) fn assertion_of(
+    login: &PenIdentity,
+    joiner: &PenIdentity,
+    sub: &str,
+    email: &str,
+    iat_ms: i64,
+) -> Value {
     let iat = iat_ms / 1000;
     let body = serde_json::to_vec(&serde_json::json!({
-        "v": 1, "iss": LOGIN, "kid": login_kid(login.sign_pub()), "sub": sub, "email": EMAIL,
+        "v": 1, "iss": LOGIN, "kid": login_kid(login.sign_pub()), "sub": sub, "email": email,
         "signPub": joiner.sign_pub_b64(), "noisePub": joiner.noise_pub_b64(), "iat": iat, "exp": iat + 600,
     }))
     .unwrap();

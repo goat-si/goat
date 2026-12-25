@@ -126,7 +126,7 @@
         <item>Funciones</item>
         <item>Categorías</item>
         <item>Cambiar archivos</item>
-        <item>Cambiar hub</item>
+        <item>Cambiar de ordenador</item>
         <item>Cambiar de máquina</item>
         <item>Los archivos modificados no están disponibles en este host.</item>
         <item>Cambios</item>
@@ -188,13 +188,13 @@
         <item>Conecta primero una computadora GOAT2 vinculada.</item>
         <item>Conecta un entorno</item>
         <item>Conecta un entorno para ver el uso.</item>
-        <item>Conectar hub</item>
+        <item>Conectar ordenador</item>
         <item>Conectar con Google</item>
-        <item>Conecta tu hub</item>
-        <item>Conecta tu hub antes de crear una tarea.</item>
+        <item>Conecta tu ordenador</item>
+        <item>Conecta tu ordenador antes de crear una tarea.</item>
         <item>Conectado</item>
         <item>Máquinas conectadas</item>
-        <item>Conectado al nuevo hub, pero no se pudo quitar {0}. Quítalo desde Entornos.</item>
+        <item>Conectado al nuevo ordenador, pero no se pudo quitar {0}. Quítalo desde Entornos.</item>
         <item>Conectando</item>
         <item>Conectando con el entorno</item>
         <item>Conectando…</item>
@@ -282,7 +282,7 @@
         <item>No se pudo conectar con los entornos: {0}</item>
         <item>No se pudo leer el uso de las otras máquinas. Inténtalo de nuevo.</item>
         <item>No se pudo leer el uso de {0}. Inténtalo de nuevo.</item>
-        <item>No se pudo guardar el nuevo hub.</item>
+        <item>No se pudo guardar el nuevo ordenador.</item>
         <item>No se pudo buscar en el host</item>
         <item>No se pudieron buscar usuarios en el host</item>
         <item>No se pudo desvincular este {0*}</item>
@@ -429,8 +429,8 @@
         <item>Ocultar borradores</item>
         <item>Hora</item>
         <item>Horas</item>
-        <item>Hub</item>
-        <item>Hub inaccesible</item>
+        <item>Ordenador principal</item>
+        <item>Ordenador inaccesible</item>
         <item>Inactivo</item>
         <item>Si tu proveedor de servidores muestra una clave de host, comprueba que coincida.</item>
         <item>Las imágenes pueden ser PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF o SVG, de hasta 10 MB.</item>
@@ -690,7 +690,7 @@
         <item>Vuelve a conectarte para guardar los cambios.</item>
         <item>Vuelve a conectarte para iniciar un hilo en {0}.</item>
         <item>Reconectando</item>
-        <item>Reconectando el hub…</item>
+        <item>Reconectando con el ordenador…</item>
         <item>Reconectando con {0}</item>
         <item>Reconectando…</item>
         <item>Regenerar título</item>
@@ -876,7 +876,7 @@
         <item>El host no respondió. Inténtalo de nuevo en un momento.</item>
         <item>Los mensajes se conservan. La carpeta de trabajo pasa a ser la del proyecto. Los agentes que no son Codex continúan en una sesión nueva con el historial reciente.</item>
         <item>La nueva computadora ya puede unirse a tu malla de GOAT2. Puedes revocar su acceso en cualquier momento en Ajustes &gt; Cuenta.</item>
-        <item>El nuevo hub está conectado. {0*}</item>
+        <item>El nuevo ordenador está conectado. {0*}</item>
         <item>El prompt se abre en una tarea nueva cuando empieza la clonación.</item>
         <item>El proveedor no pudo completar esta acción. Inténtalo de nuevo.</item>
         <item>El proveedor tiene más revisores de los listados aquí. Busca para encontrarlos.</item>

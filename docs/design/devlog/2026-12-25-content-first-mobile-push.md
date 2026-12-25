@@ -110,6 +110,10 @@ Phones (Slices 3 and 4)
    `내용 숨기기`, never from a background start. The iOS app writes the choice for the extension on every launch, and the extension
    still treats "unset" as hidden.
 
+22. A phone without a key gets the relay's fixed English sentence. The relay marks such an alert `mutable-content`, and the iOS extension
+   says it in the phone's language from the kind alone. It has no Reply, since it may name no conversation. It takes effect once the extension is embedded (Slice 0) and the relay is
+   deployed. The older Go relay is unchanged.
+
 ## Work order and files
 
 1. Contracts: `notifications.rs`, `settings.rs`, `sealed_push.rs`, `read_marks.rs`, `turn_item/body.rs`, the frames, fixtures,
@@ -199,6 +203,11 @@ Wire budget: phoneDelivery adds 25 bytes to each settings message. Three ceiling
 - NOT RUN: Build26NewTaskListInboxTests on iOS. It hangs on this Mac in synthetic clicks.
 - NOT RUN: web browser tests (no Chromium here), a paired phone, simulator or emulator, and a real push.
 
+Follow-up after #7382. A completion check against the spec found that decision 22 was missing. A fifth reviewer read it together with the
+commits nobody had read (77b6befb62, e1d827cccb and the later merges): no P0, one P1 in decision 22 before it was pushed (its Reply could
+lose an answer), and three P2s in landed code. All four are fixed in the same follow-up: a group read now clears the alert of a finished run, the first
+input reads only what was there at that moment, and an input after an unattended read counts again at the same position.
+
 ## Open Gaps
 
 - Slice 0: no shipped app can receive a real push until the owner supplies the Apple and Firebase credentials.
@@ -207,6 +216,9 @@ Wire budget: phoneDelivery adds 25 bytes to each settings message. Three ceiling
 - Codex approvals have no Approve and Deny on either phone. Sending "cancel" for Deny would bring them back, and stops the turn.
 - A start failure that told nobody (started by hand, or with a snoozed thread) silences the start failures after it until a run
   starts or succeeds. Closing that needs a stored mark for "told".
+- An alert without a log position (a routine that never started) stays while its thread is open and already read, until the thread is
+  reopened or something new arrives there.
+- A run that ends without a message right after a group was shown can have its alert cleared by "mark all read".
 - A read and a new reply within the same moment: the reply's live copy can be cleared unread (dismiss.rs, read).
 - A push whose answer from the relay timed out may still arrive after its thread was read.
 - Retries check who may be alerted again, but not quiet hours.

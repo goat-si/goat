@@ -128,7 +128,7 @@
         <item>Capabilities</item>
         <item>Categories</item>
         <item>Change files</item>
-        <item>Change hub</item>
+        <item>Change computer</item>
         <item>Change machine</item>
         <item>Changed files aren\'t available on this host.</item>
         <item>Changes</item>
@@ -190,13 +190,13 @@
         <item>Connect a paired GOAT2 computer first.</item>
         <item>Connect an environment</item>
         <item>Connect an environment to see usage.</item>
-        <item>Connect hub</item>
+        <item>Connect computer</item>
         <item>Connect with Google</item>
-        <item>Connect your hub</item>
-        <item>Connect your hub before creating a task.</item>
+        <item>Connect your computer</item>
+        <item>Connect your computer before creating a task.</item>
         <item>Connected</item>
         <item>Connected machines</item>
-        <item>Connected to the new hub, but couldn\'t remove {0}. Remove it from Environments.</item>
+        <item>Connected to the new computer, but couldn\'t remove {0}. Remove it from Environments.</item>
         <item>Connecting</item>
         <item>Connecting to environment</item>
         <item>Connecting…</item>
@@ -284,7 +284,7 @@
         <item>Couldn\'t reach environments: {0}</item>
         <item>Couldn\'t read the other machines\' usage. Try again.</item>
         <item>Couldn\'t read {0}\'s usage. Try again.</item>
-        <item>Couldn\'t save the new hub.</item>
+        <item>Couldn\'t save the new computer.</item>
         <item>Couldn\'t search the host</item>
         <item>Couldn\'t search users on the host</item>
         <item>Couldn\'t unlink this {0*}</item>
@@ -431,8 +431,8 @@
         <item>Hide drafts</item>
         <item>Hour</item>
         <item>Hours</item>
-        <item>Hub</item>
-        <item>Hub unreachable</item>
+        <item>Main computer</item>
+        <item>Computer unreachable</item>
         <item>Idle</item>
         <item>If your server provider shows a host key, check that it matches.</item>
         <item>Images can be PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF or SVG, up to 10 MB.</item>
@@ -692,7 +692,7 @@
         <item>Reconnect to save changes.</item>
         <item>Reconnect to start a thread on {0}.</item>
         <item>Reconnecting</item>
-        <item>Reconnecting hub…</item>
+        <item>Reconnecting to computer…</item>
         <item>Reconnecting to {0}</item>
         <item>Reconnecting…</item>
         <item>Regenerate title</item>
@@ -878,7 +878,7 @@
         <item>The host didn\'t answer. Try again in a moment.</item>
         <item>The messages stay. The working folder changes to the project\'s. Agents other than Codex continue in a new session with the recent history.</item>
         <item>The new computer can now join your GOAT2 mesh. You can revoke its access anytime in Settings &gt; Account.</item>
-        <item>The new hub is connected. {0*}</item>
+        <item>The new computer is connected. {0*}</item>
         <item>The prompt opens in a new task once the clone starts.</item>
         <item>The provider could not complete this action. Try again.</item>
         <item>The provider has more reviewers than are listed here. Search to find them.</item>
@@ -1221,7 +1221,7 @@
         <item>Capabilities</item>
         <item>Categories</item>
         <item>Change files</item>
-        <item>Change hub</item>
+        <item>Change computer</item>
         <item>Change machine</item>
         <item>Changed files aren\'t available on this host.</item>
         <item>Changes</item>
@@ -1283,13 +1283,13 @@
         <item>Connect a paired GOAT2 computer first.</item>
         <item>Connect an environment</item>
         <item>Connect an environment to see usage.</item>
-        <item>Connect hub</item>
+        <item>Connect computer</item>
         <item>Connect with Google</item>
-        <item>Connect your hub</item>
-        <item>Connect your hub before creating a task.</item>
+        <item>Connect your computer</item>
+        <item>Connect your computer before creating a task.</item>
         <item>Connected</item>
         <item>Connected machines</item>
-        <item>Connected to the new hub, but couldn\'t remove {0}. Remove it from Environments.</item>
+        <item>Connected to the new computer, but couldn\'t remove {0}. Remove it from Environments.</item>
         <item>Connecting</item>
         <item>Connecting to environment</item>
         <item>Connecting…</item>
@@ -1377,7 +1377,7 @@
         <item>Couldn\'t reach environments: {0}</item>
         <item>Couldn\'t read the other machines\' usage. Try again.</item>
         <item>Couldn\'t read {0}\'s usage. Try again.</item>
-        <item>Couldn\'t save the new hub.</item>
+        <item>Couldn\'t save the new computer.</item>
         <item>Couldn\'t search the host</item>
         <item>Couldn\'t search users on the host</item>
         <item>Couldn\'t unlink this {0*}</item>
@@ -1524,8 +1524,8 @@
         <item>Hide drafts</item>
         <item>Hour</item>
         <item>Hours</item>
-        <item>Hub</item>
-        <item>Hub unreachable</item>
+        <item>Main computer</item>
+        <item>Computer unreachable</item>
         <item>Idle</item>
         <item>If your server provider shows a host key, check that it matches.</item>
         <item>Images can be PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF or SVG, up to 10 MB.</item>
@@ -1785,7 +1785,7 @@
         <item>Reconnect to save changes.</item>
         <item>Reconnect to start a thread on {0}.</item>
         <item>Reconnecting</item>
-        <item>Reconnecting hub…</item>
+        <item>Reconnecting to computer…</item>
         <item>Reconnecting to {0}</item>
         <item>Reconnecting…</item>
         <item>Regenerate title</item>
@@ -1971,7 +1971,7 @@
         <item>The host didn\'t answer. Try again in a moment.</item>
         <item>The messages stay. The working folder changes to the project\'s. Agents other than Codex continue in a new session with the recent history.</item>
         <item>The new computer can now join your GOAT2 mesh. You can revoke its access anytime in Settings &gt; Account.</item>
-        <item>The new hub is connected. {0*}</item>
+        <item>The new computer is connected. {0*}</item>
         <item>The prompt opens in a new task once the clone starts.</item>
         <item>The provider could not complete this action. Try again.</item>
         <item>The provider has more reviewers than are listed here. Search to find them.</item>
