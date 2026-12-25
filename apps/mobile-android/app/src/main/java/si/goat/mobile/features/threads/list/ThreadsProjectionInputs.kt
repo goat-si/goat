@@ -170,4 +170,3 @@ internal data class ThreadsHeavyProjection(
     val hasPrioritySeam: Boolean,
     val availableActionCalls: Set<ThreadListActionCall>,
 )
-

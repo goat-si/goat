@@ -225,4 +225,3 @@ data class ThreadSendReservation(
     val attachments: List<ComposerAttachment>,
     val token: Long = 0L,
 )
-

@@ -25,4 +25,3 @@ val generateComposeStabilityConfig = tasks.register("generateComposeStabilityCon
         out.writeText(composeStabilityConfigText)
     }
 }
-
