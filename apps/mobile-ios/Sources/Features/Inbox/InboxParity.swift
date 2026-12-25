@@ -28,6 +28,8 @@ public struct InboxMachineGroup: Sendable, Equatable, Identifiable {
 /// Empty copy from `InboxTabScreen.tsx` centered empty state.
 public enum InboxEmptyCopy {
     public static var title: String { GoatL10n.sourceText("Nothing needs you") }
+    static var offlineTitle: String { GoatL10n.sourceText("Your machines are offline") }
+    static var offlineDetail: String { GoatL10n.sourceText("Requests appear once a machine is connected.") }
     public static var detail: String { GoatL10n.sourceText("Approvals, questions and sign-in codes from every machine land here.") }
 }
 

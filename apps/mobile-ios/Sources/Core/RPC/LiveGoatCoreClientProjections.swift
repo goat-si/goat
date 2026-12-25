@@ -168,6 +168,8 @@ enum LiveGoatCoreClientProjections {
     }
 
     private static func resolveShellCardStatus(_ card: NativeShellCardRecord) -> ThreadListStatus {
+        // The card says more than its short status, which is "needs_you" for a question and an approval alike.
+        if let waitsFor = card.waitsFor { return waitsFor }
         let lower = card.status.lowercased()
         switch lower {
         case "approval", "needs_approval": return .approval

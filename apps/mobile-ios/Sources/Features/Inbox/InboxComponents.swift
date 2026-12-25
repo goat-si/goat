@@ -169,6 +169,8 @@ struct InboxSubmitPill: View {
 
 struct InboxEmptyState: View {
     @Environment(\.goatPalette) private var palette
+    /// False while no computer is connected: something may wait there.
+    var isKnown = true
 
     var body: some View {
         VStack(spacing: 6) {
@@ -176,11 +178,11 @@ struct InboxEmptyState: View {
                 .font(.system(size: 36, weight: .regular))
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
-            Text(InboxEmptyCopy.title)
+            Text(isKnown ? InboxEmptyCopy.title : InboxEmptyCopy.offlineTitle)
                 .goatScaledFont(size: 17, weight: .semibold)
                 .foregroundStyle(palette.foreground.color)
                 .multilineTextAlignment(.center)
-            Text(InboxEmptyCopy.detail)
+            Text(isKnown ? InboxEmptyCopy.detail : InboxEmptyCopy.offlineDetail)
                 .goatScaledFont(size: 14, weight: .regular)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)

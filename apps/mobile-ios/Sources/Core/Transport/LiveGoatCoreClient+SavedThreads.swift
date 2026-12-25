@@ -14,6 +14,8 @@ extension NativeShellCardRecord {
         guard let card else { return }
         fold = LiveThreadCardFoldMetadata.parse(from: card) { $0 }
         externalJobID = LiveHostCatalogStore.nonEmpty(card["externalJobId"])
+        let status = LiveGoatCoreClientFrames.resolveThreadListStatus(from: card)
+        waitsFor = [.approval, .input, .request, .limited].contains(status) ? status : nil
     }
 }
 

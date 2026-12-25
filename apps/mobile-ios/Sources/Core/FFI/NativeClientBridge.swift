@@ -261,6 +261,8 @@ public struct NativeShellCardRecord: Sendable, Equatable {
     public let sideChatOfThreadID: String?
     /// Who started the thread and what it started, with machines named as the host names them.
     var fold: LiveThreadCardFoldMetadata?, externalJobID: String?
+    /// What the thread waits for the person with. Nil when it does not wait, or the card does not say.
+    var waitsFor: ThreadListStatus?
 
     public init(
         environmentID: String,

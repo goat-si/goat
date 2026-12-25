@@ -172,6 +172,8 @@ public final class NotesRouteViewModel {
     public var isLoading: Bool = false
     public var isTruncated: Bool = false
     private var rowsByHub: [String: [NotesListRow]] = [:]
+    /// The last answer of each hub. A hub that has none may have notes nobody has seen.
+    private var answeredByHub: [String: [NotesListRow]] = [:]
     private var loadGeneration: UInt64 = 0
     public var rows: [NotesListRow] {
         get { selectedHub.flatMap { rowsByHub[$0.id] } ?? [] }
@@ -192,6 +194,16 @@ public final class NotesRouteViewModel {
 
     public var selectedHub: NotesHubOption? {
         hubs.first(where: { $0.id == selectedHubID })
+    }
+
+    enum ListState: Equatable { case notes, loading, unknown, none }
+
+    /// "No notes" is only said once the hub has answered.
+    var listState: ListState {
+        if !rows.isEmpty { return .notes }
+        guard let hub = selectedHub else { return .none }
+        if answeredByHub[hub.id] != nil { return .none }
+        return !hub.isConnected || hostError != nil ? .unknown : .loading
     }
 
     public var canCreateNote: Bool {
@@ -231,7 +243,7 @@ public final class NotesRouteViewModel {
         guard hub.isConnected else {
             isLoading = false
             hostError = nil
-            mergeOutboxRows(for: hub.id, base: [], client: client, outbox: outbox)
+            mergeOutboxRows(for: hub.id, base: answeredByHub[hub.id] ?? [], client: client, outbox: outbox)
             return
         }
         isLoading = true
@@ -257,12 +269,13 @@ public final class NotesRouteViewModel {
                     )
                 }
             }
+            answeredByHub[hub.id] = feed.notes
             mergeOutboxRows(for: hub.id, base: feed.notes, client: client, outbox: outbox)
         } catch {
             guard generation == loadGeneration, selectedHubID == hub.id else { return }
             isTruncated = false
             hostError = error.localizedDescription
-            mergeOutboxRows(for: hub.id, base: [], client: client, outbox: outbox)
+            mergeOutboxRows(for: hub.id, base: answeredByHub[hub.id] ?? [], client: client, outbox: outbox)
         }
     }
 

@@ -81,7 +81,7 @@ public struct InboxTabView: View {
             }
 
             if items.isEmpty && !loading {
-                InboxEmptyState()
+                InboxEmptyState(isKnown: machines.isEmpty || machines.contains { $0.status.countsAsOnline })
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
