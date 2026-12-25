@@ -23,6 +23,9 @@
 //! folder is the process working directory, the query filters in Rust, and every argument is a
 //! fixed flag or a `refs/...` path built here, so nothing can be read as an option.
 
+use goat2_host_kit::fenced_start::{
+    NEVER_RAN, fenced_like, find_for_work_blocking, log_refusal, never_ran,
+};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -147,7 +150,12 @@ fn git<S: AsRef<OsStr>>(
     timeout: Duration,
     operation: &'static str,
 ) -> Result<GitOutput, ListRefsError> {
-    let mut command = Command::new("git");
+    let refused = |error: std::io::Error| {
+        log_refusal("git", &error);
+        ListRefsError::Spawn(error)
+    };
+    let found = find_for_work_blocking(Path::new("git"), cwd, &[]).map_err(refused)?;
+    let mut command = Command::new(&found.path);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     command.no_console_window();
     for config in SERVER_GIT_CONFIG {
@@ -166,6 +174,19 @@ fn git<S: AsRef<OsStr>>(
         command.env_remove(name);
     }
     goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
+    if let Some(request) = found.fence {
+        let fenced = fenced_like(request, &found.path, false, &command);
+        let child = fenced
+            .spawn_std()
+            .and_then(goat2_engine_api::vault_fence::StartingStdChild::confirm_blocking)
+            .map_err(refused)?;
+        let output = wait_child_in_group(child, &ProcessTree::default(), timeout, operation)?;
+        return if never_ran(true, output.code) {
+            Err(ListRefsError::Spawn(std::io::Error::other(NEVER_RAN)))
+        } else {
+            Ok(output)
+        };
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

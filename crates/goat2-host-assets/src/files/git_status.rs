@@ -145,14 +145,18 @@ fn copy_exclude(repo: &Repo, dir: &std::path::Path) -> Option<()> {
     let exclude = repo.common_dir.join("info/exclude");
     if exclude.is_file() {
         use std::io::Read;
-        let mut options = fs::File::options();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK);
-        }
-        let file = options.open(exclude).ok()?;
+        let file = if goat2_engine_api::vault_fence::installed().is_some() {
+            goat2_host_kit::fenced_files::named_by_git::open(&exclude).ok()?
+        } else {
+            let mut options = fs::File::options();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NONBLOCK);
+            }
+            options.open(exclude).ok()?
+        };
         if !file.metadata().ok()?.is_file() {
             return None;
         }

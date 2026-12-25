@@ -11,7 +11,8 @@ pub(super) async fn prepare_html_preview(
     caller: &Caller,
     args: &crate::html_render::preview::PreviewArgs,
 ) -> Result<(String, Vec<String>), Box<SurfaceResult>> {
-    use crate::html_render::{RENDER_DEADLINE, preview};
+    use crate::html_render::{HtmlRenderError, RENDER_DEADLINE, Reach, preview};
+    use goat2_host_kit::fenced_files::FencedCaller;
     let full_access = host
         .store()
         .card(&caller.thread_id)
@@ -34,6 +35,7 @@ pub(super) async fn prepare_html_preview(
         ))
     })?;
     let data_dir = host.options().data_dir.clone();
+    let fenced = FencedCaller::of(caller.thread_id.as_str());
     let result = tokio::time::timeout(RENDER_DEADLINE, async move {
         let permit = crate::core::mcp_ops::render_permits()
             .clone()
@@ -42,7 +44,13 @@ pub(super) async fn prepare_html_preview(
             .expect("preview permits are never closed");
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            preview::prepare(source, Some(&data_dir), full_access)
+            let files = fenced.map(|caller| caller.files()).transpose();
+            let files = files.map_err(HtmlRenderError::Fence)?;
+            let reach = Reach {
+                internal: Some(&data_dir),
+                fenced: files.as_ref(),
+            };
+            preview::prepare_for(source, reach, full_access)
         })
         .await
     })

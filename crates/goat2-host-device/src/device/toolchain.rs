@@ -381,7 +381,12 @@ async fn run_installer_command(
     #[cfg(windows)]
     let target = find_command_on_path(program).ok_or(InstallerSpawnError::NotFound)?;
     #[cfg(not(windows))]
-    let target = program;
+    let target = goat2_host_kit::fenced_start::unchangeable(Path::new(program))
+        .await
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => InstallerSpawnError::NotFound,
+            _ => InstallerSpawnError::Other(error.to_string()),
+        })?;
     let mut cmd = Command::new(target);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     cmd.no_console_window();

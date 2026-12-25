@@ -21,18 +21,31 @@ mod install;
 #[cfg(unix)]
 #[path = "vault_fence_paths.rs"]
 mod paths;
+#[path = "vault_fence_places.rs"]
+mod places;
 #[cfg(unix)]
 #[path = "vault_fence_plan.rs"]
 mod plan;
 #[cfg(unix)]
+#[path = "vault_fence_probe.rs"]
+mod probe;
+#[cfg(unix)]
+#[path = "vault_fence_session.rs"]
+mod session;
+#[cfg(unix)]
 pub use install::{InstallInputs, install_paths, prepare_terminal_folders, terminal_folders};
+pub use places::{ToolEnv, display_sockets, system_tool_paths, tmux_folders};
 #[cfg(all(test, unix))]
 pub(crate) use plan::plan_for_homes;
+#[cfg(unix)]
+pub(crate) use plan::step_path;
+#[cfg(unix)]
+pub use probe::MachineProbe;
 
 /// The only [VaultFencePolicy::version] this build accepts.
-pub const VAULT_FENCE_POLICY_VERSION: u32 = 3;
+pub const VAULT_FENCE_POLICY_VERSION: u32 = 4;
 /// Most entries in one list of a policy.
-pub const MAX_VAULT_FENCE_PATHS: usize = 256;
+pub const MAX_VAULT_FENCE_PATHS: usize = 512;
 
 /// Data subfolders an agent works in: managed worktrees, title-only projects, the bare repositories managed
 /// worktrees commit into, and files its browser downloaded.
@@ -76,9 +89,19 @@ pub const FENCE_CONTROL_NAMES: &[&str] = &[
 ];
 
 /// Entries of the runtime folder (`/run/user/<uid>`) that reach the keyring, the session bus, the user's
-/// service manager or GOAT's terminals.
-pub const FENCE_RUNTIME_NAMES: &[&str] =
-    &["bus", "systemd", "dbus-1", "keyring", "gcr", "herdr-core"];
+/// service manager, GOAT's terminals, container services, or the accessibility service, which can press buttons and
+/// type in other programs.
+pub const FENCE_RUNTIME_NAMES: &[&str] = &[
+    "bus",
+    "systemd",
+    "dbus-1",
+    "keyring",
+    "gcr",
+    "herdr-core",
+    "docker.sock",
+    "podman",
+    "at-spi",
+];
 
 /// How an agent process is started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,10 +127,30 @@ pub enum FenceUnavailable {
     HardLinkedSecret,
     /// A data folder is no longer where, or what, the host recorded when it started.
     DataFolderChanged,
+    /// The provider's sign-in is in the system's store, which the fence closes.
+    KeychainSignIn,
+    /// The session does not run in full access. It has the ordinary sandbox instead.
+    AccessMode,
+    /// GOAT cannot start this provider behind the fence.
+    ProviderUnsupported,
+    /// This operating system has no fence.
+    SystemUnsupported,
+    /// Hiding a data folder would take away a folder the session works in.
+    WorkspaceInDataFolder,
+    /// A hidden folder is mounted at a second place that cannot be hidden as well.
+    SecondMount,
+    /// GOAT was updated or reinstalled while the session ran.
+    InstallChanged,
+    /// The fence is up, and the kernel cannot close abstract sockets, where a display server may listen.
+    AbstractSocketsReachable,
+    /// A service that acts for whoever connects started while the session ran, where the fence does not hide it.
+    ServiceAppeared,
+    /// The fence is up, and on this system it cannot hide a service that starts while the session runs.
+    LaterServicesReachable,
 }
 
 impl FenceUnavailable {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 17] = [
         Self::UserNamespaceBlocked,
         Self::LauncherMissing,
         Self::KernelTooOld,
@@ -115,18 +158,41 @@ impl FenceUnavailable {
         Self::ModeChanged,
         Self::HardLinkedSecret,
         Self::DataFolderChanged,
+        Self::KeychainSignIn,
+        Self::AccessMode,
+        Self::ProviderUnsupported,
+        Self::SystemUnsupported,
+        Self::WorkspaceInDataFolder,
+        Self::SecondMount,
+        Self::InstallChanged,
+        Self::AbstractSocketsReachable,
+        Self::ServiceAppeared,
+        Self::LaterServicesReachable,
     ];
 
-    /// Whether this is something the machine cannot do, whatever its files look like. Only then may the host
-    /// start the agent without the fence. Everything else can depend on paths, which an earlier agent may
-    /// have prepared, so the start must fail.
+    /// Whether this is something the machine, the provider or the chosen access mode cannot do, whatever the files
+    /// look like. Only then may the host start the agent without the fence. Everything else can depend on paths,
+    /// which an earlier agent may have prepared, so the start must fail. [Self::AbstractSocketsReachable] is about
+    /// the machine too, but there the agent starts behind the fence.
     pub const fn allows_unfenced_start(self) -> bool {
         match self {
-            Self::UserNamespaceBlocked | Self::LauncherMissing | Self::KernelTooOld => true,
+            Self::UserNamespaceBlocked
+            | Self::LauncherMissing
+            | Self::KernelTooOld
+            | Self::KeychainSignIn
+            | Self::AccessMode
+            | Self::ProviderUnsupported
+            | Self::SystemUnsupported => true,
             Self::Unsupported
             | Self::ModeChanged
             | Self::HardLinkedSecret
-            | Self::DataFolderChanged => false,
+            | Self::DataFolderChanged
+            | Self::WorkspaceInDataFolder
+            | Self::SecondMount
+            | Self::InstallChanged
+            | Self::AbstractSocketsReachable
+            | Self::ServiceAppeared
+            | Self::LaterServicesReachable => false,
         }
     }
 
@@ -140,6 +206,16 @@ impl FenceUnavailable {
             Self::ModeChanged => "mode_changed",
             Self::HardLinkedSecret => "hard_linked_secret",
             Self::DataFolderChanged => "data_folder_changed",
+            Self::KeychainSignIn => "keychain_sign_in",
+            Self::AccessMode => "access_mode",
+            Self::ProviderUnsupported => "provider_unsupported",
+            Self::SystemUnsupported => "system_unsupported",
+            Self::WorkspaceInDataFolder => "workspace_in_data_folder",
+            Self::SecondMount => "second_mount",
+            Self::InstallChanged => "install_changed",
+            Self::AbstractSocketsReachable => "abstract_sockets_reachable",
+            Self::ServiceAppeared => "service_appeared",
+            Self::LaterServicesReachable => "later_services_reachable",
         }
     }
 
@@ -164,8 +240,8 @@ impl FenceUnavailable {
                  step or path that failed."
             }
             Self::ModeChanged => {
-                "This session started in another access mode. It gets the Vault fence after its running \
-                 work is finished or stopped and the session restarts."
+                "This session started in another access mode, or before the Vault fence was turned on or off. \
+                 The change applies after its running work is finished or stopped and the session restarts."
             }
             Self::HardLinkedSecret => {
                 "A secret file in GOAT's data folder has a second name (a hard link) outside the hidden \
@@ -174,6 +250,50 @@ impl FenceUnavailable {
             Self::DataFolderChanged => {
                 "A GOAT data folder was moved or replaced after GOAT started, so the agent was not started. \
                  The host log names the folder. Put it back, or restart GOAT if you moved it yourself."
+            }
+            Self::KeychainSignIn => {
+                "This account keeps its sign-in in the system's password store, which the Vault fence closes. \
+                 The agent runs without the fence, and GOAT asks you before it uses a saved secret. An \
+                 account with an API key or a token can run behind the fence."
+            }
+            Self::AccessMode => {
+                "The Vault fence is for sessions with full access. This session runs in the sandbox of its \
+                 own access mode, and GOAT asks you before it uses a saved secret."
+            }
+            Self::ProviderUnsupported => {
+                "GOAT cannot start this provider behind the Vault fence yet. The agent runs without it, and \
+                 GOAT asks you before it uses a saved secret."
+            }
+            Self::SystemUnsupported => {
+                "The Vault fence exists for macOS and Linux only. The agent runs without it, and GOAT asks \
+                 you before it uses a saved secret."
+            }
+            Self::WorkspaceInDataFolder => {
+                "A link in or beside GOAT's data folder leads to a folder this session works in, so hiding \
+                 GOAT's data would take that folder away. The host log names the link. Remove it, then \
+                 start a new session."
+            }
+            Self::SecondMount => {
+                "A disk with GOAT's data is mounted at a second place, and the Vault fence cannot hide the \
+                 data there. The host log names the place. Unmount it, then start a new session."
+            }
+            Self::InstallChanged => {
+                "GOAT was updated or reinstalled while this session ran, so the session was ended. Send the \
+                 message again to go on in a new one."
+            }
+            Self::AbstractSocketsReachable => {
+                "The agent runs behind the Vault fence, but this kernel cannot keep it away from the \
+                 display server. GOAT asks you before it uses a saved secret. Linux 6.12 or later closes \
+                 this gap."
+            }
+            Self::ServiceAppeared => {
+                "A service that can act outside the Vault fence, such as a display server, tmux or Docker, \
+                 started while this session ran, so the session was ended. Send the message again to go on \
+                 in a new one."
+            }
+            Self::LaterServicesReachable => {
+                "The agent runs behind the Vault fence. On Linux the fence cannot hide a service, such as \
+                 Docker, that starts while the agent works. So GOAT asks you before it uses a saved secret."
             }
         }
     }
@@ -319,6 +439,14 @@ pub struct VaultFencePolicy {
     /// Sockets, or folders that hold them, outside the data folders.
     #[serde(default)]
     pub hidden_sockets: Vec<PathBuf>,
+    /// Every folder this session works in, its working folder and additional ones. The launcher refuses when a link
+    /// in or at a data folder would hide one of them, make it read-only, or do so to something in it.
+    #[serde(default)]
+    pub workspaces: Vec<PathBuf>,
+    /// Files and folders that start programs later, without the fence, such as `.zshrc`, or that decide what such a program
+    /// does. The agent may read and not change them. A missing one cannot be created on macOS. Linux has no way to refuse that.
+    #[serde(default)]
+    pub startup_paths: Vec<PathBuf>,
 }
 
 /// What a host knows when it builds a [VaultFencePolicy].
@@ -352,6 +480,19 @@ pub struct FenceInputs<'a> {
     pub session_read_only_dirs: &'a [PathBuf],
     /// Further sockets, such as a terminal socket set by hand.
     pub extra_hidden_sockets: &'a [PathBuf],
+    /// Every folder this session works in, its working folder and additional ones.
+    pub workspaces: &'a [PathBuf],
+    /// `ZDOTDIR`, when set: where zsh looks for its startup files instead of the home folder.
+    pub zdotdir: Option<&'a Path>,
+    /// Files and folders with settings of programs that the host starts without the fence, from [ToolEnv]. They are treated
+    /// like startup files. One that a policy cannot name is left out, and then the host must not start that program.
+    pub settings_paths: &'a [PathBuf],
+    /// `TMUX_TMPDIR`, when set.
+    pub tmux_tmpdir: Option<&'a Path>,
+    /// `DISPLAY`, when set.
+    pub display: Option<&'a str>,
+    /// `WAYLAND_DISPLAY`, when set.
+    pub wayland_display: Option<&'a str>,
 }
 
 impl VaultFencePolicy {
@@ -390,7 +531,7 @@ impl VaultFencePolicy {
         hidden_sockets.extend(
             inputs
                 .session_bus_address
-                .map(session_bus_sockets)
+                .map(places::session_bus_sockets)
                 .unwrap_or_default(),
         );
         let state = inputs
@@ -398,20 +539,35 @@ impl VaultFencePolicy {
             .map(Path::to_path_buf)
             .or_else(|| inputs.home.map(|home| home.join(".local/state")));
         hidden_sockets.extend(state.map(|state| state.join("herdr-core")));
+        hidden_sockets.extend(places::service_sockets(inputs.home, inputs.tmux_tmpdir));
+        hidden_sockets.extend(
+            places::input_paths(inputs.runtime_dir, inputs.display, inputs.wayland_display)
+                .map_err(|err| {
+                    FenceRefusal::unsupported(format!("cannot look for display sockets: {err}"))
+                })?,
+        );
         hidden_sockets.extend_from_slice(inputs.extra_hidden_sockets);
         hidden_sockets.extend_from_slice(inputs.terminal_folders);
+
+        let mut denied_loopback_ports = inputs.host_ports.to_vec();
+        denied_loopback_ports.extend(inputs.display.and_then(places::display_port));
+
+        let mut startup_paths = places::startup_paths(inputs.home, inputs.zdotdir);
+        startup_paths.extend(places::protectable(inputs.settings_paths));
 
         let policy = Self {
             version: VAULT_FENCE_POLICY_VERSION,
             secret_paths: in_each(FENCE_SECRET_NAMES),
             control_paths: in_each(FENCE_CONTROL_NAMES),
-            denied_loopback_ports: inputs.host_ports.to_vec(),
+            denied_loopback_ports,
             visible_subdirs,
             read_only_subdirs,
             hidden_sockets,
             read_only_paths: inputs.install_paths.to_vec(),
             host_program: inputs.host_program.to_path_buf(),
             required_folders: inputs.terminal_folders.to_vec(),
+            workspaces: inputs.workspaces.to_vec(),
+            startup_paths,
             data_dirs: inputs.data_dirs.to_vec(),
         };
         policy.validate()?;
@@ -475,6 +631,8 @@ impl VaultFencePolicy {
             ("visible_subdirs", self.visible_subdirs.len()),
             ("read_only_subdirs", self.read_only_subdirs.len()),
             ("hidden_sockets", self.hidden_sockets.len()),
+            ("workspaces", self.workspaces.len()),
+            ("startup_paths", self.startup_paths.len()),
         ] {
             if entries > MAX_VAULT_FENCE_PATHS {
                 return Err(FenceRefusal::unsupported(format!(
@@ -492,6 +650,8 @@ impl VaultFencePolicy {
             ("visible_subdirs", &self.visible_subdirs),
             ("read_only_subdirs", &self.read_only_subdirs),
             ("hidden_sockets", &self.hidden_sockets),
+            ("workspaces", &self.workspaces),
+            ("startup_paths", &self.startup_paths),
         ] {
             for path in paths {
                 let bytes = path.as_os_str().as_encoded_bytes();
@@ -518,33 +678,6 @@ impl VaultFencePolicy {
             .collect();
         plan::plan_for_homes(self, &homes)
     }
-}
-
-/// The socket files in a D-Bus address list. Abstract sockets have no file.
-fn session_bus_sockets(address: &str) -> Vec<PathBuf> {
-    address
-        .split(';')
-        .filter_map(|one| one.trim().strip_prefix("unix:"))
-        .flat_map(|keys| keys.split(','))
-        .filter_map(|pair| pair.strip_prefix("path="))
-        .filter_map(percent_decoded)
-        .map(PathBuf::from)
-        .collect()
-}
-
-fn percent_decoded(text: &str) -> Option<String> {
-    let mut out = Vec::with_capacity(text.len());
-    let mut bytes = text.bytes();
-    while let Some(byte) = bytes.next() {
-        if byte == b'%' {
-            let high = char::from(bytes.next()?).to_digit(16)?;
-            let low = char::from(bytes.next()?).to_digit(16)?;
-            out.push(u8::try_from(high * 16 + low).ok()?);
-        } else {
-            out.push(byte);
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 /// What a [FenceMount::Hide] covers.
@@ -600,6 +733,11 @@ pub struct FencePlan {
     pub denied: Vec<PathBuf>,
     pub denied_loopback_ports: Vec<u16>,
     pub host_program: PathBuf,
+    /// Startup files as given and as resolved, existing or not, for rules that follow paths.
+    pub startup: Vec<PathBuf>,
+    /// Missing folders on the way to a missing one of [Self::startup]. Whoever moves a prepared folder there makes the
+    /// startup file with it.
+    pub startup_parents: Vec<PathBuf>,
 }
 
 #[cfg(unix)]
@@ -617,6 +755,15 @@ impl FencePlan {
                         ..
                     }
             )
+        )
+    }
+
+    /// Whether the agent cannot see `path`, which must be resolved.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn hides(&self, path: &Path) -> bool {
+        matches!(
+            plan::deepest_above(&self.mounts, path),
+            Some(FenceMount::Cover { .. } | FenceMount::Hide { .. })
         )
     }
 
@@ -645,6 +792,9 @@ impl FencePlan {
 #[cfg(all(test, unix))]
 #[path = "vault_fence_planted_tests.rs"]
 mod planted_tests;
+#[cfg(all(test, unix))]
+#[path = "vault_fence_session_tests.rs"]
+mod session_tests;
 #[cfg(all(test, unix))]
 #[path = "vault_fence_tests.rs"]
 mod tests;

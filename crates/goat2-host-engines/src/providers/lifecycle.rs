@@ -265,7 +265,7 @@ impl Providers {
         }
         // Admission under the driver's gate: no install runs, none starts until the removal ends.
         let gate = self.lifecycle_gate(&instance.driver);
-        let (prefix, _removing) = {
+        let (prefix, _removing, _held) = {
             let _admission = gate.lock().await;
             if self.is_removing(&instance.driver) {
                 return Err(ProviderRefusal::Invalid(format!(
@@ -300,6 +300,8 @@ impl Providers {
                 )));
             }
             let _open = self.admit_install().await?;
+            // Nothing fenced may put another program at the place that becomes free.
+            let held = fence_install::hold(name).await?;
             self.removing
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -308,7 +310,7 @@ impl Providers {
                 set: &self.removing,
                 driver: instance.driver.clone(),
             };
-            (prefix, removing)
+            (prefix, removing, held)
         };
         install_recipes::remove_for_host(&self.recipe_installs, recipe, &prefix)
             .await

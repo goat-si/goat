@@ -14399,6 +14399,10 @@
           "const": "update_settings",
           "type": "string"
         },
+        "vaultFenceEnabled": {
+          "description": "Sets [crate::HostSettings::vault_fence_enabled]. Absent leaves it; null is invalid.\nA person's setting. Linked machines, web sessions and browsers that the host cannot\nplace are refused.",
+          "type": "boolean"
+        },
         "worktreeCleanup": {
           "anyOf": [
             {

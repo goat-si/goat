@@ -221,6 +221,7 @@ pub fn run(dir: &Path, version: &str) -> Result<Value, (i32, String)> {
             let Some(bin) = &bin else {
                 return String::new();
             };
+            let _ended = crate::update::activation::end_or_warn();
             let notes = restore_launchers(bin, prefix, version, old);
             if notes.is_empty() {
                 format!("; launchers that named {version} name {old} again")

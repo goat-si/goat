@@ -1,6 +1,8 @@
 //! Workspace- and scratch-bounded `cwd` validation for `pull_request.create`.
 use std::path::{Component, Path, PathBuf};
 
+use goat2_host_kit::fenced_files::{FenceRule, FencedCaller};
+
 use crate::mcp::workspace_path::{PrivateData, valid_agent_relative_path};
 
 /// Failure modes when validating or resolving an optional `pull_request.create` `cwd`.
@@ -12,6 +14,8 @@ pub enum PrCwdError {
     OutsideWorkspace,
     /// Path does not exist or is not a directory.
     NotDirectory,
+    /// The caller runs behind the Vault fence, which hides the path.
+    Fence(FenceRule),
 }
 
 const MAX_CWD_CHARS: usize = 4096;
@@ -163,6 +167,37 @@ pub fn resolve_bounded_pr_cwd(
     Err(PrCwdError::OutsideWorkspace)
 }
 
+/// [resolve_bounded_pr_cwd] for a caller that can run behind the Vault fence. Hidden folders are refused before anything is
+/// said about what is there.
+pub fn resolve_bounded_pr_cwd_for(
+    data_dir: &Path,
+    home: Option<&Path>,
+    thread_cwd: &Path,
+    thread_scratch_dir: Option<&Path>,
+    raw: &str,
+    fenced: Option<&FencedCaller>,
+) -> Result<PathBuf, PrCwdError> {
+    let bounded =
+        |raw: &str| resolve_bounded_pr_cwd(data_dir, home, thread_cwd, thread_scratch_dir, raw);
+    let Some(caller) = fenced else {
+        return bounded(raw);
+    };
+    validate_pr_cwd_lexical(raw).map_err(PrCwdError::Invalid)?;
+    let files = caller.files().map_err(PrCwdError::Fence)?;
+    let folder = files.folder(&thread_cwd.join(raw));
+    if let Err(rule) = folder.map_err(|refusal| FenceRule::of(&refusal))
+        && let Some(rule) = rule
+    {
+        return Err(PrCwdError::Fence(rule));
+    }
+    let real = bounded(raw)?;
+    // It can lie elsewhere than a moment ago. The answer has no link in it.
+    files.folder(&real).map_err(|refusal| {
+        FenceRule::of(&refusal).map_or(PrCwdError::NotDirectory, PrCwdError::Fence)
+    })?;
+    Ok(real)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,3 +322,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "pr_cwd_fenced_tests.rs"]
+mod fenced_tests;

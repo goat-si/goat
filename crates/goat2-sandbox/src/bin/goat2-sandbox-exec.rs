@@ -5,6 +5,9 @@
 //!   `goat2-sandbox-exec --policy-fd <N> --check-only`
 //!   `goat2-sandbox-exec --vault-fence --policy-fd <N> -- <program> [args...]`
 //!   `goat2-sandbox-exec --vault-fence --policy-fd <N> --check-only`
+//!   `goat2-sandbox-exec --vault-fence --agent-stdio [--new-session] [--folder-fd <N>] -- <program> [args...]`
+//!   `goat2-sandbox-exec --probe-machine`
+//!   `goat2-sandbox-exec --compile-vault-fence`
 //!   `--status-fd <M>` (optional, before `--`): the launcher writes `exec\n` there just before it
 //!   execs the program and its error text if it fails first; the descriptor is close-on-exec, so a
 //!   reader that gets exactly `exec\n` and then EOF knows the program started.
@@ -14,6 +17,32 @@
 //! launcher writes `fence:<reason>\n` to the status descriptor and exits, and the program is never started.
 //! With `--check-only` it puts up the whole fence around itself and exits with 0, or refuses in the same way.
 //!
+//! `goat2-sandbox-exec --probe-machine` takes nothing else. It puts up a fence over folders it makes itself and writes
+//! the same answer line to standard output, about this machine alone: see [goat2_sandbox::MachineProbe].
+//!
+//! `goat2-sandbox-exec --compile-vault-fence` takes nothing else either. It reads a framed policy from standard input, as with
+//! `--agent-stdio`, and writes the compiled profile of that fence to standard output. It starts nothing. Only macOS has one.
+//!
+//! `--compiled-profile`, only with `--agent-stdio`, says that such a profile follows the policy, framed in the same way. It is
+//! used when it belongs to the fence that is put up now, and otherwise makes no difference.
+//!
+//! When the program itself cannot be started, although the fence is up, a `--vault-fence` launcher exits with 126, because 1 can
+//! be an answer of the program.
+//!
+//! `--agent-stdio` replaces both descriptors where the program's own standard input and output are the only
+//! pipes. Standard input starts with the policy as a decimal length, a newline and exactly that many bytes, and
+//! everything after it is left unread for the program. Standard output starts with `exec\n` just before the
+//! program replaces the launcher, or holds only `fence:<reason>\n`. If starting the program fails after `exec`,
+//! only standard error says so.
+//!
+//! `--new-session`, only with `--agent-stdio`, makes the launcher and so the program the leader of a new session
+//! before anything is read. An interactive login shell needs that, because in the host's session it would take the
+//! terminal the host was started from. The host cannot do it, because the hook it would need makes its spawn a fork.
+//! When the launcher already leads a process group the session cannot be made and the start is refused.
+//!
+//! `--folder-fd <N>`, only with `--agent-stdio`, is an open folder the program starts in. The launcher enters it through
+//! the descriptor, so a new name of the folder or another folder at its old name changes nothing. When the program would
+//! not be in that very folder behind the fence, the start is refused.
 //! `goat2-sandbox-exec --self-check --policy-fd <N> [--use-bwrap]` puts the sandbox up for real, tries to reach
 //! descriptors, servers and shared memory of this machine from inside, and prints a JSON report. Exit code 0 means
 //! that nothing was reachable. Every ordinary launch without `--use-bwrap` runs the cheap part of these checks
@@ -37,6 +66,12 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
+#[path = "goat2-sandbox-exec/fence.rs"]
+mod fence;
+#[path = "goat2-sandbox-exec/probe.rs"]
+mod probe;
+use fence::{run_compile, run_vault_fence};
+
 #[derive(Debug, PartialEq, Eq)]
 struct CliArgs {
     policy_fd: i32,
@@ -46,6 +81,15 @@ struct CliArgs {
     use_bwrap: bool,
     self_check: bool,
     vault_fence: bool,
+    /// The policy comes from standard input and the status goes to standard output. `policy_fd` and
+    /// `status_fd` are then unused.
+    agent_stdio: bool,
+    /// The program leads a session of its own.
+    new_session: bool,
+    /// An open folder to start in.
+    folder_fd: Option<i32>,
+    /// A compiled profile follows the policy.
+    compiled_profile: bool,
     program: Option<OsString>,
     program_args: Vec<OsString>,
 }
@@ -53,11 +97,9 @@ struct CliArgs {
 fn parse_fd_value(raw: &str) -> Result<i32, String> {
     let fd = raw
         .parse::<i32>()
-        .map_err(|_| format!("invalid --policy-fd value {raw:?}: expected integer >= 3"))?;
+        .map_err(|_| format!("invalid descriptor {raw:?}: expected integer >= 3"))?;
     if fd < 3 {
-        return Err(format!(
-            "invalid --policy-fd value {fd}: descriptor must be >= 3"
-        ));
+        return Err(format!("invalid descriptor {fd}: must be >= 3"));
     }
     Ok(fd)
 }
@@ -75,6 +117,10 @@ where
     let mut use_bwrap = false;
     let mut self_check = false;
     let mut vault_fence = false;
+    let mut agent_stdio = false;
+    let mut new_session = false;
+    let mut folder_fd: Option<i32> = None;
+    let mut compiled_profile = false;
     let mut program: Option<OsString> = None;
     let mut program_args: Vec<OsString> = Vec::new();
     let mut saw_separator = false;
@@ -139,11 +185,52 @@ where
                 return Err("duplicate --vault-fence flag".to_string());
             }
             vault_fence = true;
+        } else if text == "--agent-stdio" {
+            if agent_stdio {
+                return Err("duplicate --agent-stdio flag".to_string());
+            }
+            agent_stdio = true;
+        } else if text == "--new-session" {
+            if new_session {
+                return Err("duplicate --new-session flag".to_string());
+            }
+            new_session = true;
+        } else if text == "--compiled-profile" {
+            if compiled_profile {
+                return Err("duplicate --compiled-profile flag".to_string());
+            }
+            compiled_profile = true;
+        } else if text == "--folder-fd" {
+            let Some(val) = iter.next().filter(|_| folder_fd.is_none()) else {
+                return Err("missing or duplicate --folder-fd".to_string());
+            };
+            let fd = val.to_str().map(parse_fd_value).transpose()?;
+            folder_fd = Some(fd.ok_or_else(|| "non-UTF-8 value for --folder-fd".to_string())?);
         } else {
             return Err(format!("unrecognized argument before `--`: {text:?}"));
         }
     }
 
+    if agent_stdio {
+        if !vault_fence {
+            return Err("--agent-stdio requires --vault-fence".to_string());
+        }
+        if policy_fd.is_some() || status_fd.is_some() {
+            return Err(
+                "--agent-stdio cannot be combined with --policy-fd or --status-fd".to_string(),
+            );
+        }
+        if check_only {
+            return Err("--agent-stdio cannot be combined with --check-only".to_string());
+        }
+        policy_fd = Some(0);
+    } else if new_session {
+        return Err("--new-session requires --agent-stdio".to_string());
+    } else if folder_fd.is_some() {
+        return Err("--folder-fd requires --agent-stdio".to_string());
+    } else if compiled_profile {
+        return Err("--compiled-profile requires --agent-stdio".to_string());
+    }
     let policy_fd = policy_fd.ok_or_else(|| "missing required --policy-fd <N> flag".to_string())?;
 
     if vault_fence && use_bwrap {
@@ -181,89 +268,16 @@ where
         use_bwrap,
         self_check,
         vault_fence,
+        agent_stdio,
+        new_session,
+        folder_fd,
+        compiled_profile,
         program,
         program_args,
     })
 }
 
-/// `--vault-fence`. Every failure before the program starts is a refusal, told on the status descriptor.
 #[cfg(unix)]
-fn run_vault_fence(args: CliArgs) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
-
-    if let Err(refusal) = enter_vault_fence(&args) {
-        if let Some(fd) = args.status_fd {
-            write_status(fd, &refusal.reason.status_line());
-        }
-        return Err(refusal.to_string());
-    }
-    let Some(program) = args.program.filter(|_| !args.check_only) else {
-        return Ok(());
-    };
-    if let Some(fd) = args.status_fd {
-        write_status(fd, "exec\n");
-    }
-    let _ = goat2_sandbox::restore_default_sigpipe();
-    let mut command = std::process::Command::new(&program);
-    if let Some(argv0) = &args.argv0 {
-        command.arg0(argv0);
-    }
-    let err = command.args(&args.program_args).exec();
-    let message = format!("exec failed for {program:?}: {err}");
-    if let Some(fd) = args.status_fd {
-        write_status(fd, &format!("goat2-sandbox-exec: {message}\n"));
-    }
-    Err(message)
-}
-
-#[cfg(unix)]
-fn enter_vault_fence(args: &CliArgs) -> Result<(), goat2_sandbox::FenceRefusal> {
-    use goat2_sandbox::{FenceRefusal, FenceUnavailable, VaultFencePolicy};
-
-    let failed = |what: &str, err: &dyn std::fmt::Display| {
-        FenceRefusal::new(FenceUnavailable::Unsupported, format!("{what}: {err}"))
-    };
-    #[cfg(target_os = "linux")]
-    goat2_sandbox::hide_launcher_from_other_processes()
-        .map_err(|err| failed("PR_SET_DUMPABLE", &err))?;
-    let _ = goat2_sandbox::suppress_sigpipe();
-    if let Some(fd) = args.status_fd {
-        close_on_exec(fd).map_err(|err| failed("status fd", &err))?;
-    }
-    let policy = goat2_sandbox::read_policy_bytes_from_fd(args.policy_fd)
-        .map_err(|err| failed("policy", &err))?;
-    let policy = VaultFencePolicy::from_json_slice(&policy)?;
-    // An inherited descriptor could lead to a folder that is about to be hidden.
-    goat2_sandbox::close_extra_fds(args.status_fd).map_err(|err| failed("descriptors", &err))?;
-
-    #[cfg(target_os = "linux")]
-    return goat2_sandbox::enter_vault_fence(&policy, args.program.as_deref());
-    #[cfg(target_os = "macos")]
-    return goat2_sandbox::enter_vault_fence(&policy);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = policy;
-        Err(FenceRefusal::new(
-            FenceUnavailable::Unsupported,
-            "only Linux and macOS have a Vault fence",
-        ))
-    }
-}
-
-#[cfg(not(unix))]
-fn run_vault_fence(_args: CliArgs) -> Result<(), String> {
-    Err("--vault-fence is only supported on Linux and macOS".to_string())
-}
-
-#[cfg(unix)]
-fn close_on_exec(fd: i32) -> std::io::Result<()> {
-    // SAFETY: changes a flag of a descriptor this process was handed; a closed one gives an error.
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run(args: CliArgs) -> Result<(), String> {
     use std::path::Path;
@@ -300,7 +314,7 @@ fn run(args: CliArgs) -> Result<(), String> {
 
     // 0b. The status descriptor must not reach the program: close-on-exec.
     if let Some(fd) = args.status_fd {
-        close_on_exec(fd).map_err(|err| format!("status fd {fd}: {err}"))?;
+        fence::close_on_exec(fd).map_err(|err| format!("status fd {fd}: {err}"))?;
     }
 
     // 1. Read & validate policy from --policy-fd (closes the fd immediately).
@@ -606,6 +620,24 @@ fn write_status(fd: i32, text: &str) {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().skip(1).eq(["--probe-machine"]) {
+        return match probe::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(msg) => {
+                eprintln!("goat2-sandbox-exec: {msg}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    if std::env::args_os().skip(1).eq(["--compile-vault-fence"]) {
+        return match run_compile() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(msg) => {
+                eprintln!("goat2-sandbox-exec: {msg}");
+                ExitCode::from(1)
+            }
+        };
+    }
     let mut raw = std::env::args_os().skip(1);
     let first = raw.next();
     #[cfg(windows)]
@@ -636,10 +668,7 @@ fn main() -> ExitCode {
         // It reports to the status descriptor itself.
         return match run_vault_fence(args) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(msg) => {
-                eprintln!("goat2-sandbox-exec: {msg}");
-                ExitCode::from(1)
-            }
+            Err(not_started) => not_started.told(),
         };
     }
     if let Err(msg) = run(args) {
@@ -680,6 +709,56 @@ mod tests {
 
         let fence = parse_args(["--vault-fence", "--policy-fd", "3", "--", "claude"]).unwrap();
         assert!(fence.vault_fence);
+        assert!(!fence.agent_stdio);
+
+        let stdio = parse_args(["--vault-fence", "--agent-stdio", "--", "claude", "-p"]).unwrap();
+        assert!(stdio.vault_fence && stdio.agent_stdio);
+        assert_eq!(stdio.status_fd, None);
+        assert_eq!(stdio.program, Some(OsString::from("claude")));
+        assert_eq!(stdio.program_args, vec![OsString::from("-p")]);
+
+        let flags = ["--vault-fence", "--agent-stdio", "--new-session"];
+        let session = parse_args(flags.into_iter().chain(["--", "zsh"])).unwrap();
+        assert!(session.new_session && !stdio.new_session);
+        assert_eq!(stdio.folder_fd, None);
+
+        let flags = ["--vault-fence", "--agent-stdio", "--folder-fd", "7"];
+        let folder = parse_args(flags.into_iter().chain(["--", "git"])).unwrap();
+        assert_eq!(folder.folder_fd, Some(7));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_framed_policy_ends_where_its_length_says() {
+        let read = |mut bytes: &[u8]| {
+            let policy = super::fence::read_block(&mut bytes, goat2_sandbox::MAX_POLICY_BYTES);
+            (policy.ok(), bytes.to_vec())
+        };
+        assert_eq!(
+            read(b"5\n{\"a\"}for the agent"),
+            (Some(b"{\"a\"}".to_vec()), b"for the agent".to_vec())
+        );
+        let limit = goat2_sandbox::MAX_POLICY_BYTES;
+        let mut largest = format!("{limit}\n").into_bytes();
+        largest.resize(largest.len() + limit, b' ');
+        assert_eq!(read(&largest).0.unwrap().len(), limit);
+        let over = format!("{}\n", limit + 1);
+        for bad in [
+            "",
+            "\n",
+            "5",
+            "5\n{}",
+            "-1\n",
+            "+2\n{}",
+            " 2\n{}",
+            "02\n{}",
+            "2 \n{}",
+            "0x2\n{}",
+            "99999999999999999999999\n",
+            &over,
+        ] {
+            assert_eq!(read(bad.as_bytes()).0, None, "{bad:?}");
+        }
     }
 
     #[test]
@@ -700,6 +779,97 @@ mod tests {
             &["--policy-fd", "3", "--check-only", "--", "/bin/echo"],
             &["--vault-fence", "--policy-fd", "3"],
             &["--vault-fence", "--", "/bin/echo"],
+            &["--probe-machine", "--", "/bin/echo"],
+            &["--vault-fence", "--probe-machine"],
+            &["--agent-stdio", "--", "/bin/echo"],
+            &["--agent-stdio", "--policy-fd", "3", "--", "/bin/echo"],
+            &["--vault-fence", "--agent-stdio"],
+            &["--vault-fence", "--agent-stdio", "--check-only"],
+            &["--new-session", "--policy-fd", "3", "--", "/bin/echo"],
+            &[
+                "--vault-fence",
+                "--folder-fd",
+                "4",
+                "--policy-fd",
+                "3",
+                "--",
+                "/bin/echo",
+            ],
+            &["--vault-fence", "--agent-stdio", "--folder-fd"],
+            &["--compile-vault-fence", "--", "/bin/echo"],
+            &[
+                "--vault-fence",
+                "--compiled-profile",
+                "--policy-fd",
+                "3",
+                "--",
+                "/bin/echo",
+            ],
+            &[
+                "--vault-fence",
+                "--agent-stdio",
+                "--compiled-profile",
+                "--compiled-profile",
+                "--",
+                "/bin/echo",
+            ],
+            &[
+                "--vault-fence",
+                "--agent-stdio",
+                "--folder-fd",
+                "2",
+                "--",
+                "/bin/echo",
+            ],
+            &[
+                "--vault-fence",
+                "--agent-stdio",
+                "--folder-fd",
+                "4",
+                "--folder-fd",
+                "5",
+                "--",
+                "/bin/echo",
+            ],
+            &[
+                "--vault-fence",
+                "--new-session",
+                "--policy-fd",
+                "3",
+                "--",
+                "/bin/echo",
+            ],
+            &[
+                "--vault-fence",
+                "--agent-stdio",
+                "--new-session",
+                "--new-session",
+                "--",
+                "/bin/echo",
+            ],
+            &[
+                "--vault-fence",
+                "--agent-stdio",
+                "--agent-stdio",
+                "--",
+                "/bin/echo",
+            ],
+            &[
+                "--vault-fence",
+                "--agent-stdio",
+                "--policy-fd",
+                "3",
+                "--",
+                "/bin/echo",
+            ],
+            &[
+                "--vault-fence",
+                "--agent-stdio",
+                "--status-fd",
+                "4",
+                "--",
+                "/bin/echo",
+            ],
             &[
                 "--vault-fence",
                 "--vault-fence",

@@ -3,6 +3,7 @@
 use super::*;
 use goat2_contracts::BotSessionCapabilities;
 use goat2_host_channels::unified_manager::UnifiedBotChannelsManager;
+use goat2_host_kit::fenced_files::FencedCaller;
 
 fn allowed(path: &str, caps: BotSessionCapabilities, owner: bool) -> bool {
     owner
@@ -92,15 +93,18 @@ pub(super) async fn run(host: &Host, caller: &Caller, path: &str, args: Value) -
         Ok(manager) => manager,
         Err(refusal) => return *refusal,
     };
+    let fenced = FencedCaller::of(caller.thread_id.as_str());
     if goat2_contracts::is_discord_tool_path(path) {
         channels
             .discord_tools()
+            .for_caller(fenced)
             .run(true, path, args)
             .await
             .map_or_else(discord_error, SurfaceResult::ok)
     } else {
         channels
             .telegram_tools()
+            .for_caller(fenced)
             .run(true, path, args)
             .await
             .map_or_else(telegram_error, SurfaceResult::ok)

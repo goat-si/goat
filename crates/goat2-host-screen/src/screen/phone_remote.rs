@@ -258,6 +258,9 @@ impl PhoneEngine for RoutingPhoneEngine {
         method: PhoneMethod,
         args: Value,
     ) -> Result<PhoneReply, PhoneError> {
+        if let Some(refusal) = crate::screen::phone_port::fence_refusal(&ctx.thread) {
+            return Err(refusal);
+        }
         let host = if method == PhoneMethod::PhoneBind {
             match args.get("host") {
                 None | Some(Value::Null) => None,

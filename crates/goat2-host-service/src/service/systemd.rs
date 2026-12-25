@@ -107,7 +107,9 @@ impl ManagerRunner for ProcessRunner {
             .build()
             .map_err(|e| RunError::Spawn(e.to_string()))?;
         rt.block_on(async {
-            let mut cmd = tokio::process::Command::new(program);
+            let found = goat2_engine_api::vault_fence::program::unchangeable(program)
+                .map_err(|e| RunError::Spawn(e.to_string()))?;
+            let mut cmd = tokio::process::Command::new(found);
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
             cmd.no_console_window();
             if MANAGER_PROGRAMS.contains(&program) {
