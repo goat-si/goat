@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -76,14 +77,17 @@ public enum ThreadRNFeedStyle {
     /// How often a setting that changes built text was changed.
     @MainActor private(set) static var textCacheClears = 0
 
+    /// Held while a reply is parsed ahead of the screen. The parser reads Render math several times, so what it stores can be of the
+    /// old choice. A change waits for it (about a millisecond) and drops that together with everything else.
+    static let parsingAhead = OSAllocatedUnfairLock()
+
     /// Drops parsed and styled text, which keeps the text size and the Render math choice it was built with.
     static func trimTextCaches() {
         MainActor.assumeIsolated { textCacheClears += 1 }
         ThreadInlineMarkdownRenderer.trimMemory()
         MarkdownBlockParser.trimMemory()
         InlineMarkdownParser.trimMemory()
-        // A document that is parsed ahead while Render math changes can carry the other choice.
-        RustRichMarkdownBridge.trimMemory()
+        parsingAhead.withLock { RustRichMarkdownBridge.trimMemory() }
         MainActor.assumeIsolated {
             ThreadMarkdownProseGroupBuilder.cache.trimMemory()
             SelectableMarkdownSizeCache.shared.trimMemory()

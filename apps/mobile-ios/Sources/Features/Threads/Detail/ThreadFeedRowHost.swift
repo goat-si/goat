@@ -11,19 +11,31 @@ final class ThreadFeedRowActions {
     let openTurnDiff: ((ThreadFeedCheckpoint) -> Void)?
     let openArtifact: ((GoatTurnArtifactItem) -> Void)?
     let loadDeferredWork: (String) -> Void
+    /// What rows find in their environment. SwiftUI cannot compare two closures, so a new one draws every row again that reads it.
+    let surroundings: Surroundings
+
+    struct Surroundings {
+        var openThreadReference: (@Sendable (String) -> Void)?
+        var openFile: (@MainActor @Sendable (String, Int?) -> Void)?
+        var loadMedia: (@MainActor @Sendable (String) async throws -> URL)?
+        var mcpApp: ThreadMcpAppFeedContext?
+        var useTemplate: (@MainActor (ThreadArtifactTemplate) -> Void)?
+    }
 
     init(
         disclose: @escaping (() -> Void) -> Void,
         openThread: ((String) -> Void)?,
         openTurnDiff: ((ThreadFeedCheckpoint) -> Void)?,
         openArtifact: ((GoatTurnArtifactItem) -> Void)?,
-        loadDeferredWork: @escaping (String) -> Void
+        loadDeferredWork: @escaping (String) -> Void,
+        surroundings: Surroundings = .init()
     ) {
         self.disclose = disclose
         self.openThread = openThread
         self.openTurnDiff = openTurnDiff
         self.openArtifact = openArtifact
         self.loadDeferredWork = loadDeferredWork
+        self.surroundings = surroundings
     }
 }
 

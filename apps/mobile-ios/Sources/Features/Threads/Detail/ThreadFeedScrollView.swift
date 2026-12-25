@@ -93,19 +93,32 @@ public struct ThreadFeedScrollView: View {
             palette: palette, fontSize: GoatReadingPreferences.shared.metrics(for: dynamicTypeSize).pointSize(ThreadRNFeedStyle.bodyDesignSize),
             workspaceRoot: detail.workspaceRoot, canOpenFeedFile: openFile != nil, canOpenFeedMedia: loadMedia != nil
         ))
-        Group {
-            let actions = scrollTracker.rowActions.actions(for: .init(
-                rows: rows, detail: detail, thread: ObjectIdentifier(viewModel), environmentID: environmentID, navigator: navigator.map(ObjectIdentifier.init),
-                opens: [openThread != nil, openTurnDiff != nil, openArtifact != nil, onOpenThread != nil, onOpenTurnDiff != nil, onOpenArtifact != nil]
-            )) {
-                ThreadFeedRowActions(
-                    disclose: { change in disclose(change) },
-                    openThread: rowOpenThread,
-                    openTurnDiff: openTurnDiff,
-                    openArtifact: openArtifact,
-                    loadDeferredWork: { runID in loadDeferredWork(runID: runID) }
+        let actions = scrollTracker.rowActions.actions(for: .init(
+            rows: rows, detail: detail, thread: ObjectIdentifier(viewModel), environmentID: environmentID, navigator: navigator.map(ObjectIdentifier.init),
+            opens: [
+                openThread != nil, openTurnDiff != nil, openArtifact != nil, openFile != nil, loadMedia != nil,
+                onOpenThread != nil, onOpenTurnDiff != nil, onOpenArtifact != nil,
+            ]
+        )) {
+            ThreadFeedRowActions(
+                disclose: { change in disclose(change) },
+                openThread: rowOpenThread,
+                openTurnDiff: openTurnDiff,
+                openArtifact: openArtifact,
+                loadDeferredWork: { runID in loadDeferredWork(runID: runID) },
+                surroundings: .init(
+                    openThreadReference: openThread.map { open in { @Sendable threadID in Task { @MainActor in open(threadID) } } },
+                    openFile: openFile,
+                    loadMedia: loadMedia,
+                    mcpApp: (viewModel.client as? any GoatCoreMcpAppClient).map { client in
+                        ThreadMcpAppFeedContext(client: client, viewModel: viewModel,
+                                                environmentID: threadMcpEnvironmentID(machineID: viewModel.machineID, summaryMachineID: detail.summary.machineID))
+                    },
+                    useTemplate: Self.useTemplateAction(for: viewModel)
                 )
-            }
+            )
+        }
+        Group {
             let feedRow = { (row: ThreadFeedRow) in
                 ThreadFeedRowHost(row: row, viewModel: viewModel, actions: actions, workspace: workspace)
                     .equatable()
@@ -284,21 +297,16 @@ public struct ThreadFeedScrollView: View {
             feedState.observeLatestRun(latest)
         }
         // goat-thread links and thread chips open the thread in the app (RN `useThreadFeedMarkdown.tsx:181-194`, U3-19).
-        .environment(\.goatOpenThreadReference, openThread.map { open in
-            { @Sendable threadID in Task { @MainActor in open(threadID) } }
-        })
-        .environment(\.goatOpenFeedFile, openFile)
-        .environment(\.threadWorkspaceMediaLoader, loadMedia)
+        .environment(\.goatOpenThreadReference, actions.surroundings.openThreadReference)
+        .environment(\.goatOpenFeedFile, actions.surroundings.openFile)
+        .environment(\.threadWorkspaceMediaLoader, actions.surroundings.loadMedia)
         // Media and file-link menus resolve relative paths against the thread's root (#6617 review P2).
         .environment(\.threadWorkspaceRoot, detail.workspaceRoot)
-        .environment(\.threadMcpAppContext, (viewModel.client as? any GoatCoreMcpAppClient).map { client in
-            ThreadMcpAppFeedContext(client: client, viewModel: viewModel,
-                                    environmentID: threadMcpEnvironmentID(machineID: viewModel.machineID, summaryMachineID: detail.summary.machineID))
-        })
+        .environment(\.threadMcpAppContext, actions.surroundings.mcpApp)
         // Pooled web views (live visuals, MCP apps) follow the app into the background and back (#6703 review P2-3).
         .webViewPoolLifecycle()
         // Use template (RN ThreadDetailScreen.tsx:1372-1381).
-        .environment(\.threadUseArtifactTemplate, Self.useTemplateAction(for: viewModel))
+        .environment(\.threadUseArtifactTemplate, actions.surroundings.useTemplate)
         .alert("Thread unavailable", isPresented: $ambiguousThreadLinkAlert) {
             Button("OK", role: .cancel) {}
         } message: {

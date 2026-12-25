@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -235,4 +236,41 @@ final class Build32ScrollPrepareTests: XCTestCase {
         XCTAssertNil(RustRichMarkdownBridge.cachedDocumentForTesting(text))
         XCTAssertEqual(ThreadRNFeedStyle.textCacheClears, clears + 1)
     }
+
+    /// A setting that changes while a reply is parsed ahead waits for the parser, so nothing of the old choice stays.
+    func testNothingParsedBeforeAChangeIsKeptAfterIt() async {
+        let row = reply(Int.random(in: 1_000...9_000_000)), preparer = preparer()
+        guard case .message(let model) = row else { return XCTFail("a reply") }
+        let text = model.message.item.body
+        let isParsing = OSAllocatedUnfairLock(initialState: false)
+        ThreadFeedPreparer.whileParsingForTesting.withLock { $0 = { isParsing.withLock { $0 = true }; Thread.sleep(forTimeInterval: 0.2) } }
+        defer { ThreadFeedPreparer.whileParsingForTesting.withLock { $0 = nil } }
+        preparer.prepare([row], around: 0..<0, screen: 700, goesDown: true) { _ in 1 }
+        while !isParsing.withLock({ $0 }) { await Task.yield() }
+        // Off and on again.
+        ThreadRNFeedStyle.trimTextCaches()
+        ThreadRNFeedStyle.trimTextCaches()
+        XCTAssertNil(RustRichMarkdownBridge.cachedDocumentForTesting(text))
+        await finish(preparer)
+        XCTAssertNil(RustRichMarkdownBridge.cachedDocumentForTesting(text), "stored after the change")
+    }
+
+    #if canImport(UIKit)
+    func testTheDisplayLinkStopsInTheBackground() async throws {
+        let ticker = ThreadFeedTicker()
+        var ticks = 0
+        ticker.onTick = { ticks += 1 }
+        ticker.start()
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertFalse(ticker.isRunning)
+        ticker.start()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(ticks, 0)
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        XCTAssertTrue(ticker.isRunning)
+        ticker.stop()
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        XCTAssertFalse(ticker.isRunning, "nobody wants it")
+    }
+    #endif
 }

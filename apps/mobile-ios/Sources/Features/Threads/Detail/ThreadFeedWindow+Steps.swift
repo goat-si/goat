@@ -17,6 +17,9 @@ extension ThreadFeedWindow {
     /// be more than what is urgent in a fast fling, or everything would come at once again.
     static let growsAt: CGFloat = 2
     static let growsTo: CGFloat = 2.6
+    /// Nor are there more rows than this beyond the screen on one side, except when they are urgent. Tool rows are so low that two
+    /// screens of them are fifty, and each of them makes every step slower.
+    static let mostAhead = 30
     /// Rows this many visible heights beyond the screen come at once, however many they are.
     static let urgent: CGFloat = 0.5
     /// While the reader moves the feed, rows further away than this go when there are more than so many of them, or they are so high.
@@ -85,11 +88,21 @@ extension ThreadFeedWindow {
         func down() { end += height(of: rows[upper]); upper += 1; left -= 1 }
         while lower > 0, start > look.top - look.urgentAbove { up() }
         while upper < rows.count, end < look.bottom + look.urgentBelow { down() }
+        if isFull(range, look, in: rows, above: true) { work.growsUp = false }
+        if isFull(range, look, in: rows, above: false) { work.growsDown = false }
         while work.growsUp, left > 0, lower > 0, start > look.top - look.screen * Self.growsTo { up() }
         while work.growsDown, left > 0, upper < rows.count, end < look.bottom + look.screen * Self.growsTo { down() }
         if lower == 0 || start <= look.top - look.screen * Self.growsTo { work.growsUp = false }
         if upper == rows.count || end >= look.bottom + look.screen * Self.growsTo { work.growsDown = false }
         return (lower..<upper, start...max(start, end))
+    }
+
+    /// Whether `mostAhead` rows are laid out beyond the screen on this side.
+    private func isFull(_ range: Range<Int>, _ look: Look, in rows: [ThreadFeedRow], above: Bool) -> Bool {
+        guard range.count > Self.mostAhead else { return false }
+        let ahead = above ? range.prefix(Self.mostAhead) : range.suffix(Self.mostAhead)
+        let height = ahead.reduce(0) { $0 + self.height(of: rows[$1]) }
+        return above ? look.edges.lowerBound + height <= look.top : look.edges.upperBound - height >= look.bottom
     }
 
     /// Takes away rows that are far from the screen. It begins where `cover` does and goes on until none is left there. A frame
@@ -122,16 +135,29 @@ extension ThreadFeedWindow {
         return range.lowerBound + fromAbove..<range.upperBound - fromBelow
     }
 
-    /// The tops of the visible area at which nothing has to be done: enough rows are there on both sides. While rows still come,
-    /// only an urgent one counts, because the others come with the display frames.
-    func calmTops(_ look: Look) -> ClosedRange<CGFloat>? {
-        let room = look.screen * (work.grows ? Self.urgent : Self.growsAt)
+    /// The tops at which nothing is urgent for a feed that rests.
+    private func urgentTops(_ look: Look) -> ClosedRange<CGFloat>? {
+        let room = look.screen * Self.urgent
         let from = hasRowsAbove ? look.edges.lowerBound + room : -.greatestFiniteMagnitude
         let to = reachesEnd ? .greatestFiniteMagnitude : look.edges.upperBound - room - look.screen
         return from <= to ? from...to : nil
     }
 
+    /// The tops of the visible area at which nothing has to be done: enough rows are there on both sides. While rows still come,
+    /// only an urgent one counts, because the others come with the display frames.
+    func calmTops(_ look: Look) -> ClosedRange<CGFloat>? {
+        guard !work.grows else { return urgentTops(look) }
+        // Where the number of rows is what limits them, the next look is after a quarter of a screen.
+        let room = look.screen * Self.growsAt, turn = look.screen / 4, urgent = look.screen * Self.urgent
+        let from = hasRowsAbove ? max(look.edges.lowerBound + urgent, min(look.edges.lowerBound + room, look.top - turn)) : -.greatestFiniteMagnitude
+        let to = reachesEnd ? .greatestFiniteMagnitude : min(look.edges.upperBound - urgent - look.screen, max(look.edges.upperBound - room - look.screen, look.top + turn))
+        return from <= to ? from...to : nil
+    }
+
     // MARK: Heights that need no guess
+
+    /// Whether the space of the row is as high as the row will be.
+    func isKnown(_ row: ThreadFeedRow) -> Bool { heights[row.id] != nil || row.line.map { lines[$0] != nil } ?? false }
 
     /// Notes how high a message of one line is, from the first one that was laid out. When a row comes that is as high as the space
     /// it had, the rows below it stay where they are, and the step takes half as long.

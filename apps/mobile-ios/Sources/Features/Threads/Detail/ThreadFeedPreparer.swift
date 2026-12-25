@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -43,6 +44,7 @@ final class ThreadFeedPreparer {
 
     #if DEBUG
     var isPausedForTesting = false
+    nonisolated static let whileParsingForTesting = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
     #endif
     var isWorking: Bool { task != nil }
     var waiting: [String] { jobs.map(\.id) }
@@ -123,7 +125,13 @@ final class ThreadFeedPreparer {
         let palette = style.palette
         let work = Task.detached(priority: .utility) { () -> (document: RustRichMarkdownParsedDocument, segments: [[ThreadMarkdownProseEntry]])? in
             guard !Task.isCancelled else { return nil }
-            let document = RustRichMarkdownBridge.parseDocumentCached(text)
+            let (document, segments) = ThreadRNFeedStyle.parsingAhead.withLock {
+                #if DEBUG
+                Self.whileParsingForTesting.withLock { $0 }?()
+                #endif
+                let document = RustRichMarkdownBridge.parseDocumentCached(text)
+                return (document, ThreadMarkdownRendererSegments.segments(of: document.renderBlocks, in: document))
+            }
             for case .codeBlock(_, let language, let code) in document.renderBlocks {
                 guard !Task.isCancelled else { return nil }
                 guard ThreadRichFenceRoute.route(language: language, isClosed: true) == .code else { continue }
@@ -131,12 +139,9 @@ final class ThreadFeedPreparer {
                     code: code, language: ThreadRichFenceRoute.fenceLanguage(language), palette: palette, isDark: ThreadRNFeedStyle.isDark(palette)
                 )
             }
-            let segments = ThreadMarkdownRendererSegments.segments(of: document.renderBlocks, in: document)
             return (document, segments.compactMap { if case .proseGroup(_, let entries) = $0 { entries } else { nil } })
         }
         let parsed = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-        // A setting changed under the parser, so what it stored can be of the old choice.
-        if changes != ThreadRNFeedStyle.textCacheClears { RustRichMarkdownBridge.trimMemory() }
         guard let parsed, !Task.isCancelled, changes == ThreadRNFeedStyle.textCacheClears, style == self.style else { return !Task.isCancelled }
         let clock = ContinuousClock()
         var began = clock.now

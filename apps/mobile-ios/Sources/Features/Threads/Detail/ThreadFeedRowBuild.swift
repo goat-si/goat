@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// A long reply that was laid out beyond the screen, with only the first of its parts so far. A part is a text, a code block, a table or
-/// anything else between them. The others follow a few in each display frame, because all of them at once take longer than a
-/// frame. It begins at the end the reader comes to, and the part they can see is always there.
+/// anything else between them. The others follow in the next display frames, because all of them at once take longer than a frame.
+/// All are there before the reply comes on screen, so nobody sees one that is not complete.
 @MainActor
 @Observable
 final class ThreadFeedRowBuild {
@@ -15,29 +15,14 @@ final class ThreadFeedRowBuild {
     private(set) var isComplete = false
     /// The space the row takes until it is complete.
     @ObservationIgnored let height: CGFloat
-    /// The row is above the reader, who comes to its end first.
-    @ObservationIgnored let isAbove: Bool
-    /// How high the parts are that are there.
-    @ObservationIgnored var laidOut: CGFloat = 0
-    /// The feed was laid out with all parts.
-    @ObservationIgnored var isSettled = false
     @ObservationIgnored private var total: Int?
     @ObservationIgnored private var waits = 0
     @ObservationIgnored private var held: (text: String, segments: [ThreadMarkdownRenderSegment])?
 
-    init(height: CGFloat, isAbove: Bool = false) {
-        self.height = height
-        self.isAbove = isAbove
-    }
+    init(height: CGFloat) { self.height = height }
 
-    /// The part of the row that is still empty, when the row stands between these edges.
-    func gap(from minY: CGFloat, to maxY: CGFloat) -> ClosedRange<CGFloat>? {
-        guard !isComplete, laidOut < maxY - minY else { return nil }
-        return isAbove ? minY...maxY - laidOut : minY + laidOut...maxY
-    }
-
-    /// Adds the next parts, and as many as are likely to fill `missing` points.
-    func addParts(filling missing: CGFloat = 0) {
+    /// Adds the next parts, and so many that all are there in `frames` display frames.
+    func addParts(within frames: CGFloat = .infinity) {
         guard !isComplete else { return }
         guard let total else {
             // Not drawn yet, or a row that shows its text in another way and has no parts.
@@ -46,8 +31,7 @@ final class ThreadFeedRowBuild {
             return
         }
         if parts >= total { return finish() }
-        let each = max(24, laidOut / CGFloat(max(1, parts)))
-        parts += max(Self.partsPerFrame, Int((missing / each).rounded(.up)))
+        parts += max(Self.partsPerFrame, Int((CGFloat(total - parts) / max(1, frames)).rounded(.up)))
     }
 
     func finish() {
@@ -65,7 +49,7 @@ final class ThreadFeedRowBuild {
             held = (text, segments)
         }
         total = segments.count
-        return isAbove ? segments.suffix(parts) : segments.prefix(parts)
+        return segments.prefix(parts)
     }
 }
 
@@ -88,8 +72,7 @@ struct ThreadFeedRowBuildModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.threadFeedRowBuild, build)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { build?.laidOut = $0 }
-            .frame(minHeight: build.flatMap { $0.isComplete ? nil : $0.height }, alignment: build?.isAbove == true ? .bottom : .top)
+            .frame(minHeight: build.flatMap { $0.isComplete ? nil : $0.height }, alignment: .top)
     }
 }
 

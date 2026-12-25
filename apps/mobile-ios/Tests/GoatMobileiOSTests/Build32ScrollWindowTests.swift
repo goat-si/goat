@@ -180,13 +180,28 @@ final class Build32ScrollWindowTests: XCTestCase {
             XCTAssertFalse(window.advance(look(top), in: feed.rows), "\(top)")
         }
         var window = feed.window
-        XCTAssertTrue(window.advance(look(calm.lowerBound - 1), in: feed.rows))
+        XCTAssertTrue(window.advance(look(CGFloat(feed.range.lowerBound) * 100 + 700 * Window.growsAt - 1), in: feed.rows))
     }
 
     func testBothEndsOfTheFeedAreCalm() throws {
         let feed = Feed(rows(1...5))
         let calm = try XCTUnwrap(feed.window.calmTops(.init(top: 0, bottom: 700, edges: 0...500)))
         XCTAssertTrue(calm.contains(-5_000) && calm.contains(5_000), "there is nothing to come")
+    }
+
+    /// Two screens of tool rows are many rows. They stop at a number, and the reader still never gets to the end of them.
+    func testLowRowsStopAtANumber() {
+        var feed = Feed(rows(1...900), height: 28)
+        var top: CGFloat = 900 * 28 - 700, most = 0
+        while top > 6_000 {
+            top -= 20
+            // It opens with more, and only what comes later counts.
+            if feed.frame(top: top, speed: -20), feed.added > 0 { most = max(most, Int(top / 28) - feed.range.lowerBound) }
+            XCTAssertTrue(feed.covers(top))
+        }
+        XCTAssertLessThanOrEqual(most, Window.mostAhead + Window.rowsPerFastFrame + 1)
+        while feed.frame(top: top, isMoving: false) {}
+        XCTAssertLessThan(feed.range.count, Window.mostAhead + 26 + Int(Window.keep * 25) + Window.spare, "those behind the reader stay longer")
     }
 
     // MARK: Messages of one line
@@ -289,16 +304,20 @@ final class Build32ScrollWindowTests: XCTestCase {
         XCTAssertEqual(build.shown(of: "text") { parts(10) }.count, 10)
     }
 
-    /// The reader comes from below, so the end of the reply is there first.
-    func testAReplyAboveBeginsAtItsEnd() throws {
-        let build = ThreadFeedRowBuild(height: 4_000, isAbove: true)
-        XCTAssertEqual(build.shown(of: "text") { parts(10) }.map(\.id), ["block-8", "block-9"])
-        build.laidOut = 200
-        XCTAssertEqual(try XCTUnwrap(build.gap(from: 1_000, to: 5_000)), 1_000...4_800)
-        build.addParts(filling: 350)
-        XCTAssertEqual(build.shown(of: "text") { parts(10) }.count, 6, "four parts of 100 pt")
-        build.finish()
-        XCTAssertNil(build.gap(from: 1_000, to: 5_000))
+    /// The parts are spread over the frames that are left until the reply comes on screen.
+    func testAReplyIsCompleteInTheFramesThatAreLeft() {
+        let build = ThreadFeedRowBuild(height: 4_000)
+        var frames = 8, most = 0, before = ThreadFeedRowBuild.partsPerFrame
+        while !build.isComplete, frames > -2 {
+            let count = build.shown(of: "text") { parts(50) }.count
+            most = max(most, count - before)
+            before = count
+            build.addParts(within: CGFloat(frames))
+            frames -= 1
+        }
+        XCTAssertTrue(build.isComplete)
+        XCTAssertGreaterThanOrEqual(frames, -1)
+        XCTAssertLessThanOrEqual(most, 7, "48 parts in 8 frames")
     }
 
     func testAReplyThatComesNearIsCompletedAtOnce() {

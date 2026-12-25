@@ -18,7 +18,7 @@ final class Build32ScrollFrameTests: XCTestCase {
             let repeated: Int
             let stray: CGFloat
             let isBlank: Bool
-            /// The empty part of a reply was on screen.
+            /// A reply on screen had some of its parts only.
             var isUnfinished = false
         }
 
@@ -85,7 +85,7 @@ final class Build32ScrollFrameTests: XCTestCase {
                     stray: shared.max { abs($0) < abs($1) } ?? 0,
                     isBlank: !places.values.contains { $0.maxY > 24 && $0.minY < height - 24 }
                 ))
-                frames[frames.count - 1].isUnfinished = screen.keeper?.showsGap ?? false
+                frames[frames.count - 1].isUnfinished = screen.keeper?.showsUnfinishedRow ?? false
             }
             rows = now
             seen = texts.filter { $1 > -600 && $1 < height }
@@ -179,7 +179,7 @@ final class Build32ScrollFrameTests: XCTestCase {
             report(name, meter.frames)
             XCTAssertGreaterThan(meter.frames.count, 20, name)
             XCTAssertEqual(meter.frames.count(where: \.isBlank), 0, "\(name): blank frames")
-            XCTAssertEqual(meter.frames.count(where: \.isUnfinished), 0, "\(name): the empty part of a reply was on screen")
+            XCTAssertEqual(meter.frames.count(where: \.isUnfinished), 0, "\(name): a reply on screen was not complete")
             XCTAssertEqual(meter.frames.count { abs($0.stray) > 2 }, 0, "\(name): rows moved further than the finger")
             XCTAssertEqual(meter.frames.map(\.repeated).reduce(0, +), 0, "\(name): bodies of rows that were there already")
             // A row of these is 40 pt high or more, and four frames of the movement may be asked for at once.
@@ -187,6 +187,33 @@ final class Build32ScrollFrameTests: XCTestCase {
             XCTAssertLessThanOrEqual(meter.frames.map(\.removed).max() ?? 0, 6, "\(name): rows that went in one frame")
             try await screen.settle(1)
         }
+    }
+
+    /// The reader lets go, and rows still come above them, higher or lower than their guess. Before a step was laid out in its own
+    /// frame, all rows on screen stood 42 pt too high for one frame.
+    func testRowsThatComeWhileTheReaderRestsMoveNothing() async throws {
+        let lines = (1...240).map { seq -> [String: Any] in
+            let text = String(repeating: "다음을 봅니다. ", count: seq % 7 + 1) + (seq.isMultiple(of: 9) ? Build32Reply.text(3) : "")
+            var line = SlowNetHost.message(seq, text, user: seq.isMultiple(of: 5))
+            line["runId"] = "run-\(seq)"
+            return line
+        }
+        let screen = try await Self.show(lines)
+        addTeardownBlock { @MainActor in screen.close() }
+        var stepped = false
+        for round in 1...8 {
+            var moved = 0
+            _ = try await screen.drag(by: -90, times: 60) { moved += 1; return moved > 7 && screen.keeper?.isStepping == true }
+            let ids = screen.keeper?.window.ids
+            let before = screen.look()
+            screen.watch()
+            try await screen.settle(0.4)
+            let moves = screen.stopWatching().map { frame in before.rows.compactMap { row, top in frame.rows[row].map { abs($0 - top) } }.max() ?? 10_000 }
+            XCTAssertGreaterThan(moves.count, 5)
+            XCTAssertLessThanOrEqual(moves.max() ?? 0, 1, "round \(round)")
+            stepped = stepped || ids != screen.keeper?.window.ids
+        }
+        XCTAssertTrue(stepped, "rows came while the reader rested")
     }
 
     /// A row is mounted with what was prepared for it, on the real screen with the real environment.
