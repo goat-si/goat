@@ -18,6 +18,8 @@ public final class AIDataConsentGate {
     @ObservationIgnored var store: AIDataConsentStore
     /// The app turns this on when it starts. Unit tests and previews that build a screen on its own send at once.
     @ObservationIgnored var isRequired: Bool
+    /// Demo Mode sends nothing to anyone. An agreement given there would also count for a real computer with the id of a sample one.
+    @ObservationIgnored var showsSampleData: @MainActor () -> Bool = { DemoModeController.shared.phase == .active }
 
     init(store: AIDataConsentStore = .shared, isRequired: Bool = false) {
         self.store = store
@@ -56,7 +58,7 @@ public final class AIDataConsentGate {
         for reply in waiting.removeValue(forKey: scope) ?? [] { reply(agrees) }
     }
 
-    func needsQuestion(_ recipient: AIDataRecipient) -> Bool { isRequired && !store.covers(recipient) }
+    func needsQuestion(_ recipient: AIDataRecipient) -> Bool { isRequired && !showsSampleData() && !store.covers(recipient) }
 
     private func ask(_ recipient: AIDataRecipient, in scope: String, reply: @escaping @MainActor (Bool) -> Void) {
         if questions[scope]?.recipient != recipient {

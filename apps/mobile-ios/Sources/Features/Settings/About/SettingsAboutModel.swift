@@ -142,8 +142,9 @@ public final class SettingsAboutViewModel {
                 trailing: build.versionValue, kind: .value
             ),
         ]
-        // The way back from Agree. Nothing to take back shows nothing.
-        if consent.hasAgreements || voiceConsent.hasAccepted, let version = rows.firstIndex(where: { $0.id == "version" }) {
+        // The way back from Agree. Nothing to take back shows nothing. Leaving Demo Mode would undo it, so the row waits for the real app.
+        if consent.hasAgreements || voiceConsent.hasAccepted, !AIDataConsentGate.shared.showsSampleData(),
+           let version = rows.firstIndex(where: { $0.id == "version" }) {
             rows.insert(SettingsDeviceRow(
                 id: "ai-consent", symbol: "hand.raised", title: AppStoreComplianceL10n.withdrawConsent(effectiveLocale),
                 subtitle: AppStoreComplianceL10n.withdrawConsentDetail(effectiveLocale), kind: .button

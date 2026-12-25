@@ -16,8 +16,8 @@ public enum LegalDocumentURL {
 
     private static var allowed: Set<String> { Set([legal, privacy, terms, security, accountDeletion].compactMap(identity(of:))) }
 
-    /// Where people reach a person when a page does not open: the contact address of the privacy policy.
-    public static let contactEmail = "pos090001@gmail.com"
+    /// Where people reach a person when a page does not open. Reports go to the same address.
+    public static let contactEmail = ProblemReport.address
     public static let contactURL = URL(string: "mailto:\(contactEmail)")!
 
     /// origin + pathname, trailing slashes removed (legal-document-url.ts:39-48).

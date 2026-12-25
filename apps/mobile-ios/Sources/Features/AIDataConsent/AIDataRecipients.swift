@@ -108,6 +108,32 @@ extension SettingsScheduledTaskEditorModel {
     }
 }
 
+extension NoteStartWorkViewModel {
+    var aiDataScope: String { "note-start-work:\(ObjectIdentifier(self).hashValue)" }
+
+    func agreesToAIData(hostID: String, projectID: String, modelID: String?) async -> Bool {
+        let gate = AIDataConsentGate.shared
+        guard gate.isRequired else { return true }
+        return await gate.confirm(aiDataRecipient(hostID: hostID, projectID: projectID, modelID: modelID), in: aiDataScope)
+    }
+
+    /// Accounts can share a model id, and only the id is sent, so each provider that has it is named. Without a model the project's own decides.
+    func aiDataRecipient(hostID: String, projectID: String, modelID: String?) async -> AIDataRecipient {
+        let name = GoatMachineNameDirectory.shared.name(for: hostID) ?? hosts.first { $0.id == hostID }?.label
+        guard let modelID else {
+            let found = await ThreadAIProvider.ofProject(projectID, computerID: hostID, client: client)
+            return AIDataRecipient(computerID: hostID, computerName: name, drivers: [found?.driver])
+        }
+        var providers: [AIDataRecipient.Provider] = []
+        for model in modelsByHost[hostID] ?? [] where model.id == modelID {
+            let driver = ThreadAIProvider.driver(model.providerDriver, instanceID: model.providerInstanceID, computerID: hostID, client: client)
+            let one = AIDataRecipient(computerID: hostID, computerName: name, drivers: [driver, model.providerInstanceID], label: model.providerLabel)
+            providers += one.providers.filter { found in !providers.contains { $0.key == found.key } }
+        }
+        return AIDataRecipient(computerID: hostID, computerName: name, providers: providers)
+    }
+}
+
 extension MediaStudioViewModel {
     var aiDataScope: String { "media-studio:\(environmentId)" }
     /// The mask is painted on a sheet over the studio, which asks there.

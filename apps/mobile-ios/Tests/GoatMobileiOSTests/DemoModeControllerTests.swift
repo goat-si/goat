@@ -362,8 +362,8 @@ final class DemoModeControllerTests: XCTestCase {
             )
             return about.sections.flatMap(\.rows).map(\.id)
         }
-        XCTAssertEqual(aboutRows(PreviewGoatCoreClient()), ["storage", "diagnostics", "licenses", "legal", "version"])
-        XCTAssertEqual(aboutRows(client), ["licenses", "legal", "version"])
+        XCTAssertEqual(aboutRows(PreviewGoatCoreClient()), ["storage", "diagnostics", "licenses", "legal", "report", "version"])
+        XCTAssertEqual(aboutRows(client), ["licenses", "legal", "report", "version"])
         let service = GoatBotRouteScreen.service(for: client)
         for bot in try await service.listBots() {
             let home = try await service.loadHome(botID: bot.id)

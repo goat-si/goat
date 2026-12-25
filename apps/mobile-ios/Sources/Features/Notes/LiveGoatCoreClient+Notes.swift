@@ -412,7 +412,7 @@ extension LiveGoatCoreClient {
         }
         let projectsByHost = Dictionary(uniqueKeysWithValues: hosts.map { ($0.id, catalogWorkProjects(for: $0.id)) })
         let modelsByHost = Dictionary(uniqueKeysWithValues: hosts.map { host in
-            (host.id, (allModels[host.id]?.models ?? []).map { GoatNoteWorkModelOption(id: $0.id, label: $0.displayName, providerLabel: $0.providerLabel) })
+            (host.id, (allModels[host.id]?.models ?? []).map(GoatNoteWorkModelOption.init))
         })
         return GoatNoteWorkTargetsSnapshot(hosts: hosts, projectsByHost: projectsByHost, modelsByHost: modelsByHost)
     }

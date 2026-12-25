@@ -226,9 +226,7 @@ extension LiveGoatCoreClient {
         var modelsByHost: [String: [GoatNoteWorkModelOption]] = [:]
         for host in hosts {
             let catalog = allModels[host.id]
-            modelsByHost[host.id] = (catalog?.models ?? []).map {
-                GoatNoteWorkModelOption(id: $0.id, label: $0.displayName, providerLabel: $0.providerLabel)
-            }
+            modelsByHost[host.id] = (catalog?.models ?? []).map(GoatNoteWorkModelOption.init)
         }
         return GoatNoteWorkTargetsSnapshot(hosts: hosts, projectsByHost: projectsByHost, modelsByHost: modelsByHost)
     }

@@ -144,7 +144,8 @@ struct Build33StoreHygieneTests {
 
     /// A new address needs a page that can fail well: trygoat.ai/support/ answered 404 while Build 30 was in review.
     @Test func sourcesNameOnlyTheKnownPagesOfTheWebsite() throws {
-        let known: Set<String> = ["legal", "privacy-policy", "terms-of-service", "security-policy", "account/delete"]
+        // download opens in the browser, which says itself when a page does not load.
+        let known: Set<String> = ["legal", "privacy-policy", "terms-of-service", "security-policy", "account/delete", "download"]
         let files = try #require(FileManager.default.enumerator(at: Self.root.appendingPathComponent("Sources"), includingPropertiesForKeys: nil))
         var found: Set<String> = []
         for case let file as URL in files where file.pathExtension == "swift" {
@@ -175,10 +176,10 @@ struct Build33StoreHygieneTests {
         #expect(model.errorTitle == "Couldn't load \(document.name)")
         #expect(model.errorDetail == "The server returned status 404.")
         #expect(!model.showsProgress)
-        #expect(model.contactText.contains("pos090001@gmail.com"))
+        #expect(model.contactText.contains("jun@lidgeai.com"))
         model.writeToContact()
         model.openInBrowser()
-        #expect(opened.urls.map(\.absoluteString) == ["mailto:pos090001@gmail.com", document.url.absoluteString])
+        #expect(opened.urls.map(\.absoluteString) == ["mailto:jun@lidgeai.com", document.url.absoluteString])
         model.tryAgain()
         #expect(model.errorDetail == nil)
         #expect(model.reloadGeneration == 1)

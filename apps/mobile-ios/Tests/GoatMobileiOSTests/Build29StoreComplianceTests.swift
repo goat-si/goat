@@ -40,16 +40,21 @@ struct Build29StoreComplianceTests {
     @Test func privacyManifestDeclaresTheAccountDataOfThePolicy() throws {
         let manifest = try plist("Resources/PrivacyInfo.xcprivacy")
         let entries = try #require(manifest["NSPrivacyCollectedDataTypes"] as? [[String: Any]])
-        #expect(entries.count == 5)
+        #expect(entries.count == 7)
         #expect(Set(entries.compactMap { $0["NSPrivacyCollectedDataType"] as? String }) == [
             "NSPrivacyCollectedDataTypeEmailAddress",
             "NSPrivacyCollectedDataTypeName",
             "NSPrivacyCollectedDataTypeUserID",
             "NSPrivacyCollectedDataTypeDeviceID",
             "NSPrivacyCollectedDataTypeCoarseLocation",
+            "NSPrivacyCollectedDataTypeCustomerSupport",
+            "NSPrivacyCollectedDataTypeOtherDiagnosticData",
         ])
+        // A report about an AI answer has a note, the provider, the app version and the language, and goes out without an account.
+        let report: Set = ["NSPrivacyCollectedDataTypeCustomerSupport", "NSPrivacyCollectedDataTypeOtherDiagnosticData"]
         for entry in entries {
-            #expect(entry["NSPrivacyCollectedDataTypeLinked"] as? Bool == true)
+            let type = try #require(entry["NSPrivacyCollectedDataType"] as? String)
+            #expect(entry["NSPrivacyCollectedDataTypeLinked"] as? Bool == !report.contains(type))
             #expect(entry["NSPrivacyCollectedDataTypeTracking"] as? Bool == false)
             #expect(entry["NSPrivacyCollectedDataTypePurposes"] as? [String] == ["NSPrivacyCollectedDataTypePurposeAppFunctionality"])
         }

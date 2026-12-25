@@ -618,7 +618,7 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
 public final class NoteStartWorkViewModel {
     public let environmentID: String
     public let path: String
-    private let client: any GoatCoreClientProtocol
+    let client: any GoatCoreClientProtocol
 
     public var hosts: [GoatNoteWorkHost] = []
     public var projectsByHost: [String: [GoatNoteWorkProject]] = [:]
@@ -691,9 +691,12 @@ public final class NoteStartWorkViewModel {
 
     public func launch() async -> GoatThreadRef? {
         guard let hostID = selectedHostID, let projectID = selectedProjectID, !isLaunching else { return nil }
+        let modelID = selectedModelID
         isLaunching = true
         errorMessage = nil
         defer { isLaunching = false }
+        // The note becomes the first message of an agent.
+        guard await agreesToAIData(hostID: hostID, projectID: projectID, modelID: modelID) else { return nil }
         let requestID = capturedClientRequestID ?? UUID().uuidString
         capturedClientRequestID = requestID
         do {
@@ -702,7 +705,7 @@ public final class NoteStartWorkViewModel {
                 path: path,
                 targetEnvironmentID: hostID,
                 projectID: projectID,
-                modelID: selectedModelID,
+                modelID: modelID,
                 clientRequestID: requestID
             )
             capturedClientRequestID = nil
