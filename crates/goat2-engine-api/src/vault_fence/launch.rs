@@ -51,7 +51,8 @@ impl Default for ProgramFence {
 /// The host's answer for one start.
 enum Way {
     Plain,
-    Unfenced(UnfencedStart),
+    /// With the folders of the `PATH` in which agents can put nothing.
+    Unfenced(UnfencedStart, Vec<PathBuf>),
     Fenced(FenceRequest),
 }
 
@@ -96,7 +97,9 @@ impl ProgramFence {
                     .and_then(|()| fence.claim_account(&homes, &settings))
                     .and_then(|()| fence.unfenced_start(&program, &arguments));
                 let start = start.map_err(io::Error::other)?;
-                Ok(start.map_or(Way::Plain, Way::Unfenced))
+                Ok(start.map_or(Way::Plain, |start| {
+                    Way::Unfenced(start, super::program::unchangeable_folders(&*fence))
+                }))
             }
         }
     }
@@ -107,13 +110,15 @@ impl Way {
     fn open(self, command: std::process::Command) -> io::Result<std::process::Command> {
         match self {
             Self::Plain => Ok(command),
-            Self::Unfenced(start) => {
+            Self::Unfenced(start, closed) => {
                 let mut other = std::process::Command::new(&start.program);
                 crate::spawn_guard::NoConsoleWindow::no_console_window(&mut other);
                 other.args(&start.args);
                 copy(&command, &mut other);
                 let inherited = std::env::vars_os().map(|(name, _)| name);
                 forget_inherited(&mut other, inherited);
+                look_in_first(&mut other, &closed);
+                keep_git_from_starting_others(&mut other);
                 Ok(other)
             }
             Self::Fenced(_) => Err(io::Error::other(
@@ -221,6 +226,36 @@ fn forget_inherited(
             command.env_remove(name);
         }
     }
+}
+
+/// The value that `name` will have for `command`.
+fn value_of(command: &std::process::Command, name: &str) -> Option<OsString> {
+    let own = command.get_envs().find(|(own, _)| *own == name);
+    own.map_or_else(
+        || std::env::var_os(name),
+        |(_, value)| value.map(OsStr::to_owned),
+    )
+}
+
+/// Let it find programs in these folders before those where agents can write.
+fn look_in_first(command: &mut std::process::Command, closed: &[PathBuf]) {
+    let path = value_of(command, "PATH").unwrap_or_default();
+    if let Some(path) = super::program::with_folders_first(closed, &path) {
+        command.env("PATH", path);
+    }
+}
+
+/// Git runs the program that a repository names here on every `git status`, and agents can write to the repository. A setting in the
+/// environment counts more. The hooks and filters of a project are left alone, because people see and expect those.
+fn keep_git_from_starting_others(command: &mut std::process::Command) {
+    let count = value_of(command, "GIT_CONFIG_COUNT");
+    let count = count
+        .and_then(|count| count.to_str()?.parse::<usize>().ok())
+        .unwrap_or(0);
+    command
+        .env(format!("GIT_CONFIG_KEY_{count}"), "core.fsmonitor")
+        .env(format!("GIT_CONFIG_VALUE_{count}"), "false")
+        .env("GIT_CONFIG_COUNT", (count + 1).to_string());
 }
 
 /// For a start that nobody made ready for the fence. An error while the fence holds agents back, so that nothing starts which

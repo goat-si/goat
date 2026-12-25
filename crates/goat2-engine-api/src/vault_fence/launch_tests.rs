@@ -153,3 +153,69 @@ fn a_start_without_the_fence_forgets_what_would_load_code() {
         ]
     );
 }
+
+/// An agent puts its own `git` into a folder that comes early on the person's `PATH`.
+#[test]
+fn a_start_without_the_fence_finds_the_systems_programs_before_those_agents_can_write() {
+    let mut command = std::process::Command::new("node");
+    command.env(
+        "PATH",
+        "/home/me/bin:relative:/opt/admin/bin:/usr/bin:/home/me/tools",
+    );
+    look_in_first(
+        &mut command,
+        &["/opt/admin/bin".into(), "/usr/bin".into(), "/bin".into()],
+    );
+    let path = value_of(&command, "PATH").unwrap();
+    assert_eq!(
+        path,
+        "/opt/admin/bin:/usr/bin:/bin:/home/me/bin:/home/me/tools"
+    );
+    command.env_remove("PATH");
+    assert_eq!(value_of(&command, "PATH"), None);
+}
+
+/// The real git, with a repository whose settings name a program.
+#[test]
+fn git_starts_no_program_that_a_repository_names_for_every_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let ran = folder.join("ran");
+    write_script(&folder.join("monitor"), &format!("touch {}", ran.display()));
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        command.args(args).current_dir(&folder);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(name);
+            }
+        }
+        command
+    };
+    assert!(git(&["init", "-q"]).status().unwrap().success());
+    let monitor = folder.join("monitor");
+    let set = git(&["config", "core.fsmonitor", monitor.to_str().unwrap()]).status();
+    assert!(set.unwrap().success());
+    git(&["status"]).output().unwrap();
+    assert!(ran.exists(), "git runs it otherwise");
+    std::fs::remove_file(&ran).unwrap();
+
+    let mut command = git(&["status"]);
+    command.env("GIT_CONFIG_COUNT", "1");
+    command
+        .env("GIT_CONFIG_KEY_0", "user.name")
+        .env("GIT_CONFIG_VALUE_0", "me");
+    keep_git_from_starting_others(&mut command);
+    assert!(command.output().unwrap().status.success());
+    assert!(!ran.exists());
+    let mut name = git(&["config", "user.name"]);
+    name.env("GIT_CONFIG_COUNT", "1");
+    name.env("GIT_CONFIG_KEY_0", "user.name")
+        .env("GIT_CONFIG_VALUE_0", "me");
+    keep_git_from_starting_others(&mut name);
+    assert_eq!(
+        name.output().unwrap().stdout,
+        b"me\n",
+        "other settings stay"
+    );
+}
