@@ -258,6 +258,8 @@ extension NewTaskFlowStore {
 
 enum NewTaskReconnectCopy {
     static func failedTitle(locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "다시 연결하지 못했습니다" : "Could not reconnect"
+        BotL10n.text(locale, en: "Could not reconnect", de: "Verbindung nicht wiederhergestellt", es: "No se pudo reconectar",
+                     fr: "Reconnexion impossible", ja: "再接続できませんでした", ko: "다시 연결하지 못했습니다", ptBR: "Não foi possível reconectar",
+                     ru: "Не удалось подключиться снова", zh: "无法重新连接")
     }
 }
