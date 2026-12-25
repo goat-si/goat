@@ -1,0 +1,86 @@
+// Text a person has typed and not sent or saved yet, kept while the app is open. Leaving the page, closing the panel or
+// losing the connection unmounts a form; its text waits here under its place (keptPlace: which form, which thing, which
+// machine) and is there again when the form comes back.
+//
+// - One store per account and host (hostUiScopes), so another account never reads it. A session with no verified owner
+//   keeps its own, for as long as its client lives.
+// - Memory only: nothing here is written to disk.
+// - Never put the value of a secret in here. Secret values live in their open form alone.
+// - Clear it after a successful save or send and when the person discards it. A failure keeps it.
+import { useState, useSyncExternalStore } from "react";
+import type { HostClient } from "../host/client.ts";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { hostUiScopes } from "../host/hostIdentity.ts";
+import { baseClient } from "../host/scopedClients.ts";
+
+export interface KeptStore<T> {
+  readonly get: (place: string) => T | undefined;
+  /** `undefined` from the change forgets the place. */
+  readonly update: (place: string, change: (current: T | undefined) => T | undefined) => void;
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+export function createKeptStore<T>(): KeptStore<T> {
+  const entries = new Map<string, T>();
+  const listeners = new Set<() => void>();
+  return {
+    get: (place) => entries.get(place),
+    update: (place, change) => {
+      const current = entries.get(place);
+      const next = change(current);
+      if (next === current) return;
+      if (next === undefined) entries.delete(place);
+      else entries.set(place, next);
+      for (const listener of [...listeners]) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+const sessionStores = new WeakMap<HostClient, KeptStore<unknown>>();
+/** The verified owner's store. It outlives the client, which a host restart replaces, and ends with the next owner. */
+let ownerStore: { readonly scope: string; readonly store: KeptStore<unknown> } | null = null;
+
+export function keptStoreOf(client: HostClient): KeptStore<unknown> {
+  const base = baseClient(client);
+  const scope = hostUiScopes.get(base);
+  if (scope !== undefined) {
+    if (ownerStore?.scope !== scope) ownerStore = { scope, store: createKeptStore() };
+    return ownerStore.store;
+  }
+  let store = sessionStores.get(base);
+  if (!store) sessionStores.set(base, (store = createKeptStore()));
+  return store;
+}
+
+/** Names one form of one thing. Pass the machine too when the thing can live on another one. */
+export function keptPlace(form: string, ...thing: ReadonlyArray<string | number | null | undefined>): string {
+  return JSON.stringify([form, ...thing.map((part) => part ?? null)]);
+}
+
+export type KeepText<T> = (next: T | undefined | ((current: T | undefined) => T | undefined)) => void;
+
+/**
+ * The text kept for `place` (undefined when there is none) and its setter. The setter also works after the form is gone,
+ * so a save that ends later still clears what it sent. Without a host (a component rendered alone) it is plain state.
+ */
+export function useKeptText<T>(place: string): readonly [T | undefined, KeepText<T>] {
+  const client = useOptionalHostClient();
+  const [own] = useState(() => createKeptStore<unknown>());
+  const store = client ? keptStoreOf(client) : own;
+  const read = () => store.get(place) as T | undefined;
+  const kept = useSyncExternalStore(store.subscribe, read, read);
+  const keep: KeepText<T> = (next) => {
+    store.update(place, (current) =>
+      typeof next === "function" ? (next as (current: T | undefined) => T | undefined)(current as T | undefined) : next);
+  };
+  return [kept, keep];
+}
+
+/** For the end of a save or send: forgets the text only while it is still what was sent. */
+export function unlessChanged<T>(sent: T | undefined): (current: T | undefined) => T | undefined {
+  return (current) => (current === sent ? undefined : current);
+}

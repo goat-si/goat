@@ -1,0 +1,109 @@
+// @vitest-environment jsdom
+// Typed text outlives its form for as long as the app is open, and only for the account and host it was typed for.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { HostClient } from "../host/client.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { hostUiScopes } from "../host/hostIdentity.ts";
+import { machineScopedClient } from "../host/machineScopedClient.ts";
+import { memoryStorage } from "../host/outbox.ts";
+import { remoteBotsClient } from "../host/remoteBotsClient.ts";
+import { OfflineTransport } from "../host/transport.ts";
+import { keptPlace, keptStoreOf, unlessChanged, useKeptText, type KeepText } from "./keptText.ts";
+
+let root: Root;
+let container: HTMLElement;
+const clients: HostClient[] = [];
+
+function newClient(scope?: string): HostClient {
+  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  if (scope) hostUiScopes.set(client, scope);
+  clients.push(client);
+  return client;
+}
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  for (const client of clients.splice(0)) client.close();
+});
+
+let keep: KeepText<string>;
+function Field({ place }: { place: string }) {
+  const [text, setText] = useKeptText<string>(place);
+  keep = setText;
+  return <p>{text ?? "(empty)"}</p>;
+}
+const show = (client: HostClient | null, place: string | null) => act(() => {
+  const field = place === null ? null : <Field place={place} />;
+  root.render(client ? <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{field}</HostProvider> : field);
+});
+
+it("keeps text per form and thing while the form is away", () => {
+  const client = newClient();
+  show(client, keptPlace("comment", 7));
+  act(() => keep("half a sentence"));
+  expect(container.textContent).toBe("half a sentence");
+  show(client, null);
+  show(client, keptPlace("comment", 8));
+  expect(container.textContent).toBe("(empty)");
+  show(client, keptPlace("comment", 7));
+  expect(container.textContent).toBe("half a sentence");
+  act(() => keep(undefined));
+  expect(container.textContent).toBe("(empty)");
+});
+
+it("gives the same owner its text back after a host restart, and nobody else", () => {
+  const place = keptPlace("comment", 7);
+  show(newClient("owner-a"), place);
+  act(() => keep("mine"));
+  // The host issues a new credential when it restarts, so the window gets a new client for the same owner. Until the
+  // account is confirmed again there is a client without an owner.
+  show(newClient(), place);
+  expect(container.textContent).toBe("(empty)");
+  show(newClient("owner-a"), place);
+  expect(container.textContent).toBe("mine");
+  show(newClient("owner-b"), place);
+  expect(container.textContent).toBe("(empty)");
+  // The other account ended the first one's text for good.
+  show(newClient("owner-a"), place);
+  expect(container.textContent).toBe("(empty)");
+});
+
+it("treats a page scoped to another machine as the same session", () => {
+  const client = newClient();
+  const machine = { nodeId: "studio", name: "Studio" };
+  expect(keptStoreOf(machineScopedClient(client, machine, new Set()))).toBe(keptStoreOf(client));
+  expect(keptStoreOf(remoteBotsClient(machineScopedClient(client, machine, new Set()), machine, () => {}))).toBe(keptStoreOf(client));
+});
+
+it("forgets sent text also when its form is gone, but not what was typed after the send", () => {
+  const client = newClient();
+  const place = keptPlace("comment", 7);
+  show(client, place);
+  const whileOpen = keep;
+  act(() => whileOpen("sent"));
+  show(client, null);
+  act(() => whileOpen(unlessChanged("sent")));
+  show(client, place);
+  expect(container.textContent).toBe("(empty)");
+  act(() => keep("sent and more"));
+  act(() => keep(unlessChanged("sent")));
+  expect(container.textContent).toBe("sent and more");
+});
+
+it("is plain state without a host", () => {
+  show(null, "a");
+  act(() => keep("alone"));
+  expect(container.textContent).toBe("alone");
+  show(null, null);
+  show(null, "a");
+  expect(container.textContent).toBe("(empty)");
+});
