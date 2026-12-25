@@ -29,26 +29,43 @@ pub(super) struct PageCall {
     port: Arc<dyn LiveActionPort>,
     receiver: &'static str,
     seen: (u64, usize),
+    /// The page was told that it may quote chats of linked machines.
+    linked: bool,
 }
 
 impl PageCall {
     /// None when the vendor may not get every chat. The counts are read first, so a change during the
-    /// check is looked at again.
-    pub(super) fn admit(port: Arc<dyn LiveActionPort>, receiver: &'static str) -> Option<Self> {
+    /// check is looked at again. `tell`: this page can be told about chats of linked machines.
+    pub(super) fn admit(
+        port: Arc<dyn LiveActionPort>,
+        receiver: &'static str,
+        tell: bool,
+    ) -> Option<Self> {
         let seen = port.transfer_changes();
-        port.may_send_page_text(receiver, false).then_some(Self {
+        port.may_send_page_text(receiver, false).then(|| Self {
+            linked: tell && port.may_quote_linked_chats(receiver),
             port,
             receiver,
             seen,
         })
     }
 
-    /// Ends when the vendor may no longer get every chat.
+    /// Whether the page may quote chats of linked machines during this call.
+    pub(super) fn linked_chats_allowed(&self) -> bool {
+        self.linked
+    }
+
+    fn allowed(&self) -> bool {
+        self.port.may_send_page_text(self.receiver, false)
+            && (!self.linked || self.port.may_quote_linked_chats(self.receiver))
+    }
+
+    /// Ends when the vendor may no longer get every chat the page may quote.
     async fn refused(mut self) {
         loop {
             tokio::time::sleep(LOOK_EVERY).await;
             let now = self.port.transfer_changes();
-            if now != self.seen && !self.port.may_send_page_text(self.receiver, false) {
+            if now != self.seen && !self.allowed() {
                 return;
             }
             self.seen = now;
@@ -81,7 +98,7 @@ impl SpeechService {
     /// Admits a call whose page talks to OpenAI itself. A service without a host knows no chats.
     pub(super) fn admit_page_call(&self) -> Result<Option<PageCall>, LiveVoiceError> {
         self.live_action_port()
-            .map(|port| PageCall::admit(port, OPENAI).ok_or(LiveVoiceError::TransferBlocked))
+            .map(|port| PageCall::admit(port, OPENAI, true).ok_or(LiveVoiceError::TransferBlocked))
             .transpose()
     }
 }

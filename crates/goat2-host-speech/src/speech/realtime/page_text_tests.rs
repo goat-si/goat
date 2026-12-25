@@ -117,3 +117,87 @@ async fn an_openai_call_ends_when_a_chat_gets_data_it_may_not_have() {
     service.shutdown().await;
     server.abort();
 }
+
+/// The page hears whether it may quote chats of linked machines, a phone never does.
+#[tokio::test]
+async fn a_start_says_whether_linked_chats_may_be_quoted() {
+    for allowed in [false, true] {
+        let (_dir, service, base, server) = spawn_test_server(false).await;
+        let port = Arc::new(TestPort::default());
+        port.linked.store(allowed, Ordering::SeqCst);
+        assert!(service.attach_live_action_port(port).is_ok());
+        let voice = service.live_voice();
+        voice.set_codex_starter(Arc::new(Codex::default()));
+        for transport in [
+            LiveVoiceTransportKind::ByokRealtime,
+            LiveVoiceTransportKind::CodexWebrtcV3Byos,
+        ] {
+            let call = voice
+                .start_session(&service, request(transport))
+                .await
+                .unwrap();
+            assert_eq!(call.linked_chats_allowed, allowed, "{transport:?}");
+            voice.stop_session(&call.session_id, "done").await.unwrap();
+        }
+        let page = serde_json::to_value(begin(&base, &service).await).unwrap();
+        let answer = page.get("linkedChatsAllowed").and_then(Value::as_bool);
+        assert_eq!(answer, allowed.then_some(true), "{page}");
+        let phone = phone_start(&service, "device").await;
+        let body = axum::body::to_bytes(phone.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let phone: Value = serde_json::from_slice(&body).unwrap();
+        assert!(phone.get("sessionId").is_some(), "{phone}");
+        assert!(phone.get("linkedChatsAllowed").is_none(), "{phone}");
+        service.shutdown().await;
+        server.abort();
+    }
+}
+
+/// Every chat of this host may still go there: only what the page was told about linked chats changed.
+#[tokio::test]
+async fn an_openai_call_ends_when_linked_chats_may_no_longer_be_quoted() {
+    let (_dir, service, base, server) = spawn_test_server(false).await;
+    let port = Arc::new(TestPort::default());
+    assert!(service.attach_live_action_port(port.clone()).is_ok());
+    let voice = service.live_voice();
+    let openai = LiveVoiceTransportKind::ByokRealtime;
+    let untold = voice
+        .start_session(&service, request(openai))
+        .await
+        .unwrap();
+    port.linked.store(true, Ordering::SeqCst);
+    port.changes.fetch_add(1, Ordering::SeqCst);
+    let told = voice
+        .start_session(&service, request(openai))
+        .await
+        .unwrap();
+    let mut events = voice.get_session(&told.session_id).unwrap().subscribe();
+    let page = begin(&base, &service).await;
+    let mut ws = connect(&base, &service, &page).await.unwrap();
+
+    port.linked.store(false, Ordering::SeqCst);
+    port.changes.fetch_add(1, Ordering::SeqCst);
+    let ended = timeout(Duration::from_secs(20), async {
+        loop {
+            if let LiveVoiceServerEvent::Closed { reason, .. } = events.recv().await.unwrap() {
+                return reason;
+            }
+        }
+    });
+    assert_eq!(ended.await.unwrap(), GOOGLE_AI_TRANSFER_BLOCKED);
+    let closed = timeout(Duration::from_secs(20), async {
+        loop {
+            if let LiveV2Payload::Closed(end) = next(&mut ws).await.payload {
+                return end.code;
+            }
+        }
+    });
+    assert_eq!(closed.await.unwrap(), LiveV2Code::NotAllowed);
+    assert!(
+        voice.get_session(&untold.session_id).is_some(),
+        "a call that never quoted them goes on"
+    );
+    service.shutdown().await;
+    server.abort();
+}

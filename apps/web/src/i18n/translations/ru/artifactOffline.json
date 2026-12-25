@@ -1,0 +1,9 @@
+{
+  "artifactOffline.back": "Закрыть",
+  "artifactOffline.copy": "Сохранённая копия версии {version} с {machine}, {date}",
+  "artifactOffline.more": "Показать ещё {count}",
+  "artifactOffline.row": "{machine}, {date}",
+  "artifactOffline.section": "Сохранено для чтения без сети",
+  "artifactOffline.sectionNote": "Артефакты, которые вы открывали в этом браузере.",
+  "artifactOffline.unreadable": "Не удалось прочитать эту копию."
+}

@@ -292,6 +292,12 @@ pub struct LiveVoiceSessionStartResponse {
     pub auth_policy: LiveVoiceAuthPolicy,
     /// Structural invariant: always `false`. Consumer OAuth token proxying is forbidden.
     pub consumer_oauth_proxying_allowed: bool,
+    /// True when a person allowed every Google Workspace app for the voice vendor of this call, so the
+    /// page may quote chats of linked machines, whose contents this host cannot check. Left out
+    /// otherwise. The call ends when that is withdrawn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub linked_chats_allowed: bool,
 }
 
 /// Request payload for `POST /api/speech/live/sessions/{session_id}/barge-in`.

@@ -93,7 +93,7 @@ fn open(
             artifact_id: id.clone(),
             version: None,
             shell: desktop(),
-            capabilities: ArtifactRenderCapabilities { storage },
+            capabilities: ArtifactRenderCapabilities { storage, ai: false },
         })
         .unwrap()
 }
@@ -208,7 +208,18 @@ fn each_shell_kind_gets_its_exact_origin_and_nothing_else() {
 
 #[test]
 fn the_bootstrap_goes_after_a_doctype_and_names_the_shell() {
-    let script = storage_bootstrap("goat2://app");
+    let granted =
+        |storage, ai| bridge_bootstrap("goat2://app", ArtifactRenderCapabilities { storage, ai });
+    let script = granted(true, false);
+    assert!(!script.contains("add(\"ai\""));
+    let both = granted(true, true);
+    assert!(both.contains("bridges:[\"storage\",\"ai\"]"));
+    let ai = granted(false, true);
+    assert!(ai.contains("add(\"ai\"") && !ai.contains("add(\"storage\""));
+    // The person's own operations have no place in the frame.
+    for op in ["allow", "resume", "pause"] {
+        assert!(!both.contains(op), "{op}");
+    }
     assert!(script.starts_with("<script>") && script.ends_with("</script>"));
     assert!(script.contains("var shell=\"goat2://app\""));
     // It aims only at the exact shell origin, never "*", and sends its own port with the hello: the
@@ -472,7 +483,10 @@ fn storage_the_artifact_did_not_declare_is_not_granted() {
                 kind: ArtifactShellKind::Mobile,
                 origin: None,
             },
-            capabilities: ArtifactRenderCapabilities { storage: true },
+            capabilities: ArtifactRenderCapabilities {
+                storage: true,
+                ai: false,
+            },
         })
         .unwrap();
     assert_eq!(mobile.bridge_handle, None);

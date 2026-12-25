@@ -45,6 +45,12 @@ closed_frame!(closed_artifact_set_purpose, (String, String, crate::ArtifactId, O
     #[serde(deserialize_with = "crate::serde_util::required_nullable")] purpose: Option<crate::ArtifactPurpose>,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.artifact_id, r.purpose, r.machine));
+closed_frame!(closed_artifact_share, (String, String, crate::ArtifactId, crate::ArtifactShareAction), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    artifact_id: crate::ArtifactId,
+    action: crate::ArtifactShareAction
+}, |r: Raw| (r.req_id, r.client_request_id, r.artifact_id, r.action));
 closed_frame!(closed_artifact_mark_opened, (String, String, crate::ArtifactId, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

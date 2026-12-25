@@ -510,6 +510,10 @@
       "additionalProperties": false,
       "description": "The bridges a shell asks for when it renders an artifact. A bridge is granted only when the\nartifact declared the capability too (`ArtifactCapabilities`).",
       "properties": {
+        "ai": {
+          "description": "`window.goat.ai` (tool-free completions a person allowed, through the shell). Asked for only\nwhen `host_status.artifactAi` is set, and omitted when false: older hosts and clients refuse\na field they do not know.",
+          "type": "boolean"
+        },
         "storage": {
           "default": false,
           "description": "`window.goat.storage` (per-artifact key-value storage through the shell).",
@@ -551,6 +555,98 @@
         },
         {
           "type": "string"
+        }
+      ]
+    },
+    "ArtifactShareAction": {
+      "description": "What `artifact_share` does. Every action answers with the artifact's live links.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "What a link to this version would show, and what is taken out of it first.",
+          "properties": {
+            "op": {
+              "const": "review",
+              "type": "string"
+            },
+            "version": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "version"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Makes a link to a version whose review the person approved.",
+          "properties": {
+            "op": {
+              "const": "create",
+              "type": "string"
+            },
+            "reviewSha256": {
+              "maxLength": 64,
+              "minLength": 64,
+              "type": "string"
+            },
+            "ttlMs": {
+              "description": "1 minute to 90 days.",
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "version": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "version",
+            "reviewSha256",
+            "ttlMs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Ends a link for good and deletes its copy.",
+          "properties": {
+            "op": {
+              "const": "revoke",
+              "type": "string"
+            },
+            "snapshotId": {
+              "$ref": "#/$defs/PublishedSnapshotId"
+            }
+          },
+          "required": [
+            "op",
+            "snapshotId"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -8202,6 +8298,10 @@
         "private",
         "public"
       ],
+      "type": "string"
+    },
+    "PublishedSnapshotId": {
+      "description": "A published snapshot (`pub_<32 hex>`, 128 random bits): the unguessable part of its link.",
       "type": "string"
     },
     "PullRequestAction": {
@@ -27960,6 +28060,40 @@
         "reqId",
         "clientRequestId",
         "artifactId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Shares one version by link, lists the links or ends one, from a window on this machine\nonly (`host_status.artifactShares`). Answer: `command_result` with `artifactShares`.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ArtifactShareAction"
+        },
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "artifact_share",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "artifactId",
+        "action"
       ],
       "type": "object"
     },

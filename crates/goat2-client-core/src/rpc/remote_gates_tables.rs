@@ -413,6 +413,7 @@ pub const CLIENT_FRAME_SCREEN_RELAY_MACHINE: &[&str] = &["desktop_screen_attach"
 pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "account_join_answer",
     "answer_phone_pairing",
+    "artifact_share",
     "bot_api",
     "cancel_bot_wait",
     "cancel_phone_invite",

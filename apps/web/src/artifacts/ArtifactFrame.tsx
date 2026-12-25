@@ -7,7 +7,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 //  - each frame's first document sends its own MessageChannel port with its hello; only the iframe's first hello is
 //    taken (a document it navigates to never gets the bridge), and its second load closes the port for good,
 //  - a new version opens in a hidden frame and crossfades in once it has loaded, so the old one never blanks.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ARTIFACT_IFRAME_PERMISSIONS_POLICY,
   scheduleDoubleRafReveal,
@@ -18,6 +18,7 @@ import type { HostClient } from "../host/client.ts";
 import { hostHttpBase } from "../host/hostHttpBase.ts";
 import { openArtifactRender, type ArtifactRef } from "./api.ts";
 import "./artifacts.css";
+import type { ArtifactAiSession } from "./ai/aiSession.ts";
 import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
 import { hostedHttp, isHostedWeb, type HostedHttp } from "../hosted/hostedHttp.ts";
 import { webT } from "../i18n/index.ts";
@@ -136,9 +137,10 @@ export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promis
  * a document the frame navigates to later cannot reach it. Messages from one frame arrive in order, so the first hello
  * from this iframe's window (sandboxed origin "null") is always its first document's; the shell takes only that one
  * and ignores every later hello. The iframe's second load closes the port. Storage calls on the port go to the host
- * with the handle and frame generation; the handle never reaches the frame. Returns the cleanup.
+ * with the handle and frame generation, and model calls to `ai` (ai/aiSession.ts), which a person allows and stops; the
+ * handle never reaches the frame. Returns the cleanup.
  */
-export function attachArtifactBridge(iframe: HTMLIFrameElement, render: ArtifactRender, base: string | null, fetcher: typeof fetch, documentLoads = 1): () => void {
+export function attachArtifactBridge(iframe: HTMLIFrameElement, render: ArtifactRender, base: string | null, fetcher: typeof fetch, documentLoads = 1, ai: ArtifactAiSession | null = null): () => void {
   let port: MessagePort | null = null;
   let loads = 0;
   let decided = false;
@@ -161,11 +163,17 @@ export function attachArtifactBridge(iframe: HTMLIFrameElement, render: Artifact
     decided = true;
     const own = event.ports[0];
     // The first hello decides: one without a port, or for a render without the capability, gets nothing.
-    if (!own || !render.bridgeHandle || render.capabilities.storage !== true) { own?.close(); return; }
+    const storage = render.capabilities.storage === true;
+    if (!own || !render.bridgeHandle || (!storage && ai === null)) { own?.close(); return; }
     const handle = render.bridgeHandle;
     port = own;
     own.onmessage = (portEvent) => {
-      const message = readBridgeMessage(portEvent.data);
+      const call = ai?.read(portEvent.data);
+      if (ai && call) {
+        void ai.call(call).then((reply) => { if (port === own) own.postMessage({ id: call.id, ...reply }); });
+        return;
+      }
+      const message = storage ? readBridgeMessage(portEvent.data) : null;
       if (!message) return;
       void forwardStorageCall(fetcher, base, handle, render.frameGeneration, message).then((reply) => {
         if (port === own) own.postMessage({ id: message.id, ...reply });
@@ -187,24 +195,29 @@ interface FrameSlot {
   readonly src: string;
   /** The hosted web: the document comes through the Pen session into the frame page (ARTIFACT_SHELL_PATH). */
   readonly hosted: HostedHttp | null;
+  /** The ai bridge (ai/index.ts), loaded before a frame that was granted it. */
+  readonly ai: typeof import("./ai/index.ts") | null;
 }
 
 /** Loads a hosted frame page counts: the page itself, then the document it wrote (artifactShell.browser.test.ts). */
 export const HOSTED_DOCUMENT_LOADS = 2;
 
-function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string; readonly shown: boolean; readonly onLoaded: (key: number) => void; readonly onError: (message: string) => void }) {
+function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string; readonly shown: boolean; readonly onLoaded: (key: number) => void; readonly onAi: (key: number, ai: ArtifactAiSession | null) => void; readonly onError: (message: string) => void }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const onLoadedRef = useLatestRef(props.onLoaded);
   const onErrorRef = useLatestRef(props.onError);
+  const onAiRef = useLatestRef(props.onAi);
   const { slot } = props;
   // oxlint-disable-next-line goat/react-effect-budget -- Attaches this iframe's MessageChannel bridge before its document can say hello (layout phase), for the iframe's lifetime.
   useLayoutEffect(() => {
     const iframe = ref.current;
     if (!iframe) return;
     const hosted = slot.hosted;
-    const detach = hosted
-      ? attachArtifactBridge(iframe, slot.render, hosted.base, hosted.fetch, HOSTED_DOCUMENT_LOADS)
-      : attachArtifactBridge(iframe, slot.render, hostHttpBase(), fetch.bind(globalThis));
+    const base = hosted ? hosted.base : hostHttpBase();
+    const fetcher = hosted ? hosted.fetch : fetch.bind(globalThis);
+    const ai = slot.ai ? new slot.ai.ArtifactAiSession(fetcher, base, slot.render) : null;
+    const detach = attachArtifactBridge(iframe, slot.render, base, fetcher, hosted ? HOSTED_DOCUMENT_LOADS : 1, ai);
+    if (ai) { onAiRef.current(slot.key, ai); void ai.refresh(); }
     const detachDocument = hosted
       ? attachHostedDocument(iframe, readHostedRender(hosted, slot.render), (message) => onErrorRef.current(message))
       : null;
@@ -226,6 +239,7 @@ function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string;
       iframe.removeEventListener("load", loaded);
       detachDocument?.();
       detach();
+      if (ai) { ai.close(); onAiRef.current(slot.key, null); }
     };
   }, [slot]);
   return (
@@ -254,12 +268,23 @@ export interface ArtifactFrameProps {
   readonly title: string;
   /** The artifact declared the storage capability: ask for the bridge. */
   readonly storage: boolean;
-  /** The owning machine's name when it is another machine: a render it cannot reach shows it offline. */
-  readonly machineLabel?: string | null;
+  /** The artifact declared the ai capability, and the host serves it: ask for that bridge too. */
+  readonly ai?: boolean;
+  /** Shown when the owning machine is another one and out of reach (default: that it is offline). */
+  readonly machineOffline?: ReactNode;
+}
+
+const loadAiBridge = () => import("./ai/index.ts").catch(() => null);
+
+type AiSessions = Readonly<Record<number, ArtifactAiSession>>;
+function withSession(sessions: AiSessions, key: number, session: ArtifactAiSession | null): AiSessions {
+  const others = Object.fromEntries(Object.entries(sessions).filter(([held]) => held !== String(key)));
+  return session ? { ...others, [key]: session } : others;
 }
 
 export function ArtifactFrame(props: ArtifactFrameProps) {
-  const { client, artifact, version, storage } = props;
+  const { client, artifact, version, storage, ai = false } = props;
+  const [sessions, setSessions] = useState<AiSessions>({});
   const [frames, setFrames] = useState<readonly FrameSlot[]>([]);
   const [visibleKey, setVisibleKey] = useState<number | null>(null);
   const [error, setError] = useState<{ readonly message: string; readonly offline: boolean } | null>(null);
@@ -277,9 +302,11 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
     let cancelled = false;
     const target = machineRef.current;
     setError(null);
-    void openArtifactRender(client, { artifactId, machine: target }, version, storage).then((answer) => {
+    void openArtifactRender(client, { artifactId, machine: target }, version, storage, ai).then(async (answer) => {
+      // Before the frame, which may call at once. Without its chunk the page's calls find no bridge.
+      const bridge = answer.ok && answer.value.capabilities.ai === true ? await loadAiBridge() : null;
       if (cancelled) return;
-      if (!answer.ok) { setError({ message: answer.message, offline: target !== null && isMachineOfflineReason(answer.reason) }); return; }
+      if (!answer.ok) { setError({ message: answer.message, offline: (target !== null || isHostedWeb()) && isMachineOfflineReason(answer.reason) }); return; }
       // The hosted web reads the document through its Pen session into its own frame page; elsewhere the frame loads the
       // host's render route.
       const hosted = isHostedWeb() ? hostedHttp() : null;
@@ -287,12 +314,12 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
       const src = hosted ? ARTIFACT_SHELL_PATH : resolveRenderUrl(answer.value.renderUrl, hostHttpBase());
       if (!src) { setError({ message: webT("appError.artifactOpen"), offline: false }); return; }
       keyRef.current += 1;
-      const slot: FrameSlot = { key: keyRef.current, render: answer.value, src, hosted };
+      const slot: FrameSlot = { key: keyRef.current, render: answer.value, src, hosted, ai: bridge };
       // At most the shown frame and the one fading in: an older pending frame is dropped (its port closes with it).
       setFrames((current) => [...current.filter((f) => f.key === visibleKeyRef.current), slot]);
     });
     return () => { cancelled = true; };
-  }, [client, artifactId, machineKey, version, storage, machineRef, visibleKeyRef]);
+  }, [client, artifactId, machineKey, version, storage, ai, machineRef, visibleKeyRef]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Clears any pending crossfade prune timer when ArtifactFrame unmounts.
   useEffect(() => {
@@ -312,16 +339,22 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
   };
 
   if (error && frames.length === 0) {
-    if (error.offline) return <ArtifactMachineOffline machineLabel={props.machineLabel ?? machine?.name ?? machineKey} />;
+    if (error.offline) return props.machineOffline ?? <ArtifactMachineOffline machineLabel={machine?.name ?? machineKey} />;
     return <div className="artifact-frame-empty" data-artifact-frame-error="" role="status">{error.message}</div>;
   }
+  const onAi = (key: number, session: ArtifactAiSession | null) => setSessions((current) => withSession(current, key, session));
+  const shownAi = visibleKey === null ? undefined : sessions[visibleKey];
+  const AiBar = frames.find((slot) => slot.key === visibleKey)?.ai?.ArtifactAiBar;
   return (
+    <>
+    {shownAi && AiBar ? <AiBar key={visibleKey} session={shownAi} /> : null}
     <div className="artifact-frame-stack" data-artifact-frame-stack="">
       {frames.map((slot) => (
-        <BridgedFrame key={slot.key} slot={slot} title={props.title} shown={slot.key === visibleKey} onLoaded={onLoaded}
+        <BridgedFrame key={slot.key} slot={slot} title={props.title} shown={slot.key === visibleKey} onLoaded={onLoaded} onAi={onAi}
           onError={(message) => { setFrames((current) => current.filter((f) => f.key !== slot.key)); setError({ message, offline: false }); }} />
       ))}
       {error ? <div className="artifact-frame-notice" role="status">{error.message}</div> : null}
     </div>
+    </>
   );
 }

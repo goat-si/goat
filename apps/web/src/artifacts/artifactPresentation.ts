@@ -1,4 +1,5 @@
-// Pure presentation rules of the artifact viewer (owner 2026-12-12 polish): the Code view's language, its line count,
+// Pure presentation rules of the artifact viewer (owner 2026-12-12 polish): what a kind's Preview draws, the Code view's
+// language, its line count,
 // the canvas zoom steps for SVG and Mermaid, and which kinds compare side by side.
 
 const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
@@ -56,3 +57,26 @@ export function comparesVisually(kind: string): boolean {
   return kind === "markdown" || kind === "svg" || kind === "mermaid" || kind === "chart_json";
 }
 
+
+/** A Markdown fence long enough that no run of backticks inside the text can close it. */
+export function fenced(text: string, language: string): string {
+  let longest = 2;
+  for (const run of text.match(/\x60+/g) ?? []) longest = Math.max(longest, run.length);
+  const fence = "\x60".repeat(longest + 1);
+  return fence + language + "\n" + text + (text.endsWith("\n") ? "" : "\n") + fence;
+}
+
+/** What the Preview tab draws for a kind that is not a frame (P1-C: the shell draws every kind but html). */
+export function previewMarkdown(kind: string, text: string): string | null {
+  switch (kind) {
+    case "markdown": return text;
+    case "mermaid": return fenced(text, "mermaid");
+    case "chart_json": return fenced(text, "chart-json");
+    case "code": return fenced(text, "");
+    default: return null;
+  }
+}
+
+export function svgDataUrl(text: string): string {
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text);
+}

@@ -29,12 +29,12 @@ impl ArtifactStore {
         {
             return Err(err(Code::InvalidRequest, "invalid artifact fields"));
         }
-        // P1-C serves the storage bridge only; the other bridges are not built yet.
+        // The bridges a frame can have. Links and offline copies are a person's, never declared.
         let caps = req.capabilities;
-        if caps.ai || caps.offline_snapshot || caps.share {
+        if caps.offline_snapshot || caps.share || (caps.ai && req.kind != ArtifactKind::Html) {
             return Err(err(
                 Code::InvalidRequest,
-                "only the storage capability can be declared",
+                "only storage, and ai for html, can be declared",
             ));
         }
         self.check_text(&req.text)?;
