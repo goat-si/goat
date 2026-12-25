@@ -15,6 +15,7 @@ use axum::{
     routing::{get, post},
 };
 use goat2_contracts::{GuestShareCreateInput, LogEvent, TurnItemBody};
+use goat2_host_ports::artifact_host::open_shares;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -45,6 +46,12 @@ pub fn production(
     let key =
         share_links::GuestShareSigningKey::from_secret_store(&secrets, "gateway-share-signing")
             .map_err(|_| "gateway signing key unavailable".to_owned())?;
+    if let Some(artifacts) = host.artifact_store()
+        && let Some(shares) = open_shares(data, &secrets, artifacts, host.approval_values())
+    {
+        shares.start(|task| host.track(&task));
+        host.inner.files.set_artifact_shares(shares);
+    }
     let db = Arc::new(
         store::GatewayStore::open_with_secrets(data.join("gateway.sqlite"), secrets)
             .map_err(|e| e.kind().to_owned())?,

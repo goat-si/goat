@@ -13,7 +13,7 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 2
-same_layer_deps = ["goat2-host-secrets"]
+same_layer_deps = ["goat2-host-secrets", "goat2-host-assets"]
 
 [features]
 # NetGuard::isolated_test_loopback for other crates' isolated test harnesses.
@@ -22,8 +22,11 @@ test-support = []
 [dependencies]
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
+# Artifact links (gateway/artifact_shares): the published copies, their frames and the artifact store.
+goat2-host-assets.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-secrets.workspace = true
+goat2-host-store.workspace = true
 goat2-secret-redaction.workspace = true
 axum.workspace = true
 base64.workspace = true

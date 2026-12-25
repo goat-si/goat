@@ -10,9 +10,7 @@ impl Shared {
     pub(super) fn fail_process(self: &Arc<Self>, message: String) {
         self.closing.store(true, Ordering::SeqCst);
         let current = self
-            .state
-            .lock()
-            .expect("state")
+            .state()
             .turn
             .as_ref()
             .map(|t| (t.turn_id.clone(), t.prompt_seq));
@@ -201,7 +199,7 @@ impl Shared {
         }
         let mut out = Vec::new();
         let clean_idle_reclaim = {
-            let mut guard = self.state.lock().expect("state");
+            let mut guard = self.state();
             let state = &mut *guard;
             let clean_idle = allow_idle_reclaim_marker
                 && !state.has_pending_work(std::time::Instant::now(), self.background_command_hold)

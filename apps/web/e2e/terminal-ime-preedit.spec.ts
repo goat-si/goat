@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { FakeHost } from "../src/host/fakeHost.ts";
 
-// IME composition (Korean, Japanese, Chinese) is shown over the cursor cell until it commits, then sent once.
+// IME composition (Korean, Japanese, Chinese) is drawn in the terminal's own grid until it commits, then sent once.
 interface TerminalTestWindow extends Window {
   __goat2Fake?: Pick<FakeHost, "terminals">;
   __terminalPaints?: string[];
@@ -64,14 +64,17 @@ test("shows a Korean composition at the cursor and sends it once on commit", asy
   await compose("compositionupdate", "하");
   await compose("compositionupdate", "한");
   const preedit = terminal.locator(".goat-ghostty-preedit");
-  // Captured before the assertions, so a build without the overlay still leaves its picture.
+  // Captured before the assertions, so a build that draws nothing still leaves its picture.
   await page.screenshot({ path: testInfo.outputPath("terminal-ime-composing.png"), clip: (await terminal.boundingBox()) ?? undefined });
-  await expect(preedit).toBeVisible();
+  await expect.poll(() => page.evaluate(painted, "한")).toBe(true);
+  // The element over the grid keeps the text for the grid and is not shown beside it.
   await expect(preedit).toHaveText("한");
+  await expect(preedit).toBeHidden();
   expect(await typed()).toBe("echo ");
 
   await compose("compositionend", "한");
-  await expect(preedit).toBeHidden();
+  await expect(preedit).toHaveText("");
+  await page.evaluate(() => void ((window as TerminalTestWindow).__terminalPaints!.length = 0));
   await expect.poll(typed).toBe("echo 한");
   await page.keyboard.press("Enter");
   await expect.poll(() => page.evaluate(painted, "한")).toBe(true);

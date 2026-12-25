@@ -309,10 +309,38 @@ pub fn atomic_write(path: &Path, bytes: &[u8], fsync: bool) -> io::Result<()> {
     result
 }
 
+/// The most a database copy moves before it asks again whether to go on.
+pub const COPY_PIECE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Copies the rest of `from` to `to` in pieces, asking `keep_going` before each one. No is an
+/// [io::ErrorKind::Interrupted] error: what was copied so far is useless and the caller removes it.
+pub fn copy_in_pieces(
+    from: &mut fs::File,
+    to: &mut fs::File,
+    mut keep_going: impl FnMut() -> bool,
+) -> io::Result<()> {
+    use std::io::Read as _;
+    loop {
+        if !keep_going() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "the copy was stopped",
+            ));
+        }
+        if io::copy(&mut (&mut *from).take(COPY_PIECE_BYTES), to)? < COPY_PIECE_BYTES {
+            return Ok(());
+        }
+    }
+}
+
 /// Creates a crash-safe copy-on-write backup of regular file `src` at `dst` (APFS `fclonefileat`
 /// on macOS with `0o600` hardening and hardware flush; durable byte-copy fallback on Linux,
-/// Windows, and non-APFS volumes). Mirrors `goat2_host_kit::durable_fs::clone_file_backup`.
-pub fn clone_file_backup(src: &Path, dst: &Path) -> io::Result<BackupMethod> {
+/// Windows, and non-APFS volumes, through [copy_in_pieces]). Mirrors `goat2_host_kit::durable_fs::clone_file_backup`.
+pub fn clone_file_backup(
+    src: &Path,
+    dst: &Path,
+    keep_going: impl FnMut() -> bool,
+) -> io::Result<BackupMethod> {
     #[cfg(unix)]
     let mut src_file = {
         use std::os::unix::fs::OpenOptionsExt;
@@ -377,7 +405,7 @@ pub fn clone_file_backup(src: &Path, dst: &Path) -> io::Result<BackupMethod> {
             opts.mode(0o600);
         }
         let mut dst_file = opts.open(&tmp)?;
-        io::copy(&mut src_file, &mut dst_file)?;
+        copy_in_pieces(&mut src_file, &mut dst_file, keep_going)?;
         sync_file_durable(&dst_file)?;
         drop(dst_file);
         Ok(BackupMethod::CopyFallback)
@@ -556,7 +584,7 @@ mod timestamp_tests {
         super::atomic_write(&src, b"payload-v2", true).unwrap();
         assert_eq!(std::fs::read(&src).unwrap(), b"payload-v2");
 
-        let method = super::clone_file_backup(&src, &dst).unwrap();
+        let method = super::clone_file_backup(&src, &dst, || true).unwrap();
         #[cfg(not(target_os = "macos"))]
         assert_eq!(method, super::BackupMethod::CopyFallback);
         #[cfg(target_os = "macos")]

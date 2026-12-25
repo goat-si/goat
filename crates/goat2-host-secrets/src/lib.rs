@@ -109,6 +109,7 @@ pub use project_env::{
     LiveSecrets, ProjectSecretCheck, ProjectSecretEnv, ProjectSecretsNotReady, SecretCheckStatus,
     check_project_secrets, resolve_project_env, validate_project_secrets,
 };
+pub use provider_accounts::items::{OnePasswordItem, OnePasswordItems, OnePasswordItemsError};
 pub use provider_accounts::{ProviderAccountList, ProviderAccounts, ProviderAccountsError};
 pub use read_options::{
     GatedReader, PROCESS_START_BUDGET, ReadBudget, ReadFailure, ReadFailureCode, ReadOptions,

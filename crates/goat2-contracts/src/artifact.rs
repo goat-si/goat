@@ -274,8 +274,7 @@ pub struct ArtifactCapabilities {
     pub storage: bool,
     #[serde(default)]
     pub offline_snapshot: bool,
-    /// A published copy of a pinned version exists (public publishing,
-    /// `docs/design/artifacts-publish.md`); always `false` until that design ships.
+    /// Kept for the wire; always `false`. The live links of an artifact come from `artifact_share`.
     #[serde(default)]
     pub share: bool,
 }
@@ -387,6 +386,8 @@ pub struct ArtifactReference {
 pub const ARTIFACT_RENDER_ROUTE: &str = "/api/artifacts/render";
 /// Route prefix of the storage bridge (P1-C): `POST /api/artifacts/storage/{op}`.
 pub const ARTIFACT_STORAGE_ROUTE: &str = "/api/artifacts/storage";
+/// Route prefix of the AI bridge (P3): `POST /api/artifacts/ai/{op}`.
+pub const ARTIFACT_AI_ROUTE: &str = "/api/artifacts/ai";
 /// How long a render URL and its bridge handle live, in milliseconds.
 pub const ARTIFACT_RENDER_TTL_MS: u64 = 60 * 60 * 1000;
 
@@ -421,6 +422,12 @@ pub struct ArtifactRenderCapabilities {
     /// `window.goat.storage` (per-artifact key-value storage through the shell).
     #[serde(default)]
     pub storage: bool,
+    /// `window.goat.ai` (tool-free completions a person allowed, through the shell). Asked for only
+    /// when `host_status.artifactAi` is set, and omitted when false: older hosts and clients refuse
+    /// a field they do not know.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub ai: bool,
 }
 
 /// The answer to `artifact_render_open`: a frame URL for one version and, when a bridge was
@@ -443,7 +450,8 @@ pub struct ArtifactRender {
     pub frame_generation: u64,
     /// The bridges granted (the asked ones the artifact declared).
     pub capabilities: ArtifactRenderCapabilities,
-    /// Bearer credential for `/api/artifacts/storage/{op}`; present only when a bridge was granted.
+    /// Bearer credential for `/api/artifacts/storage/{op}` and `/api/artifacts/ai/{op}`; present only
+    /// when a bridge was granted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub bridge_handle: Option<String>,
@@ -650,8 +658,8 @@ pub struct ArtifactSavedValue {
 // ---------------------------------------------------------------------------------------------
 // Artifacts P2-P4 (published snapshots, isolated text completion, owner-device offline
 // snapshots): the records the host cores in `goat2-host-assets` (`artifact_snapshot`,
-// `artifact_ai`) produce. Design: `docs/design/artifacts-p2-p4.md`. None of them is on the UI
-// socket yet, so none is a codegen root.
+// `artifact_ai`) produce. Design: `docs/design/artifacts-p2-p4.md`. A window reads a published
+// snapshot as an `ArtifactShareLink` (artifact_share.rs), so these records are not codegen roots.
 // ---------------------------------------------------------------------------------------------
 
 /// Longest a published snapshot may live before it expires, in milliseconds (90 days).
@@ -710,6 +718,8 @@ crate::open_enum! {
         AiNotDeclared => "ai_not_declared",
         /// The provider cannot prove its text completion runs with no tools.
         ProviderNotIsolated => "provider_not_isolated",
+        /// The artifact's chat holds Google Workspace data the model's account may not receive.
+        GoogleAiTransferBlocked => "google_ai_transfer_blocked",
         /// A guest or offline viewer has no live channel to a model.
         NoLiveChannel => "no_live_channel",
         ProviderFailed => "provider_failed",

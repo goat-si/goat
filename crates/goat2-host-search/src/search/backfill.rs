@@ -647,6 +647,7 @@ impl SearchIndex {
                     Ok(step) => step,
                     Err(why) => {
                         tracing::warn!(%why, "search index backfill error");
+                        self.heal_after(&why);
                         self.pause(ERROR_BACKOFF);
                         Step::More
                     }
@@ -677,6 +678,9 @@ impl SearchIndex {
     fn finish_backfill(&self, pressure: &dyn Pressure) {
         if self.stop.load(Ordering::SeqCst) {
             return;
+        }
+        if let Err(why) = self.heal(super::heal::START_CHECK) {
+            tracing::warn!(%why, "search index: text index not checked; the next start tries again");
         }
         self.migrate_auto_vacuum_if_needed();
         if self.pairs_complete()

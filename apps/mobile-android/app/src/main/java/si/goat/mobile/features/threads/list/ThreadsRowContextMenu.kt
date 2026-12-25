@@ -71,6 +71,7 @@ internal fun ThreadRowActionIcon.toImageVector(): ImageVector = when (this) {
     ThreadRowActionIcon.BRANCH -> Icons.Outlined.Edit
     ThreadRowActionIcon.FORK -> Icons.AutoMirrored.Outlined.CallSplit
     ThreadRowActionIcon.MOVE_UNDER -> Icons.Outlined.AccountTree
+    ThreadRowActionIcon.MOVE_TO_PROJECT -> Icons.Outlined.Folder
     ThreadRowActionIcon.MOVE_TO_TOP -> Icons.Outlined.VerticalAlignTop
     ThreadRowActionIcon.GROUP -> Icons.Outlined.Folder
     ThreadRowActionIcon.REMOVE_FROM_GROUP -> Icons.Outlined.FolderOff

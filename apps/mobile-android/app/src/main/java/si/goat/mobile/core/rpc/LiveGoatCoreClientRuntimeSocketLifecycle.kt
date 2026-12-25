@@ -1,7 +1,6 @@
 package si.goat.mobile.core.rpc
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -181,6 +180,8 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         rt.reconnect.onConnected(envId, nowMs, managedByDial = rt.managedHosts.contains(envId))
 
         val attached = LiveGoatCoreClientRuntime.AttachedSocket(envId, socketId, resolvedEpoch)
+        // Before anything can ask over the new socket.
+        if (rt.connectedSocketIdsByEnv[envId] != socketId) rt.firstCards.startConnection(envId, socketId)
         rt.attachedSockets[envId] = attached
         synchronized(stateLock) { stateFor(rt) }
         HostLiveFeatureFrameBus.register(branchingStatusListener) // The bus keeps one copy.
@@ -390,14 +391,6 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         }
     }
 
-    private fun resubscribeCardsOnHost(rt: LiveGoatCoreClientRuntime, environmentId: String, includeRemote: Boolean) {
-        val scopeId = "ws:cards:$environmentId"
-        rt.rpcCoordinator.subscriptionIdForScope(environmentId, scopeId)?.let { rt.unsubscribeOnHost(environmentId, it) }
-        val cursor = rt.firstCards.cursor(environmentId)
-        rt.subscribeOnHost(scopeId, environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
-            rt.firstCards.params(environmentId, cursor, includeRemote), cursor)
-    }
-
     internal fun handoffHubRemoteCards(rt: LiveGoatCoreClientRuntime, newHubId: String) {
         val cleanHub = newHubId.trim()
         if (cleanHub.isEmpty() || rt.allHostsProvider().firstOrNull { it.environmentId == cleanHub }?.isEnabled == false) return
@@ -408,9 +401,9 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         }
         if (previousOwner == cleanHub && rt.rpcCoordinator.subscriptionIdForScope(cleanHub, "ws:cards:$cleanHub") != null) return
         if (previousOwner != null && previousOwner != cleanHub && rt.attachedSockets.containsKey(previousOwner)) {
-            resubscribeCardsOnHost(rt, previousOwner, includeRemote = false)
+            rt.firstCards.replaceOpenRequest(previousOwner, includeRemote = false)
         }
-        if (rt.attachedSockets.containsKey(cleanHub)) resubscribeCardsOnHost(rt, cleanHub, includeRemote = true)
+        if (rt.attachedSockets.containsKey(cleanHub)) rt.firstCards.replaceOpenRequest(cleanHub, includeRemote = true)
     }
 
     private fun clearRemoteCardsOwnerIfMatches(rt: LiveGoatCoreClientRuntime, environmentId: String) {
@@ -453,7 +446,10 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         replaceSubscriptions: Boolean = false,
     ) {
         val id = attached.environmentId
-        val rpcEpoch = rt.rpcCoordinator.attachSocketOrNull(id, attached.socketId) ?: return
+        val rpcEpoch = rt.rpcCoordinator.attachSocketOrNull(id, attached.socketId) ?: run {
+            if (!replaceSubscriptions) rt.firstCards.finishConnection(id, attached.socketId)
+            return
+        }
         if (!replaceSubscriptions) rt.fastRecovery.onConnected(id) // Before the first list arrives, which can start a load.
         var promotedDeferredHub = false
         val deferredPreviousOwner = synchronized(stateLock) {
@@ -465,10 +461,11 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 st.remoteCardsOwner.also { st.remoteCardsOwner = id }?.takeIf { it != id }
             } else null
         }
+        if (!replaceSubscriptions) rt.firstCards.startConnection(id, attached.socketId)
         try {
             if (promotedDeferredHub) rt.reconnect.promoteStandbyHub(id, rt.clockMs()) ?: rt.reconnect.setHomeHostId(id)
             if (deferredPreviousOwner != null && rt.attachedSockets.containsKey(deferredPreviousOwner)) {
-                resubscribeCardsOnHost(rt, deferredPreviousOwner, includeRemote = false)
+                rt.firstCards.replaceOpenRequest(deferredPreviousOwner, includeRemote = false)
             }
             val includeRemoteForSocket = evaluateRemoteCardsSlot(rt, id, claimIfAllowed = true)
             runCatching {
@@ -488,10 +485,14 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             for ((scopedKey, _) in rt.threadFlows) {
                 rt.frames.threadCursorFor(scopedKey)?.let { rt.rpcCoordinator.updateSubscriptionCursor(id, "thread:$scopedKey", it) }
             }
+            // The request that still waits brings the list.
+            val leavesHeldCards = replaceSubscriptions && rt.firstCards.isHeld(id)
             val replayed = rt.rpcCoordinator.replaySubscriptionsForEnvironment(id, attached.socketId, rpcEpoch)
             val replayedScopes = HashSet<String>(replayed.size)
             val threadsWithoutPage = ArrayList<String>()
             var cardsSubOk = false
+            // Also with the hello already here: the hub can change until the request goes out.
+            val waitsForHello = !replaceSubscriptions
             for (sub in replayed) {
                 if (sub.scopeId.startsWith("ws:cards:list:") || sub.scopeId.startsWith("ws:cards:page:")) {
                     rt.rpcCoordinator.removeScope(id, sub.scopeId)
@@ -515,6 +516,11 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 if (sub.scopeId.isNotBlank()) replayedScopes.add(sub.scopeId)
                 if (replaceSubscriptions && !isSharedScope(sub.scopeId, id) && !followsNewIds(sub.topic)) continue
                 val isMainCardsScope = sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS && (sub.scopeId.isBlank() || sub.scopeId == "ws:cards:$id")
+                if (isMainCardsScope && leavesHeldCards) continue
+                if (isMainCardsScope && waitsForHello) {
+                    rt.rpcCoordinator.removeScope(id, sub.scopeId)
+                    continue
+                }
                 val effectiveCursor = if (isMainCardsScope) rt.firstCards.cursor(id) else sub.cursor
                 val effectiveParamsJson = if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS) {
                     rt.firstCards.params(id, effectiveCursor, includeRemoteForSocket, sub.paramsJson)
@@ -526,6 +532,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 val olderId = if (replaceSubscriptions) rt.rpcCoordinator.subscriptionIdForScope(id, sub.scopeId) else null
                 val dispatchedSubId = rt.sendSubscriptionFrame(attached, sub.scopeId, sub.topic, effectiveParamsJson, effectiveCursor, fallbackId)
                 if (olderId != null && dispatchedSubId != null && olderId != dispatchedSubId) {
+                    if (isMainCardsScope) rt.firstCards.noteEnded(id, olderId)
                     runCatching { rt.bridge.unsubscribeStream(attached.socketId, olderId, true) }
                 }
                 if (dispatchedSubId != null) {
@@ -540,15 +547,8 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                     }
                 }
             }
-            if ("ws:cards:$id" !in replayedScopes) {
-                val savedCursor = rt.firstCards.cursor(id)
-                cardsSubOk = rt.subscribeOnHost(
-                    "ws:cards:$id",
-                    id,
-                    LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
-                    rt.firstCards.params(id, savedCursor, includeRemoteForSocket),
-                    savedCursor,
-                ) || cardsSubOk
+            if ("ws:cards:$id" !in replayedScopes && !waitsForHello && !leavesHeldCards) {
+                cardsSubOk = rt.firstCards.send(id, includeRemoteForSocket) || cardsSubOk
             }
             for ((prefix, topic) in INITIAL_HOST_TOPICS) {
                 val scopeId = "$prefix:$id"
@@ -576,8 +576,8 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 }
             }
             rt.threadRetry.onConnected(attached)
-            if (!cardsSubOk) rt.frames.botRoster.fail(id, attached.socketId)
-            else rt.scope.launch { delay(45_000); rt.frames.botRoster.fail(id, attached.socketId) }
+            if (waitsForHello) rt.firstCards.hold(id, attached.socketId)
+            else if (!leavesHeldCards) rt.firstCards.limitRosterWait(id, attached.socketId, isSent = cardsSubOk)
             val outboxGen = rt.monotonicOutboxGeneration(id, attached.attachmentEpoch)
             rt.scope.launch {
                 rt.outboxSync.refreshInboxItems()
@@ -585,6 +585,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 rt.outboxSync.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = null)
             }
         } finally {
+            if (!replaceSubscriptions) rt.firstCards.finishConnection(id, attached.socketId)
             synchronized(stateLock) { stateByRuntime[rt]?.connectingEnvs?.remove(id) }
         }
     }

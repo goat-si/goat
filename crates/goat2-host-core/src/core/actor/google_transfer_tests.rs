@@ -187,6 +187,31 @@ async fn a_vendor_gets_page_text_only_when_every_chat_may_go_there() {
     r.host.shutdown().await;
 }
 
+/// Chats of linked machines have no marks here, so they need consent for every app, also while no machine is linked:
+/// one can be linked during a call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vendor_gets_linked_chats_only_with_consent_for_every_app() {
+    use goat2_host_ports::connectors::google_ai_transfer::WORKSPACE_CONNECTORS;
+    let r = rig(None).await;
+    let may = || r.host.may_send_every_workspace_app_to_id("codex");
+    assert!(r.host.may_send_any_thread_to_id("codex", true));
+    assert!(!may(), "nothing is held here, and still nobody agreed");
+    for app in WORKSPACE_CONNECTORS {
+        assert!(!may(), "{app} is missing");
+        consent(&r.host, app, true);
+    }
+    assert!(may());
+    let agreed = r.host.workspace_data_changes();
+    consent(&r.host, "gmail", false);
+    assert!(!may());
+    assert_ne!(
+        r.host.workspace_data_changes(),
+        agreed,
+        "a running call looks again"
+    );
+    r.host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn consent_withdrawn_after_the_last_check_still_stops_the_turn() {
     let slot: Arc<std::sync::Mutex<Option<Host>>> = Arc::default();
@@ -500,5 +525,87 @@ async fn a_deleted_chat_and_the_artifact_it_leaves_keep_their_mark() {
         |id: &goat2_contracts::ArtifactId| r.host.left_workspace_data(&ThreadId::new(id.as_str()));
     assert_eq!(held(&marked), Some(WorkspaceSet::from(["gmail".into()])));
     assert_eq!(held(&clean), None);
+    r.host.shutdown().await;
+}
+
+/// Through the installed bridge, as an open window asks: what the page may send follows the chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_artifact_page_sends_google_data_only_to_a_model_that_may_get_it() {
+    use goat2_host_assets::artifact_render::{OpenRender, OwnerSession};
+    use goat2_host_store::artifacts::CreateArtifact;
+    const BLOCKED: &str = goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED;
+    let r = rig(None).await;
+    let data = thread(&r.host, "thr_data", &["gmail"], None);
+    let plain = thread(&r.host, "thr_plain", &[], None);
+    let store = r.host.artifact_store().expect("artifact store").clone();
+    let make = |chat: Option<&ThreadId>| {
+        let created = store.create(CreateArtifact {
+            labels: Default::default(),
+            request: None,
+            title: "Notes".into(),
+            kind: goat2_contracts::ArtifactKind::Html,
+            project_id: None,
+            project_from_thread: false,
+            thread_id: chat.cloned(),
+            origin: Default::default(),
+            capabilities: goat2_contracts::ArtifactCapabilities {
+                ai: true,
+                ..Default::default()
+            },
+            text: "<p>x</p>".into(),
+        });
+        created.unwrap().artifact.artifact_id
+    };
+    let ids = [make(Some(&data)), make(Some(&plain)), make(None)];
+    let render = r.host.inner.files.artifact_render().clone().unwrap();
+    // What the bar says and what a call answers, for one artifact.
+    let ask = async |id: &goat2_contracts::ArtifactId| {
+        let frame = serde_json::json!({
+            "shell": {"kind": "desktop", "origin": "goat2://app"},
+            "capabilities": {"storage": false, "ai": true}
+        });
+        let opened = render
+            .open_local(OpenRender {
+                owner: OwnerSession {
+                    conn_id: 1,
+                    alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                },
+                artifact_id: id.clone(),
+                version: None,
+                shell: serde_json::from_value(frame["shell"].clone()).unwrap(),
+                capabilities: serde_json::from_value(frame["capabilities"].clone()).unwrap(),
+            })
+            .unwrap();
+        let call = async |op: &str| {
+            let body = serde_json::json!({
+                "frameGeneration": opened.frame_generation,
+                "prompt": (op == "complete").then_some("words of a mail"),
+            });
+            let handle = opened.bridge_handle.as_deref();
+            render.ai(handle, op, body.to_string().as_bytes()).await
+        };
+        let Ok(status) = call("allow").await else {
+            panic!("the person may always allow it");
+        };
+        let refused = call("complete").await.err().map(|refusal| refusal.code);
+        (
+            status.value["value"]["unavailable"] == BLOCKED,
+            refused == Some(BLOCKED),
+        )
+    };
+    assert_eq!(ask(&ids[0]).await, (true, true));
+    for clean in &ids[1..] {
+        assert_eq!(ask(clean).await, (false, false));
+    }
+    // The mark outlives the chat.
+    for id in [&data, &plain] {
+        r.host.delete_published(id).1.unwrap();
+    }
+    assert_eq!(ask(&ids[0]).await, (true, true));
+    r.host.detach_gone_artifact_threads_locked();
+    assert_eq!(ask(&ids[0]).await, (true, true));
+    assert_eq!(ask(&ids[1]).await, (false, false));
+    consent(&r.host, "gmail", true);
+    assert_eq!(ask(&ids[0]).await, (false, false));
     r.host.shutdown().await;
 }

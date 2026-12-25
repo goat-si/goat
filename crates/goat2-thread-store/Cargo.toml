@@ -22,7 +22,8 @@ sha2.workspace = true
 thiserror.workspace = true
 # off_async_workers: the store's blocking writes leave the async workers (tokio::task::block_in_place).
 tokio.workspace = true
-rusqlite = { version = "0.40", features = ["bundled"] }
+# hooks: heal_fts stops SQLite through its progress handler.
+rusqlite = { version = "0.40", features = ["bundled", "hooks"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
 unicode-normalization.workspace = true
 uuid = { version = "1", features = ["v4"] }

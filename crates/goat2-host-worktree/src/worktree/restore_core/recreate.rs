@@ -111,6 +111,7 @@ pub async fn recreate_missing_worktree(
     snapshot: Option<&SnapshotTarget>,
     had_existing_pending: bool,
     link_project_directories: bool,
+    lease: &crate::worktree::lease::WorkspaceLease,
 ) -> Result<(PendingRestoredFrom, String), RestoreError> {
     forget_stale_entry_for_path(git, project_root, worktree_path)
         .await
@@ -294,7 +295,7 @@ pub async fn recreate_missing_worktree(
     .map_err(|e| RestoreError::failed(RestoreErrorKind::VerifyFailed, e))?;
 
     if let Some(snap) = snapshot {
-        apply_snapshot_to_worktree(git, worktree_path, &snap.snapshot_sha)
+        apply_snapshot_to_worktree(git, worktree_path, &snap.snapshot_sha, lease.hold())
             .await
             .map_err(|e| RestoreError::failed(RestoreErrorKind::GitFailed, e))?;
     }

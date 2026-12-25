@@ -23,13 +23,16 @@ fn tool(run: &str, id: &str, name: &str) -> LogEvent {
     )
 }
 
-/// Files under `dir` that hold the canary.
+/// Files under `dir` that hold the canary. The open store holds `store.lock` exclusively, so
+/// Windows refuses to read it (os error 33). It is checked to be empty instead.
 fn files_with_canary(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
             found.extend(files_with_canary(&path));
+        } else if path.file_name().is_some_and(|name| name == "store.lock") {
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
         } else if std::fs::read(&path)
             .unwrap()
             .windows(CANARY.len())

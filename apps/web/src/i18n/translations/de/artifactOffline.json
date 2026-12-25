@@ -1,0 +1,9 @@
+{
+  "artifactOffline.back": "Schließen",
+  "artifactOffline.copy": "Gespeicherte Kopie von Version {version} von {machine}, {date}",
+  "artifactOffline.more": "{count} weitere anzeigen",
+  "artifactOffline.row": "{machine}, {date}",
+  "artifactOffline.section": "Zum Offline-Lesen gespeichert",
+  "artifactOffline.sectionNote": "Artefakte, die du in diesem Browser geöffnet hast.",
+  "artifactOffline.unreadable": "Diese Kopie kann nicht gelesen werden."
+}

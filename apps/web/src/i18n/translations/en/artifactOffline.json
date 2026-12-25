@@ -1,0 +1,9 @@
+{
+  "artifactOffline.back": "Close",
+  "artifactOffline.copy": "Saved copy of version {version} from {machine}, {date}",
+  "artifactOffline.more": "Show {count} more",
+  "artifactOffline.row": "{machine}, {date}",
+  "artifactOffline.section": "Saved for offline reading",
+  "artifactOffline.sectionNote": "Artifacts you opened in this browser.",
+  "artifactOffline.unreadable": "This copy can't be read."
+}

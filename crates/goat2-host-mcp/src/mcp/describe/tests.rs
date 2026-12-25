@@ -306,6 +306,14 @@ fn tier1_describe_full_fits_under_antigravity_8kib_cap_for_all_entries() {
         if with_output.len() > 7_500 {
             over_cap.push((format!("{path} +outputSchema"), with_output.len()));
         }
+        if path == "thread.launch" {
+            // Room for the next argument: at 7,494 B one more word broke the cap.
+            assert!(
+                wire.len() <= 7_350,
+                "thread.launch detail:full left under 150 B below the cap: {} B",
+                wire.len()
+            );
+        }
         if path == "screen.run" {
             assert!(
                 wire.len() <= 5_500,

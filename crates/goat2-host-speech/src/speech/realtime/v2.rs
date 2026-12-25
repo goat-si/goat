@@ -179,7 +179,8 @@ pub(super) async fn start(
         Some(port) => Some(resolve(port, &principal, 1, &req.target_ref, kind).await?),
         None => None,
     };
-    let page = startup::page_call(kind, lease.port.as_ref())?;
+    let (page, linked_chats_allowed) =
+        startup::page_call(kind, lease.port.as_ref(), !owner.remote())?;
     let items = startup::history(kind, lease.port.as_ref(), binding.as_mut()).await?;
     let mut features = binding
         .as_ref()
@@ -212,6 +213,7 @@ pub(super) async fn start(
         accepted_features: features.clone(),
         media: answer,
         expires_at: expires.as_millis() as u64,
+        linked_chats_allowed,
     };
     let recorder = Arc::new(Mutex::new(Recorder::new(
         session.clone(),

@@ -40,6 +40,7 @@ pub mod lan_switch;
 // The lightweight background model catalog and the Auto ranker Dreaming and text generation share.
 pub mod lightweight_model;
 pub mod live_access;
+pub mod locked;
 pub mod low_memory_watchdog;
 pub mod media_turn;
 pub mod net;

@@ -1910,9 +1910,10 @@ const MarkdownSource = memo(function MarkdownSource({
   const element = renderMarkdownWithParser(render, text, parser);
   // oxlint-disable-next-line goat/react-effect-budget -- Cache only after React commits the render.
   useEffect(() => {
-    if (shared && cache) render.remember(text, element);
+    if (shared && cache) return render.retain(text, element);
     // The streaming tail changed on screen: a motion delta, so ambient motion does not rest mid-answer.
-    else markMotionDelta();
+    markMotionDelta();
+    return undefined;
   }, [render, text, element, shared, cache]);
   return <ChatMarkdownTextContext value={text}>{element}</ChatMarkdownTextContext>;
 }, sameMarkdownSource);

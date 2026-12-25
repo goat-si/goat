@@ -11,6 +11,7 @@
 use super::*;
 use goat2_contracts::browse::DirectoryBrowseEntry;
 use goat2_contracts::workspace_files::WorkspaceDirectoryCreated;
+use goat2_contracts::{AgentSurfaceErrorCode, CommandError};
 
 /// The longest folder name either New folder takes, in UTF-8 bytes (most file systems' limit).
 pub const FOLDER_NAME_MAX_BYTES: usize = 255;
