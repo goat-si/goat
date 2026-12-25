@@ -10,6 +10,7 @@ import type { CommandBody, CommandResult, ThreadCard } from "../host/wire.ts";
 const sent: CommandBody[] = [];
 let answers: Array<(r: CommandResult) => void> = [];
 let support: boolean | null = true;
+let batch = false;
 let hostCards: Record<string, ThreadCard> = {};
 const listeners = new Set<() => void>();
 const notify = () => { for (const listener of listeners) listener(); };
@@ -21,6 +22,7 @@ const fakeClient = {
     return new Promise<CommandResult>((resolve) => answers.push(resolve));
   },
   remoteMarkRead: () => support,
+  markReadMany: () => batch,
 };
 vi.mock("../host/HostProvider.tsx", () => ({ useClient: () => fakeClient }));
 vi.mock("../surfaces.shell.ts", () => ({ remoteReadToast: vi.fn() }));
@@ -36,6 +38,7 @@ afterEach(() => {
   sent.length = 0;
   answers = [];
   support = true;
+  batch = false;
   document.body.innerHTML = "";
 });
 
@@ -86,6 +89,20 @@ describe("useRemoteReadSync", () => {
     expect(sent.map((b) => (b as { threadId: string }).threadId).sort()).toEqual(["t0", "t1", "t2", "t3", "t4", "t5"]);
     act(() => root.unmount());
   });
+});
+
+it("sends Mark all as read on many remote threads as one command per machine", async () => {
+  batch = true;
+  hostCards = Object.fromEntries(Array.from({ length: 60 }, (_, i) => ["m" + i, card("many-" + i)]));
+  const positions = Object.fromEntries(Object.keys(hostCards).map((key) => [key, { seq: 3, excerpt: "" }]));
+  function Shell() { useRemoteReadSync(positions); return null; }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(createElement(Shell)));
+  expect(sent.map((b) => b.type)).toEqual(["mark_read_many"]);
+  expect((sent[0] as unknown as { entries: unknown[] }).entries).toHaveLength(60);
+  await act(async () => answers.shift()?.({ type: "command_result", reqId: "r", ok: true, value: { markReadMany: { failed: [] } } } as CommandResult));
+  expect(sent).toHaveLength(1);
+  act(() => root.unmount());
 });
 
 it("reacts to a new remote card without rendering the shell and unsubscribes on unmount", async () => {

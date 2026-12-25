@@ -314,6 +314,12 @@ impl Mesh {
                     client_request_id: Some("launch-board-worker".into()),
                     bot_work_kind: None,
                     attachments: None,
+                    parent_thread_id: None,
+                    job_id: None,
+                    job_key: None,
+                    session_key: None,
+                    job_title: None,
+                    agent: None,
                 },
             )
             .await;
@@ -621,6 +627,7 @@ async fn directed_owner_push_promotes_a_single_remote_row_and_dedupes_resends() 
             req_id: "stop".into(),
             client_request_id: "stop-worker".into(),
             thread_id: mesh.child.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -1430,6 +1437,12 @@ async fn remote_board_join_auto_creates_missing_owner_board_and_launch_returns_b
                 client_request_id: Some("launch-auto-board-join".into()),
                 bot_work_kind: None,
                 attachments: None,
+                parent_thread_id: None,
+                job_id: None,
+                job_key: None,
+                session_key: None,
+                job_title: None,
+                agent: None,
             },
         )
         .await;
@@ -1568,6 +1581,12 @@ async fn remote_board_join_auto_creates_missing_owner_board_and_launch_returns_b
                 client_request_id: Some("launch-auto-board-enroll-2".into()),
                 bot_work_kind: None,
                 attachments: None,
+                parent_thread_id: None,
+                job_id: None,
+                job_key: None,
+                session_key: None,
+                job_title: None,
+                agent: None,
             },
         )
         .await;

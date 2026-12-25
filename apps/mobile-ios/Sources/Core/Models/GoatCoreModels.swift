@@ -408,6 +408,8 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
     public let canOperate: Bool
     /// RN `isItemPaused`: the request is being re-checked before it can be answered (InboxTabScreen.tsx:1306).
     public let isPaused: Bool
+    /// The computer sent only a part of the request, or did not say what an approval is for.
+    public let isIncomplete: Bool
     /// When the request opened (RN `DecisionItem.createdAt`); the queue is ordered by it.
     public let createdAt: Date?
 
@@ -430,6 +432,7 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
         secret: InboxSecretRequest? = nil,
         canOperate: Bool = true,
         isPaused: Bool = false,
+        isIncomplete: Bool = false,
         createdAt: Date? = nil
     ) {
         self.id = id
@@ -450,6 +453,7 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
         self.secret = secret
         self.canOperate = canOperate
         self.isPaused = isPaused
+        self.isIncomplete = isIncomplete
         self.createdAt = createdAt
     }
 }

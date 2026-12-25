@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.media
 
+import si.goat.mobile.testsupport.findComposeRoots
 import android.app.Application
 import android.content.ClipboardManager
 import android.content.Intent
@@ -419,9 +420,4 @@ class MediaActionsTest {
         }
     }
 
-    private fun findComposeRoots(view: View): List<ViewRootForTest> = when (view) {
-        is ViewRootForTest -> listOf(view)
-        is ViewGroup -> (0 until view.childCount).flatMap { findComposeRoots(view.getChildAt(it)) }
-        else -> emptyList()
-    }
 }

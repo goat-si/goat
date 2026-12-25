@@ -80,4 +80,64 @@ class ThreadReadsTest {
         assertEquals(emptyList<JSONObject>(), computer.sent("mark_read"))
         assertTrue(result.await() !is CoreActionResult.Accepted)
     }
+
+    /** A computer that takes many reads in one call. */
+    private fun TestScope.batching(vararg cards: JSONObject): Beta26Computer = Beta26Computer.start(this).also { computer ->
+        computer.emit(JSONObject().put("type", "host_status").put("markReadMany", true))
+        for (some in cards.toList().chunked(200)) {
+            computer.emit(JSONObject().put("type", "cards_changed").put("subId", "sub-cards").put("cards", JSONArray(some)))
+        }
+    }
+
+    private fun TestScope.read(computer: Beta26Computer, ids: List<String>): CoreActionResult {
+        val result = async { computer.client.markThreadsRead(ids.map { "$ENV::$it" }, 1L) }
+        computer.pump()
+        return result.getCompleted()
+    }
+
+    private fun Beta26Computer.batches() = sent("mark_read_many").map { it.getJSONArray("entries") }
+
+    @Test
+    fun manyThreadsGoInOneCallAndOnlyTheOneThatFailedStaysUnread() = runTest(UnconfinedTestDispatcher()) {
+        val ids = (1..600).map { "t-$it" }
+        val computer = batching(*ids.map { unread(it, 7) }.toTypedArray())
+        computer.answers["mark_read_many"] = { """{"markReadMany":{"failed":[{"threadId":"t-2","code":"not_found","reason":"thread_not_found"}]}}""" }
+        assertEquals(setOf("$ENV::t-2"), (read(computer, ids) as CoreActionResult.Rejected).failedThreadIds)
+        assertEquals(listOf(500, 100), computer.batches().map { it.length() })
+        assertEquals("""{"threadId":"t-1","seq":7}""", computer.batches().first().getJSONObject(0).toString())
+        assertEquals(emptyList<JSONObject>(), computer.sent("mark_read"))
+        assertEquals(setOf("t-2"), computer.unreadTitles())
+    }
+
+    @Test
+    fun newsThatArrivesWhileOneCallIsOnItsWayStaysUnread() = runTest(UnconfinedTestDispatcher()) {
+        val computer = batching(unread("a", 7), unread("b", 8))
+        computer.answers["mark_read_many"] = { """{"markReadMany":{"failed":[]}}""" }
+        computer.hold("mark_read_many")
+        val result = async { computer.client.markThreadsRead(listOf("$ENV::a", "$ENV::b"), 1L) }
+        runCurrent()
+        computer.emit(JSONObject().put("type", "card_changed").put("subId", "sub-cards").put("card", unread("b", 20)))
+        computer.release("mark_read_many")
+        assertEquals(CoreActionResult.Accepted, result.await())
+        assertEquals("the sequence on screen at the tap", 8L, computer.batches().single().getJSONObject(1).getLong("seq"))
+        assertEquals(setOf("b"), computer.unreadTitles())
+    }
+
+    /** The native client passes on the code of a refusal and never its reason. */
+    @Test
+    fun anOlderMachineThatRefusesTheCallGetsOneReadPerThreadFromThenOn() = runTest(UnconfinedTestDispatcher()) {
+        val computer = batching(unread("a", 7), unread("b", 8), unread("c", 9))
+        computer.refuse("mark_read_many", "failed_precondition")
+        repeat(2) { assertEquals(CoreActionResult.Accepted, read(computer, listOf("a", "b", "c"))) }
+        assertEquals(1, computer.batches().size)
+        assertEquals(6, computer.sent("mark_read").size)
+        assertEquals(emptySet<String>(), computer.unreadTitles())
+    }
+
+    @Test
+    fun anAnswerThatDoesNotSayWhichThreadsWereReadLeavesThemUnread() = runTest(UnconfinedTestDispatcher()) {
+        val computer = batching(unread("a", 7), unread("b", 8))
+        assertEquals(null, (read(computer, listOf("a", "b")) as CoreActionResult.Rejected).failedThreadIds)
+        assertEquals(setOf("a", "b"), computer.unreadTitles())
+    }
 }

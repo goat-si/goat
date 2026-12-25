@@ -119,6 +119,7 @@ async fn merge_test(case: &str) {
         engine: example.engine.clone(),
         follow_up_mode: FollowUpMode::Followup,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     if case.starts_with("fence-") && case != "fence-self" {
         store.create(&caller_id, created(None)).unwrap();
@@ -224,6 +225,7 @@ async fn merge_test(case: &str) {
                 &caller_id,
                 Msg::Stop {
                     hold: true,
+                    fence: None,
                     reply: Some(tx)
                 }
             ));
@@ -353,6 +355,7 @@ async fn merge_test(case: &str) {
                     &caller_id,
                     Msg::Stop {
                         hold: true,
+                        fence: None,
                         reply: Some(tx)
                     }
                 ));

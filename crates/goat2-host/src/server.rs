@@ -727,7 +727,9 @@ async fn start_inner(
     .merge(crate::assets::upload_router(host.attachment_uploads()))
     .merge(host.mcp_oauth_gateway_router());
     // Before the main server answers, so that a failure here leaves nothing running.
-    let agent_listener = goat2_host_kit::agent_listener::AgentListener::start(for_agents.clone())?;
+    let agent_listener = goat2_host_kit::agent_listener::AgentListener::start(
+        crate::diagnostics::otlp::http::traced(for_agents.clone()),
+    )?;
     host.set_agent_mcp_url(agent_listener.mcp_url.clone());
     let app = Router::new()
         .merge(gateway_router)
@@ -833,6 +835,7 @@ async fn start_inner(
         http_guard,
         crate::http_guard::middleware,
     ));
+    let app = crate::diagnostics::otlp::http::traced(app);
     let server = tokio::spawn(async move {
         if let Err(err) = goat2_host_ws::ws::tcp_drain::serve(listener, app).await {
             tracing::error!(%err, "server stopped");

@@ -1,4 +1,5 @@
-//! A probe may redeem a single-use refresh token before it saves its replacement.
+//! A probe may redeem a single-use refresh token before it saves its replacement (the usage probe;
+//! `auth status` itself runs with its network closed, see [super::closed_network]).
 //! Serialize probes sharing a Claude home, including post-login verification. A
 //! caller can stop waiting, but only the worker that reaps the child releases the lock.
 

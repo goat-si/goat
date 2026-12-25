@@ -12,7 +12,7 @@ const ok = { type: "command_result", ok: true } as CommandResult;
 const refusal = (code: string, reason: string) => ({ type: "command_result", ok: false, error: { code, reason, message: "" } }) as unknown as CommandResult;
 const refused = refusal("internal", "internal");
 
-function setup(cards: readonly ThreadCard[], state: Partial<UiState> = { hostReadState: true }) {
+function setup(cards: readonly ThreadCard[], state: Partial<UiState> = { hostReadState: true }, batch = false) {
   const store = new UiStore(state, null);
   const sent: Array<{ body: CommandBody; timeoutMs: number | undefined; answer: (result: CommandResult) => void }> = [];
   const byId = Object.fromEntries(cards.map((c) => [c.id, c]));
@@ -21,6 +21,7 @@ function setup(cards: readonly ThreadCard[], state: Partial<UiState> = { hostRea
   const visits = new ReadVisits<ReadPosition>();
   const client = {
     getSnapshot: () => ({ state: { cards: byId } }),
+    markReadMany: () => batch,
     command: (body: CommandBody, _id?: string, options?: { timeoutMs?: number }) =>
       new Promise<CommandResult>((answer) => { sent.push({ body, timeoutMs: options?.timeoutMs, answer }); }),
   } as unknown as Parameters<typeof markThreadsRead>[0]["client"];
@@ -39,6 +40,19 @@ describe("markThreadsRead", () => {
     t.sent.forEach(({ answer }, i) => answer(i === 1 || i === 2 ? refused : ok));
     expect([...(await done)]).toEqual(["b", "c"]);
     expect(t.store.get().readPositions).toEqual({ a: at(5), b: at(2), d: at(5) });
+    expect(t.updates()).toBe(2);
+  });
+
+  it("sends one batch where the host takes it and rolls back only the threads it names", async () => {
+    const t = setup(["a", "b", "c"].map((id) => card(id)), { hostReadState: true }, true);
+    const done = t.mark(["a", "b", "c"]);
+    expect(t.sent.map(({ body }) => body)).toEqual([
+      { type: "mark_read_many", entries: ["a", "b", "c"].map((threadId) => ({ threadId, seq: 5 })) },
+    ]);
+    const failed = [{ threadId: "b", code: "not_found", reason: "thread_not_found" }];
+    t.sent[0]!.answer({ ...ok, value: { markReadMany: { failed } } } as unknown as CommandResult);
+    expect([...(await done)]).toEqual(["b"]);
+    expect(t.store.get().readPositions).toEqual({ a: at(5), c: at(5) });
     expect(t.updates()).toBe(2);
   });
 

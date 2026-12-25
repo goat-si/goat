@@ -61,6 +61,11 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadReplyOutcome>(&cfg)?;
         export::<ThreadRepliesSnapshot>(&cfg)?;
         export::<ThreadRepliesInbox>(&cfg)?;
+        export::<ExternalJob>(&cfg)?;
+        export::<ExternalJobListPage>(&cfg)?;
+        export::<ExternalJobDetail>(&cfg)?;
+        export::<ExternalJobActionResult>(&cfg)?;
+        export::<OriginClient>(&cfg)?;
         export::<ThreadGroup>(&cfg)?;
         export::<ThreadGroupCreateInput>(&cfg)?;
         export::<ThreadGroupListInput>(&cfg)?;
@@ -621,6 +626,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ConnectorApprovalDecisionRequest>(&cfg)?;
         export::<ConnectorToolTierUpdateRequest>(&cfg)?;
         export::<ConnectorDefaultWriteTierRequest>(&cfg)?;
+        export::<GoogleAiTransferPolicyState>(&cfg)?;
+        export::<GoogleAiTransferConsentRequest>(&cfg)?;
+        export::<GoogleAiTransferPaidKeyRequest>(&cfg)?;
         export::<BotReadOnlyAllowRecord>(&cfg)?;
         export::<ApprovalOrigin>(&cfg)?;
         export::<BoardEvent>(&cfg)?;

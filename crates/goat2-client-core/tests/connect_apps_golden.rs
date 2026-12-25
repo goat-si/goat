@@ -110,7 +110,27 @@ fn the_cases_cover_every_state() {
 
 #[test]
 fn the_snapshots_are_bodies_the_host_contract_accepts() {
-    for (name, snapshot) in fixture()["snapshots"].as_object().expect("snapshots") {
+    let mut fixture = fixture();
+    // Made up to show what a client does with an answer this host never sends.
+    for (snapshot, map, id) in [
+        (
+            "confirmedHostFields",
+            "googleAiTransferPerBot",
+            "bot-broken",
+        ),
+        (
+            "confirmedHostFields",
+            "googleAiTransferPerProvider",
+            "live-voice:other",
+        ),
+        ("signedOutAccounts", "googleAiTransferPerBot", "bot-blocked"),
+        ("signedOutAccounts", "googleAiTransferPerBot", "bot-unclear"),
+    ] {
+        let states = fixture["snapshots"][snapshot][map].as_object_mut();
+        let removed = states.and_then(|states| states.remove(id));
+        assert!(removed.is_some(), "{snapshot} {id}");
+    }
+    for (name, snapshot) in fixture["snapshots"].as_object().expect("snapshots") {
         serde_json::from_value::<ConnectorsSnapshot>(snapshot.clone())
             .unwrap_or_else(|error| panic!("{name}: {error}"));
     }

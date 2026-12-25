@@ -16,6 +16,9 @@ use super::channels::Refusal;
 use super::web_watch;
 use crate::bot::HostBots;
 
+/// Where the person changes the rules, in the app.
+pub(super) const RULE_SETTINGS: &str = "/settings/bots-channels#proactive-briefings";
+
 /// What [normalized] checks, before an id is given.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Draft {
@@ -233,6 +236,7 @@ pub(super) fn signal(text: &str, rules: &[ProactiveWatchRule]) -> Option<Signal>
             watch: general.is_none().then(|| ProactiveItemWatch {
                 rule_id: rule.id.clone(),
                 kind: ProactiveWatchKind::Keyword,
+                settings_deep_link: Some(RULE_SETTINGS.to_owned()),
             }),
         }),
     }

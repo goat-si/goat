@@ -26,6 +26,7 @@ pub(crate) struct Springs {
     /// What is left of a turn that was cut short, on its way back to the front.
     pub(crate) rest_yaw: Spring,
     pub(crate) rest_pitch: Spring,
+    pub(crate) rise: Spring,
 }
 
 impl Springs {
@@ -48,11 +49,12 @@ impl Springs {
             drag_pitch: Spring::new(springs.drag_pitch, DEGREES),
             rest_yaw: Spring::new(springs.drag_yaw, DEGREES),
             rest_pitch: Spring::new(springs.drag_pitch, DEGREES),
+            rise: Spring::new(springs.gaze_pitch, UNITS),
         }
     }
 
     /// Everything but the turn a drag holds.
-    pub(crate) fn body(&mut self) -> [&mut Spring; 14] {
+    pub(crate) fn body(&mut self) -> [&mut Spring; 15] {
         [
             &mut self.gaze_yaw,
             &mut self.gaze_pitch,
@@ -68,6 +70,7 @@ impl Springs {
             &mut self.ear_right,
             &mut self.rest_yaw,
             &mut self.rest_pitch,
+            &mut self.rise,
         ]
     }
 

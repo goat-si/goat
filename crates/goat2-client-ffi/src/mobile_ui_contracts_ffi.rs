@@ -392,7 +392,6 @@ pub fn all_mobile_theme_palettes() -> Vec<FfiMobileThemePaletteTokens> {
 }
 
 /// Computes the WCAG 2.2 relative luminance contrast ratio between two opaque `#RRGGBB` colors.
-#[uniffi::export]
 pub fn wcag_contrast_ratio_hex(foreground_hex: String, background_hex: String) -> Option<f64> {
     std::panic::catch_unwind(AssertUnwindSafe(|| {
         core::wcag_contrast_ratio(&foreground_hex, &background_hex)

@@ -21,10 +21,12 @@ public struct ThreadGroupReadPlan: Sendable, Equatable {
 
 /// Reading from Priority and from a sheet. A tap notes every sequence before the first call goes out.
 extension ThreadsViewModel {
-    /// A read call, and the row that comes back when it fails.
+    /// A read call, and the row that comes back when it fails. Without a row, each thread that fails is its own.
     struct NotedRead {
-        let rowID: String
+        let rowID: String?
         let request: ThreadReadRequest
+
+        func rows(failing threadIDs: [String]?) -> [String] { rowID.map { [$0] } ?? threadIDs ?? request.threadIDs }
     }
 
     /// Clear read threads: release the plan's rows, then mark its rows read.
@@ -86,7 +88,7 @@ extension ThreadsViewModel {
 
     // MARK: - Noting
 
-    /// One call for each thread, up to the card on screen.
+    /// Reads each thread up to the card on screen, with one call for many threads where the host takes that.
     func noteReads(of ids: [String], sequences: [String: UInt64], rowID: String? = nil, targets: [String: ThreadReadTarget] = [:],
                    client: any GoatCoreClientProtocol) -> [NotedRead] {
         guard !ids.isEmpty else { return [] }
@@ -100,7 +102,7 @@ extension ThreadsViewModel {
         } else {
             requests = []
         }
-        return requests.map { NotedRead(rowID: rowID ?? $0.threadIDs.first ?? "", request: $0) }
+        return requests.map { NotedRead(rowID: rowID, request: $0) }
     }
 
     /// One call for each group a host counted, and one for each thread that these do not cover.
@@ -128,17 +130,19 @@ extension ThreadsViewModel {
         var isAnyRead = false, isHalted = false
         for read in reads {
             if isHalted {
-                failed.insert(read.rowID)
+                failed.formUnion(read.rows(failing: nil))
                 continue
             }
             do {
                 try await read.request.send(visitedAt)
                 isAnyRead = true
             } catch {
-                failed.insert(read.rowID)
-                let message = GoatCoreError.userFacingMessage(for: error, fallback: ThreadOrganizeCopy.tryAgain)
+                let partial = error as? ThreadReadsFailure, cause = partial?.cause ?? error
+                failed.formUnion(read.rows(failing: partial?.threadIDs))
+                if let partial, partial.threadIDs.count < read.request.threadIDs.count { isAnyRead = true }
+                let message = GoatCoreError.userFacingMessage(for: cause, fallback: ThreadOrganizeCopy.tryAgain)
                 alert = ThreadsAlert(title: GoatL10n.sourceText("Mark thread as read"), message: message)
-                isHalted = GoatCoreError.isTransportBackpressure(error)
+                isHalted = GoatCoreError.isTransportBackpressure(cause)
             }
         }
         if isAnyRead {

@@ -73,4 +73,8 @@ pub enum ProactiveWatchKind {
 pub struct ProactiveItemWatch {
     pub rule_id: String,
     pub kind: ProactiveWatchKind,
+    /// The settings page of the app where a person changes the rule (`/settings/bots-channels#proactive-briefings`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub settings_deep_link: Option<String>,
 }

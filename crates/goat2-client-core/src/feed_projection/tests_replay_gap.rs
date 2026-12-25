@@ -148,6 +148,7 @@ fn replay_backfill_store_round_trips_real_contract_frames_without_blanking() {
         native_agents: Vec::new(),
         native_agents_truncated: 0,
         native_agents_from: None,
+        last_settled_turn_id: None,
         inherited_history: None,
         folded_turns: Vec::new(),
         replay_gap: Some(ReplayGap {

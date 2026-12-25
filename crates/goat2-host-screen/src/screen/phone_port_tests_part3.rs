@@ -284,6 +284,7 @@ async fn sim14_supervisor_resume_phone_and_device_unblock_targets() {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     let obs_a = phone_engine
@@ -384,6 +385,7 @@ async fn engine_pause_surfaces_soft_pause_in_describe_and_blocks_claim_control()
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     // Pause directly through the engine pause path (DeviceService not involved).
@@ -600,6 +602,7 @@ async fn and01_avd_alias_bind_and_phy02_readonly_describe_locks() {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     // 1. Unique Android emulator AVD name "goat-dev" resolves to "emulator-5554".
@@ -763,6 +766,7 @@ async fn h3_09_observe_clears_taint_before_image_too_large_error() {
                 deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
                 secret_requests: None,
                 cursor_batch_hook: None,
+                upload_roots: Default::default(),
             },
             PhoneMethod::PhoneObserve,
             json!({ "screenshot": true }),

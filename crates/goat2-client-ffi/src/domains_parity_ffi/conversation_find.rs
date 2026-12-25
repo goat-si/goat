@@ -247,6 +247,76 @@ impl ConversationFindHandle {
         self.with_engine(|engine| Ok(engine.cancel_find_in_thread()))
     }
 
+    /// Extracts a bounded snippet with UTF-16 highlight spans around the first match.
+    pub fn extract_snippet_json(
+        &self,
+        text: String,
+        query: String,
+        radius_utf16: i32,
+    ) -> Result<String, FfiConversationFindError> {
+        encode_envelope(extract_snippet_with_highlights(&text, &query, radius_utf16))
+    }
+
+    /// Returns all non-overlapping UTF-16 highlight spans of `query` in `text`.
+    pub fn find_utf16_highlights_json(
+        &self,
+        text: String,
+        query: String,
+    ) -> Result<String, FfiConversationFindError> {
+        encode_envelope(find_utf16_highlight_spans(&text, &query))
+    }
+
+    /// Parses fractional or standard RFC 3339 / ISO-8601 timestamp into signed epoch milliseconds.
+    pub fn parse_iso8601_timestamp_ms(&self, iso: String) -> Option<i64> {
+        core_parse_iso8601_timestamp_ms(&iso)
+    }
+
+    /// Normalizes NewTask draft text, provider/model/effort options, and sticky-model fallback.
+    /// Input: `VersionedEnvelope<NewTaskDraftNormalizeInput>`.
+    /// Output: `VersionedEnvelope<NewTaskDraftNormalized>`.
+    pub fn normalize_new_task_draft_json(
+        &self,
+        draft_envelope_json: String,
+    ) -> Result<String, FfiConversationFindError> {
+        let input: NewTaskDraftNormalizeInput = decode_envelope(&draft_envelope_json)?;
+        encode_envelope(normalize_new_task_draft(&input))
+    }
+
+    /// Evaluates the NewTask composer send gate and visible block reason.
+    /// Input: `VersionedEnvelope<NewTaskSendGateInput>`.
+    /// Output: `VersionedEnvelope<NewTaskSendGate>`.
+    pub fn resolve_new_task_send_gate_json(
+        &self,
+        gate_envelope_json: String,
+    ) -> Result<String, FfiConversationFindError> {
+        let input: NewTaskSendGateInput = decode_envelope(&gate_envelope_json)?;
+        encode_envelope(resolve_new_task_send_gate(&input))
+    }
+
+    /// Projects multi-agent/subagent awareness badge, sheet rows, and background-work rollup.
+    /// Input: `VersionedEnvelope<AgentAwarenessRequestPayload>`.
+    /// Output: `VersionedEnvelope<AgentAwarenessRollup>`.
+    pub fn project_agent_awareness_json(
+        &self,
+        request_envelope_json: String,
+    ) -> Result<String, FfiConversationFindError> {
+        let req: AgentAwarenessRequestPayload = decode_envelope(&request_envelope_json)?;
+        let rollup = project_agent_awareness_rollup(
+            &req.environment_id,
+            &req.runs,
+            &req.agents,
+            &req.remote_host_envs,
+            &req.background_items,
+            &req.pr_watches,
+            req.active_thread_busy,
+            req.now_ms,
+        );
+        encode_envelope(rollup)
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl ConversationFindHandle {
     /// Returns the current `find_in_thread` state in `VersionedEnvelope<FindInThreadState>`.
     pub fn find_in_thread_state_json(&self) -> Result<String, FfiConversationFindError> {
         let state = self.with_engine(|engine| Ok(engine.find_in_thread_state()))?;
@@ -316,73 +386,6 @@ impl ConversationFindHandle {
     pub fn in_thread_snapshot_json(&self) -> Result<String, FfiConversationFindError> {
         let snap = self.with_engine(|engine| Ok(engine.in_thread_snapshot()))?;
         encode_envelope(snap)
-    }
-
-    /// Extracts a bounded snippet with UTF-16 highlight spans around the first match.
-    pub fn extract_snippet_json(
-        &self,
-        text: String,
-        query: String,
-        radius_utf16: i32,
-    ) -> Result<String, FfiConversationFindError> {
-        encode_envelope(extract_snippet_with_highlights(&text, &query, radius_utf16))
-    }
-
-    /// Returns all non-overlapping UTF-16 highlight spans of `query` in `text`.
-    pub fn find_utf16_highlights_json(
-        &self,
-        text: String,
-        query: String,
-    ) -> Result<String, FfiConversationFindError> {
-        encode_envelope(find_utf16_highlight_spans(&text, &query))
-    }
-
-    /// Parses fractional or standard RFC 3339 / ISO-8601 timestamp into signed epoch milliseconds.
-    pub fn parse_iso8601_timestamp_ms(&self, iso: String) -> Option<i64> {
-        core_parse_iso8601_timestamp_ms(&iso)
-    }
-
-    /// Normalizes NewTask draft text, provider/model/effort options, and sticky-model fallback.
-    /// Input: `VersionedEnvelope<NewTaskDraftNormalizeInput>`.
-    /// Output: `VersionedEnvelope<NewTaskDraftNormalized>`.
-    pub fn normalize_new_task_draft_json(
-        &self,
-        draft_envelope_json: String,
-    ) -> Result<String, FfiConversationFindError> {
-        let input: NewTaskDraftNormalizeInput = decode_envelope(&draft_envelope_json)?;
-        encode_envelope(normalize_new_task_draft(&input))
-    }
-
-    /// Evaluates the NewTask composer send gate and visible block reason.
-    /// Input: `VersionedEnvelope<NewTaskSendGateInput>`.
-    /// Output: `VersionedEnvelope<NewTaskSendGate>`.
-    pub fn resolve_new_task_send_gate_json(
-        &self,
-        gate_envelope_json: String,
-    ) -> Result<String, FfiConversationFindError> {
-        let input: NewTaskSendGateInput = decode_envelope(&gate_envelope_json)?;
-        encode_envelope(resolve_new_task_send_gate(&input))
-    }
-
-    /// Projects multi-agent/subagent awareness badge, sheet rows, and background-work rollup.
-    /// Input: `VersionedEnvelope<AgentAwarenessRequestPayload>`.
-    /// Output: `VersionedEnvelope<AgentAwarenessRollup>`.
-    pub fn project_agent_awareness_json(
-        &self,
-        request_envelope_json: String,
-    ) -> Result<String, FfiConversationFindError> {
-        let req: AgentAwarenessRequestPayload = decode_envelope(&request_envelope_json)?;
-        let rollup = project_agent_awareness_rollup(
-            &req.environment_id,
-            &req.runs,
-            &req.agents,
-            &req.remote_host_envs,
-            &req.background_items,
-            &req.pr_watches,
-            req.active_thread_busy,
-            req.now_ms,
-        );
-        encode_envelope(rollup)
     }
 }
 

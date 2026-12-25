@@ -2,6 +2,7 @@ import { playwright } from "@vitest/browser-playwright";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 import { exfilTrapCommands } from "./src/test/exfilTrapCommands.ts";
+import { stunListenerCommands } from "./src/test/stunListenerCommands.ts";
 import { LIFTED_OPTIMIZE_DEPS, webAlias } from "./vite-resolve.ts";
 
 // Vitest 5 applies process.env.VITEST_MAX_WORKERS after fileParallelism=false in resolveConfig(),
@@ -81,6 +82,7 @@ const COMPILED_UNIT_TESTS = [
   "src/usage/usage.test.tsx",
   "src/useComposerAttachmentUploads.transport.test.tsx",
   "src/worktree/SetupRefusalCard.test.tsx",
+  "src/slot-features/bot-inspector/BotOverviewTasks.test.tsx",
   "src/state/queries.test.tsx",
 ];
 
@@ -119,7 +121,7 @@ export default defineConfig({
           exclude: ["src/**/*.browser.test.{ts,tsx}", "src/**/*.perf.test.ts"],
           environment: "node",
           // Lets TipTap's deferred editor destroy finish before a jsdom file's environment is torn down.
-          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts", "./src/test/preloadWebLocale.ts", "./src/test/registerWebCatalogGroups.ts"],
+          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts", "./src/test/preloadWebLocale.ts", "./src/test/registerWebCatalogGroups.ts", "../../packages/shared/src/testing/markdownHtmlParser.setup.ts"],
         },
       },
       {
@@ -132,7 +134,7 @@ export default defineConfig({
           name: "unit-compiled",
           include: COMPILED_UNIT_TESTS,
           environment: "node",
-          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts", "./src/test/preloadWebLocale.ts", "./src/test/registerWebCatalogGroups.ts"],
+          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts", "./src/test/preloadWebLocale.ts", "./src/test/registerWebCatalogGroups.ts", "../../packages/shared/src/testing/markdownHtmlParser.setup.ts"],
         },
       },
       {
@@ -143,7 +145,7 @@ export default defineConfig({
           include: ["src/**/*.perf.test.ts"],
           environment: "node",
           fileParallelism: false,
-          setupFiles: ["./src/test/registerWebCatalogGroups.ts"],
+          setupFiles: ["./src/test/registerWebCatalogGroups.ts", "../../packages/shared/src/testing/markdownHtmlParser.setup.ts"],
           // The harness collects the setup's garbage (the store copies its card map per card frame) before each timed
           // step, so a collection owed by setup does not land inside the 16 ms budget.
           pool: "forks",
@@ -181,14 +183,14 @@ export default defineConfig({
           include: ["src/**/*.browser.test.{ts,tsx}"],
           exclude: ["src/**/*.performance.browser.test.tsx"],
           // One localStorage per test file: parallel files otherwise share the origin's and rehydrate each other's state.
-          setupFiles: ["./src/test/isolateBrowserStorage.ts", "./src/test/registerWebCatalogGroups.ts"],
+          setupFiles: ["./src/test/isolateBrowserStorage.ts", "./src/test/registerWebCatalogGroups.ts", "../../packages/shared/src/testing/markdownHtmlParser.setup.ts"],
           browser: {
             enabled: true,
             headless: true,
             provider: playwrightProvider,
             instances: [{ browser: "chromium" }],
-            // The document viewer's exfiltration proof listens on loopback from Node (src/test/exfilTrapCommands.ts).
-            commands: exfilTrapCommands,
+            // The exfiltration proofs listen on loopback from Node (src/test/exfilTrapCommands.ts, stunListenerCommands.ts).
+            commands: { ...exfilTrapCommands, ...stunListenerCommands },
           },
         },
       },
@@ -201,7 +203,7 @@ export default defineConfig({
           name: "browser-perf",
           include: ["src/**/*.performance.browser.test.tsx"],
           fileParallelism: false,
-          setupFiles: ["./src/test/isolateBrowserStorage.ts", "./src/test/registerWebCatalogGroups.ts"],
+          setupFiles: ["./src/test/isolateBrowserStorage.ts", "./src/test/registerWebCatalogGroups.ts", "../../packages/shared/src/testing/markdownHtmlParser.setup.ts"],
           browser: { enabled: true, headless: true, provider: playwrightProvider, instances: [{ browser: "chromium" }] },
         },
       },

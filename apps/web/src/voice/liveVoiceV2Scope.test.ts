@@ -16,7 +16,7 @@ import {
 import { FakeSocket } from "./voiceTestFakes.ts";
 import { rowIsInCurrentScope, sendLiveVoiceCorrection } from "./liveVoiceCorrection.ts";
 import { addLiveMarker, dispatchLiveTimeline, getLiveTimelineItems, liveTimelineNow, resetLiveTimeline, rolloverLiveTimeline } from "./liveVoiceTimeline.ts";
-import { evaluateLiveVoiceToolCall } from "./liveVoiceContext.ts";
+import { evaluateLiveVoiceToolCall } from "./liveVoiceTools.ts";
 import { readLiveVoiceThreadPreview, recentLiveVoiceTargets } from "./liveVoicePanelData.ts";
 import { liveBotSwitchTarget } from "./liveVoiceHeaderTarget.ts";
 import { liveTargetIsRemote } from "./liveVoiceV2Binding.ts";

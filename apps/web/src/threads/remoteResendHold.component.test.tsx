@@ -17,7 +17,8 @@ vi.mock("../surfaces.ts", async (importOriginal) => {
   return { ...actual, V1ComposerEditor: forwardRef<V1ComposerEditorHandle, React.ComponentProps<typeof actual.V1ComposerEditor>>((props, ref) => <actual.V1ComposerEditor {...props} ref={(value) => { editor = value; if (typeof ref === "function") ref(value); else if (ref) ref.current = value; }} />) };
 });
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
+import { DOCK_PANELS } from "../dock/deferredDockPanels.tsx";
 import { ThreadColumn } from "./ThreadMode.tsx";
 import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "../details/V1ThreadDetailsPopover.tsx";
 import { useWorktreeHandoffFeedback } from "./WorktreeHandoff.tsx";
@@ -32,6 +33,9 @@ import { hostProviderPort } from "../providers/hostProviderPort.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import { item as makeItem } from "../host/fakeHost.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+
+// Loaded ahead, as the idle page does (markdownPrewarm.ts).
+beforeAll(async () => { await Promise.all(DOCK_PANELS.map((part) => part.preload())); });
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

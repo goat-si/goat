@@ -669,6 +669,11 @@ pub(super) async fn connection(
                             Ok(taken) => { let (tx, tools) = (tx.clone(), app.options.orchestration.clone()); tokio::spawn(async move { send(&tx, thread_groups::serve(tools.as_deref(), taken).await) }); continue; }
                             Err(frame) => frame,
                         };
+                        // External job reads (external_jobs/1): from the job store and the cards, outside the command lock.
+                        let frame = match external_jobs::take_frame(frame) {
+                            Ok(read) => { let (tx, host, ui) = (tx.clone(), app.host.clone(), app.options.orchestration.clone()); tokio::spawn(async move { send(&tx, external_jobs::serve(&*host, ui.as_deref(), read).await) }); continue; }
+                            Err(frame) => frame,
+                        };
                         // Thread boards run outside the command lock. Scope new peer links to the phone.
                         let mut taken = Some(frame);
                         let Some(frame) = with_authority(&mut || remote_boards.route(taken.take()?, &app.host, &tx, &mut board_conn)) else { continue };
@@ -719,6 +724,7 @@ pub(super) async fn connection(
                             let conn_alive = conn_alive.clone();
                             let authority = phone.as_ref().map(phone::PhoneSession::authority);
                             let from_phone = phone.is_some();
+                            let job_ui = app.options.orchestration.clone();
                             // Removing the phone later has to find the answer it sent.
                             let answered_by = phone.as_ref().filter(|_| matches!(frame, ClientFrame::AnswerSecretRequest { .. })).and_then(phone::PhoneSession::plain_sender);
                             let machine_check_sender = matches!(frame, ClientFrame::MachineCheck { .. }).then(|| sealed_sender.clone());
@@ -730,6 +736,7 @@ pub(super) async fn connection(
                                     let execute = async {
                                         // B-08: Settings > Bots > API is answered here (keys never reach the command path).
                                         if matches!(frame, ClientFrame::BotApi { .. }) { Box::pin(crate::bot_api_ws::command(&*host, frame)).await }
+                                        else if external_jobs::is_action(&frame) { Box::pin(external_jobs::command(&*host, job_ui.as_deref(), external_jobs::From { conn_id, conn_alive, phone: from_phone }, frame)).await }
                                         else if let Some(sender) = machine_check_sender { crate::machine_check_ws::command(host.phones().as_deref(), &sender, frame) }
                                         else if refused_pick { Err(crate::api::command_error(crate::api::Reason::NotAllowed, "a saved item can only be chosen in GOAT on this computer or on your own phone")) }
                                         else if let Some(sender) = sealed_sender { Box::pin(host.sealed_secret_command(sender, frame)).await }

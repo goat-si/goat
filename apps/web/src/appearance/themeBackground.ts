@@ -60,7 +60,9 @@ async function displayUrl(url: string): Promise<string | null> {
     return image ? URL.createObjectURL(image) : null;
   }
   if (!HOST_URL.test(url)) return null;
-  return isHostedWeb() ? fetchHostedAssetBlobUrl(url) : hostHttpBase() + url;
+  if (isHostedWeb()) return fetchHostedAssetBlobUrl(url);
+  const base = hostHttpBase();
+  return base === null ? null : base + url;
 }
 
 /** Shows the theme's image, or none. The last call wins, and an image that does not load leaves the plain canvas. */

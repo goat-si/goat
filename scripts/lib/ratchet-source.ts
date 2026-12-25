@@ -324,7 +324,8 @@ export const PLACEHOLDER = /\b(?:(?:not|isn['\u2019]t|aren['\u2019]t) available 
  * The one home of the refusal texts for options GOAT 2 accepts but has not shipped (`goat2_host_ports::unshipped`).
  * Its texts are written once, as `Self::<Variant> => "..."` match arms, and are not counted there; every
  * `Unshipped::<Variant>` use in production Rust counts instead, so moving a refusal into the enum keeps its count
- * (docs/design/devlog/2026-12-10-unshipped-refusals.md). Any other literal in the home still counts.
+ * (docs/design/devlog/2026-12-10-unshipped-refusals.md). Any other literal in the home still counts. The file is gone
+ * since its last option left (P2-09); the rule stays for an option that brings it back.
  */
 export const UNSHIPPED_HOME = "crates/goat2-host-ports/src/unshipped.rs";
 const UNSHIPPED_ARM = /\bSelf::[A-Z]\w*\s*=>\s*\{?\s*"[^"]*$/u;

@@ -138,7 +138,7 @@ describe("BotOverviewComputers", () => {
     expect([...host.querySelectorAll("[data-computer-status]")].map((el) => el.textContent)).toEqual(["온라인", "오프라인"]);
     const manage = host.querySelector("button[data-computers-manage]");
     expect(manage?.textContent).toBe("관리");
-    expect(manage?.getAttribute("aria-label")).toBe("머신 관리");
+    expect(manage?.getAttribute("aria-label")).toBe("기기 관리");
   });
 });
 

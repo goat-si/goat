@@ -3380,6 +3380,7 @@ mod deleted_thread {
                 cwd: cwd.into(),
             },
             follow_up_mode: c::FollowUpMode::Steer,
+            google_workspace_connectors: None,
         }
     }
 

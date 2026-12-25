@@ -56,7 +56,7 @@ mod live_view;
 #[path = "phone_live_voice.rs"]
 mod live_voice;
 #[path = "phone_policy.rs"]
-mod policy;
+pub(in crate::ws) mod policy;
 #[path = "phone_roster.rs"]
 pub(crate) mod roster;
 pub use roster::{ModelChange as HubBotModelChange, relay_hub_bot_model};

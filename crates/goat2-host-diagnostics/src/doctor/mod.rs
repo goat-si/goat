@@ -5,6 +5,8 @@
 use serde::{Deserialize, Serialize};
 
 pub mod data_dir;
+pub mod hook_footprint;
+pub mod prompt_audit;
 
 /// How a check ended, best to worst.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -26,10 +28,21 @@ pub enum Area {
     Databases,
     Providers,
     Machine,
+    /// `goat2 doctor prompt-audit` ([prompt_audit]).
+    Prompt,
+    /// `goat2 doctor hook-footprint` ([hook_footprint]).
+    Hooks,
 }
 
 impl Area {
-    const ALL: [Self; 4] = [Self::Host, Self::Databases, Self::Providers, Self::Machine];
+    const ALL: [Self; 6] = [
+        Self::Host,
+        Self::Databases,
+        Self::Providers,
+        Self::Machine,
+        Self::Prompt,
+        Self::Hooks,
+    ];
 
     fn title(self) -> &'static str {
         match self {
@@ -37,6 +50,8 @@ impl Area {
             Self::Databases => "Databases",
             Self::Providers => "Providers",
             Self::Machine => "This machine",
+            Self::Prompt => "What a session starts with",
+            Self::Hooks => "Hooks",
         }
     }
 }

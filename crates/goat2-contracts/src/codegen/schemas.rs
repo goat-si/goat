@@ -135,6 +135,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ThreadReplyOutcome>(&mut files, "ThreadReplyOutcome");
     schema_file::<ThreadRepliesSnapshot>(&mut files, "ThreadRepliesSnapshot");
     schema_file::<ThreadRepliesInbox>(&mut files, "ThreadRepliesInbox");
+    schema_file::<ExternalJob>(&mut files, "ExternalJob");
+    schema_file::<ExternalJobListPage>(&mut files, "ExternalJobListPage");
+    schema_file::<ExternalJobDetail>(&mut files, "ExternalJobDetail");
+    schema_file::<ExternalJobActionResult>(&mut files, "ExternalJobActionResult");
+    schema_file::<OriginClient>(&mut files, "OriginClient");
     schema_file::<ThreadGroup>(&mut files, "ThreadGroup");
     schema_file::<ThreadGroupCreateInput>(&mut files, "ThreadGroupCreateInput");
     schema_file::<ThreadGroupListInput>(&mut files, "ThreadGroupListInput");
@@ -514,6 +519,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ConnectorApprovalDecisionRequest>(&mut files, "ConnectorApprovalDecisionRequest");
     schema_file::<ConnectorToolTierUpdateRequest>(&mut files, "ConnectorToolTierUpdateRequest");
     schema_file::<ConnectorDefaultWriteTierRequest>(&mut files, "ConnectorDefaultWriteTierRequest");
+    schema_file::<GoogleAiTransferPolicyState>(&mut files, "GoogleAiTransferPolicyState");
+    schema_file::<GoogleAiTransferConsentRequest>(&mut files, "GoogleAiTransferConsentRequest");
+    schema_file::<GoogleAiTransferPaidKeyRequest>(&mut files, "GoogleAiTransferPaidKeyRequest");
     schema_file::<BotReadOnlyAllowRecord>(&mut files, "BotReadOnlyAllowRecord");
     schema_file::<ApprovalOrigin>(&mut files, "ApprovalOrigin");
     schema_file::<BoardEvent>(&mut files, "BoardEvent");

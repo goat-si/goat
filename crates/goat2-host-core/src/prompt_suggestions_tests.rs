@@ -109,6 +109,7 @@ fn create(host: &Host, id: &ThreadId) {
             },
             follow_up_mode: FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         },
     )
     .unwrap();
@@ -720,6 +721,77 @@ async fn fallback_redacts_boundary_spanning_bearer_secrets_in_prior_turns_before
     assert!(
         !prompt.contains(opaque_answer),
         "prior answer Bearer secret leaked into prompt: {prompt}"
+    );
+    host.shutdown().await;
+}
+
+/// The background model gets nothing of a chat holding Google Workspace data it may not receive:
+/// no suggestion, no title, no pull request text and no review of a connector call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_background_model_never_sees_workspace_data_without_consent() {
+    use goat2_host_ports::connectors::auto_review::AutoReviewRequest;
+    let (host, fake, _dir) = open().await;
+    fake.set_text_answer(
+        Some(Ok(json!({"suggestion": "Run the tests"}))),
+        Duration::ZERO,
+    );
+    let marked = ThreadId::new("thr-google");
+    let plain = ThreadId::new("thr-plain");
+    create(&host, &marked);
+    create(&host, &plain);
+    host.note_workspace_data(&marked, &["gmail".to_owned()].into())
+        .unwrap();
+    let mark = host.tracked_tasks();
+    run(&host, &marked, 1, "user", "completed");
+    assert!(host.tracked_tasks() > mark, "the fallback started");
+    settled(&host, mark).await;
+    assert_eq!(host.prompt_suggestion(&marked), None);
+    assert_eq!(crate::git_text::thread_context(&host, &marked).await, None);
+    let _ = host.regenerate_thread_title(&marked).await;
+    let ended = async {
+        while host
+            .store()
+            .card(&marked)
+            .unwrap()
+            .last_title_regeneration
+            .is_none()
+        {
+            // discipline-allow: test-fixed-sleep bounded poll (10 s) for the title job to end
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), ended)
+        .await
+        .expect("the title job ended");
+    let classifier = host
+        .inner
+        .mcp
+        .connectors()
+        .unwrap()
+        .auto_review_classifier()
+        .expect("installed by the host");
+    let call = |thread: &ThreadId, connector: &str| AutoReviewRequest {
+        thread_id: thread.to_string(),
+        connector_id: connector.into(),
+        account_id: "work".into(),
+        tool_name: "search".into(),
+        arguments: json!({"query": "private words"}),
+        bot_id: None,
+        action_class: "read".into(),
+    };
+    assert!(classifier.classify(call(&marked, "notion")).await.is_err());
+    // A clean chat calling a Google connector: its arguments are about that data.
+    assert!(classifier.classify(call(&plain, "gmail")).await.is_err());
+    assert_eq!(generate_calls(&fake), 0, "nothing reached the model");
+
+    // Control: the same chat without that data, and the same call to another connector.
+    assert!(classifier.classify(call(&plain, "notion")).await.is_ok());
+    run(&host, &plain, 2, "user", "completed");
+    assert!(shown(&host, &plain).await.is_some());
+    assert!(
+        crate::git_text::thread_context(&host, &plain)
+            .await
+            .is_some()
     );
     host.shutdown().await;
 }

@@ -102,7 +102,7 @@ describe("RailHostPressureWarning", () => {
     setWebLocaleForTest("ko");
     await loadWebLocale("ko");
     expect(await warningTitle([machine("here", "Studio", "critical", "ok"), machine("mini", "Mini", "ok", "critical")])).toBe(
-      "머신 2대를 확인해야 해요",
+      "기기 2대를 확인해야 해요",
     );
     act(() => root?.unmount());
     setWebLocaleForTest("en");

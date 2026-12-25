@@ -1266,6 +1266,7 @@ pub fn fallback_thread_created_from_card(card: &ThreadCard) -> ThreadCreated {
         workspace: card.workspace.clone(),
         client_request_id: None,
         request_hash: None,
+        google_workspace_connectors: None,
     }
 }
 

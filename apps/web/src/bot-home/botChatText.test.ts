@@ -33,6 +33,14 @@ describe("tableToTsv", () => {
 });
 
 describe("botAnswers", () => {
+  it("leaves out working notes and leaked directives", () => {
+    const at = "2026-12-25T02:54:00.000Z";
+    const said = (seq: number, text: string, phase?: string) =>
+      makeLine(seq, at, { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", "i-" + seq, at, { type: "assistant_message", messageId: "m-" + seq, text, streaming: false, ...(phase ? { phase } : {}) } as never) });
+    const leak = '::browser-complete{title="Checked browser availability only"}';
+    expect(botAnswers([said(1, leak, "commentary"), said(2, "Looking.", "commentary"), said(3, leak), said(4, "It is free.")]).map((a) => a.text)).toEqual(["It is free."]);
+  });
+
   const done = (seq: number, id: string, messageId: string, text: string, streaming = false) =>
     makeLine(seq, "2026-11-30T00:00:0" + seq + ".000Z", { type: "item.completed", runId: "r", engineLocator: null, item: makeItem("t", "r", id, "2026-11-30T00:00:00.000Z", { type: "assistant_message", messageId, text, streaming }) });
 

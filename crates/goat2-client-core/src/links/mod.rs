@@ -29,9 +29,9 @@ mod tests;
 pub use approval_qr::{
     ApprovalQrScan, ApprovalQrTarget, ApprovalTranscriptError, MESH_JOIN_QR_MAX_PARSE_TTL_SEC,
     MeshJoinApproveV1, MeshJoinQrPayload, TEMP_WEB_ALLOWED_ORIGINS, TEMP_WEB_QR_MAX_PARSE_TTL_SEC,
-    TEMP_WEB_SESSION_SCOPE, TempWebGrantV1, TempWebQrPayload, classify_approval_qr,
-    mesh_join_approve_v1_transcript, phone_bind_pair_v1_transcript,
-    phone_bind_session_v1_transcript, temp_web_grant_v1_transcript,
+    TEMP_WEB_SESSION_SCOPE, TempWebGrantV1, TempWebQrPayload, check_temp_web_origin,
+    classify_approval_qr, is_blocked_approval_link, mesh_join_approve_v1_transcript,
+    phone_bind_pair_v1_transcript, phone_bind_session_v1_transcript, temp_web_grant_v1_transcript,
 };
 pub use buffer::{ColdStartLinkBuffer, MAX_BUFFERED_LINKS};
 pub use parser::{

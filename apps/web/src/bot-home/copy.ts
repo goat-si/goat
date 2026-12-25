@@ -114,6 +114,7 @@ function buildBotHomeCopy(locale: WebLocale) {
     routinesError: t("botHome.routinesError", undefined, locale),
     routinesRetry: t("botHome.routinesRetry", undefined, locale),
     routinesShowMore: t("botHome.routinesShowMore", undefined, locale),
+    routinesCompleted: t("botHome.routinesCompleted", undefined, locale),
     routinesShowLess: t("botHome.routinesShowLess", undefined, locale),
     routineSwitchLabel: t("botHome.routineSwitchLabel", undefined, locale),
     routinePaused: t("botHome.routinePaused", undefined, locale),

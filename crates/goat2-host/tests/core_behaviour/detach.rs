@@ -284,6 +284,7 @@ async fn a_detach_waiting_for_its_thread_leaves_the_launchers_fence_free() {
         &lane,
         goat2_host::core::actor::Msg::Stop {
             hold: false,
+            fence: None,
             reply: None
         }
     ));

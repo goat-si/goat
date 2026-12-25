@@ -320,6 +320,10 @@
       "types": "./src/shared/keybindingShortcut.ts",
       "import": "./src/shared/keybindingShortcut.ts"
     },
+    "./read-marks": {
+      "types": "./src/readMarks.ts",
+      "import": "./src/readMarks.ts"
+    },
     "./thread-list-section": {
       "types": "./src/shared/threadListSection.ts",
       "import": "./src/shared/threadListSection.ts"
@@ -327,6 +331,10 @@
     "./html-render": {
       "types": "./src/shared/htmlRender.ts",
       "import": "./src/shared/htmlRender.ts"
+    },
+    "./sandbox-lockdown": {
+      "types": "./src/sandboxLockdown.ts",
+      "import": "./src/sandboxLockdown.ts"
     },
     "./doc-viewer-sandbox": {
       "types": "./src/docViewerSandbox.ts",
@@ -383,6 +391,10 @@
     "./inline-mark-text": {
       "types": "./src/shared/inlineMarkText.ts",
       "import": "./src/shared/inlineMarkText.ts"
+    },
+    "./leaf-directives": {
+      "types": "./src/leafDirectives.ts",
+      "import": "./src/leafDirectives.ts"
     },
     "./goat-bot-preview-text": {
       "types": "./src/shared/goatBotPreviewText.ts",

@@ -90,3 +90,15 @@ mod backoff_tests {
         );
     }
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(
+        dir.path(),
+        "scheduled-tasks.sqlite",
+        |dir| {
+            crate::scheduled_tasks::store::ScheduleStore::open(dir).unwrap();
+        },
+    );
+}

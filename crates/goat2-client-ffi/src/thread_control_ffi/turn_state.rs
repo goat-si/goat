@@ -496,7 +496,6 @@ impl From<TurnControlState> for FfiTurnControlState {
 }
 
 /// The state of an unfinished Stop, from this device or another one. None when there is none.
-#[uniffi::export]
 pub fn resolve_run_stop(
     input: FfiRunStopInput,
 ) -> Result<Option<FfiRunStopState>, FfiThreadControlError> {
@@ -521,7 +520,6 @@ pub fn force_stop_supported(
 
 /// None when a message can be steered into the running turn. A queued message also needs
 /// has_model_override to be false.
-#[uniffi::export]
 pub fn steer_block_reason(
     input: FfiSteerInput,
 ) -> Result<Option<FfiSteerBlockReason>, FfiThreadControlError> {
@@ -529,7 +527,6 @@ pub fn steer_block_reason(
 }
 
 /// The mode for the next message of a thread or a bot chat.
-#[uniffi::export]
 pub fn resolve_follow_up_mode(
     input: FfiFollowUpModeInput,
 ) -> Result<FfiFollowUpDecision, FfiThreadControlError> {
@@ -538,7 +535,6 @@ pub fn resolve_follow_up_mode(
 
 /// Words a ThreadCard.providerWait object. None for null, for a state a newer host added, and for
 /// silence that item_running or last_activity_at_ms contradicts.
-#[uniffi::export]
 pub fn present_provider_wait(
     wait_json: String,
     item_running: bool,
@@ -553,7 +549,6 @@ pub fn present_provider_wait(
 
 /// Label of the live row while the provider starts and its turn shows nothing yet, such as
 /// Starting Codex. display_name is the instance's name, used for agents from the ACP registry.
-#[uniffi::export]
 pub fn provider_starting_label(
     driver: Option<String>,
     display_name: Option<String>,

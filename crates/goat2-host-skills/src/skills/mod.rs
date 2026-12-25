@@ -58,9 +58,10 @@ pub use self::budget::{
     format_first_turn_skill_index_with_budgets,
 };
 pub use self::instructions::{
-    DEFAULT_WORKSPACE_INSTRUCTION_FILES, InstructionLoadError, LoadedInstructionFile,
-    WORKSPACE_INSTRUCTION_MAX_BYTES, discover_workspace_instruction_files,
-    read_workspace_instruction_file,
+    DEFAULT_WORKSPACE_INSTRUCTION_FILES, InstructionHead, InstructionLoadError,
+    LoadedInstructionFile, WORKSPACE_INSTRUCTION_CLIP_BYTES, WORKSPACE_INSTRUCTION_MAX_BYTES,
+    discover_workspace_instruction_files, read_workspace_instruction_file,
+    read_workspace_instruction_head,
 };
 pub use self::mentions::mentioned_skill_names;
 pub use self::prompt_paths::{
@@ -123,7 +124,7 @@ impl GlobalSkills {
     /// Calls `listener` after a skill of a root listed before was added, edited or removed on disk,
     /// once per burst of changes. It runs on the watcher's thread, so it should hand its work on.
     pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
-        self.catalog.listen(Arc::new(listener));
+        self.catalog.kept.listen(Arc::new(listener));
     }
 
     pub fn for_data_dir(data_dir: &Path) -> Self {

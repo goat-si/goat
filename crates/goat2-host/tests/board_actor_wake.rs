@@ -271,6 +271,12 @@ async fn launch(t: &T, me: &Caller, key: &str, notify: Option<bool>) -> ThreadId
         client_request_id: Some(key.into()),
         bot_work_kind: None,
         attachments: None,
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
     };
     let SurfaceResult::Ok { value, .. } = t.host.mcp().thread_launch(me, args).await else {
         panic!("launch refused")
@@ -627,6 +633,7 @@ async fn a_board_wake_starts_an_idle_member_and_never_releases_a_stop_hold() {
             req_id: "r-bw-stop".into(),
             client_request_id: "bw-stop".into(),
             thread_id: member.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -902,6 +909,7 @@ async fn a_held_board_wake_stays_automatic_and_held_across_a_restart() {
                     req_id: "r-bw-hr-stop".into(),
                     client_request_id: "bw-hr-stop".into(),
                     thread_id: member.clone(),
+                    expected_run_id: None,
                 })
                 .await
                 .unwrap();
@@ -986,6 +994,7 @@ async fn an_upgrade_with_many_historical_threads_creates_no_board_and_wakes_noth
                         engine: card.engine.clone(),
                         follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                         bot_work_kind: None,
+                        google_workspace_connectors: None,
                     };
                     store.create(id, created).unwrap();
                 }
@@ -1111,6 +1120,12 @@ async fn an_explicit_wake_that_cannot_be_kept_refuses_the_launch() {
         client_request_id: Some("bw-pin-fail-launch".into()),
         bot_work_kind: None,
         attachments: None,
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
     };
     match t.host.mcp().thread_launch(&me, args).await {
         SurfaceResult::Error { error } => assert!(error.retryable, "{error:?}"),
@@ -1644,6 +1659,7 @@ async fn a_stop_hold_keeps_board_wakes_held_in_one_row_per_board() {
         req_id: "stop".into(),
         client_request_id: "stop".into(),
         thread_id: member.clone(),
+        expected_run_id: None,
     };
     t.host.command(stop).await.unwrap();
     eventually("stopped and held", || {

@@ -168,14 +168,14 @@ final class Build29KoreanTextTests: XCTestCase {
 
     func testTheDefaultComputerHeadingInEveryLanguage() throws {
         let texts = try XCTUnwrap(Self.catalog()["source:Default computer"])
-        XCTAssertEqual(texts["ko"], "기본 컴퓨터")
+        XCTAssertEqual(texts["ko"], "기본 기기")
         XCTAssertEqual(Set(texts.values).count, 9)
         XCTAssertEqual(SettingsMachineCopy.defaultComputer, "Default computer")
     }
 
     func testAnotherComputerNeedsAFirstOne() {
         XCTAssertEqual(PairingCopy.title(for: .addServer, hasMachines: false, locale: Self.ko), "컴퓨터 연결")
-        XCTAssertEqual(PairingCopy.title(for: .addServer, hasMachines: true, locale: Self.ko), "다른 컴퓨터 연결")
+        XCTAssertEqual(PairingCopy.title(for: .addServer, hasMachines: true, locale: Self.ko), "다른 기기 연결")
         XCTAssertEqual(PairingCopy.title(for: .addServer, hasMachines: false, locale: Self.en), "Pair a computer")
         XCTAssertEqual(PairingCopy.title(for: .addServer, hasMachines: true, locale: Self.en), "Pair another computer")
         XCTAssertEqual(PairingCopy.title(for: .hub, hasMachines: false, locale: Self.ko), "컴퓨터 연결")

@@ -470,7 +470,6 @@ pub fn pen_sleep_export_state(owner: u64, handle_id: String) -> Result<String, P
     })
 }
 
-#[uniffi::export]
 pub fn pen_sleep_set_lease_duration(
     owner: u64,
     handle_id: String,
@@ -483,7 +482,6 @@ pub fn pen_sleep_set_lease_duration(
     })
 }
 
-#[uniffi::export]
 pub fn pen_sleep_release_lease(
     owner: u64,
     handle_id: String,
@@ -493,7 +491,6 @@ pub fn pen_sleep_release_lease(
 }
 
 /// Releases the unacknowledged leases of one pull (undo of a retired result). Returns how many.
-#[uniffi::export]
 pub fn pen_sleep_release_delivery(
     owner: u64,
     handle_id: String,
@@ -520,7 +517,6 @@ pub fn pen_sleep_pin_sender(
     })
 }
 
-#[uniffi::export]
 pub fn pen_sleep_set_require_auth(
     owner: u64,
     handle_id: String,
@@ -705,7 +701,6 @@ pub fn pen_sleep_pull_json(
 /// Acknowledges delivered digests (comma-separated) of this handle (blocking). Returns how many were sent.
 // discipline-allow: suppression-reason the export takes GoatPen ackSleepIngressRelayV2's arguments plus the owner
 #[allow(clippy::too_many_arguments)]
-#[uniffi::export]
 pub fn pen_sleep_ack(
     owner: u64,
     handle_id: String,
@@ -745,7 +740,6 @@ struct PostJson {
 }
 
 /// Posts a sealed envelope to the device's relay queue (blocking; cancelled when the owner closes).
-#[uniffi::export]
 pub fn pen_sleep_post_json(
     owner: u64,
     noise_key_b64: String,
@@ -779,7 +773,6 @@ pub fn pen_sleep_post_json(
 }
 
 /// Seals a v1 (unsigned) envelope to a 65-byte P-256 key.
-#[uniffi::export]
 pub fn pen_sleep_seal(
     recipient_pub_b64: String,
     plaintext_b64: String,
@@ -812,7 +805,6 @@ pub fn pen_sleep_seal_signed(
 }
 
 /// Stops a handle: zeroizes it and cancels its requests. False when the owner holds no such handle.
-#[uniffi::export]
 pub fn pen_sleep_stop(owner: u64, handle_id: String) -> Result<bool, PenSleepError> {
     guard(|| {
         let mut reg = registry()?;

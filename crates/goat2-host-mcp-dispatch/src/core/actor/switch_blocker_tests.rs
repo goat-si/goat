@@ -642,6 +642,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
         client_request_id: "cid-c-stop".into(),
         thread_id: thread_c.clone(),
         machine: None,
+        expected_run_id: None,
     })
     .await
     .unwrap();

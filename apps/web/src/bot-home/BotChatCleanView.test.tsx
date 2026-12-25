@@ -5,7 +5,8 @@
 import { act, createElement } from "react";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
+import { DOCK_PANELS } from "../dock/deferredDockPanels.tsx";
 import { writeFoldLongBotAnswers } from "../ui-state/botAnswerFold.ts";
 
 // jsdom has no layout, so the virtualized list draws every row (as BotChatPolish.test.tsx does).
@@ -38,6 +39,9 @@ import { ThreadColumn } from "../threads/ThreadMode.tsx";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
 import { botRow, connectedClient, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId, type BotChatTestTransport } from "./botChatTestHarness.tsx";
+
+// Loaded ahead, as the idle page does (markdownPrewarm.ts).
+beforeAll(async () => { await Promise.all(DOCK_PANELS.map((part) => part.preload())); });
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

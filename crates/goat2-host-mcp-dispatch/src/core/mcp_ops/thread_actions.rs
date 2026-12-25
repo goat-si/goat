@@ -1,7 +1,7 @@
 //! user.send, fork, merge back and organize: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
-use goat2_host_ports::unshipped::Unshipped;
+use goat2_host_ports::source_point::selected_run;
 
 impl McpSurface {
     /// The [McpHost::user_send] effect.
@@ -101,12 +101,9 @@ impl McpSurface {
         }
         // The coordinator asks the source actor only when that source is idle. If it is the
         // caller, this fence keeps its active run published, so that actor is never awaited.
-        let run_id = match args.source_point {
-            crate::api::MergeBackSourcePoint::LatestStable => None,
-            crate::api::MergeBackSourcePoint::Run { run_id } => Some(run_id),
-            crate::api::MergeBackSourcePoint::Checkpoint { .. } => {
-                return Unshipped::CheckpointFork.surface();
-            }
+        let run_id = match selected_run(args.source_point) {
+            Ok(run_id) => run_id,
+            Err(error) => return (*error).into(),
         };
         let worktree = fork_worktree_options(args.workspace);
         let command = crate::api::Command::ForkThread {
@@ -133,12 +130,9 @@ impl McpSurface {
         if let Err(error) = self.authorize_thread_merge_back(caller, &args).await {
             return error.into();
         }
-        let run_id = match args.source_point {
-            crate::api::MergeBackSourcePoint::LatestStable => None,
-            crate::api::MergeBackSourcePoint::Run { run_id } => Some(run_id),
-            crate::api::MergeBackSourcePoint::Checkpoint { .. } => {
-                return Unshipped::CheckpointMergeBack.surface();
-            }
+        let run_id = match selected_run(args.source_point) {
+            Ok(run_id) => run_id,
+            Err(error) => return (*error).into(),
         };
         let command = crate::api::Command::MergeBack {
             machine: None,

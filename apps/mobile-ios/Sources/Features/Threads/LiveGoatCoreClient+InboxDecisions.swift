@@ -44,6 +44,11 @@ extension LiveGoatCoreClient {
     }
 
     public func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
+        try await resolveDecision(decisionID: decisionID, action: action, queuesOffline: true)
+    }
+
+    /// Without `queuesOffline` an answer that cannot go out now is not sent later either.
+    func resolveDecision(decisionID: String, action: InboxDecisionAction, queuesOffline: Bool) async throws {
         let target = try await readyInboxRPCTarget(decisionID: decisionID)
         var outcome = action.providerDecision.rawValue
         if let kind = target.kind {
@@ -63,6 +68,7 @@ extension LiveGoatCoreClient {
         let clientRequestID = inboxAnswerKey(environmentID: target.environmentID, method: "resolve_request", payload: command)
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
         if try !hasInboxRoute(environmentID: target.environmentID, paramsJSON: paramsJSON) {
+            guard queuesOffline else { throw GoatCoreError.environmentOffline(environmentID: target.environmentID) }
             let offlineTarget = resolveOfflineApprovalOutboxTarget(for: target)
             if payload["machine"] == nil, let machine = offlineTarget.machineWire {
                 payload["machine"] = machine

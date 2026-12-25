@@ -1,0 +1,7 @@
+{
+  "alertBurst.dismiss": "Dismiss",
+  "alertBurst.mute": "Mute for 1 hour",
+  "alertBurst.muted": "{name} is muted until {time}. Requests that need you still reach you.",
+  "alertBurst.offer": "{name} sent {count} alerts in a minute.",
+  "alertBurst.unmute": "Unmute"
+}

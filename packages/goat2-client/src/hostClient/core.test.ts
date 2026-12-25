@@ -117,6 +117,27 @@ describe("desktop push and launch paging", () => {
     }
   });
 
+  it("leaves the threads of external jobs out of project pages only on a host that serves jobs", () => {
+    const { client, sent, deliver, transition } = setup();
+    const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
+    const cards = () => sent.filter((f) => f.type === "subscribe_cards").at(-1)! as { subId: string; projectPage?: object };
+    deliver({ type: "host_status", subId: statusId(), launchPages: true, externalJobs: true });
+    expect(cards().projectPage).toEqual({ kind: "initial", launchChildren: true, foldExternalJobs: true });
+    deliver({ type: "card_page", subId: cards().subId, pages: [{ projectId: "p", before: "c1", totalCount: 9, remaining: 5 }] });
+    deliver({ type: "cards_caught_up", subId: cards().subId, cardSeq: 1 });
+    void client.projectPages.next(client.projectPages.getSnapshot()[0]!);
+    expect(cards().projectPage).toMatchObject({ kind: "next", projectId: "p", foldExternalJobs: true });
+    // Every page is here, and the host still holds job threads: search and an opened thread ask it.
+    client.projectPages.replace([]);
+    expect(client.projectPages.partial).toBe(true);
+    void client.projectPages.search("billing");
+    expect(cards().projectPage).toEqual({ kind: "search", query: "billing" });
+    transition("closed");
+    transition("open");
+    deliver({ type: "host_status", subId: statusId(), launchPages: true });
+    expect(cards().projectPage).toEqual({ kind: "initial", launchChildren: true });
+  });
+
   it("opts into crossMachineLaunchChildren when advertised and falls back cleanly on bad_frame", () => {
     const { sent, deliver, transition } = setup();
     const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
@@ -316,6 +337,57 @@ describe("HostClientCore on its platform", () => {
     expect(t1Wakes).toHaveBeenCalledTimes(0);
   });
 
+  describe("tool output and text in one frame", () => {
+    const stream = (options: { raf?: boolean; hidden?: boolean }) => {
+      const world = setup(options);
+      world.client.watchThread("t1");
+      const { subId } = world.sent.find((f) => f.type === "subscribe_thread" && f.threadId === "t1") as { subId: string };
+      world.flushRaf();
+      const wakes = vi.fn();
+      world.client.subscribe(wakes);
+      const append = (itemId: string, streamKind: "command_output" | "assistant_text", text: string) =>
+        world.deliver({ type: "text_append", subId, threadId: "t1", itemId, offset: 0, text, streamKind });
+      const runBatch = () => {
+        const timer = world.timers.findLast((t) => t.ms === TOOL_OUTPUT_BATCH_MS && !t.cleared)!;
+        timer.cleared = true;
+        timer.run();
+      };
+      const batches = () => world.timers.filter((t) => t.ms === TOOL_OUTPUT_BATCH_MS && !t.cleared).length;
+      return { ...world, wakes, append, runBatch, batches };
+    };
+
+    it("wakes the listeners once when a batch comes due between two text deltas", () => {
+      const s = stream({ raf: true });
+      s.append("cmd1", "command_output", "out");
+      s.runBatch();
+      expect(s.wakes).not.toHaveBeenCalled();
+      s.append("m1", "assistant_text", "hi");
+      s.flushRaf();
+      expect(s.wakes).toHaveBeenCalledTimes(1);
+      expect(s.client.getSnapshot().state.toolOutput["t1"]?.["cmd1"]?.text).toBe("out");
+      expect(s.batches(), "nothing left to tell").toBe(0);
+      s.flushRaf();
+      expect(s.wakes).toHaveBeenCalledTimes(1);
+    });
+
+    it("tells them without a frame when the window hides after the batch came due", () => {
+      const s = stream({ raf: true });
+      s.append("cmd1", "command_output", "out");
+      s.runBatch();
+      s.runBatch();
+      expect(s.wakes).toHaveBeenCalledTimes(1);
+      s.flushRaf();
+      expect(s.wakes, "the late frame has nothing to add").toHaveBeenCalledTimes(1);
+    });
+
+    it("tells them at once in a hidden window", () => {
+      const s = stream({ raf: true, hidden: true });
+      s.append("cmd1", "command_output", "out");
+      s.runBatch();
+      expect(s.wakes).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("preserves firstSeen ordering when noteSteerSent runs while the first streaming delta is buffered", () => {
     const { client, sent, flushRaf, deliver } = setup({ raf: true });
     client.watchThread("t1");
@@ -388,7 +460,7 @@ describe("HostClientCore on its platform", () => {
     expect(client.getSnapshot().state.cards["c1"]?.title).toBe("Second");
   });
 
-  it("does not fire a redundant no-op rAF wake after toolOutputTimer already flushed and notified", () => {
+  it("wakes the listeners once when a tool output batch comes due while a frame is already asked for", () => {
     const { client, sent, timers, deliver, flushRaf } = setup({ raf: true });
     client.watchThread("t1");
     flushRaf();
@@ -403,11 +475,15 @@ describe("HostClientCore on its platform", () => {
     const toolTimer = timers.findLast((t) => t.ms === TOOL_OUTPUT_BATCH_MS && !t.cleared);
     expect(toolTimer).toBeDefined();
 
-    // Firing toolOutputTimer flushes both drafts and notifies once, clearing notifyScheduled.
+    // The batch comes due while a frame is already asked for: it joins that frame.
+    toolTimer!.cleared = true;
     toolTimer!.run();
-    expect(allWakes).toHaveBeenCalledTimes(1);
+    expect(allWakes).toHaveBeenCalledTimes(0);
 
-    // The already-queued rAF callback must now be a no-op (no duplicate wake).
+    // One wake delivers both drafts, and nothing is left to wake the listeners again.
+    flushRaf();
+    expect(allWakes).toHaveBeenCalledTimes(1);
+    for (const t of timers.filter((timer) => timer.ms === TOOL_OUTPUT_BATCH_MS && !timer.cleared)) t.run();
     flushRaf();
     expect(allWakes).toHaveBeenCalledTimes(1);
   });

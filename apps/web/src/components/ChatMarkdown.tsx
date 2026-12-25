@@ -172,7 +172,9 @@ import { resolveLinkTarget } from "../browser/browserLinkTarget";
 import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
 import { IssueLinkPreview, resolveIssuePreviewTarget } from "./issue/IssueLinkPreview";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
+import { loadMarkdownHtmlParser } from "@goat2/shared/markdownHtmlParser";
 import { createMarkdownRenderer } from "./chat/markdownRenderer";
+import { renderMarkdownWithParser, useMarkdownHtmlParserState } from "../timeline/markdownHtmlParserState";
 import {
   EMPTY_FINISHED_MARKDOWN_BLOCKS,
   splitStreamingMarkdownBlocks,
@@ -1883,6 +1885,8 @@ const PREWARM_MARKDOWN = [
 export async function prewarmChatMarkdown(): Promise<void> {
   const plugins = CHAT_MARKDOWN_REMARK_PLUGIN_SETS[getClientSettings().mathRenderingEnabled ? "mathBreaks" : "breaks"];
   markdownRenderer(plugins, CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS)(PREWARM_MARKDOWN);
+  // A chunk that did not load is asked for again by the first message that needs it.
+  await loadMarkdownHtmlParser().catch(() => undefined);
   const highlighter = await getSyntaxHighlighterPromise("typescript");
   highlighter.codeToHtml("const prewarm = 1;", { lang: "typescript", theme: resolveDiffThemeName("dark") });
 }
@@ -1902,7 +1906,8 @@ const MarkdownSource = memo(function MarkdownSource({
         components: CHAT_MARKDOWN_COMPONENTS,
         urlTransform: markdownUrlTransform,
       });
-  const element = render(text);
+  const parser = useMarkdownHtmlParserState();
+  const element = renderMarkdownWithParser(render, text, parser);
   // oxlint-disable-next-line goat/react-effect-budget -- Cache only after React commits the render.
   useEffect(() => {
     if (shared && cache) return render.retain(text, element);

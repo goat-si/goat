@@ -15,6 +15,7 @@
   "drawerView.handBackBrowserFailed": "Die Browser-Steuerung konnte nicht zurückgegeben werden.",
   "drawerView.invalidLocalPreview": "Die Desktop-App hat eine ungültige URL für die lokale Vorschau zurückgegeben.",
   "drawerView.jumpToLatest": "Zur neuesten Ausgabe",
+  "drawerView.linkOpenHint": "Zum Öffnen klicken",
   "drawerView.linksUnavailable": "In diesem Browser können keine Links geöffnet werden.",
   "drawerView.localPreviewDesktopOnly": "Die Vorschau lokaler Dateien ist in der GOAT-Desktop-App verfügbar.",
   "drawerView.moveCursorFailed": "Cursor konnte nicht bewegt werden",

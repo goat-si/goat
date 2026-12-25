@@ -10,7 +10,7 @@ import {
   type ScopedThreadRef,
 } from "@goat2/contracts";
 import { QuoteIcon } from "~/components/solar";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   captureAssistantTextSelection,
@@ -23,7 +23,7 @@ import {
   type SelectionActionPoint,
 } from "~/lib/selectionActions";
 import { Button } from "../ui/button";
-import { v1PortalRoot } from "../../popup/base-ui/portalRoot";
+import { v1PortalRoot } from "../../lib/base-ui/portalRoot";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 
 export function AssistantSelectionToolbar({
@@ -44,13 +44,14 @@ export function AssistantSelectionToolbar({
   const toolbarRef = useRef<HTMLButtonElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
 
-  useLayoutEffect(() => {
-    const toolbar = toolbarRef.current;
+  // Kept inside the window: measured when the button is attached, before the browser paints it.
+  const placeToolbar = (toolbar: HTMLButtonElement | null) => {
+    toolbarRef.current = toolbar;
     if (!toolbar || !selection) return;
     const rect = toolbar.getBoundingClientRect();
     toolbar.style.left = `${Math.max(8, Math.min(selection.position.x, window.innerWidth - rect.width - 8))}px`;
     toolbar.style.top = `${Math.max(8, Math.min(selection.position.y, window.innerHeight - rect.height - 8))}px`;
-  }, [selection]);
+  };
 
   useEffect(() => {
     if (!viewport) return;
@@ -206,7 +207,7 @@ export function AssistantSelectionToolbar({
   };
   return createPortal(
     <Button
-      ref={toolbarRef}
+      ref={placeToolbar}
       type="button"
       size="xs"
       variant="glass"

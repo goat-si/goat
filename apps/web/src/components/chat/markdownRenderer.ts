@@ -7,6 +7,7 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { type PluggableList, unified } from "unified";
 import { VFile } from "vfile";
+import { HTML_PARSER_MISSING } from "@goat2/shared/markdownPipeline";
 
 import { remarkParseWithoutUnusedSyntax } from "./markdownSyntaxGates";
 
@@ -54,6 +55,15 @@ function keepUnmounted(key: string, element: ReactElement) {
 /** What the cache holds for text nobody shows. */
 export function unmountedMarkdownForTest(): { readonly entries: number; readonly bytes: number } {
   return { entries: unmounted.size, bytes: unmountedBytes };
+}
+
+// Elements drawn before the HTML parser arrived (@goat2/shared/markdownHtmlParser): never cached, drawn again after it.
+const provisional = new WeakSet<ReactElement>();
+export const isProvisionalMarkdown = (element: ReactElement): boolean => provisional.has(element);
+/** Marks what stands in for a message until it can be drawn, so that retain never keeps it. */
+export function provisionalMarkdown(element: ReactElement): ReactElement {
+  provisional.add(element);
+  return element;
 }
 
 /** Renders markdown as react-markdown does, with one processor per plugin set. */
@@ -110,7 +120,7 @@ export function createMarkdownRenderer({
     const file = new VFile(text);
     const tree = processor.runSync(processor.parse(file), file) as Root;
     prepare(tree);
-    return toJsxRuntime(tree, {
+    const element = toJsxRuntime(tree, {
       Fragment,
       components,
       ignoreInvalidStyle: true,
@@ -119,11 +129,14 @@ export function createMarkdownRenderer({
       passKeys: true,
       passNode: true,
     });
+    if (file.data[HTML_PARSER_MISSING] === true) provisional.add(element);
+    return element;
   };
 
   return Object.assign(render, {
     /** Keeps the element of text while a component shows it. The returned function ends that. */
     retain(text: string, element: ReactElement): () => void {
+      if (provisional.has(element)) return () => undefined;
       const key = keyPrefix + text;
       let entry = mounted.get(key);
       if (!entry) {

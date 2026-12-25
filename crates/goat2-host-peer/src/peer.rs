@@ -50,6 +50,9 @@ pub const MESH_CAP_REMOTE_DIAGNOSTICS: &str = "remote_dispatch.diagnostics/1";
 /// that mode, stop or interrupt it, and takes an `InterruptThread` without `runId` (the active run).
 /// Owner directive 2026-12-09: control is open between trusted peers; a narrower role closes it.
 pub const MESH_CAP_REMOTE_STOP_ANY: &str = "remote_dispatch.stop_any/1";
+/// Peer reads `expectedRunId` on `stop_thread`. An older peer refuses the field, so a sender leaves it
+/// out there and the Stop ends whatever runs, as it always did.
+pub const MESH_CAP_STOP_FENCE: &str = "ui_thread_control.stop_fence/1";
 /// Peer serves `PeerRpcBody::QueueRead` and `QueueWrite`: `queue.*` and `queued_run.start` with
 /// `host`, for the thread's launcher or a full peer under the caller's runtime mode.
 pub const MESH_CAP_REMOTE_QUEUE: &str = "remote_dispatch.queue/1";
@@ -108,6 +111,8 @@ pub const MESH_CAP_UI_THREAD_ARTIFACTS: &str = "ui_thread_control.artifacts/1";
 pub const MESH_CAP_UI_ARTIFACT_LIBRARY: &str = "ui_thread_control.artifact_library/1";
 /// Peer accepts `mark_read`, thread commands, and Plan changes through [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_MARK_READ: &str = "ui_thread_control.mark_read/1";
+/// Peer accepts mark_read_many through [MESH_CAP_UI_THREAD_CONTROL].
+pub const MESH_CAP_UI_MARK_READ_MANY: &str = "ui_thread_control.mark_read_many/1";
 pub const MESH_CAP_UI_THREAD_COMMANDS: &str = "ui_thread_control.commands/1";
 pub const MESH_CAP_UI_THREAD_INTERACTION: &str = "ui_thread_control.interaction_mode/1";
 /// Peer accepts `delete_thread` and `archive_thread` through [MESH_CAP_UI_THREAD_CONTROL] from a full
@@ -457,6 +462,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_DECISIONS,
     MESH_CAP_REMOTE_DIAGNOSTICS,
     MESH_CAP_REMOTE_STOP_ANY,
+    MESH_CAP_STOP_FENCE,
     MESH_CAP_REMOTE_QUEUE,
     MESH_CAP_REMOTE_PROJECTS,
     MESH_CAP_REMOTE_DIFF,
@@ -479,6 +485,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_THREAD_ARTIFACTS,
     MESH_CAP_UI_ARTIFACT_LIBRARY,
     MESH_CAP_UI_MARK_READ,
+    MESH_CAP_UI_MARK_READ_MANY,
     MESH_CAP_UI_THREAD_COMMANDS,
     MESH_CAP_UI_THREAD_INTERACTION,
     MESH_CAP_UI_DELETE_ARCHIVE,

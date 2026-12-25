@@ -7,7 +7,6 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.DirectThreadGroupsUniFfi
 import si.goat.mobile.core.ffi.RustGroupPageFilter
 import si.goat.mobile.core.models.HostScopedThreadId
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
@@ -30,6 +29,7 @@ internal class LiveLaunchedThreads(
     private val actions: LiveGoatCoreClientActions,
 ) : LaunchedThreadsClient {
     private val held get() = runtime.frames.groupsAndJobs
+    private val singleReads = ThreadReadMarks(runtime, actions, ::sequenceOf)
     override val groupCounts get() = held.groupCounts
     override val externalJobs get() = held.jobs
     override val changedJobs get() = held.changedJobs
@@ -157,17 +157,7 @@ internal class LiveLaunchedThreads(
                 ThreadReadRequest(threads.keys.toList(), ownerId) { CoreActionResult.Unavailable(NOT_CONNECTED) }
             }
         }
-        return requests + plan.threads.filterKeys { it !in covered }.map { (id, shown) -> noteOne(id, shown) }
-    }
-
-    private fun noteOne(threadId: String, shown: Long): ThreadReadRequest {
-        val scoped = runtime.resolveScopedThreadId(threadId)
-        val sequence = if (shown > 0L) shown else sequenceOf(threadId)
-        // A guess would hide news that nobody saw, or do nothing.
-        if (sequence <= 0L) return ThreadReadRequest(listOf(threadId)) { CoreActionResult.Unavailable(NOT_LOADED) }
-        val (transport, machine) = runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
-        val params = JSONObject().put("threadId", scoped.threadId).put("seq", sequence).apply { machine?.let { put("machine", it) } }
-        return request(mapOf(threadId to sequence), null, transport, LiveGoatCoreClient.METHOD_MARK_READ, params)
+        return requests + singleReads.note(plan.threads.filterKeys { it !in covered })
     }
 
     /** [threads] are what the request covers, each with the sequence it is read up to. */

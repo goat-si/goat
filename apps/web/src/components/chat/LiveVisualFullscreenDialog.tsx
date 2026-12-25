@@ -24,10 +24,10 @@ import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { observeResize } from "~/lib/observeResize";
 import { useWebT } from "../../i18n/index.ts";
 import {
-  buildLiveVisualShellHtml,
   buildLiveVisualShellUrl,
   canLoadLiveVisualShellRoute,
 } from "~/lib/liveVisual/liveVisualShell";
+import { buildLiveVisualShellHtml } from "~/lib/liveVisual/liveVisualShellDocument";
 import type { LiveVisualFixRequest, LiveVisualFollowUpRequest } from "./LiveVisualFrame";
 
 const FAST_CHART_SIGNAL_HINT_RE = /\bchart\b|chart(?:\.umd)?(?:\.min)?\.js|chart\.js|goatviz/i;

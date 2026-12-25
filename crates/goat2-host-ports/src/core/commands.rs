@@ -256,6 +256,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::OffloadThread { .. }
         | Command::DeleteFinishedThreads { .. }
         | Command::MarkRead { .. }
+        | Command::MarkReadMany { .. }
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
         | Command::ClearSession { .. }
@@ -411,6 +412,12 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ScreenTabFavicon { .. }
         | Command::SubscribeThreadGroups { .. }
         | Command::OrchestrationChange { .. }
+        | Command::SubscribeExternalJobs { .. }
+        | Command::ExternalJobList { .. }
+        | Command::ExternalJobDetail { .. }
+        | Command::ExternalJobMarkRead { .. }
+        | Command::ExternalJobStopRunning { .. }
+        | Command::ExternalJobArchive { .. }
         | Command::CodexHooks { .. }
         | Command::SubscribeBoard { .. }
         | Command::UnsubscribeBoard { .. }
@@ -448,6 +455,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ListWebhookDeliveries { .. }
         | Command::TestWebhookTask { .. }
         | Command::ReplayWebhookDelivery { .. }
+        | Command::TestGateScript { .. }
+        | Command::PauseThreadAutomations { .. }
         | Command::RotateWebhookToken { .. }
         | Command::ListAppEventCatalog { .. }
         | Command::TestAppEventTask { .. }

@@ -4,7 +4,7 @@ import { openPaletteProject, startWorkspaceFocus, openArtifactInThreadPanel, use
 import { HintTooltip } from "../HintTooltip.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import { openThreadPatch } from "../notifications/openThreadPatch.ts";
+import { openThreadPatch, sourceThreadPatch } from "../notifications/openThreadPatch.ts";
 import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useShallow } from "zustand/react/shallow";
@@ -16,11 +16,11 @@ import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, 
 import { useClient, useHostContext, useHostSelector, useMachineInterest } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
-import { useBotChatSelection } from "../bot-home/BotChatTabs.tsx";
+import { useBotChatSelection } from "../bot-home/useBotChatSelection.tsx";
 import { runBotTabCommand } from "../ui-state/botTabCommands.ts";
 import { rememberBotChat } from "../bot-home/botChatTabs.ts";
 import { botNavigationIds, stepBotId } from "../ui-state/botNavigation.ts";
-import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
+import { addToRail, moveRailItem, panelKeyOf, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
 import { useResponsiveSidebar } from "../ui-state/useNarrowViewport.ts";
 import { NARROW_DESKTOP_QUERY } from "@goat2/client";
 import { bindUiHistory } from "../ui-state/history.ts";
@@ -34,7 +34,6 @@ import { BotSidebar } from "../bot-home/BotSidebar.tsx";
 import { rosterRows } from "../bot-home/pinnedBots.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { poolMainRows, usePoolMain, usePoolSelection } from "../bot-home/poolMainBot.ts";
-import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
 import type { InspectorTab, InspectorView } from "../feature-sdk/slots.ts";
 import { FeatureSlot } from "../feature-slots/FeatureSlot.tsx";
 import { DeferredMount } from "../bot-home/deferredMount.tsx";
@@ -82,7 +81,7 @@ import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx"
 import { ProactiveDot, useProactiveAttention } from "../bot-home/proactiveAttention.tsx";
 import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
 import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner, WorkspaceStatusBannerFallback } from "./workspaceParts.tsx";
-import { BotChatRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
+import { BotChatRoute, ConnectHubRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
 import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/helpDialogsStore.ts";
@@ -125,9 +124,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     return () => { stopLink(); stopShelf(); };
   }, [setUi]);
   // ratchet-allow react-effect-hooks -- Route source-thread requests to the owning machine.
-  useEffect(() => onOpenArtifactSourceThread((id, machine) => setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id })), [setUi]);
+  useEffect(() => onOpenArtifactSourceThread((id, machine) => setUi(sourceThreadPatch(id, machine))), [setUi]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
-  useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id }); }), [setUi]);
+  useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi(sourceThreadPatch(id, machine)); }), [setUi]);
   // Media Studio: "Open in Studio" / Edit / Reuse from a chat card or the right panel switches to the Media page.
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Media-Studio requests for the app's lifetime.
   useEffect(() => onOpenMediaStudio(() => setUi({ mode: "media" })), [setUi]);
@@ -555,7 +554,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           onSelectBot={() => {
             if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
           }}
-          connectHub={<HostConnectHub
+          connectHub={<ConnectHubRoute
             onOpenComputers={() => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} })}
             onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: {} })} />}
         />,
@@ -615,6 +614,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               onOpenMemory: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {} }),
               // The chat is inert behind a sheet: its name opens one frame after the sheet closes.
               onRenameChat: chatTabs && (() => { closeRightPanelOverlay(); requestAnimationFrame(() => runBotTabCommand("rename")); }),
+              onExportChat: chatTabs && (() => { runBotTabCommand("export"); }),
               onEdit: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: bot.card?.machine ? { botId: bot.botId, scopeMachine: bot.card.machine.nodeId } : { botId: bot.botId } }),
               onOpenMachines: () => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} }),
               onOpenRoutines: () => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId }),
@@ -716,11 +716,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       bots={paletteBots}
       cwd={activePaletteCwd}
       activeThreadId={activePaletteThreadId}
-      isNewChatOpen={() => { const current = shortcutStateRef.current().ui; return current.mode === "threads" && current.threadId === null; }}
+      isNewChatOpen={() => { const current = shortcutStateRef.current().ui; return current.mode === "threads" && current.threadId === null && !current.externalJobId; }}
       onToggleRightPanel={() => {
         const current = shortcutStateRef.current().ui;
         if (current.mode === "threads") {
-          toggleThreadRightPanel(current.threadId);
+          toggleThreadRightPanel(panelKeyOf(current));
         } else {
           toggleBotRightPanel();
         }

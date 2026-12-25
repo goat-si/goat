@@ -1,5 +1,6 @@
 {
   "automations.action.enableAria": "Включить: {title}",
+  "automations.action.pauseAll": "Приостановить все",
   "automations.action.pauseAria": "Приостановить: {title}",
   "automations.action.runNowAria": "Запустить сейчас: {title}",
   "automations.cadence.everyDay": "Каждый день",

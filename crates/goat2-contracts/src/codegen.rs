@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 472] = [
+pub const ROOTS: [&str; 480] = [
     "ThreadCleanupTarget",
     "ThreadCleanupState",
     "ThreadCleanupReason",
@@ -107,6 +107,11 @@ pub const ROOTS: [&str; 472] = [
     "ThreadReplyOutcome",
     "ThreadRepliesSnapshot",
     "ThreadRepliesInbox",
+    "ExternalJob",
+    "ExternalJobListPage",
+    "ExternalJobDetail",
+    "ExternalJobActionResult",
+    "OriginClient",
     "ThreadGroup",
     "ThreadGroupCreateInput",
     "ThreadGroupListInput",
@@ -454,6 +459,9 @@ pub const ROOTS: [&str; 472] = [
     "ConnectorApprovalDecisionRequest",
     "ConnectorToolTierUpdateRequest",
     "ConnectorDefaultWriteTierRequest",
+    "GoogleAiTransferPolicyState",
+    "GoogleAiTransferConsentRequest",
+    "GoogleAiTransferPaidKeyRequest",
     "BotReadOnlyAllowRecord",
     "ApprovalOrigin",
     "BoardEvent",
@@ -589,6 +597,7 @@ pub fn render_limits() -> String {
         BOT_INSTRUCTIONS_MAX_BYTES,
         BOT_APPROVED_FALLBACKS_MAX,
         REQUEST_CONTEXT_MAX_CHARS,
+        MARK_READ_MANY_MAX,
         LOG_FORMAT_VERSION,
         CARD_FILE_FORMAT_VERSION,
         CARD_FILE_PENDING_HANDOFF_VERSION,

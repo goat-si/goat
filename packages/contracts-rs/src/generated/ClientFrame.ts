@@ -49,6 +49,8 @@ import type { DiffScope } from "./DiffScope.ts";
 import type { DirectMode } from "./DirectMode.ts";
 import type { EnvironmentThemeRecord } from "./EnvironmentThemeRecord.ts";
 import type { ExpectedPoolOwner } from "./ExpectedPoolOwner.ts";
+import type { ExternalJobId } from "./ExternalJobId.ts";
+import type { ExternalJobListState } from "./ExternalJobListState.ts";
 import type { FleetRoutingRequest } from "./FleetRoutingRequest.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { ForgeGithubAppAction } from "./ForgeGithubAppAction.ts";
@@ -132,6 +134,7 @@ import type { PullRequestThreadReplyWireInput } from "./PullRequestThreadReplyWi
 import type { PullRequestThreadResolutionWireInput } from "./PullRequestThreadResolutionWireInput.ts";
 import type { PullRequestUpdateWireInput } from "./PullRequestUpdateWireInput.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
+import type { ReadMark } from "./ReadMark.ts";
 import type { RemoteLiveAccessPatch } from "./RemoteLiveAccessPatch.ts";
 import type { RemoteVaultAction } from "./RemoteVaultAction.ts";
 import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
@@ -899,7 +902,12 @@ lastActivityAt: string, } | { "type": "work_stall_stop", reqId: string, clientRe
  * Machine that owns the thread; omitted for this host. A remote thread's read state lives on its
  * own machine, so the person's desktop, phone and reloads all see the same read state.
  */
-machine?: MachineRef, seq: number, } | { "type": "get_turn_item", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, seq: number, } | { "type": "mark_read_many", reqId: string, clientRequestId: string,
+/**
+ * Machine that owns the threads; omitted for this host. This host answers remote_outdated,
+ * with nothing sent, when that machine does not take the batch: send single mark_read then.
+ */
+machine?: MachineRef, entries: Array<ReadMark>, } | { "type": "get_turn_item", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
@@ -1287,7 +1295,11 @@ contextMessages?: number, } | { "type": "subscribe_terminal", subId: string, ter
  * (another viewer or another client of the core resized it). A host that predates this
  * field ignores it and never sends them.
  */
-resizeNotifications?: boolean, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_thread_groups", subId: string, } | { "type": "orchestration_change", reqId: string, clientRequestId: string, request: OrchestrationRequest, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string,
+resizeNotifications?: boolean, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_thread_groups", subId: string, } | { "type": "subscribe_external_jobs", subId: string, } | { "type": "external_job_list", reqId: string, state: ExternalJobListState, cursor?: string,
+/**
+ * 1..=[crate::EXTERNAL_JOB_PAGE_MAX]; absent means [crate::EXTERNAL_JOB_PAGE_DEFAULT].
+ */
+limit?: number, } | { "type": "external_job_detail", reqId: string, jobId: ExternalJobId, completedCursor?: string, } | { "type": "external_job_mark_read", reqId: string, clientRequestId: string, jobId: ExternalJobId, } | { "type": "external_job_stop_running", reqId: string, clientRequestId: string, jobId: ExternalJobId, } | { "type": "external_job_archive", reqId: string, clientRequestId: string, jobId: ExternalJobId, archived: boolean, } | { "type": "orchestration_change", reqId: string, clientRequestId: string, request: OrchestrationRequest, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string,
 /**
  * Another machine of this fleet does the add (lane RP, mesh capability
  * `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
@@ -1395,7 +1407,7 @@ attachments?: Array<ChatAttachmentInput>, mode?: StartMode, workspaceStrategy?: 
  * `not_available` (passing: a resend with the same `clientRequestId` runs again),
  * never by starting a thread without its project.
  */
-projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "stop_held_turn", reqId: string, clientRequestId: string, threadId: ThreadId, nativeTurnId: string,
+projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, expectedRunId?: RunId, } | { "type": "stop_held_turn", reqId: string, clientRequestId: string, threadId: ThreadId, nativeTurnId: string,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteMoreThreadCommands`; a host before it refuses the field).
@@ -1768,7 +1780,7 @@ machine?: MachineRef, } | { "type": "memory_effective_prompt", reqId: string, cl
  * Settings > Memory for another Pen-linked machine (only sent when
  * `host_status.remoteMemory`): that machine's memory store answers.
  */
-machine?: MachineRef, } | { "type": "list_scheduled_tasks", reqId: string, clientRequestId: string, projectId?: string, } | { "type": "create_scheduled_task", reqId: string, clientRequestId: string, projectId?: string, title?: string, prompt: string, schedule: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string, freshSession?: boolean, gateScript?: string, gateTimeoutMs?: number, } | { "type": "update_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, title?: string, prompt?: string, schedule?: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string | null, freshSession?: boolean, gateScript?: string | null, gateTimeoutMs?: number | null, } | { "type": "delete_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "run_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "rotate_scheduled_task_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_webhook_deliveries", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId?: string, } | { "type": "test_webhook_task", reqId: string, clientRequestId: string, scheduledTaskId: string, body?: string, } | { "type": "replay_webhook_delivery", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId: string, } | { "type": "rotate_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_app_event_catalog", reqId: string, clientRequestId: string, } | { "type": "test_app_event_task", reqId: string, clientRequestId: string, scheduledTaskId: string, text?: string, } | { "type": "list_app_event_attempts", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_bot_waits", reqId: string, clientRequestId: string, botId?: BotId, } | { "type": "cancel_bot_wait", reqId: string, clientRequestId: string, waitId: string, } | { "type": "list_team_routines", reqId: string, clientRequestId: string, } | { "type": "ssh_host_prepare", reqId: string, clientRequestId: string, host: string, archive?: string, binary?: string, sha256?: string, baseUrl?: string, version?: string, dataDir?: string, joinCode?: string, port?: number, forceUpgrade?: boolean, } | { "type": "ssh_hosts_list", reqId: string, clientRequestId: string, } | { "type": "ssh_connect", reqId: string, clientRequestId: string, target: string, user?: string, port?: number,
+machine?: MachineRef, } | { "type": "list_scheduled_tasks", reqId: string, clientRequestId: string, projectId?: string, } | { "type": "create_scheduled_task", reqId: string, clientRequestId: string, projectId?: string, title?: string, prompt: string, schedule: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string, freshSession?: boolean, gateScript?: string, gateTimeoutMs?: number, } | { "type": "update_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, title?: string, prompt?: string, schedule?: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string | null, freshSession?: boolean, gateScript?: string | null, gateTimeoutMs?: number | null, } | { "type": "delete_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "run_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "rotate_scheduled_task_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_webhook_deliveries", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId?: string, } | { "type": "test_webhook_task", reqId: string, clientRequestId: string, scheduledTaskId: string, body?: string, } | { "type": "test_gate_script", reqId: string, clientRequestId: string, scheduledTaskId: string, gateScript?: string, gateTimeoutMs?: number, } | { "type": "pause_thread_automations", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "replay_webhook_delivery", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId: string, } | { "type": "rotate_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_app_event_catalog", reqId: string, clientRequestId: string, } | { "type": "test_app_event_task", reqId: string, clientRequestId: string, scheduledTaskId: string, text?: string, } | { "type": "list_app_event_attempts", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_bot_waits", reqId: string, clientRequestId: string, botId?: BotId, } | { "type": "cancel_bot_wait", reqId: string, clientRequestId: string, waitId: string, } | { "type": "list_team_routines", reqId: string, clientRequestId: string, } | { "type": "ssh_host_prepare", reqId: string, clientRequestId: string, host: string, archive?: string, binary?: string, sha256?: string, baseUrl?: string, version?: string, dataDir?: string, joinCode?: string, port?: number, forceUpgrade?: boolean, } | { "type": "ssh_hosts_list", reqId: string, clientRequestId: string, } | { "type": "ssh_connect", reqId: string, clientRequestId: string, target: string, user?: string, port?: number,
 /**
  * The `trustToken` of the `needs_trust` result whose key the person approved.
  */

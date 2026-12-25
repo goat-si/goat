@@ -170,7 +170,13 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "modelOverride",
             "expectedPoolOwner",
         ],
-        Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("stop_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "expectedRunId",
+        ],
         Some("merge_back") => &[
             "type",
             "reqId",
@@ -232,6 +238,7 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "deleteUnsavedBranch",
         ],
         Some("mark_read") => &["type", "reqId", "clientRequestId", "threadId", "seq"],
+        Some("mark_read_many") => &["type", "reqId", "clientRequestId", "entries"],
         // ui_thread_control.worktree_scripts/1: the refusal's run and the digest the person saw;
         // the owner's actor checks both against its own refusal and the file on disk.
         Some("approve_worktree_script") => &[

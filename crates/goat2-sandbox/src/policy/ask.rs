@@ -149,7 +149,10 @@ pub(crate) fn is_approved_path(policy: &SandboxPolicy, path: &Path) -> bool {
 /// by a link after the person approved it.
 pub(crate) fn verify_approved_paths(policy: &SandboxPolicy) -> Result<(), SandboxError> {
     for rule in &policy.filesystem_ask {
-        if is_approved_path(policy, &rule.path) && real_root(&rule.path)? != rule.path {
+        let real = real_root(&rule.path)?;
+        // Both ways: one path, however Windows writes it.
+        let same = contains(&real, &rule.path) && contains(&rule.path, &real);
+        if is_approved_path(policy, &rule.path) && !same {
             return Err(refuse(
                 &rule.path,
                 "the approved path now resolves somewhere else",

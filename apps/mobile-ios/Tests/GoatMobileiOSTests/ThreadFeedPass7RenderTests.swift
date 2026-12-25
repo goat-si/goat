@@ -1,33 +1,10 @@
-import ImageIO
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
 
 /// Headless evidence renders for P5B1-07 and P5B1-08, Light and Dark; set THREAD_FEED_EVIDENCE_DIR to write PNGs.
 @MainActor
-final class ThreadFeedPass7RenderTests: XCTestCase {
-    private func write<V: View>(_ name: String, height: CGFloat? = nil, _ content: () -> V) throws {
-        for (palette, scheme, suffix) in [(GoatColorPalette.light, ColorScheme.light, "light"), (GoatColorPalette.dark, ColorScheme.dark, "dark")] {
-            let view = content()
-                .frame(width: 393, height: height, alignment: .topLeading)
-                .fixedSize(horizontal: false, vertical: height == nil)
-                .background(ThreadRNFeedStyle.threadCanvas(for: palette).color)
-                .environment(\.goatPalette, palette)
-                .environment(\.colorScheme, scheme)
-                .environment(\.threadFeedStaticRendering, true)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 3
-            let image = try XCTUnwrap(renderer.cgImage, "\(name) \(suffix)")
-            XCTAssertGreaterThan(image.height, 150)
-            if let dir = ProcessInfo.processInfo.environment["THREAD_FEED_EVIDENCE_DIR"] {
-                let url = URL(fileURLWithPath: dir).appendingPathComponent("headless-\(name)-\(suffix).png")
-                let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-                CGImageDestinationAddImage(destination, image, nil)
-                XCTAssertTrue(CGImageDestinationFinalize(destination))
-            }
-        }
-    }
-
+final class ThreadFeedPass7RenderTests: XCTestCase, ThreadFeedEvidenceRendering {
     /// P5B1-07: a failed thumbnail offers a retry, then shows that it is retrying.
     func testFailedImageOffersRetry() throws {
         try write("image-tap-to-retry") {

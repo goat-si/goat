@@ -424,6 +424,7 @@ pub(super) fn created() -> ThreadCreated {
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 fn host_status_fixture() -> crate::api::HostStatusValue {
@@ -2983,6 +2984,7 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
         ),
         (json!("first-run"), json!(1))
     );
+    assert!(none_yet.get("lastSettledTurnId").is_none(), "{none_yet}");
     host.store
         .append(
             &id,
@@ -3050,6 +3052,8 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
         "replayed from the checkpoint: {seqs:?}"
     );
     assert_eq!(caught_up(&done), expected);
+    // r2 is still running: the turn that settled last is the filler before it.
+    assert_eq!(done["lastSettledTurnId"], "f9", "{done}");
     // Resume from that cursor: nothing to replay, same history.
     let cursor = done["cursor"].clone();
     let mut again = connect(&url).await;
@@ -3065,6 +3069,7 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
         }
     };
     assert_eq!(caught_up(&resumed), expected);
+    assert_eq!(resumed["lastSettledTurnId"], "f9", "{resumed}");
 }
 
 #[tokio::test]
@@ -6245,6 +6250,12 @@ async fn inbox_without_a_feed_is_refused_with_its_sub_id() {
     assert_eq!(err["type"], "error", "{err}");
     assert_eq!(err["code"], "not_available", "{err}");
     assert_eq!(err["subId"], "in", "{err}");
+    assert_eq!(err["message"], "this host has no inbox feed", "{err}");
+    write(&mut ws, json!({"type":"subscribe_phones","subId":"ph"})).await;
+    let err = read(&mut ws).await;
+    assert_eq!(err["code"], "not_available", "{err}");
+    assert_eq!(err["subId"], "ph", "{err}");
+    assert_eq!(err["message"], "this host does not serve phones", "{err}");
 }
 
 /// P4-B: the host starts its inbox feed in restart recovery, after its listener answers. A
@@ -9072,6 +9083,7 @@ async fn subscribe_fleet_summary_30_machines_delta_removal_and_zero_churn_on_tel
         action: None,
         lines: None,
         holder: None,
+        settings_deep_link: None,
     };
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
         machines: machines.clone(),
@@ -9972,6 +9984,7 @@ async fn notification_dismissed_reaches_only_presence_registered_connections() {
 /// subscribe_thread.foldSettledTurns over the WebSocket replay (Perf-R3).
 mod browser_tab_list;
 mod fold_settled;
+mod last_settled;
 mod live_view_close_tab;
 mod live_view_remote;
 mod page_budget;
@@ -10110,6 +10123,7 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     host.store.create(&id, created).unwrap();
     let append_turn = |run: &str, input: &str, text: &str| {
@@ -10283,6 +10297,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     host.store.create(&id, created).unwrap();
     let append_turn = |run: &str, input: &str, text: &str, reply: &str| {
@@ -10652,6 +10667,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
                 },
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

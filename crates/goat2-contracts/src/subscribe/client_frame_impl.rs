@@ -378,6 +378,9 @@ impl ClientFrame {
             | Self::MarkRead {
                 client_request_id, ..
             }
+            | Self::MarkReadMany {
+                client_request_id, ..
+            }
             | Self::GetTurnItem {
                 client_request_id, ..
             }
@@ -804,6 +807,12 @@ impl ClientFrame {
             | Self::TestWebhookTask {
                 client_request_id, ..
             }
+            | Self::TestGateScript {
+                client_request_id, ..
+            }
+            | Self::PauseThreadAutomations {
+                client_request_id, ..
+            }
             | Self::ReplayWebhookDelivery {
                 client_request_id, ..
             }
@@ -889,6 +898,15 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::OrchestrationChange {
+                client_request_id, ..
+            }
+            | Self::ExternalJobMarkRead {
+                client_request_id, ..
+            }
+            | Self::ExternalJobStopRunning {
+                client_request_id, ..
+            }
+            | Self::ExternalJobArchive {
                 client_request_id, ..
             }
             | Self::CodexHooks {

@@ -158,6 +158,8 @@ tree-sitter-python = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-swift = "0.7"
 tree-sitter-typescript = "0.23"
+# Canonical composition for search (crates/goat2-client-core). Already in the lockfile through url.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 unicode-general-category = "1"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
@@ -208,11 +210,35 @@ opt-level = 2
 # The macOS release build (.github/workflows/goat2-release.yml, desktop_mac) adds CARGO_PROFILE_RELEASE_DEBUG=
 # line-tables-only and CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed. rustc then runs dsymutil before it strips, so
 # the shipped goat2-host stays stripped and its size while goat2-host-<commit>.dSYM.zip, a workflow artifact,
-# symbolizes sample and spindump addresses. Every other build writes no .dSYM or .pdb. For a symbolized local run:
-# CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release.
+# symbolizes sample and spindump addresses. Every other build writes no .dSYM or .pdb. For a symbolized local run
+# (goat2-host's own strip below wins over CARGO_PROFILE_RELEASE_STRIP):
+# CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release
+#   --config 'profile.release.package.goat2-host.strip="none"'.
 [profile.release]
 lto = "thin"
 strip = "symbols"
+
+# goat2-host and goat2 are built for size on every OS (P1-18). Their crate instantiates most of the host's async code,
+# so on macOS this alone took goat2-host from 384.9 to 348.0 MB with the same startup and /health times (devlog
+# 2026-12-17-macos-release-size). strip is repeated because Cargo 1.95 left the symbol table in with only an opt-level
+# override. The ceilings of the shipped sizes are in scripts/release/host-size-budget.json. Dev and test builds do not
+# read this.
+#
+# One codegen unit per crate stops each unit from keeping its own copy of the same serde and drop code. The MCP tool
+# dispatch is built for size too: its work is requests, JSON and small patches. goat2-host-cli keeps opt-level 3 on
+# purpose. With both at "s", goat2 grew from 40.9 to 52.2 MB, most likely because each then keeps its own copy of the
+# same generic code (devlog 2026-12-25-cut5-cli-size). The search, embedding, parser and crypto crates keep opt-level 3.
+[profile.release.package.goat2-host]
+opt-level = "s"
+strip = "symbols"
+codegen-units = 1
+
+[profile.release.package.goat2-host-mcp-dispatch]
+opt-level = "s"
+codegen-units = 1
+
+[profile.release.package.goat2-host-cli]
+codegen-units = 1
 
 # The phone's Rust library (goat2-client-ffi staticlib/cdylib, P12-8): small over fast, one codegen unit for the
 # smallest thin-LTO output. panic stays "unwind": UniFFI catches a Rust panic at the FFI boundary and reports it to

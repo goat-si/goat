@@ -219,9 +219,11 @@ internal class LiveGoatCoreClientFrames(
     fun persistableCardsBaselineJson(environmentId: String): String? = cardsStore.persistableBaselineJson(environmentId)
     fun restorePersistedCardsBaseline(environmentId: String, baselineJson: String?): String? = cardsStore.restorePersistedBaseline(environmentId, baselineJson)
     fun cardPagesFor(environmentId: String? = null, projectKey: String? = null): List<ProjectCardPageRecord> = cardsStore.cardPagesFor(environmentId, projectKey)
-    fun markThreadVisitedLocally(scopedId: String, visitedAtEpochMs: Long) {
-        cardDigests.invalidate(scopedId)
-        cardsStore.markThreadVisitedLocally(scopedId, visitedAtEpochMs)
+    fun markThreadVisitedLocally(scopedId: String, visitedAtEpochMs: Long) = markThreadsVisitedLocally(listOf(scopedId), visitedAtEpochMs)
+    /** Marks threads read on this phone and publishes the list once. */
+    fun markThreadsVisitedLocally(scopedIds: List<String>, visitedAtEpochMs: Long) {
+        scopedIds.forEach(cardDigests::invalidate)
+        cardsStore.markThreadsVisitedLocally(scopedIds, visitedAtEpochMs)
     }
     fun onEnvironmentDisconnected(environmentId: String) {
         cardDigests.clearEnvironment(environmentId)
@@ -673,6 +675,6 @@ internal class LiveGoatCoreClientFrames(
             DirectWave19RoutingAndDeliveryUniFfi.knownHostFrameWireTypes()?.takeIf { it.isNotEmpty() } ?: ALL_HOST_FRAME_WIRE_TYPES
 
         internal val HANDLED_FRAME_TYPES: Set<String> =
-            (ALL_HOST_FRAME_WIRE_TYPES - NON_SUBSCRIPTION_HOST_FRAMES).toSet() + LEGACY_FRAME_ALIASES + setOf("group_rollups", "external_jobs")
+            (ALL_HOST_FRAME_WIRE_TYPES - NON_SUBSCRIPTION_HOST_FRAMES).toSet() + LEGACY_FRAME_ALIASES + setOf("group_rollups")
     }
 }

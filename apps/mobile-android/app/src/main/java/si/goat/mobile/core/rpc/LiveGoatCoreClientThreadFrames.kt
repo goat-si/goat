@@ -21,6 +21,7 @@ import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnost
 import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedAnswerPhase
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
@@ -30,6 +31,7 @@ import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadHeldInputsParser
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
+import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadReplayGap
 import si.goat.mobile.features.threads.detail.withDelivery
 import si.goat.mobile.features.threads.detail.withHistory
@@ -38,7 +40,7 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 internal val ALL_HOST_FRAME_WIRE_TYPES: List<String> = listOf(
-    "projects", "thread_groups", "providers", "inbox", "attention", "settings", "cards_reset", "card_changed",
+    "projects", "thread_groups", "external_jobs", "providers", "inbox", "attention", "settings", "cards_reset", "card_changed",
     "card_page", "cards_changed", "card_removed", "cards_caught_up", "mesh_hello", "phone_hello", "thread_reset",
     "thread_event", "thread_event_batch", "thread_usage", "prompt_suggestion", "thread_caught_up", "browser_tab_owner",
     "browser_tab_owners_caught_up", "agent_cursor", "item_started", "text_append", "page", "thread_find_matches",
@@ -684,9 +686,9 @@ internal class LiveGoatCoreClientThreadFrames(
                 item.attachments.forEach { att -> recordAttachmentThread(environmentId, rawThreadId, att.id) }
                 if (item.kind == ThreadMessageKind.USER) sawNewUserTurn = true
                 if (item.kind == ThreadMessageKind.ASSISTANT && !item.isStreaming && !item.isNotificationAck &&
-                    item.body.isNotBlank() && !isSuppressedAssistant
+                    item.phase != ThreadFeedAnswerPhase.COMMENTARY && item.body.isNotBlank() && !isSuppressedAssistant
                 ) {
-                    latestAssistantExcerpt = LiveGoatCoreClientProjections.plainLine(item.body)
+                    latestAssistantExcerpt = LiveGoatCoreClientProjections.plainLine(ThreadRemoteReportsParser.visibleAssistantReply(item.body, false))
                 }
                 LiveGoatCoreClientProjections.insertOrDeduplicateDecisionItem(item, parsedItems, prepend = false)
             }

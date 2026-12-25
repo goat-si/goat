@@ -44,7 +44,12 @@ import type { ThreadReport } from "./ThreadReport.ts";
  * is in neither the queue nor a hold, so a UI that lists the queue from the fold can show it as
  * sending.
  */
-export type Fold = { report?: ThreadReport, runningChildRegistrations?: Array<ChildRegistration>,
+export type Fold = {
+/**
+ * Google Workspace connectors whose data this thread holds, sorted. Empty means none; absent
+ * means unknown (the thread is older than this field), so the host looks through its log.
+ */
+googleWorkspaceConnectors?: Array<string>, report?: ThreadReport, runningChildRegistrations?: Array<ChildRegistration>,
 /**
  * The run between `run.started` and `run.finished`, if any.
  */
@@ -111,7 +116,13 @@ runningChildIds: Array<ThreadId>,
 /**
  * Outcome of the last finished run, for the `failed` status after later events.
  */
-lastRunOutcome: RunOutcome | null, counters: FoldCounters,
+lastRunOutcome: RunOutcome | null,
+/**
+ * The run `lastRunOutcome` belongs to: the newest turn that finished, whatever its outcome,
+ * restart settlement included. Absent-only; null is invalid; checkpoints and card files
+ * written before this field read as absent, which means unknown.
+ */
+lastSettledTurnId?: RunId, counters: FoldCounters,
 /**
  * Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):
  * native history, keyed by (driver, subagentId). Each item.completed, including late

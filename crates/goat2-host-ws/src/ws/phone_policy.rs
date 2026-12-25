@@ -229,6 +229,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SubscribeCards { .. }
         | ClientFrame::SubscribeProjects { .. }
         | ClientFrame::SubscribeThreadGroups { .. }
+        | ClientFrame::SubscribeExternalJobs { .. }
+        | ClientFrame::ExternalJobList { .. }
+        | ClientFrame::ExternalJobDetail { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
         | ClientFrame::SubscribeHostStatus { .. }
@@ -307,6 +310,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
         | ClientFrame::OrchestrationChange { .. }
+        | ClientFrame::ExternalJobMarkRead { .. }
+        | ClientFrame::ExternalJobStopRunning { .. }
+        | ClientFrame::ExternalJobArchive { .. }
         | ClientFrame::WorkStallWait { .. }
         | ClientFrame::WorkStallStop { .. }
         | ClientFrame::StopHeldTurn { .. }
@@ -358,6 +364,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ReorderQueued { .. }
         | ClientFrame::PromoteToSteer { .. }
         | ClientFrame::MarkRead { .. }
+        | ClientFrame::MarkReadMany { .. }
         | ClientFrame::CreateBot { .. }
         | ClientFrame::ResolveBotProposal { .. }
         | ClientFrame::UpdateBot { .. }
@@ -378,6 +385,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::McpAppRequest { .. }
         | ClientFrame::WatchThreadPullRequest { .. }
         | ClientFrame::RunScheduledTask { .. }
+        | ClientFrame::PauseThreadAutomations { .. }
         // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
         | ClientFrame::StopComputerUse { .. }
         // Paired-person live-view takeover, input and browser navigation (MobileLiveView admits
@@ -847,6 +855,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         //   (rotate_scheduled_task_webhook_token, W2-B09)
         | ClientFrame::ListWebhookDeliveries { .. }
         | ClientFrame::TestWebhookTask { .. }
+        | ClientFrame::TestGateScript { .. }
         | ClientFrame::ReplayWebhookDelivery { .. }
         | ClientFrame::RotateWebhookToken { .. }
         // - App event routine catalog (connections), test events and attempt history

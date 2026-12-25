@@ -9,8 +9,26 @@ use goat2_contracts::ToolApprovalTier;
 use super::tiers::{CountingClassifier, Rig, call, post, rig};
 use super::*;
 
+/// An AI account that may receive Google Workspace data. These tests are about what happens then.
+struct MayReceive;
+
+impl McpOAuthScope for MayReceive {
+    fn allows(&self, _thread_id: &str, _server: &str) -> bool {
+        true
+    }
+    fn workspace_transfer(
+        &self,
+        _thread_id: &str,
+        _connectors: &std::collections::BTreeSet<String>,
+        _record: bool,
+    ) -> Result<(), crate::oauth::TransferDenial> {
+        Ok(())
+    }
+}
+
 /// The rig's connector, installed from the Google Calendar preset.
 fn as_google_calendar(r: &Rig) {
+    r.e.broker.set_scope(Arc::new(MayReceive));
     let mut rec = r.svc.registry.get("fake").unwrap();
     rec.catalog_preset_id = Some("google-calendar".into());
     r.svc.registry.upsert(rec).unwrap();
@@ -125,7 +143,7 @@ async fn no_log_level_holds_answers_arguments_or_classifier_words() {
         let url = format!("{}/mcp", base(&r.e.fake));
         let _ =
             r.e.broker
-                .resolve_peer_draft("fake", None, true, &url, "d-1")
+                .resolve_peer_draft("fake", None, true, &url, "d-1", None)
                 .await;
         let _ =
             r.e.broker

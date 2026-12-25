@@ -73,12 +73,9 @@ pub(super) fn action_hash(tool: &str, args: &Value, policy_version: u64) -> Stri
 
 /// The recipient or target a standing grant is keyed on.
 pub(super) fn item_target(args: &Value) -> Option<&str> {
-    args.get("channel")
-        .or_else(|| args.get("channelId"))
-        .or_else(|| args.get("recipient"))
-        .or_else(|| args.get("to"))
-        .or_else(|| args.get("fileId"))
-        .or_else(|| args.get("calendarId"))
+    goat2_host_ports::connectors::policy::TARGET_ARGUMENT_NAMES
+        .iter()
+        .find_map(|name| args.get(*name))
         .and_then(Value::as_str)
 }
 
@@ -214,6 +211,7 @@ pub(super) async fn check(
             review = AutoReviewEvaluator::evaluate(
                 classifier.as_deref(),
                 AutoReviewRequest {
+                    thread_id: thread_id.to_owned(),
                     connector_id: server.to_owned(),
                     account_id: account_id.to_owned(),
                     tool_name: tool.to_owned(),

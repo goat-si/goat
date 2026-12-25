@@ -25,7 +25,7 @@ export type StartCommandType =
   | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
   | "remove_global_skill" | "answer_secret_request" | "answer_secret_envelope" | "open_secret_intake" | "remote_vault" | "machine_check" | "secret_providers" | "get_machine_new_thread_options" | "retry_thread"
   | "approve_worktree_script" | "change_thread_workspace" | "handoff_worktree" | "create_asset_url"
-  | "native_app_icon_url" | "surface_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "list_bot_notes"
+  | "native_app_icon_url" | "surface_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "mark_read_many" | "list_bot_notes"
   | "write_bot_notes" | "work_stall_wait" | "work_stall_stop" | "list_bot_work" | "stop_computer_use"
   | "resume_computer_use" | "memory_list_files" | "memory_read_file" | "memory_write_file" | "memory_search"
   | "memory_forget" | "memory_sync_now" | "memory_compact" | "memory_rebuild_index" | "memory_dream_now"
@@ -34,6 +34,7 @@ export type StartCommandType =
   | "memory_semantic_action" | "memory_effective_prompt" | "memory_remove_file" | "list_scheduled_tasks"
   | "memory_external_sources" | "memory_external_source_add" | "memory_external_source_refresh" | "memory_external_source_remove"
   | "create_scheduled_task" | "update_scheduled_task" | "delete_scheduled_task" | "run_scheduled_task"
+  | "test_gate_script" | "pause_thread_automations"
   | "list_app_event_catalog" | "test_app_event_task" | "list_app_event_attempts"
   | "list_bot_waits" | "cancel_bot_wait" | "list_team_routines"
   | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "bot_channel" | "bot_api" | "proactive_action" | "import_from_dev"
@@ -734,6 +735,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         return this.unavailable("not_available", "unavailable", "Taking over an agent's screen is not available in the demo host.");
       }
       case "mark_read":
+      case "mark_read_many":
         // Tests only: refuse a read with a real error (a read that failed, not a host without read state).
         if (this.refuseMarkRead !== null) return { type: "command_result", ok: false, error: { code: this.refuseMarkRead, reason: "internal", message: "The read was refused.", retryable: true } } as unknown as CommandResult;
         return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
@@ -793,6 +795,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       case "update_scheduled_task":
       case "delete_scheduled_task":
       case "run_scheduled_task":
+      case "test_gate_script": case "pause_thread_automations":
       case "list_app_event_catalog": case "test_app_event_task": case "list_app_event_attempts":
         return this.unavailable("not_available", "unavailable", "Scheduled tasks are not available on the demo host.");
       case "list_bot_waits":

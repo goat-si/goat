@@ -13,7 +13,7 @@ extension GoatBotHomeL10n {
         case .noComputer:
             return BotL10n.text(
                 locale, en: english, de: "Kein Computer gekoppelt", es: "Ningún equipo vinculado",
-                fr: "Aucun ordinateur associé", ja: "ペアリングされたコンピューターなし", ko: "연결된 컴퓨터 없음",
+                fr: "Aucun ordinateur associé", ja: "ペアリングされたコンピューターなし", ko: "연결된 기기 없음",
                 ptBR: "Nenhum computador pareado", ru: "Нет подключённых компьютеров", zh: "没有已配对的电脑")
         case .offline:
             return BotL10n.text(
@@ -67,7 +67,7 @@ extension GoatBotHomeL10n {
         case .noComputer:
             return BotL10n.text(
                 locale, en: english, de: "Kein Computer gekoppelt", es: "Ningún equipo vinculado",
-                fr: "Aucun ordinateur associé", ja: "ペアリングされたコンピューターなし", ko: "연결된 컴퓨터 없음",
+                fr: "Aucun ordinateur associé", ja: "ペアリングされたコンピューターなし", ko: "연결된 기기 없음",
                 ptBR: "Nenhum computador pareado", ru: "Нет подключённых компьютеров", zh: "没有已配对的电脑")
         case .offline:
             return BotL10n.text(

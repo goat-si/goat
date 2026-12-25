@@ -37,7 +37,8 @@
       "rustPath": "crates/goat2-client-core/src/feed_projection/replay_gap.rs",
       "goldenFixture": null,
       "intentionalDiffs": [
-        "TypeScript keeps the gap in the thread view; Rust keeps one bounded session per host and thread."
+        "TypeScript keeps the gap in the thread view; Rust keeps one bounded session per host and thread.",
+        "TypeScript also keeps lastSettledTurnId on the thread view; Rust has no reader for it yet and leaves it in the wire frame."
       ],
       "reason": "The gap arithmetic both call is held by replayGapMerge and replayGapAdvance in client-rules.json."
     },
@@ -528,6 +529,14 @@
       ],
       "intentionalDiffs": [
         "The mask keeps UTF-8 byte offsets in Rust and UTF-16 offsets in TypeScript."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/leafDirectives.ts",
+      "rustPath": "crates/goat2-client-core/src/internal_delivery/assistant_reply.rs",
+      "goldenFixture": "crates/goat2-contracts/tests/fixtures/leaf-directives.json",
+      "intentionalDiffs": [
+        "The Rust rule itself lives in goat2-contracts, where the host uses it too; this file applies it to a reply."
       ]
     },
     {

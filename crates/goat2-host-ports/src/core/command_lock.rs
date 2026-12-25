@@ -98,6 +98,12 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::QueryUsage { .. } => "QueryUsage",
         crate::api::Command::SubscribeThreadGroups { .. } => "SubscribeThreadGroups",
         crate::api::Command::OrchestrationChange { .. } => "OrchestrationChange",
+        crate::api::Command::SubscribeExternalJobs { .. } => "SubscribeExternalJobs",
+        crate::api::Command::ExternalJobList { .. } => "ExternalJobList",
+        crate::api::Command::ExternalJobDetail { .. } => "ExternalJobDetail",
+        crate::api::Command::ExternalJobMarkRead { .. } => "ExternalJobMarkRead",
+        crate::api::Command::ExternalJobStopRunning { .. } => "ExternalJobStopRunning",
+        crate::api::Command::ExternalJobArchive { .. } => "ExternalJobArchive",
         crate::api::Command::CodexHooks { .. } => "CodexHooks",
         crate::api::Command::SubscribeBoard { .. } => "SubscribeBoard",
         crate::api::Command::UnsubscribeBoard { .. } => "UnsubscribeBoard",
@@ -149,6 +155,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ResolveBotProposal { .. } => "ResolveBotProposal",
         crate::api::Command::WriteBotNotes { .. } => "WriteBotNotes",
         crate::api::Command::MarkRead { .. } => "MarkRead",
+        crate::api::Command::MarkReadMany { .. } => "MarkReadMany",
         crate::api::Command::GetTurnItem { .. } => "GetTurnItem",
         crate::api::Command::CreateAssetUrl { .. } => "CreateAssetUrl",
         crate::api::Command::ArtifactList { .. } => "ArtifactList",
@@ -396,6 +403,8 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         }
         crate::api::Command::ListWebhookDeliveries { .. } => "ListWebhookDeliveries",
         crate::api::Command::TestWebhookTask { .. } => "TestWebhookTask",
+        crate::api::Command::TestGateScript { .. } => "TestGateScript",
+        crate::api::Command::PauseThreadAutomations { .. } => "PauseThreadAutomations",
         crate::api::Command::ReplayWebhookDelivery { .. } => "ReplayWebhookDelivery",
         crate::api::Command::RotateWebhookToken { .. } => "RotateWebhookToken",
         crate::api::Command::ListAppEventCatalog { .. } => "ListAppEventCatalog",
@@ -447,6 +456,8 @@ pub fn runs_off_the_command_lock(frame: &Command) -> bool {
         Command::FleetUpdateCheck { .. }
         // The thread actor serializes pause/resume. A native interrupt may wait on the engine.
         | Command::PersistenceControl { .. }
+        // Marks only move forward and the attention lock orders them; a cold unread scan reads logs.
+        | Command::MarkReadMany { .. }
         | Command::IdentityRead { .. }
         | Command::IdentitySet { .. }
         // Commits through the Pool record's leader (a quorum round trip): never under the command lock.
@@ -474,6 +485,8 @@ pub fn runs_off_the_command_lock(frame: &Command) -> bool {
         | Command::CreateDirectory { .. }
         | Command::GetTurnItem { .. }
         | Command::CreateAssetUrl { .. }
+        // Runs a person's script for up to two minutes; the scheduler takes one per routine.
+        | Command::TestGateScript { .. }
         // Waits up to stop_agents_wait for runs to end: never under the command lock.
         | Command::StopAgents { .. }
         | Command::CloudAgent { .. } // waits on a provider
@@ -596,6 +609,7 @@ mod tests {
             client_request_id: "private-key".into(),
             thread_id: goat2_contracts::ThreadId::new("private-thread"),
             machine: None,
+            expected_run_id: None,
         };
         assert_eq!(command_label(&frame), "StopThread");
     }

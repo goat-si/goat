@@ -22,6 +22,11 @@ pub(crate) async fn ui_thread_control(
         },
         _ => crate::api::command_error(crate::api::Reason::Internal, "Invalid peer error"),
     };
+    let label = if machine.name.trim().is_empty() {
+        &machine.node_id
+    } else {
+        &machine.name
+    };
     let artifact_command = matches!(
         goat2_host_peer::thread_commands::forwarded_kind(&frame),
         Some(
@@ -38,14 +43,7 @@ pub(crate) async fn ui_thread_control(
                     error.reason = "not_available".into();
                 }
                 if error.reason == "remote_outdated" {
-                    error.message = format!(
-                        "Update GOAT 2 on {}",
-                        if machine.name.trim().is_empty() {
-                            &machine.node_id
-                        } else {
-                            &machine.name
-                        }
-                    );
+                    error.message = format!("Update GOAT 2 on {label}");
                 }
                 error
             })?;
@@ -55,22 +53,6 @@ pub(crate) async fn ui_thread_control(
             "The remote machine identity changed",
         ));
     }
-    if !client.supports_ui_thread_control {
-        return Err(goat2_contracts::CommandError {
-            code: ErrorCode::FailedPrecondition,
-            reason: "remote_outdated".into(),
-            message: format!(
-                "Update GOAT 2 on {}",
-                if machine.name.trim().is_empty() {
-                    &machine.node_id
-                } else {
-                    &machine.name
-                }
-            ),
-            retryable: false,
-            details: None,
-        });
-    }
     use goat2_host_peer::thread_commands::{ThreadCommandKind, clear_thread_command_machine};
     let outdated = |message: &str| goat2_contracts::CommandError {
         code: ErrorCode::FailedPrecondition,
@@ -79,151 +61,19 @@ pub(crate) async fn ui_thread_control(
         retryable: false,
         details: None,
     };
+    if !client.supports_ui_thread_control {
+        return Err(outdated(&format!("Update GOAT 2 on {label}")));
+    }
     // An older peer would refuse the frame shape; say so instead of an opaque refusal (checked before the
     // machine is cleared, so nothing is sent).
-    match goat2_host_peer::thread_commands::thread_command_machine(&frame).map(|(_, kind)| kind) {
-        Some(ThreadCommandKind::Artifacts) if !client.supports_ui_thread_artifacts => {
-            return Err(outdated("Update the remote machine to use its artifacts"));
-        }
-        Some(ThreadCommandKind::ArtifactLibrary)
-            if !client.supports(goat2_host_peer::peer::MESH_CAP_UI_ARTIFACT_LIBRARY) =>
-        {
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {} to browse its artifact library",
-                client.peer_name
-            )));
-        }
-        Some(ThreadCommandKind::MergeReceipts) if !client.supports_ui_merge_receipts => {
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {}",
-                if machine.name.trim().is_empty() {
-                    &machine.node_id
-                } else {
-                    &machine.name
-                }
-            )));
-        }
-        Some(ThreadCommandKind::RemoveWorktree) if !client.supports_ui_remove_worktree => {
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {}",
-                if machine.name.trim().is_empty() {
-                    &machine.node_id
-                } else {
-                    &machine.name
-                }
-            )));
-        }
-        // An older owner refuses the frame shape: the person approves on that machine instead.
-        Some(ThreadCommandKind::WorktreeScript) if !client.supports_ui_worktree_scripts => {
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {} to approve its setup scripts and Git hooks from another machine",
-                if machine.name.trim().is_empty() {
-                    &machine.node_id
-                } else {
-                    &machine.name
-                }
-            )));
-        }
-        Some(ThreadCommandKind::Workspace) if !client.supports_ui_thread_workspace => {
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {}",
-                if machine.name.trim().is_empty() {
-                    &machine.node_id
-                } else {
-                    &machine.name
-                }
-            )));
-        }
-        Some(ThreadCommandKind::MarkRead) if !client.supports_ui_mark_read => {
-            return Err(outdated(
-                "Update the remote machine to share read state with it",
-            ));
-        }
-        Some(ThreadCommandKind::Command) if !client.supports_ui_thread_commands => {
-            return Err(outdated(
-                "Update the remote machine to change its threads from here",
-            ));
-        }
-        Some(ThreadCommandKind::DeleteArchive) if !client.supports_ui_delete_archive => {
-            // GOAT 1 addresses archive and delete to the thread's own environment
-            // (useThreadActionMenu.ts:346); an older owner refuses the frame shape.
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {} to delete or archive its threads from another machine",
-                if machine.name.trim().is_empty() {
-                    &machine.node_id
-                } else {
-                    &machine.name
-                }
-            )));
-        }
-        Some(ThreadCommandKind::SecretAnswer) if !client.supports_ui_secret_answers => {
-            return Err(outdated(
-                "Update the remote machine to answer its secret requests from here",
-            ));
-        }
-        Some(ThreadCommandKind::SecretEnvelope) if !client.supports_ui_secret_envelopes => {
-            return Err(outdated(
-                "Update the remote machine to send it sealed answers from here",
-            ));
-        }
-        Some(ThreadCommandKind::RemoteVault)
-            if !client.supports(goat2_host_peer::peer::MESH_CAP_REMOTE_VAULT) =>
-        {
-            return Err(outdated(&format!("Update GOAT 2 on {}", client.peer_name)));
-        }
-        Some(ThreadCommandKind::MoreCommand) if !client.supports_ui_more_thread_commands => {
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {} to reorder its pinned threads or stop its held Codex turns from another machine",
-                if machine.name.trim().is_empty() {
-                    &machine.node_id
-                } else {
-                    &machine.name
-                }
-            )));
-        }
-        Some(ThreadCommandKind::SideChatFork) if !client.supports_ui_side_chat_fork => {
-            // GOAT 1 creates a side chat or fork in the thread's own environment
-            // (SideChatSurface.tsx:92-105, useForkThread.ts:80-82); an older owner refuses the frame.
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {} to start side chats and forks of its threads from another machine",
-                if machine.name.trim().is_empty() {
-                    &machine.node_id
-                } else {
-                    &machine.name
-                }
-            )));
-        }
-        Some(kind) if kind.capability().is_some_and(|cap| !client.supports(cap)) => {
-            return Err(outdated(&format!("Update GOAT 2 on {}", client.peer_name)));
-        }
-        // An older owner refuses the frame shape: say so before anything is sent.
-        Some(ThreadCommandKind::McpApp) if !client.supports_ui_mcp_apps => {
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {} to use the app views of its threads from another machine",
-                if machine.name.trim().is_empty() {
-                    &machine.node_id
-                } else {
-                    &machine.name
-                }
-            )));
-        }
-        Some(ThreadCommandKind::Branch) if !client.supports_ui_branch => {
-            return Err(outdated(&format!(
-                "Update GOAT 2 on {} to edit earlier messages and switch versions of its threads from another machine",
-                if machine.name.trim().is_empty() {
-                    &machine.node_id
-                } else {
-                    &machine.name
-                }
-            )));
-        }
-        Some(_) => {}
-        None => {
-            return Err(crate::api::command_error(
-                crate::api::Reason::InvalidRequest,
-                "Unsupported remote command",
-            ));
-        }
+    let Some((_, kind)) = goat2_host_peer::thread_commands::thread_command_machine(&frame) else {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "Unsupported remote command",
+        ));
+    };
+    if let Some(message) = client.outdated_for(kind, label) {
+        return Err(outdated(&message));
     }
     // An owner without Plan enforcement on change would take a Plan change and keep running
     // Default with writes: refuse it here, before anything is sent.
@@ -241,12 +91,7 @@ pub(crate) async fn ui_thread_control(
         && !client.supports_ui_thread_interaction
     {
         return Err(outdated(&format!(
-            "Update GOAT 2 on {} to turn on Plan mode for its threads from another machine",
-            if machine.name.trim().is_empty() {
-                &machine.node_id
-            } else {
-                &machine.name
-            }
+            "Update GOAT 2 on {label} to turn on Plan mode for its threads from another machine"
         )));
     }
     // A typed decision answer (outcome answered with text, no answers or option) is new with
@@ -265,12 +110,7 @@ pub(crate) async fn ui_thread_control(
         && !client.supports_remote_decisions
     {
         return Err(outdated(&format!(
-            "Update GOAT 2 on {} to answer its decisions in your own words; pick an option instead",
-            if machine.name.trim().is_empty() {
-                &machine.node_id
-            } else {
-                &machine.name
-            }
+            "Update GOAT 2 on {label} to answer its decisions in your own words; pick an option instead"
         )));
     }
     // A peer without the bot model policy would ignore a one-reply override and answer on the
@@ -285,15 +125,16 @@ pub(crate) async fn ui_thread_control(
     {
         return Err(crate::api::command_error(
             crate::api::Reason::NotAvailable,
-            format!(
-                "{} does not run one-reply model overrides; send the message without one",
-                if machine.name.trim().is_empty() {
-                    &machine.node_id
-                } else {
-                    &machine.name
-                }
-            ),
+            format!("{label} does not run one-reply model overrides; send the message without one"),
         ));
+    }
+    // An older owner refuses the field: its Stop goes without the fence.
+    if let goat2_contracts::ClientFrame::StopThread {
+        expected_run_id, ..
+    } = &mut frame
+        && !client.supports(goat2_host_peer::peer::MESH_CAP_STOP_FENCE)
+    {
+        *expected_run_id = None;
     }
     // Normalize empty contextRecords so older peers without `contextRecords` in their closed
     // `send_input` allowlist are never sent an empty `"contextRecords": []` key.
@@ -343,12 +184,7 @@ pub(crate) async fn ui_thread_control(
     if let Some((thread_id, list)) = uploads.filter(|(_, list)| !list.is_empty()) {
         if !client.supports_ui_attachments {
             return Err(outdated(&format!(
-                "Update {} to send attachments to its threads. Send the message without them, or update that machine first.",
-                if machine.name.trim().is_empty() {
-                    &machine.node_id
-                } else {
-                    &machine.name
-                }
+                "Update {label} to send attachments to its threads. Send the message without them, or update that machine first."
             )));
         }
         *list = Box::pin(crate::mcp::remote_attachments::forward(

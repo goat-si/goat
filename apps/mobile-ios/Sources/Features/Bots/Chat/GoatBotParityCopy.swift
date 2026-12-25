@@ -38,7 +38,7 @@ struct GoatBotParityCopy {
 
     var primaryTitle: String {
         BotL10n.text(locale, en: "Primary computer", de: "Hauptcomputer", es: "Equipo principal", fr: "Ordinateur principal",
-                     ja: "メインコンピューター", ko: "주 컴퓨터", ptBR: "Computador principal", ru: "Основной компьютер",
+                     ja: "メインコンピューター", ko: "주 기기", ptBR: "Computador principal", ru: "Основной компьютер",
                      zh: "主电脑")
     }
     var auto: String {
@@ -64,7 +64,7 @@ struct GoatBotParityCopy {
                      es: "Equipo principal · Respondiendo ahora",
                      fr: "Ordinateur principal · Répond actuellement",
                      ja: "メインコンピューター · 応答中",
-                     ko: "주 컴퓨터 · 지금 응답 중",
+                     ko: "주 기기 · 지금 응답 중",
                      ptBR: "Computador principal · Respondendo agora",
                      ru: "Основной компьютер · Сейчас отвечает",
                      zh: "主电脑 · 正在回复")
@@ -76,7 +76,7 @@ struct GoatBotParityCopy {
                      es: "Ningún equipo está respondiendo",
                      fr: "Aucun ordinateur ne répond",
                      ja: "応答しているコンピューターがありません",
-                     ko: "응답하는 컴퓨터가 없습니다",
+                     ko: "응답하는 기기가 없습니다",
                      ptBR: "Nenhum computador está respondendo",
                      ru: "Ни один компьютер не отвечает",
                      zh: "没有电脑在回复")
@@ -88,7 +88,7 @@ struct GoatBotParityCopy {
                      es: "Los mensajes esperan hasta que vuelva un equipo que pueda responder",
                      fr: "Les messages attendent le retour d’un ordinateur capable de répondre",
                      ja: "応答できるコンピューターが戻るまでメッセージは待機します",
-                     ko: "응답할 수 있는 컴퓨터가 돌아올 때까지 메시지가 대기합니다",
+                     ko: "응답할 수 있는 기기가 돌아올 때까지 메시지가 대기합니다",
                      ptBR: "As mensagens aguardam até que um computador capaz de responder volte",
                      ru: "Сообщения ждут, пока не вернётся компьютер, способный ответить",
                      zh: "消息会等到可回复的电脑恢复后再处理")
@@ -104,7 +104,7 @@ struct GoatBotParityCopy {
                      es: "Equipo principal · En reposo o sin conexión",
                      fr: "Ordinateur principal · En veille ou hors ligne",
                      ja: "メインコンピューター · スリープ中またはオフライン",
-                     ko: "주 컴퓨터 · 잠자기 또는 오프라인",
+                     ko: "주 기기 · 잠자기 또는 오프라인",
                      ptBR: "Computador principal · Em repouso ou offline",
                      ru: "Основной компьютер · Спит или не в сети",
                      zh: "主电脑 · 睡眠或离线")
@@ -116,7 +116,7 @@ struct GoatBotParityCopy {
                      es: "Elegir el equipo principal",
                      fr: "Choisir l’ordinateur principal",
                      ja: "メインコンピューターを選択",
-                     ko: "주 컴퓨터 선택",
+                     ko: "주 기기 선택",
                      ptBR: "Escolher o computador principal",
                      ru: "Выбрать основной компьютер",
                      zh: "选择主电脑")
@@ -128,7 +128,7 @@ struct GoatBotParityCopy {
                      es: "Automático (el equipo del bot principal)",
                      fr: "Auto (l’ordinateur du bot principal)",
                      ja: "自動（メインボットのコンピューター）",
-                     ko: "자동 (메인 봇의 컴퓨터)",
+                     ko: "자동 (메인 봇의 기기)",
                      ptBR: "Automático (o computador do bot principal)",
                      ru: "Авто (компьютер основного бота)",
                      zh: "自动（主机器人所在的电脑）")
@@ -140,7 +140,7 @@ struct GoatBotParityCopy {
                      es: "¿Volver a Automático? El equipo del bot principal volverá a ser el equipo principal.",
                      fr: "Revenir en mode Auto ? L’ordinateur du bot principal redevient l’ordinateur principal.",
                      ja: "自動に戻しますか？メインボットのコンピューターが再びメインコンピューターになります。",
-                     ko: "자동으로 되돌릴까요? 메인 봇의 컴퓨터가 다시 주 컴퓨터가 됩니다.",
+                     ko: "자동으로 되돌릴까요? 메인 봇의 기기가 다시 주 기기가 됩니다.",
                      ptBR: "Voltar para Automático? O computador do bot principal volta a ser o computador principal.",
                      ru: "Вернуть режим «Авто»? Компьютер основного бота снова станет основным.",
                      zh: "要恢复为自动吗？主机器人所在的电脑将重新成为主电脑。")
@@ -160,7 +160,7 @@ struct GoatBotParityCopy {
                      es: "El equipo principal vuelve a estar en Automático.",
                      fr: "L’ordinateur principal est repassé en mode Auto.",
                      ja: "メインコンピューターは自動に戻りました。",
-                     ko: "주 컴퓨터가 다시 자동으로 설정되었습니다.",
+                     ko: "주 기기가 다시 자동으로 설정되었습니다.",
                      ptBR: "O computador principal voltou para Automático.",
                      ru: "Для основного компьютера снова включён режим «Авто».",
                      zh: "主电脑已恢复为自动。")
@@ -184,7 +184,7 @@ struct GoatBotParityCopy {
                      es: "El equipo principal responde por el bot principal mientras está activo. Otro equipo de escritorio lo sustituye mientras está en reposo.",
                      fr: "L’ordinateur principal répond pour le bot principal tant qu’il est actif. Un autre ordinateur de bureau prend le relais pendant sa veille.",
                      ja: "メインコンピューターは起動している間、メインボットとして応答します。スリープ中は別のデスクトップが代わりを務めます。",
-                     ko: "주 컴퓨터는 켜져 있는 동안 메인 봇으로 응답합니다. 잠자는 동안에는 다른 데스크톱이 대신합니다.",
+                     ko: "주 기기는 켜져 있는 동안 메인 봇으로 응답합니다. 잠자는 동안에는 다른 데스크톱이 대신합니다.",
                      ptBR: "O computador principal responde pelo bot principal enquanto está ativo. Outro desktop assume enquanto ele está em repouso.",
                      ru: "Пока основной компьютер не спит, он отвечает за основного бота. Во время сна его заменяет другой настольный компьютер.",
                      zh: "主电脑处于唤醒状态时代表主机器人回复。它睡眠期间由另一台桌面电脑代替。")
@@ -205,7 +205,7 @@ struct GoatBotParityCopy {
                      es: "GOAT elige el Hub por sí solo. Para moverlo, abre Equipos.",
                      fr: "GOAT choisit le Hub tout seul. Pour le déplacer, ouvrez Ordinateurs.",
                      ja: "ハブは GOAT が自動で選びます。移動するにはコンピューター画面を開いてください。",
-                     ko: "GOAT이 허브를 자동으로 정합니다. 옮기려면 컴퓨터 화면을 여세요.",
+                     ko: "GOAT이 허브를 자동으로 정합니다. 옮기려면 기기 화면을 여세요.",
                      ptBR: "O GOAT escolhe o Hub sozinho. Para movê-lo, abra Computadores.",
                      ru: "GOAT сам выбирает хаб. Чтобы перенести его, откройте «Компьютеры».",
                      zh: "GOAT 会自动选择中枢。如需移动，请打开“电脑”。")
@@ -217,7 +217,7 @@ struct GoatBotParityCopy {
                      es: "¿Usar \(name) como equipo principal? Responderá por el bot principal mientras esté activo.",
                      fr: "Définir \(name) comme ordinateur principal ? Il répond pour le bot principal tant qu’il est actif.",
                      ja: "\(name) をメインコンピューターにしますか？起動している間、メインボットとして応答します。",
-                     ko: "\(name)을(를) 주 컴퓨터로 설정할까요? 켜져 있는 동안 메인 봇으로 응답합니다.",
+                     ko: "\(name)을(를) 주 기기로 설정할까요? 켜져 있는 동안 메인 봇으로 응답합니다.",
                      ptBR: "Tornar \(name) o computador principal? Ele responde pelo bot principal enquanto está ativo.",
                      ru: "Сделать \(name) основным компьютером? Пока он не спит, он отвечает за основного бота.",
                      zh: "要将 \(name) 设为主电脑吗？它处于唤醒状态时会代表主机器人回复。")
@@ -229,7 +229,7 @@ struct GoatBotParityCopy {
                      es: "\(name) es ahora el equipo principal.",
                      fr: "\(name) est désormais l’ordinateur principal.",
                      ja: "\(name) がメインコンピューターになりました。",
-                     ko: "이제 \(name)이(가) 주 컴퓨터입니다.",
+                     ko: "이제 \(name)이(가) 주 기기입니다.",
                      ptBR: "\(name) agora é o computador principal.",
                      ru: "Теперь основной компьютер — \(name).",
                      zh: "\(name) 现在是主电脑。")
@@ -247,7 +247,7 @@ struct GoatBotParityCopy {
                                 es: "No se pudo cambiar el equipo principal.",
                                 fr: "Impossible de changer d’ordinateur principal.",
                                 ja: "メインコンピューターを切り替えられませんでした。",
-                                ko: "주 컴퓨터를 전환하지 못했습니다.",
+                                ko: "주 기기를 전환하지 못했습니다.",
                                 ptBR: "Não foi possível trocar o computador principal.",
                                 ru: "Не удалось переключить основной компьютер.",
                                 zh: "无法切换主电脑。")
@@ -258,7 +258,7 @@ struct GoatBotParityCopy {
                             es: "No se pudo cambiar el equipo principal: \(reason)",
                             fr: "Impossible de changer d’ordinateur principal : \(reason)",
                             ja: "メインコンピューターを切り替えられませんでした: \(reason)",
-                            ko: "주 컴퓨터를 전환하지 못했습니다: \(reason)",
+                            ko: "주 기기를 전환하지 못했습니다: \(reason)",
                             ptBR: "Não foi possível trocar o computador principal: \(reason)",
                             ru: "Не удалось переключить основной компьютер: \(reason)",
                             zh: "无法切换主电脑：\(reason)")
@@ -296,7 +296,7 @@ struct GoatBotParityCopy {
                                 es: "\(sleeping) está en reposo o sin conexión y no hay ningún equipo en línea que pueda responder por el bot principal. Los mensajes esperan hasta que vuelva.",
                                 fr: "\(sleeping) est en veille ou hors ligne, et aucun ordinateur capable de répondre pour le bot principal n’est en ligne. Les messages attendent son retour.",
                                 ja: "\(sleeping) はスリープ中またはオフラインで、メインボットとして応答できるオンラインのコンピューターがありません。戻るまでメッセージは待機します。",
-                                ko: "\(sleeping)이(가) 잠자기 또는 오프라인 상태이고, 대신 응답할 컴퓨터가 없습니다. 돌아올 때까지 메시지가 대기합니다.",
+                                ko: "\(sleeping)이(가) 잠자기 또는 오프라인 상태이고, 대신 응답할 기기가 없습니다. 돌아올 때까지 메시지가 대기합니다.",
                                 ptBR: "\(sleeping) está em repouso ou offline, e nenhum computador que possa responder pelo bot principal está online. As mensagens aguardam até ele voltar.",
                                 ru: "\(sleeping) спит или не в сети, и в сети нет компьютера, способного отвечать за основного бота. Сообщения ждут его возвращения.",
                                 zh: "\(sleeping) 处于睡眠或离线状态，且没有可代表主机器人回复的在线电脑。消息会等到它恢复后再处理。")
