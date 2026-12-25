@@ -61,7 +61,8 @@ object NotificationQuickActionBuilder {
         val tid = validOpaqueId(threadId) ?: return emptyList()
         val req = requestId?.let(::validOpaqueId)
         val kind = alertKind.trim().lowercase()
-        val keyBase = "${notificationTag ?: "$env/$tid"}/$kind"
+        // The event is part of it, so the buttons of a newer alert do not take over an older one that is being answered.
+        val keyBase = "${notificationTag ?: "$env/$tid"}/$kind/${event.orEmpty()}"
         return actions.mapNotNull { action ->
             val (name, suffix, label) = when (action) {
                 PhoneAlertAction.REPLY -> Triple(NotificationReplyActionReceiver.ACTION_DIRECT_REPLY, "reply", R.string.phone_alert_action_reply)

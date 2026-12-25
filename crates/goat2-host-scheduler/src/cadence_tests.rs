@@ -871,30 +871,27 @@ async fn a_team_routine_that_failed_halfway_rings_and_is_not_started_again() {
         })
     );
     let id = svc.create_task(create).unwrap().scheduled_task_id;
-    let at = t0 + DAY;
-    now.store(at, Ordering::SeqCst);
-    assert_eq!(svc.fire_due_for_test(&host, at).await, 1);
-    let task = svc.get_task(&id).unwrap().unwrap();
-    assert_eq!(
-        task.last_run_status,
-        LastRunStatus::Failed,
-        "{:?}",
-        task.last_run_error
-    );
-    assert_eq!(
-        task.next_run_at_ms,
-        Some(at + DAY),
-        "the finished step is not repeated early"
-    );
-    let rings = rings.lock().unwrap();
-    assert_eq!(
-        rings
-            .iter()
-            .filter(|kind| **kind == PushKind::TurnFailed)
-            .count(),
-        1
-    );
-    drop(rings);
+    for day in 1..=2 {
+        let at = t0 + day * DAY;
+        now.store(at, Ordering::SeqCst);
+        assert_eq!(svc.fire_due_for_test(&host, at).await, 1);
+        let task = svc.get_task(&id).unwrap().unwrap();
+        let error = task.last_run_error;
+        assert_eq!(task.last_run_status, LastRunStatus::Failed, "{error:?}");
+        let next = task.next_run_at_ms;
+        assert_eq!(
+            next,
+            Some(at + DAY),
+            "the finished step is not repeated early"
+        );
+        let rings = rings.lock().unwrap();
+        let failures = rings.iter().filter(|kind| **kind == PushKind::TurnFailed);
+        assert_eq!(
+            failures.count(),
+            usize::try_from(day).unwrap(),
+            "each day is news"
+        );
+    }
     host.shutdown().await;
 }
 

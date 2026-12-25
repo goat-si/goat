@@ -187,8 +187,9 @@ class PhoneAlertPresentationTest {
     @Test fun whatEndsAnOlderAlertLeavesTheNewerOne() {
         post("1", body = "first")
         val old = manager.phoneAlerts().single()
-        val reply = Intent(shadowOf(old.notification.actions.single().actionIntent).savedIntent)
         post("2", body = "second")
+        // Taken after the second post, which must not have rewritten it.
+        val reply = Intent(shadowOf(old.notification.actions.single().actionIntent).savedIntent)
 
         PhoneAlertGroups.cancelAnswered(context, old.tag, 0, "env/1")
         assertEquals("env/2", manager.phoneAlerts().single().alertEvent)

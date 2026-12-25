@@ -54,7 +54,7 @@ internal object SealedPushNotifications {
             .addExtras(Bundle().apply(mark::putInto))
             .build()
         try {
-            manager.notify(tag, 0, notification)
+            PhoneAlertGroups.post(context, tag, 0, notification)
         } catch (_: SecurityException) {
             // The permission was taken back.
         }

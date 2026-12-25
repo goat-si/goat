@@ -432,7 +432,7 @@ pub fn merge_read_marks(marks: Vec<ReadMark>) -> Vec<ReadMark> {
 }
 
 /// The answer to a [reading]: one gone thread refuses mark_read; mark_read_many names each with that refusal.
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // -- the error type every command answers with
 pub fn marked_value(
     one: Option<ThreadId>,
     missing: Vec<ThreadId>,

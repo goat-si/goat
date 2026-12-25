@@ -380,9 +380,10 @@ impl Runner {
             );
         }
         drop(store);
-        // Without a record of earlier runs the person is told once too often, never too seldom.
+        // A failure that is not tried again soon is news each time, like that of a run. Without a record of earlier runs the
+        // person is told once too often, never too seldom.
         let news = match &recorded {
-            Ok(Some(task)) => is_first_failed_start(&task.recent_runs),
+            Ok(Some(task)) if retry => is_first_failed_start(&task.recent_runs),
             _ => true,
         };
         // Someone who started it by hand sees the refusal there. Without a thread the alert would lead nowhere.

@@ -83,8 +83,8 @@ Content (Slice 2)
 14. The host sends the event type in `detail` and the phone words it. Failure reasons use the existing account classifier plus exit and
    transport patterns. An unknown reason sends its first readable sentence.
 15. With previews hidden on the host it sends no title, subtitle or text, only the kind and `detail`.
-16. Routines ring on failure, also when the run never started, and on success only under "important updates". Retries of a start failure follow
-   within minutes, so one is silent when the firing before it never started either and nothing succeeded since. A run that started and
+16. Routines ring on failure, also when the run never started, and on success only under "important updates". A retry of a start failure follows
+   within minutes, so it is silent when the firing before it never started either and nothing succeeded since. A run that started and
    was then stopped or cut off by a restart told nobody, so it does not silence the next failure. A stopped or cancelled run does not ring. The doorbell records the runs that rang, so a run rings once however many firings share it and whoever joined it.
    Archived and snoozed threads stay silent. A failure without any thread has nowhere to lead and stays in the routine's history.
    A stall rings once per notice of the watchdog. Results of child threads stay silent and their requests ring, with their id and text.
@@ -159,7 +159,8 @@ PENDING_PROOFS
 - Slice 0: no shipped app can receive a real push until the owner supplies the Apple and Firebase credentials.
 - No phone was paired for this. The build Mac has neither the Rust iOS targets nor the Android NDK, so the captures are
   headless renders from the head. The real lock screen, pop-up and sound need a look on both phones, on Android 16 too.
-- A routine that failed to start by hand, or while its thread was snoozed, silences the next automatic start failure.
+- A start failure that told nobody (started by hand, or with a snoozed thread) silences the start failures after it until a run
+  starts or succeeds. Closing that needs a stored mark for "told".
 - A read and a new reply within the same moment: the reply's live copy can be cleared unread (dismiss.rs, read).
 - A push whose answer from the relay timed out may still arrive after its thread was read.
 - Retries check who may be alerted again, but not quiet hours.
