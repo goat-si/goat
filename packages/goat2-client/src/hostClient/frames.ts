@@ -525,7 +525,7 @@ export abstract class HostClientFrames extends HostClientConnection {
         usageWaiter.resolve(parsed);
         return;
       }
-      this.outbox.onResult(frame);
+      if (this.outbox.onResult(frame)) this.flushOutbox();
       const r = this.pending.get(frame.reqId);
       if (r) { this.pending.delete(frame.reqId); r(frame); }
       return;

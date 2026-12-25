@@ -315,6 +315,6 @@ export abstract class HostClientState {
       },
       { initialHidden: this.platform.documentHidden() },
     );
-    this.outbox = new Outbox(opts.outbox, newId, undefined, { onTrace: (event) => this.platform.recordSendTrace(event) });
+    this.outbox = new Outbox(opts.outbox, newId, undefined, { onTrace: (event) => this.platform.recordSendTrace(event), quotedReplySupported: () => this.hostFlags.quotedReplySupported === true });
   }
 }

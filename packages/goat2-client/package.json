@@ -388,6 +388,10 @@
       "types": "./src/shared/inlineMarkText.ts",
       "import": "./src/shared/inlineMarkText.ts"
     },
+    "./quoted-reply": {
+      "types": "./src/quotedReply.ts",
+      "import": "./src/quotedReply.ts"
+    },
     "./goat-bot-preview-text": {
       "types": "./src/shared/goatBotPreviewText.ts",
       "import": "./src/shared/goatBotPreviewText.ts"
