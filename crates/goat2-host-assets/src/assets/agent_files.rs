@@ -79,6 +79,10 @@ pub enum RootKind {
     /// direct child of the real `threads` folder, and the host's own state in it
     /// ([is_host_owned_entry]) is never admitted.
     ThreadFolder { threads: PathBuf },
+    /// The person's home folder, for a full-access agent handing the person a file it made there
+    /// (Downloads, Documents). Must be exactly [BoundaryPolicy::home]; hidden folders, application
+    /// data and GOAT's own data in it are outside ([is_private_home_entry]).
+    Home,
 }
 
 /// One root as the host knows it (before it is resolved).
@@ -107,6 +111,8 @@ struct HeldRoot {
     real: PathBuf,
     /// A thread folder root: its first segment must not name host state.
     thread_folder: bool,
+    /// The home folder: the GOAT data folders inside it, which it never reaches.
+    home_except: Option<Vec<PathBuf>>,
     workspace: bool,
     guarded: Guarded,
     #[cfg(unix)]
@@ -290,6 +296,60 @@ pub fn is_host_owned_entry(first: &OsStr) -> bool {
         || HOST_OWNED_ENTRIES.contains(&name)
 }
 
+/// Whether a path below the home folder is not a document of the person: any hidden name on the way,
+/// or application data (`~/Library` except iCloud Drive, `AppData`).
+fn is_private_home_entry(rest: &[std::ffi::OsString]) -> bool {
+    let names: Vec<String> = rest
+        .iter()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .collect();
+    let icloud = ["library", "mobile documents", "com~apple~clouddocs"];
+    names.iter().any(|name| name.starts_with('.'))
+        || names.first().is_some_and(|first| first == "appdata")
+        || (names.first().is_some_and(|first| first == "library")
+            && !names.iter().map(String::as_str).take(3).eq(icloud))
+}
+
+/// [open_below], and in the home folder only a document of the person. Checked on the path as given
+/// and again on the opened file's real one: a file system may take other spellings of a name (a
+/// Windows short name, a trailing dot, Unicode case folding).
+fn open_checked(
+    root: &HeldRoot,
+    rest: &[std::ffi::OsString],
+    target: &Path,
+) -> Result<File, AdmitError> {
+    let Some(except) = &root.home_except else {
+        return open_below(root, rest);
+    };
+    if is_private_home_entry(rest) || except.iter().any(|dir| inside(target, dir)) {
+        return Err(AdmitError::Outside);
+    }
+    let file = open_below(root, rest)?;
+    let real = real_of(target).ok_or(AdmitError::Unreadable)?;
+    let private = below(&real, &root.real).is_none_or(|rest| is_private_home_entry(&rest))
+        || except
+            .iter()
+            .any(|dir| real.ancestors().any(|folder| same_folder(folder, dir)));
+    if private {
+        return Err(AdmitError::Outside);
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn same_folder(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_folder(a: &Path, b: &Path) -> bool {
+    below(a, b).is_some_and(|rest| rest.is_empty())
+}
+
 fn components_eq(a: &OsStr, b: &OsStr) -> bool {
     if cfg!(any(target_os = "macos", windows)) {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
@@ -381,6 +441,7 @@ impl Roots {
                 RootKind::Owned { parent } => {
                     real_of(parent).is_some_and(|parent| inside(&real, &parent) && real != parent)
                 }
+                RootKind::Home => policy.home.is_some_and(|home| home == real),
                 // Its real location is `<real threads>/<its own name>`, byte for byte (the host
                 // creates it with the id's exact spelling): a thread folder that is a link, even to
                 // a sibling thread's folder spelled in another case, is dropped.
@@ -398,6 +459,8 @@ impl Roots {
                 continue;
             }
             let thread_folder = matches!(candidate.kind, RootKind::ThreadFolder { .. });
+            let home_except =
+                matches!(candidate.kind, RootKind::Home).then(|| policy.data_dirs.to_vec());
             let workspace = matches!(candidate.kind, RootKind::Workspace);
             #[cfg(unix)]
             {
@@ -410,6 +473,7 @@ impl Roots {
                     lexical: candidate.path.clone(),
                     real,
                     thread_folder,
+                    home_except,
                     workspace,
                     guarded: Guarded::No,
                     fd,
@@ -420,6 +484,7 @@ impl Roots {
                 lexical: candidate.path.clone(),
                 real,
                 thread_folder,
+                home_except,
                 workspace,
                 guarded: Guarded::No,
             });
@@ -501,6 +566,15 @@ fn mime_for(name: &str, head: &[u8]) -> (ChatAttachmentTypeKnown, String) {
         "zst" => "application/zstd",
         "xz" => "application/x-xz",
         "bundle" => "application/x-git-bundle",
+        // A phone offers the apps that open a document by this type.
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "doc" => "application/msword",
+        "xls" => "application/vnd.ms-excel",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "hwp" => "application/x-hwp",
+        "hwpx" => "application/hwp+zip",
         _ => super::content_type_for_path(Path::new(name)),
     };
     let image_ext = matches!(
@@ -556,7 +630,7 @@ pub fn admit(raw: &str, roots: &Roots, max_bytes: Option<u64>) -> Result<Admitte
     if root.thread_folder && rest.first().is_some_and(|first| is_host_owned_entry(first)) {
         return Err(AdmitError::HostFile);
     }
-    let mut file = open_below(root, &rest)?;
+    let mut file = open_checked(root, &rest, &canonical_target)?;
     let meta = file.metadata().map_err(|_| AdmitError::Unreadable)?;
     if !meta.is_file() {
         return Err(AdmitError::NotAFile);
@@ -665,7 +739,7 @@ pub fn admit_or_passthrough_local(
     if root.thread_folder && rest.first().is_some_and(|first| is_host_owned_entry(first)) {
         return Err(AdmitError::HostFile);
     }
-    let mut file = open_below(root, &rest)?;
+    let mut file = open_checked(root, &rest, &canonical_target)?;
     let meta = file.metadata().map_err(|_| AdmitError::Unreadable)?;
     if !meta.is_file() {
         return Err(AdmitError::NotAFile);

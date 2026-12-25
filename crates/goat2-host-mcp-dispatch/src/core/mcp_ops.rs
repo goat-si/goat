@@ -1746,6 +1746,14 @@ impl McpHost for McpSurface {
         SurfaceResult::ok(json!({ "uploads": entries }))
     }
 
+    async fn attachment_deliver(
+        &self,
+        caller: &Caller,
+        args: crate::api::AttachmentDeliverArgs,
+    ) -> SurfaceResult {
+        self.mcp_attachment_deliver(caller, args).await
+    }
+
     /// v1 `goat_attachment_discard` (handlers.ts:159-188): only the caller that prepared it; a
     /// failed removal leaves the record, so discarding again works.
     async fn attachment_discard(

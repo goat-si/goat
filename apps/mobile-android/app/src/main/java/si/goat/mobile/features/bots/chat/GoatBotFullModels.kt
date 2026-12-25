@@ -133,6 +133,8 @@ sealed interface GoatBotEntry {
         val questionId: String? = null,
         val answeredText: String? = null,
         val failure: GoatBotFailure? = null,
+        /** Files the bot delivered with this reply. */
+        val attachments: List<GoatBotUserAttachment> = emptyList(),
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.BOT
         val isQuestionOpen: Boolean

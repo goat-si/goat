@@ -577,6 +577,7 @@ impl Actor {
                                     digest_capture: Box::default(),
                                     usage_limited: false,
                                     retry_recovery: Box::default(),
+                                    held_reply: None,
                                 });
                             } else {
                                 self.host.refuse_start_gate(&self.id, &run_id);

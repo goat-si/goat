@@ -239,6 +239,9 @@ pub struct Runtime {
     pub notified: HashSet<NotifyKind>,
     /// Final answer text of the active run so far.
     pub last_answer: String,
+    /// Files the active run attached to its reply ([goat2_host_kit::reply_files]), already in the
+    /// thread's blobs. Written under the run's fence, taken when the run ends.
+    pub reply_files: goat2_host_kit::reply_files::ReplyFiles,
     /// The active run's scheduler slot, parked while the run waits on a child.
     pub run_slot: Option<Arc<sched::RunSlot>>,
     /// A write to the thread's log failed: no further write or run until the host restarts.

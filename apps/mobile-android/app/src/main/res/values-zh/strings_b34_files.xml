@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_file_loading">正在下载…</string>
+    <string name="b34_file_failed">无法下载。请重试。</string>
+    <string name="b34_file_gone">此文件已不在电脑上。</string>
+    <string name="b34_file_save">保存到手机</string>
+    <string name="b34_file_save_named">保存或分享 %1$s</string>
+    <string name="b34_file_retry_named">重试 %1$s</string>
+</resources>

@@ -415,3 +415,18 @@ describe("an answered request.ask keeps its draft visible (#6296)", () => {
     expect(shownTexts(rows(dismissed.lines))).toEqual(["Tell me what to change.", "Shortened."]);
   });
 });
+
+describe("a reply whose files come after its words", () => {
+  it("keeps the words in view when the last message holds files alone", () => {
+    const file = { type: "file", id: "att-1", name: "report.hwp", mimeType: "application/x-hwp", sizeBytes: 10 };
+    const message = (seq: number, id: string, text: string, extra: object): LogLine =>
+      line(seq, at(seq), { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false, ...extra } as never) });
+    const list = rows([
+      accepted(1, "i1", "make a report"), started(2, "r1", ["i1"]), message(3, "note", "Looking.", { phase: "commentary" }), command(4, "r1", "c1", "ls"),
+      message(5, "words", "The report is ready.", { phase: "commentary" }), command(6, "r1", "c2", "deliver"),
+      message(7, "files", "", { phase: "final_answer", attachments: [file] }), finished(8, "r1"),
+    ]);
+    const shown = list.flatMap((row) => (row.kind === "message" && row.message.role === "assistant" ? [[row.message.text, row.message.attachments?.length ?? 0]] : []));
+    expect(shown).toEqual([["The report is ready.", 0], ["", 1]]);
+  });
+});

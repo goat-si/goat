@@ -180,6 +180,30 @@ pub async fn admit_for_caller(
     caller: &Caller,
     paths: Option<&[String]>,
 ) -> Result<Vec<AdmittedFile>, SurfaceResult> {
+    admit_paths(host, caller, paths, false).await
+}
+
+/// Files for the caller's own reply. A full-access thread may also hand over a document in the
+/// person's home folder ([RootKind::Home]): it could copy the file into its own folder anyway, and
+/// the reply goes to the person whose folder it is.
+pub async fn admit_for_reply(
+    host: &impl AttachmentHost,
+    caller: &Caller,
+    paths: &[String],
+) -> Result<Vec<AdmittedFile>, SurfaceResult> {
+    let full_access = host
+        .store()
+        .card(&caller.thread_id)
+        .is_some_and(|card| card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess);
+    admit_paths(host, caller, Some(paths), full_access).await
+}
+
+async fn admit_paths(
+    host: &impl AttachmentHost,
+    caller: &Caller,
+    paths: Option<&[String]>,
+    home_documents: bool,
+) -> Result<Vec<AdmittedFile>, SurfaceResult> {
     let Some(paths) = paths.filter(|p| !p.is_empty()) else {
         return Ok(Vec::new());
     };
@@ -200,7 +224,14 @@ pub async fn admit_for_caller(
         ));
     }
     let fenced = FencedCaller::of(caller.thread_id.as_str());
-    let candidates = thread_root_candidates(host, &caller.thread_id).await;
+    let mut candidates = thread_root_candidates(host, &caller.thread_id).await;
+    if home_documents && let Some(path) = home(host) {
+        // Last: a narrower root that holds the file decides first.
+        candidates.push(RootCandidate {
+            path,
+            kind: RootKind::Home,
+        });
+    }
     let owned = host.clone();
     let paths = paths.to_vec();
     tokio::task::spawn_blocking(move || {

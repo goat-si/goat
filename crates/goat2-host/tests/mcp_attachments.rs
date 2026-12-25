@@ -16,8 +16,9 @@ use goat2_contracts::{
     ThreadCursor, ThreadId, ThreadKind,
 };
 use goat2_host::api::{
-    AttachmentDiscardArgs, AttachmentPendingListArgs, AttachmentPrepareUploadArgs, Caller, McpHost,
-    SurfaceResult, ThreadSendArgs, ThreadSendAttachmentsArgs, WsHost,
+    AttachmentDeliverArgs, AttachmentDiscardArgs, AttachmentPendingListArgs,
+    AttachmentPrepareUploadArgs, Caller, McpHost, SurfaceResult, ThreadSendArgs,
+    ThreadSendAttachmentsArgs, WsHost,
 };
 use goat2_host::assets::uploads::DiscardError;
 use goat2_host::core::{Host, HostOptions};
@@ -1102,5 +1103,134 @@ async fn video_upload_exposes_duration_and_resolution_on_pending_list_and_thread
     assert_eq!(inc_webm["width"], json!(32));
     assert_eq!(inc_webm["height"], json!(24));
 
+    t.host.shutdown().await;
+}
+
+impl T {
+    /// The thread's own folder, one of the places a file may be delivered from.
+    fn folder(&self, thread: &ThreadId) -> std::path::PathBuf {
+        let folder = self._dir.path().join("threads").join(thread.as_str());
+        std::fs::canonicalize(folder).unwrap()
+    }
+
+    async fn deliver(
+        &self,
+        caller: &Caller,
+        paths: &[&std::path::Path],
+        key: &str,
+    ) -> SurfaceResult {
+        let paths = paths.iter().map(|p| p.to_str().unwrap().to_owned());
+        self.host
+            .mcp()
+            .attachment_deliver(
+                caller,
+                AttachmentDeliverArgs {
+                    paths: paths.collect(),
+                    client_request_id: key.into(),
+                },
+            )
+            .await
+    }
+
+    /// Every assistant message of the thread: its text and the names of its files.
+    fn replies(&self, thread: &ThreadId) -> Vec<(String, Vec<String>)> {
+        let lines = self.host.store().read_after(thread, 0).unwrap();
+        lines
+            .into_iter()
+            .filter_map(|line| match line.event {
+                LogEvent::ItemCompleted(done) => match done.item.body {
+                    goat2_contracts::TurnItemBody::AssistantMessage {
+                        text, attachments, ..
+                    } => {
+                        let files = attachments.unwrap_or_default();
+                        Some((text, files.into_iter().map(|f| f.name).collect()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The owner's report of 2026-12-26: the bot made a .hwp and a .pdf and could only name the folder.
+/// Any file type goes with the run's one final message, under its own name, and its bytes stay
+/// readable from the thread after the original is gone.
+#[tokio::test]
+async fn delivered_files_go_with_the_final_message() {
+    let t = setup().await;
+    let (thread, caller) = t.running("deliver").await;
+    let folder = t.folder(&thread);
+    let hwp = folder.join("3. 팀 서약서_작성본.hwp");
+    let odd = folder.join("data.zzz");
+    std::fs::write(&hwp, b"hwp bytes").unwrap();
+    std::fs::write(&odd, b"odd bytes").unwrap();
+    let sent = ok(t.deliver(&caller, &[&hwp, &odd], "d1").await);
+    assert_eq!(sent["files"][0]["name"], "3. 팀 서약서_작성본.hwp");
+    std::fs::remove_file(&hwp).unwrap();
+    t.finish_run(&thread).await;
+    assert_eq!(
+        t.replies(&thread),
+        vec![(
+            "done".to_owned(),
+            vec!["3. 팀 서약서_작성본.hwp".to_owned(), "data.zzz".to_owned()]
+        )]
+    );
+    let id = sent["files"][0]["attachmentId"].as_str().unwrap();
+    let (stored, _) = t
+        .host
+        .attachment_uploads()
+        .stored_upload(&thread, id)
+        .unwrap();
+    assert_eq!(stored.mime_type, "application/x-hwp");
+    let blob = stored.blob.unwrap();
+    assert_eq!(
+        t.host.store().read_blob(&thread, &blob).unwrap(),
+        b"hwp bytes"
+    );
+    // Sent, so the sweep of forgotten uploads never takes it.
+    assert!(t.pending_ids(&thread).is_empty());
+    t.host.shutdown().await;
+}
+
+/// Only files the agent may hand over: no link, no secret, no record of GOAT's, nothing from
+/// another thread, nothing outside. One refusal attaches nothing.
+#[tokio::test]
+async fn delivery_refuses_links_secrets_and_files_of_others() {
+    let t = setup().await;
+    let (thread, caller) = t.running("deliver").await;
+    let (other, _) = t.running("other").await;
+    let folder = t.folder(&thread);
+    let good = folder.join("good.docx");
+    std::fs::write(&good, b"docx").unwrap();
+    let secret = folder.join(".env");
+    std::fs::write(&secret, b"KEY=1").unwrap();
+    let foreign = t.folder(&other).join("theirs.pdf");
+    std::fs::write(&foreign, b"pdf").unwrap();
+    #[cfg(unix)]
+    let link = folder.join("link.pdf");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&foreign, &link).unwrap();
+    let cases = [
+        (secret, "attachment_secret_path"),
+        (folder.join("card.json"), "attachment_host_file"),
+        (foreign.clone(), "attachment_outside_boundary"),
+        (folder.join("gone.pdf"), "attachment_not_found"),
+        (folder.join("../x.pdf"), "invalid_params"),
+        (folder.clone(), "not_a_file"),
+        #[cfg(unix)]
+        (link, "attachment_symlink"),
+    ];
+    for (i, (bad, why)) in cases.iter().enumerate() {
+        let result = t.deliver(&caller, &[&good, bad], &format!("bad{i}")).await;
+        assert_eq!(reason(result), *why, "{}", bad.display());
+    }
+    t.finish_run(&thread).await;
+    assert_eq!(t.replies(&thread), vec![("done".to_owned(), vec![])]);
+    // The run is over: nothing can join its reply any more.
+    assert_eq!(
+        reason(t.deliver(&caller, &[&good], "late").await),
+        "no_active_run"
+    );
     t.host.shutdown().await;
 }

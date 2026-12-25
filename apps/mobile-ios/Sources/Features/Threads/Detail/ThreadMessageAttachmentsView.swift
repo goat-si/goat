@@ -58,6 +58,7 @@ public struct ThreadMessageAttachmentEntry: Identifiable, Sendable, Equatable, H
 public struct ThreadMessageAttachmentsView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.sentAttachmentLoader) private var sentAttachmentLoader
+    @Environment(\.sentAttachmentHostOffline) private var hostOffline
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Environment(\.goatActiveThreadRef) private var environmentThreadRef: GoatThreadRef?
 
@@ -75,7 +76,7 @@ public struct ThreadMessageAttachmentsView: View {
     private static let minLoneAspectRatio: CGFloat = 0.6
     private static let maxLoneAspectRatio: CGFloat = 2.0
     private static let defaultLoneAspectRatio: CGFloat = 4.0 / 3.0
-    private static let fileCardMaxWidth: CGFloat = 280
+    private static let fileCardMaxWidth: CGFloat = 320
 
     public init(attachments: [ThreadMessageAttachment], threadRef: GoatThreadRef? = nil, inlineAttachmentIDs: Set<String> = []) {
         self.inlineAttachmentIDs = inlineAttachmentIDs
@@ -87,9 +88,13 @@ public struct ThreadMessageAttachmentsView: View {
         threadRef ?? environmentThreadRef ?? Self.activeThreadRef(in: navigator)
     }
 
+    private var fileLoader: (any SentAttachmentLoading)? {
+        sentAttachmentLoader ?? (hostOffline ? OfflineAttachmentLoader() : nil)
+    }
+
     public var body: some View {
         let visible = SentMediaPresentation.visible(attachments, inline: inlineAttachmentIDs)
-        let resolvedEntries = Self.entries(for: visible, navigator: sentAttachmentLoader == nil ? nil : navigator, threadRef: resolvedThreadRef)
+        let resolvedEntries = Self.entries(for: visible, navigator: fileLoader == nil ? nil : navigator, threadRef: resolvedThreadRef)
         let imageEntries = resolvedEntries.filter { $0.attachment.kind == .image }
         let otherEntries = resolvedEntries.filter { $0.attachment.kind != .image }
 
@@ -348,7 +353,7 @@ public struct ThreadMessageAttachmentsView: View {
                 fillSlot: fillSlot,
                 entry: entry,
                 canRetry: sentAttachmentLoader != nil && resolvedThreadRef != nil,
-                canOpenPreview: entry.tapRoute != nil || (sentAttachmentLoader != nil && resolvedThreadRef != nil),
+                canOpenPreview: sentAttachmentLoader != nil && resolvedThreadRef != nil,
                 onRetry: retry,
                 onPreview: { preview = entry.attachment }
             )
@@ -358,9 +363,8 @@ public struct ThreadMessageAttachmentsView: View {
 
     // MARK: - File Card
 
-    @ViewBuilder
-    private func fileCard(_ entry: ThreadMessageAttachmentEntry) -> some View {
-        let card = HStack(spacing: 12) {
+    private func fileCardFace(_ entry: ThreadMessageAttachmentEntry, status: SentFileStatus?) -> some View {
+        HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(palette.groupedCard.color)
@@ -374,21 +378,19 @@ public struct ThreadMessageAttachmentsView: View {
                     .foregroundStyle(palette.foreground.color)
                     .multilineTextAlignment(.leading)
                     .lineLimit(2)
-                if let subtitle = entry.subtitle {
+                if let subtitle = status?.label ?? entry.subtitle {
                     Text(subtitle)
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
-                        .lineLimit(1)
+                        .lineLimit(status == nil ? 1 : 2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if entry.tapRoute != nil {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.iconMuted.color)
-                    .accessibilityHidden(true)
+                // Room for the save button, which SentAttachmentActions lays over the card.
+                Color.clear.frame(width: SentAttachmentSaveButton.size - 12, height: 1)
             }
         }
         .padding(12)
@@ -399,17 +401,24 @@ public struct ThreadMessageAttachmentsView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
         )
-        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
 
-        if let route = entry.tapRoute, let navigator, let thread = resolvedThreadRef, let loader = sentAttachmentLoader {
+    @ViewBuilder
+    private func fileCard(_ entry: ThreadMessageAttachmentEntry) -> some View {
+        if let route = entry.tapRoute, let navigator, let thread = resolvedThreadRef, let loader = fileLoader {
             SentAttachmentActions(thread: thread, item: entry.attachment, loader: loader) {
-                if Self.isPDF(entry.attachment) { preview = entry.attachment }
-                else { _ = navigator.navigate(route) }
-            } label: { card }
+                if Self.isPDF(entry.attachment) { preview = entry.attachment } else {
+                    SentAttachmentScreen.opened = entry.attachment
+                    _ = navigator.navigate(route)
+                }
+            } label: { fileCardFace(entry, status: $0) }
             .id(SentAttachmentTileIdentity(thread: thread, attachment: entry.attachment, hasLoader: true))
+            .padding(.vertical, 4)
             .accessibilityValue(entry.accessibilityValue ?? "")
         } else {
-            card
+            fileCardFace(entry, status: nil)
+                .padding(.vertical, 4)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(entry.accessibilityLabel)
                 .accessibilityValue(entry.accessibilityValue ?? "")

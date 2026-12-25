@@ -1,7 +1,8 @@
 //! MCP-layer outbound upload secret/key exfiltration guard (PRD Part 9).
 //!
 //! Enforces [`goat2_host_secrets::outbound_upload_guard`] across outbound upload MCP tool calls
-//! (`slack.upload`, `thread.send_attachments`, `attachment.prepare_upload`, `origin.report`).
+//! (`slack.upload`, `thread.send_attachments`, `attachment.prepare_upload`, `attachment.deliver`,
+//! `origin.report`).
 //!
 //! Security & compatibility invariants:
 //! - Sensitive paths/filenames (including symlinks to credential stores) are blocked immediately
@@ -58,10 +59,13 @@ fn check_path_arg(raw: &str) -> Result<(), OutboundUploadViolation> {
     if trimmed.is_empty() {
         return Ok(());
     }
-    let path = Path::new(trimmed);
-    check_outbound_upload_path(path)?;
-    if path.is_file() {
-        check_outbound_upload_file(path)?;
+    // Some tools open the path as given, others without the spaces around it.
+    let given = (raw != trimmed).then_some(raw);
+    for path in [trimmed].into_iter().chain(given).map(Path::new) {
+        check_outbound_upload_path(path)?;
+        if path.is_file() {
+            check_outbound_upload_file(path)?;
+        }
     }
     Ok(())
 }
@@ -112,6 +116,13 @@ pub fn check_mcp_call_outbound_upload(path: &str, args: &Value) -> Option<Surfac
             }
             Ok(())
         })(),
+        "attachment.deliver" => (|| {
+            let paths = args.get("paths").and_then(Value::as_array);
+            for path in paths.into_iter().flatten().filter_map(Value::as_str) {
+                check_path_arg(path)?;
+            }
+            Ok(())
+        })(),
         "origin.report" => (|| {
             if let Some(items) = args.get("attachments").and_then(Value::as_array) {
                 for item in items {
@@ -133,6 +144,24 @@ pub fn check_mcp_call_outbound_upload(path: &str, args: &Value) -> Option<Surfac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "notes.txt " with a space at its end was sent unscanned, because the guard looked for "notes.txt".
+    #[cfg(unix)]
+    #[test]
+    fn a_space_around_a_file_name_does_not_skip_the_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt ");
+        let key = [
+            "-----BEGIN RSA PRIVATE",
+            " KEY-----\nMIIE\n-----END RSA PRIVATE",
+            " KEY-----",
+        ];
+        std::fs::write(&file, key.concat()).unwrap();
+        let blocked = |args: Value| check_mcp_call_outbound_upload("attachment.deliver", &args);
+        assert!(blocked(json!({"paths": [file.to_str().unwrap()]})).is_some());
+        std::fs::write(&file, "minutes").unwrap();
+        assert!(blocked(json!({"paths": [file.to_str().unwrap()]})).is_none());
+    }
 
     #[test]
     fn mcp_upload_guard_blocks_sensitive_paths_and_secret_files_while_allowing_benign_ones() {
@@ -161,6 +190,19 @@ mod tests {
             b"notes\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n",
         )
         .unwrap();
+        // One file with a key among the files of a reply refuses the call.
+        let benign = dir.path().join("report.docx");
+        std::fs::write(&benign, b"report").unwrap();
+        let deliver = |paths: &[&Path]| {
+            check_mcp_call_outbound_upload("attachment.deliver", &json!({ "paths": paths }))
+        };
+        assert!(deliver(&[&benign]).is_none());
+        assert!(matches!(
+            deliver(&[&benign, &secret_file]),
+            Some(SurfaceResult::Error { ref error })
+                if error.reason == ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED
+        ));
+
         let blocked_content = check_mcp_call_outbound_upload(
             "thread.send_attachments",
             &json!({"attachments": [{"path": secret_file.to_string_lossy()}]}),

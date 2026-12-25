@@ -73,6 +73,7 @@ pub(crate) fn check_outside_client_policy(
     if matches!(
         path,
         "origin.report"
+            | "attachment.deliver"
             | "thread.report_result"
             | "mailbox.send"
             | "task.create"

@@ -49,7 +49,15 @@ class BotCleanChatTest {
     private fun page(vararg lines: JSONObject) =
         LiveGoatCoreClientProjections.parseThreadPage(JSONObject().put("threadId", "thr").put("lines", JSONArray(lines.toList())).toString())
 
-    private fun shown(streaming: String = "", vararg lines: JSONObject): List<String> {
+    private fun JSONObject.with(vararg files: String) = also {
+        getJSONObject("item").put("attachments", JSONArray(files.map { name ->
+            JSONObject().put("type", "file").put("id", "att-$name").put("name", name).put("mimeType", "application/octet-stream").put("sizeBytes", 112_640)
+        }))
+    }
+
+    private fun shown(streaming: String = "", vararg lines: JSONObject): List<String> = entries(streaming, *lines).map { it.text }
+
+    private fun entries(streaming: String = "", vararg lines: JSONObject): List<GoatBotEntry.Bot> {
         val client = LiveGoatCoreClient(PenChannel.DEV, bridge = FakeNativeClientBridge())
         val key = "env::thr"
         // The app reads a bot's page twice.
@@ -61,7 +69,24 @@ class BotCleanChatTest {
         )
         client.runtime.streamingDeltaFlows[key] = MutableStateFlow(streaming)
         return LiveGoatBotFullSupport.projectEntries(key, "thr", client.runtime, mutableListOf())
-            .filterIsInstance<GoatBotEntry.Bot>().map { it.text }
+            .filterIsInstance<GoatBotEntry.Bot>()
+    }
+
+    /** Owner report 2026-12-26: files such as docx and hwp did not show under the bot's message. */
+    @Test
+    fun filesOfAReplyComeWithItAlsoWhenItsWordsAreHidden() {
+        val hwp = "3. 팀 서약서_작성본.hwp"
+        val reply = entries("", asked(1, "a"), started(2, "a"), said(3, "e", "Here it is.").with(hwp, "data.zzz")).single()
+        assertEquals("Here it is.", reply.text)
+        assertEquals(listOf(hwp, "data.zzz"), reply.attachments.map { it.name })
+        assertEquals(112_640L, reply.attachments.first().sizeBytes)
+
+        val told = entries("", asked(1, "a"), started(2, "a"), told(3, "Here it is."), said(4, "e", "Sent.").with(hwp))
+        assertEquals(listOf("Here it is.", ""), told.map { it.text })
+        assertEquals(listOf(hwp), told.last().attachments.map { it.name })
+
+        val silent = entries("", started(1), said(2, "e", "NO_REPLY", "final_answer").with(hwp)).single()
+        assertEquals("" to listOf(hwp), silent.text to silent.attachments.map { it.name })
     }
 
     @Test
@@ -120,6 +145,21 @@ class BotCleanChatTest {
         ThreadLogNotes.record("thr", listOf(told(6, "Two of them."), line(7, "goal.updated")), isPage = true)
         assertEquals(true, BotAnsweredRuns.hides("thr", "r", "e"))
         assertEquals("another run can use the id again", false, BotAnsweredRuns.hides("thr", "r2", "e"))
+    }
+
+    @Test
+    fun aReplyOfOnlyFilesCanHoldTheTimeOfItsGroup() {
+        val file = GoatBotUserAttachment(id = "f", name = "3. 팀 서약서.hwp")
+        fun rows(vararg entries: GoatBotEntry.Bot) = goatBotShownRows(
+            entries.mapIndexed { at, entry ->
+                val position = if (entries.size == 1) GoatBotGroupPosition.SINGLE else if (at == 0) GoatBotGroupPosition.FIRST else GoatBotGroupPosition.LAST
+                GoatBotChatRow.Item(entry, position, showReceipt = false)
+            },
+        ) { false }.map { (it as GoatBotChatRow.Item).hasFooter }
+        val words = GoatBotEntry.Bot(id = "a", text = "Done.", createdAtMillis = 1)
+        val files = GoatBotEntry.Bot(id = "b", text = "", createdAtMillis = 2, attachments = listOf(file))
+        assertEquals(listOf(true), rows(files))
+        assertEquals(listOf(false, true), rows(words, files))
     }
 
     /** The vectors of crates/goat2-contracts/tests/fixtures/leaf-directives.json, where the text changes. */

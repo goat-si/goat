@@ -78,6 +78,8 @@ impl Actor {
         // taken the steer, the store holds it for resend or drop when the run settles, so it is
         // never delivered a second time by itself.
         self.host.note_run_inputs(std::slice::from_ref(q));
+        // An answer from before the steer is stored before it.
+        self.release_held_reply(&turn_id);
         self.write_durable(vec![LogEvent::InputSteering(InputSteering {
             input_id: q.input_id.clone(),
             run_id: run_id.clone(),

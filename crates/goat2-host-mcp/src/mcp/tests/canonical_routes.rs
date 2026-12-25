@@ -146,6 +146,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "thread.send"
                 | "thread.send_attachments"
                 | "attachment.prepare_upload"
+                | "attachment.deliver"
                 | "attachment.pending_list"
                 | "attachment.discard"
                 | "thread.read"

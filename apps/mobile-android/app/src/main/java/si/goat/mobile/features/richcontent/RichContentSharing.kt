@@ -93,12 +93,24 @@ object RichContentSharing {
             index >= SHARE_KEEP_COUNT - 1 || nowMs - folder.lastModified() > SHARE_KEEP_MS
         }
 
-    /** RN keeps letters, digits, dot, underscore and dash, at most 100 characters (ArtifactsBrowser.tsx:113). */
+    /** Keeps letters, digits, spaces, dot, underscore and dash, at most 100 characters. The disk takes 255 bytes, and Hangul has 3 or more each. */
     fun safeFileName(name: String): String {
         val dot = name.lastIndexOf('.')
         val (stem, extension) = if (dot > 0) name.substring(0, dot) to name.substring(dot) else name to ""
-        val cleaned = stem.replace(Regex("[^\\p{L}\\p{N}._-]+"), "_").take(100).ifEmpty { "file" }
-        return cleaned + extension.replace(Regex("[^\\p{L}\\p{N}.]+"), "")
+        val cleaned = stem.replace(Regex("[^\\p{L}\\p{M}\\p{N}._ -]+"), "_").take(100).takeBytes(200).ifEmpty { "file" }
+        return cleaned + extension.replace(Regex("[^\\p{L}\\p{N}.]+"), "").takeBytes(40)
+    }
+
+    private fun String.takeBytes(limit: Int): String {
+        var bytes = 0
+        var end = 0
+        while (end < length) {
+            val point = codePointAt(end)
+            bytes += String(Character.toChars(point)).toByteArray().size
+            if (bytes > limit) break
+            end += Character.charCount(point)
+        }
+        return substring(0, end)
     }
 
     private fun launch(context: Context, intent: Intent): Boolean = runCatching {

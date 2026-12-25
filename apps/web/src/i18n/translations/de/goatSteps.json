@@ -15,6 +15,8 @@
   "goatSteps.ask-for-a-secret.done": "Geheimnis angefordert",
   "goatSteps.attach-a-disposable-machine.active": "Temporäre Maschine wird verbunden",
   "goatSteps.attach-a-disposable-machine.done": "Temporäre Maschine verbunden",
+  "goatSteps.attach-files-to-the-reply.active": "Dateien werden an die Antwort angehängt",
+  "goatSteps.attach-files-to-the-reply.done": "Dateien an die Antwort angehängt",
   "goatSteps.browse-folders-over-ssh.active": "Ordner werden über SSH durchsucht",
   "goatSteps.browse-folders-over-ssh.done": "Ordner über SSH durchsucht",
   "goatSteps.call-a-goat-capability.active": "GOAT-Funktion wird aufgerufen",

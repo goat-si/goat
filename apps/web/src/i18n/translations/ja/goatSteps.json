@@ -15,6 +15,8 @@
   "goatSteps.ask-for-a-secret.done": "シークレットを要求済み",
   "goatSteps.attach-a-disposable-machine.active": "使い捨てマシンを接続中",
   "goatSteps.attach-a-disposable-machine.done": "使い捨てマシンを接続済み",
+  "goatSteps.attach-files-to-the-reply.active": "返信にファイルを添付しています",
+  "goatSteps.attach-files-to-the-reply.done": "返信にファイルを添付しました",
   "goatSteps.browse-folders-over-ssh.active": "SSHでフォルダーを参照中",
   "goatSteps.browse-folders-over-ssh.done": "SSHでフォルダーを参照済み",
   "goatSteps.call-a-goat-capability.active": "GOATの機能を呼び出し中",

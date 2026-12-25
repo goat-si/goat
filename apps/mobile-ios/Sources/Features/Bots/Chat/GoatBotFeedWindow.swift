@@ -219,7 +219,7 @@ extension GoatBotChatListItem {
             let text = (width / 40).rounded(.up) * 22 + CGFloat(row.text.utf8.count { $0 == 0x0A }) * 12
             switch row.kind {
             case .user: return caption + 20 + max(22, text) + (row.attachments.isEmpty ? 0 : 160)
-            case .bot: return caption + 20 + max(22, text)
+            case .bot: return caption + (row.showsText ? 20 + max(22, text) : 0) + CGFloat(row.attachments.count) * 80
             case .proposal: return caption + 220
             case .htmlRender: return caption + 300
             default: return caption + 44

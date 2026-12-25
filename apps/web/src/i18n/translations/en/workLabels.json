@@ -79,6 +79,7 @@
   "workLabels.goat.device_open": "Open a device in the Device panel",
   "workLabels.goat.device_screenshot": "Take a screenshot of the device",
   "workLabels.goat.goat_acp_session_list": "List ACP sessions",
+  "workLabels.goat.goat_attachment_deliver": "Attach files to the reply",
   "workLabels.goat.goat_attachment_discard": "Discard a pending attachment",
   "workLabels.goat.goat_attachment_pending_list": "List pending attachment uploads",
   "workLabels.goat.goat_attachment_prepare_upload": "Prepare an attachment upload",

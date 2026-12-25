@@ -233,7 +233,7 @@ struct GoatBotBotReplyView: View {
                 isStreaming: row.isStreaming,
                 canQuote: viewModel.chatCanSend
             )
-            GoatBotAssistantBubbleCard(position: position, isFailure: row.isFailure, isWide: true, containerWidth: maxWidth) {
+            withFiles(GoatBotAssistantBubbleCard(position: position, isFailure: row.isFailure, isWide: true, containerWidth: maxWidth) {
                 GoatBotCardReply(
                     parts: parts,
                     host: viewModel.genUiActions,
@@ -241,7 +241,7 @@ struct GoatBotBotReplyView: View {
                     onOpenThreadReference: { viewModel.navigation.openThread($0) }
                 )
                 .id(viewModel.generation)
-            }
+            })
             .goatBotMessageActions(actionText, of: row.id, actions: botActions, alignment: .leading, in: viewModel, showsMenu: showsMenu) { time }
         } else {
             let colors = GoatBotAssistantMessageColors(palette: palette, isFailure: row.isFailure)
@@ -250,7 +250,7 @@ struct GoatBotBotReplyView: View {
                 isStreaming: row.isStreaming,
                 canQuote: viewModel.chatCanSend
             )
-            GoatBotAssistantBubbleCard(
+            withFiles(GoatBotAssistantBubbleCard(
                 position: position,
                 isFailure: row.isFailure,
                 isWide: prefersFullWidth,
@@ -285,8 +285,22 @@ struct GoatBotBotReplyView: View {
                         )
                     }
                 }
-            }
+            })
             .goatBotMessageActions(row.text, of: row.id, actions: botActions, alignment: .leading, in: viewModel, showsMenu: showsMenu) { time }
+        }
+    }
+
+    /// The files of this reply stand under its words, above the time.
+    @ViewBuilder
+    private func withFiles(_ bubble: some View) -> some View {
+        if row.attachments.isEmpty {
+            bubble
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                if row.showsText { bubble }
+                GoatBotSentAttachmentsView(viewModel: viewModel, attachments: row.attachments)
+                    .frame(maxWidth: max(maxWidth, 80), alignment: .leading)
+            }
         }
     }
 

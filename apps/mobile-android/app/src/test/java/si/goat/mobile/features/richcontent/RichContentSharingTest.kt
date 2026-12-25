@@ -39,4 +39,14 @@ class RichContentSharingTest {
         val stale = RichContentSharing.staleShareFolders(folders.shuffled(java.util.Random(7)), now)
         assertEquals(folders.drop(RichContentSharing.SHARE_KEEP_COUNT - 1).map { it.name }.toSet(), stale.map { it.name }.toSet())
     }
+
+    @Test
+    fun aLongKoreanNameFitsOnTheDiskAndKeepsItsExtension() {
+        for (name in listOf("가".repeat(90) + ".docx", java.text.Normalizer.normalize("서약서".repeat(30), java.text.Normalizer.Form.NFD) + ".hwp")) {
+            val safe = RichContentSharing.safeFileName(name)
+            assertEquals(true, safe.toByteArray().size <= 255)
+            assertEquals(name.substringAfterLast('.'), safe.substringAfterLast('.'))
+        }
+        assertEquals("3. 팀 서약서_작성본.hwp", RichContentSharing.safeFileName("3. 팀 서약서_작성본.hwp"))
+    }
 }

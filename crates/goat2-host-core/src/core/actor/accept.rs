@@ -904,6 +904,11 @@ impl Actor {
                     origin_tid,
                 );
             }
+            // The phones put a person's message where it was accepted, so an answer from before it goes first.
+            if person && let Phase::Running(run) = &self.phase {
+                let turn_id = run.turn_id.clone();
+                self.release_held_reply(&turn_id);
+            }
             self.write_accepted(
                 &pre,
                 &accepted,

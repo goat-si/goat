@@ -357,6 +357,21 @@ async fn worktree_list_bad_args_never_reach_host() {
     }
 }
 
+/// A retry in one run answers from the first call. The next run's reply is another one, so the same
+/// key attaches the files again instead of reporting a success that shows nothing.
+#[tokio::test]
+async fn a_delivery_key_holds_for_one_run() {
+    let (url, host) = serve().await;
+    let deliver =
+        json!({"path":"attachment.deliver","args":{"paths":["/none/report.docx"],"clientRequestId":"k"}});
+    for (later, calls) in [(false, 1), (false, 1), (true, 2)] {
+        host.later_run.store(later, Ordering::SeqCst);
+        let result = call(&url, "parent", "goat_call", deliver.clone()).await;
+        assert_eq!(result["status"], "ok", "{result}");
+        assert_eq!(host.routes.lock().unwrap().len(), calls);
+    }
+}
+
 /// C5-36 attachments over MCP: keys and targets are checked before the caller is resolved or the
 /// host is asked; the keyed send replays its first outcome and refuses other arguments.
 #[tokio::test]
@@ -391,6 +406,9 @@ async fn attachment_calls_check_keys_and_targets_before_the_host() {
             "thread.send_attachments",
             json!({"attachments":sent,"clientRequestId":"k","message":"x".repeat(120_001)}),
         ),
+        ("attachment.deliver", json!({"paths":["/a"]})),
+        ("attachment.deliver", json!({"paths":[],"clientRequestId":"k"})),
+        ("attachment.deliver", json!({"paths":[" "],"clientRequestId":"k"})),
         ("attachment.discard", json!({})),
         ("attachment.discard", json!({"attachmentId":" "})),
         ("attachment.pending_list", json!({"unknown":true})),

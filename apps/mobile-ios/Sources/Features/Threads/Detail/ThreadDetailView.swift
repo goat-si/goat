@@ -70,6 +70,7 @@ public struct ThreadDetailView: View {
             feedBody
                 .environment(\.goatActiveThreadRef, sentAttachmentThreadRef)
                 .environment(\.sentAttachmentLoader, viewModel.sentAttachmentLoader(host: SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef)))
+                .environment(\.sentAttachmentHostOffline, SentAttachmentAccess.isOffline(viewModel.client, for: sentAttachmentThreadRef))
                 .environment(\.threadFeedAttachmentURL, viewModel.threadFeedAttachmentURLResolver())
                 .environment(\.threadFeedAttachmentURLLoader, viewModel.makeThreadFeedAttachmentURLLoader())
                 .environment(\.threadFeedAttachmentURLInvalidator, viewModel.makeThreadFeedAttachmentURLInvalidator())

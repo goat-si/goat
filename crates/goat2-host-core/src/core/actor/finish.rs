@@ -225,6 +225,22 @@ impl Actor {
             self.host.stream_done(&self.id, &redundant);
         }
         let now = crate::util::now_rfc3339();
+        // Files the run attached go with its answer, in one line.
+        let mut files = Vec::new();
+        self.host.runtime_update(&self.id, |rt| {
+            files = rt.reply_files.take(&run.run_id);
+        });
+        if let Some(line) = goat2_host_kit::reply_files::finish(
+            run.held_reply.take().map(|line| *line),
+            files,
+            &self.id,
+            &run.run_id,
+            &run.turn_id,
+            &now,
+        ) {
+            self.host.stream_done(&self.id, &line.item.id);
+            events.push(LogEvent::ItemCompleted(Box::new(line)));
+        }
         let cut: Vec<ItemCompleted> = self
             .host
             .unfinished_streams(&self.id)

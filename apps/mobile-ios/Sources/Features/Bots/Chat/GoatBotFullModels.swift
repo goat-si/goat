@@ -144,7 +144,7 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     public let options: [String]
     /// The raw words of the error this row says in a sentence.
     public let failureDetail: String?
-    /// Photos, videos and files the person sent with this message (GoatBotUserAttachments.tsx).
+    /// Photos, videos and files that came with this message, from the person (GoatBotUserAttachments.tsx) or the bot.
     public var attachments: [ThreadMessageAttachment]
     /// The host wrote this line for work whose report is not known yet.
     let isHostLine: Bool

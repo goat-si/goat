@@ -21,6 +21,11 @@ public extension EnvironmentValues {
     }
 }
 
+extension EnvironmentValues {
+    /// Why there is no loader: the computer is not connected now, so a file card says so when tapped.
+    @Entry var sentAttachmentHostOffline = false
+}
+
 /// Bounded L1 memory + L2 disk byte cache with in-flight deduplication and 2-slot Pen HTTP concurrency throttling
 /// (matching RN `MAX_PEN_HTTP_CONCURRENCY = 2` and `POOL_MAX_LIVE = 2`) for sent thread attachments.
 public actor SentAttachmentByteCache {

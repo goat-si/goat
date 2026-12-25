@@ -46,6 +46,8 @@ struct Fake {
     control_write_needs_human: std::sync::atomic::AtomicBool,
     control_write_auth_calls: AtomicUsize,
     parent_is_worker: std::sync::atomic::AtomicBool,
+    /// The callers' run is their second one.
+    later_run: std::sync::atomic::AtomicBool,
     block_organize: std::sync::atomic::AtomicBool,
     organize_started: tokio::sync::Notify,
     handoffs: std::sync::Mutex<HashMap<String, api::HandoffObservation>>,

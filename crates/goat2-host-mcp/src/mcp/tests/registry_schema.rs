@@ -188,6 +188,7 @@ fn registry_schema_fields_match_structs() {
             "worktree.list" => fields::<api::WorktreeListArgs>(e),
             "thread.send_attachments" => fields::<api::ThreadSendAttachmentsArgs>(e),
             "attachment.prepare_upload" => fields::<api::AttachmentPrepareUploadArgs>(e),
+            "attachment.deliver" => fields::<api::AttachmentDeliverArgs>(e),
             "attachment.pending_list" => fields::<api::AttachmentPendingListArgs>(e),
             "attachment.discard" => fields::<api::AttachmentDiscardArgs>(e),
             "worktree.inventory" => fields::<api::WorktreeInventoryArgs>(e),

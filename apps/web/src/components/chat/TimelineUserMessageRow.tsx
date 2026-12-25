@@ -43,6 +43,7 @@ import { buildAttachmentVideoPreview, buildExpandedImagePreview } from "./Expand
 import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { promptLinkFor } from "../promptLinks/copyPromptLink";
+import { FileSaveButton, useSaveMessageFile } from "./MessageFileCard";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -558,21 +559,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                     {fileIdentity}
                     <EyeIcon className="size-4 shrink-0" />
                   </button>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          size="icon-xs"
-                          variant="ghost-muted"
-                          aria-label={t("threadView.downloadNamed", { name: label })}
-                          onClick={() => ctx.onFileDownload(file)}
-                        />
-                      }
-                    >
-                      <DownloadIcon />
-                    </TooltipTrigger>
-                    <TooltipPopup side="top">{t("threadView.downloadNamed", { name: label })}</TooltipPopup>
-                  </Tooltip>
+                  <SentFileSave file={file} label={label} />
                 </div>
               );
             }
@@ -887,3 +874,8 @@ const UserMessageBody = memo(function UserMessageBody(props: {
     />
   );
 });
+
+function SentFileSave({ file, label }: { readonly file: { readonly id: string; readonly name: string }; readonly label: string }) {
+  const { state, save } = useSaveMessageFile(file);
+  return <FileSaveButton name={label} state={state} onSave={() => void save()} />;
+}

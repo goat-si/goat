@@ -1,6 +1,8 @@
 // Seed data for isolated GOAT Dev hosts (scripts/mobile-paired-e2e.ts): the threads, GOAT Bot conversation and live
 // turn a paired phone shows, and the Replay (dev) script that answers them. Every prompt carries the match of its
 // replay turn, so the host's real start_thread path produces each turn through the scripted agent.
+import * as fs from "node:fs";
+import * as path from "node:path";
 import * as zlib from "node:zlib";
 
 import type { ReplayScript, ReplayStep } from "./replay-acp-agent.ts";
@@ -115,6 +117,7 @@ export const SEED_THREADS: ReadonlyArray<SeedThread> = [
 
 export const SEED_BOT_NAME = "GOAT Bot";
 export const SEED_BOT_PROMPT = "[seed:bot] What is running right now, and what finished since this morning?";
+export const SEED_BOT_FILES_PROMPT = "[seed:files] Send me the finished documents.";
 export const LIVE_TURN_PROMPT = "[live] Walk through the pairing flow once more and stream your reasoning.";
 
 const tool = (id: string, title: string, kind: string, rawInput: unknown, output: string): ReplayStep => ({
@@ -122,7 +125,7 @@ const tool = (id: string, title: string, kind: string, rawInput: unknown, output
 });
 
 /** The Replay (dev) script answering every seed prompt and the live turn. */
-export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplayScript {
+export function replayScript(screenshot: Buffer = mockScreenshotPng(), botFiles: ReadonlyArray<string> = []): ReplayScript {
   return {
     turns: [
       {
@@ -209,6 +212,10 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplaySc
         steps: [{ text: "The four pairing screens in order:\n\n" + SEED_GALLERY.map((image) => "![" + image.alt + "](" + image.path + ")").join("\n\n") }],
       },
       {
+        match: "[seed:files]",
+        steps: [{ deliver: botFiles }, { text: "The documents are ready. Tap a file to open it." }],
+      },
+      {
         match: "[seed:bot]",
         steps: [
           { thought: "List running work first, then what finished, with the thread each lives in." },
@@ -228,5 +235,23 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplaySc
       },
       { steps: [{ text: "Replay (dev) answered this prompt with its default turn." }] },
     ],
+  };
+}
+
+/** The files of --bot-files, as many as one attachment.deliver takes. */
+export function botFilesIn(folder: string): ReadonlyArray<string> {
+  const root = path.resolve(folder);
+  const files = fs.readdirSync(root).filter((name) => !name.startsWith(".")).sort().map((name) => path.join(root, name));
+  if (files.length === 0 || files.length > 8) throw new Error("--bot-files needs a folder of 1 to 8 files");
+  return files;
+}
+
+/** Whether the bot has answered the message sent just before, read from its card. */
+export function botReplied(card: () => { readonly status?: string; readonly appliedSeq: number } | undefined): () => true | undefined {
+  const before = card()?.appliedSeq ?? 0;
+  return () => {
+    const now = card();
+    if (now?.status === "failed" || now?.status === "needs_you") throw new Error("the bot could not send its files; see host.log");
+    return now?.status === "idle" && now.appliedSeq > before + 2 ? true : undefined;
   };
 }

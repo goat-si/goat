@@ -1434,9 +1434,10 @@ fn tier1_prompt_budget_ratchets_and_bot_fingerprint_stability() {
     // work another bot hands the bot, which is internal; the promoted-wait rule tightened).
     // Moved again 2026-12-22 (the person controls proactive messages by talking to the main bot).
     // Moved again 2026-12-23 (the main bot manages the Slack and Discord channels it reads itself).
+    // Moved again 2026-12-26 (#7392: a file made for the person goes with the reply, never as a path).
     assert_eq!(
         crate::bot::brief::rules_fingerprint(),
-        "c3d30b38df01e28292e3e5e8cda486128efca993aa0617dcf53fe393652e7e28",
+        "08faa82af2a9d5b1b026dc1cd8fb6d1451a6629245d5448d6424ae0ae5eee323",
         "bot/brief.rs SESSION_RULES fingerprint changed — would rotate all live bot sessions!"
     );
     // Worktree guidance must appear once inside orchestration (- Workspaces:), not duplicated

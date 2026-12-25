@@ -87,7 +87,7 @@ fun AttachmentFileScreen(
                 environmentId = route.ref.environmentId,
                 threadId = route.ref.threadId,
                 attachmentId = route.attachmentId,
-            )
+            ).named(route.fileName)
         },
         markdownScope = markdownScope,
         canPasteInlineFromSource = { false },
@@ -275,7 +275,7 @@ private fun AttachmentFileScreenContent(
     }
 
     val canOpenInViewer = remember(context, payload?.mimeType) {
-        payload != null && AttachmentFileViewer.canOpenInFileViewer(context, payload.mimeType)
+        payload != null && AttachmentFileViewer.canOpenInFileViewer(context, AttachmentFileViewer.viewerMimeType(payload.name, payload.mimeType))
     }
     val autoExternalViewer = activeDoc != null &&
         payload != null &&
@@ -284,7 +284,7 @@ private fun AttachmentFileScreenContent(
     LaunchedEffect(payload, autoExternalViewer, externalRetryKey) {
         if (!autoExternalViewer || payload == null) return@LaunchedEffect
         externalState = ExternalViewerState.Opening
-        if (!AttachmentFileViewer.canOpenInFileViewer(context, payload.mimeType)) {
+        if (!AttachmentFileViewer.canOpenInFileViewer(context, AttachmentFileViewer.viewerMimeType(payload.name, payload.mimeType))) {
             externalState = ExternalViewerState.Unavailable(
                 message = AttachmentFileViewer.noAppMessage(context.resources),
                 noHandler = true,
@@ -301,7 +301,7 @@ private fun AttachmentFileScreenContent(
             }
         }
         val openResult = uriResult.fold(
-            onSuccess = { uri -> AttachmentFileViewer.launchContentUri(context, uri, payload.mimeType) },
+            onSuccess = { uri -> AttachmentFileViewer.launchContentUri(context, uri, AttachmentFileViewer.viewerMimeType(payload.name, payload.mimeType)) },
             onFailure = { error ->
                 ExternalViewerOpenResult.Failed(
                     AttachmentFileViewer.nativeViewerErrorMessage(error, context.resources),
@@ -333,7 +333,7 @@ private fun AttachmentFileScreenContent(
                         }
                     }
                     val openResult = uriResult.fold(
-                        onSuccess = { uri -> AttachmentFileViewer.launchContentUri(context, uri, currentPayload.mimeType) },
+                        onSuccess = { uri -> AttachmentFileViewer.launchContentUri(context, uri, AttachmentFileViewer.viewerMimeType(currentPayload.name, currentPayload.mimeType)) },
                         onFailure = { error ->
                             ExternalViewerOpenResult.Failed(
                                 AttachmentFileViewer.nativeViewerErrorMessage(error, context.resources),

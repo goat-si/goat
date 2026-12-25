@@ -504,6 +504,14 @@ export function deriveTurnFolds(input: {
         break;
       }
     }
+    // A last message of files alone does not replace the words before it.
+    const terminal = group.terminalEntry;
+    if (terminal?.kind === "message" && !terminal.message.text.trim() && terminal.message.attachments?.length) {
+      const words = group.entries
+        .slice(segmentStart, terminalEntryIndex)
+        .findLast((entry) => entry.kind === "message" && entry.message.role === "assistant" && entry.message.text.trim());
+      if (words) trailingReplyEntryIds.add(words.id);
+    }
     // Folded dividers lose their place in the turn, so only the latest stays visible.
     const visibleCompactionId = group.entries.findLast(timelineEntryIsCompaction)?.id;
     for (const [index, entry] of group.entries.entries()) {

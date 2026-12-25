@@ -79,6 +79,7 @@
   "workLabels.goat.device_open": "Abertura de um dispositivo no painel de dispositivos",
   "workLabels.goat.device_screenshot": "Captura de tela do dispositivo",
   "workLabels.goat.goat_acp_session_list": "Lista de sessões do ACP",
+  "workLabels.goat.goat_attachment_deliver": "Anexo de arquivos à resposta",
   "workLabels.goat.goat_attachment_discard": "Descarte de um anexo pendente",
   "workLabels.goat.goat_attachment_pending_list": "Lista de envios de anexos pendentes",
   "workLabels.goat.goat_attachment_prepare_upload": "Preparação do envio de um anexo",

@@ -46,6 +46,9 @@ pub(super) fn validate_decoding(path: &str, args: Value, e: &Value) -> Option<Su
         "attachment.prepare_upload" => {
             serde_json::from_value::<api::AttachmentPrepareUploadArgs>(args.clone()).map(|_| ())
         }
+        "attachment.deliver" => {
+            serde_json::from_value::<api::AttachmentDeliverArgs>(args.clone()).map(|_| ())
+        }
         "attachment.pending_list" => {
             serde_json::from_value::<api::AttachmentPendingListArgs>(args.clone()).map(|_| ())
         }

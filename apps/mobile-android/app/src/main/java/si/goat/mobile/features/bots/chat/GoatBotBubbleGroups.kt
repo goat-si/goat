@@ -20,7 +20,9 @@ internal fun goatBotShownRows(rows: List<GoatBotChatRow>, isHidden: (GoatBotChat
         if (isHidden(row)) null else row to group
     }
     val groups = shown.mapNotNull { (row, group) -> (row as? GoatBotChatRow.Item)?.let { group to it } }.groupBy({ it.first }, { it.second })
-    val footers = groups.mapValues { (_, items) -> items.lastOrNull { (it.entry as? GoatBotEntry.Bot)?.text?.isNotBlank() == true } }
+    val footers = groups.mapValues { (_, items) ->
+        items.lastOrNull { row -> (row.entry as? GoatBotEntry.Bot)?.let { it.text.isNotBlank() || it.attachments.isNotEmpty() } == true }
+    }
     return shown.map { (row, group) ->
         if (row !is GoatBotChatRow.Item) return@map row
         val items = groups.getValue(group)
