@@ -1,6 +1,8 @@
 // Seed data for isolated GOAT Dev hosts (scripts/mobile-paired-e2e.ts): the threads, GOAT Bot conversation and live
 // turn a paired phone shows, and the Replay (dev) script that answers them. Every prompt carries the match of its
 // replay turn, so the host's real start_thread path produces each turn through the scripted agent.
+import * as fs from "node:fs";
+import * as path from "node:path";
 import * as zlib from "node:zlib";
 
 import type { ReplayScript, ReplayStep } from "./replay-acp-agent.ts";
@@ -233,5 +235,23 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng(), botFiles:
       },
       { steps: [{ text: "Replay (dev) answered this prompt with its default turn." }] },
     ],
+  };
+}
+
+/** The files of --bot-files, as many as one attachment.deliver takes. */
+export function botFilesIn(folder: string): ReadonlyArray<string> {
+  const root = path.resolve(folder);
+  const files = fs.readdirSync(root).filter((name) => !name.startsWith(".")).sort().map((name) => path.join(root, name));
+  if (files.length === 0 || files.length > 8) throw new Error("--bot-files needs a folder of 1 to 8 files");
+  return files;
+}
+
+/** Whether the bot has answered the message sent just before, read from its card. */
+export function botReplied(card: () => { readonly status?: string; readonly appliedSeq: number } | undefined): () => true | undefined {
+  const before = card()?.appliedSeq ?? 0;
+  return () => {
+    const now = card();
+    if (now?.status === "failed" || now?.status === "needs_you") throw new Error("the bot could not send its files; see host.log");
+    return now?.status === "idle" && now.appliedSeq > before + 2 ? true : undefined;
   };
 }
