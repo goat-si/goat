@@ -216,10 +216,10 @@ fn an_approval_is_whole_only_when_its_source_says_so() {
         Some("rm -rf ~/old_build\nFree some space")
     );
     assert!(!reason.body_cut);
-    let accept = json!({ "decision": "accept", "label": "Allow" });
-    assert!(!approval(|_, body| body["options"] = json!([accept])).body_cut);
+    let options = json!([{ "decision": "accept", "label": "Allow" }, { "decision": "decline", "label": "Deny" }]);
+    assert!(!approval(|_, body| body["options"] = options).body_cut);
     type Change = fn(&mut Value, &mut Value);
-    let not_whole: [(&str, Change); 8] = [
+    let not_whole: [(&str, Change); 9] = [
         ("a command that looks like a refused card", |_, body| {
             body["prompt"] = json!("echo ok\n```genui\nrm -rf x\n```")
         }),
@@ -234,10 +234,13 @@ fn an_approval_is_whole_only_when_its_source_says_so() {
         ("nothing to accept", |_, body| {
             body["options"] = json!([{ "decision": "decline", "label": "Decline" }])
         }),
-        (
-            "a warning",
-            |_, body| body["options"] = json!([{ "decision": "accept", "label": "Allow", "warning": "Runs outside the sandbox" }]),
-        ),
+        ("nothing to decline", |_, body| {
+            body["options"] = json!([{ "decision": "accept", "label": "Allow" }])
+        }),
+        ("a warning", |_, body| {
+            body["options"] = json!([{ "decision": "accept", "label": "Allow", "warning": "Runs outside the sandbox" },
+                { "decision": "decline", "label": "Deny" }])
+        }),
         ("a secret removed before the log", |_, body| {
             body["prompt"] = json!("curl -u [REDACTED] example.test")
         }),
@@ -271,4 +274,40 @@ fn an_agents_own_approval_is_whole_in_its_own_words() {
         "cut without a mark"
     );
     assert!(ask(|r| r["origin"] = json!("engine")));
+}
+
+/// "Reply" is offered for a question whose text is whole (phone_alert_content_v1.json, alerts).
+#[test]
+fn a_question_takes_typed_words_only_when_they_reach_whoever_asked() {
+    let cut = |origin: &str, item_id: Option<&str>, questions: usize| {
+        let question =
+            json!({ "id": "q", "header": "Branch", "question": "Which branch?", "options": [] });
+        let item = json!({ "id": "i", "threadId": "t", "runId": "run_1", "providerThreadId": null, "providerTurnId": null,
+            "nativeItemRef": null, "parentItemId": null, "ordinal": 1, "status": "waiting", "title": null, "startedAt": null,
+            "completedAt": null, "updatedAt": "2026-12-25T00:00:00Z", "type": "user_input_request", "requestId": "r",
+            "questions": vec![question; questions] });
+        let line = json!({ "v": 1, "seq": 1, "at": "2026-12-25T00:00:00Z", "type": "item.completed", "runId": "run_1",
+            "engineLocator": null, "item": item });
+        let request = json!({ "requestId": "r", "runId": "run_1", "itemId": item_id, "kind": "question", "origin": origin,
+            "summary": "Which branch?" });
+        let content = AlertContent::request(
+            &serde_json::from_value(request).unwrap(),
+            &[serde_json::from_value(line).unwrap()],
+        );
+        assert_eq!(content.body.as_deref(), Some("Which branch?"));
+        assert_eq!(content.detail, Some(PhoneAlertDetail::Question));
+        content.body_cut
+    };
+    assert!(!cut("agent", None, 1), "an agent's own words");
+    assert!(
+        !cut("agent", Some("i"), 1),
+        "an agent's form of one question"
+    );
+    assert!(cut("agent", Some("i"), 2), "a form of two");
+    assert!(cut("agent", Some("gone"), 1), "a form nobody can read");
+    assert!(
+        cut("engine", Some("i"), 1),
+        "an engine needs the id of the question"
+    );
+    assert!(cut("engine", None, 1), "an engine without an item");
 }

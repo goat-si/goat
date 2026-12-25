@@ -95,6 +95,9 @@ Phones (Slices 3 and 4)
 18. One table decides title, subtitle, text, level, group and actions on both phones. The host and both phones read it from
    `crates/goat2-contracts/tests/fixtures/phone_alert_content_v1.json`.
 19. Approve and Deny need `detail: approval`, visible text and no `bodyCut`. Reply needs a bot reply or a question that is visible in full.
+   The host calls a question whole only when it is an agent's own ask with one question. An engine looks an answer up by the id of the
+   question, which an alert does not carry, so its questions open the app. On Android the kind of the request has to fit too, as the
+   inbox lists it or the alert names it (#7369).
    Android's pop-up alert shows the buttons next to one line of text and cuts the rest. So on Android a request has buttons only
    when it has no line break and its measured width fits that line. Otherwise the alert opens the app. Codex adds the
    working directory on a second line, so its approvals open the app on Android and keep their buttons on iOS.
@@ -146,6 +149,7 @@ Independent review (two reviewers, round 1 on 57f17d78b1, round 2 on 93bf5c7ce2)
 | P1: an Android summary could outlive its last alert | One lock for all changes, which knows what was just posted or cancelled |
 | P1 (round 2): marking an external job read failed on older machines | The new member is left out |
 | P1 (final review of the fixes): a routine that stops starting could stay silent for good | Only a retry of a failure the phone told is silent |
+| P1 (review of the merge with #7369): a reply typed to an engine's question could be lost while the alert closed | Such questions have no Reply on either phone |
 
 The final review also led to three smaller fixes: a team routine that failed after a finished step rings, and on Android neither a
 quick reply nor a late clear can remove a newer alert of the same conversation.

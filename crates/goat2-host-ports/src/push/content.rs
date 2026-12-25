@@ -70,7 +70,11 @@ impl AlertContent {
         });
         let (asked, whole) = match opened.kind {
             RequestKind::Approval => approval_text(opened, item),
-            _ => (Cow::Borrowed(opened.summary.as_str()), one_question(item)),
+            RequestKind::Question => (
+                Cow::Borrowed(opened.summary.as_str()),
+                takes_typed_answer(opened, item),
+            ),
+            _ => (Cow::Borrowed(opened.summary.as_str()), true),
         };
         // An engine cuts a summary at this length without a mark.
         let cut_before = matches!(asked, Cow::Borrowed(_))
@@ -159,9 +163,16 @@ fn detail_of(kind: &RequestKind) -> Option<PhoneAlertDetail> {
     })
 }
 
-/// An alert shows one question; a form of several is answered in the app.
-fn one_question(item: Option<&TurnItemBody>) -> bool {
-    !matches!(item, Some(TurnItemBody::UserInputRequest { questions, .. }) if questions.len() > 1)
+/// Whether words typed into the alert reach whoever asked. An agent's own ask takes them as they are. An engine looks its
+/// answer up by the id of the question, which an alert does not carry: it would go on without one, and may want one of
+/// its choices or a secret. A form of several questions is answered in the app too.
+fn takes_typed_answer(opened: &RequestOpened, item: Option<&TurnItemBody>) -> bool {
+    opened.origin == Some(RequestOrigin::Agent)
+        && match item {
+            Some(TurnItemBody::UserInputRequest { questions, .. }) => questions.len() == 1,
+            Some(_) => false,
+            None => opened.item_id.is_none(),
+        }
 }
 
 /// The text of an approval, and whether it is all there is to approve. Only the source of a request can say so
@@ -201,6 +212,9 @@ fn approval_text<'a>(
             && options
                 .iter()
                 .any(|o| o.decision == ApprovalDecision::Accept)
+            && options
+                .iter()
+                .any(|o| o.decision == ApprovalDecision::Decline)
     });
     let text = match reason.as_deref().map(str::trim) {
         Some(reason) if !reason.is_empty() && reason != prompt => format!("{prompt}\n{reason}"),
