@@ -21,11 +21,8 @@ describe("quoted replies", () => {
   it.each(vectors.fallback)("fallback: $name", ({ quote, text, expect: sent }) => {
     expect(fallbackText(quote, text)).toBe(sent);
   });
-  it("stays fast on hostile lines", () => {
-    for (const unit of ["*", "**a ", "[", "![", "<a", "`", "~~a ", "> ", "|", "\\", "_a "]) {
-      const started = Date.now();
-      quoteExcerpt(unit.repeat(200_000));
-      expect(Date.now() - started, unit).toBeLessThan(5_000);
-    }
+  // A rule that reads such a line again and again would run far past the test's time limit.
+  it.each(["*", "**a ", "[", "![", "<a", "`", "~~a ", "> ", "|", "\\", "_a "])("reads a long line of %s once", (unit) => {
+    expect([...quoteExcerpt(unit.repeat(200_000))].length).toBeLessThanOrEqual(600);
   });
 });
