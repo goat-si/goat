@@ -323,6 +323,7 @@ public struct MediaStudioMaskCanvasSheet: View {
                 toolbarSection
             }
             .background(palette.screen.color.ignoresSafeArea())
+            .modifier(AIDataConsentPrompt(scope: viewModel.aiDataMaskScope))
             .navigationTitle(isKorean ? "인페인팅 마스크" : "Inpaint mask")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -589,7 +590,7 @@ public struct MediaStudioMaskCanvasSheet: View {
         let ok = await viewModel.applyMaskPNG(pngData)
         if ok {
             onClose()
-        } else {
+        } else if !AIDataConsentGate.shared.needsQuestion(viewModel.aiDataRecipient) {
             exportError = isKorean ? "마스크를 업로드하지 못했습니다. 다시 시도해 주세요." : "Could not upload mask. Please try again."
         }
     }

@@ -144,6 +144,7 @@ struct SettingsBotProfileSection: View {
                                 if let error = model.error { Text(error) }
                             }
                                 .navigationTitle("Edit profile")
+                                .modifier(AIDataConsentPrompt(scope: model.aiDataScope))
                                 .toolbar {
                                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editing = false } }
                                     ToolbarItem(placement: .confirmationAction) {

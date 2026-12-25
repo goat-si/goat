@@ -13,6 +13,6 @@ public struct SettingsAboutPage: View {
             model.perform(id)
         }
         .settingsDeviceChrome(title: SettingsRouteName.settingsAbout.localizedTitle(locale: effectiveLocale))
-        .problemReportFallback(model.reporter)
+        .problemReports(model.reporter)
     }
 }

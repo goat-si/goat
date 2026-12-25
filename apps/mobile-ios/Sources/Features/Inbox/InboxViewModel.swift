@@ -351,10 +351,7 @@ public final class InboxViewModel {
         }
         guard let answerUserInput = routes.answerUserInput,
               SecretAnswerText.allows(answers, in: SecretAnswerText.scope(item.id, in: "inbox")),
-              await AIDataConsentGate.shared.confirm(
-                  AIDataRecipient(computerID: item.machineID, computerName: GoatMachineNameDirectory.shared.name(for: item.machineID), drivers: []),
-                  in: SecretAnswerText.scope(item.id, in: "inbox")
-              ) else { return false }
+              await agreesToAIData(item, routes: routes) else { return false }
         let sent = await perform(item, shown: shown) { id in
             try await answerUserInput(id, answers)
         }
@@ -366,6 +363,17 @@ public final class InboxViewModel {
             }
         }
         return sent
+    }
+
+    /// The provider of the thread that asked. The computer is asked for it, and named alone when it does not know.
+    private func agreesToAIData(_ item: InboxDecisionItem, routes: InboxRoutes) async -> Bool {
+        let gate = AIDataConsentGate.shared
+        guard gate.isRequired else { return true }
+        let found = await routes.aiProvider?(item.threadID, item.machineID)
+        let recipient = found?.recipient ?? AIDataRecipient(
+            computerID: item.machineID, computerName: GoatMachineNameDirectory.shared.name(for: item.machineID), drivers: []
+        )
+        return await gate.confirm(recipient, in: SecretAnswerText.scope(item.id, in: "inbox"))
     }
 
     public func submitSecret(

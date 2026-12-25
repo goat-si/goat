@@ -275,7 +275,7 @@ extension GoatBotFullViewModel {
             return
         }
         guard ComposerSecretState.shared.allowsText(composerText.trimmingCharacters(in: .whitespacesAndNewlines), in: secretScope),
-              allowsAIData(resume: { $0.sendAddressed(text, to: target) }) else { return }
+              allowsAIData(to: target, resume: { $0.sendAddressed(text, to: target) }) else { return }
         guard attachmentsBeingFitted == 0, !text.isEmpty || !attachments.isEmpty, enqueueMessage(text, attachments: attachments, to: target) else { return }
         composerText = ""
         attachments = []

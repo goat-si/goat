@@ -168,7 +168,115 @@ enum AppStoreComplianceL10n {
         )
     }
 
+    static func voiceProviderUnknown(_ l: Locale) -> String {
+        BotL10n.text(
+            l,
+            en: "The computer did not say which provider would hear you, so the call cannot start yet.",
+            de: "Der Computer hat nicht mitgeteilt, welcher Anbieter dich hören würde. Der Anruf kann deshalb noch nicht starten.",
+            es: "El ordenador no ha indicado qué proveedor te escucharía, así que la llamada aún no puede empezar.",
+            fr: "L’ordinateur n’a pas indiqué quel fournisseur vous entendrait. L’appel ne peut donc pas encore commencer.",
+            ja: "音声がどのプロバイダーに送信されるかをコンピュータから確認できなかったため、まだ通話を開始できません。",
+            ko: "음성을 어느 제공업체가 듣는지 컴퓨터가 알려주지 않아서 아직 통화를 시작할 수 없어요.",
+            ptBR: "O computador não informou qual provedor ouviria você, então a chamada ainda não pode começar.",
+            ru: "Компьютер не сообщил, какой провайдер будет вас слышать, поэтому звонок пока нельзя начать.",
+            zh: "电脑未说明你的语音会发送给哪个提供商，因此还不能开始通话。"
+        )
+    }
+
+    static func voiceChatProvider(_ provider: String, _ l: Locale) -> String {
+        BotL10n.text(
+            l,
+            en: "Messages in this chat go to \(provider).",
+            de: "Nachrichten in diesem Chat gehen an \(provider).",
+            es: "Los mensajes de este chat se envían a \(provider).",
+            fr: "Les messages de ce chat sont envoyés à \(provider).",
+            ja: "このチャットのメッセージは\(provider)に送信されます。",
+            ko: "이 채팅의 메시지는 \(provider)에 전달돼요.",
+            ptBR: "As mensagens deste chat vão para \(provider).",
+            ru: "Сообщения этого чата отправляются в \(provider).",
+            zh: "此聊天中的消息会发送给 \(provider)。"
+        )
+    }
+
     // MARK: Reporting (Guideline 1.2)
+
+    static func reportCategory(_ category: AIOutputReport.Category, _ l: Locale) -> String {
+        switch category {
+        case .harmful:
+            BotL10n.text(l, en: "Harmful or dangerous", de: "Schädlich oder gefährlich", es: "Dañino o peligroso", fr: "Nuisible ou dangereux",
+                         ja: "有害または危険", ko: "해롭거나 위험함", ptBR: "Nocivo ou perigoso", ru: "Вредное или опасное", zh: "有害或危险")
+        case .hate:
+            BotL10n.text(l, en: "Hate or harassment", de: "Hass oder Belästigung", es: "Odio o acoso", fr: "Haine ou harcèlement",
+                         ja: "ヘイトまたは嫌がらせ", ko: "혐오 또는 괴롭힘", ptBR: "Ódio ou assédio", ru: "Ненависть или травля", zh: "仇恨或骚扰")
+        case .sexual:
+            BotL10n.text(l, en: "Sexual content", de: "Sexuelle Inhalte", es: "Contenido sexual", fr: "Contenu sexuel", ja: "性的な内容",
+                         ko: "성적인 내용", ptBR: "Conteúdo sexual", ru: "Сексуальное содержание", zh: "色情内容")
+        case .illegal:
+            BotL10n.text(l, en: "Illegal, or sexual content involving minors", de: "Illegal oder sexuelle Inhalte mit Minderjährigen",
+                         es: "Ilegal o contenido sexual con menores", fr: "Illégal ou contenu sexuel impliquant des mineurs",
+                         ja: "違法、または未成年者に関わる性的な内容", ko: "불법이거나 미성년자가 관련된 성적 내용",
+                         ptBR: "Ilegal ou conteúdo sexual envolvendo menores", ru: "Незаконное или сексуальное содержание с участием несовершеннолетних",
+                         zh: "违法或涉及未成年人的色情内容")
+        case .privacy:
+            BotL10n.text(l, en: "Personal information", de: "Persönliche Daten", es: "Información personal", fr: "Informations personnelles",
+                         ja: "個人情報", ko: "개인정보 노출", ptBR: "Informações pessoais", ru: "Личные данные", zh: "个人信息")
+        case .misinformation:
+            BotL10n.text(l, en: "False information", de: "Falsche Informationen", es: "Información falsa", fr: "Fausses informations",
+                         ja: "誤った情報", ko: "잘못된 정보", ptBR: "Informação falsa", ru: "Ложная информация", zh: "虚假信息")
+        case .other:
+            BotL10n.text(l, en: "Something else", de: "Etwas anderes", es: "Otra cosa", fr: "Autre chose", ja: "その他", ko: "기타",
+                         ptBR: "Outra coisa", ru: "Другое", zh: "其他")
+        }
+    }
+
+    static func reportNote(_ l: Locale) -> String {
+        BotL10n.text(l, en: "Add a note (optional)", de: "Notiz hinzufügen (optional)", es: "Añadir una nota (opcional)",
+                     fr: "Ajouter une note (facultatif)", ja: "メモを追加（任意）", ko: "설명 추가 (선택)", ptBR: "Adicionar uma nota (opcional)",
+                     ru: "Добавить комментарий (необязательно)", zh: "添加说明（可选）")
+    }
+
+    static func reportContents(_ l: Locale) -> String {
+        BotL10n.text(
+            l,
+            en: "GOAT gets the reason, your note, the AI provider, the app version and your language. The reply or picture itself is not sent.",
+            de: "GOAT erhält den Grund, deine Notiz, den KI-Anbieter, die App-Version und deine Sprache. Die Antwort oder das Bild selbst wird nicht gesendet.",
+            es: "GOAT recibe el motivo, tu nota, el proveedor de IA, la versión de la app y tu idioma. La respuesta o la imagen no se envía.",
+            fr: "GOAT reçoit le motif, votre note, le fournisseur d’IA, la version de l’app et votre langue. La réponse ou l’image n’est pas envoyée.",
+            ja: "GOATには理由、メモ、AIプロバイダー、アプリのバージョン、言語が送信されます。回答や画像そのものは送信されません。",
+            ko: "GOAT에는 신고 이유, 설명, AI 제공업체, 앱 버전, 사용 언어가 전달됩니다. 답변이나 이미지 자체는 보내지 않습니다.",
+            ptBR: "O GOAT recebe o motivo, sua nota, o provedor de IA, a versão do app e seu idioma. A resposta ou a imagem não é enviada.",
+            ru: "GOAT получит причину, ваш комментарий, провайдера ИИ, версию приложения и язык. Сам ответ или изображение не отправляется.",
+            zh: "GOAT 会收到原因、你的说明、AI 提供商、应用版本和语言。回复或图片本身不会发送。"
+        )
+    }
+
+    static func sendReport(_ l: Locale) -> String {
+        BotL10n.text(l, en: "Send report", de: "Meldung senden", es: "Enviar informe", fr: "Envoyer le signalement", ja: "報告を送信",
+                     ko: "신고 보내기", ptBR: "Enviar relato", ru: "Отправить", zh: "发送报告")
+    }
+
+    static func reportNotSent(_ l: Locale) -> String {
+        BotL10n.text(l, en: "The report was not sent. Try again, or send it by email.",
+                     de: "Die Meldung wurde nicht gesendet. Versuche es erneut oder sende sie per E-Mail.",
+                     es: "El informe no se ha enviado. Inténtalo de nuevo o envíalo por correo.",
+                     fr: "Le signalement n’a pas été envoyé. Réessayez ou envoyez-le par e-mail.",
+                     ja: "報告を送信できませんでした。もう一度試すか、メールで送信してください。",
+                     ko: "신고를 보내지 못했습니다. 다시 시도하거나 이메일로 보내 주세요.",
+                     ptBR: "O relato não foi enviado. Tente de novo ou envie por e-mail.",
+                     ru: "Сообщение не отправлено. Попробуйте ещё раз или отправьте его по почте.", zh: "报告未发送。请重试，或通过邮件发送。")
+    }
+
+    static func reportByMail(_ l: Locale) -> String {
+        BotL10n.text(l, en: "Send by email", de: "Per E-Mail senden", es: "Enviar por correo", fr: "Envoyer par e-mail", ja: "メールで送信",
+                     ko: "이메일로 보내기", ptBR: "Enviar por e-mail", ru: "Отправить по почте", zh: "通过邮件发送")
+    }
+
+    static func reportSent(_ l: Locale) -> String {
+        BotL10n.text(l, en: "Thank you. GOAT received your report.", de: "Danke. GOAT hat deine Meldung erhalten.",
+                     es: "Gracias. GOAT ha recibido tu informe.", fr: "Merci. GOAT a reçu votre signalement.",
+                     ja: "ありがとうございます。報告を受け取りました。", ko: "감사합니다. 신고가 접수되었습니다.",
+                     ptBR: "Obrigado. O GOAT recebeu seu relato.", ru: "Спасибо. GOAT получил ваше сообщение.", zh: "谢谢。GOAT 已收到你的报告。")
+    }
 
     static func report(_ l: Locale) -> String {
         BotL10n.text(l, en: "Report a problem", de: "Problem melden", es: "Informar de un problema", fr: "Signaler un problème",

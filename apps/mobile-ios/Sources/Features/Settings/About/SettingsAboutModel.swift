@@ -152,7 +152,7 @@ public final class SettingsAboutViewModel {
         case "diagnostics": onOpen(SettingsRouteRequest(.settingsDiagnostics))
         case "licenses": onOpen(SettingsRouteRequest(.settingsOpenSourceLicenses))
         case "legal": onOpen(SettingsRouteRequest(.settingsLegal))
-        case "report": Task { await reporter.send(.app, locale: GoatL10n.activeLocale) }
+        case "report": Task { await reporter.start(.app, locale: GoatL10n.activeLocale) }
         case "ai-consent":
             consent.withdrawAll()
             voiceConsent.withdrawAll()

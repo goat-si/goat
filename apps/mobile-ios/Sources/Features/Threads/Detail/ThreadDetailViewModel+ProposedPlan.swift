@@ -25,7 +25,7 @@ extension ThreadDetailViewModel {
     /// execution to the host.
     @discardableResult
     public func approveProposedPlan(_ plan: ThreadProposedPlanCard) async -> Bool {
-        guard await agreesToAIData() else { return false }
+        guard await agreesToAIData(in: aiDataFeedScope) else { return false }
         guard !isDecisionBusy(plan.planID) else { return false }
         requestKeyboardDismissal()
         sendErrorMessage = nil

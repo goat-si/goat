@@ -145,7 +145,8 @@ public final class MediaStudioViewModel {
 
     @discardableResult
     public func applyMaskPNG(_ pngData: Data) async -> Bool {
-        guard !Task.isCancelled, !disposed, !pngData.isEmpty else { return false }
+        guard !Task.isCancelled, !disposed, !pngData.isEmpty,
+              await AIDataConsentGate.shared.confirm(aiDataRecipient, in: aiDataMaskScope, joins: true) else { return false }
         isUploadingMask = true
         defer { isUploadingMask = false }
         do {

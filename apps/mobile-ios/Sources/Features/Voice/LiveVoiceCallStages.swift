@@ -106,22 +106,33 @@ private struct LiveVoiceStageButton: View {
 /// Who hears a call that has not started, as far as the computer says.
 enum LiveVoiceNoticeProvider: Equatable, Sendable {
     case loading
-    /// The computer did not answer.
+    /// The computer did not answer, so nobody knows yet who would hear the call.
     case unknown
+    /// The computer answered that it has no voice provider. The call's own screen shows how to set one up.
+    case notSetUp
     /// The provider the call uses first, then the one it falls back to.
     case named([String])
     /// A speech model on the computer. No voice provider gets the sound.
     case computer
 
     init(_ capabilities: LiveVoiceV2Capabilities?, hasWebRTC: Bool, chosen: LiveVoiceV2Transport?) {
-        guard let capabilities, capabilities.isUsable else { self = .unknown; return }
+        guard let capabilities else { self = .unknown; return }
+        guard capabilities.isUsable else { self = .notSetUp; return }
         var names: [String] = []
         for rtc in hasWebRTC ? [true, false] : [false] {
             guard let transport = LiveVoiceV2SessionController.preferredOffer(for: capabilities, hasWebRTC: rtc, chosen: chosen)?.transport,
                   capabilities.supportsTransport(transport), let name = Self.name(transport), !names.contains(name) else { continue }
             names.append(name)
         }
-        self = names.isEmpty ? (capabilities.supportsTransport(.localStt) ? .computer : .unknown) : .named(names)
+        self = names.isEmpty ? (capabilities.supportsTransport(.localStt) ? .computer : .notSetUp) : .named(names)
+    }
+
+    /// Whether the notice says who hears the call, so that accepting it means something.
+    var isKnown: Bool {
+        switch self {
+        case .named, .computer: true
+        case .loading, .unknown, .notSetUp: false
+        }
     }
 
     private static func name(_ transport: LiveVoiceV2Transport) -> String? {
@@ -142,6 +153,8 @@ struct LiveVoiceNoticeView: View {
     let target: LiveVoiceV2Target
     let computerName: String?
     var provider = LiveVoiceNoticeProvider.unknown
+    /// Who answers what is sent to the chat.
+    var chatProvider: String?
     let onStart: () -> Void
     let onCancel: () -> Void
 
@@ -152,19 +165,23 @@ struct LiveVoiceNoticeView: View {
     }
 
     /// Names who gets the speech. Without an answer from the computer it stays general.
-    static func words(for target: LiveVoiceV2Target, provider: LiveVoiceNoticeProvider, locale: Locale) -> String {
+    static func words(for target: LiveVoiceV2Target, provider: LiveVoiceNoticeProvider, chatProvider: String? = nil, locale: Locale) -> String {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let hears: String
         switch provider {
-        case .loading, .unknown: return LiveVoiceL10n(locale)(notice(for: target))
-        case .computer: return AppStoreComplianceL10n.voiceNoticeOnComputer(language)
+        case .unknown: return AppStoreComplianceL10n.voiceProviderUnknown(language)
+        case .loading, .notSetUp: return LiveVoiceL10n(locale)(notice(for: target))
+        case .computer: hears = AppStoreComplianceL10n.voiceNoticeOnComputer(language)
         case .named(let names):
             let all = names.formatted(.list(type: .or, width: .standard).locale(language))
-            return AppStoreComplianceL10n.voiceNotice(provider: all, isBot: target.botID != nil, language)
+            hears = AppStoreComplianceL10n.voiceNotice(provider: all, isBot: target.botID != nil, language)
         }
+        guard let chatProvider else { return hears }
+        return hears + "\n\n" + AppStoreComplianceL10n.voiceChatProvider(chatProvider, language)
     }
 
     var body: some View {
-        let t = LiveVoiceL10n(locale)
+        let t = LiveVoiceL10n(locale), language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         LiveVoiceStageLayout(target: target, computerName: computerName) {
             ViewThatFits(in: .vertical) {
                 VStack(spacing: 20) {
@@ -177,14 +194,14 @@ struct LiveVoiceNoticeView: View {
             .padding(24)
         } actions: {
             LiveVoiceStageButton(title: t("Cancel"), isPrimary: false, action: onCancel)
-            LiveVoiceStageButton(title: t("Start call"), isPrimary: true, action: onStart)
+            LiveVoiceStageButton(title: provider == .unknown ? BotL10n.tryAgain(language) : t("Start call"), isPrimary: true, action: onStart)
                 .disabled(provider == .loading)
                 .opacity(provider == .loading ? 0.5 : 1)
         }
     }
 
     private var words: some View {
-        Text(Self.words(for: target, provider: provider, locale: locale))
+        Text(Self.words(for: target, provider: provider, chatProvider: chatProvider, locale: locale))
             .font(GoatTokens.Typography.body)
             .foregroundStyle(palette.foregroundMuted.color)
             .fixedSize(horizontal: false, vertical: true)

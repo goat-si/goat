@@ -582,14 +582,12 @@ public enum InteractiveNotificationActionCoordinator {
             keyRefusals.insert(recoveryID(payload))
             return .rejected("The reply contains a key. Open the thread to send it.")
         }
-        // Nor can it ask about the AI provider that would get the words.
-        let thread = payload.threadID.map(ComposerRemoteThreadIDParser.parse)
-        let computerIDs = [payload.environmentID, thread?.remoteNodeID, thread?.scopedEnvironmentID].compactMap(\.self)
-        guard await AIDataConsentGate.shared.allowsWithoutAsking(computerIDs: computerIDs) else {
-            consentRefusals.insert(recoveryID(payload))
-            return .rejected("Open the thread to agree to the AI provider first.")
-        }
         return await runWithTimeout(seconds: clampedTimeout) { [payload] in
+            // Nor can it ask about the AI provider that would get the words.
+            guard await agreedToAIProvider(of: payload, client: client) else {
+                consentRefusals.insert(recoveryID(payload))
+                return .rejected("Open the thread to agree to the AI provider first.")
+            }
             do {
                 if let requestID = payload.requestID {
                     let decisionID = await InboxAnswerRef.decisionID(
@@ -612,6 +610,14 @@ public enum InteractiveNotificationActionCoordinator {
                 return .failed(error.localizedDescription)
             }
         }
+    }
+
+    @MainActor
+    private static func agreedToAIProvider(of payload: InteractiveNotificationPayload, client: any GoatCoreClientProtocol) async -> Bool {
+        guard AIDataConsentGate.shared.isRequired else { return true }
+        guard let threadID = payload.scopedThreadID else { return false }
+        let provider = await ThreadAIProvider.find(threadID: threadID, computerID: payload.environmentID, client: client)
+        return AIDataConsentGate.shared.allowsWithoutAsking(provider?.recipient)
     }
 
     private static func runWithTimeout(

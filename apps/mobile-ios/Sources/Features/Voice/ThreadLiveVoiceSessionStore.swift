@@ -51,6 +51,8 @@ public final class ThreadLiveVoiceSessionStore {
     public private(set) var awaitsStart = false
     /// Who the notice names. Start waits while the computer is asked.
     private(set) var noticeProvider = LiveVoiceNoticeProvider.unknown
+    /// The AI provider of the chat, which gets what the call sends there.
+    private(set) var noticeChatProvider: String?
     /// The call that just ended, readable until it is closed.
     public private(set) var endedCall: EndedLiveCall?
     /// What presents the call and draws its pill: a window's root overlay, or the composer that owns a private store.
@@ -150,10 +152,16 @@ public final class ThreadLiveVoiceSessionStore {
         }
     }
 
-    /// Start call on the notice: this computer does not show it again.
+    /// Start call on the notice: this computer does not show it again. A notice that could not name who hears the call accepts nothing.
+    /// It asks the computer once more instead.
     public func startAfterNotice() {
         guard awaitsStart, let target = activeTarget else { return }
-        consent?.accept(environmentID: target.environmentID)
+        switch noticeProvider {
+        case .loading: return
+        case .unknown: return nameProvider()
+        case .named, .computer: consent?.accept(environmentID: target.environmentID)
+        case .notSetUp: break
+        }
         start(target)
     }
 
@@ -177,18 +185,30 @@ public final class ThreadLiveVoiceSessionStore {
     }
 
     private func nameProvider() {
+        noticeChatProvider = nil
         guard let client, let target = activeTarget else { noticeProvider = .unknown; return }
         noticeProvider = .loading
         Task {
+            async let answers = Self.chatProvider(of: target, client: client)
             let capabilities = try? await client.fetchLiveVoiceV2Capabilities(environmentID: target.environmentID)
+            let chatProvider = await answers
             guard awaitsStart, activeTarget?.environmentID == target.environmentID else { return }
             #if os(iOS)
             let hasWebRTC = true
             #else
             let hasWebRTC = false
             #endif
+            // The thread can change while the notice is open. Its provider is only named for the one that was asked about.
+            noticeChatProvider = activeTarget?.threadID == target.threadID ? chatProvider : nil
             noticeProvider = LiveVoiceNoticeProvider(capabilities, hasWebRTC: hasWebRTC, chosen: LiveVoiceCallParts().chosenTransport())
         }
+    }
+
+    private static func chatProvider(of target: LiveVoiceV2Target, client: any GoatCoreLiveVoiceProviding) async -> String? {
+        guard let core = client as? any GoatCoreClientProtocol else { return nil }
+        return await ThreadAIProvider.find(
+            threadID: HostScopedThreadID.format(environmentID: target.environmentID, threadID: target.threadID), computerID: target.environmentID, client: core
+        )?.recipient.provider
     }
 
     private func start(_ target: LiveVoiceV2Target) {

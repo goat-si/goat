@@ -360,7 +360,7 @@ private struct GoatBotMessageActionsModifier<Caption: View>: ViewModifier {
     let onAction: (GoatBotBubbleAction) -> Void
     @ViewBuilder let caption: () -> Caption
     @State private var selection = GoatBotSelectTextState()
-    @State private var reporter = ProblemReporter()
+    @Environment(\.problemReporter) private var problemReporter
 
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
@@ -373,7 +373,7 @@ private struct GoatBotMessageActionsModifier<Caption: View>: ViewModifier {
         case .retry, .edit, .cancelQueued, .delete:
             onAction(action)
         case .report:
-            Task { await reporter.send(.reply(text, provider: chat?.aiDataRecipient.provider), locale: effectiveLocale) }
+            Task { await problemReporter?.start(.reply(text, provider: chat?.aiDataRecipient.provider), locale: effectiveLocale) }
         }
     }
 
@@ -426,7 +426,6 @@ private struct GoatBotMessageActionsModifier<Caption: View>: ViewModifier {
 
     func body(content: Content) -> some View {
         placed(content)
-            .problemReportFallback(reporter)
             .sheet(isPresented: Binding(get: { selection.text != nil }, set: { if !$0 { selection.close() } })) {
                 GoatBotSelectTextSheet(text: selection.text ?? "") { selection.close() }
             }

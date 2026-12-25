@@ -28,8 +28,12 @@ public final class AIDataConsentGate {
 
     func question(in scope: String) -> Question? { questions[scope] }
 
-    /// A notification cannot ask, so its reply goes out only to a computer the person agreed to before.
-    func allowsWithoutAsking(computerIDs: [String]) -> Bool { !isRequired || store.covers(anyOf: computerIDs) }
+    /// A notification cannot ask, so its reply goes out only to a provider that is known and that the person agreed to before.
+    func allowsWithoutAsking(_ recipient: AIDataRecipient?) -> Bool {
+        guard isRequired else { return true }
+        guard let recipient, !recipient.providers.isEmpty else { return false }
+        return store.covers(recipient)
+    }
 
     /// True when the message may go now. Otherwise the question opens, and Agree runs resume.
     func allows(_ recipient: AIDataRecipient, in scope: String, resume: @escaping @MainActor () -> Void) -> Bool {
@@ -52,12 +56,7 @@ public final class AIDataConsentGate {
         for reply in waiting.removeValue(forKey: scope) ?? [] { reply(agrees) }
     }
 
-    private func needsQuestion(_ recipient: AIDataRecipient) -> Bool {
-        guard isRequired else { return false }
-        guard store.covers(recipient) else { return true }
-        store.noteAliases(of: recipient)
-        return false
-    }
+    func needsQuestion(_ recipient: AIDataRecipient) -> Bool { isRequired && !store.covers(recipient) }
 
     private func ask(_ recipient: AIDataRecipient, in scope: String, reply: @escaping @MainActor (Bool) -> Void) {
         if questions[scope]?.recipient != recipient {

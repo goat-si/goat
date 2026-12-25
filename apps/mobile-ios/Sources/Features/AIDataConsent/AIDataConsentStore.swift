@@ -3,29 +3,58 @@ import Observation
 
 /// Who gets what the person sends: a computer, and the AI provider set up on it.
 struct AIDataRecipient: Equatable, Sendable {
+    struct Provider: Equatable, Sendable {
+        /// The company and its product, "Anthropic (Claude)".
+        let name: String
+        /// What an agreement is recorded under. Products of one company share it.
+        let key: String
+
+        init(name: String, key: String? = nil) {
+            self.name = name
+            self.key = (key ?? name).lowercased()
+        }
+    }
+
     let computerID: String
     let computerName: String?
-    /// The company and its product, "Anthropic (Claude)". Nil while the computer has not said which provider it uses.
-    let provider: String?
-    /// What an agreement is recorded under. Products of one company share it.
-    let providerKey: String?
-    /// Every id a notification may name this computer by. A thread that came through a hub has the hub's and its own.
-    let aliases: [String]
+    /// Empty while the computer has not said which provider it uses. More than one when the computer picks among them.
+    let providers: [Provider]
 
-    /// The first of drivers with a known company names it. Any other provider goes by its label.
-    init(computerID: String, computerName: String?, drivers: [String?], label: String? = nil, aliases: [String?] = []) {
-        self.aliases = aliases.compactMap(Self.clean).filter { $0 != computerID }
+    var provider: String? { providers.isEmpty ? nil : providers.map(\.name).formatted(.list(type: .or, width: .standard).locale(GoatL10n.activeLocale)) }
+
+    init(computerID: String, computerName: String?, providers: [Provider]) {
         self.computerID = computerID
         self.computerName = Self.clean(computerName)
-        let drivers = drivers.compactMap(Self.clean)
-        if let known = drivers.lazy.compactMap({ ConnectAppsAIProvider(providerID: $0) }).first {
-            provider = known.company == known.name ? known.name : "\(known.company) (\(known.name))"
-            providerKey = known.company.lowercased()
-        } else {
-            let name = drivers.lazy.compactMap { ThreadProviderNames.name(driver: $0) }.first ?? Self.clean(label) ?? drivers.first
-            provider = name
-            providerKey = name?.lowercased()
+        self.providers = providers
+    }
+
+    /// The drivers go from the surest to the least sure. The first one that has a name is the provider, whatever comes after it.
+    init(computerID: String, computerName: String?, drivers: [String?], label: String? = nil) {
+        self.init(computerID: computerID, computerName: computerName, providers: Self.provider(drivers, label: label).map { [$0] } ?? [])
+    }
+
+    /// The label belongs to the first driver.
+    private static func provider(_ drivers: [String?], label: String?) -> Provider? {
+        let drivers = drivers.compactMap(clean), label = clean(label)
+        for (index, driver) in drivers.enumerated() {
+            if let known = ConnectAppsAIProvider(providerID: driver) {
+                return Provider(name: known.company == known.name ? known.name : "\(known.company) (\(known.name))", key: known.company)
+            }
+            if let name = ThreadProviderNames.name(driver: driver) ?? (index == 0 ? label : nil) { return Provider(name: name) }
         }
+        return (label ?? drivers.first).map { Provider(name: $0) }
+    }
+
+    /// An image model is named "provider::model". Without a choice the computer takes one of its models, so each of their providers may get
+    /// the description.
+    init(imageModel: String?, among models: [String], computerID: String, computerName: String?) {
+        var providers: [Provider] = []
+        for model in Self.clean(imageModel).map({ [$0] }) ?? models {
+            guard let provider = Self.provider([model.components(separatedBy: "::").first], label: nil),
+                  !providers.contains(where: { $0.key == provider.key }) else { continue }
+            providers.append(provider)
+        }
+        self.init(computerID: computerID, computerName: computerName, providers: providers)
     }
 
     private static func clean(_ text: String?) -> String? {
@@ -40,52 +69,38 @@ struct AIDataRecipient: Equatable, Sendable {
 public final class AIDataConsentStore {
     public static let shared = AIDataConsentStore()
     private static let key = "goat.aiData.agreements"
-    private static let aliasKey = "goat.aiData.computers"
     private static let unnamed = "unnamed"
 
     private var agreements: [String: [String]]
-    @ObservationIgnored private var aliases: Set<String>
     @ObservationIgnored private let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         agreements = defaults.dictionary(forKey: Self.key) as? [String: [String]] ?? [:]
-        aliases = Set(defaults.stringArray(forKey: Self.aliasKey) ?? [])
     }
 
     var hasAgreements: Bool { !agreements.isEmpty }
 
-    /// Any agreement for this computer.
-    func covers(computerID: String) -> Bool { agreements[computerID]?.isEmpty == false }
-
-    /// The same for the ids a notification carries, which may name the computer in another way than its composer does.
-    func covers(anyOf ids: [String]) -> Bool { ids.contains { covers(computerID: $0) || aliases.contains($0) } }
-
-    /// An agreement counts for the provider it named. Until a computer names its provider, any agreement for it counts.
+    /// An agreement counts for the provider it named. One given while the provider was unknown counts only while it still is.
     func covers(_ recipient: AIDataRecipient) -> Bool {
-        guard let key = recipient.providerKey else { return covers(computerID: recipient.computerID) }
-        return agreements[recipient.computerID]?.contains(key) == true
+        let given = agreements[recipient.computerID] ?? []
+        return Self.keys(of: recipient).allSatisfy(given.contains)
     }
 
     func agree(to recipient: AIDataRecipient) {
-        if !covers(recipient) {
-            agreements[recipient.computerID, default: []].append(recipient.providerKey ?? Self.unnamed)
-            defaults.set(agreements, forKey: Self.key)
-        }
-        noteAliases(of: recipient)
+        let given = agreements[recipient.computerID] ?? []
+        let added = Self.keys(of: recipient).filter { !given.contains($0) }
+        guard !added.isEmpty else { return }
+        agreements[recipient.computerID] = given + added
+        defaults.set(agreements, forKey: Self.key)
     }
 
-    /// A computer agreed to earlier can turn up under another id later.
-    func noteAliases(of recipient: AIDataRecipient) {
-        guard !aliases.isSuperset(of: recipient.aliases) else { return }
-        aliases.formUnion(recipient.aliases)
-        defaults.set(aliases.sorted(), forKey: Self.aliasKey)
+    private static func keys(of recipient: AIDataRecipient) -> [String] {
+        recipient.providers.isEmpty ? [unnamed] : recipient.providers.map(\.key)
     }
 
     func withdrawAll() {
         agreements = [:]
-        aliases = []
         defaults.removeObject(forKey: Self.key)
-        defaults.removeObject(forKey: Self.aliasKey)
     }
 }

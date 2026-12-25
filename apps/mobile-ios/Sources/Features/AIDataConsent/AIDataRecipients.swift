@@ -8,17 +8,29 @@ extension ThreadDetailViewModel {
             $0.id == composerConfig.modelID
                 && (composerConfig.providerInstanceID == nil || $0.providerInstanceID == composerConfig.providerInstanceID)
         }
-        let loadedID: String? = if case .loaded(let detail) = loadState { detail.summary.machineID } else { nil }
+        let loaded: ThreadSummary? = if case .loaded(let detail) = loadState { detail.summary } else { nil }
         return AIDataRecipient(
-            computerID: resolvedComposerEnvironmentID, computerName: openMachineName,
-            drivers: [model?.providerDriver, composerConfig.providerInstanceID, resolvedThreadProviderDriver], label: model?.providerLabel,
-            aliases: [machineID, loadedID, ComposerRemoteThreadIDParser.parse(threadID).scopedEnvironmentID]
+            computerID: ComposerRemoteThreadIDParser.parse(threadID).remoteNodeID ?? loaded.map(ThreadAIProvider.computerID(of:)) ?? resolvedComposerEnvironmentID,
+            computerName: openMachineName,
+            // The provider the thread had says nothing about a model that was picked since.
+            drivers: model == nil ? [composerConfig.providerInstanceID, resolvedThreadProviderDriver] : [model?.providerDriver, model?.providerInstanceID],
+            label: model?.providerLabel
         )
     }
 
+    /// Where the feed's cards ask. The thread's screen shows it, also while there is no composer.
+    var aiDataFeedScope: String { draftKey + "|feed" }
+    /// Where an app in full screen asks, because it covers the thread.
+    var aiDataAppScope: String { draftKey + "|app" }
+
     /// Without a scope the thread's own composer asks.
     func agreesToAIData(in scope: String? = nil) async -> Bool {
-        await AIDataConsentGate.shared.confirm(aiDataRecipient, in: scope ?? draftKey)
+        let gate = AIDataConsentGate.shared
+        var recipient = aiDataRecipient
+        // Before the thread has loaded, the thread list may know its provider already.
+        if recipient.providers.isEmpty, gate.needsQuestion(recipient),
+           let listed = await ThreadAIProvider.listed(threadID: threadID, computerID: machineID, client: client) { recipient = listed.recipient }
+        return await gate.confirm(recipient, in: scope ?? draftKey)
     }
 }
 
@@ -43,27 +55,49 @@ extension NewTaskDraftViewModel {
 }
 
 extension GoatBotFullViewModel {
-    var aiDataRecipient: AIDataRecipient {
-        let state = activeModelState ?? bot?.modelState
-        return AIDataRecipient(
+    var aiDataRecipient: AIDataRecipient { aiDataRecipient(state: activeModelState ?? bot?.modelState) }
+
+    /// A message to another bot goes to that bot's provider. This chat's provider says nothing about it.
+    func aiDataRecipient(to target: GoatBotComposerTarget?) -> AIDataRecipient {
+        guard let target else { return aiDataRecipient }
+        let id = HostScopedThreadID.rawThreadID(from: target.botID)
+        guard let bot, HostScopedThreadID.rawThreadID(from: bot.id) != id else { return aiDataRecipient }
+        let other = bots.first { HostScopedThreadID.rawThreadID(from: $0.id) == id && $0.machineID == bot.machineID }
+        return aiDataRecipient(state: other?.modelState)
+    }
+
+    private func aiDataRecipient(state: GoatBotModelState?) -> AIDataRecipient {
+        AIDataRecipient(
             computerID: outboxEnvironmentID, computerName: bot?.machineName,
-            drivers: [state?.providerID, state?.configuration.providerInstanceID],
-            aliases: [bot?.machineID, bot.flatMap { HostScopedThreadID.parse($0.id)?.environmentID }]
+            drivers: [state?.providerID, state?.configuration.providerInstanceID]
         )
     }
 
     /// True when the message may go now. Otherwise Agree runs resume, unless another chat was opened meanwhile.
-    func allowsAIData(resume: @escaping @MainActor (GoatBotFullViewModel) -> Void) -> Bool {
+    func allowsAIData(to target: GoatBotComposerTarget? = nil, resume: @escaping @MainActor (GoatBotFullViewModel) -> Void) -> Bool {
         let opened = generation
-        return AIDataConsentGate.shared.allows(aiDataRecipient, in: secretScope) { [weak self] in
+        return AIDataConsentGate.shared.allows(aiDataRecipient(to: target), in: secretScope) { [weak self] in
             guard let self, self.generation == opened else { return }
             resume(self)
         }
     }
 }
 
+extension SettingsScheduledTaskEditorModel {
+    var aiDataScope: String { "scheduled-task:\(ObjectIdentifier(self).hashValue)" }
+
+    /// A routine answers in the thread or bot chat it is bound to, and otherwise with its project's model.
+    func aiDataRecipient() async -> AIDataRecipient {
+        let thread = baselineTask?.threadID ?? boundThreadID
+        if let found = await findAIProvider?(draft.environmentID, thread, draft.projectID) { return found.recipient }
+        return AIDataRecipient(computerID: draft.environmentID, computerName: environmentLabel, drivers: [])
+    }
+}
+
 extension MediaStudioViewModel {
     var aiDataScope: String { "media-studio:\(environmentId)" }
+    /// The mask is painted on a sheet over the studio, which asks there.
+    var aiDataMaskScope: String { aiDataScope + "|mask" }
 
     var aiDataRecipient: AIDataRecipient {
         let provider = resolvedModel?.provider

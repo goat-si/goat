@@ -116,7 +116,7 @@ public struct MediaStudioViewer: View {
             await resolveCurrentItemURLs()
         }
         .accessibilityAction(.escape) { onClose() }
-        .problemReportFallback(reporter)
+        .problemReports(reporter)
         .sheet(item: $shareFileToPresent) { file in
             MediaStudioShareSheet(file: file)
         }
@@ -136,7 +136,7 @@ public struct MediaStudioViewer: View {
             if let current = currentItem {
                 viewerButton(label: AppStoreComplianceL10n.report(effectiveLocale), icon: "flag") {
                     let provider = MediaStudioLogic.formatProviderName(current.provider, capabilities: capabilities)
-                    Task { await reporter.send(.media(current, provider: provider), locale: effectiveLocale) }
+                    Task { await reporter.start(.media(current, provider: provider), locale: effectiveLocale) }
                 }
             }
             viewerButton(label: MediaL10n.info(locale: effectiveLocale), icon: "info.circle", selected: isInfoPresented) {

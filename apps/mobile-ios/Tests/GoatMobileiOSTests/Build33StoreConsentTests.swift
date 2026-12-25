@@ -43,7 +43,11 @@ final class Build33StoreConsentTests: XCTestCase {
         XCTAssertTrue(reopened.covers(claude()), "It outlives the app")
         XCTAssertFalse(reopened.covers(claude("other")), "Another computer asks again")
         XCTAssertFalse(reopened.covers(AIDataRecipient(computerID: "mac", computerName: nil, drivers: ["codex"])), "Another provider asks again")
-        XCTAssertTrue(reopened.covers(AIDataRecipient(computerID: "mac", computerName: nil, drivers: [])))
+        let unnamed = AIDataRecipient(computerID: "mac", computerName: nil, drivers: [])
+        XCTAssertFalse(reopened.covers(unnamed), "An agreement about one provider says nothing about an unknown one")
+        reopened.agree(to: unnamed)
+        XCTAssertTrue(reopened.covers(unnamed))
+        XCTAssertFalse(reopened.covers(AIDataRecipient(computerID: "mac", computerName: nil, drivers: ["codex"])))
         reopened.withdrawAll()
         XCTAssertFalse(AIDataConsentStore(defaults: defaults).covers(claude()))
     }
@@ -142,28 +146,39 @@ final class Build33StoreConsentTests: XCTestCase {
         XCTAssertEqual(model.composerText, "")
     }
 
-    func testANotificationReplyWaitsForAnAgreement() async {
-        func reply(_ environmentID: String = "mac", thread: String = "thread-1") async -> InteractiveNotificationActionOutcome {
-            let payload = InteractiveNotificationPayload(environmentID: environmentID, threadID: thread, requestID: nil, alertKind: "needs_you")
-            return await InteractiveNotificationActionCoordinator.handleAction(
-                actionIdentifier: InteractiveNotificationActionCoordinator.replyActionIdentifier, userText: "Go on", payload: payload,
-                client: PreviewGoatCoreClient()
+    func testANotificationReplyNeedsAnAgreementWithTheProviderOfItsThread() async {
+        let client = PreviewGoatCoreClient()
+        func reply(_ thread: String) async -> InteractiveNotificationActionOutcome {
+            await InteractiveNotificationActionCoordinator.handleAction(
+                actionIdentifier: InteractiveNotificationActionCoordinator.replyActionIdentifier, userText: "Go on",
+                payload: InteractiveNotificationPayload(environmentID: "mac-studio", threadID: thread, requestID: nil, alertKind: "needs_you"),
+                client: client
             )
         }
-        let refused = await reply()
-        XCTAssertEqual(refused, .rejected("Open the thread to agree to the AI provider first."))
-        gate.store.agree(to: claude())
-        let after = await reply()
-        XCTAssertNotEqual(after, refused)
+        let refusal = InteractiveNotificationActionOutcome.rejected("Open the thread to agree to the AI provider first.")
+        gate.store.agree(to: claude("mac-studio"))
+        let codexThread = await reply("thr-ios-scaffold")
+        XCTAssertEqual(codexThread, refusal, "The person agreed to Anthropic on this computer, and the thread runs on Codex")
+        gate.store.agree(to: AIDataRecipient(computerID: "mac-studio", computerName: nil, drivers: ["codex"]))
+        let after = await reply("thr-ios-scaffold")
+        XCTAssertNotEqual(after, refusal)
+        let unknown = await reply("thr-nobody-knows")
+        XCTAssertEqual(unknown, refusal, "Nobody knows who would answer")
+    }
 
-        // A thread that came through a hub names its own computer in the composer and the hub in the notification.
-        let throughHub = await reply("hub")
-        XCTAssertEqual(throughHub, refused)
-        gate.store.agree(to: AIDataRecipient(computerID: "node", computerName: nil, drivers: ["codex"]))
-        let sent = await gate.confirm(AIDataRecipient(computerID: "node", computerName: nil, drivers: ["codex"], aliases: ["hub"]), in: "s")
-        XCTAssertTrue(sent)
-        let afterHub = await reply("hub")
-        XCTAssertNotEqual(afterHub, refused)
+    func testAThreadBehindAHubIsFoundOnItsOwnComputer() throws {
+        func thread(_ id: String, _ computer: String, _ driver: String?) -> ThreadSummary {
+            ThreadSummary(
+                id: id, title: "t", projectName: "p", machineName: computer, previewText: "", runState: .idle, unreadCount: 0, isPinned: false,
+                isArchived: false, isOwnedAgent: true, machineID: computer, status: .ready, projectID: "p", providerID: driver
+            )
+        }
+        let list = [thread("one::a", "one", "claudeAgent"), thread("two::b", "two", "codex"), thread("hub::same", "hub", "codex"), thread("two::same", "two", "grok")]
+        XCTAssertEqual(ThreadAIProvider.match(threadID: "hub::b", computerID: "hub", in: list)?.machineID, "two", "The notification only names the hub")
+        XCTAssertEqual(ThreadAIProvider.match(threadID: "same", computerID: "two", in: list)?.providerID, "grok")
+        XCTAssertNil(ThreadAIProvider.match(threadID: "same", computerID: "elsewhere", in: list), "Two threads and no way to tell")
+        XCTAssertNil(ThreadAIProvider(thread("one::c", "one", nil)))
+        XCTAssertEqual(ThreadAIProvider(thread("hub::goat2-remote:node:c", "hub", "codex"))?.computerID, "node")
     }
 
     func testMediaStudioAsksBeforeAPromptAndAPictureLeave() async {
@@ -202,7 +217,7 @@ final class Build33StoreConsentTests: XCTestCase {
         XCTAssertEqual(provider([.openaiWebrtc, .geminiPcm]), .named(["OpenAI", "Google (Gemini)"]), "The call can fall back to the second one")
         XCTAssertEqual(provider([.openaiWebrtc, .xaiPcm], chosen: .xaiPcm), .named(["xAI (Grok)"]))
         XCTAssertEqual(provider([.localStt]), .computer)
-        XCTAssertEqual(provider([.openaiWebrtc], rtc: false), .unknown)
+        XCTAssertEqual(provider([.openaiWebrtc], rtc: false), .notSetUp)
         XCTAssertEqual(LiveVoiceNoticeProvider(nil, hasWebRTC: true, chosen: nil), .unknown)
         for bot in [nil, "b"] {
             let target = LiveVoiceV2Target(environmentID: "e", threadID: "t", botID: bot)
@@ -272,10 +287,11 @@ final class Build33StoreConsentTests: XCTestCase {
 
     func testAPhoneWithoutAMailAppOffersTheTextInstead() async {
         let working = ProblemReporter { _ in true }
-        await working.send(.app, locale: en)
+        await working.start(.app, locale: en)
         XCTAssertNil(working.unsent)
+        XCTAssertNil(working.form, "The form is about AI output")
         let missing = ProblemReporter { _ in false }
-        await missing.send(.app, locale: en)
+        await missing.start(.app, locale: en)
         XCTAssertEqual(missing.unsent, .app)
         missing.close()
         XCTAssertNil(missing.unsent)

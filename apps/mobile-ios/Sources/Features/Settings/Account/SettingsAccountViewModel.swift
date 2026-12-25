@@ -244,7 +244,11 @@ public final class SettingsAccountViewModel {
     public var machineLabel: String { machine?.label ?? "" }
 
     public var showsPendingDeletion: Bool {
-        phase == .ready && (status?.deletionPending == true || status?.pendingDeletionInFlight == true || recordedDeletionInFlight)
+        phase == .ready && isDeletionUnderway
+    }
+    /// Also while its computer cannot be reached.
+    private var isDeletionUnderway: Bool {
+        status?.deletionPending == true || status?.pendingDeletionInFlight == true || recordedDeletionInFlight
     }
     public var pendingDeletionEmail: String? {
         guard let email = status?.pendingDeletionEmail?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty else {
@@ -305,7 +309,7 @@ public final class SettingsAccountViewModel {
     /// The way to delete an account while this page cannot do it through a computer: none is paired or reachable, or the computer is
     /// not signed in. The phone can hold an account of its own then.
     public var showsWebDelete: Bool {
-        phase != .checking && !showsDelete && !showsPendingDeletion && deletedNotice == nil
+        phase != .checking && !showsDelete && !isDeletionUnderway && deletedNotice == nil
     }
     public var unbindLabel: String {
         if busy == .unbind { return GoatL10n.sourceText("Unbinding mesh…") }

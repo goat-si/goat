@@ -183,7 +183,7 @@ public struct ThreadMessageCardView: View, Equatable {
     @Environment(\.threadMessageBranchHost) private var branchHost
     @State private var selectedTextForSheet: String?
     @State private var isReadingFromMenu = false
-    @State private var reporter = ProblemReporter()
+    @Environment(\.problemReporter) private var problemReporter
     public let message: ThreadMessageItem
     public let streamingTail: ThreadStreamingTailStore?
     @Binding public var askDraftText: String
@@ -405,7 +405,6 @@ public struct ThreadMessageCardView: View, Equatable {
                 GoatBotSelectTextSheet(text: selectedTextForSheet ?? "") { selectedTextForSheet = nil }
             }
             .threadResponseReader(isPresented: $isReadingFromMenu, text: sanitizedBody)
-            .problemReportFallback(reporter)
 
             ThreadReadAloudStatus(messageID: message.id)
 
@@ -525,7 +524,7 @@ public struct ThreadMessageCardView: View, Equatable {
             case .report:
                 let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                 Button(AppStoreComplianceL10n.report(language), systemImage: "flag") {
-                    Task { await reporter.send(.reply(actionText, provider: branchHost?.aiDataRecipient.provider), locale: language) }
+                    Task { await problemReporter?.start(.reply(actionText, provider: branchHost?.aiDataRecipient.provider), locale: language) }
                 }
             case .editQueued:
                 if let editQueuedAction {
