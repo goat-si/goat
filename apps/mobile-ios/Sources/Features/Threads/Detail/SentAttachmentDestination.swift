@@ -64,6 +64,7 @@ struct SentAttachmentScreen: View {
 }
 
 struct SentAttachmentContent: View {
+    @Environment(\.sentAttachmentConnection) private var connection
     let thread: GoatThreadRef
     let attachment: ThreadMessageAttachment
     let loader: any SentAttachmentLoading
@@ -94,7 +95,9 @@ struct SentAttachmentContent: View {
                 }
             }
         }
-        .task(id: retry) { await model.load(loader: loader, thread: thread, attachment: attachment) }
+        .task(id: [connection ?? "", "\(retry)"]) {
+            await model.follow(loader: loader, thread: thread, attachment: attachment, connection: connection, retry: retry)
+        }
     }
 
     private var subtitle: String {

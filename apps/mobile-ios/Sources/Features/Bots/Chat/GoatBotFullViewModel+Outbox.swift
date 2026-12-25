@@ -14,8 +14,10 @@ extension GoatBotFullViewModel {
         let serviceBotID = canonicalServiceBotID(for: bot)
         let startedModelSwitchSeq = currentModelSwitchSeq
         recovery.cancelWait()
+        followConnection()
         await showSavedMessages(serviceBotID: serviceBotID, chatID: chatID, generation: captured)
         guard captured == generation, !Task.isCancelled else { return }
+        let connection = currentConnection()
         do {
             let snapshot = try await service.loadChat(botID: serviceBotID, chatID: chatID)
             guard captured == generation, !Task.isCancelled else { return }
@@ -40,7 +42,7 @@ extension GoatBotFullViewModel {
             } else {
                 showRecoveryBanner(error)
             }
-            recoverChat(after: error, generation: captured)
+            recoverChat(after: error, generation: captured, startedOn: connection)
         }
     }
 

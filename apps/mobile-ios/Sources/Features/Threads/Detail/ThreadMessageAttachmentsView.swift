@@ -353,7 +353,8 @@ public struct ThreadMessageAttachmentsView: View {
                 onPreview: { preview = entry.attachment }
             )
         }
-        .id(SentAttachmentTileIdentity(thread: resolvedThreadRef, attachment: entry.attachment, hasLoader: sentAttachmentLoader != nil))
+        // The loader comes and goes with the connection. The tile keeps its picture, and its count of tries, across that.
+        .id(SentAttachmentTileIdentity(thread: resolvedThreadRef, attachment: entry.attachment, hasLoader: true))
     }
 
     // MARK: - File Card
@@ -510,6 +511,7 @@ public extension View {
 }
 
 private struct SentAttachmentTileLoader<Content: View>: View {
+    @Environment(\.sentAttachmentConnection) private var connection
     let attachment: ThreadMessageAttachment
     let thread: GoatThreadRef?
     let loader: (any SentAttachmentLoading)?
@@ -523,13 +525,16 @@ private struct SentAttachmentTileLoader<Content: View>: View {
         let attachment: ThreadMessageAttachment
         let hasLoader: Bool
         let retry: Int
+        let connection: String?
     }
 
     var body: some View {
         content(model.state) { retryCount += 1 }
-            .task(id: Identity(thread: thread, attachment: attachment, hasLoader: loader != nil, retry: retryCount)) {
+            .task(id: Identity(
+                thread: thread, attachment: attachment, hasLoader: loader != nil, retry: retryCount, connection: connection
+            )) {
                 guard !hasPreview, let loader, let thread else { return }
-                await model.load(loader: loader, thread: thread, attachment: attachment)
+                await model.follow(loader: loader, thread: thread, attachment: attachment, connection: connection, retry: retryCount)
             }
     }
 }

@@ -105,10 +105,11 @@ extension LiveGoatCoreClient {
         // The phone's clock and the host's may differ.
         let writtenAt = writtenAtMs > 0 ? Date(timeIntervalSince1970: Double(writtenAtMs) / 1000).addingTimeInterval(-600) : nil
         var before = UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
-        for _ in 0..<10 {
+        let limit = largestPage(environmentID: target.transportEnvironmentID)
+        for _ in 0..<(5_000 / limit) {
             let raw = try await performCanonicalRPC(
                 environmentID: target.transportEnvironmentID, method: "read_page",
-                paramsJSON: buildReadPageParamsJSON(target: target, before: before, limit: 500)
+                paramsJSON: buildReadPageParamsJSON(target: target, before: before, limit: limit)
             )
             let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
             guard let page = (root?["page"] as? [String: Any]) ?? root, let lines = page["lines"] as? [[String: Any]],

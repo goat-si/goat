@@ -62,6 +62,7 @@ extension GoatBotFullViewModel {
         syncObserverTask?.cancel()
         syncTimeoutTask?.cancel()
         visitTask?.cancel()
+        connectionTask?.cancel()
         startTask = nil
         loadTask = nil
         streamTask = nil
@@ -69,6 +70,7 @@ extension GoatBotFullViewModel {
         syncObserverTask = nil
         syncTimeoutTask = nil
         visitTask = nil
+        connectionTask = nil
         if loadPhase == .loading && rows.isEmpty {
             awaitingSync = false
             loadPhase = .idle

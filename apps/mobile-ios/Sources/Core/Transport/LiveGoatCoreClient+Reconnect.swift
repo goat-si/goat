@@ -46,8 +46,8 @@ extension DeferredLiveGoatCoreClient {
 private final class LiveReconnectRoamingState: @unchecked Sendable {
     static let defaultForegroundProbeTimeoutSeconds: TimeInterval = 3.0
     static let shortBackgroundProbeThresholdSeconds: TimeInterval = 30.0
-    static let defaultForegroundWatchdogIntervalSeconds: TimeInterval = 12.0
-    static let defaultPendingDialTimeoutSeconds: TimeInterval = 18.0
+    static let defaultForegroundWatchdogIntervalSeconds: TimeInterval = LiveFastRecovery.watchdogInterval
+    static let defaultPendingDialTimeoutSeconds: TimeInterval = LiveFastRecovery.pendingDialTimeout
 
     struct ActiveProbe { let subID: String, socketID: String, startedNs: UInt64, timeoutItem: DispatchWorkItem }
 
@@ -66,6 +66,8 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
     private var watchdogIntervalSeconds: TimeInterval = defaultForegroundWatchdogIntervalSeconds
     private var pendingDialTimeoutSeconds: TimeInterval = defaultPendingDialTimeoutSeconds
     private var pendingDialStartedAtByEnv: [String: (socketID: String, startedAt: Date)] = [:]
+    /// Machines whose last dial was cancelled for its age. Pen may need up to 15 s, so their next one gets twice the time.
+    private var slowDialEnvs: Set<String> = []
     private var watchdogWorkItem: DispatchWorkItem?
     private var watchdogGeneration: UInt64 = 0
 
@@ -107,11 +109,14 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
         }
     }
 
+    func noteCancelledDial(environmentID: String) { lock.withLock { _ = slowDialEnvs.insert(environmentID) } }
+    func forgetCancelledDial(environmentID: String) { lock.withLock { _ = slowDialEnvs.remove(environmentID) } }
+
     func stalePendingDials(now: Date = Date(), minimumAge: TimeInterval? = nil) -> [(environmentID: String, socketID: String)] {
         lock.withLock {
-            let cutoff = minimumAge ?? pendingDialTimeoutSeconds
             return pendingDialStartedAtByEnv.compactMap { envID, entry in
-                now.timeIntervalSince(entry.startedAt) >= cutoff ? (envID, entry.socketID) : nil
+                let cutoff = minimumAge ?? pendingDialTimeoutSeconds * (slowDialEnvs.contains(envID) ? 2 : 1)
+                return now.timeIntervalSince(entry.startedAt) >= cutoff ? (envID, entry.socketID) : nil
             }
         }
     }
@@ -179,6 +184,7 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
     func markEnteredBackground(now: Date = Date()) -> (probes: [ActiveProbe], watchdog: DispatchWorkItem?, failover: DispatchWorkItem?) {
         lock.withLock {
             isBackgrounded = true; ignoreStaleHiddenPresence = false
+            slowDialEnvs = []
             if backgroundEnteredAt == nil { backgroundEnteredAt = now }
             let probes = Array(activeProbesByEnv.values); activeProbesByEnv.removeAll()
             let wd = watchdogWorkItem; watchdogWorkItem = nil; watchdogGeneration &+= 1
@@ -244,6 +250,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     static let manualRefreshReason = "manual-refresh"
     private var roamingState: LiveReconnectRoamingState { LiveReconnectRoamingAssociation.state(for: self) }
     var hasLivenessProbeInFlight: Bool { roamingState.hasActiveProbes }
+    func isProbing(environmentID: String, socketID: String) -> Bool { roamingState.isProbing(environmentID: environmentID, socketID: socketID) }
     func isEffectivelyBackgrounded() -> Bool { roamingState.isEffectivelyBackgrounded(presenceVisible: presenceAndPush.currentPresence().visible) }
 
     func setForegroundProbeTimeoutForTesting(_ seconds: TimeInterval) { roamingState.setForegroundProbeTimeout(seconds) }
@@ -261,8 +268,9 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
 
     func clearPendingDialTimestamp(environmentID: String) {
         // The close of an older socket must not hide how long the current dial has been waiting.
-        let pending = lock.withLock { pendingSocketIDByEnv[environmentID] }
+        let (pending, isUp) = lock.withLock { (pendingSocketIDByEnv[environmentID], socketIDByEnv[environmentID] != nil) }
         roamingState.clearPendingDial(environmentID: environmentID, unlessSocketID: pending)
+        if isUp { roamingState.forgetCancelledDial(environmentID: environmentID) }
         signalRecoveryProgress()
     }
 
@@ -340,9 +348,9 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     }
 
     /// Cancels every dial wedged past `pendingDialTimeout` (half-open QUIC dial after host restart).
-    func evictStalledPendingDials(nowMs: UInt64) -> [(environmentID: String, wasGoverned: Bool)] {
+    func evictStalledPendingDials(nowMs: UInt64, now: Date = Date()) -> [(environmentID: String, wasGoverned: Bool)] {
         var evicted: [(environmentID: String, wasGoverned: Bool)] = []
-        for entry in roamingState.stalePendingDials() {
+        for entry in roamingState.stalePendingDials(now: now) {
             let gen: UInt64? = lock.withLock {
                 guard pendingSocketIDByEnv[entry.environmentID] == entry.socketID else { return nil }
                 pendingSocketIDByEnv.removeValue(forKey: entry.environmentID)
@@ -354,6 +362,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             guard let gen else { continue }
             evicted.append((entry.environmentID, socketGovernor.shouldAutoReconnect(environmentID: entry.environmentID)))
             roamingState.clearPendingDial(environmentID: entry.environmentID)
+            roamingState.noteCancelledDial(environmentID: entry.environmentID)
             socketGovernor.releaseSocket(environmentID: entry.environmentID, socketID: entry.socketID)
             _ = cancelSupersededPendingDial(socketID: entry.socketID, generation: gen, reason: "superseded-pending")
             let failover = socketGovernor.reportHubHealth(environmentID: entry.environmentID, health: .down, nowMs: nowMs)
@@ -422,6 +431,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         cancelled.watchdog?.cancel()
         cancelled.failover?.cancel()
         connectionRecovery.disarmHeartbeat()
+        connectionRecovery.forgetProbeClosures()
         cancelProbeEntries(cancelled.probes)
         pendingTimers.forEach { $0.cancel() }
         if let sup = bridge as? any NativeSupervisorBridgeProtocol {
@@ -528,8 +538,9 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             }
         }.filter { !skipping($0.envID, $0.socketID) }
         guard !connected.isEmpty else { return }
-        let timeout = explicitTimeout ?? roamingState.foregroundProbeTimeoutSeconds
+        let baseTimeout = explicitTimeout ?? roamingState.foregroundProbeTimeoutSeconds
         for (envID, socketID) in connected {
+            let timeout = connectionRecovery.probeTimeout(baseTimeout, environmentID: envID)
             let subID = roamingState.nextProbeSubID(environmentID: envID)
             let timeoutItem = DispatchWorkItem { [weak self] in self?.handleForegroundProbeTimeout(environmentID: envID, socketID: socketID, subID: subID) }
             let probe = LiveReconnectRoamingState.ActiveProbe(
@@ -540,7 +551,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             }
             LiveSubscriptionHub.shared.register(
                 client: self, environmentID: envID, subID: subID,
-                acceptedFrameTypes: ["host_status", "ping", "phone_hello", "cards_changed", "card_changed", "cards_caught_up", "inbox", "fleet", "fleet_delta"]
+                acceptedFrameTypes: ["host_status", "phone_hello", "cards_changed", "card_changed", "cards_caught_up", "inbox", "fleet", "fleet_delta"]
             ) { [weak self] _, _, _, _ in self?.handleForegroundProbeSatisfied(environmentID: envID, socketID: socketID, subID: subID) }
             do {
                 try bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "subscribe_host_status", "subId": subID]))
@@ -549,8 +560,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
                 if let taken = roamingState.takeProbe(environmentID: envID, subID: subID) { cancelProbeEntries([taken]) }
                 else { timeoutItem.cancel(); _ = LiveSubscriptionHub.shared.unregister(subID: subID) }
                 if teardownLiveSocketForReconnect(environmentID: envID, socketID: socketID, reason: "zombie-probe-send-failed") {
-                    notifyWorkspaceChanged()
-                    retryOfflineMachinesOnReconnectQueue(reason: "zombie-probe-send-failed")
+                    redialAfterDeadSocket(reason: "zombie-probe-send-failed")
                 }
             }
         }
@@ -577,8 +587,8 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         }
         guard !isEffectivelyBackgrounded(),
               teardownLiveSocketForReconnect(environmentID: environmentID, socketID: socketID, reason: "zombie-probe-timeout") else { return }
-        notifyWorkspaceChanged()
-        retryOfflineMachinesOnReconnectQueue(reason: "zombie-probe-timeout")
+        connectionRecovery.noteProbeClosure(environmentID: environmentID)
+        redialAfterDeadSocket(reason: "zombie-probe-timeout")
     }
 
     @discardableResult

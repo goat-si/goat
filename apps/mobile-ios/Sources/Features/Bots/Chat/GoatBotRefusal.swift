@@ -34,7 +34,11 @@ extension GoatBotFullViewModel {
     /// The app went to the background or came back. Its connections were closed meanwhile, so the chat reads its page again. The rows,
     /// the draft, the reader's place and a chat that was asked for stay as they are.
     func noteScene(isBackground: Bool, isActive: Bool) {
-        if isBackground { wasInBackground = true }
+        if isBackground {
+            wasInBackground = true
+            // The return reads the chat again, so nothing has to be tried until then.
+            recovery.cancelWait()
+        }
         guard isActive, wasInBackground else { return }
         wasInBackground = false
         // The screen is covered by another one. It catches up when it returns.

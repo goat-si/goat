@@ -497,8 +497,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     var newestSeq: UInt64?
     /// Lines are missing between this window and what was read before it, and they are on their way.
     var isGapClosing = false
-    /// The computer has lines and could not decode any of this page. That says nothing about the rows on screen.
-    var hasNoLines: Bool { isWindow && rows.isEmpty && oldestSeq == nil && hasMoreHistory }
+    /// Grows with every newest page read (`GoatBotReadOrder`). Nil for older pages and saved messages.
+    var readOrder: UInt64?
     /// Running background tasks / child worker threads left running by the bot (even when `turnRunning == false`).
     public let activeWork: [GoatBotActiveWorkItem]
     /// Last-visited timestamp known before this visit began (for placing the `"New"` unread divider).
