@@ -170,6 +170,7 @@ const KNOWN: &[&str] = &[
     "server-update.log",
     "service.env",
     "service.log",
+    "session-catalog-cache.json",
     "settings.json",
     "sidecars",
     "site_notes.sqlite",
