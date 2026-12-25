@@ -381,6 +381,8 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
     /// A listener that failed sooner than this is opened again only when it is needed, so a failure cannot repeat in a loop.
     var steadyAfter: Duration = .seconds(1)
     private var entriesByPath: [String: Entry] = [:]
+    /// 0 while nothing listens.
+    var openPortForTesting: Int { lock.withLock { Int(port) } }
 
     func register(
         environmentID: String,
@@ -575,7 +577,7 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
             guard listenerFD == listenFD else { return false }
             listenerFD = -1
             port = 0
-            return !isSuspended && ContinuousClock.now - openedAt >= steadyAfter
+            return !isSuspended && steadyAfter < openedAt.duration(to: .now)
         }
         close(listenFD)
         // iOS took a listener that was opened in the background, and the app is in front: pages on screen need a new one.
