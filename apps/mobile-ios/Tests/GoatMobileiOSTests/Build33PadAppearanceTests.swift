@@ -130,6 +130,20 @@ final class Build33PadAppearanceTests: XCTestCase {
         XCTAssertGreaterThan(height("System default", width: 190), height(nil, width: 190) + 10, "the value moves below")
     }
 
+    /// "Übersprungen" beside the words of a setup step left them so narrow that each took three or four letters a line.
+    func testASetupStepKeepsItsWordsWholeInThePortraitList() {
+        func height(_ status: SettingsChecklistStatus, _ language: String, width: CGFloat) -> CGFloat {
+            let item = SettingsChecklistItem(step: .notifications, status: status, request: SettingsRouteRequest(.settingsNotifications))
+            let row = SettingsChecklistStepRow(item: item, opens: true).environment(\.locale, Locale(identifier: language))
+            return UIHostingController(rootView: row).sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        }
+        for language in ["en", "de", "ru", "fr", "es", "pt-BR"] {
+            // The rows of the list in portrait and in landscape.
+            let portrait = height(.skipped, language, width: 216), landscape = height(.skipped, language, width: 316)
+            XCTAssertLessThan(portrait, landscape * 2, "\(language): \(portrait) against \(landscape)")
+        }
+    }
+
     // MARK: - Checks
 
     private func expectSwitches(_ screen: Screen, size: CGSize, _ name: String) async throws {
