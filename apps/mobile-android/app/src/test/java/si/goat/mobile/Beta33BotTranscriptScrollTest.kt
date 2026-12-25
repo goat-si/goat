@@ -19,6 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.rpc.isTooLargeLineId
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotStepsOpenState
@@ -156,6 +157,22 @@ class Beta33BotTranscriptScrollTest {
             assertEquals("It is not asked for again and again", 0, loads)
             click("Retry")
             assertEquals(1, loads)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ko-w400dp-h860dp-xhdpi")
+    fun theRowsForMissingMessagesSpeakTheLanguageOfThePerson() {
+        val entries = listOf(
+            GoatBotEntry.Bot("b1", "Answer 1", 1_000L), GoatBotEntry.Event("too-large-line:2", "This message is too large to load here.", 2_000L),
+            GoatBotEntry.Event("history-gap:3", "loading", 3_000L, isNotice = true), GoatBotEntry.Bot("b9", "Answer 9", 9_000L),
+        )
+        assertTrue(isTooLargeLineId(entries[1].id))
+        transcript = GoatBotTranscriptState(settledRows = GoatBotTimeline.build(entries, ZoneOffset.UTC, 5_000_000L, Locale.KOREA))
+        shown {
+            val texts = texts()
+            assertTrue("Neither shows what its entry holds: $texts", texts.none { "too large" in it || it == "loading" })
+            assertTrue("$texts", texts.count { text -> text.any { it in '가'..'힣' } } >= 2)
         }
     }
 

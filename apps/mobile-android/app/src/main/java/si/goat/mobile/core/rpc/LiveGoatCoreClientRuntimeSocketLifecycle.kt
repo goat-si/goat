@@ -537,6 +537,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 }
                 if (dispatchedSubId != null) {
                     if (isMainCardsScope) cardsSubOk = true
+                    if (chatScope != null) rt.frames.coverage.continueFilling(chatScope)
                     if (threadScope != null) {
                         rt.subscribedThreads.add(threadScope)
                         rt.threadSubIdsByScopedId[threadScope] = id to dispatchedSubId

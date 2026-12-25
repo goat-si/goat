@@ -40,7 +40,7 @@ internal class GoatBotScrollAnchor(private val list: LazyListState) {
         private set
 
     private var keys: List<String> = emptyList()
-    private var goesToNewest = false
+    private var goesToNewest = 0
 
     /**
      * Takes the keys of the changed rows, newest first, after composition and before layout. A long gap that fills moves the rows that are read
@@ -49,7 +49,7 @@ internal class GoatBotScrollAnchor(private val list: LazyListState) {
     fun commit(next: List<String>) {
         val before = keys
         keys = next
-        if (before.isEmpty() || next.isEmpty() || before == next || followsNewest || goesToNewest) return
+        if (before.isEmpty() || next.isEmpty() || before == next || followsNewest || goesToNewest > 0) return
         val shown = list.layoutInfo.visibleItemsInfo.filter { it.offset + it.size > 0 }.map { FeedRowOnScreen(it.key, it.index, it.offset, it.size) }
         val edge = shown.firstOrNull() ?: return
         // The settled reply takes the place of the one that was written, see [takeOver].
@@ -66,13 +66,14 @@ internal class GoatBotScrollAnchor(private val list: LazyListState) {
 
     /** The button to the end. An animation can stop short of rows that came in on the way. */
     suspend fun goToNewest() {
-        goesToNewest = true
+        // A second tap ends the first animation while its own runs.
+        goesToNewest += 1
         try {
             list.animateScrollToItem(0)
             if (!atNewestEnd) list.scrollToItem(0)
             followsNewest = true
         } finally {
-            goesToNewest = false
+            goesToNewest -= 1
         }
     }
 

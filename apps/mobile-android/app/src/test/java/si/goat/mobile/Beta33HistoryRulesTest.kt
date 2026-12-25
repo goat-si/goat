@@ -11,6 +11,9 @@ import si.goat.mobile.core.rpc.ThreadPageMerge
 import si.goat.mobile.core.rpc.itemsWithGaps
 import si.goat.mobile.core.rpc.withGap
 import si.goat.mobile.core.rpc.without
+import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotFindMatches
+import si.goat.mobile.features.bots.chat.goatBotNewBelowIds
 import si.goat.mobile.features.threads.InlineApprovalPayload
 import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.features.threads.PendingApproval
@@ -42,6 +45,16 @@ class Beta33HistoryRulesTest {
         assertTrue("What does not touch it changes nothing", gaps.without(201, 300) === gaps && gaps.without(1, 100) === gaps)
         assertEquals("Neighbouring lines have nothing between them", gaps, gaps.withGap(300, 301))
         assertEquals("One place is marked once", listOf(gap(50, 301)), gaps.withGap(50, 301))
+        val stuck = listOf(gap(100, 201).copy(isStuck = true))
+        assertTrue("What is left of a stuck gap still says so", stuck.without(140, 160).let { it.size == 2 && it.all(ThreadHistoryGap::isStuck) })
+    }
+
+    @Test
+    fun theRowOfAGapIsNoMessageOfTheBot() {
+        val gap = GoatBotEntry.Event("history-gap:100", "loading", 1_000L, isNotice = true)
+        val post = GoatBotEntry.Event("post", "Loading dock is open", 2_000L, isNotice = true)
+        assertEquals("It does not count as new", listOf("post"), goatBotNewBelowIds(listOf(gap, post)))
+        assertEquals("And is not found", listOf("post"), GoatBotFindMatches.matchingEntryIds(listOf(gap, post), "loading"))
     }
 
     @Test

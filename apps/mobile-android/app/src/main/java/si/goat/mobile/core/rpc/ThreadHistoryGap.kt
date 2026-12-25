@@ -26,8 +26,8 @@ internal fun List<ThreadHistoryGap>.without(first: Long, last: Long): List<Threa
     return flatMap { gap ->
         if (first >= gap.before || last <= gap.after) return@flatMap listOf(gap)
         listOfNotNull(
-            ThreadHistoryGap(gap.after, first).takeIf { first > gap.after + 1 },
-            ThreadHistoryGap(last, gap.before).takeIf { last < gap.before - 1 },
+            gap.copy(before = first).takeIf { first > gap.after + 1 },
+            gap.copy(after = last).takeIf { last < gap.before - 1 },
         )
     }
 }

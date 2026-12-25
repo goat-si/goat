@@ -70,6 +70,10 @@ Round 1 (Opus 5.6, high) read `50d129b068`: 0 P0, 2 P1, 6 P2, 2 P3.
 
 The nine tests failed on `50d129b068` before the fixes.
 
+Round 2 read `3786ec9389`: PASS, 0 P0, 0 P1. It confirmed the fixes and named five more P3, all fixed after it and not reviewed again: the rest of a
+stuck gap keeps saying so, the row of a gap is neither found by Find nor counted as a new message, a line that is too large is translated in Bot Chat,
+and a second tap on the jump button keeps its place.
+
 ## Verification
 
 Red on `039284051d`: 16 of the first 24 tests in `Beta33BotHistoryTest`, `Beta33BotTranscriptScrollTest` and `Beta33ThreadHistoryGapTest`. One of the 16,
