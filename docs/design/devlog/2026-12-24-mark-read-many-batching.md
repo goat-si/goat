@@ -7,7 +7,7 @@ writes `ui-state.json` once and publishes one card update. A thread that is gone
 machines keep working through single `mark_read`.
 
 Class: contracts, mesh/Pen, host core (full review). Base: goat2 at 0c1534da02, with goat2 b0c18a7b07 merged in
-(78ad58dc20).
+(78ad58dc20), then 2dabcb1fe3 (972622f812), bd6059e164 (d34aff69cc) and aa43d2b51b (51e8bc0e58).
 
 ## Baseline & Audit Evidence
 
@@ -58,14 +58,16 @@ Inferred from reading code at 0c1534da02 unless marked observed.
    marks. Web marks for this host go through apps/web/src/threads/markThreadsRead.ts, which #7271 made the one sender. It
    calls sendReadMarks, so the visitMany path and markManyRead.ts this branch had before the merge are gone. All single
    marks of a fallback are sent at once, because a mark held back would be lost when the page closes. remoteReadSync
-   counts commands on the way instead of threads and keeps one batch per machine, so later reads collect. Android
-   (ThreadReadMarks.kt) and iOS (LiveGoatCoreClient+ReadMarks.swift) batch per host connection and machine with the same
-   fallback and per-thread rollback.
+   counts commands on the way instead of threads and keeps one batch per machine, so later reads collect. The
+   phones batch inside noteReads, which #7319 added and which records at the tap what each card on screen showed.
+   Android (ThreadReadMarks.kt) and iOS (LiveGoatCoreClient+ReadMarks.swift) make one request per host connection and
+   machine, fall back the same way, and name the threads that failed so only their rows come back.
 10. **No mark_launcher_read.** Clients already expand folded children into entries, so a second scope would add a
     contract without a caller.
 11. **host-core lines.** The base is already over its limit (88,042 of 88,000). Single `mark_read` becomes a batch of one,
     the state logic goes to goat2-host-ports, and ui_control.rs computes its machine label once instead of 15 times with
-    the same messages. The branch was at 87,999 before the merge and is at 87,137 after it (goat2 moved code out too).
+    the same messages. The branch was at 87,999 before the first merge and is at 87,225 after
+    the last one (goat2 moved code out too).
 12. **Dismissals.** Each marked thread sends one notification dismissal. The channel grew from 256 to 1000 entries, two
     full batches, so a slow connection does not lose any. The badge is counted once per batch.
 
@@ -78,7 +80,7 @@ delayed write, so a crash within that time still loses marks already answered, a
 
 ## Code review
 
-One independent review (Opus 5.6, high) of 78ad58dc20: 0 P0, 1 P1, 2 P2, 5 P3. All are fixed.
+Round 1 (independent, Opus 5.6, high) of 78ad58dc20: 0 P0, 1 P1, 2 P2, 5 P3. All are fixed.
 
 - P1: on Android and iOS an older machine never got single marks. The native client passes on a refusal's code without its
   reason, so remote_outdated arrives as failed_precondition, which neither app took as a refused batch. The tests now use
@@ -88,6 +90,9 @@ One independent review (Opus 5.6, high) of 78ad58dc20: 0 P0, 1 P1, 2 P2, 5 P3. A
 - P3: a test for a thread deleted while it is marked, a full app test with the batch on, request keys scoped to the sending
   peer, a 40 s wait for remote batches (the host waits 30 s for the machine), and iOS sends a batch again when the
   outbound queue is full.
+
+Round 2 (independent, Opus 5.6, high) of 51e8bc0e58 covered the rewritten phone code and the merges: 0 P0, 0 P1, 0 P2,
+4 P3. The P3s are in Open Gaps.
 
 ## Tests
 
@@ -102,33 +107,50 @@ One independent review (Opus 5.6, high) of 78ad58dc20: 0 P0, 1 P1, 2 P2, 5 P3. A
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| goat/10ac668a | Perf lane 3 | all of the above | 78ad58dc20 in Rust test and code review (2026-12-24) |
+| goat/10ac668a | Perf lane 3 | all of the above | 51e8bc0e58 plus this devlog |
 
 ## Verification Proofs
 
 | Part | Commit | Result |
 |---|---|---|
-| Client and web typecheck | 78ad58dc20 | pass |
-| Web unit tests, src/threads, src/sidebar and src/host | 78ad58dc20 | 222 files, 1451 passed, 1 skipped |
-| readMarks.test.ts | 78ad58dc20 | 6 passed |
-| check:ratchets, check:parity, check-discipline | 78ad58dc20 | pass |
-| Android previewDebug unit tests | bdfe497d64 | 5289 and 732 tests, 0 failed, 23 skipped |
-| iOS build with warnings as errors, unit tests, simulator compile (Xcode 27.0) | dca1fa02e4 | builds pass, 1 of 6710 XCTests fails |
-| Rust workspace check, contracts, host-ports, host-kit, host-peer, client-core, host-core | 7c95a356ae plus the ErrorCode import fix | pass |
+| Client and web typecheck, check:ratchets, check:parity, check-discipline | 51e8bc0e58 | pass |
+| goat2-client tests | 51e8bc0e58 | 4197 passed |
+| Web unit tests, src/threads, src/sidebar and src/host | 51e8bc0e58 | 1498 passed, 1 failed, 1 skipped |
+| Web unit tests, whole project | d34aff69cc | 11405 passed, 7 failed, 3 skipped |
+| iOS build with warnings as errors, Simulator compile, iOS ratchets (Xcode 27.0) | 51e8bc0e58 | pass |
+| iOS unit tests | 51e8bc0e58 | XCTest 6887 passed, 1 failed, 92 skipped. Swift Testing 904 passed |
+| Android previewDebug unit tests, Android ratchets | 51e8bc0e58 | 6114 passed, 0 failed, 25 skipped |
+| Clippy, rustfmt | 51e8bc0e58 | pass |
+| contracts, host-peer, host-ws, host-ports, client-core | 51e8bc0e58 | 3510 passed, 2 failed, 1 ignored |
+| goat2-host mark_read_many, remote_dispatch_pen2, admission | 51e8bc0e58 | 174 passed |
+| host-core, host-scheduler | d34aff69cc, 972622f812 | pass |
+| host-kit, host-bot, in a run of eight crates | 9436ae3d55 | 4251 passed, 2 failed, 3 ignored |
 
-- The failing iOS test is HostMarksRenderTests.testThreadRowsInTheComputersArrangement. It fails the same way on
-  0c1534da02.
-- The TypeScript rows ran on the merged tree just before the commit. Only the Rust import fix in read_marks.rs came after.
-- Observed: scripts/disk-preflight.sh exits 1 on the lane machine because kache and the OpenSSL headers are missing (free
-  space is fine). `pnpm install` and under a minute of `cargo check` ran past that refusal by mistake. The check was
-  stopped and its target folder deleted. Rust builds run on a build machine that passes the preflight.
-- NOT RUN: Rust tests, Clippy and rustfmt on 78ad58dc20 (in progress).
-- Android and iOS were not run again after the merge. It brought no change under apps/mobile-android, apps/mobile-ios or
-  crates/goat2-client-core.
-- NOT RUN: web browser tests (no Chromium on the lane machine), iOS on Xcode 27.2 (CI).
+- The 2 client-core failures are golden_contract_fixtures_client_frame_and_host_frame_all_parse_and_classify and
+  exhaustive_client_frame_contract_parity_across_all_344_variants. Both name delete_finished_threads, which #7312 added to
+  goat2-contracts and not to the tables in goat2-client-core. goat2 aa43d2b51b has the same gap in its source. The tests
+  were not run there.
+- The 7 web failures are in developerSettings, failedMarks, ProofTimelineCard and liveVoiceV2. The same 7 fail on goat2
+  bd6059e164 on the same machine. The one at 51e8bc0e58 is failedMarks.
+- The iOS failure is HostMarksRenderTests.testThreadRowsInTheComputersArrangement. It also fails on goat2 b0c18a7b07.
+- LiveTF5iOSPerfOptTests.testStalledBotHydrationRPCDoesNotBlockWorkspaceSnapshotBeyondGraceWindow failed once in five
+  whole runs with this change and passed alone. It did not fail on goat2, so its cause is not proven.
+- Three Hub tests in goat2-host-bot each failed once in two suite runs. auto_hub_idle_passes_send_no_heartbeats and
+  issue_6394_sleeps_not_auto_promoted_and_voters_demote_and_repromote also fail at times on b0c18a7b07.
+  clean_6212_last_replica_allows_roster_and_ack_after_restart ("unconfirmed Hub fence") did not fail there in 51 runs, so
+  its cause is not proven. This branch does not change the Hub code.
+- With failed_precondition taken out of the refusals, the Android and the iOS fallback tests both fail.
+- NOT RUN: web browser tests (no Chromium on the lane machine), the other goat2-host integration tests, iOS on Xcode 27.2
+  (CI), any phone or emulator, and a real pair of machines. The code a phone gets for an older machine's refusal was read
+  in the native client source, and the app tests feed it through a fake bridge.
 
 ## Open Gaps
 
 - Machine links still carry one `card_changed` per card.
 - Marks answered less than 500 ms before a crash are lost (see Plan audit).
 - The reply cache keeps the full arguments of a batch, as for every other command.
+- The phones wait 15 s for a remote batch while the host waits 30 s for the machine. A slow answer brings the rows back
+  although they were marked. Web waits 40 s.
+- iOS sends one batch per coordinator for folded children that no counted group covers.
+- Mark all in the Android inbox still sends one mark_read per thread and reports success when some fail, as before.
+- No phone test covers two machines in one tap, or a partly failed batch with a folded child or an open sheet.
