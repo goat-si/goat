@@ -41,7 +41,9 @@ final class Build33PadAppearanceTests: XCTestCase {
                 openSettingsPage(.settingsAppearance, navigator)
             case .thread:
                 navigator.selectTab(.threads)
-                workspace.openThread(id: "thr-ios-scaffold", machineID: "mac-studio")
+                // A plain thread: a bot's own conversation would open the bot.
+                workspace.openThread(id: "thr-keychain", machineID: "mac-studio")
+                XCTAssertEqual(navigator.path.map(\.name), [.thread])
             }
         }
 
@@ -145,6 +147,8 @@ final class Build33PadAppearanceTests: XCTestCase {
     /// Most of a Dark screen is dark and most of a Light one is light, in both columns.
     private func expect(_ image: UIImage, looksLike style: UIUserInterfaceStyle, _ name: String) throws {
         let cells = try brightness(image)
+        // A picture of nothing is one color, and black would pass for Dark.
+        XCTAssertGreaterThan((cells.max() ?? 0) - (cells.min() ?? 0), 0.4, "\(name) shows something")
         let wrong = cells.filter { style == .dark ? $0 > 0.6 : $0 < 0.4 }.count
         XCTAssertLessThan(Double(wrong) / Double(cells.count), 0.12, "\(name) in \(style == .dark ? "Dark" : "Light")")
     }
@@ -176,7 +180,7 @@ final class Build33PadAppearanceTests: XCTestCase {
         let suite = "Build33PadAppearanceTests.\(UUID().uuidString)"
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let workspace = WorkspaceViewModel(
-            client: TestGoatCoreClient(snapshot: TestGoatCoreClient.sampleSnapshot), identity: .preview, navigator: navigator,
+            client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator,
             fleetUI: FleetUIStore(defaults: UserDefaults(suiteName: suite)!)
         )
         GoatAppDestinations.register(into: navigator.registry, workspace: workspace)
@@ -212,9 +216,8 @@ final class Build33PadAppearanceTests: XCTestCase {
     private func picture(_ window: UIWindow) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
-        return UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
+        // The tests have no app and so no render server, and drawHierarchy would be black.
+        return UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { window.layer.render(in: $0.cgContext) }
     }
 
     private func write(_ image: UIImage, _ name: String) throws {

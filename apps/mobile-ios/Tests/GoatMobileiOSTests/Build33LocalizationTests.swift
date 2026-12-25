@@ -101,7 +101,7 @@ final class Build33LocalizationTests: XCTestCase {
             "GoatCoreModels.swift": 1, // Korean words of its own for a lost connection, the others take the caller's translated text
             "LiveGoatCoreClient+RemoteProviders.swift": 2, // stands in for the Rust core without it, and no screen shows it
             "InboxFeedGaps.swift": 1, // the Korean of a translated pair
-            "ThreadOpenCopy.swift": 1, // "just now" before a verb is shorter in Korean, the others have the translated key
+            "ThreadOpenCopy.swift": 4, // shorter Korean in words that have all nine languages
             "ConnectAppsAIProvider.swift": 1, // the Korean particle after a company's name, in a translated sentence
             "SecretVaultL10n.swift": 1, // the Korean particle after a computer's name
         ]
