@@ -76,6 +76,12 @@ impl RemoteCards {
             .get(node_id)
             .map_or(0, |entry| entry.cards.seq())
     }
+
+    /// Put this host's labels on a card a client paged in from its owner. It never enters the projection, where every
+    /// other card of a machine gets them, and what the machine sent in those fields is dropped here as well.
+    pub fn label_card(&self, node_id: &str, card: &mut ThreadCard) {
+        crate::cards::label(&self.labels, node_id, card);
+    }
 }
 
 impl Feed {

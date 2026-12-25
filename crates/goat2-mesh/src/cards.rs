@@ -59,6 +59,15 @@ pub enum CardChange {
 /// `originClient` and `externalJobId` were cleared.
 pub type CardLabels = Arc<dyn Fn(&str, &mut ThreadCard) + Send + Sync>;
 
+/// Drop what the machine sent in the fields that belong to this host, and put this host's own labels there.
+pub(crate) fn label(labels: &std::sync::OnceLock<CardLabels>, node: &str, card: &mut ThreadCard) {
+    card.origin_client = None;
+    card.external_job_id = None;
+    if let Some(labels) = labels.get() {
+        labels(node, card);
+    }
+}
+
 /// Source-numbered changes to be persisted by the owning host.
 #[derive(Debug, Clone)]
 pub enum MirrorChange {
@@ -589,11 +598,7 @@ impl MachineCards {
     /// External jobs belong to the host that serves a card, so what the machine sent in those fields is dropped and this
     /// host's own labels take their place. Every card of the machine passes here before it is held or mirrored.
     fn label(&self, card: &mut ThreadCard) {
-        card.origin_client = None;
-        card.external_job_id = None;
-        if let Some(labels) = self.labels.get() {
-            labels(&self.machine.node_id, card);
-        }
+        label(&self.labels, &self.machine.node_id, card);
     }
 
     pub(crate) fn share_labels(&mut self, labels: Arc<std::sync::OnceLock<CardLabels>>) {

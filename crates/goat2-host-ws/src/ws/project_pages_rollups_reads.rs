@@ -245,6 +245,7 @@ fn from_owner(
             } else {
                 card.card_seq = asked_at;
                 card.machine = Some((**machine).clone());
+                hub.label_card(node, &mut card);
             }
             Some(HostFrame::CardChanged { sub_id, card })
         }
@@ -603,5 +604,48 @@ mod tests {
         assert_eq!(page("owner", 12), 7);
         assert_eq!(page("owner", 5), 5);
         assert_eq!(page("restarted", 3), 3);
+    }
+
+    /// External jobs belong to the host that serves a card: another machine cannot put a thread into one of them.
+    #[test]
+    fn a_paged_card_the_hub_does_not_hold_has_only_this_hosts_job() {
+        use goat2_contracts::{ExternalJobId, ThreadCard};
+        let hub = RemoteCards::with_default_cap();
+        let node: Arc<MachineRef> = Arc::new(
+            serde_json::from_value(serde_json::json!({"nodeId":"m1","name":"m1"})).unwrap(),
+        );
+        let _feed = hub.attach((*node).clone()).unwrap();
+        let ours = ExternalJobId::new("job_ours");
+        let paged = |id: &str| {
+            let mut card: ThreadCard = serde_json::from_str(include_str!(
+                "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+            ))
+            .unwrap();
+            card.id = id.into();
+            card.external_job_id = Some(ExternalJobId::new("job_theirs"));
+            card.origin_client = Some(
+                serde_json::from_value(
+                    serde_json::json!({"key":"k","label":"l","kind":"other","transport":"mcp"}),
+                )
+                .unwrap(),
+            );
+            let frame = HostFrame::CardChanged {
+                sub_id: "owner-side".into(),
+                card: Box::new(card),
+            };
+            match from_owner(frame, &hub, &node, 0, "g") {
+                Some(HostFrame::CardChanged { card, .. }) => *card,
+                other => panic!("{other:?}"),
+            }
+        };
+        let card = paged("mine");
+        assert_eq!((card.external_job_id, card.origin_client), (None, None));
+        let label = ours.clone();
+        assert!(hub.set_card_labels(Arc::new(move |node, card| {
+            assert_eq!(node, "m1");
+            card.external_job_id = (card.id.as_str() == "mine").then(|| label.clone());
+        })));
+        assert_eq!(paged("mine").external_job_id, Some(ours));
+        assert_eq!(paged("other").external_job_id, None);
     }
 }
