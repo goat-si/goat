@@ -103,6 +103,7 @@ internal class LiveLinkHealth(private val rt: LiveGoatCoreClientRuntime) {
     fun onDialling(environmentId: String) { link.noteDialling(environmentId, rt.clockMs()); changed() }
     fun onLost(environmentId: String) {
         condemned.remove(environmentId)
+        legs.remove(environmentId) // A dial that goes on from here is an ordinary one.
         link.noteLost(environmentId, rt.clockMs())
         changed()
     }

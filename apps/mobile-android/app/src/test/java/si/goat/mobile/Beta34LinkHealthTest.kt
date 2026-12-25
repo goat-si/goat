@@ -23,6 +23,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.ffi.DirectLinkHealthUniFfi
 import si.goat.mobile.core.transport.LinkHealth
 import si.goat.mobile.core.transport.LinkPhase
 import si.goat.mobile.core.transport.LinkProgress
@@ -271,7 +272,7 @@ class Beta34LinkHealthTest {
             p.client.runtime.fastRecovery.probeNow(Beta34Phone.HUB)
             assertEquals(2, bridge.pings.size)
             p.frame("""{"type":"client_pong","id":1,"clientTsMs":1,"hostTsMs":2}""")
-            assertEquals(LinkPhase.PROBING, p.client.runtime.linkHealth.health(Beta34Phone.HUB)?.phase)
+            p.assertStillAsked()
             advanceTimeBy(3_300)
             assertTrue(p.isClosed(socket))
         }
@@ -279,6 +280,10 @@ class Beta34LinkHealthTest {
 
     private fun FakeNativeClientBridge.pong(p: Beta34Phone, id: Int) = p.frame("""{"type":"client_pong","id":$id,"clientTsMs":1,"hostTsMs":2}""")
     private fun Beta34Phone.phase() = client.runtime.linkHealth.health(Beta34Phone.HUB)?.phase
+    /** Rust shows only the questions it asked for itself. Those are in [Beta34JoinedLinkTest]. */
+    private fun Beta34Phone.assertStillAsked() {
+        if (!DirectLinkHealthUniFfi.IS_DIRECT_COMPILED) assertEquals(LinkPhase.PROBING, phase())
+    }
 
     @Test
     fun aPongFromBeforeThePauseProvesNothingAfterIt() {
@@ -308,7 +313,7 @@ class Beta34LinkHealthTest {
             requireNotNull(recovery.askQuietly(p.client.runtime.attachedSockets.getValue(Beta34Phone.HUB)))
             assertEquals(2, bridge.pings.size)
             bridge.pong(p, 1)
-            assertEquals(LinkPhase.PROBING, p.phase())
+            p.assertStillAsked()
             bridge.pong(p, 3)
             assertEquals("A later one covers it", LinkPhase.CONNECTED, p.phase())
         }

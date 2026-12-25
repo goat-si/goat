@@ -184,18 +184,37 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             maxOf(incomingEpoch, bridgeEpoch, prevEpoch + 1L, 1L)
         }
         rt.latestEpochByEnv[envId] = resolvedEpoch
-        rt.pendingSockets.remove(envId, socketId)
+        val attached = LiveGoatCoreClientRuntime.AttachedSocket(envId, socketId, resolvedEpoch)
+        // Before the first frame can come in or go out over the new socket. The hello is the first one, and says what the bots allow.
+        if (rt.connectedSocketIdsByEnv[envId] != socketId) {
+            rt.firstCards.startConnection(envId, socketId)
+            rt.frames.botRoster.connect(envId, socketId, rt.hostLookup(envId)?.label ?: envId)
+        }
+        rt.attachedSockets[envId] = attached
+        // Only now, so that the socket is in one of the two at every moment. Gone from there already means it was closed on the way.
+        val wasPending = rt.pendingSockets.remove(envId, socketId)
+        if (!wasPending && existing?.socketId != socketId && rt.managedHosts.contains(envId)) {
+            rt.attachedSockets.remove(envId, attached)
+            rt.firstCards.endConnection(envId)
+            rt.frames.botRoster.disconnect(envId, socketId)
+            // Whoever closed it ended the whole connection of this computer. The one it was to replace may have been out of sight then.
+            if (existing != null) {
+                rt.linkHealth.onLost(envId)
+                rt.connectedSocketIdsByEnv.remove(envId, existing.socketId)
+                rt.rpcCoordinator.onSocketClosed(envId, existing.socketId, closeCode = 1000)
+                runCatching { rt.bridge.closePenSocket(existing.socketId, 1000, "replaced") }
+            }
+            rt.rebuildHostList()
+            rt.reconnect.armOfflineWatchdog() // This may have been the last connected machine.
+            return
+        }
         rt.pendingSocketOpenedAtMs.remove(envId)
         rt.lastRefusalReasonByEnv.remove(envId)
+        // Also before [onAttached] forgets who asked for this socket.
         rt.reconnect.onConnected(
             envId, nowMs, managedByDial = rt.managedHosts.contains(envId),
             replacesUnannounced = existing != null && existing.socketId != socketId && !rt.linkHealth.isSecondAnnounced(envId),
         )
-
-        val attached = LiveGoatCoreClientRuntime.AttachedSocket(envId, socketId, resolvedEpoch)
-        // Before anything can ask over the new socket.
-        if (rt.connectedSocketIdsByEnv[envId] != socketId) rt.firstCards.startConnection(envId, socketId)
-        rt.attachedSockets[envId] = attached
         rt.linkHealth.onAttached(envId, socketId)
         synchronized(stateLock) { stateFor(rt) }
         HostLiveFeatureFrameBus.register(branchingStatusListener) // The bus keeps one copy.
@@ -467,7 +486,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
     ) {
         val id = attached.environmentId
         val rpcEpoch = rt.rpcCoordinator.attachSocketOrNull(id, attached.socketId) ?: run {
-            if (!replaceSubscriptions) rt.firstCards.finishConnection(id, attached.socketId)
+            if (!replaceSubscriptions) rt.firstCards.endConnection(id)
             return
         }
         if (!replaceSubscriptions) rt.fastRecovery.onConnected(id) // Before the first list arrives, which can start a load.

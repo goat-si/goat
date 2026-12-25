@@ -279,7 +279,8 @@ private class DirectNativeSupervisorFleetBinding(
                 handle.onSocketConnected(envId, sockId, null, clampedNow)
             }
         }
-        drainCommandsLocked()
+        // The app has this socket open already, so the dial that made it known here must not start another one.
+        drainCommandsLocked().filterNot { it is SupervisorAction.DialSocket && it.socketId == sockId }
     }
 
     override fun onSocketActivity(environmentId: String, nowMs: Long): Boolean = synchronized(lock) {

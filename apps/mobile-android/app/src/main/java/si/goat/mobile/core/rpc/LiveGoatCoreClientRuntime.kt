@@ -263,8 +263,9 @@ internal class LiveGoatCoreClientRuntime(
 
     fun isCurrentOrPendingSocket(environmentId: String, socketId: String): Boolean {
         if (socketId.isBlank()) return true
-        val active = attachedSockets[environmentId]
+        // In this order: a socket moves from pending to attached, and one that has just left the first is in the second by then.
         val pending = pendingSockets[environmentId]
+        val active = attachedSockets[environmentId]
         return if (active == null && pending == null) !managedHosts.contains(environmentId)
         else active?.socketId == socketId || pending == socketId
     }
