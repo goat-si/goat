@@ -304,6 +304,7 @@ impl BoardWakeTicket for Arrived {
 
 /// A message of another machine is about to enter a thread here: it goes on from the hop it was told, or from the hop this
 /// machine has on record when that is higher.
+#[allow(clippy::result_large_err)] // reason: the caller API returns the shared surface envelope
 pub(crate) fn receive(
     host: &Host,
     message: &PeerMessage<'_>,

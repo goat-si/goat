@@ -963,10 +963,10 @@ impl Ledger {
                 changed = true;
             }
         }
-        if let Some(known) = self.inputs.iter().find(|p| &p.id == original).cloned() {
-            if let Some(thread) = known.thread {
-                changed |= self.place(again, known.at, (&thread, known.ordinary), known.at_ms);
-            }
+        if let Some(known) = self.inputs.iter().find(|p| &p.id == original).cloned()
+            && let Some(thread) = known.thread
+        {
+            changed |= self.place(again, known.at, (&thread, known.ordinary), known.at_ms);
         }
         changed
     }

@@ -326,6 +326,7 @@ mod tests {
             reply_to: None,
             grant: Some("secret-grant-token".to_owned()),
             attachments: Vec::new(),
+            exchange: None,
         };
         let meta = peer_rpc_audit_metadata(&send);
         assert_eq!(meta.surface, RemoteAuditSurface::ThreadDispatch);

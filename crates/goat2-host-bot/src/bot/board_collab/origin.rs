@@ -225,6 +225,9 @@ pub(super) fn launched_from(host: &Host, thread: &ThreadId, launched: &ThreadId)
 
 /// `work` wakes nobody any more.
 pub fn work_ended(host: &Host, work: &str) {
+    if !crate::bot::runtime::installed(host) {
+        return;
+    }
     let thread = with_flows(host, |f| {
         let thread = (f.ledger.work.iter().find(|p| p.id == work)).and_then(|p| p.thread.clone());
         (f.ledger.end_work(work), thread)

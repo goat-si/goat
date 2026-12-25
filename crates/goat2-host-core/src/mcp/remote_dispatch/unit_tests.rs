@@ -356,6 +356,7 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
         Some("rem-send-ok".into()),
         None,
         AgentFiles::default(),
+        None,
     )
     .await;
     assert!(
@@ -396,6 +397,7 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
         Some("rem-send-refuse-1".into()),
         None,
         AgentFiles::default(),
+        None,
     )
     .await;
     match refused_caller {
@@ -419,6 +421,7 @@ async fn remote_send_refuses_owned_thread_after_runtime_mode_is_raised_above_cei
         Some("rem-send-refuse-2".into()),
         None,
         AgentFiles::default(),
+        None,
     )
     .await;
     match refused_binding {

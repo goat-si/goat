@@ -37,10 +37,10 @@ impl Host {
     /// Whether `thread` holds private connector output, or that cannot be told now.
     pub fn holds_private_output(&self, thread: &ThreadId) -> bool {
         self.inner.mcp.connectors().is_some()
-            && match self.linked_private_output_status(thread) {
-                PrivateOutputStatus::Marked | PrivateOutputStatus::Unreadable => true,
-                _ => false,
-            }
+            && matches!(
+                self.linked_private_output_status(thread),
+                PrivateOutputStatus::Marked | PrivateOutputStatus::Unreadable
+            )
     }
 
     /// Another machine says that what it hands `thread` holds private connector output.
