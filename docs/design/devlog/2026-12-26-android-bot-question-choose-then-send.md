@@ -65,6 +65,22 @@ A refused answer was written below the card of the thread, out of sight. It now 
 notification) use the real client and check the parameters of `resolve_request`. The tests for new behaviour failed before the
 change. `LiveRequestWireTest` used to expect a list for a single choice, which was part of the fault.
 
+## Checked by hand
+
+On the `goat-dev` emulator with a scratch host, commit 36897c85088.
+
+- Unmodified app, live question in the bot chat. It stands once, in the panel above the composer. Choosing "Beta" and then
+  "Nightly" sent nothing. After "Submit answer" the host had `{"track": "Nightly"}`, and the chat showed it as B.
+- The question card in the chat, with the panel hidden by a one-line test change that is not in the branch, because the panel
+  takes every live question. Option chosen, own answer, Korean and English, light and dark, and the largest text of
+  Android. Own words reached the host as text.
+- Unmodified app, single choice on the card of a thread. The host had `{"track": "Nightly"}`, where 243dad5481 sent a list.
+- On the earlier commits 816c4bc895 and 99feb47f738, a decision by option and by own words.
+- Seen on the way: when an engine uses the same item ids again in a later turn, as the scripted Codex does after a restart,
+  the thread shows the later "Answered questions" line above its message, and only the last of the two replies. Not changed,
+  and not compared with the app before this branch.
+- NOT RUN: a rotation by hand. The Compose test covers it.
+
 ## Left out
 
 - Files cannot be added to an answer in the bot chat. The computer takes none with an answer today.
