@@ -15,6 +15,7 @@ export type SettingsKey =
   | keyof typeof ServerSettingsPatch.fields
   | "memoryOwnerSourceReadPolicy"
   | "memoryExternalSources"
+  | "protectedPhoneApps"
   | "defaultTheme"
   | "defaultThemeSetAt"
   | "defaultAppearance"
@@ -59,6 +60,9 @@ export const SETTINGS_ACCESS = {
   memoryExternalSources: person(
     "It lets memory read local folders on this machine; a person chooses them in Settings > Memory.",
   ),
+  // Phone Use: the apps a person adds to or takes out of the protected ones. Kept out of every settings
+  // patch; only a person's device configure request changes it.
+  protectedPhoneApps: person("It bounds which phone apps agents may see and use; a person decides."),
   memoryEnabled: path("memory.settings_update"),
   memoryModelSelection: path("memory.settings_update"),
   goatBotModelSelection: agent,
@@ -78,6 +82,7 @@ export const SETTINGS_ACCESS = {
   responseStreamingMode: agent,
   enableProviderUpdateChecks: agent,
   keepAwakeWhileAgentsWork: person("A person controls whether this machine is allowed to sleep."),
+  artifactStorageLimitGiB: person("It is this machine's storage limit for artifacts; a person sets it."),
   keepAwakeDisplay: person("A person controls whether this machine keeps its display awake."),
   hubStandbyReplication: person("A person decides whether bot data leaves its home machine."),
   hubStandbyMachines: person("A person decides which machines may hold a copy of bot data."),

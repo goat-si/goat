@@ -152,6 +152,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 
 pub mod account_edit;
 pub mod account_health;
+pub mod account_moves;
 mod account_select;
 pub mod account_start;
 mod auth;
@@ -181,6 +182,7 @@ mod registry_agents;
 pub mod routes;
 mod saved;
 mod secrets_wal;
+mod session_catalogs;
 pub mod settings;
 mod sign_in_check;
 use secrets_wal::{SECRETS_WAL_FILE, SecretsWal, recover_secrets_wal, sha256_hex};
@@ -468,6 +470,7 @@ pub struct State {
     secrets_recovery_blocked: bool,
     /// Durable per-instance model catalog cache on disk (`provider-catalog-cache.json`).
     catalog_cache: catalog_cache::ProviderCatalogCache,
+    session_catalogs: session_catalogs::SessionCatalogs,
 }
 
 #[derive(Clone)]
@@ -536,6 +539,10 @@ pub struct Providers {
     health_saved: Mutex<u64>,
     /// Accounts each running search for an open one already visited.
     walk_cuts: Mutex<account_health::WalkCuts>,
+    /// Moves threads to another account ([account_moves]).
+    account_moves: OnceLock<tokio::sync::mpsc::UnboundedSender<account_moves::AccountMove>>,
+    /// Threads that stopped at a limit and are about to go on with another account.
+    failing_over: Mutex<std::collections::HashMap<goat2_contracts::ThreadId, std::time::Instant>>,
     /// Host-side Codex hooks cache, single-flight table, and per-home write locks.
     codex_hooks: Arc<codex_hooks::CodexHooksState>,
     /// Background catalog auto-refresh loop state and shutdown signal.
@@ -642,12 +649,15 @@ impl Providers {
             settings: OnceLock::new(),
             health_saved: Mutex::new(0),
             walk_cuts: Mutex::default(),
+            account_moves: OnceLock::new(),
+            failing_over: Mutex::default(),
             codex_hooks: Arc::new(codex_hooks::CodexHooksState::default()),
             auto_refresh: refresh::AutoRefreshControl::default(),
             homes: data_dir.join(HOMES),
             factories,
             registry: OnceLock::new(),
             state: Mutex::new(State {
+                session_catalogs: session_catalogs::SessionCatalogs::open(data_dir, &instances),
                 instances,
                 probes: HashMap::new(),
                 workspaces: HashMap::new(),

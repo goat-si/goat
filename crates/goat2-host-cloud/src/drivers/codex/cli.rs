@@ -11,7 +11,7 @@ use goat2_engine_api::ProviderTarget;
 use goat2_engine_api::home::home_dir;
 use goat2_engine_api::private_fs::create_private_dir_all;
 use goat2_engine_api::process::{GroupGuard, scrub_inherited_env_for_provider};
-use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
+use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree, spawn_locked};
 use goat2_engine_api::vault_fence::FenceStartError;
 use goat2_engine_codex::home_layout;
 use goat2_host_kit::fenced_start::{NEVER_RAN, fenced_like, find_for_work, log_refusal, never_ran};
@@ -23,6 +23,9 @@ use crate::drivers::DriverError;
 
 /// The most that is kept of a program's output. The rest is read and dropped.
 const MAX_OUTPUT: usize = 256 * 1024;
+/// How often and how many times a folder that is still in use is tried again.
+#[cfg(windows)]
+const REMOVE_AGAIN: (Duration, usize) = (Duration::from_millis(100), 50);
 
 pub(in crate::drivers) fn missing(program: &str) -> DriverError {
     DriverError::Refused(format!(
@@ -58,7 +61,26 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let removed = std::fs::remove_dir_all(&self.0);
+        // Windows keeps a file while a program has it open, and one that was just ended closes its files a moment later.
+        #[cfg(windows)]
+        if removed.is_err_and(|error| error.kind() != io::ErrorKind::NotFound) {
+            let path = std::mem::take(&mut self.0);
+            let again = move || {
+                let (pause, times) = REMOVE_AGAIN;
+                for _ in 0..times {
+                    std::thread::sleep(pause);
+                    if std::fs::remove_dir_all(&path).is_ok() || !path.exists() {
+                        return;
+                    }
+                }
+            };
+            let _ = std::thread::Builder::new()
+                .name("goat2-cloud-scratch".into())
+                .spawn(again);
+        }
+        #[cfg(not(windows))]
+        drop(removed);
     }
 }
 
@@ -131,16 +153,38 @@ pub(super) fn codex(
     Ok(command)
 }
 
-/// Starts a command as the leader of its own process group. The child is killed when it is dropped.
+/// A program and everything it started: its process group on Unix, its job on Windows. Dropping it ends them.
+pub(in crate::drivers) struct Group {
+    leader: GroupGuard,
+    tree: ProcessTree,
+}
+
+impl Group {
+    /// Lets the group go once its program was waited for. What it left running on purpose goes on.
+    pub(in crate::drivers) fn disarm(&mut self) {
+        self.leader.disarm();
+        self.tree.release();
+    }
+
+    /// Ends the group now.
+    #[cfg(unix)]
+    pub(in crate::drivers) fn kill_now(&mut self) {
+        self.leader.kill_now();
+        self.tree.close();
+    }
+}
+
+/// Starts a command as the leader of its own group. The child is killed when it is dropped.
 /// While the Vault fence is on nothing starts here: the programs would run without it, with the person's sign-in.
-pub(in crate::drivers) fn spawn(command: Command) -> io::Result<Child> {
+pub(in crate::drivers) fn spawn(command: Command) -> io::Result<(Child, Group)> {
     goat2_engine_api::vault_fence::refuse_unasked()?;
     let mut command = tokio::process::Command::from(command);
-    command.kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    command.no_console_window();
-    spawn_locked(|| command.spawn())
+    let (child, tree) =
+        ProcessTree::spawn(&mut command, |command| spawn_locked(|| command.spawn()))?;
+    let leader = GroupGuard::new(child.id());
+    Ok((child, Group { leader, tree }))
 }
 
 /// What a program said and how it ended. The code is None when a signal ended it.
@@ -176,7 +220,8 @@ async fn read_some(from: Option<impl AsyncRead + Unpin>, most: usize, kept: &mut
     cut
 }
 
-/// Runs a command to its end. Its whole group is killed at the limit and when the caller goes away.
+/// Runs a command to its end. Its whole group is killed at the limit and when the caller goes away, also in the last
+/// second, while the output of a program that is gone is still read.
 pub(in crate::drivers) async fn run(
     command: Command,
     input: Option<String>,
@@ -204,8 +249,8 @@ pub(in crate::drivers) async fn run_keeping(
     if let Err(refused) = goat2_engine_api::vault_fence::refuse_unasked() {
         return Err(RunError::Fenced(refused.to_string()));
     }
-    let child = spawn(command).map_err(|_| RunError::NotStarted)?;
-    finish(child, input, limit, most).await
+    let started = spawn(command).map_err(|_| RunError::NotStarted)?;
+    finish(started, input, limit, most).await
 }
 
 /// [run] for git and gh, which start what a repository or a settings folder names. Both are open to agents, so while the Vault
@@ -238,7 +283,9 @@ pub(in crate::drivers) async fn run_for_work(
         return run(command, None, limit).await;
     };
     let left = until.saturating_duration_since(tokio::time::Instant::now());
-    let output = finish(child, None, left, MAX_OUTPUT).await?;
+    let leader = GroupGuard::new(child.id());
+    let tree = ProcessTree::default();
+    let output = finish((child, Group { leader, tree }), None, left, MAX_OUTPUT).await?;
     if never_ran(true, output.code) {
         return Err(RunError::Fenced(NEVER_RAN.to_owned()));
     }
@@ -246,12 +293,11 @@ pub(in crate::drivers) async fn run_for_work(
 }
 
 async fn finish(
-    mut child: Child,
+    (mut child, mut group): (Child, Group),
     input: Option<String>,
     limit: Duration,
     most: usize,
 ) -> Result<Output, RunError> {
-    let mut group = GroupGuard::new(child.id());
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let write = async move {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
@@ -300,3 +346,7 @@ pub(in crate::drivers) fn forget(command: &mut Command, matches: impl Fn(&str) -
         command.env_remove(name);
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "cli_windows_tests.rs"]
+mod windows_tests;

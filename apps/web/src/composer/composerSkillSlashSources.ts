@@ -43,6 +43,7 @@ import {
 export type ComposerSlashCommandName = "side" | "model" | "fork" | "clear" | "status" | "plan" | "default" | "board" | "secret";
 
 export type ComposerSkillCategory =
+  | "Pinned"
   | "Skills"
   | "Global & Workspace"
   | "Antigravity"

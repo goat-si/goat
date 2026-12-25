@@ -76,6 +76,12 @@ fn launch_args(host: Option<&str>, key: &str) -> ThreadLaunchArgs {
         client_request_id: Some(key.into()),
         bot_work_kind: None,
         attachments: None,
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
     }
 }
 

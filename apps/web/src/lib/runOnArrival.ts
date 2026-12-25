@@ -1,4 +1,4 @@
-import type { DraftSshDestination } from "../composerDraftStore";
+import type { DraftSshDestination } from "./draftSshDestination";
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import type { SavedSshWorktreeOption } from "./sshWorktree";
 import { uiText } from "./uiText.ts";

@@ -19,7 +19,7 @@
 //! its seal needs the server's name.
 
 use std::collections::{BTreeSet, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use goat2_contracts::{
     McpOAuthClientKind, McpOAuthConnection, McpOAuthErrorCode, McpOAuthState, VaultBackendKind,
@@ -37,8 +37,10 @@ use crate::store::{FileSecretStore, SecretStore, StoreError};
 use crate::vault::VaultError;
 use crate::vault::records::{RECORD_SUFFIX, VaultCore};
 
+mod connector_secrets;
 mod injected_key;
 mod older_version;
+mod store_lock;
 use injected_key::take_keychain_master_key_from_env;
 
 /// Store name of the sealing key.
@@ -749,10 +751,6 @@ impl McpOAuthTokenStore {
         Ok(record)
     }
 
-    fn lock_index(&self) -> MutexGuard<'_, ()> {
-        self.index_lock.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// The index; empty when there is none yet (records saved before it existed are not in it).
     fn read_index(&self) -> Result<BTreeSet<String>, StoreError> {
         match self.sealed_item(MCP_OAUTH_INDEX_NAME)? {
@@ -777,7 +775,7 @@ impl McpOAuthTokenStore {
     /// race with and delete a newer sign-in. Fails closed if the pending-revocation list cannot
     /// be read (#5822).
     pub fn load(&self, server: &str) -> Result<Option<McpOAuthRecord>, StoreError> {
-        let _index = self.lock_index();
+        let _index = self.lock_index()?;
         let Some(sealed) = self.sealed_item(&record_name(server))? else {
             return Ok(None);
         };
@@ -810,7 +808,7 @@ impl McpOAuthTokenStore {
     /// Fails closed with `StoreError::Locked` BEFORE touching any file if `mcp-oauth.sealed`
     /// cannot be decrypted with the active master key.
     pub fn save(&self, record: &McpOAuthRecord) -> Result<(), StoreError> {
-        let _index = self.lock_index();
+        let _index = self.lock_index()?;
         self.ensure_unlocked()?;
         let storage_key = record.storage_key();
         let sealed = self.seal(record)?;
@@ -837,7 +835,7 @@ impl McpOAuthTokenStore {
 
     /// Deletes one storage key's record and its index entry; fails closed if store is locked.
     pub fn remove(&self, storage_key: &str) -> Result<bool, StoreError> {
-        let _index = self.lock_index();
+        let _index = self.lock_index()?;
         self.ensure_unlocked()?;
         let removed = self.secrets.remove_present(&record_name(storage_key))?;
         if let Some(bundle) = self.sealed_store()
@@ -870,13 +868,13 @@ impl McpOAuthTokenStore {
 
     /// The servers the index names; an error while it cannot be read.
     pub fn indexed_servers(&self) -> Result<Vec<String>, StoreError> {
-        let _index = self.lock_index();
+        let _index = self.lock_index()?;
         Ok(self.read_index()?.into_iter().collect())
     }
 
     /// Names `server` in the index when it has a record the index lacks (saved before the index existed).
     pub fn ensure_indexed(&self, server: &str) -> Result<(), StoreError> {
-        let _index = self.lock_index();
+        let _index = self.lock_index()?;
         self.ensure_unlocked()?;
         if self.secrets.get(&record_name(server))?.is_none() {
             return Ok(());
@@ -891,7 +889,7 @@ impl McpOAuthTokenStore {
     /// Drops `server` from the index when it has no record (a crash between the two writes of a save, or a removal
     /// whose index update failed).
     pub fn unindex_if_absent(&self, server: &str) -> Result<(), StoreError> {
-        let _index = self.lock_index();
+        let _index = self.lock_index()?;
         self.ensure_unlocked()?;
         if self.secrets.get(&record_name(server))?.is_some() {
             return Ok(());
@@ -908,7 +906,7 @@ impl McpOAuthTokenStore {
     /// such a record can be neither opened nor revoked; deleting it is what is left. Refuses (deleting nothing) while
     /// the index cannot be read or store is locked, and touches only names of exactly a record's shape. Returns how many it deleted.
     pub fn remove_unindexed_records(&self, keep: &BTreeSet<String>) -> Result<usize, StoreError> {
-        let _index = self.lock_index();
+        let _index = self.lock_index()?;
         self.ensure_unlocked()?;
         let indexed = self.read_index()?;
         let known: HashSet<String> = indexed.iter().chain(keep).map(|s| record_name(s)).collect();

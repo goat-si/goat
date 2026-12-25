@@ -10,8 +10,8 @@ use goat2_contracts::{
     ARTIFACT_MAX_TEXT_BYTES, ArtifactErrorCode, ArtifactKind, ArtifactOrigin, ThreadId,
 };
 use goat2_host_store::artifacts::{
-    ArtifactEdit, ArtifactStore, ArtifactStoreError, CreateArtifact, DeleteArtifact, ListArtifacts,
-    RequestKey, UpdateArtifact, WriteOutcome,
+    ArtifactEdit, ArtifactLabels, ArtifactStore, ArtifactStoreError, CreateArtifact,
+    DeleteArtifact, ListArtifacts, RequestKey, UpdateArtifact, WriteOutcome,
 };
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
@@ -77,6 +77,20 @@ pub fn project_or_thread_project(
     (from_thread, derived)
 }
 
+/// How an artifact made in `thread_id` is filed: under its bot when the thread is a bot's
+/// conversation, with the purpose the agent named.
+pub fn thread_labels(
+    host: &Host,
+    thread_id: Option<&ThreadId>,
+    purpose: Option<goat2_contracts::ArtifactPurpose>,
+) -> ArtifactLabels {
+    let card = thread_id.and_then(|thread| host.store().card(thread));
+    ArtifactLabels {
+        purpose,
+        bot_id: card.and_then(|card| card.bot_id.map(|bot| bot.as_str().to_owned())),
+    }
+}
+
 /// Runs one store write on a blocking thread and, when it committed (not a replay), publishes it
 /// to `subscribe_artifacts` clients in the same task under the host's artifact write order: the
 /// caller going away cannot drop the publication, and subscribers see changes in commit order.
@@ -123,6 +137,12 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
     let machine = match &frame {
         Command::ArtifactList { machine, .. }
         | Command::ArtifactGet { machine, .. }
+        | Command::ArtifactQuery { machine, .. }
+        | Command::ArtifactFacets { machine, .. }
+        | Command::ArtifactPreviews { machine, .. }
+        | Command::ArtifactSetArchived { machine, .. }
+        | Command::ArtifactSetPurpose { machine, .. }
+        | Command::ArtifactMarkOpened { machine, .. }
         | Command::ArtifactReadText { machine, .. }
         | Command::ArtifactCreate { machine, .. }
         | Command::ArtifactPromote { machine, .. }
@@ -185,6 +205,22 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
                 ..Default::default()
             }
         }
+        read @ (Command::ArtifactQuery { .. }
+        | Command::ArtifactFacets { .. }
+        | Command::ArtifactPreviews { .. }) => {
+            let answer = blocking(move || store.library_read(read).map_err(store_refusal));
+            answer.await.map_err(convert)?
+        }
+        change @ (Command::ArtifactSetArchived { .. }
+        | Command::ArtifactSetPurpose { .. }
+        | Command::ArtifactMarkOpened { .. }) => {
+            let write = move || store.library_write(change);
+            let detail = committed(host, write, |out| Some((out.artifact.clone(), false)));
+            CommandValue {
+                artifact_detail: Some(Box::new(detail.await.map_err(convert)?)),
+                ..Default::default()
+            }
+        }
         Command::ArtifactGet { artifact_id, .. } => {
             let detail = blocking(move || store.detail(&artifact_id).map_err(store_refusal));
             CommandValue {
@@ -217,6 +253,7 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
                 Some(thread) => project_or_thread_project(host, project_id, thread),
                 None => (project_id, false),
             };
+            let labels = thread_labels(host, thread_id.as_ref(), None);
             let request = CreateArtifact {
                 request: Some(key(client_request_id)),
                 title,
@@ -227,6 +264,7 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
                 thread_id,
                 origin: ArtifactOrigin::Local,
                 capabilities: Default::default(),
+                labels,
             };
             let out = committed(host, move || store.create(request), announce_write)
                 .await
@@ -557,6 +595,7 @@ pub async fn promote_with_key(
         thread_id: Some(thread_id.clone()),
         origin: ArtifactOrigin::Imported,
         capabilities: Default::default(),
+        labels: thread_labels(host, Some(thread_id), None),
         text,
     };
     let store = store.clone();

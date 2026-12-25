@@ -278,6 +278,11 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
     return { tab, state };
   };
 
+  const sendPointer = (tabId: string, session: AutomationCdpSession, params: Record<string, unknown>): Promise<unknown> => {
+    const send = () => session.send("Input.dispatchMouseEvent", params);
+    return ctx.tabs.withRemotePointerInput ? ctx.tabs.withRemotePointerInput(tabId, send) : send();
+  };
+
   /**
    * Sends a key or text the way the agent's own keys go: straight to the page of a <webview> the desktop does not
    * focus, because root CDP keys would reach the embedding window. `dispatchDirectInput` answers false when CDP is the
@@ -307,16 +312,14 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
       await sendKeyInput(tabId, session, "Input.dispatchKeyEvent", { type: "keyUp", key, code }).catch(() => undefined);
     }
     for (const [button, point] of held.pressedButtons) {
-      await session
-        .send("Input.dispatchMouseEvent", {
-          type: "mouseReleased",
-          button,
-          x: point.x,
-          y: point.y,
-          buttons: 0,
-          clickCount: 1,
-        })
-        .catch(() => undefined);
+      await sendPointer(tabId, session, {
+        type: "mouseReleased",
+        button,
+        x: point.x,
+        y: point.y,
+        buttons: 0,
+        clickCount: 1,
+      }).catch(() => undefined);
     }
   };
 
@@ -446,7 +449,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
             let dispatched = false;
             try {
               admit();
-              await session.send("Input.dispatchMouseEvent", {
+              await sendPointer(ref.tabId, session, {
                 type,
                 x: event.x,
                 y: event.y,
@@ -474,7 +477,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
             let dispatched = false;
             try {
               admit();
-              await session.send("Input.dispatchMouseEvent", {
+              await sendPointer(ref.tabId, session, {
                 type: "mouseWheel",
                 x: event.x,
                 y: event.y,

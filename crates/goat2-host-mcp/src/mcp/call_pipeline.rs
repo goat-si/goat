@@ -5,7 +5,7 @@ use super::*;
 use goat2_host_ports::mcp::secret_fetch::{
     SECRET_FETCH_RECEIPT_EXTRA_MS, secret_fetch_receipt, secret_fetch_sent_nothing,
 };
-use goat2_host_ports::unshipped::Unshipped;
+use goat2_host_ports::source_point::selected_run;
 
 fn decode_arg<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, serde_json::Error> {
     serde_json::from_value(args)
@@ -165,10 +165,9 @@ impl Service {
         if let Some(error) = safety_gate::enforce_mcp_call_safety_gate(&args) {
             return error;
         }
-        if let Some(error) = decode::validate_decoding(path, args.clone(), e) {
-            return error;
-        }
-        if let Some(error) = validate::validate_args(path, args.clone(), e) {
+        let refused = decode::validate_decoding(path, args.clone(), e)
+            .or_else(|| validate::validate_args(path, args.clone(), e));
+        if let Some(error) = check_input_loop(breaker, &grant.thread_id, path, &args, refused) {
             return error;
         }
         if let Some(error) = outbound_upload_guard::check_mcp_call_outbound_upload(path, &args) {

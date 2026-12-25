@@ -8,7 +8,10 @@ import type { AppEventAttemptView } from "./AppEventAttemptView.ts";
 import type { AppEventCatalogItem } from "./AppEventCatalogItem.ts";
 import type { ArtifactDeletedValue } from "./ArtifactDeletedValue.ts";
 import type { ArtifactDetailValue } from "./ArtifactDetailValue.ts";
+import type { ArtifactFacetsValue } from "./ArtifactFacetsValue.ts";
 import type { ArtifactListValue } from "./ArtifactListValue.ts";
+import type { ArtifactPreviewsValue } from "./ArtifactPreviewsValue.ts";
+import type { ArtifactQueryValue } from "./ArtifactQueryValue.ts";
 import type { ArtifactRender } from "./ArtifactRender.ts";
 import type { ArtifactSavedValue } from "./ArtifactSavedValue.ts";
 import type { ArtifactTextValue } from "./ArtifactTextValue.ts";
@@ -44,6 +47,9 @@ import type { DesktopAppsListing } from "./DesktopAppsListing.ts";
 import type { DevImportReport } from "./DevImportReport.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
 import type { DirectoryBrowseEntry } from "./DirectoryBrowseEntry.ts";
+import type { ExternalJobActionResult } from "./ExternalJobActionResult.ts";
+import type { ExternalJobDetail } from "./ExternalJobDetail.ts";
+import type { ExternalJobListPage } from "./ExternalJobListPage.ts";
 import type { FleetUpdateApplyResult } from "./FleetUpdateApplyResult.ts";
 import type { FleetUpdateCheckResult } from "./FleetUpdateCheckResult.ts";
 import type { ForgeGithubAppStatus } from "./ForgeGithubAppStatus.ts";
@@ -77,6 +83,7 @@ import type { MachineInvite } from "./MachineInvite.ts";
 import type { MachineJoinResult } from "./MachineJoinResult.ts";
 import type { MachineNewThreadOptions } from "./MachineNewThreadOptions.ts";
 import type { ManagedSecretEntry } from "./ManagedSecretEntry.ts";
+import type { MarkReadManyResult } from "./MarkReadManyResult.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
 import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
 import type { McpAppToolInfo } from "./McpAppToolInfo.ts";
@@ -188,7 +195,7 @@ import type { WorktreeInventory } from "./WorktreeInventory.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
 
-export type CommandValue = { artifactList?: ArtifactListValue, artifactDetail?: ArtifactDetailValue, artifactText?: ArtifactTextValue, artifactWrite?: ArtifactWriteValue,
+export type CommandValue = { artifactList?: ArtifactListValue, artifactQuery?: ArtifactQueryValue, artifactFacets?: ArtifactFacetsValue, artifactPreviews?: ArtifactPreviewsValue, artifactDetail?: ArtifactDetailValue, artifactText?: ArtifactTextValue, artifactWrite?: ArtifactWriteValue,
 /**
  * `artifact_delete`: the record as it was.
  */
@@ -805,6 +812,18 @@ sideChat?: ThreadSideChatCreateResult,
  */
 preCompactFork?: PreCompactForkResult,
 /**
+ * Result of `external_job_list`.
+ */
+externalJobList?: ExternalJobListPage,
+/**
+ * Result of `external_job_detail`.
+ */
+externalJobDetail?: ExternalJobDetail,
+/**
+ * Result of `external_job_mark_read`, `external_job_stop_running` and `external_job_archive`.
+ */
+externalJobAction?: ExternalJobActionResult,
+/**
  * Result of `codex_hooks` (`list` or `update`).
  */
 codexHooks?: CodexHooksResult,
@@ -836,4 +855,8 @@ threadOffload?: ThreadOffloadResult,
 /**
  * Result of `cloud_agent`.
  */
-cloudAgent?: CloudAgentResult, };
+cloudAgent?: CloudAgentResult,
+/**
+ * Result of mark_read_many.
+ */
+markReadMany?: MarkReadManyResult, };

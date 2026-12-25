@@ -979,6 +979,8 @@ export interface BranchNamingOptions {
   instructions: string;
 }
 
+/** How much one machine's artifacts may use, in GiB (goat2-contracts ARTIFACT_MAX_STORAGE_LIMIT_GIB). */
+const ArtifactStorageLimitGiB = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1024 }));
 export const ResponseStreamingMode = Schema.Literals(["turn", "paragraph"]);
 export type ResponseStreamingMode = typeof ResponseStreamingMode.Type;
 
@@ -1220,6 +1222,9 @@ export const ServerSettings = Schema.Struct({
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   keepAwakeWhileAgentsWork: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   keepAwakeDisplay: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  artifactStorageLimitGiB: ArtifactStorageLimitGiB.pipe(
+    Schema.withDecodingDefault(Effect.succeed(10)),
+  ),
   hubStandbyReplication: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   hubStandbyMachines: Schema.Array(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -1698,6 +1703,7 @@ const ServerSettingsPatchFields = Schema.Struct({
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   keepAwakeDisplay: Schema.optionalKey(Schema.Boolean),
+  artifactStorageLimitGiB: Schema.optionalKey(ArtifactStorageLimitGiB),
   hubStandbyReplication: Schema.optionalKey(Schema.Boolean),
   hubStandbyMachines: Schema.optionalKey(Schema.Array(Schema.String)),
   ...Restart.RestartSettingsPatchFields,

@@ -200,6 +200,27 @@ pub(crate) fn should_trip_circuit(result: &SurfaceResult) -> bool {
     )
 }
 
+/// Counts a refused input against the thread's streak and says so once it repeats. The input was checked
+/// again for this call, so a call that has become valid always goes through and ends the streak.
+pub(super) fn check_input_loop(
+    breaker: &circuit_breaker::McpCircuitBreaker,
+    thread: &goat2_contracts::ThreadId,
+    path: &str,
+    args: &Value,
+    refused: Option<SurfaceResult>,
+) -> Option<SurfaceResult> {
+    let loops = breaker.input_loops();
+    let Some(SurfaceResult::Error { mut error }) = refused else {
+        loops.input_accepted(thread.as_str());
+        return refused;
+    };
+    if let Some(blocked) = loops.input_failed(thread.as_str(), path, args, &error.message) {
+        error.message = blocked;
+        error.retryable = false;
+    }
+    Some(SurfaceResult::Error { error })
+}
+
 pub(super) fn circuit_open_result(err: circuit_breaker::CircuitOpenError) -> SurfaceResult {
     let mut surface = api::SurfaceError::new(
         ErrorCode::Unavailable,

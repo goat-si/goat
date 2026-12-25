@@ -78,6 +78,11 @@ enum WidgetAgentActivityPhase: String, Codable, Hashable, Sendable {
     }
 }
 
+struct WidgetAgentActivityApproval: Codable, Hashable, Sendable {
+    var itemID: String
+    var text: String
+}
+
 struct WidgetAgentActivityRow: Codable, Hashable, Sendable, Identifiable {
     var environmentID: String
     var threadID: String
@@ -88,8 +93,18 @@ struct WidgetAgentActivityRow: Codable, Hashable, Sendable, Identifiable {
     var status: String
     var updatedAt: Date
     var deepLink: String
+    var approval: WidgetAgentActivityApproval? = nil
+    var runID: String? = nil
 
     var id: String { "\(environmentID)::\(threadID)" }
+    var hasAction: Bool { approval != nil || runID != nil }
+
+    var deepLinkURL: URL? {
+        guard deepLink.hasPrefix("/"), !deepLink.hasPrefix("//"), deepLink.count > 1 else { return nil }
+        let remainder = String(deepLink.dropFirst())
+        guard !remainder.contains("://") else { return nil }
+        return URL(string: "\(WidgetExtensionConstants.urlScheme)://\(remainder)")
+    }
 }
 
 struct WidgetAgentActivityContent: Codable, Hashable, Sendable {
@@ -108,23 +123,15 @@ struct WidgetAgentActivityContent: Codable, Hashable, Sendable {
             var stale = row
             stale.phase = .stale
             stale.status = "Out of date"
+            stale.approval = nil
+            stale.runID = nil
             return stale
         }
         return copy
     }
 
     func resolvedDeepLinkURL() -> URL? {
-        let preferred = activities.first(where: \.phase.needsAttention) ?? activities.first
-        guard let rawPath = preferred?.deepLink,
-              rawPath.hasPrefix("/"),
-              !rawPath.hasPrefix("//"),
-              rawPath.count > 1
-        else {
-            return nil
-        }
-        let remainder = String(rawPath.dropFirst())
-        guard !remainder.contains("://") else { return nil }
-        return URL(string: "\(WidgetExtensionConstants.urlScheme)://\(remainder)")
+        (activities.first(where: \.phase.needsAttention) ?? activities.first)?.deepLinkURL
     }
 }
 

@@ -14,7 +14,6 @@ use goat2_contracts::{
 };
 use goat2_engine_api::ProviderTarget;
 use goat2_engine_api::path_env::resolve_program;
-use goat2_engine_api::process::GroupGuard;
 use goat2_host_kit::fenced_start::sign_in_hint_for;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
@@ -27,7 +26,7 @@ use crate::cloud::record::SessionRecord;
 use crate::cloud::repos::Repository;
 use crate::cloud::urls;
 use crate::drivers::codex::access::{only_linux, only_one};
-use crate::drivers::codex::cli::{self, RunError, Scratch};
+use crate::drivers::codex::cli::{self, Group, RunError, Scratch};
 use crate::drivers::codex::model_of;
 use crate::drivers::{DriverCall, DriverError, SessionUpdate};
 
@@ -303,7 +302,7 @@ fn refusal_in(said: &str, task: &str) -> Option<DriverError> {
 /// The running program and what it said.
 struct Talk {
     child: Child,
-    group: GroupGuard,
+    group: Group,
     stdout: Option<ChildStdout>,
     stderr: Option<ChildStderr>,
     said: Vec<u8>,
@@ -332,9 +331,9 @@ impl Talk {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = cli::spawn(command)?;
+        let (mut child, group) = cli::spawn(command)?;
         Ok(Self {
-            group: GroupGuard::new(child.id()),
+            group,
             stdout: child.stdout.take(),
             stderr: child.stderr.take(),
             child,
@@ -543,6 +542,18 @@ mod tests {
 
     fn started(id: &str) -> Word {
         Word::Started(id.to_owned())
+    }
+
+    /// git on PATH is a wrapper on Windows, so ending only the program that was started leaves the rest running.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_start_ends_what_the_program_started() {
+        let held = goat2_host_testkit::held_git::HeldGit::waiting();
+        let args = held.args().map(str::to_owned);
+        let talk = Talk::start(cli::command("git".as_ref(), &args, held.dir())).unwrap();
+        let pid = held.started();
+        drop(talk);
+        assert!(held.ends(pid), "a process outlived the dropped start");
     }
 
     #[test]

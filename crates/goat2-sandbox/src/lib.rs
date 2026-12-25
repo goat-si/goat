@@ -30,6 +30,10 @@ pub mod stream_redact;
 mod unix_paths;
 pub mod vault_fence;
 pub mod windows;
+#[cfg(windows)]
+mod windows_acl;
+#[cfg(windows)]
+mod windows_launch;
 mod windows_paths;
 #[cfg(windows)]
 mod windows_runtime;
@@ -168,6 +172,8 @@ pub use windows::{
     apply_windows_job_to_process, is_windows_process_elevated, query_windows_job_limits,
     resume_windows_process_threads, spawn_isolated_windows_process,
 };
+#[cfg(windows)]
+pub use windows_launch::{check_windows_launch, run_windows_launch};
 
 /// Pre-validate and compile the native OS sandbox plan for the current Unix
 /// platform without applying kernel restrictions yet.

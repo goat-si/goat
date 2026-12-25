@@ -314,6 +314,7 @@ mod tests {
             // Left out of the JSON while false (their default).
             keep_awake_display: true,
             vault_fence_enabled: true,
+            artifact_storage_limit_gib: 20,
             // Left out of the JSON while off and empty (their defaults).
             hub_standby_replication: true,
             hub_standby_machines: vec!["m2".to_owned()],

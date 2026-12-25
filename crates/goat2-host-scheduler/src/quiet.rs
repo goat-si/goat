@@ -29,10 +29,14 @@ pub(crate) async fn keep_read_after_silent_run(
             .unwrap_or(0);
         let lines = host.store().read_after(&thread, stored).ok()?;
         let through = own_news_through(&lines, &firing_id, &run_id)?;
-        crate::bot::attention::mark_read(&host, &thread, through)?;
-        host.note_read_refreshed(&thread);
-        host.publish_refreshed(&thread);
-        Some(through)
+        let mark = goat2_contracts::ReadMark {
+            thread_id: thread,
+            seq: through,
+        };
+        let (marked, _) = crate::bot::attention::mark_read(&host, vec![mark]);
+        host.note_read_refreshed(&marked);
+        host.publish_refreshed_many(&marked);
+        (!marked.is_empty()).then_some(through)
     })
     .await;
     if let Err(err) = marked {

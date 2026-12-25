@@ -205,7 +205,7 @@ pub fn validate_app_event_schedule(
     }
     if github && c.transport == Some(AppEventTransport::Poll) {
         return Err(invalid(
-            "polled GitHub triggers are not available yet; use an instant (webhook) GitHub connection",
+            "GitHub triggers do not support polling; use an instant (webhook) GitHub connection",
         ));
     }
     let config = AppEventSourceConfig {

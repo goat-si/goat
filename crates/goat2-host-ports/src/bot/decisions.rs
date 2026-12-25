@@ -305,14 +305,9 @@ fn remote_inbox_item(
         human_required: human_required(&needs.kind),
         routed_to: Some(DecisionRoute::Person),
         escalation: None,
-        pending: named
-            .filter(|_| complete)
-            .map(|request_id| DecisionPending {
-                thread_id: card.id.clone(),
-                request_id,
-                questions: Vec::new(),
-                approval: None,
-            }),
+        pending: named.filter(|_| complete).map(|request_id| {
+            DecisionPending::new(card.id.clone(), request_id, Vec::new(), None, None)
+        }),
         truncated: true,
         approval_origin: None,
         external_send_warning: None,

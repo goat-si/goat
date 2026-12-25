@@ -11,7 +11,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use goat2_engine_api::owned_groups;
-use goat2_engine_api::process::{GroupGuard, StderrTail};
+use goat2_engine_api::process::StderrTail;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdout};
@@ -194,8 +194,7 @@ pub(super) async fn start(start: Start) -> Result<String, DriverError> {
     if let Err(refused) = goat2_engine_api::vault_fence::refuse_unasked() {
         return Err(DriverError::Refused(refused.to_string()));
     }
-    let mut child = cli::spawn(command).map_err(|_| cli::missing("Codex"))?;
-    let mut group = GroupGuard::new(child.id());
+    let (mut child, mut group) = cli::spawn(command).map_err(|_| cli::missing("Codex"))?;
     // Unrecorded it would outlive a host that is killed. Dropping the child and its group ends it here.
     let recorded = owned_groups::register_child(&child).map_err(|_| cli::not_prepared())?;
     let (Some(mut stdin), Some(stdout), Some(stderr)) =

@@ -206,6 +206,10 @@ pub enum Msg {
         follow_up_mode: Option<goat2_contracts::FollowUpMode>,
         reply: Reply<()>,
     },
+    /// The host moves this thread to another account of its provider, where it goes on ([account_move]).
+    MoveAccount(goat2_contracts::ModelSelection, Reply<()>),
+    /// The thread that stopped at its limit does not go on by itself: whoever waits for it is told.
+    TellUntold,
     /// A bot provider reconciliation decided outside the command lock: switches (deferring while
     /// busy, as [Msg::SwitchProvider] with `defer_if_busy`) only if, when it reaches the mailbox,
     /// the host is not shutting down, the bot still owns this thread with `expected_profile` as
@@ -497,6 +501,8 @@ impl std::fmt::Debug for Msg {
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",
+            Msg::MoveAccount(..) => "move_account",
+            Msg::TellUntold => "tell_untold",
             Msg::ReconcileBotProvider { .. } => "reconcile_bot_provider",
             Msg::Stop { .. } | Msg::StopCascade { .. } | Msg::StopStalled { .. } => "stop",
             Msg::PersistenceControl { .. } => "persistence_control",

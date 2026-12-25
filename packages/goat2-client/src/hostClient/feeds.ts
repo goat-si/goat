@@ -27,7 +27,7 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   private get feedSlots() { return (this.feedSlotsCache ??= this.makeFeedSlots()); }
   private makeFeedSlots() {
     const c = this;
-    const link: Feeds.FeedLink = { isOpen: () => c.snapshot.connection === "open", send: (frame) => c.send(frame), nextSubId: (prefix) => `${prefix}-${++c.subCounter}`, onWatcherError: (label, error) => c.platform.warn(label, error) };
+    const link: Feeds.FeedLink = { isOpen: c.connectionOpen, send: c.sendFrame, nextSubId: c.nextSubId, onWatcherError: (label, error) => c.platform.warn(label, error) };
     const providers: Feeds.ProviderFeedSlot<ServerProviderEntry> = {
       listWatchers: c.providerWatchers, stateWatchers: c.providerFeedWatchers,
       get lastList() { return c.lastProviders; }, set lastList(v) { c.lastProviders = v; },

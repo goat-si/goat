@@ -543,6 +543,7 @@
                     storage: true,
                     ..Default::default()
                 },
+                labels: Default::default(),
                 text: "<!doctype html><p id=t>hosted</p>".into(),
             })
             .unwrap();

@@ -299,6 +299,7 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
     createdByThreadTitle,
     createdAt: asString(raw.createdAt) ?? new Date(0).toISOString(),
     boundThreadId: asString(raw.boundThreadId)?.trim() ?? null,
+    ...(asString(raw.expiresAt) ? { expiresAt: asString(raw.expiresAt) } : {}),
     gateScript: asString(raw.gateScript),
     gateTimeoutMs:
       typeof raw.gateTimeoutMs === "number" && Number.isFinite(raw.gateTimeoutMs)

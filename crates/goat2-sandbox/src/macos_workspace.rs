@@ -68,7 +68,8 @@ pub(super) fn workspace_protection_rules(policy: &SandboxPolicy) -> Result<Strin
         for root in &policy.write_paths {
             let real = crate::workspace_protect::real_root(root)?;
             if let Ok(rest) = path.strip_prefix(&real) {
-                let alias = root.join(rest);
+                let rest = rest.to_str().ok_or_else(not_utf8)?;
+                let alias = crate::workspace_protect::join(root, rest);
                 let alias = normalize_lexical_unix(alias.to_str().ok_or_else(not_utf8)?);
                 push_with_macos_firmlinks(&mut out, &mut seen, &alias);
             }

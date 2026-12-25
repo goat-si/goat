@@ -53,6 +53,8 @@ fn huge(n: usize) -> Value {
     v["pending"]["questions"] = json!((0..10).map(question).collect::<Vec<_>>());
     v["pending"]["threadId"] = json!(host_id);
     v["pending"]["requestId"] = json!(host_id);
+    v["pending"]["toolCallId"] = json!(host_id);
+    v["pending"]["parentToolCallId"] = json!(host_id);
     v["pending"]["approval"] = json!({"kind": "command", "prompt": ctl(n)});
     v["approvalOrigin"] = json!({
         "threadId": host_id,
@@ -222,4 +224,16 @@ fn a_label_that_is_the_answer_is_never_cut_and_a_stale_recommendation_is_dropped
         "a label with a value is cut"
     );
     assert_eq!(it.recommended, None);
+}
+
+#[test]
+fn a_tool_call_id_over_the_bound_is_left_out_and_never_cut() {
+    let mut v = base();
+    v["pending"]["toolCallId"] = json!("c".repeat(DECISION_ID_MAX_CHARS + 1));
+    v["pending"]["parentToolCallId"] = json!("parent");
+    let mut parsed = item(v);
+    assert!(parsed.clamp_for_wire());
+    let pending = parsed.pending.unwrap();
+    assert_eq!(pending.tool_call_id, None);
+    assert_eq!(pending.parent_tool_call_id.as_deref(), Some("parent"));
 }

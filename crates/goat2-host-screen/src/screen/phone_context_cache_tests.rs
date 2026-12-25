@@ -55,7 +55,10 @@ fn observe_reply_with_png(
 fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_switches() {
     let clear = CurtainSnapshot {
         active: false,
-        epoch: 1,
+        epoch: goat2_phone::CurtainEpoch {
+            device_epoch: 1,
+            ..Default::default()
+        },
     };
 
     // Baseline consistent capture succeeds.
@@ -397,7 +400,10 @@ async fn screenshot_cache_isolates_callers_and_evicts_on_pause_lock_curtain_and_
 fn screen_context_detects_declared_screen_width_px_mismatch_and_malformed_pre_capture() {
     let clear = CurtainSnapshot {
         active: false,
-        epoch: 1,
+        epoch: goat2_phone::CurtainEpoch {
+            device_epoch: 1,
+            ..Default::default()
+        },
     };
 
     // 1. Declared screenWidthPx/screenHeightPx (390x844) contradicting decoded 32x64 PNG must withhold.
@@ -544,7 +550,7 @@ fn screenshot_cache_put_if_generation_blocks_concurrent_eviction_race() {
                 active_window: None,
             },
             snapshot_id: Some("snap-stale".into()),
-            curtain_epoch: 0,
+            curtain_epoch: goat2_phone::CurtainEpoch::default(),
             image_dims: (32, 64),
         },
     );
@@ -574,7 +580,7 @@ fn screenshot_cache_put_if_generation_blocks_concurrent_eviction_race() {
                 active_window: None,
             },
             snapshot_id: Some("snap-fresh".into()),
-            curtain_epoch: 0,
+            curtain_epoch: goat2_phone::CurtainEpoch::default(),
             image_dims: (32, 64),
         },
     );
@@ -587,7 +593,10 @@ fn partial_pre_capture_context_with_null_bundle_preserves_image_ref_while_real_m
 {
     let clear = CurtainSnapshot {
         active: false,
-        epoch: 1,
+        epoch: goat2_phone::CurtainEpoch {
+            device_epoch: 1,
+            ..Default::default()
+        },
     };
     // Physical iOS probe may carry orientation without foregroundBundle (null bundle).
     // That partial pre-context must NOT spuriously trip contextMismatch and strip imageRef.

@@ -152,6 +152,12 @@ keepAwakeWhileAgentsWork: boolean,
  */
 keepAwakeDisplay?: boolean,
 /**
+ * How much compressed text this machine's artifacts may use, in GiB (1 to 1024); the search
+ * index comes on top. A lower limit refuses new writes and deletes nothing. Left out of the JSON at its default of 10. A person's setting:
+ * only the local UI's `update_settings` changes it.
+ */
+artifactStorageLimitGiB?: number,
+/**
  * Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener
  * and LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);
  * a person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.
@@ -404,7 +410,8 @@ excludeApiKeysFromAutoSwitch?: boolean,
  */
 codexAllowExtraCredits?: boolean,
 /**
- * What running sessions do when a person switches their driver's account; absent while not chosen.
+ * What running sessions do when a person switches their driver's account; absent while not chosen, which
+ * means restart ([Self::effective_running_session_switch_policy]).
  */
 runningSessionSwitchPolicy?: RunningSessionSwitchPolicy,
 /**

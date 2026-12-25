@@ -56,7 +56,18 @@ pub(super) async fn execute_8(
             }
         }
         Command::MarkRead { thread_id, seq, .. } => {
-            crate::bot::commands::mark_read(host, &thread_id, seq).map_err(Refused::from)
+            let mark = goat2_contracts::ReadMark { thread_id, seq };
+            let id = mark.thread_id.clone();
+            if crate::bot::commands::mark_read(host, vec![mark]).is_empty() {
+                return Ok(thread_value(&id));
+            }
+            Err(command_error(Reason::ThreadNotFound, "thread not found").into())
+        }
+        Command::MarkReadMany { entries, .. } => {
+            let missing = goat2_thread_store::off_async_workers(|| {
+                crate::bot::commands::mark_read(host, entries)
+            });
+            Ok(goat2_host_ports::bot::attention::marked_value(missing))
         }
         Command::RetryThread {
             thread_id,
@@ -311,6 +322,7 @@ pub(super) async fn execute_9(
             sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
             keep_awake_display,
+            artifact_storage_limit_gib,
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
@@ -357,9 +369,10 @@ pub(super) async fn execute_9(
             claude_oauth_usage_checks,
             ..
         } => {
-            let accounts_changed = driver_default_accounts.is_some()
+            let accounts_before = (driver_default_accounts.is_some()
                 || paused_accounts.is_some()
-                || codex_allow_extra_credits.is_some();
+                || codex_allow_extra_credits.is_some())
+            .then(|| host.inner.settings.get());
             let cleanup_settings_changed = storage_cleanup.is_some() || worktree_cleanup.is_some();
             // goat-si/goat#6330: refuse a star past the cap before anything in the frame is saved.
             if let Some(changes) = set_model_favorites.as_deref() {
@@ -518,6 +531,7 @@ pub(super) async fn execute_9(
                         sidebar_auto_settle_keep_pull_requests,
                         keep_awake_while_agents_work,
                         keep_awake_display,
+                        artifact_storage_limit_gib,
                         hub_standby_replication,
                         hub_standby_machines,
                         // Labs (Phase 4a-1): a person's setting, read by the host at its next start.
@@ -587,9 +601,8 @@ pub(super) async fn execute_9(
                     ));
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
-            if accounts_changed {
-                // The providers list shows paused and credit-protected accounts.
-                host.inner.providers.publish(host);
+            if let Some(before) = accounts_before {
+                host.inner.providers.accounts_changed(host, &before);
             }
             if cleanup_settings_changed
                 && crate::worktree::cleanup_run::rules(&host.inner.settings.get()).is_none()
@@ -633,6 +646,9 @@ pub(super) async fn execute_9(
                     .secrets
                     .memory()
                     .sync_dream_authorized_providers(&authorized);
+            }
+            if let (Some(gib), Some(store)) = (artifact_storage_limit_gib, host.artifact_store()) {
+                store.set_byte_limit(goat2_contracts::artifact_limit_bytes(gib));
             }
             if let Some(ms) = automatic_git_fetch_interval {
                 host.inner.forge.host().set_automatic_git_fetch_interval(ms);

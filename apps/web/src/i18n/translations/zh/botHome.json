@@ -183,6 +183,7 @@
   "botHome.routineSucceeded": "上次运行成功",
   "botHome.routineSwitchLabel": "按计划运行 {title}",
   "botHome.routineToggleFailed": "无法更新 {title}：{reason}",
+  "botHome.routinesCompleted": "已完成（{count}）",
   "botHome.routinesError": "无法加载例行任务。",
   "botHome.routinesLoading": "正在加载例行任务",
   "botHome.routinesNew": "新建例行任务",

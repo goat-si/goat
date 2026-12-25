@@ -66,6 +66,8 @@ fn rule(path: &str) -> Option<Rule> {
         ) => Allow,
         ("thread_group", "create" | "delete" | "update") => Allow,
         ("mailbox", "close" | "register") => Allow,
+        // Names for the threads of an outside client, and their end.
+        ("job", "create" | "stop_running") => Allow,
         ("queue", "cancel" | "hold" | "reorder") => Allow,
         (
             "appearance" | "artifact" | "attachment" | "board" | "code" | "decision" | "discord"

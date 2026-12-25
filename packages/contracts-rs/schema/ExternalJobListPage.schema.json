@@ -1,0 +1,244 @@
+{
+  "$defs": {
+    "ExternalJob": {
+      "description": "One external job with its counts at the time it was served.",
+      "properties": {
+        "active": {
+          "description": "`runningThreads > 0 || needsYouThreads > 0`: the job belongs with the active work.",
+          "type": "boolean"
+        },
+        "archivedAt": {
+          "description": "When the person archived the job. A new launch into it clears this. It never hides work: a job with a\nrunning or waiting thread is active whatever this says.",
+          "type": "string"
+        },
+        "artifactCount": {
+          "description": "Artifacts the job's threads made on this machine.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "createdAt": {
+          "description": "RFC 3339 UTC.",
+          "type": "string"
+        },
+        "doneThreads": {
+          "description": "Neither running nor waiting, and the last run did not fail.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failedThreads": {
+          "description": "Neither running nor waiting, and the last run failed.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grouping": {
+          "$ref": "#/$defs/ExternalJobGrouping"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        },
+        "jobKey": {
+          "description": "The key that joins launches into this job, unique for one client and [Self::grouping].",
+          "type": "string"
+        },
+        "needsYouThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient"
+        },
+        "prCount": {
+          "description": "Different pull requests linked to the job's threads.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "repo": {
+          "description": "The repository, as `owner/name` or `host/owner/name`.",
+          "type": "string"
+        },
+        "runningThreads": {
+          "description": "Threads with an active or queued run. One that also needs a person counts in both.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "description": "At most [EXTERNAL_JOB_TITLE_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "totalThreads": {
+          "description": "Every thread of the job, also [Self::unavailable_threads].",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unavailableThreads": {
+          "description": "Threads on another machine whose cards this host does not hold now. They are in `totalThreads` and in no\nother count, and a detail leaves them out. Omitted when 0.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updatedAt": {
+          "description": "RFC 3339 UTC: the last launch into the job or change to it, not its threads' activity.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId",
+        "jobKey",
+        "grouping",
+        "title",
+        "originClient",
+        "createdAt",
+        "updatedAt",
+        "active",
+        "totalThreads",
+        "runningThreads",
+        "needsYouThreads",
+        "doneThreads",
+        "failedThreads",
+        "unreadThreads",
+        "prCount",
+        "artifactCount"
+      ],
+      "type": "object"
+    },
+    "ExternalJobGrouping": {
+      "anyOf": [
+        {
+          "enum": [
+            "explicit",
+            "session",
+            "branch",
+            "default"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ExternalJobId": {
+      "description": "An external job's id (`job_` and 32 hex digits), made by the host that keeps it.",
+      "type": "string"
+    },
+    "OriginClient": {
+      "description": "The outside client that started a thread. For display and grouping only: no field is a credential and none is\nread by an access check.",
+      "properties": {
+        "agentHint": {
+          "description": "What the client says it is: the `agent` argument, else its header, else MCP `clientInfo.name`.\nUnverified, at most [ORIGIN_AGENT_HINT_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Opaque id of the client token on the host that keeps the job (`oc_` and 32 hex digits). Compare it for\nequality only. It is not the token, its id or a hash either can be recovered from.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/OriginClientKind"
+        },
+        "label": {
+          "description": "The client token's name.",
+          "type": "string"
+        },
+        "transport": {
+          "$ref": "#/$defs/OriginClientTransport"
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "kind",
+        "transport"
+      ],
+      "type": "object"
+    },
+    "OriginClientKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "claude_code",
+            "codex",
+            "cursor",
+            "gemini",
+            "opencode",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "OriginClientTransport": {
+      "anyOf": [
+        {
+          "enum": [
+            "mcp",
+            "cli"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One page of `external_job_list`.",
+  "properties": {
+    "jobs": {
+      "items": {
+        "$ref": "#/$defs/ExternalJob"
+      },
+      "type": "array"
+    },
+    "nextCursor": {
+      "type": "string"
+    },
+    "total": {
+      "description": "Every job in the asked state, on all pages.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "jobs",
+    "total"
+  ],
+  "title": "ExternalJobListPage",
+  "type": "object"
+}

@@ -10,6 +10,7 @@ use thiserror::Error;
 pub enum FfiHostFrameDomain {
     Projects,
     ThreadGroups,
+    ExternalJobs,
     Providers,
     Inbox,
     Attention,
@@ -51,6 +52,7 @@ impl From<HostFrameDomain> for FfiHostFrameDomain {
         match value {
             HostFrameDomain::Projects => Self::Projects,
             HostFrameDomain::ThreadGroups => Self::ThreadGroups,
+            HostFrameDomain::ExternalJobs => Self::ExternalJobs,
             HostFrameDomain::Providers => Self::Providers,
             HostFrameDomain::Inbox => Self::Inbox,
             HostFrameDomain::Attention => Self::Attention,
@@ -94,6 +96,7 @@ impl From<HostFrameDomain> for FfiHostFrameDomain {
 pub enum FfiHostFrameRouteKind {
     Projects,
     ThreadGroups,
+    ExternalJobs,
     Providers,
     Inbox,
     Attention,
@@ -188,6 +191,7 @@ impl From<HostFrameRouteKind> for FfiHostFrameRouteKind {
         match value {
             HostFrameRouteKind::Projects => Self::Projects,
             HostFrameRouteKind::ThreadGroups => Self::ThreadGroups,
+            HostFrameRouteKind::ExternalJobs => Self::ExternalJobs,
             HostFrameRouteKind::Providers => Self::Providers,
             HostFrameRouteKind::Inbox => Self::Inbox,
             HostFrameRouteKind::Attention => Self::Attention,

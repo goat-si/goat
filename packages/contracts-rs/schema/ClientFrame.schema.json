@@ -486,6 +486,26 @@
         }
       ]
     },
+    "ArtifactPurpose": {
+      "anyOf": [
+        {
+          "enum": [
+            "report",
+            "plan",
+            "design",
+            "guide",
+            "app",
+            "visual",
+            "code",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ArtifactRenderCapabilities": {
       "additionalProperties": false,
       "description": "The bridges a shell asks for when it renders an artifact. A bridge is granted only when the\nartifact declared the capability too (`ArtifactCapabilities`).",
@@ -520,6 +540,20 @@
       ],
       "type": "object"
     },
+    "ArtifactSearchIn": {
+      "anyOf": [
+        {
+          "enum": [
+            "title",
+            "content"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ArtifactShellKind": {
       "anyOf": [
         {
@@ -527,6 +561,56 @@
             "desktop",
             "web",
             "mobile"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactSort": {
+      "anyOf": [
+        {
+          "enum": [
+            "updated",
+            "created",
+            "title"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactSourceKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "thread",
+            "bot",
+            "person"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactVersionId": {
+      "description": "One immutable version of an artifact (`artv_<32 hex>`).",
+      "type": "string"
+    },
+    "ArtifactView": {
+      "anyOf": [
+        {
+          "enum": [
+            "all",
+            "opened",
+            "starred",
+            "archived"
           ],
           "type": "string"
         },
@@ -3697,7 +3781,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Device support, agent device access, onboarding, sensitive apps, the Android `FLAG_SECURE`\nprivacy curtain and per-project agent access (`POST /api/device/configure`).",
+          "description": "Device support, agent device access, onboarding, sensitive apps, the Android `FLAG_SECURE`\nprivacy curtain, per-project agent access and the person's protected apps (`POST /api/device/configure`).",
           "properties": {
             "blockSensitiveApps": {
               "type": [
@@ -3744,6 +3828,17 @@
                 "object",
                 "null"
               ]
+            },
+            "protectedApps": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PhoneProtectedApps"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Replaces the person's whole list of protected apps.\nA host that can not tell which app a device shows keeps agents off that device while there are any."
             }
           },
           "required": [
@@ -4092,6 +4187,25 @@
         "nodeId"
       ],
       "type": "object"
+    },
+    "ExternalJobId": {
+      "description": "An external job's id (`job_` and 32 hex digits), made by the host that keeps it.",
+      "type": "string"
+    },
+    "ExternalJobListState": {
+      "anyOf": [
+        {
+          "enum": [
+            "active",
+            "past",
+            "archived"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "FleetRoutingRequest": {
       "description": "One Fleet > Routing step on the machine named by the frame.",
@@ -6295,6 +6409,31 @@
       ],
       "type": "string"
     },
+    "PhoneProtectedApps": {
+      "additionalProperties": false,
+      "description": "The apps a person adds to, or takes out of, the list of apps agents may not see or use on phones.\nBundle or package identifiers in lowercase. Only a person changes it (`SETTINGS_ACCESS`\n`protectedPhoneApps`); it is no part of any settings patch.",
+      "properties": {
+        "added": {
+          "default": [],
+          "description": "Always protected, also while `blockSensitiveApps` is off.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "excluded": {
+          "default": [],
+          "description": "Built-in sensitive apps the person allows while `blockSensitiveApps` is on. Password\nmanagers, authenticators, wallets and sign-in prompts of the system can not be allowed. A\ndevice driven by the native iPhone helper keeps the helper's own whole list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
     "PhoneRelayButton": {
       "description": "A hardware button a remote Device tab can press.",
       "oneOf": [
@@ -7163,6 +7302,10 @@
               "description": "Also hold back finished subagents and quiet launched threads whose descendants are all\nquiet ([DESCENDANT_PAGES_CAPABILITY]). Implies `crossMachineLaunchChildren`. Running and\nwaiting threads, unread failures and everything above them are always sent. Omitted when false.",
               "type": "boolean"
             },
+            "foldExternalJobs": {
+              "description": "Leave quiet threads of an external job ([crate::ThreadCard::external_job_id]) out of the first answer and its\ncounts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an\nolder host refuses the field. Omitted when false.",
+              "type": "boolean"
+            },
             "kind": {
               "const": "initial",
               "type": "string"
@@ -7195,6 +7338,10 @@
                 "string",
                 "null"
               ]
+            },
+            "foldExternalJobs": {
+              "description": "Leave quiet threads of an external job ([crate::ThreadCard::external_job_id]) out of the page and its\ncounts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an\nolder host refuses the field. Omitted when false.",
+              "type": "boolean"
             },
             "kind": {
               "const": "next",
@@ -7782,6 +7929,35 @@
             "kind",
             "instanceId",
             "displayName"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move the driver's running and limit-stopped threads to one account, where they go on: the answer to\n[ProviderAccounts::affected_threads] when the person is asked each time.",
+          "properties": {
+            "instanceId": {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            "kind": {
+              "const": "move_threads",
+              "type": "string"
+            },
+            "threadIds": {
+              "description": "Only these threads. Absent moves every affected one.",
+              "items": {
+                "$ref": "#/$defs/ThreadId"
+              },
+              "maxItems": 256,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId"
           ],
           "type": "object"
         }
@@ -8902,6 +9078,26 @@
       },
       "type": "object"
     },
+    "ReadMark": {
+      "additionalProperties": false,
+      "description": "One thread's read position, as mark_read carries it.",
+      "properties": {
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "seq"
+      ],
+      "type": "object"
+    },
     "RemoteCardCursor": {
       "additionalProperties": false,
       "description": "Where the client stands in one remote machine's cards (R-D). Opaque to the client: the host numbers each\nmachine's cards in its own projection, so `cardSeq` keeps rising when that machine's store changes epoch\n(the host sends that as card_changed / card_removed), and `epoch` changes only when the host's\nprojection of the machine starts over (a host restart), which makes an older cursor unservable. So\nafter a host restart every `includeRemote` subscription gets one machine-scoped `cards_reset` per machine\non its next resubscribe (unless the host keeps its projection on disk): expected, not an error.",
@@ -9063,7 +9259,7 @@
       "type": "string"
     },
     "RunningSessionSwitchPolicy": {
-      "description": "What happens to running sessions of a driver when a person switches its account.",
+      "description": "What happens to a driver's running and limit-stopped threads when a person switches its default account.",
       "oneOf": [
         {
           "const": "ask",
@@ -9072,12 +9268,12 @@
         },
         {
           "const": "restart",
-          "description": "Restart running sessions on the new account.",
+          "description": "Move them to the new account, where they go on. What an unset policy means.",
           "type": "string"
         },
         {
           "const": "keep",
-          "description": "Keep running sessions on the account they started with.",
+          "description": "Keep them on the account they started with.",
           "type": "string"
         }
       ]
@@ -13701,6 +13897,13 @@
           "maxItems": 128,
           "type": "array"
         },
+        "artifactStorageLimitGiB": {
+          "description": "Sets [crate::HostSettings::artifact_storage_limit_gib] (1 to 1024). Absent leaves it.\nA person's setting: this frame is the only way to change it.",
+          "format": "uint32",
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
+        },
         "autoResumeLimitedThreads": {
           "description": "Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.",
           "type": "boolean"
@@ -15599,6 +15802,44 @@
         "clientRequestId",
         "threadId",
         "seq"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "mark_read for many threads of one machine at once (host_status markReadMany). The threads are\nmarked in one step and their cards go out together. A thread that is gone fails alone, in\nvalue.markReadMany.failed. A repeated thread keeps its highest seq.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/ReadMark"
+          },
+          "maxItems": 500,
+          "minItems": 1,
+          "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Machine that owns the threads; omitted for this host. This host answers remote_outdated,\nwith nothing sent, when that machine does not take the batch: send single mark_read then."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "mark_read_many",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "entries"
       ],
       "type": "object"
     },
@@ -19464,6 +19705,181 @@
       "required": [
         "type",
         "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to this host's external jobs (host status `externalJobs`): `external_jobs` now, then again after\neach change.",
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_external_jobs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "One page of this host's external jobs, latest launch first. Answer: `value.externalJobList`.",
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "description": "1..=[crate::EXTERNAL_JOB_PAGE_MAX]; absent means [crate::EXTERNAL_JOB_PAGE_DEFAULT].",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ExternalJobListState"
+        },
+        "type": {
+          "const": "external_job_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "state"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "One external job with its threads, pull requests and artifacts. `completedCursor` asks for the next page of\ncompleted threads only. Answer: `value.externalJobDetail`, or `job_not_found`.",
+      "properties": {
+        "completedCursor": {
+          "type": "string"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "external_job_detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "jobId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Mark every thread of an external job read, on whichever machine each runs. Answer: `value.externalJobAction`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "external_job_mark_read",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "jobId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Stop the current run of every running thread of an external job, as `stop_thread` does for each. Answer:\n`value.externalJobAction`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "external_job_stop_running",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "jobId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Archive an external job or bring it back. Its threads are not archived. Answer: `value.externalJobAction`.",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "external_job_archive",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "jobId",
+        "archived"
       ],
       "type": "object"
     },
@@ -26958,6 +27374,394 @@
         "reqId",
         "clientRequestId",
         "action"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "One page of the artifact library, filtered and sorted. Answer: `command_result` with\n`artifactQuery`. `artifact_list` keeps answering as before.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cursor": {
+          "description": "`nextCursor` of the page before; another filter or sort refuses it (`invalid_request`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSearchIn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default `title`."
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "description": "1 to 60, default 40.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "projectId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactPurpose"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query": {
+          "description": "Every word must occur; at most 200 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sort": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSort"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default `updated`."
+        },
+        "sourceKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSourceKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "artifact_query",
+          "type": "string"
+        },
+        "view": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default `all`."
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "How many artifacts each view, kind, purpose and project shows under the same filters as\n`artifact_query`. Answer: `command_result` with `artifactFacets`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSearchIn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default `title`."
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "projectId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactPurpose"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query": {
+          "description": "Every word must occur; at most 200 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sourceKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSourceKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "artifact_facets",
+          "type": "string"
+        },
+        "view": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default `all`."
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Archive an artifact or bring it back; its versions and updated time stay. Answer:\n`command_result` with `artifactDetail`.",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "artifact_set_archived",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "artifactId",
+        "archived"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Set what an artifact is for, as a person; null goes back to the automatic rule. Answer:\n`command_result` with `artifactDetail`.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactPurpose"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "artifact_set_purpose",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "artifactId",
+        "purpose"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "A person opened the artifact: it moves to the top of the `opened` view, and its updated\ntime stays. Answer: `command_result` with `artifactDetail`.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "artifact_mark_opened",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "artifactId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Short summaries of 1 to 40 versions. Answer: `command_result` with `artifactPreviews`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "artifact_previews",
+          "type": "string"
+        },
+        "versionIds": {
+          "items": {
+            "$ref": "#/$defs/ArtifactVersionId"
+          },
+          "maxItems": 40,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "versionIds"
       ],
       "type": "object"
     }

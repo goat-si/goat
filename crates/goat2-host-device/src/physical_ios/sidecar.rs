@@ -1,4 +1,5 @@
 //! Lifecycle and authenticated loopback transport for the physical iOS bridge.
+use super::tailnet::TAILNET_RECHECK_AFTER;
 use super::*;
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -151,16 +152,44 @@ pub fn normalize_stream_format(raw: Option<&str>) -> Result<&'static str, Physic
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone)]
+pub(crate) struct WifiEndpoint {
+    pub(crate) host: String,
+    /// The port of a tailnet address: discovery does not reach that far.
+    pub(crate) tailnet_port: Option<u16>,
+}
+#[derive(Debug, Default)]
 pub(crate) struct BoundedWifiHosts {
-    entries: HashMap<String, String>,
+    entries: HashMap<String, WifiEndpoint>,
     order: VecDeque<String>,
 }
 impl BoundedWifiHosts {
     pub(crate) fn get(&self, udid: &str) -> Option<String> {
+        self.endpoint(udid).map(|endpoint| endpoint.host)
+    }
+    pub(crate) fn endpoint(&self, udid: &str) -> Option<WifiEndpoint> {
         self.entries.get(udid).cloned()
     }
+    /// Forgets a tailnet address. False when there was none.
+    pub(crate) fn forget_tailnet(&mut self, udid: &str) -> bool {
+        let tailnet = |known: &WifiEndpoint| validate_lan_wifi_host(&known.host).is_err();
+        let known = self.entries.get(udid).is_some_and(tailnet);
+        if known {
+            self.entries.remove(udid);
+            self.order.retain(|existing| existing != udid);
+        }
+        known
+    }
     pub(crate) fn insert(&mut self, udid: String, host: String) {
+        self.insert_endpoint(
+            udid,
+            WifiEndpoint {
+                host,
+                tailnet_port: None,
+            },
+        );
+    }
+    pub(crate) fn insert_endpoint(&mut self, udid: String, endpoint: WifiEndpoint) {
         if self.entries.contains_key(&udid) {
             self.order.retain(|existing| existing != &udid);
         } else {
@@ -174,13 +203,15 @@ impl BoundedWifiHosts {
             }
         }
         self.order.push_back(udid.clone());
-        self.entries.insert(udid, host);
+        self.entries.insert(udid, endpoint);
     }
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 }
+/// Requests that only end something on the phone.
+const ENDS_CONTROL: &[&str] = &["release-hid", "stop-media-stream", "close-tunnel"];
 type SidecarResult<T> = Result<T, PhysicalIosError>;
 fn unavailable(message: &str) -> PhysicalIosError {
     PhysicalIosError::SidecarUnavailable(message.into())
@@ -381,8 +412,10 @@ pub struct SidecarBackend {
     spawn_gate: StdMutex<SpawnGate>,
     stop_epoch: AtomicU64,
     block_sensitive_apps: AtomicBool,
+    protected_apps: StdMutex<goat2_contracts::PhoneProtectedApps>,
     stop_tx: watch::Sender<u64>,
     wifi_hosts: StdMutex<BoundedWifiHosts>,
+    tailnet: TailnetGate,
     live_touches: StdMutex<HashMap<(String, u8), LiveTouchOrigin>>,
     #[cfg(test)]
     pre_spawn_barrier: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
@@ -440,8 +473,10 @@ impl SidecarBackend {
             spawn_gate: StdMutex::new(SpawnGate::default()),
             stop_epoch: AtomicU64::new(0),
             block_sensitive_apps: AtomicBool::new(false),
+            protected_apps: StdMutex::default(),
             stop_tx: watch::channel(0).0,
             wifi_hosts: StdMutex::new(BoundedWifiHosts::default()),
+            tailnet: TailnetGate::default(),
             live_touches: StdMutex::new(HashMap::new()),
             #[cfg(test)]
             pre_spawn_barrier: None,
@@ -454,6 +489,11 @@ impl SidecarBackend {
         release: Arc<tokio::sync::Notify>,
     ) -> Self {
         self.pre_spawn_barrier = Some((entered, release));
+        self
+    }
+    #[cfg(test)]
+    pub(crate) fn with_tailnet(mut self, tailnet: TailnetGate) -> Self {
+        self.tailnet = tailnet;
         self
     }
     #[cfg(test)]
@@ -497,6 +537,31 @@ impl SidecarBackend {
     fn wifi_hosts(&self) -> std::sync::MutexGuard<'_, BoundedWifiHosts> {
         self.wifi_hosts.lock().unwrap_or_else(|p| p.into_inner())
     }
+    /// The person's own list for one request; the person's own input follows none.
+    fn protected_apps_for(&self, operator: bool) -> goat2_contracts::PhoneProtectedApps {
+        if operator {
+            return Default::default();
+        }
+        self.protected_apps
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+    /// The address to use for a device now. One of the tailnet needs the tailnet's word again.
+    async fn usable_wifi_endpoint(&self, udid: &str) -> SidecarResult<Option<WifiEndpoint>> {
+        let endpoint = self.wifi_hosts().endpoint(udid);
+        if let Some(endpoint) = &endpoint
+            && endpoint.tailnet_port.is_some()
+        {
+            let host = endpoint.host.parse();
+            let host = host.map_err(|_| PhysicalIosError::WifiUnavailable)?;
+            if !self.tailnet.admits(host, TAILNET_RECHECK_AFTER).await {
+                return Err(PhysicalIosError::WifiUnavailable);
+            }
+        }
+        Ok(endpoint)
+    }
+    #[cfg(test)]
     fn get_wifi_host(&self, udid: &str) -> Option<String> {
         self.wifi_hosts().get(udid)
     }
@@ -950,17 +1015,29 @@ impl SidecarBackend {
         path: &str,
         body: Option<Value>,
     ) -> SidecarResult<reqwest::Response> {
+        let mut endpoint = None;
+        if let Some((udid, action)) = path
+            .strip_prefix("/devices/")
+            .and_then(|rest| rest.split_once('/'))
+            && action != "pair-wifi"
+        {
+            endpoint = if ENDS_CONTROL.contains(&action) {
+                // Letting go opens nothing, so it neither waits for the tailnet nor needs its word.
+                self.wifi_hosts().endpoint(udid)
+            } else {
+                self.usable_wifi_endpoint(udid).await?
+            };
+        }
         let (port, token) = self.ensure_running().await?;
         let mut req = self
             .client
             .request(method, format!("http://127.0.0.1:{port}{path}"))
             .bearer_auth(token);
-        if let Some(udid) = path
-            .strip_prefix("/devices/")
-            .and_then(|rest| rest.split('/').next())
-            && let Some(host) = self.get_wifi_host(udid)
-        {
-            req = req.header("x-goat-wifi-host", host);
+        if let Some(endpoint) = endpoint {
+            req = req.header("x-goat-wifi-host", endpoint.host);
+            if let Some(port) = endpoint.tailnet_port {
+                req = req.header("x-goat-tailnet-port", port);
+            }
         }
         if let Some(body) = body {
             req = req.json(&body);
@@ -1076,8 +1153,8 @@ impl SidecarBackend {
     ) -> SidecarResult<SidecarWsEndpoint> {
         let canonical = validate_udid(udid)?;
         let path = Self::device_path(&canonical, action)?;
+        let endpoint = self.usable_wifi_endpoint(&canonical).await?;
         let (port, bearer_token) = self.ensure_running().await?;
-        let wifi_host = self.get_wifi_host(&canonical);
         let url = match query {
             Some(q) if !q.is_empty() => format!("ws://127.0.0.1:{port}{path}?{q}"),
             _ => format!("ws://127.0.0.1:{port}{path}"),
@@ -1085,7 +1162,8 @@ impl SidecarBackend {
         Ok(SidecarWsEndpoint {
             url,
             bearer_token,
-            wifi_host,
+            tailnet_port: endpoint.as_ref().and_then(|e| e.tailnet_port),
+            wifi_host: endpoint.map(|e| e.host),
         })
     }
     pub async fn stream_ws_endpoint_with_format(
@@ -1170,23 +1248,68 @@ impl PhysicalIosBackend for SidecarBackend {
         udid: &str,
         wifi_host: Option<&str>,
     ) -> SidecarResult<PairWifiResult> {
+        let host = wifi_host.map(VerifiedWifiHost::lan).transpose()?;
+        self.pair_verified_wifi(udid, host.as_ref(), false).await
+    }
+    async fn pair_verified_wifi(
+        &self,
+        udid: &str,
+        host: Option<&VerifiedWifiHost>,
+        renew_trust: bool,
+    ) -> SidecarResult<PairWifiResult> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PairWire {
+            #[serde(flatten)]
+            result: PairWifiResult,
+            #[serde(default)]
+            tailnet_port: Option<u16>,
+        }
         let canonical = validate_udid(udid)?;
-        let validated = wifi_host.map(validate_lan_wifi_host).transpose()?;
-        let body = validated.as_ref().map(|host| json!({"wifiHost": host}));
-        let wire: PairWifiResult = self
-            .json(
-                Method::POST,
-                &Self::device_path(&canonical, "pair-wifi")?,
-                body,
-            )
-            .await?;
-        if wire.paired
-            && let Some(addr) = wire.address.as_deref().or(validated.as_deref())
+        let tailnet = host.is_some_and(VerifiedWifiHost::is_tailnet);
+        let asked = host.map(VerifiedWifiHost::host);
+        let body = json!({"wifiHost": asked, "tailnet": tailnet, "renewTrust": renew_trust});
+        let path = Self::device_path(&canonical, "pair-wifi")?;
+        let wire: PairWire = self.json(Method::POST, &path, Some(body)).await?;
+        let PairWire {
+            result,
+            tailnet_port,
+        } = wire;
+        if tailnet {
+            // Only the bridge knows that this device answered, and where.
+            let answered = result.paired
+                && result.udid.eq_ignore_ascii_case(&canonical)
+                && result.address.as_deref() == asked;
+            let (Some(host), Some(port), true) = (asked, tailnet_port, answered) else {
+                return Err(PhysicalIosError::UpstreamError(
+                    "The bridge did not verify this device at that address".into(),
+                ));
+            };
+            let endpoint = WifiEndpoint {
+                host: host.to_owned(),
+                tailnet_port: Some(port),
+            };
+            self.wifi_hosts().insert_endpoint(canonical, endpoint);
+        } else if result.paired
+            && let Some(addr) = result.address.as_deref().or(asked)
             && validate_lan_wifi_host(addr).is_ok()
         {
             self.set_wifi_host(canonical, addr.to_owned());
         }
-        Ok(wire)
+        Ok(result)
+    }
+    async fn forget_tailnet_host(&self, udid: &str) -> SidecarResult<()> {
+        self.wifi_hosts().forget_tailnet(udid);
+        let running = self
+            .gate()
+            .running
+            .as_mut()
+            .is_some_and(|r| Self::is_live(r).unwrap_or(false));
+        if running {
+            // A request without the address makes the bridge drop it and close the tunnel to it.
+            self.post_device(udid, "release-hid", None).await?;
+        }
+        Ok(())
     }
     async fn list_apps(&self, udid: &str) -> SidecarResult<Vec<InstalledAppInfo>> {
         Ok(self.get_device_json::<AppsWire>(udid, "apps").await?.apps)
@@ -1253,7 +1376,7 @@ impl PhysicalIosBackend for SidecarBackend {
         let operator = source == super::InputSource::Operator;
         // Sensitive-app blocking guards agents only; the person may use any app.
         let block_sensitive = !operator && self.block_sensitive_apps.load(Ordering::Acquire);
-        let body = json!({"command": command, "operatorInput": operator, "controlEpoch": control_epoch, "blockSensitiveApps": block_sensitive, "orientation": orientation.hid_rotation()});
+        let body = json!({"command": command, "operatorInput": operator, "controlEpoch": control_epoch, "blockSensitiveApps": block_sensitive, "protectedApps": self.protected_apps_for(operator), "orientation": orientation.hid_rotation()});
         self.post_device(udid, "input", Some(body)).await
     }
     async fn send_live_touch(
@@ -1351,7 +1474,7 @@ impl PhysicalIosBackend for SidecarBackend {
     ) -> SidecarResult<()> {
         let operator = source == super::InputSource::Operator;
         let block_sensitive = !operator && self.block_sensitive_apps.load(Ordering::Acquire);
-        let body = json!({"bundleId": validate_bundle_id(bundle_id)?, "controlEpoch": control_epoch, "blockSensitiveApps": block_sensitive, "operatorInput": operator});
+        let body = json!({"bundleId": validate_bundle_id(bundle_id)?, "controlEpoch": control_epoch, "blockSensitiveApps": block_sensitive, "protectedApps": self.protected_apps_for(operator), "operatorInput": operator});
         self.post_device(udid, "launch", Some(body)).await
     }
     async fn revoke_control(&self, udid: &str, epoch: u64) -> Result<(), PhysicalIosError> {
@@ -1401,6 +1524,12 @@ impl PhysicalIosBackend for SidecarBackend {
     }
     async fn close_tunnel(&self, udid: &str) -> SidecarResult<()> {
         self.post_device(udid, "close-tunnel", None).await
+    }
+    fn set_protected_apps(&self, apps: goat2_contracts::PhoneProtectedApps) {
+        *self
+            .protected_apps
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = apps;
     }
     fn set_block_sensitive_apps(&self, enabled: bool) {
         self.block_sensitive_apps.store(enabled, Ordering::Release);

@@ -12,7 +12,7 @@ import { fleetConnectionLegend } from "../components/fleet/fleetConnection";
 import { MaximizeIcon, MinimizeIcon, XIcon } from "../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { isMacDesktop } from "../lib/windowControlsOverlay";
-import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat";
 import { isImeComposingEvent } from "../ui-state/ime.ts";

@@ -5,6 +5,7 @@
 //! for GhosttyKit / `libghostty-vt`.
 
 mod binary_frame;
+mod ergonomics;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,10 @@ pub use binary_frame::{
     TERMINAL_BINARY_MAX_FRAME_BYTES, TERMINAL_BINARY_VERSION_OUTPUT, TERMINAL_WS_BINARY_CAP,
     TerminalBinaryCodecError, decode_legacy_terminal_output_json, decode_terminal_output,
     encode_terminal_input_json, encode_terminal_output, is_terminal_binary_frame,
+};
+pub use ergonomics::{
+    MAX_TERMINAL_FONT_PT, MIN_TERMINAL_FONT_PT, TERMINAL_FONT_STEP_PT, TerminalBarKey,
+    terminal_key_bar, terminal_pinch_font_size,
 };
 pub use store::TerminalStore;
 

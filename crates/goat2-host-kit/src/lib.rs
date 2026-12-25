@@ -33,6 +33,8 @@ pub mod fenced_files;
 pub mod fenced_start;
 pub mod fleet_routing;
 pub mod genui_sanitize;
+// Proof receipts, repeated-call and markup guards, terminal usage failures, the restart note.
+pub mod harness;
 pub mod heap;
 pub mod http_guard;
 pub mod idle_reclaim;

@@ -218,11 +218,7 @@ pub(super) fn resume_latest_with_gap(
     });
     let (snapshot_card, snapshot_fold, native) = if !has_base_line {
         if let Some((card, fold)) = card_fold {
-            let native = NativeAgents {
-                agents: fold.native_agents.clone(),
-                truncated: fold.native_agents_truncated,
-                from: fold.native_agents_from,
-            };
+            let native = NativeAgents::of(fold);
             (
                 Some(Box::new(card.clone())),
                 Some(Box::new(fold.clone())),

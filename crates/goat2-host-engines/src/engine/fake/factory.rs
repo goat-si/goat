@@ -84,7 +84,7 @@ impl EngineFactory for FakeEngine {
         Ok(())
     }
     fn supports_plan_mode(&self, _: &goat2_contracts::ProviderProbeResult) -> bool {
-        self.shared.lock().expect("fake").supports_plan_mode
+        self.lock_shared().supports_plan_mode
     }
     async fn generate_text(
         &self,
@@ -92,7 +92,7 @@ impl EngineFactory for FakeEngine {
         request: goat2_engine_api::TextGenerationRequest,
     ) -> Result<serde_json::Value, EngineError> {
         let (answer, delay, hold, panic) = {
-            let mut shared = self.shared.lock().expect("fake");
+            let mut shared = self.lock_shared();
             shared.calls.push(FakeCall::GenerateText {
                 thread_id: request.thread_id.clone(),
                 model: request.model.clone(),
@@ -123,7 +123,7 @@ impl EngineFactory for FakeEngine {
         target: &crate::engine::ProviderTarget,
     ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
         let hold = {
-            let mut shared = self.shared.lock().expect("fake");
+            let mut shared = self.lock_shared();
             shared.logouts += 1;
             if shared.logout_succeeds {
                 return serde_json::from_value(serde_json::json!({
@@ -143,7 +143,7 @@ impl EngineFactory for FakeEngine {
 
     /// The fake stands in for Codex, so it reports v1's Codex capabilities.
     fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
-        let shared = self.shared.lock().expect("fake");
+        let shared = self.lock_shared();
         shared
             .fork_capabilities
             .clone()
@@ -152,16 +152,12 @@ impl EngineFactory for FakeEngine {
     }
 
     fn screen_approval_identity(&self) -> bool {
-        self.shared
-            .lock()
-            .expect("fake")
-            .screen_approval_identity
-            .unwrap_or(true)
+        self.lock_shared().screen_approval_identity.unwrap_or(true)
     }
 
     async fn fork(&self, spec: crate::engine::NativeForkSpec) -> Result<EngineRef, EngineError> {
         let (result, hold) = {
-            let mut shared = self.shared.lock().expect("fake");
+            let mut shared = self.lock_shared();
             shared.fork_specs.push(spec);
             (shared.fork_result.clone(), shared.fork_hold.clone())
         };
@@ -171,7 +167,7 @@ impl EngineFactory for FakeEngine {
 
     async fn probe(&self) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
         let (probe, delay, hold) = {
-            let mut shared = self.shared.lock().expect("fake");
+            let mut shared = self.lock_shared();
             shared.probes += 1;
             (
                 shared.probe.clone(),
@@ -189,7 +185,7 @@ impl EngineFactory for FakeEngine {
         target: &crate::engine::ProviderTarget,
     ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
         let own = {
-            let mut shared = self.shared.lock().expect("fake");
+            let mut shared = self.lock_shared();
             shared.probe_targets.push(target.clone());
             shared
                 .probe_for
@@ -212,18 +208,14 @@ impl EngineFactory for FakeEngine {
         target: &crate::engine::ProviderTarget,
         options: &crate::engine::ProbeOptions,
     ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .probe_options
             .push((target.instance_id.to_string(), options.clone()));
         self.probe_instance(target).await
     }
 
     fn setup(&self) -> goat2_contracts::ProviderSetup {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .setup
             .clone()
             .unwrap_or(goat2_contracts::ProviderSetup {
@@ -237,7 +229,7 @@ impl EngineFactory for FakeEngine {
         &self,
         _target: &crate::engine::ProviderTarget,
     ) -> Result<Vec<goat2_contracts::ProviderAuthMethod>, EngineError> {
-        let shared = self.shared.lock().expect("fake");
+        let shared = self.lock_shared();
         shared
             .auth
             .as_ref()
@@ -276,7 +268,7 @@ impl EngineFactory for FakeEngine {
         target: &crate::engine::ProviderTarget,
         flow_id: &str,
     ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
-        let shared = self.shared.lock().expect("fake");
+        let shared = self.lock_shared();
         let Some((_, start)) = shared.auth.clone() else {
             return Err(EngineError::Unsupported("auth_cancel".into()));
         };
@@ -298,7 +290,7 @@ impl EngineFactory for FakeEngine {
         interaction_id: &str,
         response: goat2_contracts::ProviderAuthResponse,
     ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         let Some((_, start)) = shared.auth.clone() else {
             return Err(EngineError::Unsupported("auth_respond".into()));
         };
@@ -328,7 +320,7 @@ impl EngineFactory for FakeEngine {
         _launch: Option<&crate::engine::LaunchSpec>,
         updates: mpsc::UnboundedSender<goat2_contracts::ProviderInstallState>,
     ) -> Result<goat2_contracts::ProviderInstallState, EngineError> {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         let Some(start) = shared.install.clone() else {
             return Err(EngineError::Unsupported("install_start".into()));
         };
@@ -344,7 +336,7 @@ impl EngineFactory for FakeEngine {
         callback_url: &str,
     ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
         let _ = callback_url;
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         let Some((_, start)) = shared.auth.clone() else {
             return Err(EngineError::Unsupported("auth_complete".into()));
         };
@@ -417,12 +409,12 @@ impl EngineFactory for FakeEngine {
         self.max_starting.fetch_max(now, Ordering::SeqCst);
         loop {
             let released = self.start_gate.notified();
-            if !self.shared.lock().expect("fake").hold_starts {
+            if !self.lock_shared().hold_starts {
                 break;
             }
             released.await;
         }
-        let script = self.shared.lock().expect("fake").script.clone();
+        let script = self.lock_shared().script.clone();
         if script.start_ms > 0 {
             tokio::time::sleep(Duration::from_millis(script.start_ms)).await;
         }
@@ -435,7 +427,7 @@ impl EngineFactory for FakeEngine {
             Some(gate) => match gate.acquire().await {
                 Ok(permit) => Some(permit),
                 Err(_) => {
-                    self.shared.lock().expect("fake").refused_sends += 1;
+                    self.lock_shared().refused_sends += 1;
                     return Err(EngineError::NotAllowed(
                         SEND_REFUSED_MEMORY_WITHDRAWN.into(),
                     ));
@@ -450,7 +442,7 @@ impl EngineFactory for FakeEngine {
             .map(|r| r.id.clone())
             .unwrap_or_else(|| new_id("fakethread"));
         {
-            let mut shared = self.shared.lock().expect("fake");
+            let mut shared = self.lock_shared();
             shared.start_targets.push(spec.instance.clone());
             let is_fenced = spec.vault_fence.is_some();
             shared
@@ -488,9 +480,7 @@ impl EngineFactory for FakeEngine {
             events: rx,
             engine_ref: EngineRef {
                 driver: self
-                    .shared
-                    .lock()
-                    .expect("fake")
+                    .lock_shared()
                     .driver
                     .clone()
                     .unwrap_or(EngineDriver::Codex),

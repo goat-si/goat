@@ -83,6 +83,17 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 keep_awake_display: Option<bool>,
+                /// Sets [crate::HostSettings::artifact_storage_limit_gib] (1 to 1024). Absent leaves it.
+                /// A person's setting: this frame is the only way to change it.
+                #[serde(
+                    rename = "artifactStorageLimitGiB",
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::settings::present_artifact_storage_limit_gib"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(min = 1, max = 1024))]
+                artifact_storage_limit_gib: Option<u32>,
                 /// Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.
                 /// A person's setting: this frame is the only way to change it.
                 #[serde(

@@ -3,29 +3,18 @@ name: wire budget
 # P14-1: the wire-budget gate. 30 deterministic scenarios (crates/goat2-host-ws/tests/wire_budget.rs) held to the
 # ceilings, floors and integrity checks in scripts/metrics/wire/budgets.json (pnpm report:wire), the downward-only
 # ratchet of that file (scripts/metrics/wire/diff.ts), and the wire class of every host GET route
-# (crates/goat2-host-ws/tests/route_wire_classification.rs). A workflow of its own, like client-packages.yml, so it is
-# not a release gate: goat2-release.ts asks for a green ci.yml run, not this one.
+# (crates/goat2-host-ws/tests/route_wire_classification.rs). On a pull request ci.yml calls it (job wire-budget, which
+# also picks the pull requests by path, draft and label) and PR Fast Gate requires it. It is not a release gate: a
+# release asks for the full lane of ci.yml, which does not call it.
 
 on:
+  # Pull requests, from ci.yml. A path added to push.paths below also goes into wire_re there
+  # (scripts/ci-wire-budget-gate.test.ts compares the two lists).
+  workflow_call:
   push:
     branches:
       - goat2
       - main
-    paths:
-      - "crates/goat2-host*/**"
-      - "crates/goat2-contracts/**"
-      - "crates/goat2-thread-store/**"
-      - "scripts/metrics/wire/**"
-      - ".github/workflows/wire-budget.yml"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "package.json"
-  pull_request:
-    branches:
-      - goat2
-      - main
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
     paths:
       - "crates/goat2-host*/**"
       - "crates/goat2-contracts/**"
@@ -43,17 +32,17 @@ permissions:
 
 concurrency:
   # As ci.yml: dispatched runs get their own group so a dispatch never cancels requested evidence; PRs cancel
-  # superseded runs. PR merge pushes skip in 0s; force and direct pushes run.
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
+  # superseded runs. PR merge pushes skip in 0s; force and direct pushes run. The name is spelled out: in a called
+  # workflow github.workflow is the caller's, and ci.yml's own group would cancel the run that called this one.
+  group: wire-budget-${{ github.event_name == 'workflow_dispatch' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Runs exclusively on hosted ubuntu-latest so self-hosted lidge slots stay reserved for CI lane=full and heavy jobs.
-  # Draft PRs skip unless a maintainer applies ci:run or ci:full (runs automatically on ready_for_review).
-  # A Dependabot PR skips until a maintainer adds ci:run or ci:full, and always while DEPENDABOT_PAUSED is 'true'.
+  # Only pushes are filtered here. ci.yml's calling job picks the pull requests.
   wire-budget:
     name: Wire budget
-    if: "${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full')))) }}"
+    if: "${{ github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #')) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

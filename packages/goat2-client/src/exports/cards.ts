@@ -9,6 +9,20 @@ export {
   type ArtifactGetRequest,
   type ArtifactRecordView,
 } from "../artifactRecordHolds.ts";
+export { EMPTY_ARTIFACT_FACETS, type ArtifactFacetsView } from "../artifactFacets.ts";
+export {
+  ARTIFACT_LIBRARY_PROJECT_FACETS,
+  ARTIFACT_LIBRARY_VIEWS,
+  browseArtifacts,
+  libraryFilterKey,
+  libraryOrder,
+  librarySource,
+  libraryTime,
+  type ArtifactLibraryFilter,
+  type ArtifactLibrarySearchIn,
+  type ArtifactLibrarySort,
+  type ArtifactLibraryView,
+} from "../artifactLibrary.ts";
 export {
   EMPTY_ARTIFACT_WINDOW,
   threadArtifactSource,
@@ -19,6 +33,8 @@ export {
 export {
   ArtifactsFeedController,
   EMPTY_ARTIFACTS_FEED,
+  isOutdated as isArtifactLibraryOutdated,
+  servesArtifactLibrary,
   artifactsScopeKey,
   type ArtifactListRequest,
   type ArtifactsFeed,

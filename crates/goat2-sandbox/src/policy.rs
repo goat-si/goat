@@ -14,7 +14,9 @@ pub(crate) use ask::is_approved_path;
 pub use ask::{FilesystemAskAccess, FilesystemAskRule, MAX_FILESYSTEM_ASK_RULES};
 pub(crate) use ask::{refuse_protected, verify_approved_paths};
 use paths::validate_policy_path;
-pub(crate) use paths::{is_unix_absolute, is_windows_drive_absolute, validate_allowlist_host};
+pub(crate) use paths::{
+    is_unix_absolute, is_windows_drive_absolute, validate_allowlist_host, windows_drive_path,
+};
 
 /// Current supported sandbox policy schema version.
 pub const POLICY_VERSION: u32 = 1;

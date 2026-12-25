@@ -22,6 +22,7 @@ impl DeviceService {
             .clone();
         let svc = factory()?;
         svc.set_block_sensitive_apps(self.block_sensitive_apps());
+        svc.set_protected_apps(self.protected_apps());
         // USB iPhones and iPads not revoked by a person get agent control on discovery (owner 2026-12-09).
         let inner = Arc::downgrade(&self.inner);
         svc.set_usb_control_default(Arc::new(move |udid: &str| {

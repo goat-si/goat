@@ -1,4 +1,4 @@
-import { PreviewCard as PreviewCardPrimitive } from "~/popup/base-ui/preview-card.ts";
+import { PreviewCard as PreviewCardPrimitive } from "~/lib/base-ui/preview-card.ts";
 
 import { cn } from "~/lib/utils";
 

@@ -9,7 +9,7 @@ import {
 import type { CodexHookMetadata, CodexHooksStatus } from "@goat2/contracts-rs";
 import { Button } from "../components/ui/button";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import { attachModalFocusTrap } from "../settings/memory/memoryPageHelpers.ts";
 
 export interface CodexHookReviewModalProps {

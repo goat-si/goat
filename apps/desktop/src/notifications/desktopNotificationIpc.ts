@@ -18,6 +18,7 @@ import {
   type Launch,
   type ProbeRun,
 } from "./desktopNotificationStatus.ts";
+import { createMacNotificationReader, type ReadMacNotifications } from "./macNotificationSettings.ts";
 
 export interface NotificationContents {
   readonly id: number;
@@ -56,9 +57,12 @@ export interface NotificationIpcDeps<W extends NotificationWindow> {
   readonly supported: () => boolean;
   readonly appUserModelId: string;
   readonly openExternal: (url: string) => Promise<void>;
+  /** macOS: where the packaged add-on lives; without it the status stays unknown. */
+  readonly macAddon?: { readonly isPackaged: boolean; readonly resourcesPath: string };
   /** Test seams; production runs the real programs. */
   readonly run?: ProbeRun;
   readonly launch?: Launch;
+  readonly readMac?: ReadMacNotifications;
   readonly currentDesktop?: string;
 }
 export interface NotificationClick {
@@ -157,6 +161,7 @@ export function installDesktopNotificationIpc<W extends NotificationWindow>(ipc:
   });
   // N-3: Settings › Notifications reads what the OS allows and opens the OS notification settings.
   const currentDesktop = () => d.currentDesktop ?? process.env.XDG_CURRENT_DESKTOP;
+  const readMac = d.readMac ?? (d.macAddon ? createMacNotificationReader(d.macAddon) : undefined);
   ipc.handle(IPC_CHANNELS.NOTIFICATION_STATUS, (event: IpcEvent) =>
     d.trusted(event as never)
       ? probeDesktopNotificationStatus({
@@ -165,6 +170,7 @@ export function installDesktopNotificationIpc<W extends NotificationWindow>(ipc:
           appUserModelId: d.appUserModelId,
           currentDesktop: currentDesktop(),
           run: d.run ?? runProbe,
+          ...(readMac ? { readMac } : {}),
         })
       : null,
   );

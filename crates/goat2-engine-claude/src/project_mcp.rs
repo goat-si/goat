@@ -19,7 +19,10 @@
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::Duration;
 
+use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree, spawn_locked};
 use serde_json::{Map, Value};
 
 /// Largest `.mcp.json` read (Claude Code 2.1.337 reads up to 2 MiB); a bigger one fails closed.
@@ -273,7 +276,6 @@ fn untracked_local_settings(dir: &Path) -> Option<Map<String, Value>> {
 /// repository, git missing, no answer within [GIT_CHECK_TIMEOUT]) counts as tracked. `path` is
 /// relative to `dir` and matched literally.
 fn git_says_untracked(dir: &Path, path: &Path) -> bool {
-    use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
     use goat2_engine_api::vault_fence::{FenceScope, FencedCommand, program};
     // Behind the Vault fence like every git of GOAT, because a repository can make git run something.
     let scope = FenceScope::Work {
@@ -305,39 +307,52 @@ fn git_says_untracked(dir: &Path, path: &Path) -> bool {
         .env_remove("GIT_GLOB_PATHSPECS")
         .env_remove("GIT_ICASE_PATHSPECS")
         .env("GIT_LITERAL_PATHSPECS", "1");
-    let child = match fenced {
+    let started = match fenced {
+        // The launcher made a session for it. There is no fence on Windows, so its tree is empty.
         Some(fenced) => fenced
             .spawn_std()
-            .and_then(goat2_engine_api::vault_fence::StartingStdChild::confirm_blocking),
+            .and_then(goat2_engine_api::vault_fence::StartingStdChild::confirm_blocking)
+            .map(|child| (child, ProcessTree::default())),
         None => {
             plain
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
-            spawn_locked(|| plain.spawn())
+            start(&mut plain)
         }
     };
-    let Ok(mut child) = child else {
-        return false;
-    };
-    let deadline = std::time::Instant::now() + GIT_CHECK_TIMEOUT;
+    started.is_ok_and(|(child, tree)| exit_code_within(child, &tree, GIT_CHECK_TIMEOUT) == Some(1))
+}
+
+/// Git with everything it starts: on Windows git on PATH is a wrapper around the real one.
+fn start(command: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
+    ProcessTree::spawn_std(command, |command| spawn_locked(|| command.spawn()))
+}
+
+/// The code `child` exits with within `limit`. On Windows nothing it started runs on, whichever way it ends.
+fn exit_code_within(mut child: Child, tree: &ProcessTree, limit: Duration) -> Option<i32> {
+    let deadline = std::time::Instant::now() + limit;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.code() == Some(1),
+            Ok(Some(status)) => {
+                tree.close();
+                return status.code();
+            }
             Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(10));
             }
             _ => {
+                tree.close();
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }
 }
 
 /// How long a launch waits for the `settings.local.json` tracking check.
-const GIT_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const GIT_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The server names one `.mcp.json` declares. Missing (or not a file): none. Anything Claude
 /// might still read that GOAT cannot read as a list of names: `Err`.
@@ -452,6 +467,10 @@ fn read_capped(path: &Path, cap: u64) -> Option<String> {
         .ok()?;
     (text.len() as u64 <= cap).then_some(text)
 }
+
+#[cfg(all(test, windows))]
+#[path = "project_mcp_windows_tests.rs"]
+mod windows_tests;
 
 #[cfg(all(test, unix))]
 mod planted_repository_tests {

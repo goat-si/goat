@@ -1,13 +1,12 @@
 // GOAT Artifacts P1-D: a project's collapsible "Artifacts (N)" row in the thread sidebar's Projects view. It lists this
-// machine's artifacts of the project's member projects and other machines' artifacts made by threads the group shows,
-// newest first. A row opens the artifact in the active thread's right panel, or in the Artifacts page's own right panel
+// artifacts of the group's projects on this machine and on the machines its threads run on, last changed first. A row opens the artifact in the active thread's right panel, or in the Artifacts page's own right panel
 // when no thread is open (ART-UX). Collapsed by default, remembered per project group like the groups themselves.
 import { useState } from "react";
-import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
+import type { ArtifactFacetCount, ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import type { ArtifactsFeed } from "../host/artifacts.ts";
-import { useArtifactScopes } from "../artifacts/useArtifacts.ts";
+import { ARTIFACT_LIBRARY_PROJECT_FACETS, artifactsScopeKey, isArtifactLibraryOutdated as isOutdated, librarySource, servesArtifactLibrary, type ArtifactLibraryFilter } from "../host/artifacts.ts";
+import { useArtifactFacets, useArtifactScopes, useArtifactsFeed, useArtifactWindows } from "../artifacts/useArtifacts.ts";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useWebT } from "../i18n/index.ts";
@@ -18,26 +17,6 @@ import { openArtifactsStudio, openInArtifacts } from "../artifacts/navigation.ts
 import { ChevronRightIcon } from "../components/solar/index.tsx";
 import { useRightPanelStore } from "../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-
-// The machines the listed threads run on (null first: this machine), once per card map.
-const artifactMachineCache = new WeakMap<object, ReadonlyArray<MachineRef | null>>();
-function artifactMachinesOf(cards: Readonly<Record<string, { readonly machine?: MachineRef | null | undefined }>>): ReadonlyArray<MachineRef | null> {
-  const hit = artifactMachineCache.get(cards);
-  if (hit) return hit;
-  const byNode = new Map<string, MachineRef>();
-  for (const card of Object.values(cards)) {
-    const machine = (card as { readonly machine?: MachineRef | null | undefined }).machine;
-    if (machine && !byNode.has(machine.nodeId)) byNode.set(machine.nodeId, machine);
-  }
-  const machines = [null, ...[...byNode.values()].sort((a, b) => a.nodeId.localeCompare(b.nodeId))];
-  artifactMachineCache.set(cards, machines);
-  return machines;
-}
-
-/** This machine's artifacts and those of every machine a listed thread runs on, live while the sidebar shows. */
-export function useSidebarArtifactFeed(client: HostClient | null, cards: Readonly<Record<string, { readonly machine?: MachineRef | null | undefined }>>): ArtifactsFeed {
-  return useArtifactScopes(client, artifactMachinesOf(cards));
-}
 
 const OPEN_STORAGE_KEY = "goat2:sidebar:open-project-artifacts";
 
@@ -65,6 +44,59 @@ export interface SidebarArtifactEntry {
   readonly machine: MachineRef | null;
 }
 
+/** Where a group's artifacts are: a machine (null: this one) and the projects on it that the group shows. */
+export interface SidebarArtifactTarget {
+  readonly machine: MachineRef | null;
+  readonly projectIds: readonly string[];
+}
+
+/** Rows an open group shows; the rest are on the Artifacts page. */
+const ROWS = 5;
+const NO_FILTER: ArtifactLibraryFilter = {};
+
+/**
+ * The group's artifacts: how many there are and, once open, the newest. A machine with the library answers one count
+ * request for all its projects, which every group shares, and one page per project of an open group. A machine without
+ * it has its list read, up to its newest 2,000.
+ */
+function useProjectArtifacts(client: HostClient | null, targets: readonly SidebarArtifactTarget[], open: boolean) {
+  const feed = useArtifactsFeed(client);
+  const ready = feed.known && feed.available;
+  const served = ready ? targets.filter((target) => servesArtifactLibrary(feed, target.machine)) : [];
+  const counts = useArtifactFacets(client, served.map((target) => ({ machine: target.machine, filter: NO_FILTER })));
+  const answering: SidebarArtifactTarget[] = [];
+  const countOf = new Map<SidebarArtifactTarget, readonly ArtifactFacetCount[]>();
+  counts.forEach((view, i) => {
+    const target = served[i];
+    if (!target || isOutdated(view)) return;
+    answering.push(target);
+    countOf.set(target, view.facets?.byProject ?? []);
+  });
+  // The host counts the 50 largest projects; a smaller one is counted by itself.
+  const small = answering.flatMap((target) => {
+    const listed = countOf.get(target) ?? [];
+    if (listed.length < ARTIFACT_LIBRARY_PROJECT_FACETS) return [];
+    return target.projectIds.filter((id) => !listed.some((one) => one.value === id)).map((projectId) => ({ machine: target.machine, filter: { projectId } }));
+  });
+  const smallCounts = useArtifactFacets(client, small);
+  const windows = answering.flatMap((target) => target.projectIds.map((projectId) => ({ machine: target.machine, source: librarySource({ projectId }, "updated", ROWS) })));
+  const pages = useArtifactWindows(client, open ? windows : []);
+
+  const listing = ready ? targets.filter((target) => !answering.includes(target)) : [];
+  const lists = useArtifactScopes(client, listing.map((target) => target.machine)).scopes;
+  const listed = listing.flatMap(({ machine, projectIds }) => (lists[artifactsScopeKey(machine)]?.artifacts ?? [])
+    .filter((artifact) => artifact.projectId !== undefined && projectIds.includes(artifact.projectId) && artifact.archivedAtMs === undefined)
+    .map((artifact) => ({ artifact, machine })));
+
+  const counted = answering.reduce((sum, target) => sum + (countOf.get(target) ?? []).reduce((n, one) => n + (target.projectIds.includes(one.value) ? one.count : 0), 0), 0);
+  const entries = pages.flatMap((page, i) => page.artifacts.map((artifact): SidebarArtifactEntry => ({ artifact, machine: windows[i]?.machine ?? null })));
+  return {
+    count: listed.length + counted + smallCounts.reduce((sum, one) => sum + (one.facets?.total ?? 0), 0),
+    entries: [...entries, ...listed].sort((a, b) => b.artifact.updatedAtMs - a.artifact.updatedAtMs).slice(0, ROWS),
+    loading: pages.some((page) => page.status === "loading"),
+  };
+}
+
 /** Opens an artifact where the person is: the active thread's right panel, else the Artifacts destination. */
 export function openSidebarArtifact(entry: SidebarArtifactEntry, activeThreadId: string | null) {
   if (activeThreadId) {
@@ -80,14 +112,15 @@ export function openSidebarArtifact(entry: SidebarArtifactEntry, activeThreadId:
 
 export function SidebarProjectArtifacts(props: {
   readonly groupKey: string;
-  readonly entries: readonly SidebarArtifactEntry[];
+  readonly targets: readonly SidebarArtifactTarget[];
   readonly activeThreadId: string | null;
 }) {
   const webT = useWebT();
   const client = useOptionalHostClient();
   const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => (typeof window === "undefined" ? new Set() : readOpen()));
-  if (props.entries.length === 0) return null;
   const open = openKeys.has(props.groupKey);
+  const { count, entries, loading } = useProjectArtifacts(client, props.targets, open);
+  if (count === 0) return null;
   const toggle = () => {
     setOpenKeys((current) => {
       const next = new Set(current);
@@ -107,11 +140,12 @@ export function SidebarProjectArtifacts(props: {
       >
         <ChevronRightIcon aria-hidden="true" className={"size-3 shrink-0 " + (open ? "rotate-90" : "")} />
         <ArtifactsIcon size={12} />
-        <span className="min-w-0 flex-1 truncate tabular-nums">{webT("artifacts.sidebar.section", { count: props.entries.length })}</span>
+        <span className="min-w-0 flex-1 truncate tabular-nums">{webT("artifacts.sidebar.section", { count })}</span>
       </button>
       {open ? (
         <ul role="presentation" className="flex flex-col gap-px pl-4">
-          {props.entries.slice(0, 5).map((entry) => (
+          {entries.length === 0 && loading ? <li role="status" className="h-7 px-2 text-xs/7 text-sidebar-muted-foreground">{webT("artifacts.list.loading")}</li> : null}
+          {entries.map((entry) => (
             <li key={(entry.machine?.nodeId ?? "") + ":" + entry.artifact.artifactId} className="artifact-list-select-row list-none">
               <button
                 type="button"
@@ -127,7 +161,7 @@ export function SidebarProjectArtifacts(props: {
               {client ? <ArtifactQuickActions client={client} artifact={entry.artifact} machine={entry.machine} confirmDelete={confirmWithDialogFallback} /> : null}
             </li>
           ))}
-          {props.entries.length > 5 ? <li><button type="button" data-sidebar-artifacts-all="" className="flex h-7 w-full cursor-pointer items-center rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent" onClick={openArtifactsStudio}>{webT("artifacts.sidebar.viewAll", { count: props.entries.length })}</button></li> : null}
+          {count > ROWS ? <li><button type="button" data-sidebar-artifacts-all="" className="flex h-7 w-full cursor-pointer items-center rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent" onClick={openArtifactsStudio}>{webT("artifacts.sidebar.viewAll", { count })}</button></li> : null}
         </ul>
       ) : null}
     </li>

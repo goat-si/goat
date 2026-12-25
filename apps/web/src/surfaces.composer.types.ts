@@ -128,6 +128,8 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly attachments?: ComposerUploads | null | undefined;
   readonly showAttach?: boolean | undefined;
   readonly editorRef?: { readonly current: V1ComposerEditorHandle | null } | undefined;
+  /** Pinned skills this thread offers; drawn while `editorRef` takes them. */
+  readonly pinnedSkills?: ReadonlyArray<import("./composer/pinnedSkills.ts").PinnedSkill> | undefined;
   readonly folderDropRemote?: boolean | undefined;
   readonly workspaceCwd?: string | null | undefined;
   /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
@@ -371,7 +373,7 @@ export type V1ComposerTriggerItem =
   | { readonly id: string; readonly kind: "window"; readonly category: "Apps" | "Windows"; readonly bundleId: string; readonly appName: string; readonly bundlePath?: string | undefined; readonly iconUrl?: string | undefined; readonly windowId: string; readonly windowTitle: string; readonly nested: boolean; readonly running: boolean; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "category"; readonly category: "Categories"; readonly prefix: "@skill:" | "@app:" | "@file:" | "@thread:" | "@tab:"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "cua-notice"; readonly category: "Apps"; readonly reason: string; readonly settingsAction?: string | undefined; readonly label: string; readonly description: string }
-  | { readonly id: string; readonly kind: "skill"; readonly category: "Skills" | "Global & Workspace" | "Antigravity" | "Codex" | "Claude" | "Built-in" | "Other harnesses" | "Global skills" | "Provider skills" | "Built-in skills" | "Recent"; readonly name: string; readonly displayName: string; readonly sourceKind: V1ProviderSkillSourceKind; readonly catalogSource?: V1ComposerSkillSourceKind | undefined; readonly shadowed?: ReadonlyArray<V1ComposerSkillSourceKind> | undefined; readonly zone?: "available" | "other" | undefined; readonly pluginName?: string | undefined; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "skill"; readonly category: "Pinned" | "Skills" | "Global & Workspace" | "Antigravity" | "Codex" | "Claude" | "Built-in" | "Other harnesses" | "Global skills" | "Provider skills" | "Built-in skills" | "Recent"; readonly name: string; readonly displayName: string; readonly sourceKind: V1ProviderSkillSourceKind; readonly catalogSource?: V1ComposerSkillSourceKind | undefined; readonly shadowed?: ReadonlyArray<V1ComposerSkillSourceKind> | undefined; readonly zone?: "available" | "other" | undefined; readonly pluginName?: string | undefined; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "skill-harness-group"; readonly category: "Other harnesses"; readonly harness: V1ComposerSkillSourceKind; readonly count: number; readonly expanded: boolean; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "slash-command"; readonly category: "Commands"; readonly command: "side" | "model" | "fork" | "clear" | "status" | "plan" | "default" | "board" | "secret"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "provider-slash-command"; readonly category: "Commands"; readonly command: V1ProviderSlashCommand; readonly provider: string; readonly label: string; readonly description: string }
@@ -505,6 +507,7 @@ export declare function useV1ComposerTriggers(input: {
   readonly emptyMessage: string;
   readonly errorText?: string | undefined;
   readonly onRetrySearch?: (() => void) | undefined;
+  readonly pinnedSkills: ReadonlyArray<import("./composer/pinnedSkills.ts").PinnedSkill>;
   readonly onTriggerEvent: (event: V1ComposerTriggerEditorEvent) => void;
   readonly onEditorKeyDown: (event: KeyboardEvent) => boolean;
   readonly selectItem: (item: V1ComposerTriggerItem) => void;
