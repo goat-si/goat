@@ -204,6 +204,38 @@ describe("Git dialogs", () => {
     expect(typed()).toEqual(["", ""]);
   });
 
+  it("keeps a typed message when the quick action commits with one the host wrote", async () => {
+    const base = makePort(async () => ({ ...baseGitStatus(), behindCount: 1 }) as GitStatusResult);
+    const run = vi.fn(base.runGitAction);
+    installForgePort({ ...base, runGitAction: run });
+    let generation: ((status: { gitTextGeneration?: boolean }) => void) | undefined;
+    const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }), watchHostStatus: (callback: typeof generation) => { generation = callback; return () => {}; } } as unknown as HostClient;
+    /** The details card opens (again), on a host that writes messages itself or does not. */
+    const card = async (writes: boolean) => {
+      await act(async () => root.render(null));
+      await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="generated" gitCwd="/repo" displayMode="panel" /></V1Boundary></HostProvider>));
+      await flush();
+      await act(async () => generation?.({ gitTextGeneration: writes }));
+    };
+    await card(false);
+    await press(container, "Commit");
+    await type("Commit message", "Typed for later");
+    await press(dialog(), "Cancel");
+    await card(true);
+    await press(container, "Commit");
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]![0]).not.toHaveProperty("commitMessage");
+    await card(false);
+    await press(container, "Commit");
+    expect(field("Commit message")?.value).toBe("Typed for later");
+    // Sent now, so it is used.
+    await press(dialog(), "Commit");
+    expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ commitMessage: "Typed for later" }), expect.anything());
+    await card(false);
+    await press(container, "Commit");
+    expect(field("Commit message")?.value).toBe("");
+  });
+
   it("starts the excluded files fresh when the dialog opens again", async () => {
     const files = ["a.ts", "b.ts"].map((path) => ({ path, insertions: 1, deletions: 0 }));
     const base = makePort(async () => ({ ...baseGitStatus(), behindCount: 1, workingTree: { rootPath: "/repo", files, insertions: 2, deletions: 0 } }));

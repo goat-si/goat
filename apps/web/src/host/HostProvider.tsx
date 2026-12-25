@@ -200,7 +200,7 @@ export function bootRetry(client: HostClient): (() => void) | undefined {
   if (typeof window !== "undefined" && window.goat2Host && !window.goat2Host.onHostEndpointChanged) return undefined;
   return () => {
     client.reconnectNow();
-    void refreshCloudAccountStatus({ silent: true, immediate: true });
+    void refreshCloudAccountStatus({ silent: true, immediate: true, extra: true });
   };
 }
 

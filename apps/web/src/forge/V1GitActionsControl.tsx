@@ -6,9 +6,9 @@ import { GitCommitTextFields, useGitTextGeneration } from "./GitCommitTextFields
 import { PrBasePicker } from "./PrBasePicker";
 import { PrTemplatePicker, type PrTemplateChoice } from "./PrTemplatePicker";
 import { useMachinePrTemplates } from "./useMachinePrTemplates";
-import { buildGitDialogSubmission, type GitActionInput, type PendingDefaultBranchAction } from "./gitDialogSubmission";
+import { buildGitDialogSubmission, sentGitDialogText, type GitActionInput, type PendingDefaultBranchAction } from "./gitDialogSubmission";
 import { gitDialogCopy } from "./gitDialogCopy";
-import { forgetUsedGitDialogText, keepGitDialogText, readGitDialogText } from "./gitDialogText";
+import { keepGitDialogText, readGitDialogText } from "./gitDialogText";
 import { ForkParentNotice } from "./ForkParentNotice";
 import { useMachineRepositoryParent } from "./useMachineRepositoryParent";
 import { PublishRepositoryDialog } from "./deferredPublishRepositoryDialog";
@@ -492,7 +492,7 @@ function LocalGitActionsControl({
           },
         },
       );
-      forgetUsedGitDialogText(client, textScope, input.action);
+      keepGitDialogText(client, textScope, sentGitDialogText(readGitDialogText(client, textScope), input));
       const outcome = resolveGitActionOutcomeCopy(result, shortLabel);
       if (outcome.openPullRequest) onOpenPullRequest?.(outcome.openPullRequest);
       if (isPanel) {

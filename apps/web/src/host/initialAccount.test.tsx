@@ -260,6 +260,54 @@ it("asks again at once and in place on the desktop, without starting the whole w
   } finally { page.close(); }
 });
 
+it("does not count a retry as one of the wait's own attempts, however often the person clicks", async () => {
+  const page = await desktopWindow(() => penDown(), { chosenLocal: false, app: true });
+  try {
+    await page.wait(15_000);
+    for (let click = 0; click < 6; click++) await page.retry();
+    await page.wait(12_000);
+    expect(page.gate()).toBeNull();
+    expect(page.inside()).toBe(false);
+    await page.wait(1_000);
+    expect(page.inside()).toBe(true);
+  } finally { page.close(); }
+});
+
+it("goes on at once when a retry gets the answer, and asks no more", async () => {
+  let up = false;
+  const page = await desktopWindow(() => up ? signedOut() : penDown(), { chosenLocal: false });
+  try {
+    await page.wait(12_000);
+    up = true;
+    await page.retry();
+    expect(page.inside()).toBe(true);
+    const reads = page.reads.length;
+    await page.wait(20_000);
+    expect(page.reads).toHaveLength(reads);
+  } finally { page.close(); }
+});
+
+it.each([
+  ["keeps a person who chose local use inside", true],
+  ["keeps the app closed for a person who never chose it", false],
+])("%s when a sign-in starts while the first read is open", async (_name, chosenLocal) => {
+  const login = { provider: "google", deviceCode: "d", userCode: "U", verificationUri: "https://example.test", intervalSec: 5, expiresAtMs: Date.now() + 600_000 };
+  const page = await desktopWindow((_read, url) => url.endsWith("/status") ? penDown() : Response.json(login), { chosenLocal, app: !chosenLocal });
+  // Behind the app's own sign-in gate nobody who did not choose local use gets in, also after the wait.
+  const inside = () => chosenLocal ? page.inside() : page.pastTheGate();
+  try {
+    await page.wait(1_000);
+    expect(inside()).toBe(chosenLocal);
+    const { beginCloudSignIn } = await import("../auth/cloudAccountClient.ts");
+    await act(async () => { await beginCloudSignIn("google"); });
+    expect(localStorage.getItem(CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY)).toBeNull();
+    for (let second = 0; second < 20; second++) {
+      expect(inside(), second + " s").toBe(chosenLocal);
+      await page.wait(1_000);
+    }
+  } finally { page.close(); }
+});
+
 it("retries against the port and token of a host that was started again", async () => {
   const page = await desktopWindow(() => penDown(), { chosenLocal: false });
   try {

@@ -483,6 +483,20 @@ describe("while nobody has said whose account it is", () => {
     expect(notice(app)).not.toBeNull();
   });
 
+  it("opens at the same time however often the person tries again on the boot screen", async () => {
+    const { app } = await unanswered();
+    const click = () => act(async () => { app.container.querySelector<HTMLButtonElement>("[data-boot-retry]")!.click(); });
+    await app.pass(14_000);
+    await click();
+    await click();
+    await app.pass(5_000);
+    await click();
+    await app.pass(7_000);
+    expect(app.field()).toBeNull();
+    await app.pass(2_000);
+    expect(app.field()?.value).toBe("");
+  });
+
   it("puts the earlier draft and what was typed since together, and sends the kept message, once the same account answers", async () => {
     const { app, m, sent } = await unanswered();
     await app.pass(60_000);

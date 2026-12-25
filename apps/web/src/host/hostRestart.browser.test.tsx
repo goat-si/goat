@@ -13,7 +13,7 @@ import { preloadWorkspaceRoute } from "../app/workspaceRoutes.tsx";
 import { __resetCloudAccountStoreForTests, refreshCloudAccountStatus, skipCloudAuthGateLocally } from "../auth/cloudAccountClient.ts";
 import { flushDraftPersistence } from "../composerDraftIdb.ts";
 import { __releaseComposerAttachmentDraftsForTests } from "../composerAttachmentDrafts.ts";
-import { __resetComposerDraftStoreForTests, composerDraftKeyForThread, composerDraftLoading, getComposerDraft, setComposerDraft, setComposerDraftText, useComposerDraft } from "../composer/composerDraftStore.ts";
+import { __resetComposerDraftStoreForTests, composerDraftKeyForThread, composerDraftLoading, flushComposerDraftPersistence, getComposerDraft, setComposerDraft, setComposerDraftText, useComposerDraft } from "../composer/composerDraftStore.ts";
 import { dockKeys, keepDock, keptDock, resetKeptRequestDocksForTests } from "../dock/keptDocks.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { UiStore, type UiState } from "../ui-state/uiState.ts";
@@ -33,6 +33,8 @@ beforeEach(() => {
   __resetCloudAccountStoreForTests({ fetchImpl: host.accountFetch });
 });
 afterEach(async () => {
+  // First, so a failed test never leaves the disk broken for its own cleanup or the next test.
+  vi.restoreAllMocks();
   await close();
   delete window.goat2Host;
   vi.unstubAllGlobals();
@@ -306,7 +308,9 @@ it("puts back a long message set aside for a question answered elsewhere, never 
   await expect.poll(() => shown.disabled).toBe(false);
   expect(await send()).toBe(true);
   input("written while the disk failed");
-  await expect.poll(() => localStorage.getItem(STORED)).toContain("written while the disk failed");
+  // What the page writes when it goes, now: the write by itself waits for a quiet moment.
+  flushComposerDraftPersistence();
+  expect(localStorage.getItem(STORED)).toContain("written while the disk failed");
   expect(spilled()).toBe(1);
   get.mockRestore();
   reopen();

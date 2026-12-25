@@ -8,7 +8,7 @@ import { visibleInterval } from "../lib/visibleInterval.ts";
 import { BootScreen } from "../shell/BootScreen.tsx";
 import { desktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { hostAccountAnswered } from "./hostIdentity.ts";
-import { useClient, useHostContext, useHostSelector } from "./HostProvider.tsx";
+import { bootRetry, useClient, useHostContext, useHostSelector } from "./HostProvider.tsx";
 
 /** The account store stops asking after about 28 seconds. Pen can take longer, or come back much later. */
 const ASK_AGAIN_MS = 10_000;
@@ -21,12 +21,8 @@ export function OwnerPending({ children, offline }: { readonly children: ReactNo
   if (!pending) return children;
   // A host that is down for good has its own diagnostic.
   if (closed && offline && desktopHostEndpoint()?.status === "down") return offline;
-  // In place: a reload would lose the messages that wait in this window (ownerHandover.ts).
-  const retry = () => {
-    client.reconnectNow();
-    void refreshCloudAccountStatus();
-  };
-  return <BootScreen phase="starting" retry={retry}><p className="goat-boot-text">{t("app.boot.checkingAccount")}</p></BootScreen>;
+  // Tries again in place: a reload would lose the messages that wait in this window (ownerHandover.ts).
+  return <BootScreen phase="starting" retry={bootRetry(client)}><p className="goat-boot-text">{t("app.boot.checkingAccount")}</p></BootScreen>;
 }
 
 /** Keeps asking whose account it is while a desktop window has no answer, so what waits for one does not wait forever. */

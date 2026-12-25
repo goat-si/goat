@@ -1,5 +1,6 @@
 import type { GitStackedAction } from "@goat2/contracts-rs";
 import type { DefaultBranchConfirmableAction, GitDialogAction } from "./gitActions.logic";
+import type { GitDialogText } from "./gitDialogText";
 import type { PrTemplateChoice } from "./PrTemplatePicker";
 
 export interface GitActionInput {
@@ -56,5 +57,15 @@ export function buildGitDialogSubmission(input: {
     ...(createsPr && input.template ? { prTemplatePath: input.template.path } : {}),
     ...(createsPr && input.targetParent ? { prTargetParent: true } : {}),
     ...(createsPr && sendBody ? { prBody: input.body } : {}),
+  };
+}
+
+/** The kept parts an action has used: those that were really sent. Text the host wrote itself, or typed since, uses none. */
+export function sentGitDialogText(kept: GitDialogText, sent: GitActionInput): Partial<GitDialogText> {
+  const used = (typed: string, went: string | undefined) => went !== undefined && typed.trim() === went.trim();
+  return {
+    ...(used(kept.message, sent.commitMessage) ? { message: "" } : {}),
+    ...(used(kept.title, sent.prTitle) ? { title: "" } : {}),
+    ...(used(kept.body, sent.prBody) ? { body: "" } : {}),
   };
 }

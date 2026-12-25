@@ -48,7 +48,7 @@ export {
   type CloudAccountStatusPayload, type CloudAccountStoreSnapshot, type CloudAuthProvider, type CloudEarlyAccessInfo,
   type CloudLoginStartPayload, type CloudProviderAvailability, type CloudRedeemPayload,
 } from "./cloudAccountCodec.ts";
-import { initialReadAnswered, initialReadPending, initialReadStarted, resetInitialRead } from "./initialAccountRead.ts";
+import { initialReadAnswered, initialReadEntered, initialReadPending, initialReadStarted, resetInitialRead } from "./initialAccountRead.ts";
 import { readSkippedLocalFlag, writeSkippedLocalFlag } from "./cloudAuthGateSkipFlag.ts";
 import { webT } from "../i18n/index.ts";
 
@@ -282,6 +282,7 @@ export function acknowledgeCloudMeshJoinCompleted(): void {
 export async function refreshCloudAccountStatus(opts?: {
   readonly silent?: boolean;
   readonly immediate?: boolean;
+  readonly extra?: boolean; // a person's click: a question beside the first read's schedule, which keeps its attempts and end
 }): Promise<CloudAccountStatusPayload | null> {
   if (state.fakeMode !== null) return state.data;
   const config = activeConfig();
@@ -291,7 +292,7 @@ export async function refreshCloudAccountStatus(opts?: {
   const read = ++statusRead;
   hydratedForKey = key;
   statusRefreshInFlight = key;
-  clearPenRetryTimer();
+  if (!opts?.extra) clearPenRetryTimer();
   initialReadStarted(key, notifyListeners);
   const epoch = accountEpoch;
   const prevAuth = state.data?.authenticated ?? null;
@@ -309,7 +310,7 @@ export async function refreshCloudAccountStatus(opts?: {
     const data = await fetchCloudAccountStatus(config, activeFetch());
     const current = activeConfig();
     if (read !== statusRead || epoch !== accountEpoch || !current || configKey(current) !== key) return state.data;
-    penRetryAttempts = 0;
+    clearPenRetryTimer(); penRetryAttempts = 0;
     const authChanged = prevAuth !== data.authenticated || prevAcctId !== (data.account?.accountId ?? null);
     // A new browser flow can start while Pen still reports the last attempt's waiting or
     // expired join. Only a new join or the device-bound completion can finish this retry.
@@ -369,13 +370,12 @@ export async function refreshCloudAccountStatus(opts?: {
         nowMs: Date.now(),
       });
     }
-    if (authChanged) {
-      refreshActiveMachineIdentity();
-    }
+    if (authChanged) refreshActiveMachineIdentity();
     return data;
   } catch (err) {
     if (read !== statusRead || epoch !== accountEpoch) return state.data;
     if (err instanceof AccountHttpError && (err.status === 401 || err.status === 403) && !tokenMayBeOutdated(config.baseUrl, config.token)) confirmHostAccount(config, null);
+    if (penRetryTimer !== null) return state.data; // an extra question: the schedule goes on
     if (err instanceof AccountHttpError && err.status === 404) {
       // Host does not expose /api/account/status: keep local-only flow unblocked (including silent retries after initial 503).
       if (state.data === null && (!opts?.silent || state.phase === "loading")) {
@@ -616,6 +616,7 @@ export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<Acc
     // Cancelled or signed out while the host was starting it: the user no longer wants this sign-in.
     if (epoch !== accountEpoch) return;
     accountEpoch += 1;
+    if (state.skippedLocal) initialReadEntered(configKey(config));
     writeSkippedLocalFlag(false);
     accountSwitch = fromAccountId !== null ? { deviceCode: login.deviceCode, fromAccountId } : null;
     emit({
