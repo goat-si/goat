@@ -48,6 +48,7 @@ export {
   type CloudAccountStatusPayload, type CloudAccountStoreSnapshot, type CloudAuthProvider, type CloudEarlyAccessInfo,
   type CloudLoginStartPayload, type CloudProviderAvailability, type CloudRedeemPayload,
 } from "./cloudAccountCodec.ts";
+import { initialReadAnswered, initialReadPending, initialReadStarted, resetInitialRead } from "./initialAccountRead.ts";
 import { readSkippedLocalFlag, writeSkippedLocalFlag } from "./cloudAuthGateSkipFlag.ts";
 import { webT } from "../i18n/index.ts";
 
@@ -73,7 +74,6 @@ function makeInitialSnapshot(): CloudAccountStoreSnapshot {
 let state: CloudAccountStoreSnapshot = makeInitialSnapshot();
 const listeners = new Set<() => void>();
 let hydratedForKey: string | null = null;
-let settledForKey: string | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let statusPollTimer: ReturnType<typeof setInterval> | null = null;
 let stopMeshJoinPoll: (() => void) | null = null;
@@ -112,6 +112,10 @@ function emit(next: CloudAccountStoreSnapshot): void {
   const previous = state;
   state = next;
   syncHostAccount(previous, next, activeConfig);
+  notifyListeners();
+}
+
+function notifyListeners(): void {
   for (const listener of listeners) listener();
 }
 
@@ -288,6 +292,7 @@ export async function refreshCloudAccountStatus(opts?: {
   hydratedForKey = key;
   statusRefreshInFlight = key;
   clearPenRetryTimer();
+  initialReadStarted(key, notifyListeners);
   const epoch = accountEpoch;
   const prevAuth = state.data?.authenticated ?? null;
   const prevAcctId = state.data?.account?.accountId ?? null;
@@ -407,10 +412,7 @@ export async function refreshCloudAccountStatus(opts?: {
   } finally {
     if (read === statusRead) {
       statusRefreshInFlight = null;
-      if (settledForKey !== key && penRetryTimer === null) {
-        settledForKey = key;
-        for (const listener of listeners) listener();
-      }
+      if (initialReadAnswered(key, penRetryTimer === null)) notifyListeners();
     }
   }
 }
@@ -936,11 +938,11 @@ export function useCloudAccountStore<T>(first: ((snapshot: CloudAccountStoreSnap
   return useSelectedSnapshot(CLOUD_ACCOUNT_STORE, select, typeof first === "function" ? enabled : first);
 }
 
-/** A route must not start editing under a temporary owner while the first account read is outstanding. */
+/** A route must not start editing under a temporary owner while the first account read is outstanding (initialAccountRead.ts). */
 export function useInitialAccountPending(): boolean {
   return useCloudAccountStore(() => {
     const config = activeConfig();
-    return config === null ? settledForKey === null : settledForKey !== configKey(config);
+    return initialReadPending(config && configKey(config), state.skippedLocal === true);
   });
 }
 
@@ -987,7 +989,7 @@ export function __resetCloudAccountStoreForTests(opts?: {
   stopLoginTimers();
   detachStoreWatchers();
   hydratedForKey = null;
-  settledForKey = null;
+  resetInitialRead();
   penRetryAttempts = 0;
   lastBackgroundRefreshAt = 0;
   testConfigOverride = opts?.config;
