@@ -383,3 +383,6 @@ pub const MEMORY_DREAM_MAX_ENTRIES_PER_RUN: usize = 200;
 pub const WIDGET_STREAM_MAX_BYTES: usize = 256 * 1024;
 /// Maximum JSON byte budget for widget state persistence (`goat/state-write`).
 pub const WIDGET_STATE_MAX_BYTES: usize = 16 * 1024;
+
+/// Most threads one mark_read_many marks. A client splits a longer list.
+pub const MARK_READ_MANY_MAX: usize = 500;

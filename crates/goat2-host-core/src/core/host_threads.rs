@@ -312,10 +312,41 @@ impl Host {
         true
     }
 
+    /// [Host::publish_refreshed] for many threads as one update. Publish locks are only tried here: a
+    /// thread move holds one while it waits for another. A busy thread follows alone, once all are free.
+    pub fn publish_refreshed_many(&self, ids: &[ThreadId]) {
+        for card in ids.iter().filter_map(|id| self.inner.store.card(id)) {
+            let _ = crate::bot::attention::serve(self, card);
+        }
+        let orders: Vec<_> = ids.iter().map(|id| self.publish_order(id)).collect();
+        let (mut held, mut busy, mut cards) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, order) in ids.iter().zip(&orders) {
+            let Ok(guard) = order.try_lock() else {
+                busy.push(id);
+                continue;
+            };
+            held.push(guard);
+            if let Some(card) = self.inner.store.card(id) {
+                // From memory only: a log scan never runs under the locks.
+                match crate::bot::attention::serve_snapshot(self, card) {
+                    (card, false) => cards.push(Arc::new(self.with_fence(card))),
+                    (_, true) => busy.push(id),
+                }
+            }
+        }
+        if let Some(update) = CardUpdate::refreshed(cards) {
+            let _ = self.inner.cards_tx.send(update);
+        }
+        drop(held);
+        for id in busy {
+            self.publish_refreshed(id);
+        }
+    }
+
     /// Re-publish a thread's card after its PR links or watch state changed (without advancing
     /// `cardSeq`), marking read-refresh state so resuming subscribers see the updated card.
     pub fn refresh_pr_card(&self, id: &ThreadId) {
-        self.note_read_refreshed(id);
+        self.note_read_refreshed(std::slice::from_ref(id));
         self.publish_refreshed(id);
     }
 

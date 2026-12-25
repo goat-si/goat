@@ -14,13 +14,22 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
     }
 
     func noteReads(threadIDs: [String], sequences: [String: UInt64], targets: [String: ThreadReadTarget]) -> [ThreadReadRequest] {
-        threadIDs.map { id in
+        var requests: [ThreadReadRequest] = [], batched: [NotedThreadRead] = []
+        for id in threadIDs {
             let noted = Result { try noteThreadRead(threadID: id, shown: sequences[id] ?? 0, held: targets[id]) }
-            return ThreadReadRequest(threadIDs: [id]) { [weak self] visitedAt in
+            if case .success(let target?) = noted {
+                let read = NotedThreadRead(threadID: id, target: target)
+                if takesReadBatches(read) {
+                    batched.append(read)
+                    continue
+                }
+            }
+            requests.append(ThreadReadRequest(threadIDs: [id]) { [weak self] visitedAt in
                 guard let self, let target = try noted.get() else { return }
                 try await self.sendThreadRead(target, visitedAt: visitedAt)
-            }
+            })
         }
+        return requests + readBatches(batched)
     }
 
     func noteGroupReads(_ plan: ThreadGroupReadPlan) -> [ThreadReadRequest] {
@@ -131,7 +140,7 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
 
     // MARK: - Sending
 
-    private func sendThreadRead(_ target: ThreadReadTarget, visitedAt: Date?) async throws {
+    func sendThreadRead(_ target: ThreadReadTarget, visitedAt: Date?) async throws {
         var params: [String: Any] = ["threadId": target.rawThreadID, "seq": target.sequence]
         if let machine = target.machine { params["machine"] = ["nodeId": machine.nodeID, "name": machine.name] }
         try await sendRead(
@@ -143,7 +152,7 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
     }
 
     /// A thread with newer activity than the person saw stays unread.
-    private func noteAcceptedRead(_ target: ThreadReadTarget, visitedAt: Date?) {
+    func noteAcceptedRead(_ target: ThreadReadTarget, visitedAt: Date?) {
         guard newestSequence(ofScopedID: target.scopedID) <= target.sequence else { return }
         let visitedMs = visitedAt.map { Int64($0.timeIntervalSince1970 * 1000.0) } ?? target.hostTimeMs
             ?? Int64(Date().timeIntervalSince1970 * 1000.0)
@@ -152,8 +161,9 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
 
     /// Joins calls with the same key and briefly backs off on transient Pen outbound queue backpressure, so rapid
     /// focus/Priority actions never flood the queue. A refusal of the host is never sent again.
+    /// `keepsReason` throws a refusal as `LiveStructuredRPCError`.
     @discardableResult
-    private func sendRead(environmentID: String, method: String, paramsJSON: String, key: String) async throws -> String? {
+    func sendRead(environmentID: String, method: String, paramsJSON: String, key: String, keepsReason: Bool = false) async throws -> String? {
         let task: Task<String?, any Error> = lock.withLock {
             if let existing = inFlightMarkReadTasks[key] { return existing }
             let retryDelays = markReadBackpressureRetryDelaysNs
@@ -163,8 +173,14 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
                 var attempt = 0
                 while true {
                     do {
+                        let requestID = UUID().uuidString
+                        if keepsReason {
+                            return try await self.performCanonicalRPCWithStructuredError(
+                                environmentID: environmentID, method: method, paramsJSON: paramsJSON, clientRequestID: requestID
+                            )
+                        }
                         return try await self.performCanonicalRPC(
-                            environmentID: environmentID, method: method, paramsJSON: paramsJSON, clientRequestID: UUID().uuidString
+                            environmentID: environmentID, method: method, paramsJSON: paramsJSON, clientRequestID: requestID
                         )
                     } catch {
                         guard GoatCoreError.isTransportBackpressure(error) else { throw error }

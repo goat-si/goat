@@ -26,6 +26,9 @@ const HOST_RUNNING: &str = "GOAT 2 is running on this data folder: quit it and r
 pub async fn execute_doctor(data_dir: &Path, command: &DoctorCommand) -> CliOutcome {
     match command {
         DoctorCommand::Check => super::doctor_check::execute(data_dir).await,
+        DoctorCommand::Audit { audit, cwd } => {
+            super::doctor_check::audits::execute(data_dir, *audit, cwd.as_deref()).await
+        }
         DoctorCommand::ReindexThreads => {
             let dir = data_dir.to_path_buf();
             tokio::task::spawn_blocking(move || reindex_threads(&dir))

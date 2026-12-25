@@ -58,7 +58,7 @@ fn persist_and_republish(
             }
         }
         if changed {
-            host.note_read_refreshed(&card.id);
+            host.note_read_refreshed(std::slice::from_ref(&card.id));
             host.publish_refreshed(&card.id);
         }
     }

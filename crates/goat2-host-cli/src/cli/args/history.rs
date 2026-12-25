@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use super::*;
 
-const DOCTOR_USAGE: &str = "usage: goat2 doctor | goat2 doctor --reindex-threads | goat2 doctor --storage [--dry-run] [--days <n>]";
+const DOCTOR_USAGE: &str = "usage: goat2 doctor | goat2 doctor prompt-audit [--cwd <path>] | goat2 doctor hook-footprint [--cwd <path>] | goat2 doctor --reindex-threads | goat2 doctor --storage [--dry-run] [--days <n>]";
 const IMPORT_USAGE: &str = "usage: goat2 import goat1 [--from <dir>] [--dry-run]";
 
 pub(super) fn parse_doctor(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
@@ -13,9 +13,27 @@ pub(super) fn parse_doctor(args: &[String], json: bool) -> Result<CliCommand, Pa
         [flag] if flag == "--reindex-threads" => {
             Ok(CliCommand::Doctor(DoctorCommand::ReindexThreads))
         }
+        [name, rest @ ..] if name == "prompt-audit" => audit(DoctorAudit::Prompt, rest, json),
+        [name, rest @ ..] if name == "hook-footprint" => audit(DoctorAudit::Hooks, rest, json),
         _ if args.iter().any(|a| a == "--storage") => parse_doctor_storage(args, json),
         _ => Err(ParseError::new("invalid_arguments", DOCTOR_USAGE, json)),
     }
+}
+
+fn audit(audit: DoctorAudit, args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let cwd = match args {
+        [] => None,
+        [flag, path] if flag == "--cwd" => Some(path.as_str()),
+        [one] => Some(one.strip_prefix("--cwd=").unwrap_or_default()),
+        _ => Some(""),
+    };
+    if cwd.is_some_and(|path| path.trim().is_empty()) {
+        return Err(ParseError::new("invalid_arguments", DOCTOR_USAGE, json));
+    }
+    Ok(CliCommand::Doctor(DoctorCommand::Audit {
+        audit,
+        cwd: cwd.map(PathBuf::from),
+    }))
 }
 
 /// `goat2 doctor --storage [--dry-run] [--days <n>]`, flags in any order, each at most once.
