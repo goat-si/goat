@@ -40,7 +40,7 @@
   "settings.developer.notReported": "Нет данных",
   "settings.developer.offForNewThreads": "Выключен для новых тредов",
   "settings.developer.outboxQueue": "Очередь исходящих",
-  "settings.developer.penRuns": "Подключения этого компьютера работают через {program}.",
+  "settings.developer.penRuns": "Подключения этой машины работают через {program}.",
   "settings.developer.penTitle": "Pen",
   "settings.developer.projects": "Проекты",
   "settings.developer.providerTotals": "Включено: {enabled} из {total}",

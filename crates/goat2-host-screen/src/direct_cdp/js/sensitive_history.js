@@ -4,7 +4,7 @@
   var KEY = "__goat2_sensitive_history__";
   if (globalThis[KEY]) return;
   var MAX_VALUES = 1024, MAX_CHARS = 1048576, MAX_FIELDS = 500;
-  var LOOK_MS = 100, FULL_MS = 1000, FULL_COST_FACTOR = 50;
+  var LOOK_MS = 100, FULL_MS = 1000, FULL_COST_FACTOR = 50, MAX_GAPS = 64;
   var values = new Set(), chars = 0, complete = true;
   // Full reads take from an allowance that grows with this share of the time, up to this much. A
   // change is read while any is left.
@@ -16,7 +16,8 @@
     var found = proto && Object.getOwnPropertyDescriptor(proto, "value");
     return found && found.get;
   });
-  var lists = [document.getElementsByTagName("input"), document.getElementsByTagName("textarea")];
+  // The document being watched, when it was last seen to be the current one, and the times nobody watched.
+  var watched = null, watchedAt = 0, lists = [], gaps = [];
 
   function add(value) {
     if (values.has(value)) return;
@@ -24,13 +25,56 @@
     values.add(value);
     chars += value.length;
   }
-  // A frame that is removed takes its history along, so the readable page around it keeps a copy.
-  function share(value) {
-    add(value);
+  // A frame that is removed takes its history along, so the readable page around it keeps a copy of
+  // everything: the values, the times that are not covered, and that a read was not complete.
+  function above(tell) {
     try {
       var up = window.parent !== window && window.parent[KEY];
-      if (up) up.share(value);
+      if (up) tell(up);
     } catch (_) {}
+  }
+  function share(value) {
+    add(value);
+    above(function (up) { up.share(value); });
+  }
+  function fail() {
+    complete = false;
+    above(function (up) { up.fail(); });
+  }
+  // What was logged in [from, to) may hold a value nobody saw. From 0, and when there are too many gaps
+  // to keep, that is everything before to. When the clock was set back, no time can be told.
+  function skip(from, to) {
+    if (from >= to) { fail(); return; }
+    if (from > 0 && gaps.length < MAX_GAPS) gaps.push([from, to]);
+    else { gaps = []; coveredFrom = Math.max(coveredFrom, to); }
+    above(function (up) { up.skip(from, to); });
+  }
+  function watch() {
+    watched = document;
+    lists = [document.getElementsByTagName("input"), document.getElementsByTagName("textarea")];
+    // Runs before the next inline script, so a value from the markup is seen before a script clears it.
+    new MutationObserver(look).observe(document, { subtree: true, childList: true });
+  }
+  // A frame keeps its window, and this script with it, when its first empty document makes way for one of
+  // the same origin. The script does not start again there, so it moves on to the new document itself.
+  function follow(atOnce) {
+    if (document !== watched) {
+      // Right after the switch a document without any element has not held a value yet: nobody missed
+      // anything. Later it may have been emptied.
+      var begun = !atOnce || Boolean(document.documentElement);
+      watch();
+      countedAt = performance.now();
+      readAll();
+      if (begun) {
+        // A line from the millisecond of this read may be older than the read, so the gap ends with the
+        // next one. Waiting for it (bounded) keeps what the page logs right after this out of the gap.
+        var now = Date.now();
+        for (var i = 0; i < 100000 && Date.now() === now; i += 1);
+        skip(watchedAt, now + 1);
+      }
+      lookOften();
+    }
+    watchedAt = Date.now();
   }
   function fieldsChanged() {
     var changed = false;
@@ -50,14 +94,14 @@
     try {
       var found = sweep();
       found.values.forEach(share);
-      if (!found.complete) complete = false;
-    } catch (_) { complete = false; }
+      if (!found.complete) fail();
+    } catch (_) { fail(); }
     fullAt = performance.now();
     cost = fullAt - start;
     allowance = Math.min(BURST_MS, allowance + (fullAt - countedAt) * CHANGE_SHARE) - cost;
     countedAt = fullAt;
     // A change went unread before this: what was logged until now may hold a value nobody saw.
-    if (missed) { missed = false; coveredFrom = Date.now(); }
+    if (missed) { missed = false; skip(0, Date.now() + 1); }
   }
   function readChange() {
     if (allowance + (performance.now() - countedAt) * CHANGE_SHARE > 0) readAll();
@@ -66,8 +110,14 @@
   // Plain fields are compared on every look. Shadow roots, frames and editable elements are only seen
   // by the full read, which runs at most 1/50 of the time without a change.
   function look() {
+    follow();
     if (fieldsChanged()) readChange();
     else if (performance.now() - fullAt >= Math.max(FULL_MS, cost * FULL_COST_FACTOR)) readAll();
+  }
+  var looking = 0;
+  function lookOften() {
+    clearInterval(looking);
+    looking = setInterval(look, LOOK_MS);
   }
   // Whether the field an event comes from has another value now. The lists hold neither the fields in
   // shadow roots nor editable elements.
@@ -85,19 +135,31 @@
     return true;
   }
   function onEvent(event) {
-    if (targetChanged(event.composedPath()[0])) readChange();
+    follow();
+    // The last time the fields of a frame that is removed can be read.
+    if (event.type === "pagehide") readAll();
+    else if (targetChanged(event.composedPath()[0])) readChange();
     else look();
   }
-  ["input", "change", "focusin", "focusout", "keydown", "pointerdown", "click", "submit", "pagehide"].forEach(function (type) {
+  ["input", "change", "focusin", "focusout", "keydown", "pointerdown", "click", "submit", "pagehide", "readystatechange"].forEach(function (type) {
     window.addEventListener(type, onEvent, { capture: true, passive: true });
   });
+  // The next document is there right after this event, and still without any field. The timer is the first
+  // to see it: a look of the interval could come before it, and cannot tell that it is that early. In a
+  // page that cancels the timer the gap lasts, and the interval rests, until the next event or read.
+  window.addEventListener("pagehide", function () {
+    clearInterval(looking);
+    setTimeout(function () { follow(true); look(); lookOften(); }, 0);
+  }, { capture: true });
   document.addEventListener("DOMContentLoaded", look, { once: true });
-  // Runs before the next inline script, so a value from the markup is seen before a script clears it.
-  new MutationObserver(look).observe(document, { subtree: true, childList: true });
-  setInterval(look, LOOK_MS);
+  watch();
+  watchedAt = Date.now();
+  lookOften();
   globalThis[KEY] = {
     share: share,
-    read: function () { readAll(); return { values: Array.from(values), complete: complete, at: coveredFrom }; }
+    skip: skip,
+    fail: fail,
+    read: function () { follow(); readAll(); return { values: Array.from(values), complete: complete, at: coveredFrom, gaps: gaps }; }
   };
   look();
 })

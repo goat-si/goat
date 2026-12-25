@@ -1209,23 +1209,23 @@ function NewKeybindingSettingsRow(props: NewKeybindingProps) {
           <NewKeybindingWhen draft={draft} variables={variables} />
         </span>
       }
-      control={
-        <div className="flex flex-wrap items-center gap-2">
-          <NewKeybindingCommandSelect
-            draft={draft}
-            commandOptions={commandOptions}
-            allRows={allRows}
-            className="w-56"
-          />
-          <KeybindingConflictWarning labels={draft.conflictLabels} />
-          <NewKeybindingKeyInput draft={draft} className="w-44" />
-          <Button size="sm" disabled={isSaving || !draft.canSave} onClick={draft.save}>
-            {isSaving ? gt("Saving") : gt("Save")}
-          </Button>
-          <NewKeybindingCancelIcon isSaving={isSaving} onCancel={onCancel} />
-        </div>
-      }
-    />
+    >
+      {/* Below the title: beside it, these controls left the title a column of two or three letters. */}
+      <div className="flex flex-wrap items-center gap-2 pt-3 pb-2">
+        <NewKeybindingCommandSelect
+          draft={draft}
+          commandOptions={commandOptions}
+          allRows={allRows}
+          className="w-56"
+        />
+        <KeybindingConflictWarning labels={draft.conflictLabels} />
+        <NewKeybindingKeyInput draft={draft} className="w-44" />
+        <Button size="sm" disabled={isSaving || !draft.canSave} onClick={draft.save}>
+          {isSaving ? gt("Saving") : gt("Save")}
+        </Button>
+        <NewKeybindingCancelIcon isSaving={isSaving} onCancel={onCancel} />
+      </div>
+    </SettingsRow>
   );
 }
 

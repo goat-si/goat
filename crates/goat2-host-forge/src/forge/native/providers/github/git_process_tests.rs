@@ -27,6 +27,7 @@ async fn every_git_child_is_fenced_and_an_invalidated_credential_starts_none() {
     let cx = context().with_fence(fence);
     let git = cx
         .credentialed_git("https://github.com/acme/web.git")
+        .await
         .expect("git");
     git.run(&["init", "--quiet"], false)
         .await
@@ -74,6 +75,7 @@ async fn dropping_a_running_step_ends_git_and_every_descendant() {
     let cx = context();
     let mut git = cx
         .credentialed_git("https://github.com/acme/web.git")
+        .await
         .expect("git");
     git.config.push((
         "alias.goat-hang".to_owned(),
@@ -119,6 +121,7 @@ async fn a_step_that_exits_on_its_own_ends_its_background_descendants() {
     let cx = context();
     let mut git = cx
         .credentialed_git("https://github.com/acme/web.git")
+        .await
         .expect("git");
     git.config.push((
         "alias.goat-detach".to_owned(),
@@ -148,14 +151,15 @@ async fn a_step_that_exits_on_its_own_ends_its_background_descendants() {
     }
 }
 
-#[test]
-fn credentialed_git_ignores_external_config_and_disables_execution() {
+#[tokio::test]
+async fn credentialed_git_ignores_external_config_and_disables_execution() {
     let git = context()
         .credentialed_git("https://github.com/acme/web.git")
+        .await
         .unwrap();
-    let command = git.command(&["status"]);
+    let mut command = std::process::Command::new("git");
+    git.configure(&mut command, &["status"]);
     let env: std::collections::HashMap<_, _> = command
-        .as_std()
         .get_envs()
         .map(|(k, v)| {
             (
@@ -203,12 +207,14 @@ async fn credentialed_git_does_not_read_home_url_rewrites() {
     .unwrap();
     let git = context()
         .credentialed_git("https://github.com/acme/web.git")
+        .await
         .unwrap();
-    let mut command = git.command(&["config", "--get-regexp", "^url\\."]);
+    let mut command = std::process::Command::new("git");
+    git.configure(&mut command, &["config", "--get-regexp", "^url\\."]);
     command
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path());
-    let output = command.output().await.unwrap();
+    let output = goat2_engine_api::spawn_guard::spawn_locked(|| command.output()).unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
 }

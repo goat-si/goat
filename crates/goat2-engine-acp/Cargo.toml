@@ -37,6 +37,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 libc = "0.2"
 
 [dev-dependencies]
+# A Vault fence with fixed answers (vault_fence::FixedFence).
+goat2-engine-api = { path = "../goat2-engine-api", features = ["test-support"] }
 # Paused clock for TTL and reservation tests (Effect TestClock in v1).
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"

@@ -4,7 +4,7 @@
   "deviceAuth.apple": "iPhone · iPad",
   "deviceAuth.close": "닫기",
   "deviceAuth.code": "6자리 페어링 코드",
-  "deviceAuth.confirmWifiOff": "Wi-Fi 페어링을 끄시겠습니까? 기기 연결이 끊길 수 있습니다.",
+  "deviceAuth.confirmWifiOff": "Wi-Fi 페어링을 끌까요? 기기 연결이 끊길 수 있어요.",
   "deviceAuth.connect": "연결",
   "deviceAuth.connectAddress": "연결 주소 (IP:포트)",
   "deviceAuth.connectFailed": "연결에 실패했어요. 주소를 확인하고 다시 시도하세요.",

@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_engine_api::spawn_guard::ProcessTree;
+use goat2_engine_api::vault_fence;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
@@ -64,6 +65,8 @@ pub struct Launch {
     /// Memory limit placement (PERF-P1-07): agent sessions ask for their own scope, processes of
     /// a session for its scope; everything else stays where the host is (the default).
     pub memory_limit: goat2_engine_api::agent_memory_limit::MemoryLimit,
+    /// How it starts while a Vault fence is installed ([crate::fence::kind]).
+    pub fence: vault_fence::ProgramFence,
 }
 
 impl Launch {
@@ -80,6 +83,7 @@ impl Launch {
             memory_limit: Default::default(),
             detached_marker: None,
             registry: None,
+            fence: Default::default(),
         }
     }
 
@@ -193,7 +197,22 @@ pub struct ChildProcess {
 
 impl ChildProcess {
     /// Start the child with piped stdio in a new process group, `nice` lower than the host.
+    pub async fn start(launch: &Launch) -> io::Result<Self> {
+        Self::spawn_prepared(Self::prepare(launch).await?, launch)
+    }
+
+    /// The first half of [Self::start]. It may wait for the host while a Vault fence is installed.
+    pub(crate) async fn prepare(launch: &Launch) -> io::Result<Command> {
+        vault_fence::open_program(&launch.fence, Self::command(launch)?).await
+    }
+
+    /// [Self::start] for a caller that cannot wait. Refused while a Vault fence is installed.
     pub fn spawn(launch: &Launch) -> io::Result<Self> {
+        vault_fence::refuse_unasked()?;
+        Self::spawn_prepared(Self::command(launch)?, launch)
+    }
+
+    fn command(launch: &Launch) -> io::Result<Command> {
         goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;
         let (program, prefix) = command_parts(
             &launch.program,
@@ -211,13 +230,7 @@ impl ChildProcess {
         );
         let mut command = Command::new(&program);
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
-        command
-            .args(prefix)
-            .args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        command.args(prefix).args(&args);
         if let Some(cwd) = &launch.cwd {
             command.current_dir(cwd);
         }
@@ -260,12 +273,24 @@ impl ChildProcess {
         if let Some(marker) = marker {
             command.env(CLAUDE_CLI_MARKER_ENV, marker);
         }
+        goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
+        Ok(command)
+    }
+
+    /// The second half of [Self::start]. Nothing waits here.
+    pub(crate) fn spawn_prepared(mut command: Command, launch: &Launch) -> io::Result<Self> {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        let marker = launch.detached_marker.as_deref().filter(|m| !m.is_empty());
         #[cfg(unix)]
         let launch_record = marker.map(|marker| orphans::LaunchRecord {
             marker: marker.to_owned(),
             registry: launch.registry.clone(),
         });
-        goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
         #[cfg(unix)]
         command.process_group(0);
         let (mut child, tree) = ProcessTree::spawn(&mut command, spawn_retrying_text_busy)?;

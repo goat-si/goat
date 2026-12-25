@@ -264,6 +264,7 @@ pub(super) fn search(
         pages.push(ProjectCardPage {
             project_id: None,
             parent_thread_id: None,
+            group_key: None,
             node_id: None,
             before: next_before,
             remaining,
@@ -395,6 +396,7 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
     let pages = vec![ProjectCardPage {
         project_id: None,
         parent_thread_id: None,
+        group_key: None,
         node_id,
         before: next_before,
         total_count,

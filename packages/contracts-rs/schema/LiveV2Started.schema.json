@@ -193,6 +193,10 @@
       "minimum": 0,
       "type": "integer"
     },
+    "linkedChatsAllowed": {
+      "description": "As in [crate::LiveVoiceSessionStartResponse]. Only a page on this machine gets it: phones\nrefuse a field they do not know, and quote no chats.",
+      "type": "boolean"
+    },
     "media": {
       "$ref": "#/$defs/LiveV2Media"
     },

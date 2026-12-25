@@ -492,7 +492,7 @@ async fn credentialed_git_carries_the_token_only_in_the_child_environment() {
         .unwrap();
     let remote = CredentialedGit::remote_url("GitHub.com", "acme/web");
     assert_eq!(remote, "https://github.com/acme/web.git");
-    let git = cx.credentialed_git(&remote).unwrap();
+    let git = cx.credentialed_git(&remote).await.unwrap();
     assert!(!format!("{git:?}").contains(TOKEN));
     git.run(&["init", "--quiet"], false).await.unwrap();
     let header = git

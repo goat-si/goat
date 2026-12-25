@@ -26,7 +26,7 @@
   "setupChecklist.step.providers.action": "Abrir Proveedores",
   "setupChecklist.step.providers.description": "Inicia sesión en la CLI de un proveedor o configura modelos.",
   "setupChecklist.step.providers.title": "Conectar un proveedor de IA",
-  "setupChecklist.step.verify_connection.action": "Revisar Máquinas",
+  "setupChecklist.step.verify_connection.action": "Revisar Equipos",
   "setupChecklist.step.verify_connection.description": "Confirma que la comunicación con el host GOAT está en línea.",
   "setupChecklist.step.verify_connection.title": "Verificar conexión en vivo",
   "setupChecklist.title": "Lista de configuración"

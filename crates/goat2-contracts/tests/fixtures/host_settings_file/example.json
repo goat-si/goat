@@ -59,6 +59,7 @@
     "computerUseEnabled": true,
     "cuaStrictInputGuards": true,
     "finalConfirm": false,
+    "vaultFenceEnabled": true,
     "promptSuggestions": true,
     "defaultExecutionMachine": "last",
     "enableAgentBrowserAccess": true,

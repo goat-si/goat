@@ -33,6 +33,8 @@ import type { FoldedTurnDigest } from "./FoldedTurnDigest.ts";
 import type { GitActionProgressEvent } from "./GitActionProgressEvent.ts";
 import type { GitStackedAction } from "./GitStackedAction.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
+import type { GroupRollupCounts } from "./GroupRollupCounts.ts";
+import type { GroupRollupSummary } from "./GroupRollupSummary.ts";
 import type { HostAdmission } from "./HostAdmission.ts";
 import type { HostDiskPressure } from "./HostDiskPressure.ts";
 import type { HostFolderNotResponding } from "./HostFolderNotResponding.ts";
@@ -422,6 +424,10 @@ crossMachineLaunchPages?: boolean,
  */
 descendantPages?: boolean,
 /**
+ * [crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]: `projectPage.initial.zeroIdleChildren`. Omitted when false.
+ */
+zeroIdleBootstrap?: boolean,
+/**
  * [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.
  */
 fleetThreadPages?: boolean,
@@ -494,6 +500,15 @@ artifactLibrary?: boolean,
  * This host forwards those frames to the machine they name. Omitted when false.
  */
 remoteArtifactLibrary?: boolean,
+/**
+ * This window may share artifacts of this machine by link (`artifact_share`). Omitted when
+ * false: a phone, the hosted web and a host before it.
+ */
+artifactShares?: boolean,
+/**
+ * This host takes `ai` in the capabilities of `artifact_render_open`. Omitted when false.
+ */
+artifactAi?: boolean,
 /**
  * This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
  * `thread_group.*` and `thread.force_stop` agent tools (capability
@@ -846,7 +861,31 @@ update?: boolean,
 /**
  * When present, replace metadata only for this remote machine.
  */
-nodeId?: string, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
+nodeId?: string, } | { "type": "group_rollups", subId: string,
+/**
+ * The linked machine these rows belong to; absent for this host.
+ */
+nodeId?: string,
+/**
+ * The store epoch `seq` and every `latestSeq` belong to. A new epoch always comes with `reset`.
+ */
+epoch: Epoch, seq: number,
+/**
+ * Drop this machine's rows first. Omitted when false.
+ */
+reset?: boolean, rows: Array<GroupRollupSummary>, totals: GroupRollupCounts, groupCount: number,
+/**
+ * Threads whose unread state is not known yet. Omitted when zero.
+ */
+unreadPending?: number,
+/**
+ * Threads of a machine without this capability that these counts miss. Omitted when zero.
+ */
+omittedCount?: number,
+/**
+ * The machine is offline: these are its last known counts. Omitted when false.
+ */
+stale?: boolean, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */

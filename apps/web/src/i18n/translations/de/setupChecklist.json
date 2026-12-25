@@ -22,7 +22,7 @@
   "setupChecklist.step.notifications.title": "Benachrichtigungen aktivieren",
   "setupChecklist.step.pair_machine.action": "Geräte öffnen",
   "setupChecklist.step.pair_machine.description": "Verbinde dein Telefon oder einen zweiten Computer mit diesem Host.",
-  "setupChecklist.step.pair_machine.title": "Telefon oder zweiten Rechner koppeln",
+  "setupChecklist.step.pair_machine.title": "Telefon oder zweite Maschine koppeln",
   "setupChecklist.step.providers.action": "Anbieter öffnen",
   "setupChecklist.step.providers.description": "Bei einer Anbieter-CLI anmelden oder Modelle konfigurieren.",
   "setupChecklist.step.providers.title": "KI-Anbieter verbinden",

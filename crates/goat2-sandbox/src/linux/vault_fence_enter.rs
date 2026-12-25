@@ -8,7 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::build_vault_fence_seccomp;
+use super::{build_vault_fence_seccomp, mounts};
 use crate::error::SandboxError;
 use crate::linux::{
     LANDLOCK_ACCESS_NET_CONNECT_TCP, LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET, SeccompArch, protect_ns,
@@ -30,13 +30,18 @@ pub fn enter_vault_fence(
     policy: &VaultFencePolicy,
     program: Option<&OsStr>,
 ) -> Result<(), FenceRefusal> {
-    let plan = policy.plan()?;
+    let mut plan = policy.plan()?;
     plan.require_protected(std::env::current_exe())?;
     let mut layers = KernelLayers::prepare(&plan.denied_loopback_ports)?;
     let cwd = std::env::current_dir()
         .map_err(|err| FenceRefusal::unsupported(format!("the working folder: {err}")))?;
 
+    let needed: Vec<PathBuf> = std::iter::once(cwd.clone())
+        .chain((policy.workspaces.iter()).filter_map(|dir| std::fs::canonicalize(dir).ok()))
+        .collect();
+
     enter_namespaces()?;
+    mounts::cover_second_names(&mut plan, &needed)?;
     mount(&plan).map_err(|err| FenceRefusal::unsupported(err.to_string()))?;
     // The old working folder still leads below the covers, so staying in it is not an option.
     std::env::set_current_dir(&cwd).map_err(|err| {
@@ -395,6 +400,11 @@ pub(super) fn landlock_abi() -> i64 {
         )
     };
     abi.max(0)
+}
+
+/// Whether the fence closes abstract sockets on this kernel.
+pub(crate) fn scopes_abstract_sockets() -> bool {
+    landlock_abi() >= ABSTRACT_SOCKET_LANDLOCK_ABI
 }
 
 /// Rules for connecting to every TCP port but `denied_ports`.

@@ -150,6 +150,22 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             out.count = Some(sat_u32(pages.len()));
             out
         }
+        HostFrame::GroupRollups {
+            sub_id,
+            node_id,
+            epoch,
+            seq,
+            rows,
+            ..
+        } => {
+            let mut out = NormalizedHostFrame::base(HostFrameRouteKind::GroupRollups, raw_json)
+                .with_sub_id(sub_id);
+            out.machine_node_id = node_id.clone();
+            out.epoch = Some(epoch.as_str().to_owned());
+            out.sequence = Some(*seq);
+            out.count = Some(sat_u32(rows.len()));
+            out
+        }
         HostFrame::CardsChanged { sub_id, cards } => {
             let mut out = NormalizedHostFrame::base(HostFrameRouteKind::CardsChanged, raw_json)
                 .with_sub_id(sub_id);

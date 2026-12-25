@@ -12,7 +12,7 @@
   "changes.hunks.reapplied": "ハンクを復元しました",
   "changes.hunks.reapply": "復元",
   "changes.hunks.revert": "元に戻す",
-  "changes.hunks.revertWarning": "元に戻すと、この変更が作業ツリーから取り除かれます。直後なら取り消せます。",
+  "changes.hunks.revertWarning": "元に戻すと、この変更がワークツリーから取り除かれます。直後なら取り消せます。",
   "changes.hunks.reverted": "ハンクを元に戻しました",
   "changes.hunks.showWhitespace": "空白の変更を表示",
   "changes.hunks.stage": "ステージ",

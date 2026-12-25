@@ -1994,3 +1994,37 @@ async fn legacy_launch_args_plan_runs_as_default_while_plan_mode_is_off() {
     assert_eq!(cell["value"]["value"]["ok"], true, "{cell}");
     running.shutdown().await;
 }
+
+/// Code in a cell gets the same refusal as a direct call, with and without another machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_cell_never_changes_the_vault_fence() {
+    let _helper = goat2_host::screen::test_support::ensure_helper();
+    let dir = private_tempdir();
+    let engine = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running = start_test_host(dir.path(), engine.clone()).await;
+    let (_thread_id, token) = start_code_mode_thread(&running, &engine, "start-fence").await;
+    let client = reqwest::Client::new();
+    let cell = mcp_tool_call_envelope(&client, &running.ready.mcp_url, &token, 1, "goat_run", json!({
+        "code": r#"
+const reasons = [];
+for (const host of [undefined, "device-b"]) {
+  try {
+    await goat.call("environment.settings_update", { ...(host ? { host } : {}), patch: { vaultFenceEnabled: true } });
+    reasons.push("changed");
+  } catch (e) { reasons.push(e.reason); }
+}
+return reasons;
+"#
+    })).await;
+    assert_eq!(cell["value"]["status"], "completed", "{cell}");
+    assert_eq!(
+        cell["value"]["value"],
+        json!(["setting_not_allowed", "setting_not_allowed"]),
+        "{cell}"
+    );
+    assert!(!running.host.settings_store().get().vault_fence_enabled);
+    running.shutdown().await;
+}

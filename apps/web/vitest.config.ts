@@ -17,6 +17,7 @@ const playwrightProvider = playwright(
 );
 
 const COMPILED_UNIT_TESTS = [
+  "src/i18n/openScreenLanguage.test.tsx",
   "src/agents/AgentsSurface.test.ts",
   "src/agents/useProviderUsage.test.tsx",
   "src/app/modeOverlays.test.tsx",

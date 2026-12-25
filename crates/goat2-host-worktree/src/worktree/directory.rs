@@ -452,7 +452,15 @@ pub async fn ensure_unindexed(dir: &Path) {
 fn exclude_from_time_machine(dir: &Path) {
     let dir = dir.to_path_buf();
     tokio::spawn(async move {
-        let mut tmutil = tokio::process::Command::new("tmutil");
+        let tmutil = goat2_host_kit::fenced_start::system_command_off_runtime("tmutil").await;
+        let mut tmutil = match tmutil {
+            Ok(tmutil) => tmutil,
+            Err(error) => {
+                goat2_host_kit::fenced_start::log_refusal("tmutil", &error);
+                tracing::warn!(dir = %dir.display(), %error, "tmutil addexclusion failed");
+                return;
+            }
+        };
         tmutil
             .arg("addexclusion")
             .arg(&dir)

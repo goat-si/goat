@@ -101,7 +101,9 @@ pub async fn try_recover_from_trash(
         if !same_real_path(&backlink, &expected_dotgit) {
             continue;
         }
-        let Ok(sym) = git_text(git, &path, &["symbolic-ref", "HEAD"], QUICK_TIMEOUT).await else {
+        let seeing = git.with_private_folders(&[&path]);
+        let Ok(sym) = git_text(&seeing, &path, &["symbolic-ref", "HEAD"], QUICK_TIMEOUT).await
+        else {
             continue;
         };
         if sym != format!("refs/heads/{branch}") {
@@ -137,6 +139,7 @@ pub async fn try_recover_from_trash(
     if !same_real_path(&backlink, &expected_dotgit) {
         return Ok(None);
     }
+    let git = &git.with_private_folders(&[&candidate]);
     let head_sha = git_text(git, &candidate, &["rev-parse", "HEAD"], QUICK_TIMEOUT).await?;
     if !is_valid_oid(&head_sha) {
         return Err("invalid HEAD in trash worktree".into());

@@ -17,6 +17,9 @@ use crate::checkpoint::{
 use crate::core::Host;
 use crate::core::commands::worktree_handoff::invalid_params;
 
+use crate::mcp::fenced_paths;
+use goat2_host_kit::data_folders::SkipList;
+use goat2_host_kit::fenced_files::{FencedCaller, FencedFolder};
 use goat2_host_ports::mcp::part5_ops::*;
 
 use super::{
@@ -74,6 +77,43 @@ pub(super) struct UntrackedInspection {
     patch_truncated: bool,
 }
 
+/// The work folder of a diff for a caller behind the Vault fence.
+pub(super) struct FencedDiff {
+    work: FencedFolder,
+    hidden: SkipList,
+}
+
+impl FencedDiff {
+    fn new(caller: &FencedCaller, cwd: &Path) -> Result<Self, Box<SurfaceResult>> {
+        let work = fenced_paths::work_folder(caller, cwd)?;
+        let hidden = work.skip_list();
+        let hidden = hidden.map_err(|refused| Box::new(fenced_paths::refusal(&refused)))?;
+        Ok(Self { work, hidden })
+    }
+
+    /// Whether nothing is said about a path: it lies in a hidden folder, or a link has taken the place of a folder on the way
+    /// since git listed it.
+    fn leaves_out(&self, relative: &str) -> bool {
+        let relative = Path::new(relative);
+        let is_hidden = |hidden: &PathBuf| relative.starts_with(hidden);
+        let parent = relative.parent().unwrap_or(Path::new(""));
+        self.hidden.paths().iter().any(is_hidden)
+            || self.hidden.skips(&self.work.path().join(relative))
+            || !matches!(self.work.resolve(parent), Ok(Some(real)) if real == parent)
+    }
+
+    fn read(&self, relative: &str) -> std::io::Result<Vec<u8>> {
+        use std::io::Read as _;
+        let file = (self.work.read(Path::new(relative))).map_err(std::io::Error::other)?;
+        let mut bytes = Vec::new();
+        (file.take(MAX_UNTRACKED_INSPECT_BYTES as u64 + 1)).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_UNTRACKED_INSPECT_BYTES {
+            return Err(std::io::Error::other("the file grew"));
+        }
+        Ok(bytes)
+    }
+}
+
 /// Inspect untracked paths strictly inside `spawn_blocking`, using `symlink_metadata` so symlinks
 /// are NEVER followed or read, skipping file reads when `include_patch` is false or once the
 /// remaining patch byte budget is exhausted, and capping file entries to `remaining_file_slots`.
@@ -84,6 +124,7 @@ pub(super) fn inspect_untracked_files_blocking(
     mut remaining_patch_bytes: usize,
     patch_already_truncated: bool,
     remaining_file_slots: usize,
+    fenced: Option<&FencedDiff>,
 ) -> UntrackedInspection {
     let mut entries = Vec::new();
     let mut files_truncated = false;
@@ -94,6 +135,9 @@ pub(super) fn inspect_untracked_files_blocking(
     let mut patch_truncated = patch_already_truncated;
 
     for rel in untracked_paths {
+        if fenced.is_some_and(|diff| diff.leaves_out(&rel)) {
+            continue;
+        }
         let full = cwd.join(&rel);
         let meta = std::fs::symlink_metadata(&full).ok();
         let is_symlink = meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
@@ -122,7 +166,11 @@ pub(super) fn inspect_untracked_files_blocking(
             && m.is_file()
             && (m.len() as usize) <= MAX_UNTRACKED_INSPECT_BYTES
         {
-            match std::fs::read(&full) {
+            let read = match fenced {
+                None => std::fs::read(&full),
+                Some(diff) => diff.read(&rel),
+            };
+            match read {
                 Ok(bytes) if !bytes.contains(&0) => match std::str::from_utf8(&bytes) {
                     Ok(text) => {
                         let lines: Vec<&str> = text.lines().collect();
@@ -208,6 +256,26 @@ pub(super) async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value
         })
         .unwrap_or_else(|| card.engine.cwd.clone());
     let cwd = PathBuf::from(&workspace_root);
+
+    let fenced = match fenced_paths::fenced(caller) {
+        None => None,
+        Some(fence) => {
+            let cwd = cwd.clone();
+            let checked = tokio::task::spawn_blocking(move || FencedDiff::new(&fence, &cwd));
+            match checked.await {
+                Ok(Ok(diff)) => Some(diff),
+                Ok(Err(refusal)) => return *refusal,
+                Err(err) => {
+                    return SurfaceResult::err(
+                        ErrorCode::Internal,
+                        "internal",
+                        err.to_string(),
+                        false,
+                    );
+                }
+            }
+        }
+    };
 
     if !cwd.exists() || !is_work_tree(&cwd).await {
         return SurfaceResult::err(
@@ -455,6 +523,7 @@ pub(super) async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value
             remaining_patch_bytes,
             tracked_patch_truncated,
             remaining_file_slots,
+            fenced.as_ref(),
         )
     })
     .await
@@ -500,3 +569,7 @@ pub(super) async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value
         "filesTruncated": files_truncated,
     }))
 }
+
+#[cfg(all(test, unix))]
+#[path = "thread_diff_fenced_tests.rs"]
+mod fenced_tests;

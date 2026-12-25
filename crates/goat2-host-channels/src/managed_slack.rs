@@ -213,6 +213,7 @@ impl UnifiedBotChannelsManager {
             owner,
             search_ok,
             user_token: user_token.as_ref().map(|t| t.expose()),
+            fenced: caller.fenced.as_ref(),
         };
         let http = http(deps).ok_or_else(SlackToolError::not_connected)?;
         let io = ManagedIo::new(

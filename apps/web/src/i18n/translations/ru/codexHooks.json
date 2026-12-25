@@ -1,5 +1,5 @@
 {
-  "codexHooks.banner.description": "Требуется одобрение для {count} хуков ({parts}). Хуки выполняются вне песочницы.",
+  "codexHooks.banner.description": "Хуков, требующих одобрения: {count} ({parts}). Хуки выполняются вне песочницы.",
   "codexHooks.banner.descriptionSingle": "Требуется одобрение для 1 хука ({parts}). Хуки выполняются вне песочницы.",
   "codexHooks.banner.dismiss": "Скрыть баннер хуков Codex",
   "codexHooks.banner.notNow": "Не сейчас",

@@ -12,8 +12,11 @@ import type { HostClientActions, MachineOpenState } from "@goat2/client";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { ownerStores, snapshotStorage } from "./secureSnapshot.ts";
-import { hostStorageScope, hostUiScope, hostUiScopes, onAccountBoundary } from "./hostIdentity.ts";
+import { hostAccountSuspected, hostOwnerScopes, hostStorageScope, hostUiScope, hostUiScopes, onAccountBoundary } from "./hostIdentity.ts";
+import { tokenMayBeOutdated } from "./hostRefusal.ts";
 import { memoryStorage, localStorageOutbox } from "./outbox.ts";
+import { createOwnerHandover } from "./ownerHandover.ts";
+import { AskForAccount, OwnerPending } from "./OwnerPending.tsx";
 import { SwitchableTransport } from "./switchableTransport.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
@@ -39,7 +42,7 @@ export interface Goat2HostConfig {
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
 
 /** `transport` is the woken one (desktop sleep/wake); `rawTransport` is what HostClient talks to. */
-export interface HostContextValue { transport?: Transport & { wake(reason: DesktopWakeup): void }; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null; hostedSession?: HostedSessionController; localSession?: LocalSession }
+export interface HostContextValue { transport?: Transport & { wake(reason: DesktopWakeup): void }; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null; hostedSession?: HostedSessionController; localSession?: LocalSession; ownerPending?: boolean }
 const Ctx = createContext<HostContextValue | null>(null);
 
 let activeHostClient: HostClient | null = null;
@@ -66,9 +69,15 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
   const listeners = new Set<() => void>();
   let current: HostContextValue;
   let bound: DesktopHostEndpoint | null = null;
-  const replace = (endpoint: DesktopHostEndpoint, pending?: Transport | null) => {
+  const outboxKey = (scope: string) => popout ? threadPopoutOutboxKey(popout, scope) : `goat2.outbox.v2.${scope}`;
+  const handover = desktop ? createOwnerHandover(outboxKey) : null;
+  /** `restarted`: only the endpoint changed, and nobody has said yet whose account it is. Else the account answered. */
+  const replace = (endpoint: DesktopHostEndpoint, pending: Transport | null, restarted: boolean) => {
+    handover?.leave(current.client, restarted);
     current.client.retire();
     current = make(endpoint, pending);
+    handover?.settle(current.client, restarted);
+    if (handover?.waiting()) current = { ...current, ownerPending: true };
     for (const notify of [...listeners]) notify();
   };
   const make = (endpoint: DesktopHostEndpoint, pending?: Transport | null): HostContextValue => {
@@ -79,18 +88,19 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
       waiting: endpoint.status === "down" || !injected?.onHostEndpointChanged ? "down" : "pending",
       subscribeEndpoint: (listener) => subscribeDesktopHostEndpoint((next) => {
         if (next.wsUrl && bound && (next.wsUrl !== bound.wsUrl || next.token !== bound.token)) {
-          replace(next);
+          replace(next, null, true);
           return;
         }
         if (next.wsUrl) bound = next;
         listener(next);
       }, injected),
+      ...(desktop ? { mayBeOutdated: tokenMayBeOutdated } : {}),
     });
     if (!pending && endpoint.wsUrl && socket instanceof WebSocketTransport) socket.setEndpoint(endpoint.wsUrl, endpoint.token, "pending");
     const storage = scope && endpoint.token ? snapshotStorage(scope, endpoint.token) : null;
     const transport = new SwitchableTransport(socket);
     const client = new HostClient(transport, {
-      outbox: storage ? localStorageOutbox(popout ? threadPopoutOutboxKey(popout, scope) : `goat2.outbox.v2.${scope}`, () => storage) : memoryStorage(),
+      outbox: scope && storage ? localStorageOutbox(outboxKey(scope), () => storage) : memoryStorage(),
       cache: popout || !storage ? null : localStorageCache(`goat2.cards.v2.${scope}`, undefined, storage),
       storageScope: scope ?? `volatile:${newId()}`,
       demo: null,
@@ -98,7 +108,10 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
     });
     if (storage) ownerStores.set(client, storage);
     const uiScope = scope ? hostUiScope(desktop, endpoint.wsUrl, endpoint.token) : null;
-    if (uiScope) hostUiScopes.set(client, uiScope);
+    if (uiScope) {
+      hostUiScopes.set(client, uiScope);
+      if (desktop) hostOwnerScopes.set(client, uiScope);
+    }
     return { client, transport, rawTransport: transport, now: () => new Date(), desktop, build: injected?.build ?? null };
   };
   const endpoint = () => desktopHostEndpoint(injected) ?? { wsUrl: url, token };
@@ -115,7 +128,8 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
         const initial = scope && previous?.startsWith("volatile:") && !current.client.getSnapshot().everConnected &&
           next.wsUrl === bound?.wsUrl && next.token === bound.token;
         const pending = initial && current.transport instanceof SwitchableTransport ? current.transport.takePendingSocket() : null;
-        replace(next, pending);
+        // A refused token that may only be old says nothing about the account: what waits keeps waiting.
+        replace(next, pending, hostAccountSuspected());
       };
       const stop = onAccountBoundary(sync);
       // The account can settle before React commits the route.
@@ -177,14 +191,16 @@ export async function loadHostFromLocation(loc: Location = window.location): Pro
 }
 
 /**
- * How a boot screen tries again: undefined (reload) on the desktop, whose preload hands the token back; elsewhere a reload
- * would drop the token hostHttpBase.ts scrubbed from the address, so it reconnects the socket and reads the account again.
+ * How a boot screen tries again: in place, by reconnecting the socket and reading the account at once. The read keeps its
+ * place in Pen's retries (silent), so a retry never makes the wait longer. A ?host= page must not reload, which would drop
+ * the token hostHttpBase.ts scrubbed from the address. The desktop's preload tells of a host started again with another
+ * port or token (onHostEndpointChanged) and both follow it; only an older preload without that needs the reload (undefined).
  */
 export function bootRetry(client: HostClient): (() => void) | undefined {
-  if (typeof window !== "undefined" && window.goat2Host) return undefined;
+  if (typeof window !== "undefined" && window.goat2Host && !window.goat2Host.onHostEndpointChanged) return undefined;
   return () => {
     client.reconnectNow();
-    void refreshCloudAccountStatus();
+    void refreshCloudAccountStatus({ silent: true, immediate: true });
   };
 }
 
@@ -195,7 +211,6 @@ function InitialAccount({ children, offline }: { children: ReactNode; offline: R
   const client = useClient();
   const closed = useHostSelector((s) => s.connection === "closed" || Boolean(s.accessRefused), Object.is);
   if (!pending || !client.storageScope?.startsWith("volatile:")) return children;
-  // A desktop page reloads to retry (its preload hands the token back); a ?host= page reconnects in place.
   return closed && offline ? offline : <BootScreen phase="starting" retry={bootRetry(client)} />;
 }
 
@@ -236,7 +251,10 @@ export function HostProvider({ value, children, offline }: { value: HostContextV
     document.addEventListener("visibilitychange", syncVisibility);
     return () => document.removeEventListener("visibilitychange", syncVisibility);
   }, [resolvedValue.client]);
-  return <Ctx.Provider key={resolvedValue.client.rendererSession} value={resolvedValue}>{local ? <InitialAccount offline={offline}>{children}</InitialAccount> : children}</Ctx.Provider>;
+  return <Ctx.Provider key={resolvedValue.client.rendererSession} value={resolvedValue}>{!local ? children : <>
+    <AskForAccount ownerPending={resolvedValue.ownerPending === true} />
+    {resolvedValue.ownerPending ? <OwnerPending offline={offline}>{children}</OwnerPending> : <InitialAccount offline={offline}>{children}</InitialAccount>}
+  </>}</Ctx.Provider>;
 }
 
 /**

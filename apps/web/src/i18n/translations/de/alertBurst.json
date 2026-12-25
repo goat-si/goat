@@ -1,7 +1,7 @@
 {
   "alertBurst.dismiss": "Schließen",
   "alertBurst.mute": "1 Stunde stummschalten",
-  "alertBurst.muted": "{name} ist bis {time} stumm. Anfragen, die Sie brauchen, erreichen Sie weiterhin.",
+  "alertBurst.muted": "{name} ist bis {time} stumm. Anfragen, die dich brauchen, erreichen dich weiterhin.",
   "alertBurst.offer": "{name} hat in einer Minute {count} Hinweise gesendet.",
   "alertBurst.unmute": "Stummschaltung aufheben"
 }

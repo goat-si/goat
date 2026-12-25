@@ -3,6 +3,7 @@
 use super::flow_marks::FlowMarks;
 use super::writer::{Written, count_written, wire_len, write_queued};
 use super::*;
+use goat2_engine_api::vault_fence::run_as_own_device;
 
 mod dispatch;
 mod dispatch_rest;
@@ -442,6 +443,11 @@ pub(super) async fn connection(
                             send(&tx, HostFrame::command_err(req_id.clone(), error));
                             continue;
                         }
+                        // Before a settings frame goes to another machine or to the command path.
+                        if let Some(refused) = remote_settings::vault_fence_refusal(&frame, &*app.host, own_device) {
+                            send(&tx, refused);
+                            continue;
+                        }
                         // Remote-thread Files, terminal and Git/Version Control frames route to the
                         // thread's owning machine over authenticated Pen 2 links before local guards run.
                         // A phone's panel and settings writes run in tasks of their own: they carry the phone's live
@@ -684,7 +690,14 @@ pub(super) async fn connection(
                         // Codex lifecycle hook discovery and trust updates: served directly through WsHost,
                         // outside the command lock (remote-addressed frames were already forwarded above).
                         let frame = match codex_hooks::take_frame(frame) {
-                            Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, codex_hooks::serve(&*host, taken).await) }); continue; }
+                            Ok(taken) => {
+                                let (tx, host) = (tx.clone(), app.host.clone());
+                                tokio::spawn(async move {
+                                    let served = codex_hooks::serve(&*host, taken);
+                                    send(&tx, if own_device { run_as_own_device(served).await } else { served.await })
+                                });
+                                continue;
+                            }
                             Err(frame) => frame,
                         };
                         // Forge & Git status reads (P3-G): answered outside the command lock.
@@ -730,12 +743,14 @@ pub(super) async fn connection(
                             let machine_check_sender = matches!(frame, ClientFrame::MachineCheck { .. }).then(|| sealed_sender.clone());
                             let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. } | ClientFrame::RemoteVault { .. })
                                 .then(|| sealed_sender.clone());
+                            let marked = own_device && remote_settings::needs_own_device(&frame);
                             let refused_pick = !own_device && matches!(&frame, ClientFrame::AnswerSecretRequest { answer, .. } if answer.picks_saved_item());
                             tokio::spawn(async move {
                                 let run_cmd = async {
                                     let execute = async {
                                         // B-08: Settings > Bots > API is answered here (keys never reach the command path).
                                         if matches!(frame, ClientFrame::BotApi { .. }) { Box::pin(crate::bot_api_ws::command(&*host, frame)).await }
+                                        else if matches!(frame, ClientFrame::MarkGroupRead { .. }) { Box::pin(super::project_pages_rollups::mark_group_read(&host, frame)).await }
                                         else if external_jobs::is_action(&frame) { Box::pin(external_jobs::command(&*host, job_ui.as_deref(), external_jobs::From { conn_id, conn_alive, phone: from_phone }, frame)).await }
                                         else if let Some(sender) = machine_check_sender { crate::machine_check_ws::command(host.phones().as_deref(), &sender, frame) }
                                         else if refused_pick { Err(crate::api::command_error(crate::api::Reason::NotAllowed, "a saved item can only be chosen in GOAT on this computer or on your own phone")) }
@@ -751,6 +766,10 @@ pub(super) async fn connection(
                                     } else {
                                         Box::pin(execute).await
                                     }
+                                };
+                                // This is the only place that knows it, and nothing that the command spawns has the mark.
+                                let run_cmd = async move {
+                                    if marked { run_as_own_device(Box::pin(run_cmd)).await } else { run_cmd.await }
                                 };
                                 // A phone's command carries the phone's live authority (GOAT 1 #3148): a message to
                                 // another machine reads it again right before it leaves this host.

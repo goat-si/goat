@@ -258,6 +258,7 @@ fn thread_ctx(data_dir: &Path, is_plan_mode: bool, is_phone_caller: bool) -> Med
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode,
         is_phone_caller,
+        fenced: None,
         may_receive: None,
     }
 }
@@ -1659,4 +1660,27 @@ async fn grok_media_status_follows_the_signed_in_provider_slot_and_tells_three_s
     assert!(!row.detected);
     assert_eq!(row.cli_auth, Some(MediaCliAuthState::NotInstalled));
     assert!(runner.state.lock().await.specs.is_empty());
+}
+
+/// The desktop app ends the group of a host that crashed, and knows no other group of these programs.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cli_stays_in_the_process_group_of_the_host() {
+    let spec = CliCommandSpec {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "/bin/ps -o pgid= -p $$".into()],
+        cwd: None,
+        env_remove: Vec::new(),
+        env_remove_prefixes: Vec::new(),
+        env_set: Default::default(),
+        timeout: std::time::Duration::from_secs(60),
+    };
+    let said = crate::byos::SystemByosCliRunner
+        .run(spec)
+        .await
+        .unwrap()
+        .stdout;
+    // SAFETY: getpgrp takes nothing and cannot fail.
+    let own = unsafe { libc::getpgrp() };
+    assert_eq!(said.trim(), own.to_string());
 }

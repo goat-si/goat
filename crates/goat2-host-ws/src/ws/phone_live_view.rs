@@ -178,6 +178,7 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
         capabilities.push("speech".to_owned());
     }
     capabilities.extend(live_view.capabilities().iter().map(|cap| (*cap).to_owned()));
+    capabilities.extend(project_move_capability(crate::ws::peer::MESH_CAPABILITIES));
     MeshHello {
         protocol_version: PHONE_PROTOCOL,
         min_protocol_version: PHONE_MIN_PROTOCOL,
@@ -185,6 +186,16 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
         host_version: goat2_host_kit::build_info::version(),
     }
 }
+
+/// Tells phones that this host moves threads to projects (`set_thread_project`, #7315) exactly when it tells other
+/// machines so.
+pub(super) fn project_move_capability(mesh: &[&str]) -> Option<String> {
+    mesh.iter()
+        .find(|cap| **cap == PHONE_CAP_PROJECT_MOVE)
+        .map(|cap| (*cap).to_owned())
+}
+
+pub(super) const PHONE_CAP_PROJECT_MOVE: &str = "ui_thread_control.set_project/1";
 
 /// The phone capability of a host whose phone policy accepts the person's memory and Dreaming settings
 /// (memory on/off, retention, L1 approval, automatic Dreaming, Dreaming provider consent) from a
@@ -233,6 +244,9 @@ pub(super) fn phone_hello_for_live_view(
     hello
         .capabilities
         .push(goat2_contracts::ARCHIVED_PAGES_CAPABILITY.to_owned());
+    hello
+        .capabilities
+        .push(goat2_contracts::ZERO_IDLE_BOOTSTRAP_CAPABILITY.to_owned());
     if push {
         hello
             .capabilities

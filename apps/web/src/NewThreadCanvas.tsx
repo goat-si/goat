@@ -1,4 +1,4 @@
-import { webT } from "./i18n/index";
+import { useWebLocale, webT } from "./i18n/index";
 // GOAT 2 seam (lane F, owner new-thread brief part 1 slice 2): the new thread's v1 canvas and details card. v1 wraps the
 // chat in ChatCanvas (ThreadFindProvider.tsx:18) and floats ThreadDetailsPanel in it (ChatView.tsx:4011-4092 @916b5ccc1b2):
 // the workspace row (BranchToolbar panel layout), Open in, the project's scripts with Add project script, and Select ref.
@@ -46,12 +46,13 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
       setNewWorktreesStartFromOrigin(undefined);
     };
   }, [hostClient]);
+  const locale = useWebLocale();
   const draft = useNewThreadDraft();
   const project = newThreadProject(draft);
   const isProject = draft.machine === null && project.id !== GOAT2_SCRATCH_PROJECT_ID;
   const actions = projectScriptActions(hostClient, draft.hostProjects.find((p) => p.id === project.id), draft.hostProjects, draft.projectsUnavailable);
   const environments: ReadonlyArray<EnvironmentOption> = [
-    { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: localMachineLabel(), isPrimary: true, machine: "laptop" },
+    { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: localMachineLabel(undefined, locale), isPrimary: true, machine: "laptop" },
   ];
   return (
     <V1Boundary data-new-thread-canvas="" data-goat-view-enter="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>

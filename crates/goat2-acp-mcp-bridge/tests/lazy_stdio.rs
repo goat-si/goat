@@ -50,6 +50,9 @@ fn spawn(dir: &Path, opts: Opts<'_>) -> Session {
     spawn_with(dir, opts, &[])
 }
 
+/// Runs the proxy with --short-lists.
+const SHORT_LISTS: (&str, &str) = ("FAKE_MCP_SHORT", "1");
+
 /// Generous start deadline (a loaded machine starts python slowly); the silent-server test shortens it.
 fn start_timeout_ms(extra: &[(&str, &str)]) -> &'static str {
     if extra.iter().any(|(k, _)| *k == "FAKE_MCP_SILENT") {
@@ -72,6 +75,7 @@ fn spawn_with(dir: &Path, opts: Opts<'_>, extra: &[(&str, &str)]) -> Session {
         .arg("100")
         .arg("--start-timeout-ms")
         .arg(start_timeout_ms(extra))
+        .args(extra.contains(&SHORT_LISTS).then_some("--short-lists"))
         .arg("--")
         .arg("python3")
         .arg(FAKE)
@@ -702,4 +706,100 @@ async fn request_ids_in_the_proxy_namespace_are_refused() {
     let resp = s.response(json!("goat-lazy-proxy:init:2")).await;
     assert_eq!(resp["error"]["code"], -32600, "{resp}");
     s.close().await;
+}
+
+fn described(answer: &Value) -> Value {
+    let text = answer["result"]["content"][0]["text"].as_str();
+    serde_json::from_str(text.unwrap_or_else(|| panic!("{answer}"))).unwrap()
+}
+
+#[tokio::test]
+async fn many_tools_are_listed_short_and_described_in_full_without_starting_the_server_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache.json");
+    let many = [("FAKE_MCP_MANY", "20"), SHORT_LISTS];
+    let short = || Opts::new(60_000, &cache);
+
+    let mut first = spawn_with(dir.path(), short(), &many);
+    first.handshake().await;
+    let live = first.request(1, "tools/list", json!({})).await;
+    let tools = live["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 21);
+    assert_eq!(tools[20]["name"], "goat_describe_tools");
+    assert!(!live.to_string().contains(&"d".repeat(200)));
+    let answer = first
+        .call(2, "goat_describe_tools", json!({"names": ["tool_05"]}))
+        .await;
+    let full = described(&answer);
+    assert_eq!(full["tools"][0]["name"], "tool_05");
+    assert_eq!(
+        full["tools"][0]["inputSchema"]["properties"]["id"]["description"],
+        "d".repeat(200)
+    );
+    let unchanged = first.call(3, "tool_05", json!({"id": "x"})).await;
+    assert_eq!(
+        unchanged["error"]["message"], "unknown tool",
+        "other calls go to the server"
+    );
+    first.close().await;
+
+    let mut second = spawn_with(dir.path(), short(), &many);
+    second.handshake().await;
+    let cached = second.request(1, "tools/list", json!({})).await;
+    assert_eq!(cached["result"], live["result"]);
+    let answer = second
+        .call(2, "goat_describe_tools", json!({"query": "thing 7"}))
+        .await;
+    assert_eq!(described(&answer)["tools"][0]["name"], "tool_07");
+    second.close().await;
+    let starts = std::fs::read_to_string(dir.path().join("starts")).unwrap();
+    assert_eq!(
+        starts.lines().count(),
+        1,
+        "the cache answered the second session"
+    );
+}
+
+#[tokio::test]
+async fn describe_reads_every_page_of_a_paged_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache.json");
+    let env = [("FAKE_MCP_MANY", "9"), ("FAKE_MCP_PAGE", "4"), SHORT_LISTS];
+    let mut session = spawn_with(dir.path(), Opts::new(60_000, &cache), &env);
+    session.handshake().await;
+    let page = session.request(1, "tools/list", json!({})).await;
+    assert_eq!(page["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(page["result"]["nextCursor"], "4");
+    let last = session
+        .request(2, "tools/list", json!({"cursor": "8"}))
+        .await;
+    assert_eq!(last["result"]["tools"].as_array().unwrap().len(), 1);
+    assert!(!last.to_string().contains(&"d".repeat(200)));
+    let answer = session
+        .call(
+            3,
+            "goat_describe_tools",
+            json!({"names": ["tool_08", "tool_00"]}),
+        )
+        .await;
+    let full = described(&answer);
+    assert_eq!(full["tools"][0]["name"], "tool_08");
+    assert_eq!(full["tools"][1]["name"], "tool_00");
+    session.close().await;
+}
+
+#[tokio::test]
+async fn without_the_flag_a_long_list_passes_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache.json");
+    let mut session = spawn_with(
+        dir.path(),
+        Opts::new(60_000, &cache),
+        &[("FAKE_MCP_MANY", "20")],
+    );
+    session.handshake().await;
+    let list = session.request(1, "tools/list", json!({})).await;
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 20);
+    assert!(list.to_string().contains(&"d".repeat(200)));
+    session.close().await;
 }

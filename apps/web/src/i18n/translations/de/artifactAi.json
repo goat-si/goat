@@ -1,0 +1,16 @@
+{
+  "artifactAi.allow": "Erlauben",
+  "artifactAi.ask": "Diese Seite möchte KI verwenden. Modell: {model}",
+  "artifactAi.askNote": "Der Text der Seite wird über dein Konto an das Modell gesendet, höchstens {count} Aufrufe pro Tag. Das Modell kann keine Werkzeuge verwenden und deine Dateien nicht lesen.",
+  "artifactAi.changed": "Die Seite hat sich geändert, seit du KI erlaubt hast.",
+  "artifactAi.decline": "Nicht jetzt",
+  "artifactAi.failed": "Die KI-Einstellung konnte nicht geändert werden.",
+  "artifactAi.off": "Diese Seite kann KI verwenden. Modell: {model}",
+  "artifactAi.on": "KI ist an. Modell: {model}. Verbleibende Aufrufe heute: {count}",
+  "artifactAi.pause": "Für alle Artefakte pausieren",
+  "artifactAi.paused": "KI ist für alle Artefakte pausiert.",
+  "artifactAi.resume": "Fortsetzen",
+  "artifactAi.stop": "Ausschalten",
+  "artifactAi.unavailable": "Diese Seite kann KI verwenden, aber auf diesem Rechner ist kein Modell dafür bereit.",
+  "artifactAi.workspaceData": "Diese Seite kann Google-Workspace-Daten enthalten, die das KI-Modell auf diesem Rechner nicht erhalten darf."
+}

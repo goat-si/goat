@@ -471,7 +471,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 72] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 73] = [
     SettingSchemaSpec {
         key: "driverDefaultAccounts",
         value_type: "object",
@@ -920,6 +920,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 72] = [
         reason: Some(
             "A person chooses whether agents pause for final confirmation before external actions.",
         ),
+    },
+    SettingSchemaSpec {
+        key: "vaultFenceEnabled",
+        value_type: "boolean",
+        description: "Whether agents start behind the Vault fence, which keeps them out of GOAT's data folders and the Keychain (default false).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person chooses whether agents run behind the Vault fence."),
     },
     SettingSchemaSpec {
         key: "enableAgentBrowserAccess",

@@ -191,7 +191,7 @@
   "providers.state.unavailable": "No disponible",
   "providers.state.unknown": "Estado desconocido",
   "providers.syncMachinesLabel": "Sincronizar proveedor con equipos",
-  "providers.syncMachinesUnavailable": "GOAT 2 se ejecuta en una sola máquina; no hay otros hosts con los que sincronizar.",
+  "providers.syncMachinesUnavailable": "GOAT 2 se ejecuta en un solo equipo; no hay otros hosts con los que sincronizar.",
   "providers.unavailableOnHost": "Los proveedores no están disponibles en este host: {reason}",
   "providers.usage.asOf": "A las {time}",
   "providers.usage.left": "Queda el {percent}%",

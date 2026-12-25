@@ -455,6 +455,8 @@ pub(super) async fn host_status(
                         descendant_pages: true,
                         fleet_thread_pages: true,
                         archived_pages: true,
+                        // group rows, group pages and mark_group_read (ws/project_pages_rollups.rs)
+                        zero_idle_bootstrap: host.store().rollups().is_some(),
                         remote_assets: true,
                         remote_skills: true,
                         // Remote 9-Surface P1 (#4631): subscribe_projects with machine (ws/remote_projects.rs);
@@ -478,6 +480,9 @@ pub(super) async fn host_status(
                         // docs/design/artifacts-library.md: artifact_query and its companions.
                         artifact_library: host.watch_artifacts().is_some(),
                         remote_artifact_library: local && host.watch_artifacts().is_some(),
+                        // A person's window on this machine only (phone_policy_artifacts.rs).
+                        artifact_shares: local && host.watch_artifacts().is_some(),
+                        artifact_ai: host.watch_artifacts().is_some(),
                         // P15-6: thread group frames (ws/thread_groups.rs); a phone by its scopes (phone_policy.rs).
                         thread_groups,
                         external_jobs,

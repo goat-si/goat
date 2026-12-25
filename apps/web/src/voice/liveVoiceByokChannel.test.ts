@@ -66,7 +66,7 @@ function harness(options: { readonly forward?: boolean | "held" | "unbound"; rea
         }
       : {}),
   };
-  const handle = wireByokDataChannel(channel, "thread_live", options.items ?? [], callbacks);
+  const handle = wireByokDataChannel(channel, "thread_live", () => options.items ?? [], callbacks);
   const fire = (payload: unknown) => onMessage?.({ data: typeof payload === "string" ? payload : JSON.stringify(payload) } as MessageEvent);
   const rows = () => timeline.items.filter((item) => item.kind === "utterance").map((item) => [item.role, item.text, item.state]);
   return { handle, fire, rows, sent, cancelled, started, cards, forwarded, held };

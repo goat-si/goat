@@ -46,7 +46,10 @@ pub(super) fn artifact_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ArtifactRenderOpen {
             machine: Some(_), ..
         } => PhoneFramePolicy::OwnerScopes(&["orchestration:read"]),
-        ClientFrame::ArtifactSaveToWorkspace { .. } => PhoneFramePolicy::LocalUiOnly,
+        // Publishing is a person's at this machine (docs/design/artifacts-publish.md section 5).
+        ClientFrame::ArtifactSaveToWorkspace { .. } | ClientFrame::ArtifactShare { .. } => {
+            PhoneFramePolicy::LocalUiOnly
+        }
         ClientFrame::ArtifactSetPinned { machine: None, .. }
         | ClientFrame::ArtifactDelete { machine: None, .. }
         | ClientFrame::ArtifactSetArchived { machine: None, .. }

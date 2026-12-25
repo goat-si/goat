@@ -16,7 +16,7 @@
   "rollback.checkpoints.reason.diskPressure": "主机磁盘空间不足",
   "rollback.checkpoints.reason.missingFile": "缺少工作区或检查点文件",
   "rollback.checkpoints.reason.permissionDenied": "文件夹访问权限被拒绝",
-  "rollback.checkpoints.reason.remoteUnreachable": "远程机器无法连接",
+  "rollback.checkpoints.reason.remoteUnreachable": "远程设备无法连接",
   "rollback.checkpoints.reason.runInProgress": "运行仍在进行中",
   "rollback.checkpoints.reason.timeout": "请求超时",
   "rollback.dialog.cancel": "取消",

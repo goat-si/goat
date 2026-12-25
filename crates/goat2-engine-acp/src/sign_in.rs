@@ -1957,6 +1957,7 @@ mod pty {
                     libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &termios);
                 }
             }
+            goat2_engine_api::vault_fence::refuse_unasked()?;
             let child_env = launch.child_environment();
             let path_val = child_env
                 .iter()

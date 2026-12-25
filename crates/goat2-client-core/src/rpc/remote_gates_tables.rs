@@ -222,6 +222,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "live_view_navigate",
     "live_view_release_control",
     "live_view_take_control",
+    "mark_group_read",
     "mark_read",
     "mark_read_many",
     "mcp_app_request",
@@ -410,6 +411,7 @@ pub const CLIENT_FRAME_SCREEN_RELAY_MACHINE: &[&str] = &["desktop_screen_attach"
 pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "account_join_answer",
     "answer_phone_pairing",
+    "artifact_share",
     "bot_api",
     "cancel_bot_wait",
     "cancel_phone_invite",

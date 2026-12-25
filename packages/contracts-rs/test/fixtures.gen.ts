@@ -2043,6 +2043,19 @@ export const client_frame__artl_artifact_set_purpose = {
   "type": "artifact_set_purpose"
 } satisfies ClientFrame;
 
+export const client_frame__arts_artifact_share = {
+  "action": {
+    "op": "create",
+    "reviewSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "ttlMs": 604800000,
+    "version": 2
+  },
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "artifact_share"
+} satisfies ClientFrame;
+
 export const client_frame__board_action = {
   "action": {
     "action": "join_thread",
@@ -3325,6 +3338,19 @@ export const client_frame__machine_join_invite = {
   "reqId": "req-machine-join-1",
   "token": "goat2pen1_exampleInviteToken",
   "type": "machine_join_invite"
+} satisfies ClientFrame;
+
+export const client_frame__mark_group_read = {
+  "clientRequestId": "c",
+  "epoch": "store-epoch",
+  "groupKey": "thread:t",
+  "machine": {
+    "name": "Studio",
+    "nodeId": "machine-2"
+  },
+  "reqId": "r",
+  "type": "mark_group_read",
+  "untilSeq": 812
 } satisfies ClientFrame;
 
 export const client_frame__mark_read = {
@@ -9882,6 +9908,50 @@ export const host_frame__git_action_progress = {
   "type": "git_action_progress"
 } satisfies HostFrame;
 
+export const host_frame__group_rollups = {
+  "epoch": "store-epoch",
+  "groupCount": 2,
+  "nodeId": "machine-2",
+  "reset": true,
+  "rows": [
+    {
+      "failedUnread": 1,
+      "groupKey": "thread:t",
+      "kind": "thread",
+      "latestActivityAt": "2026-12-24T10:00:00Z",
+      "latestSeq": 812,
+      "needsYou": 1,
+      "ownerThreadId": "t",
+      "running": 1,
+      "total": 25,
+      "unread": 4
+    },
+    {
+      "failedUnread": 0,
+      "groupKey": "project:p",
+      "kind": "project",
+      "latestSeq": 7,
+      "needsYou": 0,
+      "projectId": "p",
+      "running": 0,
+      "total": 3,
+      "unread": 0
+    }
+  ],
+  "seq": 812,
+  "stale": true,
+  "subId": "cards",
+  "totals": {
+    "failedUnread": 1,
+    "needsYou": 1,
+    "running": 1,
+    "total": 28,
+    "unread": 4
+  },
+  "type": "group_rollups",
+  "unreadPending": 2
+} satisfies HostFrame;
+
 export const host_frame__history_backfill = {
   "hasMore": true,
   "lines": [],
@@ -12254,7 +12324,8 @@ export const host_settings_file__example = {
       "instanceId": "claude",
       "model": "example"
     },
-    "threadTitleInstructions": "Keep titles short"
+    "threadTitleInstructions": "Keep titles short",
+    "vaultFenceEnabled": true
   },
   "version": 1
 } satisfies HostSettingsFile;
@@ -12592,6 +12663,27 @@ export const live_v2_start__local_stt = {
   "targetRef": "thread_1"
 } satisfies LiveV2Start;
 
+export const live_v2_started__linked_chats_allowed = {
+  "acceptedFeatures": {
+    "canSaveSummary": false,
+    "canType": true,
+    "observations": [],
+    "playbackFeedback": false,
+    "workScopes": [
+      "thread"
+    ]
+  },
+  "epoch": "epoch_1",
+  "expiresAt": 1800000000000,
+  "linkedChatsAllowed": true,
+  "media": {
+    "answer": "v=0\\r\\n",
+    "kind": "openai_webrtc"
+  },
+  "scopeRevision": 1,
+  "sessionId": "session_1"
+} satisfies LiveV2Started;
+
 export const live_v2_started__local_stt = {
   "acceptedFeatures": {
     "canSaveSummary": false,
@@ -12725,6 +12817,21 @@ export const live_voice_session_start_response__codex_v3_started = {
   "sessionId": "live-1",
   "state": "listening",
   "transport": "codex_webrtc_v3_byos",
+  "turnId": 1,
+  "voices": [
+    "marin"
+  ]
+} satisfies LiveVoiceSessionStartResponse;
+
+export const live_voice_session_start_response__linked_chats_allowed = {
+  "authPolicy": "explicit_api_key_only",
+  "consumerOauthProxyingAllowed": false,
+  "linkedChatsAllowed": true,
+  "mode": "thread_live",
+  "sdpAnswer": "v=0\r\n",
+  "sessionId": "live-1",
+  "state": "listening",
+  "transport": "byok_realtime",
   "turnId": 1,
   "voices": [
     "marin"

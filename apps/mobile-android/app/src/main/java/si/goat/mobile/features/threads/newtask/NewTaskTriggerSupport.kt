@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.newtask
 
 import si.goat.mobile.features.prs.data.PullRequestListInput
 import si.goat.mobile.features.prs.data.PullRequestListState
+import si.goat.mobile.features.threads.agents.TriggerCandidate
 import si.goat.mobile.features.threads.agents.ProviderSlashCommand
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,6 +49,8 @@ import si.goat.mobile.designsystem.l10n.appCopy
  */
 object NewTaskTriggerSupport {
     private const val SKILL_CACHE_TTL_MS = 30_000L
+
+    private const val SLASH_SKILL_ID = "slash-skill:"
 
     data class SkillCandidate(
         val name: String,
@@ -455,9 +458,12 @@ object NewTaskTriggerSupport {
             offersSideChat = false,
             providerCommands = providerCommands,
         )
-        val commandRows = ComposerTriggerMenuLogic.slashCommands(
+        val allRows = ComposerTriggerMenuLogic.slashCommands(
             trigger.query,
             context,
+            skills = skills.map {
+                TriggerCandidate(SLASH_SKILL_ID + it.name, MentionKind.SKILL, it.name, it.description, insertText = "\$${it.name}")
+            },
             hasCompactableConversation = false,
             hasThread = false,
             providerDriver = providerDriver,
@@ -470,28 +476,10 @@ object NewTaskTriggerSupport {
                     title = row.title,
                     description = row.description.orEmpty(),
                     insertText = row.insertText.trimEnd().ifEmpty { row.title },
-                    icon = ComposerPopoverIcon.TERMINAL,
+                    icon = if (row.id.startsWith(SLASH_SKILL_ID)) ComposerPopoverIcon.SKILL else ComposerPopoverIcon.TERMINAL,
                     action = row.action,
                 )
             }
-        val needle = trigger.query.trimStart('/').trim().lowercase(Locale.ROOT)
-        val skillRows = skills
-            .filter {
-                needle.isEmpty() ||
-                    "skill:${it.name}".lowercase(Locale.ROOT).contains(needle) ||
-                    it.name.lowercase(Locale.ROOT).contains(needle)
-            }
-            .take(10)
-            .map { skill ->
-                ComposerPopoverRow(
-                    id = "slash-skill:${skill.name}",
-                    title = "/skill:${skill.name}",
-                    description = skill.description,
-                    insertText = "\$${skill.name}",
-                    icon = ComposerPopoverIcon.SKILL,
-                )
-            }
-        val allRows = commandRows + skillRows
         return ComposerPopoverState(
             trigger = activeQuery,
             sections = if (allRows.isEmpty()) emptyList() else listOf(ComposerPopoverSection("Commands", allRows)),

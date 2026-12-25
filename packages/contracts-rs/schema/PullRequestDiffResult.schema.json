@@ -1,5 +1,56 @@
 {
   "$defs": {
+    "PullRequestChangeType": {
+      "enum": [
+        "change",
+        "rename-pure",
+        "rename-changed",
+        "new",
+        "deleted"
+      ],
+      "type": "string"
+    },
+    "PullRequestDiffFile": {
+      "additionalProperties": false,
+      "description": "One changed file of a `patchesDeferred` read.",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changeType": {
+          "$ref": "#/$defs/PullRequestChangeType"
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "patchDeferred": {
+          "description": "`patch` does not hold this file.",
+          "type": "boolean"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "previousPath": {
+          "description": "The old path of a renamed file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "changeType",
+        "additions",
+        "deletions",
+        "patchDeferred"
+      ],
+      "type": "object"
+    },
     "PullRequestDiffRevision": {
       "additionalProperties": false,
       "properties": {
@@ -152,6 +203,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "files": {
+      "items": {
+        "$ref": "#/$defs/PullRequestDiffFile"
+      },
+      "type": "array"
+    },
     "mergeProof": {
       "$ref": "#/$defs/PullRequestMergeProof",
       "description": "The merge hazard report for this page, when the read asked for it (`mergeProof`)."
@@ -171,6 +228,14 @@
     },
     "patch": {
       "type": "string"
+    },
+    "patchesCursor": {
+      "description": "Send it as `cursor` with `paths` to read the patches this page left out.",
+      "type": "string"
+    },
+    "patchesDeferred": {
+      "description": "For a `patchesDeferred` read: whether `patch` leaves out any of `files`. Absent when the\nforge has no file list, and `patch` is then an ordinary page.",
+      "type": "boolean"
     },
     "revision": {
       "$ref": "#/$defs/PullRequestDiffRevision"

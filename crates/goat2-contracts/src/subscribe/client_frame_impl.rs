@@ -378,6 +378,9 @@ impl ClientFrame {
             | Self::MarkRead {
                 client_request_id, ..
             }
+            | Self::MarkGroupRead {
+                client_request_id, ..
+            }
             | Self::MarkReadMany {
                 client_request_id, ..
             }
@@ -436,6 +439,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ArtifactMarkOpened {
+                client_request_id, ..
+            }
+            | Self::ArtifactShare {
                 client_request_id, ..
             }
             | Self::ArtifactPreviews {

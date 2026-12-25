@@ -283,6 +283,7 @@ impl Activation {
             previous: snapshot_launchers(bin)?,
             on_crash,
         };
+        let _ended = super::end_sessions::end_fenced_sessions()?;
         let bytes = serde_json::to_vec_pretty(&journal).map_err(|e| e.to_string())?;
         write_atomic(&journal_path(prefix), &bytes)?;
         let activation = Self {
@@ -328,10 +329,20 @@ impl Activation {
         if !self.owns_journal() {
             return Err("activation journal belongs to another update".into());
         }
+        let _ended = end_or_warn();
         restore_launchers(&self.journal.previous)?;
         let _ = fs::remove_file(journal_path(&self.prefix));
         Ok(())
     }
+}
+
+/// For a way back. A broken version must not stay linked, so it does not wait for sessions that do not end.
+pub(crate) fn end_or_warn() -> Option<super::end_sessions::FencedSessionsEnded> {
+    super::end_sessions::end_fenced_sessions()
+        .inspect_err(
+            |error| tracing::warn!(%error, "the links change with fenced sessions running"),
+        )
+        .ok()
 }
 
 fn now_ms() -> u64 {
@@ -398,6 +409,7 @@ fn recover_inner(
     if journal.pid != std::process::id() && young && alive(journal.pid) {
         return Err("another update is switching launchers now; try again when it ends".into());
     }
+    let _ended = end_or_warn();
     let done = match journal.on_crash {
         OnCrash::Complete if journal.target.is_dir() => complete(&journal.target).map(|()| {
             format!(

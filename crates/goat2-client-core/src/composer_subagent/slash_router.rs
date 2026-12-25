@@ -7,6 +7,7 @@ use super::composer_triggers::{
     ComposerSlashActionKind, ComposerSlashContext, ComposerSlashMenuItem, ComposerSlashRoute,
     ComposerSurface, SlashSkillInput,
 };
+use super::slash_ranking::{rank_commands, rank_slash_menu};
 
 // ============================================================================
 // Typed `/slash` Menu Builder & Send-Intercept Router
@@ -271,36 +272,15 @@ pub fn build_slash_command_menu(
     }
 
     // Filter and rank commands.
-    let matched_commands: Vec<ComposerSlashMenuItem> = if norm_query.is_empty() {
-        commands
-    } else {
-        let desc_weight =
-            if ctx.surface != ComposerSurface::BotChat && norm_query.chars().count() >= 2 {
-                0.45
-            } else {
-                0.0
-            };
-        let mut scored: Vec<(f64, usize, ComposerSlashMenuItem)> = commands
+    let searches_descriptions = ctx.surface != ComposerSurface::BotChat;
+    let rows = commands
+        .iter()
+        .map(|item| (item.name.as_str(), item.description.as_str()));
+    let matched_commands: Vec<ComposerSlashMenuItem> =
+        rank_commands(&norm_query, rows, searches_descriptions)
             .into_iter()
-            .enumerate()
-            .filter_map(|(idx, item)| {
-                let score = score_composer_text(
-                    &norm_query,
-                    &item.name,
-                    &[],
-                    Some(&item.description),
-                    desc_weight,
-                )?;
-                Some((score, idx, item))
-            })
+            .map(|at| commands[at as usize].clone())
             .collect();
-        scored.sort_by(|a, b| {
-            b.0.total_cmp(&a.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.name.cmp(&b.2.name))
-        });
-        scored.into_iter().map(|(_, _, item)| item).collect()
-    };
 
     // Append `/skill:<name>` items (inserts `$<name>`).
     let mut deduped_skills: Vec<&SlashSkillInput> = Vec::new();
@@ -358,68 +338,14 @@ pub fn build_slash_command_menu(
         return out;
     }
 
-    let skill_query = if norm_query == "skill" {
-        ""
-    } else if let Some(rest) = norm_query.strip_prefix("skill:") {
-        rest.trim()
-    } else {
-        norm_query.as_str()
-    };
-
-    let matched_skills: Vec<ComposerSlashMenuItem> = if skill_query.is_empty() {
-        deduped_skills.iter().map(|s| to_skill_item(s)).collect()
-    } else {
-        let mut scored: Vec<(f64, ComposerSlashMenuItem)> = deduped_skills
-            .iter()
-            .filter_map(|skill| {
-                let primary = skill
-                    .display_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(skill.name.as_str());
-                let mut aliases = skill.aliases.clone();
-                if primary != skill.name {
-                    aliases.push(skill.name.clone());
-                }
-                if let Some(stripped) = skill.name.strip_prefix("goat:") {
-                    aliases.push(stripped.to_owned());
-                }
-                let score = score_composer_text(
-                    skill_query,
-                    primary,
-                    &aliases,
-                    Some(&skill.description),
-                    0.45,
-                )?;
-                Some((score, to_skill_item(skill)))
-            })
-            .collect();
-        scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-        scored.into_iter().map(|(_, item)| item).collect()
-    };
-
     let mut out = matched_commands;
-    let mut pushed_ids: HashSet<String> = HashSet::new();
-    for item in matched_skills {
-        pushed_ids.insert(item.id.clone());
-        out.push(item);
-    }
-
-    // Typing a prefix of `"skill"` (e.g. `/sk`) surfaces all skills (RN `use-composer-command-menu.ts:729-737`).
-    if !norm_query.is_empty()
-        && norm_query != "skill"
-        && !norm_query.starts_with("skill:")
-        && "skill".starts_with(&norm_query)
-    {
-        for skill in deduped_skills {
-            let item = to_skill_item(skill);
-            if pushed_ids.insert(item.id.clone()) {
-                out.push(item);
-            }
-        }
-    }
-
+    let ranking = rank_slash_menu(query, &[], &ctx.skills);
+    out.extend(
+        ranking
+            .skills
+            .into_iter()
+            .map(|at| to_skill_item(&ctx.skills[at as usize])),
+    );
     out
 }
 

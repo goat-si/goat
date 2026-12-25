@@ -32,7 +32,7 @@
   "botChatTools.export.stopped": "実行は停止されました。",
   "botChatTools.export.timeout": "このチャットを保存しているコンピューターが時間内に応答しませんでした。",
   "botChatTools.export.title": "チャットを書き出す",
-  "botChatTools.export.unreachable": "このチャットのコンピュータに今は接続できません。",
+  "botChatTools.export.unreachable": "このチャットのコンピューターに今は接続できません。",
   "botChatTools.export.untitled": "無題",
   "botChatTools.export.you": "あなた",
   "botChatTools.exportChat": "チャットを書き出す…",

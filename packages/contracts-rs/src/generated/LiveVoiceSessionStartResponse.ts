@@ -12,4 +12,10 @@ export type LiveVoiceSessionStartResponse = { sessionId: string, mode: LiveVoice
 /**
  * Structural invariant: always `false`. Consumer OAuth token proxying is forbidden.
  */
-consumerOauthProxyingAllowed: boolean, };
+consumerOauthProxyingAllowed: boolean,
+/**
+ * True when a person allowed every Google Workspace app for the voice vendor of this call, so the
+ * page may quote chats of linked machines, whose contents this host cannot check. Left out
+ * otherwise. The call ends when that is withdrawn.
+ */
+linkedChatsAllowed?: boolean, };

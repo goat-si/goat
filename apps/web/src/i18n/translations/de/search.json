@@ -14,7 +14,7 @@
   "search.history.empty": "Keine passenden Nachrichten.",
   "search.history.failed": "Chatverlauf konnte nicht durchsucht werden.",
   "search.history.hint": "Gib mindestens zwei Zeichen ein.",
-  "search.history.localOnly": "Nur dieser Rechner wurde durchsucht.",
+  "search.history.localOnly": "Nur diese Maschine wurde durchsucht.",
   "search.history.noProject": "Dieser Thread hat kein Projekt.",
   "search.history.noThread": "Öffne einen Thread, um ihn und seine Subagenten zu durchsuchen.",
   "search.history.paletteAction": "Chatverlauf durchsuchen…",

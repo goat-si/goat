@@ -114,7 +114,7 @@ pub use record::{
 
 #[path = "runtime_install_probe.rs"]
 mod probe;
-pub use probe::{probe_script, sh_quote};
+pub use probe::{fenced_probe_script, probe_script, sh_quote};
 
 /// Where a candidate binary was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

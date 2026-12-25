@@ -31,7 +31,7 @@ impl AcpSession {
 
     /// The session setup with the latest config options and modes.
     pub fn session_setup(&self) -> SessionSetup {
-        let state = self.shared.state.lock().expect("state");
+        let state = self.shared.state();
         let mut setup = state.setup.clone();
         setup.config_options = state.config_options.clone();
         setup.modes = state.modes.clone();
@@ -40,29 +40,19 @@ impl AcpSession {
 
     /// The latest `available_commands_update` list, if the agent sent one.
     pub fn available_commands(&self) -> Option<Vec<Value>> {
-        self.shared
-            .state
-            .lock()
-            .expect("state")
-            .available_commands
-            .clone()
+        self.shared.state().available_commands.clone()
     }
 
     /// Wait up to `models_grace` for a model catalog (when setup had none) and up to
     /// `commands_grace` for the command list, concurrently (v1 probe.ts:500-516).
     pub async fn wait_for_advertisements(&self, models_grace: Duration, commands_grace: Duration) {
         fn has_models(shared: &Shared) -> bool {
-            let state = shared.state.lock().expect("state");
+            let state = shared.state();
             state.setup.models.is_some()
                 || crate::wire::find_model_config_option(&state.config_options).is_some()
         }
         fn has_commands(shared: &Shared) -> bool {
-            shared
-                .state
-                .lock()
-                .expect("state")
-                .available_commands
-                .is_some()
+            shared.state().available_commands.is_some()
         }
         async fn until(shared: &Shared, grace: Duration, ready: fn(&Shared) -> bool) {
             let mut rx = shared.advertised.subscribe();
@@ -143,7 +133,7 @@ impl AcpSession {
     /// The capabilities negotiated with the started agent (v1 `negotiatedCapabilities`).
     pub fn negotiated_capabilities(&self) -> ProviderCapabilities {
         let init = self.shared.init.get().cloned().unwrap_or_default();
-        let state = self.shared.state.lock().expect("state");
+        let state = self.shared.state();
         let can_switch = crate::wire::find_model_config_option(&state.config_options).is_some()
             || state.setup.models.is_some();
         let mut caps = crate::capabilities::negotiated_capabilities(
@@ -193,7 +183,7 @@ impl AcpSession {
             };
         }
         {
-            let mut state = shared.state.lock().expect("state");
+            let mut state = shared.state();
             if state.turn.is_some() || state.starting {
                 return TurnStartResult::Declined {
                     reason: "a turn is already running".into(),
@@ -222,7 +212,7 @@ impl AcpSession {
                 .await;
         }
         let (preamble, clarification) = {
-            let state = shared.state.lock().expect("state");
+            let state = shared.state();
             (
                 state.preamble.clone(),
                 state.idle_reclaim_clarification.clone(),
@@ -255,7 +245,7 @@ impl AcpSession {
             HashSet::new()
         };
         let (turn_id, prompt_seq, turn_before, took_suppress_notice) = {
-            let mut state = shared.state.lock().expect("state");
+            let mut state = shared.state();
             if state.turn.is_some() {
                 return TurnStartResult::Declined {
                     reason: "a turn is already running".into(),
@@ -368,7 +358,7 @@ impl AcpSession {
                 TurnStartResult::Accepted { turn_id }
             }
             Err(not_sent) => {
-                let mut state = shared.state.lock().expect("state");
+                let mut state = shared.state();
                 if state
                     .turn
                     .as_ref()

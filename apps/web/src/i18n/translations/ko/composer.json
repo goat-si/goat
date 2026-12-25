@@ -167,7 +167,7 @@
   "composer.pendingInput.dismiss": "답하지 않고 질문 닫기",
   "composer.pendingInput.hide": "질문과 선택지 숨기기",
   "composer.pendingInput.show": "질문과 선택지 보기",
-  "composer.phone": "Phone",
+  "composer.phone": "휴대폰",
   "composer.phoneDescription": "이번 턴에서 연결된 기기나 시뮬레이터를 보고 조작합니다",
   "composer.pinFull": "스킬 {count}개를 고정했어요. 하나를 먼저 해제하세요.",
   "composer.pinShortcut": "{shortcut} 키로 이 스킬을 고정하거나 해제해요",

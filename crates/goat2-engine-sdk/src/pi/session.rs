@@ -110,7 +110,8 @@ impl PiProfile {
             Self::Mhc => "mhc",
         }
     }
-    pub(super) fn binary(self) -> &'static str {
+    /// The name its program is looked for under.
+    pub fn binary(self) -> &'static str {
         match self {
             Self::Pi => "pi",
             Self::Omo => "omo",
