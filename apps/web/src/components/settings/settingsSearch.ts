@@ -467,7 +467,7 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = ([
     id: "devices",
     title: "Devices",
     to: "/settings/devices",
-    searchTerms: ["devices", "simulator", "iphone", "ios", "android", "pairing", "phone", "qr", "agent device access"],
+    searchTerms: ["devices", "simulator", "iphone", "ios", "android", "pairing", "phone", "qr", "agent device access", "폰", "휴대폰"],
   },
   {
     id: "memory",

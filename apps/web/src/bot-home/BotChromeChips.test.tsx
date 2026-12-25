@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatAttachment, FleetMachine, FleetSnapshot, LogLine } from "@goat2/contracts-rs";
 import { item, line } from "../host/fakeHost.ts";
 import type { ThreadCard } from "../host/wire.ts";
-import { setWebLocaleForTest } from "../i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import type { RoutineEntry, RoutinesStorePort } from "../settings/routines/types.ts";
 import { BotLibraryView } from "../slot-features/bot-inspector/BotLibrary.tsx";
 import { BotOverviewComputers } from "./BotOverviewComputers.tsx";
@@ -15,7 +15,7 @@ import { BotOverviewRoutines } from "../slot-features/bot-inspector/BotOverviewR
 import { BotOverviewTasks } from "../slot-features/bot-inspector/BotOverviewTasks.tsx";
 import { ConnectHub } from "./ConnectHub.tsx";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
-import { slackStatusStore } from "./connectStatus.ts";
+import { slackStatusStore, type ChannelsHubState } from "./connectStatus.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -30,8 +30,8 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function renderNode(node: ReturnType<typeof createElement>): HTMLElement {
-  setWebLocaleForTest("en");
+function renderNode(node: ReturnType<typeof createElement>, locale: "en" | "ko" = "en"): HTMLElement {
+  setWebLocaleForTest(locale);
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -160,6 +160,22 @@ describe("Web Bot Sidebar & ConnectHub SVG chrome chips", () => {
     expect(chanChip).not.toBeNull();
     expect(compChip?.textContent).toContain("22 of 24 online");
     expect(chanChip?.textContent).toContain("Slack connected");
+  });
+
+  it("shortens the channel count to fit the line and keeps the whole sentence in the accessible name", async () => {
+    const ready = { kind: "ready", totalCount: 2, status: "connected" } as const;
+    const lineFor = (channels: ChannelsHubState, locale: "en" | "ko") => {
+      const host = renderNode(createElement(ConnectHub, { computers: { kind: "ready", online: 1, total: 1 }, slack: { kind: "ready", status: "connected" }, channels, onOpenComputers: vi.fn(), onOpenChannels: vi.fn() }), locale);
+      const line = host.querySelector('[data-connect-hub-line="channels"]');
+      return [line?.querySelector("[data-connect-hub-status]")?.textContent, line?.getAttribute("aria-label")];
+    };
+    const two: ChannelsHubState = { ...ready, connectedCount: 2, connectedPlatforms: ["slack", "telegram"] };
+    const one: ChannelsHubState = { ...ready, connectedCount: 1, connectedPlatforms: ["telegram"] };
+    expect(lineFor(two, "en")).toEqual(["2 connected", "Channels, 2 channels connected. Open Channels settings"]);
+    expect(lineFor(one, "en")).toEqual(["1 connected", "Channels, Telegram connected. Open Channels settings"]);
+    await loadWebLocale("ko");
+    expect(lineFor(two, "ko")).toEqual(["2개 연결됨", "채널, 채널 2개 연결됨. 채널 설정 열기"]);
+    expect(lineFor(one, "ko")).toEqual(["1개 연결됨", "채널, Telegram 연결됨. 채널 설정 열기"]);
   });
 });
 

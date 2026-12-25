@@ -45,7 +45,7 @@
   "search.matchYou": "나:",
   "search.messagesFailed": "스레드 메시지를 검색하지 못했습니다.",
   "search.messagesFailedLocalFallback": "스레드 메시지를 검색하지 못했습니다. 이 기기의 결과만 표시합니다.",
-  "search.newThreadInProject": "{project}에서 새 스레드",
+  "search.newThreadInProject": "{project}에서 새 대화",
   "search.noLines": "일치하는 줄이 없어요.",
   "search.offlineLocalFallback": "오프라인입니다. 이 기기의 결과만 표시합니다.",
   "search.options": "검색 옵션",

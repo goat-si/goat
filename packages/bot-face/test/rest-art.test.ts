@@ -10,6 +10,7 @@ import { GOAT_ART, GOAT_STROKE } from "../scripts/goat-art.ts";
 import { flatten, type Point, strokeOutline } from "../scripts/svg-path.ts";
 import { Face } from "../src/engine/engine.ts";
 import type { BotShape, FaceState } from "../src/engine/types.ts";
+import { SHAPE_RISE } from "../src/engine/still.ts";
 import { SHAPES } from "../src/shapes.ts";
 import { contours, type Contour, difference, distanceInside, face, fill } from "./raster.ts";
 
@@ -64,11 +65,13 @@ describe("the still picture matches today's web art within 0.5 percent", () => {
 
   // The reference takes the eye centres from shapes.ts. The star's went up by 1.5 units on 2026-12-24, on purpose: its
   // mouth used to lie on the lower edge of its body. So the star is held to its new place, every other shape to its old one.
+  // The clover's face stands higher in some states since 2026-12-25, eyes and mouth together.
   it.each(Object.keys(SHAPES) as BotShape[])("%s in every state", (shape) => {
     const { body, eyes } = SHAPES[shape];
     const head = fill(flatten(body, 64).map((sub) => sub.points.map(([x, y]): Point => [2 + x / 2, y / 2])));
-    const at = (eye: { x: string; y: string }): Point => [2 + (Number(eye.x) + 1.6) / 2, (Number(eye.y) + 3.3) / 2];
     for (const state of STATES) {
+      const rise = SHAPE_RISE[shape]?.[state] ?? 0;
+      const at = (eye: { x: string; y: string }): Point => [2 + (Number(eye.x) + 1.6) / 2, (Number(eye.y) + 3.3) / 2 - rise];
       expect(restDifference(shape, state, head, eyesToday(state, at(eyes[0]), at(eyes[1]))), state).toBeLessThan(0.5);
     }
   });
