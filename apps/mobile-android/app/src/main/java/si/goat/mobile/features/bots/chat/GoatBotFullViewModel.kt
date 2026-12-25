@@ -312,35 +312,24 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun answerQuestion(messageId: String, optionIndex: Int) {
-        val state = _uiState.value
-        val question = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.Bot>()?.firstOrNull { it.id == messageId }
-        if (messageId in state.answeringMessageIds || question == null || !question.isQuestionOpen || optionIndex !in question.options.indices) return
-        edit { it.copy(answeringMessageIds = it.answeringMessageIds + messageId, actionErrorMessage = null) }
-        viewModelScope.launch {
-            try {
-                writeMutex.withLock {
-                    when (val result = service.answerQuestion(messageId, optionIndex)) {
-                        is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
-                        is M4CResult.Success -> applySnapshot(result.value)
-                    }
-                }
-            } finally {
-                edit { it.copy(answeringMessageIds = it.answeringMessageIds - messageId) }
-            }
-        }
-    }
+    fun answerQuestion(messageId: String, optionIndex: Int) =
+        answer(messageId, { optionIndex in it.options.indices }) { service.answerQuestion(messageId, optionIndex) }
 
-    fun answerQuestionFreeform(messageId: String, text: String) {
+    fun answerQuestionFreeform(messageId: String, text: String) =
+        answer(messageId, { text.isNotBlank() }) { service.answerQuestionFreeform(messageId, text.trim()) }
+
+    fun answerQuestionForm(messageId: String, answers: Map<String, List<String>>) =
+        answer(messageId, { it.form != null }) { service.answerQuestionForm(messageId, answers) }
+
+    private fun answer(messageId: String, isValid: (GoatBotEntry.Bot) -> Boolean, send: suspend () -> M4CResult<GoatBotFullSnapshot>) {
         val state = _uiState.value
-        val trimmed = text.trim()
         val question = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.Bot>()?.firstOrNull { it.id == messageId }
-        if (trimmed.isEmpty() || messageId in state.answeringMessageIds || question == null || !question.isQuestionOpen) return
+        if (messageId in state.answeringMessageIds || question == null || !question.isQuestionOpen || !isValid(question)) return
         edit { it.copy(answeringMessageIds = it.answeringMessageIds + messageId, actionErrorMessage = null) }
         viewModelScope.launch {
             try {
                 writeMutex.withLock {
-                    when (val result = service.answerQuestionFreeform(messageId, trimmed)) {
+                    when (val result = send()) {
                         is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
                         is M4CResult.Success -> applySnapshot(result.value)
                     }

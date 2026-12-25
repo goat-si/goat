@@ -1,0 +1,287 @@
+package si.goat.mobile
+
+import androidx.compose.runtime.CompositionLocalProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.bots.chat.GoatBotChatScreen
+import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.GoatBotViewModelHolder
+import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.LocalGoatNavigator
+
+/** A question on the card of the bot chat, with the real client: what goes to the computer, and what the card shows after it. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "en-w411dp-h891dp-xhdpi", application = android.app.Application::class)
+class BotQuestionAnswerTest {
+    private val bridge = FakeNativeClientBridge()
+    private val page = JSONArray()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var viewModel: GoatBotFullViewModel
+
+    @After fun tearDown() = scope.cancel()
+
+    private val send get() = RuntimeEnvironment.getApplication().getString(R.string.b34_question_send_own)
+    private val submitForm get() = RuntimeEnvironment.getApplication().getString(R.string.b23t_input_submit)
+
+    private fun line(seq: Int, type: String) = JSONObject().put("v", 1).put("seq", seq).put("at", "2026-12-22T00:%02d:00Z".format(seq)).put("type", type)
+    private fun option(label: String, value: String? = null) = JSONObject().put("label", label).put("description", label).apply { if (value != null) put("value", value) }
+    private fun question(id: String, text: String, vararg options: JSONObject) =
+        JSONObject().put("id", id).put("header", "").put("question", text).put("options", JSONArray(options.toList()))
+    private fun asks(id: String, vararg questions: JSONObject) {
+        page.put(
+            line(3, "request.opened").put("requestId", id).put("kind", "question").put("runId", "run-1")
+                .put("summary", questions.first().getString("question")).put("questions", JSONArray(questions.toList())),
+        )
+    }
+    private fun resolved(id: String, change: JSONObject.() -> Unit) = emit(
+        JSONObject().put("type", "thread_event_batch").put("threadId", "thr-bot")
+            .put("lines", JSONArray().put(line(4, "request.resolved").put("requestId", id).apply(change))),
+    )
+    private fun emit(frame: JSONObject) = bridge.emitInboundFrame("env-1", "sock-1", frame.toString())
+    private fun answers() = bridge.sentRpcs.filter { it.method == "resolve_request" }.map { JSONObject(it.paramsJson) }
+
+    private fun chat(verify: Beta25TestScreen.() -> Unit) {
+        bridge.rpcResponder = { rpc -> true to if (rpc.method == "read_page") JSONObject().put("lines", page).put("hasMore", false).toString() else "{}" }
+        val live = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = Dispatchers.Main.immediate)
+        val client = CutoverGatedGoatCoreClient(
+            penChannel = PenChannel.DEV, cutoverState = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData),
+            underlyingProvider = { live }, scope = scope, ioDispatcher = Dispatchers.Main.immediate,
+        )
+        emit(JSONObject().put("type", "phone_hello").put("environmentId", "env-1"))
+        emit(
+            JSONObject().put("type", "bot_changed").put("subId", "cards-1")
+                .put("bot", JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT Bot").put("sessionThreadId", "thr-bot")),
+        )
+        emit(JSONObject().put("type", "cards_caught_up").put("subId", "cards-1"))
+        emit(JSONObject().put("type", "host_status").put("contractsVersion", 2))
+        viewModel = GoatBotViewModelHolder().forBot(client, "goat", "env-1")
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
+        val screen = Beta25TestScreen {
+            GoatNativeTheme {
+                CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+                    GoatBotChatScreen(viewModel = viewModel, onBack = {}, onOpenArtifact = null, canOpenThread = { _, _ -> true }, onOpenThread = { _, _ -> })
+                }
+            }
+        }
+        try { screen.verify() } finally { screen.close() }
+    }
+
+    @Test
+    fun anOptionIsAnsweredWithItsValueAndShownWithItsLabel() {
+        asks("value", question("track", "Which track?", option("Beta", "b"), option("Production", "prod")))
+        chat {
+            assertTrue(settleUntil { has("Production") })
+            click("Production")
+            click(send)
+            val sent = answers().single()
+            assertEquals("prod", sent.getJSONObject("answers").get("track"))
+            assertEquals("value", sent.getString("requestId"))
+            assertTrue("${texts()}", "Production" in texts() && "prod" !in texts())
+            resolved("value") { put("outcome", "answered").put("answers", JSONObject().put("track", "prod")) }
+            settle()
+            assertTrue("${texts()}", "Production" in texts() && "prod" !in texts() && "Beta" !in texts())
+        }
+    }
+
+    @Test
+    fun anOptionWithoutAValueIsAnsweredWithItsLabel() {
+        asks("label", question("track", "Which track?", option("Beta"), option("Nightly")))
+        chat {
+            assertTrue(settleUntil { has("Nightly") })
+            click("Nightly")
+            click(send)
+            assertEquals("Nightly", answers().single().getJSONObject("answers").get("track"))
+        }
+    }
+
+    private fun decides(id: String) {
+        page.put(
+            line(3, "request.opened").put("requestId", id).put("kind", "decision").put("summary", "Ship it?")
+                .put("options", JSONArray().put(JSONObject().put("id", "ship").put("label", "Ship now")).put(JSONObject().put("id", "wait").put("label", "Wait a day"))),
+        )
+    }
+
+    /** The computer refuses a decision that comes with "answers". */
+    @Test
+    fun aDecisionIsAnsweredWithItsOption() {
+        decides("decision")
+        chat {
+            assertTrue("${texts()}", settleUntil { has("Wait a day") })
+            click("Wait a day")
+            click(send)
+            val sent = answers().single()
+            assertEquals("decided", sent.getString("outcome"))
+            assertEquals("wait", sent.optString("optionId"))
+            assertFalse(sent.has("answers") || sent.has("text"))
+            assertTrue("${texts()}", "Wait a day" in texts() && "wait" !in texts())
+        }
+    }
+
+    @Test
+    fun aDecisionTakesWordsOfOnesOwn() {
+        decides("words")
+        chat {
+            assertTrue("${texts()}", settleUntil { has("Wait a day") })
+            click("Something else")
+            type("On Monday", "Type your own answer")
+            click(send)
+            val sent = answers().single()
+            assertEquals("answered", sent.getString("outcome"))
+            assertEquals("On Monday", sent.getString("text"))
+            assertFalse(sent.has("answers") || sent.has("optionId"))
+        }
+    }
+
+    /** Two options may read the same. The value then says which one it was. */
+    @Test
+    fun anAnswerFromHereHasTheLetterOfItsOption() {
+        asks("here", question("track", "Which track?", option("Same", "a"), option("Same", "b"), option("Other", "c")))
+        chat {
+            assertTrue(settleUntil { has("Other") })
+            click("B. Same")
+            click(send)
+            assertEquals("b", answers().single().getJSONObject("answers").get("track"))
+            assertAnswer("B", "Same")
+            resolved("here") { put("outcome", "answered").put("answers", JSONObject().put("track", "b")) }
+            settle()
+            assertAnswer("B", "Same")
+        }
+    }
+
+    @Test
+    fun anAnswerFromElsewhereHasTheLetterOfItsOption() {
+        val options = arrayOf(option("Same", "a"), option("Same", "b"), option("a", "c"), option("Plain"))
+        // The value comes before a label that reads the same, and words are an answer of one's own only when nothing fits.
+        for ((answer, letter, shown) in listOf(Triple("b", "B", "Same"), Triple("a", "A", "Same"), Triple("Plain", "D", "Plain"), Triple("Canary", "E", "Canary"))) {
+            while (page.length() > 0) page.remove(0)
+            asks("elsewhere-$answer", question("track", "Which track?", *options))
+            chat {
+                assertTrue(settleUntil { has("Plain") })
+                resolved("elsewhere-$answer") { put("outcome", "answered").put("answers", JSONObject().put("track", answer)) }
+                settle()
+                assertAnswer(letter, shown)
+            }
+        }
+    }
+
+    @Test
+    fun severalChoicesFromElsewhereAreNoAnswerOfOnesOwn() {
+        asks("several", question("track", "Which track?", option("Beta", "b"), option("Production", "prod")).put("multiSelect", true))
+        chat {
+            assertTrue(settleUntil { has("Beta") })
+            resolved("several") { put("outcome", "answered").put("answers", JSONObject().put("track", JSONArray(listOf("b", "prod")))) }
+            settle()
+            assertAnswer(null, "Beta, Production")
+        }
+    }
+
+    private fun Beta25TestScreen.assertAnswer(letter: String?, text: String) {
+        val shown = texts()
+        assertEquals("$shown", listOfNotNull(letter), shown.filter { it.length == 1 && it[0] in 'A'..'E' })
+        assertTrue("$shown", text in shown)
+        assertFalse("$shown", has(send))
+    }
+
+    @Test
+    fun aQuestionThatIsNotFoundIsNotAnswered() {
+        asks("found", question("track", "Which track?", option("Beta")))
+        chat {
+            assertTrue(settleUntil { has("Beta") })
+            runBlocking {
+                assertTrue(viewModel.service.answerQuestion("gone", 0) is M4CResult.Failure)
+                assertTrue(viewModel.service.answerQuestion("found", 7) is M4CResult.Failure)
+                assertTrue(viewModel.service.answerQuestionFreeform("gone", "Canary") is M4CResult.Failure)
+            }
+            assertEquals("a row number is no answer", emptyList<String>(), answers().map { it.toString() })
+        }
+    }
+
+    @Test
+    fun aFormWithTwoQuestionsIsAnsweredAsAWhole() {
+        asks(
+            "form", question("track", "Which track?", option("Beta", "b"), option("Production", "prod")),
+            question("region", "Which region?", option("Europe", "eu"), option("Asia", "as")),
+        )
+        chat {
+            assertTrue("${texts()}", settleUntil { has("Europe") })
+            click("Production")
+            assertFalse("one answer is missing", isEnabled(submitForm))
+            click("Europe")
+            click(submitForm)
+            val sent = answers().single().getJSONObject("answers")
+            assertEquals("prod", sent.get("track"))
+            assertEquals("eu", sent.get("region"))
+            settle()
+            assertFalse("${texts()}", has(submitForm))
+            assertTrue("${texts()}", has("Production, Europe"))
+        }
+    }
+
+    @Test
+    fun anAnsweredQuestionStaysClosedUntilTheLogSaysSo() {
+        asks("closed", question("track", "Which track?", option("Beta"), option("Nightly")))
+        chat {
+            assertTrue(settleUntil { has("Nightly") })
+            click("Nightly")
+            click(send)
+            assertFalse("no second answer can be sent", has(send))
+            assertTrue("Nightly" in texts())
+            assertFalse("${texts()}", "Beta" in texts())
+            // The log never heard of the answer.
+            viewModel.pullRefresh()
+            assertTrue("a fresh load shows what the log has", settleUntil { has("Beta") })
+        }
+    }
+
+    @Test
+    fun anAnswerOfOnesOwnClosesTheQuestionToo() {
+        asks("own", question("track", "Which track?", option("Beta")))
+        chat {
+            assertTrue(settleUntil { has("Beta") })
+            click("Something else")
+            type("Canary", "Type your own answer")
+            click(send)
+            assertEquals("Canary", answers().single().getJSONObject("answers").get("track"))
+            assertFalse(has(send))
+            assertTrue("Canary" in texts())
+        }
+    }
+
+    @Test
+    fun aWithdrawnQuestionIsNoAnswer() {
+        asks("withdrawn", question("track", "Which track?", option("Beta")))
+        chat {
+            assertTrue(settleUntil { has("Beta") })
+            resolved("withdrawn") { put("outcome", "withdrawn") }
+            assertTrue("${texts()}", settleUntil { has("Withdrawn") })
+            assertFalse(has("Dismissed"))
+            assertFalse(has("You answered: Dismissed"))
+            assertFalse(has(send))
+        }
+    }
+}

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.features.threads.PendingUserInput
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -128,15 +129,24 @@ sealed interface GoatBotEntry {
         val tone: GoatBotBotTone = GoatBotBotTone.REPLY,
         val proactive: Boolean = false,
         val options: List<String> = emptyList(),
+        /** What answers each of [options]. Null when the words themselves do. */
+        val optionValues: List<String>? = null,
+        /** The whole request when it asks more than one question. It is answered as a whole. */
+        val form: PendingUserInput? = null,
         val answerIndex: Int? = null,
         val askId: String? = null,
         val questionId: String? = null,
         val answeredText: String? = null,
+        /** False when [answeredText] names offered options, as with several choices. */
+        val isOwnAnswer: Boolean = true,
+        /** Closed without an answer. */
+        val isWithdrawn: Boolean = false,
         val failure: GoatBotFailure? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.BOT
         val isQuestionOpen: Boolean
-            get() = options.isNotEmpty() && answerIndex == null && answeredText.isNullOrBlank()
+            get() = isQuestion && !isWithdrawn && answerIndex == null && answeredText.isNullOrBlank()
+        val isQuestion: Boolean get() = options.isNotEmpty() || form != null
     }
 
     data class WorkLog(

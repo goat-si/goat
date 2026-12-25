@@ -402,6 +402,7 @@ private fun GoatBotChatScreenContent(
                         onOpenArtifact = onOpenArtifact,
                         onAnswer = viewModel::answerQuestion,
                         onAnswerFreeform = viewModel::answerQuestionFreeform,
+                        onAnswerForm = viewModel::answerQuestionForm,
                         onRespond = viewModel::respondToApproval,
                         onResolve = viewModel::resolveProposal,
                         onRetryMessage = viewModel::retryMessage,

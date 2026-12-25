@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads
 
+import si.goat.mobile.features.inbox.InboxQuestionOption
+import si.goat.mobile.features.inbox.answerValue
 import org.json.JSONObject
 
 /** Preserve #6558's event identity and resolution flags, preferring rich item payloads over fold fallbacks. */
@@ -21,6 +23,39 @@ internal fun InlineAskPayload.asRequest() = PendingUserInput(
     dismissible = dismissible,
     responseCapability = capability,
 )
+
+/** What answers this option: its value, and its label only without one. As in the Inbox. */
+internal fun UserInputOption.answerValue(): String = InboxQuestionOption(label, value).answerValue()
+
+/** The option in row [index] of [InlineAskPayload.options], or null when there is no such row. */
+internal fun InlineAskPayload.optionAt(index: Int): UserInputOption? {
+    val label = options.getOrNull(index)?.trim() ?: return null
+    val known = questions.firstOrNull()?.options ?: optionIdToLabel.map { (id, name) -> UserInputOption(name, id) }
+    return known.getOrNull(index)?.takeIf { it.label.trim() == label } ?: known.firstOrNull { it.label.trim() == label } ?: UserInputOption(label)
+}
+
+/** One answer to a request that asks a single question. */
+internal fun InlineAskPayload.answeredWith(answer: String) = mapOf(asRequest().questions.first().id to listOf(answer))
+
+/** What the bot chat shows of an answer. [row] is its option, and [isOwnWords] is true only when no option fits. */
+internal data class ShownAnswer(val text: String, val row: Int?, val isOwnWords: Boolean)
+
+/** The log keeps the values. An answer is matched by value first, then by label, so the value decides between two equal labels. */
+internal fun InlineAskPayload.shownAnswer(): ShownAnswer? {
+    val answer = selectedAnswer?.trim()?.takeIf { it.isNotEmpty() && !isWithdrawn } ?: return null
+    if (questions.size <= 1) {
+        val rows = options.indices.map { optionAt(it) }
+        val row = rows.indexOfFirst { it?.value?.trim() == answer }.takeIf { it >= 0 }
+            ?: rows.indexOfFirst { it?.label?.trim().equals(answer, ignoreCase = true) }.takeIf { it >= 0 }
+        if (row != null) return ShownAnswer(options[row], row, isOwnWords = false)
+    }
+    val offered = asRequest().questions.flatMap { it.options }
+    fun label(part: String) = (offered.firstOrNull { it.value == part } ?: offered.firstOrNull { it.label.trim() == part })?.label
+    // The choices of a question that takes several, or the answers of a form.
+    val parts = answer.split(", ").map { it to label(it) }
+    val fits = parts.all { it.second != null }
+    return ShownAnswer(if (fits || questions.size > 1) parts.joinToString(", ") { it.second ?: it.first } else answer, row = null, isOwnWords = !fits)
+}
 
 private fun InlineApprovalPayload.asRequest() = request ?: PendingApproval(
     approvalId, requestKind(riskLabel), detail = command,

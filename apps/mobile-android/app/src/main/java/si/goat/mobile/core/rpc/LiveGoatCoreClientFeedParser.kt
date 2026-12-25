@@ -256,11 +256,14 @@ internal object LiveGoatCoreClientFeedParser {
             }
             if (existing.ask?.askId == reqId) {
                 formatResolvedAnswer(obj, outcome, existing.ask)?.let { ans ->
-                    target[j] = existing.copy(ask = existing.ask.copy(selectedAnswer = ans))
+                    target[j] = existing.copy(ask = existing.ask.copy(selectedAnswer = ans, isWithdrawn = ans == DISMISSED && outcome in WITHDRAWN_OUTCOMES))
                 }
             }
         }
     }
+
+    const val DISMISSED = "Dismissed"
+    private val WITHDRAWN_OUTCOMES = setOf("cancel", "cancelled", "withdrawn", "expired", "dismissed")
 
     fun formatResolvedAnswer(obj: JSONObject, outcome: String, ask: InlineAskPayload? = null): String? {
         obj.optJSONObject("answers")?.takeIf { it.length() > 0 }?.let { answersObj ->
@@ -284,7 +287,7 @@ internal object LiveGoatCoreClientFeedParser {
             return mappedLabel?.takeIf(String::isNotBlank) ?: optionId
         }
         return when (outcome) {
-            "cancel", "cancelled", "withdrawn", "expired", "dismissed" -> "Dismissed"
+            in WITHDRAWN_OUTCOMES -> DISMISSED
             "saved" -> "Saved"
             "resend" -> "Resent"
             "dropped" -> "Dropped"
@@ -330,10 +333,12 @@ internal object LiveGoatCoreClientFeedParser {
                     question = if (nextAsk.question.length > (existingAsk?.question?.length ?: 0) && nextAsk.question != "Input requested") nextAsk.question else existingAsk?.question ?: nextAsk.question,
                     options = if (nextAsk.options.size >= (existingAsk?.options?.size ?: 0)) nextAsk.options else existingAsk?.options.orEmpty(),
                     selectedAnswer = nextAsk.selectedAnswer ?: existingAsk?.selectedAnswer,
+                    isWithdrawn = if (nextAsk.selectedAnswer != null) nextAsk.isWithdrawn else existingAsk?.isWithdrawn == true,
                     questionId = nextAsk.questionId.takeIf { it.isNotBlank() && it != askId } ?: existingAsk?.questionId ?: askId,
                     allowCustomAnswer = existingAsk?.allowCustomAnswer ?: nextAsk.allowCustomAnswer,
                     dismissible = (existingAsk?.dismissible == true) || nextAsk.dismissible,
                     optionIdToLabel = existingAsk?.optionIdToLabel.orEmpty() + nextAsk.optionIdToLabel,
+                    isDecision = nextAsk.isDecision || existingAsk?.isDecision == true,
                 )
                 target[idx] = existing.copy(
                     body = if (existing.body.length >= item.body.length) existing.body else item.body,
@@ -491,6 +496,7 @@ internal object LiveGoatCoreClientFeedParser {
                         questions = nestedItem?.questionDetails().orEmpty().ifEmpty { obj.questionDetails() },
                         capability = if (obj.has("responseCapability")) obj.responseCapability() else (nestedItem ?: obj).responseCapability(),
                         optionIdToLabel = idToLabel,
+                        isDecision = reqKind == "decision",
                     ),
                     runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
                 )

@@ -124,7 +124,7 @@ internal class LiveGoatCoreClientActions(
         val result = resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params)
         if (result == CoreActionResult.Accepted) {
             updateThreadItems(scoped.compositeId) { item ->
-                if (item.ask?.askId == askId) item.copy(ask = item.ask.copy(selectedAnswer = "Dismissed")) else item
+                if (item.ask?.askId == askId) item.copy(ask = item.ask.copy(selectedAnswer = LiveGoatCoreClientFeedParser.DISMISSED, isWithdrawn = true)) else item
             }
         }
         return result

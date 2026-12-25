@@ -22,6 +22,7 @@ internal fun GoatBotEntryBody(
     onOpenArtifact: ((String, Int?) -> Unit)?,
     onAnswer: (String, Int) -> Unit,
     onAnswerFreeform: ((String, String) -> Unit)? = null,
+    onAnswerForm: ((String, Map<String, List<String>>) -> Unit)? = null,
     onRespond: (String, String) -> Unit,
     onResolve: (String, Boolean) -> Unit,
     onRetryMessage: ((String) -> Unit)? = null,
@@ -82,7 +83,15 @@ internal fun GoatBotEntryBody(
             }
             // An open request is answered in the dock, with all its questions. Its card stays once it is answered.
             val docked = entry.isQuestionOpen && LocalBotChatRequests.current.any { it.requestId == entry.askId }
-            if (entry.options.isNotEmpty() && !docked) {
+            if (entry.form != null && entry.isQuestionOpen && !docked) {
+                GoatBotQuestionForm(
+                    entryId = entry.id,
+                    form = entry.form,
+                    canAnswer = canAnswer && onAnswerForm != null,
+                    isSending = entry.id in state.answeringMessageIds,
+                    onAnswer = { answers -> onAnswerForm?.invoke(entry.id, answers) },
+                )
+            } else if (entry.isQuestion && !docked) {
                 GoatBotQuestionCard(
                     entry = entry,
                     canAnswer = canAnswer && entry.id !in state.answeringMessageIds,

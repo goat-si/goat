@@ -17,10 +17,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,9 +44,9 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.detail.PendingActionButton
 
 /**
- * A question of the bot, with its answers as lettered rows. A tap chooses one and can still be changed, the button below
- * sends it, as on the thread card. "Something else" opens a field with a button of its own, and takes the choice back.
- * What was chosen or written belongs to this question. It stays when sending fails, and through a rotation.
+ * A question of the bot, with its answers as lettered rows. A tap chooses one and can still be changed, and the button below
+ * sends it. "Something else" opens a field, takes the choice back, and the same button sends the words. What was chosen or
+ * written belongs to this question. It stays when sending fails, and through a rotation.
  */
 @Composable
 internal fun GoatBotQuestionCard(
@@ -59,18 +57,20 @@ internal fun GoatBotQuestionCard(
     onSomethingElse: (() -> Unit)? = null,
     isSending: Boolean = false,
 ) {
-    val colors = GoatTheme.colors
     val answerIndex = entry.answerIndex
     val picked = answerIndex?.let { index -> entry.options.getOrNull(index) }
     val customAnswered = entry.answeredText?.takeIf { it.isNotBlank() }
-    val open = picked == null && customAnswered == null
-    var chosen by rememberSaveable(entry.id, entry.options) { mutableStateOf<Int?>(null) }
+    val open = entry.isQuestionOpen
+    // The option itself and never its row: after a restore another option can stand there.
+    val choiceKeys = entry.options.mapIndexed { index, option -> "${entry.optionValues?.getOrNull(index) ?: option}\n$option" }
+    var chosenKey by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
+    val chosen = choiceKeys.indexOf(chosenKey).takeIf { it >= 0 }
     var freeformOpen by rememberSaveable(entry.id) { mutableStateOf(false) }
     var freeformText by rememberSaveable(entry.id) { mutableStateOf("") }
     // Only an answer that landed clears them, never one that failed.
     LaunchedEffect(open) {
         if (!open) {
-            chosen = null
+            chosenKey = null
             freeformText = ""
             freeformOpen = false
         }
@@ -79,10 +79,12 @@ internal fun GoatBotQuestionCard(
     val choices = stringResource(R.string.b34_question_choices)
 
     GoatBotInsetCard(modifier = if (open) Modifier.semantics { contentDescription = choices } else Modifier) {
-        if (answerIndex != null && picked != null) {
+        if (entry.isWithdrawn) {
+            WithdrawnRow()
+        } else if (answerIndex != null && picked != null) {
             AnsweredRow(GoatBotQuestionCopy.choiceLetter(answerIndex), picked, sendingLabel.takeIf { isSending })
         } else if (customAnswered != null) {
-            AnsweredRow(GoatBotQuestionCopy.choiceLetter(entry.options.size), customAnswered, null)
+            AnsweredRow(GoatBotQuestionCopy.choiceLetter(entry.options.size).takeIf { entry.form == null && entry.isOwnAnswer }, customAnswered, null)
         } else {
             Column(Modifier.fillMaxWidth().selectableGroup()) {
                 entry.options.forEachIndexed { index, option ->
@@ -93,7 +95,7 @@ internal fun GoatBotQuestionCard(
                         selected = chosen == index,
                         enabled = canAnswer,
                     ) {
-                        chosen = index
+                        chosenKey = choiceKeys[index]
                         freeformOpen = false
                     }
                 }
@@ -106,28 +108,36 @@ internal fun GoatBotQuestionCard(
                     enabled = canAnswer,
                     muted = true,
                 ) {
-                    chosen = null
-                    if (onAnswerFreeform != null) freeformOpen = !freeformOpen else onSomethingElse?.invoke()
+                    chosenKey = null
+                    if (onAnswerFreeform != null) freeformOpen = true else onSomethingElse?.invoke()
                 }
             }
-            if (freeformOpen && onAnswerFreeform != null) {
-                OwnAnswer(freeformText, { freeformText = it }, enabled = canAnswer && !isSending, sendingLabel = sendingLabel.takeIf { isSending }, onSend = onAnswerFreeform)
-            } else {
-                PendingActionButton(
-                    label = stringResource(R.string.b23t_input_submit),
-                    primary = chosen != null,
-                    enabled = canAnswer && !isSending && chosen != null,
-                    onClick = { chosen?.let(onAnswer) },
-                    modifier = Modifier.padding(top = 4.dp),
-                    fullWidth = true,
-                )
-            }
+            val ownAnswer = onAnswerFreeform.takeIf { freeformOpen }
+            val ready = canAnswer && !isSending && if (ownAnswer != null) freeformText.isNotBlank() else chosen != null
+            val send = { if (ready) ownAnswer?.invoke(freeformText.trim()) ?: chosen?.let(onAnswer) }
+            if (ownAnswer != null) OwnAnswerField(freeformText, { freeformText = it }, enabled = canAnswer && !isSending, onSend = { send() })
+            PendingActionButton(
+                label = if (isSending) sendingLabel else stringResource(R.string.b34_question_send_own),
+                primary = ready,
+                enabled = ready,
+                onClick = { send() },
+                modifier = Modifier.padding(top = 4.dp),
+                fullWidth = true,
+                maxLines = 2,
+            )
         }
     }
 }
 
 @Composable
-private fun AnsweredRow(letter: String, answer: String, sending: String?) {
+private fun WithdrawnRow() {
+    Row(Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.review_decisions_status_withdrawn), style = MaterialTheme.typography.bodyLarge, color = GoatTheme.colors.foregroundMuted)
+    }
+}
+
+@Composable
+private fun AnsweredRow(letter: String?, answer: String, sending: String?) {
     val colors = GoatTheme.colors
     val spoken = listOfNotNull(stringResource(R.string.b34_question_answered, answer), sending).joinToString(", ")
     Row(
@@ -138,7 +148,7 @@ private fun AnsweredRow(letter: String, answer: String, sending: String?) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        ChoiceBadge(letter, chosen = true)
+        if (letter != null) ChoiceBadge(letter, chosen = true)
         Text(answer, style = MaterialTheme.typography.bodyLarge, color = colors.foreground, modifier = Modifier.weight(1f))
         if (sending != null) Text(sending, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
     }
@@ -204,44 +214,31 @@ private fun ChoiceBadge(letter: String, chosen: Boolean) {
 }
 
 @Composable
-private fun OwnAnswer(text: String, onTextChange: (String) -> Unit, enabled: Boolean, sendingLabel: String?, onSend: (String) -> Unit) {
+private fun OwnAnswerField(text: String, onTextChange: (String) -> Unit, enabled: Boolean, onSend: () -> Unit) {
     val colors = GoatTheme.colors
     val hint = stringResource(R.string.b34_question_other_hint)
-    val answer = text.trim()
-    val send = { if (enabled && answer.isNotEmpty()) onSend(answer) }
-    Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // INV-03: a flat well, without a second border inside the bordered card.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = GoatTokens.MinTouchTarget)
-                .clip(RoundedCornerShape(12.dp))
-                .background(colors.card)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (text.isEmpty()) Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-            BasicTextField(
-                value = text,
-                onValueChange = onTextChange,
-                enabled = enabled,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
-                cursorBrush = SolidColor(colors.foreground),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { send() }),
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = hint },
-            )
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(
-                onClick = send,
-                enabled = enabled && answer.isNotEmpty(),
-                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                colors = ButtonDefaults.textButtonColors(contentColor = colors.foreground, disabledContentColor = colors.foregroundMuted),
-            ) {
-                Text(sendingLabel ?: stringResource(R.string.b34_question_send_own), style = MaterialTheme.typography.labelLarge)
-            }
-        }
+    // INV-03: a flat well, without a second border inside the bordered card.
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.card)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (text.isEmpty()) Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+        BasicTextField(
+            value = text,
+            onValueChange = onTextChange,
+            enabled = enabled,
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
+            cursorBrush = SolidColor(colors.foreground),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { onSend() }),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = hint },
+        )
     }
 }

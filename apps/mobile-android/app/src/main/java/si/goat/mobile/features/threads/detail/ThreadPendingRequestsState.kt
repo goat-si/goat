@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import org.json.JSONArray
+import org.json.JSONObject
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.PendingUserInput
@@ -33,6 +35,12 @@ class ThreadPendingRequestsState {
     private val drafts = mutableMapOf<Pair<String, String>, Draft>()
     private val attachments = mutableMapOf<Pair<String, String>, List<ComposerAttachment>>()
     private val versions = mutableMapOf<String, Long>()
+
+    /** The choices and words, without files, for a screen that is built anew. */
+    fun saved(): String = JSONArray().apply {
+        drafts.forEach { (key, draft) -> put(JSONObject().put("request", key.first).put("question", key.second).put("selected", JSONArray(draft.selected)).putOpt("custom", draft.custom)) }
+    }.toString()
+
     private fun changed(requestId: String) { versions[requestId] = (versions[requestId] ?: 0) + 1 }
     fun version(requestId: String): Long = versions[requestId] ?: 0
     fun attachments(requestId: String, questionId: String): List<ComposerAttachment> = attachments[requestId to questionId].orEmpty()
@@ -113,5 +121,16 @@ class ThreadPendingRequestsState {
             result[question.id] = answer
         }
         return result
+    }
+
+    companion object {
+        fun restored(saved: String) = ThreadPendingRequestsState().apply {
+            val rows = JSONArray(saved)
+            for (i in 0 until rows.length()) {
+                val row = rows.getJSONObject(i)
+                val selected = row.getJSONArray("selected")
+                drafts[row.getString("request") to row.getString("question")] = Draft(List(selected.length(), selected::getString), row.opt("custom") as? String)
+            }
+        }
     }
 }

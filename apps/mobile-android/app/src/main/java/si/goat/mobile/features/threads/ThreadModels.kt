@@ -117,6 +117,8 @@ data class InlineAskPayload(
     val question: String,
     val options: List<String>,
     val selectedAnswer: String? = null,
+    /** The question was closed without an answer. [selectedAnswer] then holds no words of the person. */
+    val isWithdrawn: Boolean = false,
     val questionId: String = askId,
     val allowCustomAnswer: Boolean = true,
     val dismissible: Boolean = false,
@@ -125,6 +127,8 @@ data class InlineAskPayload(
     val header: String? = null,
     val optionDescriptions: Map<String, String> = emptyMap(),
     val optionIdToLabel: Map<String, String> = emptyMap(),
+    /** A decision takes the id of one option or words, and never answers by question. */
+    val isDecision: Boolean = false,
     val multiSelect: Boolean = false,
 )
 
