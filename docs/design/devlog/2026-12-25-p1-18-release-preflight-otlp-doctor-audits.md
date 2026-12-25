@@ -148,6 +148,23 @@ the agents' listener, interpreters inside a workspace, and drafts with only `ci:
 in too, with one exception: `scripts/ci-pr-gate.sh` and `scripts/test-ci-pr-gate.sh` are unused leftovers of an older gate
 and stay for a cleanup of their own.
 
+### Code review
+
+Independent review by Claude Opus 5.6 (high), read only.
+
+| Round | Commit | Result |
+|---|---|---|
+| 1 | `99fc2a3e59` | two P1, eight P2, five P3 |
+| 2 | `43a95da58b` | one P1 (the first one of round 1 was only partly fixed), one P2, two P3 |
+| Confirmation of that fix | `1b427bd177` | GO, zero P0, zero P1, one P2, two P3 |
+
+- P1, round 1 and 2: hook-footprint could show a part of a hook's argument as its program. The parser refused the shell
+  signs it knew. It now names a program only when every sign of the word is one a path can have.
+- P1, round 1: hook-footprint could start an interpreter of the project when it ran in a subfolder. The outermost
+  repository is now refused, and is not on the PATH of what the doctor starts.
+- The P2 and P3 findings are fixed or listed under Open Gaps. The commit after `1b427bd177` (`b9ce503c82`) holds the
+  fixes of the confirmation's findings. No independent reviewer has read it, or the merge of `goat2` after it.
+
 ## Order of work
 
 1. D1 and D2, then D3 (workflow and scripts, no Rust dependency).
@@ -177,8 +194,47 @@ and stay for a cleanup of their own.
 
 ## Verification Proofs
 
-Pending.
+Linux x64, rustc of `rust-toolchain.toml`, Node 26.12.1. `26ec9a2ffb` is the merge of `origin/goat2` at `2ac96e347e` into
+the lane. Only this entry changed after it.
+
+| Check | Result on `26ec9a2ffb` |
+|---|---|
+| `cargo test -p goat2-host-diagnostics -p goat2-host-cli --locked` | 193 and 174 passed |
+| `cargo clippy -p goat2-host-diagnostics -p goat2-host-cli -p goat2-host --all-targets --no-deps --locked -- -D warnings` | pass |
+| `cargo test -p goat2-host --locked --test otlp_export` (real host process, export on and off, both listeners) | 4 passed |
+| `cargo test -p goat2-host --locked --lib logging` | 3 passed |
+| Wire gate, release, preflight, size, promotion and cache policy script tests | 65 passed |
+| `scripts/ci-select-rust-crates.test.py`, `scripts/check-layers.py` | 42 passed, 0 violations |
+| actionlint 1.7.11 on the changed workflows, `scripts/check-workflow-pins.py` | pass |
+| `node scripts/check-ratchets.ts` | exit 0, no cap changed. `crates/goat2-host/src` has 7,958 of 8,000 lines |
+| `node scripts/check-surface-parity.ts` | 0 findings |
+| `node scripts/check-discipline.ts origin/goat2 HEAD`, `cargo fmt --all --check` | 0 findings, pass |
+
+- Failing test first for the round 2 P1: `A=$[ 7 ] node` showed `7` before `1b427bd177` and shows nothing since.
+- Both doctor commands ran from the built `goat2` on a scratch home, as text and JSON. The hooks held a marker secret, a
+  command that writes a file, and a `python3` planted in the repository first on PATH. The secret was in no output, no
+  hook ran and the planted program did not start.
+- Preflight against the real GitHub API, five runs with a valid nightly tag: 0.44 to 0.65 seconds.
+- `goat2-host-core/src`: no change. `rmcp`: no change.
+- Host links used `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=gcc`, because clang finds no libstdc++ on that machine.
+
+NOT RUN:
+
+- A release build with the new profile. The attempt on Linux ran out of memory. The size on Linux and Windows is therefore
+  unknown, and the first nightly will show it. Only the macOS gain is measured (2026-12-17).
+- Startup and `/health` times of a Linux or Windows host built for size.
+- Any GitHub workflow run, so neither the called wire budget nor the preflight has run on a runner.
+- `scripts/release/signpath-workflows.test.ts` passes only with a default Rust toolchain, which that machine lacks. It
+  fails the same way on the base.
+- Windows and macOS runs of the Rust tests and of the two doctor commands.
+- The hook file formats against current releases of the four agent CLIs.
+- `cargo test --workspace`.
 
 ## Open Gaps
 
-Pending.
+1. No ruleset on `goat2` requires PR Fast Gate, so the gate still depends on the maintainer who merges.
+2. After the first nightly, lower the size ceilings with `host-size.ts check --tighten`. Until then they sit 3% above the
+   sizes shipped without the profile and catch growth only beyond that.
+3. hook-footprint: a project without `.git` is known only by the folder the command runs in. A link the person made in a
+   trusted folder to a program of the project still counts as trusted.
+4. The export has no logs signal and no protobuf bodies.
