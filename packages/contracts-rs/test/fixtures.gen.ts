@@ -10262,6 +10262,48 @@ export const host_frame__host_status_screen_relay = {
   "type": "host_status"
 } satisfies HostFrame;
 
+export const host_frame__host_status_vault_fence = {
+  "admission": {
+    "maxRuns": null,
+    "running": 2,
+    "waiting": 3,
+    "waitingThreadIds": [
+      "thread-1"
+    ]
+  },
+  "disk": {
+    "availableBytes": 100,
+    "level": "ok",
+    "since": "2026-11-29T00:00:00Z",
+    "totalBytes": 200
+  },
+  "pressure": {
+    "eventLoopDelayMs": null,
+    "level": "elevated",
+    "loadPerCore": 1.5,
+    "reasons": [
+      {
+        "level": "elevated",
+        "message": "CPU busy",
+        "signal": "cpu"
+      }
+    ],
+    "since": "2026-11-29T00:00:00Z"
+  },
+  "subId": "status",
+  "type": "host_status",
+  "vaultFence": {
+    "enforced": 1,
+    "notEnforced": [
+      {
+        "message": "The Vault fence is for sessions with full access.",
+        "threadId": "thr_2",
+        "title": "Docs"
+      }
+    ]
+  }
+} satisfies HostFrame;
+
 export const host_frame__host_status_with_phones = {
   "admission": {
     "maxRuns": null,

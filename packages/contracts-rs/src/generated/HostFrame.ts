@@ -104,6 +104,7 @@ import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
 import type { TurnItem } from "./TurnItem.ts";
 import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
+import type { VaultFenceHostStatus } from "./VaultFenceHostStatus.ts";
 import type { VcsStatusUpdateKind } from "./VcsStatusUpdateKind.ts";
 
 /**
@@ -780,6 +781,10 @@ cloudAgents?: boolean,
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
 devImport?: DevImportStatus,
+/**
+ * The Vault fence of this host, for its own windows. Absent from a host that cannot turn it on.
+ */
+vaultFence?: VaultFenceHostStatus,
 /**
  * PR wire commands served by this host; omitted when forge is disabled.
  */

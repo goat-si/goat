@@ -1,0 +1,15 @@
+{
+  "settings.vaultFence.change.claude": "Claude ignora los hooks y los servidores MCP de un proyecto.",
+  "settings.vaultFence.change.files": "No pueden cambiar los archivos de inicio del shell ni los programas que ejecuta GOAT.",
+  "settings.vaultFence.change.restart": "Al activarla o desactivarla, una sesión en curso se reinicia antes de su siguiente turno.",
+  "settings.vaultFence.change.signIns": "No pueden usar los inicios de sesión del almacén de contraseñas del sistema, por ejemplo los de git y gh.",
+  "settings.vaultFence.change.tools": "Los agentes tras la barrera no pueden controlar apps ni teléfonos, abrir las terminales de GOAT, usar Docker ni trabajar en otras máquinas.",
+  "settings.vaultFence.change.unfenced": "Otros proveedores y otros modos de acceso se ejecutan sin la barrera.",
+  "settings.vaultFence.change.updates": "GOAT no actualiza las herramientas de Homebrew o bun ni la mayoría de las que se actualizan solas. Actualízalas en una terminal.",
+  "settings.vaultFence.changes": "Qué cambia mientras está activada",
+  "settings.vaultFence.description": "Las sesiones de Codex con acceso completo no pueden leer la carpeta de datos de GOAT. Donde la barrera se mantiene por completo, usan los secretos guardados sin preguntarte cada vez.",
+  "settings.vaultFence.enforced": "Sesiones tras la barrera ahora: {count}",
+  "settings.vaultFence.gaps": "Se ejecutan sin ella, así que GOAT pregunta antes de usar un secreto",
+  "settings.vaultFence.saveFailed": "No se cambió la barrera de Vault. Inténtalo de nuevo.",
+  "settings.vaultFence.title": "Barrera de Vault"
+}

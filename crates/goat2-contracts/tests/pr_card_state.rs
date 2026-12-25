@@ -288,6 +288,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
     // HostStatus::thread_pr_tracking omitted when false, present when true.
     let status = HostFrame::HostStatus {
         contracts_version: 0,
+        vault_fence: None,
         bot_tools: false,
         bot_skills_denylist: false,
         bot_turn_economy: false,

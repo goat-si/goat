@@ -153,6 +153,7 @@ import ns_settings_slack from "./ko/settings.slack.json";
 import ns_settings_snapshots from "./ko/settings.snapshots.json";
 import ns_settings_sourceControl from "./ko/settings.sourceControl.json";
 import ns_settings_storage from "./ko/settings.storage.json";
+import ns_settings_vaultFence from "./ko/settings.vaultFence.json";
 import ns_settings_voice from "./ko/settings.voice.json";
 import ns_setupChecklist from "./ko/setupChecklist.json";
 import ns_shortcuts from "./ko/shortcuts.json";
@@ -347,6 +348,7 @@ const catalog = {
   ...ns_settings_snapshots,
   ...ns_settings_sourceControl,
   ...ns_settings_storage,
+  ...ns_settings_vaultFence,
   ...ns_settings_voice,
   ...ns_setupChecklist,
   ...ns_shortcuts,

@@ -480,6 +480,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<GitApplyPatchAction>(&cfg)?;
         export::<GitApplyPatchResult>(&cfg)?;
         export::<DevImportStatus>(&cfg)?;
+        export::<VaultFenceGap>(&cfg)?;
+        export::<VaultFenceHostStatus>(&cfg)?;
         export::<DevImportSectionStatus>(&cfg)?;
         export::<DevImportReport>(&cfg)?;
         export::<Goat1ImportProblem>(&cfg)?;

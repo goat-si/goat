@@ -506,10 +506,11 @@ impl HostFence for VaultFence {
         if self.cannot() {
             return Ok(None);
         }
+        // Short, because sockets lie in some of them and their paths have a limit.
         let name = uuid::Uuid::new_v4().simple().to_string();
         let folder = (self.config.data_dir)
             .join(policy::PRIVATE_STARTS)
-            .join(name);
+            .join(&name[..16]);
         create_private_dir_all(&folder)?;
         Ok(Some(PrivateFolder::new(folder)))
     }

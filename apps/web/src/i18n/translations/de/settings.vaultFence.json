@@ -1,0 +1,15 @@
+{
+  "settings.vaultFence.change.claude": "Claude ignoriert die Hooks und MCP-Server eines Projekts.",
+  "settings.vaultFence.change.files": "Sie können weder Startdateien der Shell noch Programme ändern, die GOAT ausführt.",
+  "settings.vaultFence.change.restart": "Nach dem Ein- oder Ausschalten startet eine laufende Sitzung vor ihrem nächsten Zug neu.",
+  "settings.vaultFence.change.signIns": "Sie können keine Anmeldungen aus dem Passwortspeicher des Systems nutzen, zum Beispiel die von git und gh.",
+  "settings.vaultFence.change.tools": "Agenten hinter dem Zaun können keine Apps oder Telefone steuern, keine GOAT-Terminals öffnen, Docker nicht nutzen und nicht auf anderen Rechnern arbeiten.",
+  "settings.vaultFence.change.unfenced": "Andere Anbieter und andere Zugriffsmodi laufen ohne den Zaun.",
+  "settings.vaultFence.change.updates": "GOAT aktualisiert keine Werkzeuge aus Homebrew oder bun und die meisten nicht, die sich selbst aktualisieren. Aktualisiere sie in einem Terminal.",
+  "settings.vaultFence.changes": "Was sich ändert, solange er an ist",
+  "settings.vaultFence.description": "Codex-Sitzungen mit Vollzugriff können den Datenordner von GOAT nicht lesen. Wo der Zaun vollständig hält, nutzen sie gespeicherte Secrets, ohne jedes Mal zu fragen.",
+  "settings.vaultFence.enforced": "Sitzungen hinter dem Zaun: {count}",
+  "settings.vaultFence.gaps": "Laufen ohne den Zaun, deshalb fragt GOAT vor der Nutzung eines Secrets",
+  "settings.vaultFence.saveFailed": "Der Vault-Zaun wurde nicht geändert. Versuche es noch einmal.",
+  "settings.vaultFence.title": "Vault-Zaun"
+}

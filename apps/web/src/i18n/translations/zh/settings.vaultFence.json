@@ -1,0 +1,15 @@
+{
+  "settings.vaultFence.change.claude": "Claude 会忽略项目的钩子和 MCP 服务器。",
+  "settings.vaultFence.change.files": "它们不能更改 shell 启动文件或 GOAT 运行的程序。",
+  "settings.vaultFence.change.restart": "开启或关闭后，正在运行的会话会在下一轮之前重新启动。",
+  "settings.vaultFence.change.signIns": "它们不能使用系统密码存储中的登录信息，例如 git 和 gh 的登录。",
+  "settings.vaultFence.change.tools": "围栏内的智能体不能控制应用或手机、打开 GOAT 终端、使用 Docker，也不能在其他机器上工作。",
+  "settings.vaultFence.change.unfenced": "其他提供商和其他访问模式在围栏外运行。",
+  "settings.vaultFence.change.updates": "GOAT 不会更新通过 Homebrew 或 bun 安装的工具，以及大多数自行更新的工具。请在终端中更新它们。",
+  "settings.vaultFence.changes": "开启期间的变化",
+  "settings.vaultFence.description": "拥有完全访问权限的 Codex 会话无法读取 GOAT 的数据文件夹。围栏完整生效的会话使用已保存的密钥时不再每次询问你。",
+  "settings.vaultFence.enforced": "当前在围栏内的会话：{count}",
+  "settings.vaultFence.gaps": "未在围栏内运行，因此使用密钥前 GOAT 会询问",
+  "settings.vaultFence.saveFailed": "未能更改 Vault 围栏。请重试。",
+  "settings.vaultFence.title": "Vault 围栏"
+}

@@ -1,7 +1,7 @@
 // FakeHost layer 2: the scene setters tests and demo scenes use (keybindings, appearance, fleet, phones, bots,
 // memory, disk, LAN, secrets, computer use, identity, tailnet, code join, SSH).
 import { fakeWorktreeInventory } from "../fakeWorktreeInventory.ts";
-import type { AppearanceLayoutSlots, AppearanceThemeReview, BotWorkRow, EnvironmentThemeRecord, ProjectCloneSnapshot, StorageCompaction, StorageMeasurement } from "@goat2/contracts-rs";
+import type { AppearanceLayoutSlots, AppearanceThemeReview, BotWorkRow, EnvironmentThemeRecord, ProjectCloneSnapshot, StorageCompaction, StorageMeasurement, VaultFenceHostStatus } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
 import type { AccountJoinApprovalRequest,ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,PoolOwner,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeMemory,type MemorySceneKind } from "../fakeMemory.ts";
@@ -456,6 +456,10 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.machineCheck = null;
     if (check !== null) for (const subId of this.phoneSubs) this.emit({ type: "machine_check_ended", subId, runId: check.runId });
   }
+  serveVaultFence(status: VaultFenceHostStatus) {
+    this.vaultFence = status;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   serveOnePassword(accounts: FakeOnePassword) {
     this.onePassword = accounts;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
@@ -570,6 +574,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.appearanceSyncSupported ? { appearanceSync: true, appearanceReview: true, ...(this.themeStudioSupported ? { themeStudio: true } : {}) } : {}),
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
       ...(this.onePassword !== null ? { secretProviders: true } : {}),
+      ...(this.vaultFence !== null ? { vaultFence: this.settings.vaultFenceEnabled ? this.vaultFence : { enforced: 0 } } : {}),
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
       ...(this.lanScene !== null ? { lanConnections: this.lanStatus(this.lanScene) } : {}),
       ...(this.fleetProviders !== null ? { remoteSettings: true, remoteProviderFlows: true, remoteProviderSetup: true } : {}),

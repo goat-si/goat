@@ -443,6 +443,7 @@ fn host_status_fixture() -> crate::api::HostStatusValue {
         pool_owner: None,
         pool_main: None,
         pool_brain: None,
+        vault_fence: None,
     }
 }
 

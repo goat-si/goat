@@ -361,6 +361,7 @@ pub(super) async fn host_status(
                         // P1 backlog 2026-12-03: whether each provider instance reaches its model route.
                         provider_routes: value.provider_routes.clone(),
                         git_text_generation: value.git_text_generation,
+                        vault_fence: value.vault_fence.clone().filter(|_| local),
                         pressure: value.pressure.clone(),
                         disk: value.disk.clone(),
                         admission: value.admission.clone(),

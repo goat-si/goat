@@ -532,18 +532,18 @@ describe("SecretsSettingsPage", () => {
   });
 });
 
-describe("SecretsSettingsPage honest vault status (agents cannot use stored secrets yet)", () => {
-  it("shows a storage-only agent access status and no encryption or runtime-access claim", async () => {
+describe("SecretsSettingsPage honest vault status (agents use stored secrets only through GOAT)", () => {
+  it("says that agents use secrets only through GOAT, with no encryption or runtime-access claim", async () => {
     const { store } = makeMemoryStore([
       makeSecret({ id: "s1", name: "deploy-token", scope: "global", domain: "ci.example.com" }),
     ]);
     const { container } = await renderSecretsPage(store);
     await flush();
 
-    const status = container.querySelector<HTMLElement>('[data-secrets-agent-access="unavailable"]');
+    const status = container.querySelector<HTMLElement>('[data-secrets-agent-access="through-goat"]');
     expect(status).not.toBeNull();
-    expect(status?.textContent).toContain("Not used by agents yet");
-    expect(status?.textContent).toContain("cannot read or use secrets saved here yet");
+    expect(status?.textContent).toContain("Used only through GOAT");
+    expect(status?.textContent).toContain("GOAT asks you first and doesn't show the value to the agent.");
 
     const text = container.textContent ?? "";
     expect(text).toContain("They are not encrypted, and GOAT never shows or copies a value again after you save it.");
@@ -562,14 +562,14 @@ describe("SecretsSettingsPage honest vault status (agents cannot use stored secr
     const { container } = await renderSecretsPage(store);
     await flush();
     expect(container.textContent).toContain("No secrets stored yet");
-    expect(container.textContent).toContain("Agents cannot use them yet.");
+    expect(container.textContent).not.toContain("Agents cannot use them yet.");
     expect(container.textContent).not.toContain("without placing raw tokens in prompts or config files");
-    expect(container.querySelector('[data-secrets-agent-access="unavailable"]')).not.toBeNull();
+    expect(container.querySelector('[data-secrets-agent-access="through-goat"]')).not.toBeNull();
 
     const { container: noHost } = await renderSecretsPage();
     await flush();
     expect(noHost.querySelector('[role="alert"]')?.textContent).toContain("Host not connected");
-    expect(noHost.querySelector('[data-secrets-agent-access="unavailable"]')).not.toBeNull();
+    expect(noHost.querySelector('[data-secrets-agent-access="through-goat"]')).not.toBeNull();
   });
 
   it("renders the agent access status in Korean without the old encryption claim", async () => {
@@ -578,8 +578,8 @@ describe("SecretsSettingsPage honest vault status (agents cannot use stored secr
     await flush();
     document.documentElement.lang = "ko";
     await flush();
-    const status = container.querySelector<HTMLElement>('[data-secrets-agent-access="unavailable"]');
-    expect(status?.textContent).toContain("아직 에이전트가 사용하지 않아요");
+    const status = container.querySelector<HTMLElement>('[data-secrets-agent-access="through-goat"]');
+    expect(status?.textContent).toContain("GOAT를 통해서만 사용돼요");
     expect(container.textContent).not.toContain("암호화해 저장");
     expect(container.textContent).not.toContain("에이전트에는 허용된 범위 내에서만 전달돼요");
   });
@@ -591,7 +591,7 @@ describe("SecretsSettingsPage honest vault status (agents cannot use stored secr
     const read = (locale: string, file: string): Record<string, string> =>
       JSON.parse(fs.readFileSync(path.join(dir, locale, file), "utf8")) as Record<string, string>;
     const enSecrets = read("en", "settings.secrets.json");
-    expect(enSecrets["settings.secrets.agentAccessTitle"]).toBe("Not used by agents yet");
+    expect(enSecrets["settings.secrets.agentAccessTitle"]).toBe("Used only through GOAT");
     // The claims the vault cannot back today (encrypted at rest, agents get runtime access, revoking stops a live
     // integration, a replacement for tokens in config files, "safely"), as each locale phrased them before.
     const deniedClaims: Readonly<Record<string, readonly string[]>> = {

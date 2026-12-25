@@ -18,12 +18,14 @@
 //! - [is_from_own_device] says whether a command came from the person's own device, and [Sender] takes that to another
 //!   thread. [AccountChange] is a change of the accounts that GOAT saved.
 //! - [hold_for_install] keeps everything from starting behind the fence while GOAT installs a program.
+//! - [HostFolder] is a folder for temporary files of GOAT itself, which agents do not see.
 //! - [Chosen] is what the settings of all accounts lead to, and [AccountFiles] what one account reads. [leads_to] follows the
 //!   links in its home.
 
 mod account;
 mod command;
 mod error;
+mod host_folder;
 mod launch;
 mod links;
 mod own_device;
@@ -42,6 +44,7 @@ pub use command::{
     is_loader_variable, probe_machine,
 };
 pub use error::{FenceFailure, FenceStartError};
+pub use host_folder::{HostFolder, hide_from_agents, open_host_folders};
 pub use launch::{
     ProgramFence, StartedProgram, copy, open_program, open_program_blocking, refuse_unasked,
     start_program,

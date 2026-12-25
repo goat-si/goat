@@ -133,6 +133,7 @@ pub mod secret_providers;
 pub mod secret_tool;
 pub mod serde_util;
 pub mod telegram_tools;
+pub mod vault_fence;
 pub use account_health::{
     AccountClosedReason, AccountHealthStatus, AccountSelector, ProviderAccountHealth,
 };
@@ -335,6 +336,7 @@ pub use tool_output_meta::*;
 pub use turn_item::*;
 pub use update_window::*;
 pub use usage::*;
+pub use vault_fence::*;
 pub use vcs::*;
 pub use vcs_refs::*;
 pub use web_session::*;

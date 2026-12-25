@@ -668,9 +668,10 @@ fn stage_from_open_file(
         return Err("upload file exceeds 100 MiB size limit");
     }
 
-    let dir_path = new_staging_dir()?;
-    let guard = StagedUploadDir::new(dir_path.clone());
-    let canonical_root = fs::canonicalize(&dir_path).map_err(|_| "staging canonicalize failed")?;
+    let folder = new_staging_dir()?;
+    let canonical_root =
+        fs::canonicalize(folder.path()).map_err(|_| "staging canonicalize failed")?;
+    let guard = StagedUploadDir::new(folder);
     let safe_name = sanitize_basename(leaf_seg);
     let dest_path = canonical_root.join(&safe_name);
 

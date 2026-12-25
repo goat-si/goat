@@ -1237,6 +1237,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     );
     assert_eq!(value.admission.waiting, 1);
     let frame = serde_json::to_value(goat2_contracts::HostFrame::HostStatus {
+        vault_fence: None,
         contracts_version: goat2_contracts::HOST_CONTRACTS_VERSION,
         remote_thread_commands: false,
         remote_secret_answers: false,

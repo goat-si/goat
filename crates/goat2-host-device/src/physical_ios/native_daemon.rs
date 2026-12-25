@@ -21,6 +21,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
+use goat2_engine_api::vault_fence::HostFolder;
 use goat2_phone::GRACEFUL_SHUTDOWN_GRACE;
 use goat2_phone::provision::{dev_bin_override_from_env, dev_dex_override_from_env};
 use goat2_phone::{
@@ -133,17 +134,19 @@ fn default_data_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("goat2"))
 }
 
-/// Short private runtime directory path (not created yet).
-pub(crate) fn runtime_dir_path() -> PathBuf {
-    let tag = uuid::Uuid::new_v4().simple().to_string();
-    let name = format!("g2p-{}", &tag[..16]);
-    let preferred = std::env::temp_dir().join(&name);
-    let sock_len = preferred.join("d.sock").as_os_str().len();
-    if cfg!(unix) && sock_len > MAX_SOCKET_PATH_BYTES {
-        PathBuf::from("/tmp").join(name)
+/// A short private runtime folder, which the first start makes ([NativeDaemon::create_run_dir]).
+pub(crate) fn reserve_runtime_dir() -> std::io::Result<HostFolder> {
+    const PREFIX: &str = "g2p-";
+    let preferred = std::env::temp_dir();
+    // As long as the names that [HostFolder] gives.
+    let socket = preferred.join(format!("{PREFIX}{:016}", 0)).join("d.sock");
+    let is_long = cfg!(unix) && socket.as_os_str().len() > MAX_SOCKET_PATH_BYTES;
+    let parent = if is_long {
+        Path::new("/tmp")
     } else {
-        preferred
-    }
+        &preferred
+    };
+    HostFolder::reserve_in(parent, PREFIX)
 }
 
 struct Running {
@@ -232,6 +235,8 @@ pub struct NativeDaemon {
     stderr_ring: StderrRingBuffer,
     config: DaemonConfig,
     run_dir: PathBuf,
+    /// Keeps [Self::run_dir] hidden from agents behind the Vault fence.
+    folder: Option<HostFolder>,
     socket_path: PathBuf,
     token_path: PathBuf,
     /// Rate limit of the unexpected-exit warning.
@@ -270,7 +275,19 @@ pub(crate) fn start_failure_to_phone_error(err: PhysicalIosError) -> goat2_phone
 
 impl NativeDaemon {
     pub fn new(config: DaemonConfig) -> Self {
-        Self::with_run_dir(config, runtime_dir_path())
+        match reserve_runtime_dir() {
+            Ok(folder) => {
+                let mut daemon = Self::with_run_dir(config, folder.path().to_path_buf());
+                daemon.folder = Some(folder);
+                daemon
+            }
+            // Hidden from agents too. If it cannot be made either, the start says so.
+            Err(error) => {
+                tracing::warn!(%error, "agent-iphone gets its folder in the data folder");
+                let run_dir = config.data_dir.join("cache/agent-iphone");
+                Self::with_run_dir(config, run_dir)
+            }
+        }
     }
 
     pub fn for_data_dir(data_dir: PathBuf) -> Self {
@@ -287,6 +304,7 @@ impl NativeDaemon {
             guard_toggles: std::sync::Arc::default(),
             stderr_ring: StderrRingBuffer::new(),
             run_dir,
+            folder: None,
             config,
             exit_warnings: Default::default(),
             state: Mutex::new(DaemonState::default()),
@@ -519,10 +537,15 @@ impl NativeDaemon {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        // Non-recursive create: fails if anything already sits at the random path.
-        builder
-            .create(&self.run_dir)
-            .map_err(|e| unavailable(format!("create agent-iphone runtime dir: {e}")))?;
+        // Non-recursive create: fails if anything already sits at the random path. A Vault fence may have made the folder
+        // itself, because it can hide only what is there.
+        let is_made = self.folder.is_some()
+            && (self.run_dir.symlink_metadata()).is_ok_and(|meta| meta.file_type().is_dir());
+        if !is_made {
+            builder
+                .create(&self.run_dir)
+                .map_err(|e| unavailable(format!("create agent-iphone runtime dir: {e}")))?;
+        }
         st.dir_created = true;
         Ok(())
     }
