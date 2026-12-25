@@ -286,16 +286,27 @@ async fn outputs(git: &Git, worktree: &Path) -> Vec<Output> {
     found
 }
 
+/// How long a pass may take.
+#[derive(Debug, Clone, Copy)]
+struct Time {
+    /// Reading sizes.
+    sizes: Duration,
+    /// Everything.
+    end: Instant,
+}
+
 /// Reads when each output changed, what holds it, and how much it would free: from "sizes" while
 /// that is recent, else by walking it, the ones waiting longest first and none for long, so one
 /// huge folder cannot keep the others from being measured.
-fn measure(found: &mut Vec<Found>, sizes: &mut Sizes, now: SystemTime, deadline: Instant) {
+fn measure(found: &mut Vec<Found>, sizes: &mut Sizes, now: SystemTime, time: Time) {
     let seconds = nanos(now) / 1_000_000_000;
     let open = if found.is_empty() {
         Some(Vec::new())
     } else {
         holders()
     };
+    // From here, not from the start of the pass: git and the open files took their own time.
+    let deadline = time.end.min(Instant::now() + time.sizes);
     let mut kept = Sizes::new();
     found.retain_mut(|item| {
         let Some(changed) = producers::newest_change(&item.output) else {
@@ -343,13 +354,8 @@ fn measure(found: &mut Vec<Found>, sizes: &mut Sizes, now: SystemTime, deadline:
     *sizes = kept;
 }
 
-/// Everything idle worktrees hold, measured until "deadline".
-async fn find(
-    host: &Host,
-    git: &Git,
-    now: SystemTime,
-    deadline: Instant,
-) -> Result<Vec<Found>, String> {
+/// Everything idle worktrees hold, measured as far as "time" allows.
+async fn find(host: &Host, git: &Git, now: SystemTime, time: Time) -> Result<Vec<Found>, String> {
     let users = Users::read(host).await?;
     let facts = scan_with(git, &users.ctx, None, false)
         .await
@@ -398,7 +404,7 @@ async fn find(
             .ok()
             .and_then(|raw| serde_json::from_slice(&raw).ok())
             .unwrap_or_default();
-        measure(&mut found, &mut sizes, now, deadline);
+        measure(&mut found, &mut sizes, now, time);
         let saved = serde_json::to_vec(&sizes)
             .map_err(std::io::Error::other)
             .and_then(|raw| goat2_host_kit::durable_fs::write_file_atomic(&file, &raw));
@@ -461,9 +467,13 @@ async fn remove(
 }
 
 /// What a removal would free now, for a dry run; None when that took too long to read.
-async fn would_free(found: &Found) -> Result<Option<u64>, String> {
+async fn would_free(found: &Found, deadline: Instant) -> Result<Option<u64>, String> {
+    // Only a small size can be out of date in a way that matters here ([measure]).
+    if found.bytes.is_some_and(|bytes| bytes >= AT_LEAST) {
+        return Ok(found.bytes);
+    }
     let output = found.output.clone();
-    let limit = Instant::now() + MEASURE_ONE_FOR;
+    let limit = deadline.min(Instant::now() + MEASURE_ONE_FOR);
     match blocking(move || remove::frees(&output, Some(limit))).await? {
         Ok(bytes) if bytes < AT_LEAST && found.output.leftovers.is_empty() => {
             Err(Kept::Small.reason())
@@ -488,13 +498,15 @@ async fn pass(host: &Host, ask: Ask, stop: Arc<AtomicBool>) -> Result<BuildOutpu
         .filter(|_| !ask.asked);
     let _one = Running::begin(&host.options().data_dir)
         .ok_or("a cleanup of build output is already running")?;
-    let started = Instant::now();
-    let deadline = started + ask.work;
+    let deadline = Instant::now() + ask.work;
     let git = Git::default();
     let now = clock(&host.options().data_dir);
-    // At most half of the time goes to sizes, so there is always some to remove with.
-    let measured = started + MEASURE_FOR.min(ask.work / 2);
-    let found = find(host, &git, now, measured).await?;
+    let time = Time {
+        // At most half of the pass, so there is some left to remove with.
+        sizes: MEASURE_FOR.min(ask.work / 2),
+        end: deadline,
+    };
+    let found = find(host, &git, now, time).await?;
     let items = found.iter().map(|item| {
         item.held.is_none().then_some(Item {
             idle: item.idle,
@@ -523,7 +535,7 @@ async fn pass(host: &Host, ask: Ask, stop: Arc<AtomicBool>) -> Result<BuildOutpu
             report.remaining += 1;
             Err("not reached in this pass".into())
         } else if ask.dry_run {
-            would_free(item).await.map(|bytes| (bytes, None))
+            would_free(item, deadline).await.map(|bytes| (bytes, None))
         } else if why == Why::DiskLow && !still_low(&item.worktree).await {
             Err("the disk has space again".into())
         } else {
@@ -541,7 +553,10 @@ async fn pass(host: &Host, ask: Ask, stop: Arc<AtomicBool>) -> Result<BuildOutpu
                 report.rows.push(row(item, true, bytes, &reason));
                 None
             }
-            Err(reason) => Some(reason),
+            Err(reason) => {
+                planner.refused();
+                Some(reason)
+            }
         };
     }
     for (item, reason) in found.iter().zip(waiting) {

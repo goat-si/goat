@@ -575,12 +575,17 @@ fn unseen_builds_wait_a_day_and_unknown_sizes_only_age() {
 
 #[test]
 fn output_that_cannot_go_no_longer_pushes_the_others_out() {
-    // 80 GB over a limit of 50, but the oldest is refused: 45 are left, which is within it.
-    let items = vec![Some(item(9, 35)), Some(item(5, 25)), Some(item(3, 20))];
-    let mut planner = Planner::new(items, policy(Some(50)));
+    // 80 GB over a limit of 50.
+    let items = || vec![Some(item(9, 35)), Some(item(5, 25)), Some(item(3, 20))];
+    let mut planner = Planner::new(items(), policy(Some(50)));
     assert_eq!(planner.next(), Some((0, Why::OverBudget)));
-    // Once over the limit it goes on to four fifths of it.
+    // It went: on to four fifths of the limit.
     assert_eq!(planner.next(), Some((1, Why::OverBudget)));
+    assert_eq!(planner.next(), None);
+    // It stayed: the 45 left that can go are within the limit.
+    let mut planner = Planner::new(items(), policy(Some(50)));
+    assert_eq!(planner.next(), Some((0, Why::OverBudget)));
+    planner.refused();
     assert_eq!(planner.next(), None);
     // One known to be in use from the start is never offered nor counted.
     let items = vec![None, Some(item(5, 25)), Some(item(3, 20))];

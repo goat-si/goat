@@ -382,8 +382,11 @@ async fn what_changed_since_the_plan_keeps_the_output() {
     h.later(25);
     let git = crate::worktree::git::Git::default();
     let plan = async || {
-        let until = std::time::Instant::now() + Duration::from_secs(30);
-        let mut found = super::find(&h.host, &git, super::clock(&h.f.data), until)
+        let time = super::Time {
+            sizes: Duration::from_secs(30),
+            end: std::time::Instant::now() + Duration::from_secs(60),
+        };
+        let mut found = super::find(&h.host, &git, super::clock(&h.f.data), time)
             .await
             .unwrap();
         assert_eq!(found.len(), 1);

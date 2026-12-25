@@ -208,12 +208,16 @@ fn read_goat2_home(home: &Path, out: &mut OtherHomeBindings) {
         match serde_json::from_slice::<serde_json::Value>(&bytes) {
             Ok(value) => {
                 // The thread store writes {"v", "card", "fold"}; a bare card is an older file.
-                let card = value.get("card").unwrap_or(&value);
-                if let Some(path) = card
-                    .get("workspace")
-                    .and_then(|w| w.get("worktreePath"))
-                    .and_then(serde_json::Value::as_str)
-                {
+                let Some(fields) = value.get("card").unwrap_or(&value).as_object() else {
+                    out.unreadable.push(card);
+                    continue;
+                };
+                // As this host matches its own threads: the worktree, else the folder it works in.
+                let path = fields.get("workspace").and_then(|workspace| {
+                    let path = |key| workspace.get(key).and_then(serde_json::Value::as_str);
+                    path("worktreePath").or_else(|| path("root"))
+                });
+                if let Some(path) = path {
                     out.bind(path);
                 }
             }
@@ -307,6 +311,28 @@ mod tests {
             read(&own).reason(&wt).as_deref(),
             Some("another GOAT app on this machine uses this worktree")
         );
+        // A thread that only names the folder it works in.
+        let write = |card: serde_json::Value| {
+            std::fs::write(thread.join("card.json"), card.to_string()).unwrap();
+            read(&own).reason(&wt)
+        };
+        let root = serde_json::json!({"root": wt.join("sub"), "worktreePath": null});
+        let found = write(serde_json::json!({"v": 1, "card": {"workspace": root}}));
+        assert_eq!(
+            found.as_deref(),
+            Some("another GOAT app on this machine uses this worktree")
+        );
+        assert_eq!(write(serde_json::json!({"v": 1, "card": {}})), None);
+        // A shape nobody knows says nothing, so every worktree stays.
+        for odd in [
+            serde_json::json!({"v": 9, "card": null}),
+            serde_json::json!([]),
+        ] {
+            assert_eq!(
+                write(odd).as_deref(),
+                Some("another GOAT app's data on this machine could not be checked")
+            );
+        }
     }
 
     #[test]

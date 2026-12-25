@@ -67,6 +67,12 @@ impl Planner {
         if item.seen { MIN_IDLE } else { MIN_IDLE_UNSEEN }
     }
 
+    /// The item handed out last stayed: from here on only what is over the whole limit goes, not
+    /// what is over four fifths of it.
+    pub fn refused(&mut self) {
+        self.trimming = false;
+    }
+
     /// The place of the next item and why it goes. Whether it went or stayed, it is not offered
     /// again and no longer counts: what cannot go must not push others out.
     pub fn next(&mut self) -> Option<(usize, Why)> {

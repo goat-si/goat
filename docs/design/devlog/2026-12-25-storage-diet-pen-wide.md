@@ -242,11 +242,22 @@ database files, leaving out our own locks.
 | P3-2, P3-3, P3-4, P3-5, P3-6, P3-7 | git and path checks repeated under the lease; NUL-separated check-ignore; locks unlocked on failure; freed bytes in the row; earlier totals in the error; the request ends with the host |
 | P3-1, P3-8, P3-9 | see Open Gaps |
 
+## Code review round 2 (same reviewer): PASS, 0 P0, 0 P1
+
+Fixed after the verdict, each with a test or an existing one, and not reviewed again: R2-1 (after a refusal only what is over the
+whole limit goes), R2-2 (a dry run uses recent sizes), R2-3 (time for sizes starts after git and the open files), R2-8 (another
+app's card of unknown shape keeps everything; a thread that only names its folder counts). R2-4 to R2-7 and R2-9 are open below.
+
 ## Open Gaps
 
 - NOT RUN: macOS and Windows builds and tests, SwiftPM output made by a real build, a removal on live data.
 - The architect consultation of the internal loop was not used; the independent plan audit covers this plan.
 - Gradle output of idle worktrees stays until the worktree goes. SwiftPM output may stay when its index holds a database file.
+- R2-4: a request whose removal takes over 50 s answers with an error, without what that pass already freed (the host log has it).
+- R2-5: leftovers in a worktree that is in use again wait until it is idle.
+- R2-6: a person's "Clean build output" during an automatic deletion of the same folder can report a failure; a second click works.
+- R2-7: an output that takes over 15 s to read may never count towards the size limit. The age rule still removes it.
+- R2-9: no test for the 50 s answer, shutdown during a request, the measuring order, and the CLI asking again after empty passes.
 - P3-1: a process of the same user that hides its files (an SSH agent) is not seen, as in the existing reclaimer.
 - P3-8: a file linked between two listed build folders counts in neither row of the inventory.
 - P3-9: the breakdown's details are a second bounded walk, so the command can take twice its time limit.
