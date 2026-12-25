@@ -63,9 +63,9 @@ function linkedFiles(platform, abis) {
       "ios/Vendor/GoatClientCore.swift",
       IOS_FRAMEWORK + "/Info.plist",
       ...IOS_SLICES.flatMap((slice) => [
-        IOS_FRAMEWORK + "/" + slice + "/GoatClientCoreFFI.framework/GoatClientCoreFFI",
-        IOS_FRAMEWORK + "/" + slice + "/GoatClientCoreFFI.framework/Headers/GoatClientCoreFFI.h",
-        IOS_FRAMEWORK + "/" + slice + "/GoatClientCoreFFI.framework/Modules/module.modulemap",
+        IOS_FRAMEWORK + "/" + slice + "/libGoatClientCoreFFI.a",
+        IOS_FRAMEWORK + "/" + slice + "/Headers/GoatClientCoreFFI/GoatClientCoreFFI.h",
+        IOS_FRAMEWORK + "/" + slice + "/Headers/GoatClientCoreFFI/module.modulemap",
       ]),
     ];
   }
