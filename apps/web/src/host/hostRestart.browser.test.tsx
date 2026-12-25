@@ -14,7 +14,7 @@ import { flushDraftPersistence } from "../composerDraftIdb.ts";
 import { __releaseComposerAttachmentDraftsForTests } from "../composerAttachmentDrafts.ts";
 import { UiStore, type UiState } from "../ui-state/uiState.ts";
 import { useComposerAttachmentUploads, type ComposerUploads } from "../useComposerAttachmentUploads.ts";
-import { RestartableHost } from "./hostRestart.test-utils.tsx";
+import { RestartableHost } from "../test/restartableHost.tsx";
 import { createHostFromLocation, HostProvider, useClient } from "./HostProvider.tsx";
 import { threadKey } from "./threadIdentity.ts";
 

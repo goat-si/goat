@@ -3,10 +3,10 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { vi } from "vitest";
-import type { DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
-import { demoWorld } from "./demoWorld.ts";
-import { FakeHost } from "./fakeHost.ts";
-import type { ClientFrame, HostFrame } from "./wire.ts";
+import type { DesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
+import { demoWorld } from "../host/demoWorld.ts";
+import { FakeHost } from "../host/fakeHost.ts";
+import type { ClientFrame, HostFrame } from "../host/wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -133,9 +133,9 @@ export class RestartableHost {
 export async function renderer() {
   vi.resetModules();
   const [provider, account, drafts, identity, popouts, dock, pending] = await Promise.all([
-    import("./HostProvider.tsx"), import("../auth/cloudAccountClient.ts"), import("../composer/composerDraftStore.ts"),
-    import("./hostIdentity.ts"), import("../desktop/threadPopoutOutbox.ts"), import("../requests/useDock.tsx"),
-    import("./OwnerPending.tsx"),
+    import("../host/HostProvider.tsx"), import("../auth/cloudAccountClient.ts"), import("../composer/composerDraftStore.ts"),
+    import("../host/hostIdentity.ts"), import("../desktop/threadPopoutOutbox.ts"), import("../requests/useDock.tsx"),
+    import("../host/OwnerPending.tsx"),
   ]);
   return { provider, account, drafts, identity, popouts, dock, pending };
 }

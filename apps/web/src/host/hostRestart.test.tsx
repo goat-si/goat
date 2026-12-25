@@ -3,7 +3,7 @@
 // also through an app quit, and none of it ever crosses to another account, a signed-out host or a refused device.
 import { act, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openWindow, renderer, RestartableHost, type AccountAnswer, type Renderer } from "./hostRestart.test-utils.tsx";
+import { openWindow, renderer, RestartableHost, type AccountAnswer, type Renderer } from "../test/restartableHost.tsx";
 
 // Each fresh renderer loads its modules again.
 vi.setConfig({ testTimeout: 30_000 });
