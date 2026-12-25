@@ -100,13 +100,15 @@ Plan, before any product change.
    already (Windows, Program Files) is not touched. A grant that is not allowed, or a drive without permissions, refuses the launch and
    names the path. A second entry marks a grant as complete, so one that was cut off is repeated. The rights never include removing
    children, changing permissions or taking ownership.
-6. **Protected control files.** Because deny entries are ignored, these get a protected ACL in which no capability may write. Git cannot run in a
+6. **Protected control files.** Because deny entries are ignored, these get a protected ACL in which no container may write, whoever let it. Git cannot run in a
    container, so on Windows every git folder the resolver finds in a writable root is read-only as a whole, under any name. What git creates there
    inherits that. The settings folders are the same.
    Every file in them is looked at on each launch. `DenyDelete` folders outside `.git` lose the right to delete themselves. A missing `.git` or
    settings folder is created empty, as on Linux. A protected path that is a link refuses the launch, and so does a write path that is a git folder.
+   A workspace of another launch inside a settings folder, such as `.claude/worktrees/x`, keeps its own grant. A list whose inherited deny would end up
+   behind an allow of the file refuses the launch: sorting it anew could change who has access.
 7. **Masked paths**, which include the credential stores with `mask_credentials`, refuse the launch when they lie in a granted path or a granted path
-   lies in them.
+   lies in them. A masked path that is open to every container refuses it as well.
 8. **Stored variables.** With `mask_credentials` the launch is refused when the user's or the computer's stored environment holds a variable with the
    name of a credential, because the container can read both. The error names the variables.
 9. ACL changes run under a named mutex that spans sessions. A file without any access list refuses the launch, because a new list would lock others out.
@@ -133,6 +135,7 @@ Tests first. In `tests/windows_egress.rs`, against the real launcher and kernel:
 | a child of the program tries the same | the tree is confined |
 | a write to `.git` and `.claude`, renames, and the same after `git config` ran outside | protected paths hold, ordinary files can be written, the user keeps access |
 | a folder renamed after a grant, two overlapping workspaces, a masked path, a stored credential name | the capability of one folder does not open another |
+| a workspace and a masked folder that are open to all containers, a second launch in `.claude/worktrees`, a list with a deny entry | protection holds, the other launch goes on, no list loses its order |
 | the check is given a server that the container can reach | the check can fail |
 | a profile of a launcher that is gone | it is deleted, and one of a running launcher stays |
 | the launcher is killed while a grandchild runs | the tree ends |
@@ -164,10 +167,43 @@ no reason for another round. The two overstated claims it named are corrected.
 |---|---|---|---|
 | `goat/b090574b` | WIN-SANDBOX-LIVE lane | this entry | built on `029408514e` |
 
+### Code review
+
+Independent review by Claude Opus 5.6 (high), 2026-12-25. Round 1 of `2c13bc94d2`: FAIL, no P0, two P1, both reproduced: a workspace that is open to all
+containers kept `.git` writable, and a masked path that is open to all containers could be read. Both are fixed, and so are its six smaller findings. One was solved in
+another way than proposed: the launch is refused where sorting a list anew could change who has access. The new tests fail on the reviewed code (4 of 12) and pass now.
+
 ## Verification Proofs
 
-Baseline: 6 failed, as above.
+All on native Windows 11 build 26200, rustc 1.95.0, not elevated.
+
+| `cargo test -p goat2-sandbox -p goat2-host-projects --no-fail-fast` | Passed | Failed | Ignored |
+|---|---|---|---|
+| Before, `029408514e` | 240 | 6 | 2 |
+| After | 267 | 0 | 4 |
+
+The two new ignored ones are the program that the other tests start inside the container, and the chain from the host's builder, which needs the launcher's path. The
+second passed on request: an unlisted host got 403, a listed one without an address 502, and curl without the proxy could not connect.
+
+FULLRUN
+
+- With `GOAT2_LIVE_EGRESS=1` example.com answered over HTTPS and HTTP through the proxy, example.org got 403, and a DNS lookup and a direct connection
+  to a public address failed.
+- One launch, development build, median of 50: 173 ms with `deny`, 201 ms with a host list. 100 ms of it is the wait of the check on loopback. With 20,000 files in
+  `.git` the first launch took 3.6 s and later ones about 1 s.
+- `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` on both crates: clean. `check-ratchets`: pass, no cap changed. `check-surface-parity`:
+  0 findings. `check-layers.py --manifests`: 0 violations. `check-discipline`: 0 findings.
+- After the tests no container profile and no process of theirs was left.
+
+NOT RUN: macOS and Linux tests and Clippy (no such target on this machine). `cargo fmt --all` (its command line is too long for Windows, so it ran for the two changed crates).
+A stopped Windows Firewall service. Windows 10, Windows Server and Arm. An elevated launcher. The packaged app.
 
 ## Open Gaps
 
-To be filled at the end.
+1. Git, npm and other programs that open the null device or capture output through named pipes fail in a container. Without elevation Windows offers no other
+   way to close the network. Next step: a mode for elevated hosts with the filter plan of `windows_wfp.rs`, which needs no container files.
+2. The Windows packages carry no `goat2-sandbox-exec`, and no host setting on any system makes a host list. Both belong to the change that adds such a setting.
+3. `enforce` and `loopback` of `GOAT2_SANDBOX_MODE`, and dynamic workflows, are still refused on Windows. The launcher already starts programs with `deny`, so
+   those are the next users. They need a decision on item 1 first.
+4. The grants stay on the folders. Nothing removes them when a project is deleted from GOAT. They open nothing without a launch that names the folder.
+5. Each launch looks at every file in `.git` and the settings folders, which costs about 40 µs per file.

@@ -37,7 +37,8 @@ use windows_sys::Win32::Security::{
     TokenCapabilities, TokenImpersonationLevel, TokenIsAppContainer,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_READ_DATA,
+    FILE_WRITE_DATA,
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
@@ -189,6 +190,7 @@ pub fn run_windows_launch(
     sweep_left_containers();
     let container = Container::create()?;
     let bare = container.token(&[])?;
+    refuse_open_masks(&enforced, &bare)?;
     let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .map_err(|error| failed(format!("cannot open a port for the check: {error}")))?;
     prove_no_network(&bare, &server)?;
@@ -261,6 +263,19 @@ pub fn run_windows_launch(
     // The rest of the tree goes before the container's folder does.
     drop(job);
     Ok(code)
+}
+
+/// Every container can read some folders, whatever a policy says. One that has to stay hidden must not be among them.
+fn refuse_open_masks(policy: &SandboxPolicy, bare: &ContainerToken) -> Result<(), SandboxError> {
+    let plan = build_windows_plan(policy)?;
+    for masked in policy.masked_paths.iter().chain(&plan.credential_masks) {
+        if bare.act(|| can_open(masked, FILE_READ_DATA) || can_open(masked, FILE_WRITE_DATA))? {
+            return Err(failed(format!(
+                "the program must not see {masked:?}, and its permissions open it to every container"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The names of the variables Windows keeps for this user and this computer. A container can read them in the
@@ -557,10 +572,14 @@ fn token_number(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<u
         .map_or(0, |first| *first as u32))
 }
 
-/// Whether this thread can read and list "path".
+/// Whether this thread can read, list and run "path".
 fn can_read(path: &Path) -> bool {
+    can_open(path, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)
+}
+
+fn can_open(path: &Path, rights: u32) -> bool {
     let mut options = File::options();
-    options.access_mode(FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
+    options.access_mode(rights);
     options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
     options.open(path).is_ok()
 }

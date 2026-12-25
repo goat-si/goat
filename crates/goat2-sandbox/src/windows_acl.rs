@@ -6,7 +6,7 @@
 //! capability, so the entry opens nothing for anybody else.
 //!
 //! Windows ignores deny entries for containers and capabilities. What must stay as it is therefore gets a
-//! protected ACL in which no capability may write. The entries of the user are kept as they are.
+//! protected ACL in which no container may write. The entries of the user are kept as they are.
 
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -160,14 +160,13 @@ fn identity(path: &Path) -> Result<[u8; 24], SandboxError> {
     Ok(out)
 }
 
-/// Whether "sid" is a capability with a name, as ours are, and none of the few that Windows numbers.
-fn is_named_capability(sid: PSID) -> bool {
-    // SAFETY: "sid" comes from a valid list. The parts are read only as far as they exist.
+/// Whether "sid" stands for a container, for all of them or for a capability, whoever made it.
+fn is_of_containers(sid: PSID) -> bool {
+    // SAFETY: "sid" comes from a valid list. The first part is read only when it exists.
     unsafe {
         (*GetSidIdentifierAuthority(sid)).Value == [0, 0, 0, 0, 0, 15]
-            && *GetSidSubAuthorityCount(sid) >= 2
-            && *GetSidSubAuthority(sid, 0) == 3
-            && *GetSidSubAuthority(sid, 1) == 1024
+            && *GetSidSubAuthorityCount(sid) >= 1
+            && matches!(*GetSidSubAuthority(sid, 0), 2 | 3)
     }
 }
 
@@ -258,7 +257,7 @@ impl FileAcl {
 
     /// Whether a container may do more than read, whichever launch it belongs to.
     fn lets_containers_write(&self) -> bool {
-        let entries = self.allowed_where(is_named_capability);
+        let entries = self.allowed_where(is_of_containers);
         entries.iter().any(|entry| entry.mask & !READ != 0)
     }
 
@@ -300,7 +299,7 @@ impl FileAcl {
         Ok(LocalAcl(list))
     }
 
-    /// The list as "keep" leaves it, and "added" behind it. "keep" sees every entry that allows a capability
+    /// The list as "keep" leaves it, and "added" behind it. "keep" sees every entry that allows containers
     /// something and answers what it may go on to do. Every entry becomes the file's own, because the list no
     /// longer follows the folder above.
     fn rebuilt(
@@ -320,10 +319,20 @@ impl FileAcl {
             if InitializeAcl(list, size, ACL_REVISION) == 0 {
                 return Err(bad());
             }
+            let mut allows = false;
             for entry in self.entries() {
+                // Without the mark an inherited deny behind an allow of the file's own is out of order. Tools that sort
+                // it again would change who has access, so that is left to the user.
+                let inherited = u32::from((*entry).AceFlags) & INHERITED_ACE != 0;
+                if (*entry).AceType == 1 && inherited && allows {
+                    return Err(failed(
+                        "a folder above denies something that the file itself allows, which cannot be kept".to_owned(),
+                    ));
+                }
+                allows |= (*entry).AceType == 0 && !inherited;
                 let sid = entry_sid(entry);
-                let of_capability = (*entry).AceType == 0 && is_named_capability(sid);
-                let mask = if of_capability {
+                let of_containers = (*entry).AceType == 0 && is_of_containers(sid);
+                let mask = if of_containers {
                     keep(sid, entry_mask(entry).read())
                 } else {
                     1
@@ -346,7 +355,7 @@ impl FileAcl {
                 if GetAce(list, u32::from((*list).AceCount) - 1, &mut copy) == 0 {
                     return Err(bad());
                 }
-                if of_capability {
+                if of_containers {
                     entry_mask(copy.cast()).write(mask);
                 }
             }
@@ -646,35 +655,95 @@ fn pin(path: &Path, writers: &[&Sid]) -> Result<(), SandboxError> {
 /// Leave reading, for "path" and everything in it. A file can come here with permissions from elsewhere, so
 /// every one is looked at each time.
 fn make_read_only(path: &Path, writers: &[&Sid]) -> Result<(), SandboxError> {
-    let mut left = vec![(path.to_path_buf(), true)];
-    while let Some((path, top)) = left.pop() {
-        let look = |error: io::Error| failed(format!("cannot look at {path:?}: {error}"));
-        let meta = std::fs::symlink_metadata(&path).map_err(look)?;
-        // The link itself has no content, and what it leads to has permissions of its own.
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if top || FileAcl::read(&path)?.lets_containers_write() {
-            let flags = if meta.is_dir() { INHERIT } else { 0 };
-            let wanted = Allowed { mask: READ, flags };
-            let now = FileAcl::read(&path)?;
-            let missing = writers.iter().filter(|sid| now.allowed(sid).is_empty());
-            let added: Vec<_> = missing.map(|sid| (*sid, wanted)).collect();
-            drop(now);
-            let kept = |now: &FileAcl| {
-                now.is_protected()
-                    && !now.lets_containers_write()
-                    && writers.iter().all(|sid| !now.allowed(sid).is_empty())
-            };
-            protect(&path, |_, mask| mask & READ, &added, kept)?;
-        }
-        if meta.is_dir() {
-            for entry in std::fs::read_dir(&path).map_err(look)? {
-                left.push((entry.map_err(look)?.path(), false));
-            }
+    let mut left = vec![(path.to_path_buf(), Place::Top)];
+    while let Some((path, place)) = left.pop() {
+        match close(&path, place, writers) {
+            Ok((inside, place)) => left.extend(inside.into_iter().map(|path| (path, place))),
+            // Git makes and removes files all the time.
+            Err(_) if place != Place::Top && is_gone(&path) => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(())
+}
+
+fn is_gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+/// Where a walk through a protected folder is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Top,
+    Inside,
+    /// In a workspace of its own, such as a worktree in ".claude/worktrees". Another launch may be writing there.
+    OtherWorkspace,
+}
+
+/// Take away writing from one file or folder, and answer what is in it and where that is.
+fn close(
+    path: &Path,
+    place: Place,
+    writers: &[&Sid],
+) -> Result<(Vec<PathBuf>, Place), SandboxError> {
+    let look = |error: io::Error| failed(format!("cannot look at {path:?}: {error}"));
+    let meta = std::fs::symlink_metadata(path).map_err(look)?;
+    // The link itself has no content, and what it leads to has permissions of its own.
+    if meta.file_type().is_symlink() {
+        return Ok((Vec::new(), place));
+    }
+    let now = FileAcl::read(path)?;
+    let writable = now.lets_containers_write();
+    let mut place = place;
+    if place == Place::Inside && writable && meta.is_dir() {
+        let complete = Sid::for_path("write-complete", path)?;
+        if !now.allowed(&complete).is_empty() {
+            place = Place::OtherWorkspace;
+        }
+    }
+    if place == Place::OtherWorkspace {
+        // SAFETY: both are valid.
+        let ours = |sid| {
+            writers
+                .iter()
+                .any(|own| unsafe { EqualSid(own.as_ptr(), sid) != 0 })
+        };
+        let kept = |now: &FileAcl| {
+            now.allowed_where(ours)
+                .iter()
+                .all(|entry| entry.mask & !READ == 0)
+        };
+        protect(
+            path,
+            |sid, mask| if ours(sid) { mask & READ } else { mask },
+            &[],
+            kept,
+        )?;
+    } else if place == Place::Top || writable {
+        let flags = if meta.is_dir() { INHERIT } else { 0 };
+        let missing = writers.iter().filter(|sid| now.allowed(sid).is_empty());
+        let added: Vec<_> = missing
+            .map(|sid| (*sid, Allowed { mask: READ, flags }))
+            .collect();
+        let kept = |now: &FileAcl| {
+            now.is_protected()
+                && !now.lets_containers_write()
+                && writers.iter().all(|sid| !now.allowed(sid).is_empty())
+        };
+        protect(path, |_, mask| mask & READ, &added, kept)?;
+    }
+    let mut inside = Vec::new();
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path).map_err(look)? {
+            inside.push(entry.map_err(look)?.path());
+        }
+    }
+    let below = if place == Place::Top {
+        Place::Inside
+    } else {
+        place
+    };
+    Ok((inside, below))
 }
 
 /// Let "sid" read what another launch protected.

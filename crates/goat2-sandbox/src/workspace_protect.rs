@@ -387,6 +387,13 @@ impl Resolver {
             return Ok(());
         }
         if is_git_dir(root) {
+            if self.whole_git_dirs {
+                return Err(SandboxError::InvalidPath {
+                    field: "write_paths",
+                    path: root.to_string_lossy().into_owned(),
+                    reason: "a container cannot write to a git folder, and HEAD with objects in it makes it one",
+                });
+            }
             self.add_git_dir(root)?;
         }
         // Looking like a git folder proves nothing: a program can put HEAD and objects in its

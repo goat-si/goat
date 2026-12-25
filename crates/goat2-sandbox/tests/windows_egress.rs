@@ -265,10 +265,18 @@ fn nothing_leads_around_the_proxy() {
     let (v6, seen6) = server(Ipv6Addr::LOCALHOST.into());
     let datagrams = UdpSocket::bind("127.0.0.1:0").unwrap();
     let udp = datagrams.local_addr().unwrap();
-    // The servers do answer others.
+    // The servers do hear others.
     for address in [v4, v6] {
         TcpStream::connect(address).unwrap();
     }
+    UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .send_to(b"outside", udp)
+        .unwrap();
+    datagrams
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    assert_eq!(datagrams.recv_from(&mut [0; 16]).unwrap().0, 7);
     let steps = [
         format!("tcp|{v4}"),
         format!("tcp|{v6}"),
@@ -518,6 +526,97 @@ fn control_files_stay_and_the_workspace_can_be_written() {
     assert_eq!(said, ["done", "done", DENIED, DENIED]);
 }
 
+/// Run icacls, which takes SIDs and speaks the language of the computer.
+fn icacls(path: &Path, args: &[&str]) {
+    let done = Command::new("icacls.exe")
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+}
+
+const ALL_CONTAINERS: &str = "*S-1-15-2-1:(OI)(CI)";
+
+#[test]
+fn what_is_open_to_all_containers_is_still_protected_or_refused() {
+    let bench = Bench::new();
+    let grant =
+        |path: &Path, rights: &str| icacls(path, &["/grant", &format!("{ALL_CONTAINERS}{rights}")]);
+    grant(&bench.ws, "M");
+    git(&bench.ws, &["init", "-q"]);
+    let policy = bench.policy(json!({"mode": "deny"}));
+    let steps = [
+        "append|.git/config",
+        "write|.git/hooks/post-commit",
+        "read|.git/config",
+        "write|file",
+    ];
+    assert_eq!(
+        bench.run(policy.clone(), &steps),
+        [DENIED, DENIED, "done", "done"]
+    );
+
+    let hidden = bench.ws.with_file_name("hidden");
+    std::fs::create_dir(&hidden).unwrap();
+    let mut masked = policy;
+    masked["masked_paths"] = json!([hidden]);
+    assert_eq!(bench.run(masked.clone(), &["write|file"]), ["done"]);
+    grant(&hidden, "RX");
+    assert!(refusal(&masked, &bench.program).contains("open it to every container"));
+}
+
+#[test]
+fn a_launch_leaves_a_workspace_inside_its_settings_folder_to_the_other() {
+    let bench = Bench::new();
+    let inner = Bench {
+        _root: tempfile::tempdir().unwrap(),
+        program: bench.program.clone(),
+        ws: bench.ws.join(".claude/worktrees/one"),
+    };
+    std::fs::create_dir_all(&inner.ws).unwrap();
+    std::fs::write(inner.ws.join("file"), "old").unwrap();
+    let deny = || json!({"mode": "deny"});
+    let steps = ["write|started", "wait-for|go", "append|file", "write|later"];
+    let child = inner.start(inner.policy(deny()), &steps);
+    wait_for("the inner launch", || inner.ws.join("started").exists());
+    let steps = [
+        "append|.claude/worktrees/one/file",
+        "write|.claude/x",
+        "write|file",
+    ];
+    assert_eq!(
+        bench.run(bench.policy(deny()), &steps),
+        [DENIED, DENIED, "done"]
+    );
+    std::fs::write(inner.ws.join("go"), "").unwrap();
+    assert_eq!(answers(&child.wait_with_output().unwrap()), ["done"; 3]);
+}
+
+/// Windows and its tools want denies first. Sorting the list anew could change who has access.
+#[test]
+fn a_list_that_cannot_keep_its_order_is_left_alone() {
+    let bench = Bench::new();
+    // Guests, and all users.
+    icacls(&bench.ws, &["/deny", "*S-1-5-32-546:(OI)(CI)W"]);
+    let settings = bench.ws.join(".claude");
+    std::fs::create_dir(&settings).unwrap();
+    let policy = bench.policy(json!({"mode": "deny"}));
+    assert_eq!(bench.run(policy.clone(), &["write|.claude/x"]), [DENIED]);
+    icacls(&settings, &["/verify"]);
+
+    let fresh = Bench::new();
+    icacls(&fresh.ws, &["/deny", "*S-1-5-32-546:(OI)(CI)W"]);
+    let settings = fresh.ws.join(".claude");
+    std::fs::create_dir(&settings).unwrap();
+    icacls(&settings, &["/grant", "*S-1-5-32-545:(OI)(CI)RX"]);
+    let mut policy = policy;
+    policy["write_paths"] = json!([fresh.ws]);
+    policy["working_dir"] = json!(fresh.ws);
+    assert!(refusal(&policy, &fresh.program).contains("cannot be kept"));
+    icacls(&settings, &["/verify"]);
+}
+
 #[test]
 fn a_grant_belongs_to_one_folder() {
     let bench = Bench::new();
@@ -624,7 +723,7 @@ fn what_cannot_be_enforced_does_not_start() {
     let bare = bench.ws.join("bare.git");
     std::fs::create_dir(&bare).unwrap();
     git(&bare, &["init", "-q", "--bare"]);
-    assert!(with("write_paths", json!([bare])).contains("write_paths"));
+    assert!(with("write_paths", json!([bare])).contains("cannot write to a git folder"));
     let fresh = Bench::new();
     let junction = fresh.ws.join(".claude");
     let made = Command::new("cmd.exe")
