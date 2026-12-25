@@ -6,7 +6,24 @@ use std::path::Path;
 
 use crate::error::SandboxError;
 use crate::policy::SandboxPolicy;
-use crate::windows::{build_windows_env_block, build_windows_plan, scrub_windows_environment};
+use crate::windows::{
+    JobObjectLimitsPlan, build_windows_env_block, build_windows_plan, scrub_windows_environment,
+};
+
+/// Take over a handle that a call just answered.
+pub(crate) fn own(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    stage: &'static str,
+) -> Result<std::os::windows::io::OwnedHandle, SandboxError> {
+    use std::os::windows::io::FromRawHandle;
+
+    if handle.is_null() {
+        let source = std::io::Error::last_os_error();
+        return Err(SandboxError::Io { stage, source });
+    }
+    // SAFETY: a new handle that belongs to nobody else.
+    Ok(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) })
+}
 
 /// RAII handle owning an active Windows JobObject assigned to a sandboxed process.
 ///
@@ -21,6 +38,12 @@ pub struct WindowsJobGuard {
 // across threads; CloseHandle is invoked exactly once in Drop.
 unsafe impl Send for WindowsJobGuard {}
 unsafe impl Sync for WindowsJobGuard {}
+
+impl WindowsJobGuard {
+    pub(crate) fn raw(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.handle
+    }
+}
 
 /// Kernel-queried JobObject limits returned by [`query_windows_job_limits`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -354,23 +377,14 @@ impl Drop for WindowsJobGuard {
     }
 }
 
-/// Create and apply a fail-closed Windows JobObject to the process identified by `process_handle`.
-///
-/// Fails closed if `process_handle` is null, if the policy is invalid, or if any JobObject
-/// kernel call fails.
-// discipline-allow: suppression-reason Win32 HANDLE arrives as raw pointer from std::os::windows::io::AsRawHandle
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn apply_windows_job_to_process(
-    policy: &SandboxPolicy,
-    process_handle: *mut std::ffi::c_void,
-) -> Result<WindowsJobGuard, SandboxError> {
+/// A job with "limits" and no process in it yet.
+pub(crate) fn create_job(limits: &JobObjectLimitsPlan) -> Result<WindowsJobGuard, SandboxError> {
     use std::io;
     use std::mem::{size_of, zeroed};
     use std::ptr::null;
 
-    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+        CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
         JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_JOB_TIME,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
         JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
@@ -381,16 +395,6 @@ pub fn apply_windows_job_to_process(
         JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
 
-    if process_handle.is_null() {
-        return Err(SandboxError::EnforcementFailed {
-            stage: "windows_assign_process_to_job",
-            detail: "process handle must not be null".to_string(),
-        });
-    }
-
-    let plan = build_windows_plan(policy)?;
-    let limits = &plan.job_limits;
-
     let handle = unsafe { CreateJobObjectW(null(), null()) };
     if handle.is_null() {
         return Err(SandboxError::Io {
@@ -398,6 +402,8 @@ pub fn apply_windows_job_to_process(
             source: io::Error::last_os_error(),
         });
     }
+    // Closes the job on every way out.
+    let guard = WindowsJobGuard { handle };
 
     let mut ext: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
     let mut flags = 0u32;
@@ -412,12 +418,9 @@ pub fn apply_windows_job_to_process(
         ext.BasicLimitInformation.ActiveProcessLimit = procs;
     }
     if let Some(mem) = limits.process_memory_limit {
-        let mem_usize = usize::try_from(mem).map_err(|_| {
-            unsafe { CloseHandle(handle) };
-            SandboxError::InvalidResourceLimit {
-                field: "max_memory_bytes",
-                reason: "exceeds platform address-space width",
-            }
+        let mem_usize = usize::try_from(mem).map_err(|_| SandboxError::InvalidResourceLimit {
+            field: "max_memory_bytes",
+            reason: "exceeds platform address-space width",
         })?;
         flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
         ext.ProcessMemoryLimit = mem_usize;
@@ -438,7 +441,6 @@ pub fn apply_windows_job_to_process(
     };
     if ok_ext == 0 {
         let err = io::Error::last_os_error();
-        unsafe { CloseHandle(handle) };
         return Err(SandboxError::Io {
             stage: "windows_set_job_extended_limits",
             source: err,
@@ -466,7 +468,6 @@ pub fn apply_windows_job_to_process(
         };
         if ok_ui == 0 {
             let err = io::Error::last_os_error();
-            unsafe { CloseHandle(handle) };
             return Err(SandboxError::Io {
                 stage: "windows_set_job_ui_restrictions",
                 source: err,
@@ -474,17 +475,36 @@ pub fn apply_windows_job_to_process(
         }
     }
 
-    let ok_assign = unsafe { AssignProcessToJobObject(handle, process_handle) };
-    if ok_assign == 0 {
-        let err = io::Error::last_os_error();
-        unsafe { CloseHandle(handle) };
-        return Err(SandboxError::Io {
+    Ok(guard)
+}
+
+/// Create and apply a fail-closed Windows JobObject to the process identified by `process_handle`.
+///
+/// Fails closed if `process_handle` is null, if the policy is invalid, or if any JobObject
+/// kernel call fails.
+// discipline-allow: suppression-reason Win32 HANDLE arrives as raw pointer from std::os::windows::io::AsRawHandle
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn apply_windows_job_to_process(
+    policy: &SandboxPolicy,
+    process_handle: *mut std::ffi::c_void,
+) -> Result<WindowsJobGuard, SandboxError> {
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
+    if process_handle.is_null() {
+        return Err(SandboxError::EnforcementFailed {
             stage: "windows_assign_process_to_job",
-            source: err,
+            detail: "process handle must not be null".to_string(),
         });
     }
 
-    Ok(WindowsJobGuard { handle })
+    let guard = create_job(&build_windows_plan(policy)?.job_limits)?;
+    if unsafe { AssignProcessToJobObject(guard.handle, process_handle) } == 0 {
+        return Err(SandboxError::Io {
+            stage: "windows_assign_process_to_job",
+            source: std::io::Error::last_os_error(),
+        });
+    }
+    Ok(guard)
 }
 
 /// Create and apply a fail-closed Windows JobObject to the current process.

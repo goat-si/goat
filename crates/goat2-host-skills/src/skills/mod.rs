@@ -58,9 +58,10 @@ pub use self::budget::{
     format_first_turn_skill_index_with_budgets,
 };
 pub use self::instructions::{
-    DEFAULT_WORKSPACE_INSTRUCTION_FILES, InstructionLoadError, LoadedInstructionFile,
-    WORKSPACE_INSTRUCTION_MAX_BYTES, discover_workspace_instruction_files,
-    read_workspace_instruction_file,
+    DEFAULT_WORKSPACE_INSTRUCTION_FILES, InstructionHead, InstructionLoadError,
+    LoadedInstructionFile, WORKSPACE_INSTRUCTION_CLIP_BYTES, WORKSPACE_INSTRUCTION_MAX_BYTES,
+    discover_workspace_instruction_files, read_workspace_instruction_file,
+    read_workspace_instruction_head,
 };
 pub use self::mentions::mentioned_skill_names;
 pub use self::prompt_paths::{

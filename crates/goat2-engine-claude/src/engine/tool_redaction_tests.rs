@@ -271,6 +271,7 @@ fn file_change_patch_scrubs_session_needles_across_start_complete_and_turn_end()
         run_id: None,
         started_reported: true,
         call_guard: Default::default(),
+        empty: Default::default(),
     };
 
     {
@@ -783,6 +784,7 @@ fn rate_limit_and_api_retry_emit_usage_limited_and_redact_secrets() {
         run_id: None,
         started_reported: true,
         call_guard: Default::default(),
+        empty: Default::default(),
     };
     {
         let mut state = inner.state.lock().unwrap();

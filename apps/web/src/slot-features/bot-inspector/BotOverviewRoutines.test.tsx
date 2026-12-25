@@ -119,6 +119,34 @@ describe("BotOverviewRoutines", () => {
     expect(more?.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("folds a completed one-time routine under a count that opens and closes it, and leaves every other in view", async () => {
+    setWebLocaleForTest("en");
+    const once = { enabled: false, runCount: 1, lastRunStatus: "succeeded", lastRunAt: "2026-12-03T09:00:05Z", expiresAt: "2026-12-03T10:00:00Z", schedule: { type: "fixed_time", timeOfDay: "09:00" } } as const;
+    const routines = [routine("done", once), routine("failed", { ...once, lastRunStatus: "failed" }), routine("live")];
+    const store = fakeStore(() => Promise.resolve({ ok: true, routines, timeZone: "UTC" }));
+    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
+    await flush();
+    const rows = () => [...host.querySelectorAll<HTMLElement>("[data-routine-row]")].map((r) => r.dataset.routineRow);
+    const toggle = host.querySelector<HTMLButtonElement>("[data-routines-completed]");
+    expect(rows()).toEqual(["failed", "live"]);
+    expect(toggle?.textContent).toBe("Completed (1)");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle?.click());
+    expect(rows()).toEqual(["failed", "live", "done"]);
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+    act(() => toggle?.click());
+    expect(rows()).toEqual(["failed", "live"]);
+  });
+
+  it("folds nothing while the host's time zone is unknown", async () => {
+    setWebLocaleForTest("en");
+    const once = routine("done", { enabled: false, runCount: 1, lastRunStatus: "succeeded", lastRunAt: "2026-12-03T09:00:05Z", expiresAt: "2026-12-03T10:00:00Z", schedule: { type: "fixed_time", timeOfDay: "09:00" } });
+    const { host } = render({ store: fakeStore(() => Promise.resolve({ ok: true, routines: [once] })), botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
+    await flush();
+    expect(host.querySelector("[data-routines-completed]")).toBeNull();
+    expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(1);
+  });
+
   it("sends the enable command from the switch and shows the host's answer", async () => {
     setWebLocaleForTest("en");
     let resolveToggle: (value: RoutinesMutationResult<RoutineEntry>) => void = () => {};

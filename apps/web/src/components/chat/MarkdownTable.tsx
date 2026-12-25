@@ -1,5 +1,5 @@
-import { CheckIcon, CopyIcon } from "~/components/solar";
-import { use, useRef, type ComponentProps } from "react";
+import { CheckIcon, CopyIcon, MaximizeIcon } from "~/components/solar";
+import { use, useRef, useState, type ComponentProps } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import {
@@ -13,6 +13,8 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { reportMarkdownActionFailure, type TableCopyFormat } from "./markdownActionFailure";
 import { MarkdownTableCopyOnCard } from "./markdownTableCopyOnCard";
+import type { MarkdownTableLightboxProps } from "~/timeline/MarkdownTableLightbox";
+import { deferredDialog } from "~/deferredDialog.ts";
 import { useWebT } from "~/i18n/index.ts";
 
 type TableTextFormat = Exclude<TableCopyFormat, "png">;
@@ -27,9 +29,17 @@ const TABLE_COPY_SERIALIZERS: Record<TableTextFormat, (table: Element) => string
 const renderTablePng = (table: HTMLTableElement) =>
   import("./tablePng").then((module) => module.renderTablePng(table));
 
+const MarkdownTableLightbox = deferredDialog<MarkdownTableLightboxProps>(
+  () => import("~/timeline/MarkdownTableLightbox").then((module) => module.MarkdownTableLightbox),
+  (props) => props.open,
+  (props) => props.onClose(),
+);
+
 export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
   const t = useWebT();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  // Null until the first open, so a table nobody expands mounts no dialog.
+  const [expanded, setExpanded] = useState<boolean | null>(null);
   const onCard = use(MarkdownTableCopyOnCard);
   const {
     copyToClipboard,
@@ -83,6 +93,24 @@ export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
             : "mt-0.5 -mx-1 flex items-center justify-end select-none"
         }
       >
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost-muted"
+                size="icon-xs"
+                aria-label={t("chat.expandTable")}
+                aria-haspopup="dialog"
+                data-table-expand=""
+                onClick={() => setExpanded(true)}
+              />
+            }
+          >
+            <MaximizeIcon className="size-3" />
+          </TooltipTrigger>
+          <TooltipPopup side="top">{t("chat.expandTable")}</TooltipPopup>
+        </Tooltip>
         <Menu>
           <Tooltip>
             <TooltipTrigger
@@ -113,6 +141,11 @@ export function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
           </MenuPopup>
         </Menu>
       </div>
+      {expanded !== null ? (
+        <MarkdownTableLightbox open={expanded} onClose={() => setExpanded(false)}>
+          <table {...props}>{children}</table>
+        </MarkdownTableLightbox>
+      ) : null}
     </div>
   );
 }

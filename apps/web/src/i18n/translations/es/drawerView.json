@@ -15,6 +15,7 @@
   "drawerView.handBackBrowserFailed": "No se pudo devolver el control del navegador.",
   "drawerView.invalidLocalPreview": "La app de escritorio devolvió una URL de vista previa local no válida.",
   "drawerView.jumpToLatest": "Ir a lo más reciente",
+  "drawerView.linkOpenHint": "Haz clic para abrir",
   "drawerView.linksUnavailable": "En este navegador no se pueden abrir enlaces.",
   "drawerView.localPreviewDesktopOnly": "La vista previa de archivos locales está disponible en la app de escritorio de GOAT.",
   "drawerView.moveCursorFailed": "No se pudo mover el cursor",

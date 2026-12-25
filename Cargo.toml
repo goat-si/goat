@@ -220,12 +220,25 @@ strip = "symbols"
 
 # goat2-host and goat2 are built for size on every OS (P1-18). Their crate instantiates most of the host's async code,
 # so on macOS this alone took goat2-host from 384.9 to 348.0 MB with the same startup and /health times (devlog
-# 2026-12-17-macos-release-size). The crates below it (search, embeddings, parsers, crypto) keep opt-level 3. strip is
-# repeated because Cargo 1.95 left the symbol table in with only an opt-level override. The ceilings of the shipped
-# sizes are in scripts/release/host-size-budget.json. Dev and test builds do not read this.
+# 2026-12-17-macos-release-size). strip is repeated because Cargo 1.95 left the symbol table in with only an opt-level
+# override. The ceilings of the shipped sizes are in scripts/release/host-size-budget.json. Dev and test builds do not
+# read this.
+#
+# One codegen unit per crate stops each unit from keeping its own copy of the same serde and drop code. The MCP tool
+# dispatch is built for size too: its work is requests, JSON and small patches. goat2-host-cli keeps opt-level 3 on
+# purpose. With both at "s", goat2 grew from 40.9 to 52.2 MB, most likely because each then keeps its own copy of the
+# same generic code (devlog 2026-12-25-cut5-cli-size). The search, embedding, parser and crypto crates keep opt-level 3.
 [profile.release.package.goat2-host]
 opt-level = "s"
 strip = "symbols"
+codegen-units = 1
+
+[profile.release.package.goat2-host-mcp-dispatch]
+opt-level = "s"
+codegen-units = 1
+
+[profile.release.package.goat2-host-cli]
+codegen-units = 1
 
 # The phone's Rust library (goat2-client-ffi staticlib/cdylib, P12-8): small over fast, one codegen unit for the
 # smallest thin-LTO output. panic stays "unwind": UniFFI catches a Rust panic at the FFI boundary and reports it to
