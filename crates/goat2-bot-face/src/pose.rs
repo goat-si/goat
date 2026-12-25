@@ -27,6 +27,8 @@ pub(crate) struct FacePose {
     pub(crate) mouth: f64,
     pub(crate) flap_left: f64,
     pub(crate) flap_right: f64,
+    /// How much higher than usual the eyes and the mouth of a member shape stand.
+    pub(crate) rise: f64,
 }
 
 pub(crate) fn rest_pose(rig: &Rig, state: FaceState) -> FacePose {
@@ -47,6 +49,7 @@ pub(crate) fn rest_pose(rig: &Rig, state: FaceState) -> FacePose {
         mouth: 0.0,
         flap_left: 0.0,
         flap_right: 0.0,
+        rise: 0.0,
     };
     if !motion.rest_pose {
         return front;

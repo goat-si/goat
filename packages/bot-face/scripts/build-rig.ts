@@ -246,9 +246,16 @@ function reach(outline: readonly Point[], centre: Point, angle: number): number 
 
 /**
  * The star's eyes lie on a small ball, which squeezes its mouth flat when it looks down, and the notches beside the
- * clover's stem cut the corners off. Both need the mouth higher up then.
+ * clover's stem cut the corners off. Both need the mouth higher up then. The others have little room below it in a nod.
  */
-const MOUTH_LIFT: Partial<Record<BotShape, number>> = { star: 2.6, clover: 5 };
+const MOUTH_LIFT: Partial<Record<BotShape, number>> = { star: 2.6, clover: 5, cat: 1.3, flower: 0.9, pebble: 0.6, ghost: 0.3 };
+
+/**
+ * The clover's face sits right above the notches beside its stem, so a look to the side takes the mouth over one. These are
+ * the least heights at which each state's own looks leave it whole. In the other states none does, and a higher face would
+ * take the eyes into the upper notches. test/mouth.test.ts holds them to both.
+ */
+const RISE: Partial<Record<BotShape, RigMember["rise"]>> = { clover: { reading: 0.7, working: 0.4, failed: 0.75 } };
 
 function member(shape: BotShape): RigMember {
   const { body, eyes: rects } = SHAPES[shape];
@@ -269,9 +276,11 @@ function member(shape: BotShape): RigMember {
     if (row.length > 1) half = Math.min(half, (Math.max(...row) - Math.min(...row)) / 2);
   }
   const mouthLift = MOUTH_LIFT[shape];
+  const rise = RISE[shape];
   return {
     eyes,
     ...(mouthLift === undefined ? {} : { mouthLift }),
+    ...(rise === undefined ? {} : { rise }),
     roundScale: 0.89,
     ball: {
       centre: pair([(eyes[0][0] + eyes[1][0]) / 2, eyes[0][1] + 0.35]),
