@@ -226,7 +226,9 @@ impl Fake {
     async fn read(&self, count: usize) {
         let until = std::time::Instant::now() + Duration::from_secs(10);
         while self.sent().len() < count {
+            // discipline-allow: test-wall-clock upper bound of a readiness wait for the fake CLI
             assert!(std::time::Instant::now() < until, "{:?}", self.sent());
+            // discipline-allow: test-fixed-sleep poll interval of that bounded readiness wait
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }

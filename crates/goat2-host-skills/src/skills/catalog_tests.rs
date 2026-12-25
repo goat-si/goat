@@ -260,6 +260,7 @@ fn the_watcher_ends_with_the_last_handle() {
     // The watcher thread may hold the catalog for the moment it handles an event.
     while weak.upgrade().is_some() {
         assert!(started.elapsed() < Duration::from_secs(5));
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait for the watcher thread
         std::thread::sleep(Duration::from_millis(5));
     }
 }
