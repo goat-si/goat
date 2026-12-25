@@ -182,7 +182,7 @@ func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) 
 			d.svc.mu.Unlock()
 			return clientAdmission{}, errNotAdmitted
 		}
-		slot, ok := d.svc.reservePhoneOrRoamLocked(conn, key)
+		slot, ok := d.svc.reservePhoneOrRoamLocked(conn, key, d.phoneNow())
 		if !ok {
 			d.svc.mu.Unlock()
 			return clientAdmission{}, errNoPhoneSlot
@@ -203,7 +203,7 @@ func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) 
 		if reg == nil || reg.ended || reg.name != clientsService || memberOrRevoked(d.view(), key) {
 			return clientAdmission{}, errNotAdmitted
 		}
-		slot, ok := d.svc.reservePhoneOrRoamLocked(conn, key)
+		slot, ok := d.svc.reservePhoneOrRoamLocked(conn, key, d.phoneNow())
 		if !ok {
 			return clientAdmission{}, errNoPhoneSlot
 		}
@@ -241,7 +241,7 @@ func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) 
 	if reg == nil || reg.ended || reg.name != clientsService || memberOrRevoked(d.view(), key) {
 		return clientAdmission{}, errNotAdmitted
 	}
-	slot, ok := d.svc.reservePhoneOrRoamLocked(conn, key)
+	slot, ok := d.svc.reservePhoneOrRoamLocked(conn, key, d.phoneNow())
 	if !ok {
 		return clientAdmission{}, errNoPhoneSlot
 	}
@@ -340,34 +340,32 @@ func (d *Daemon) registerClient(l *live) bool {
 	return true
 }
 
-// roamPhone settles the over-cap slot of a confirmed client handshake (reservePhoneOrRoamLocked): when the key still
-// holds more than phoneSlotsPerKey slots, it closes the key's oldest registered session (4409, replaced
-// by the phone's newer session) and reports whether the slot is now an ordinary one. Only a confirmed handshake gets
-// here, so only the key's owner, never a replay of its message 1, closes one of its sessions. false (nothing closed):
-// no such session is left, and the handshake is refused 4429 like any other over the cap.
+// roamPhone settles the over-cap slot of a confirmed client handshake (reservePhoneOrRoamLocked): while the caps have no
+// room for it, it closes a session of the key (4409, replaced by the phone's newer one) and the slot takes that one's
+// place. Only a confirmed handshake gets here, so only the key's owner, never a replay of its message 1, closes one of
+// its sessions. false (nothing closed): no session may make way any more, and the handshake is refused 4429 like any
+// other over the caps.
 func (d *Daemon) roamPhone(s *phoneSlot) bool {
 	d.mu.Lock()
 	d.svc.mu.Lock()
-	if d.svc.settleOverLocked(s) || s.released {
-		ok := !s.released
-		d.svc.mu.Unlock()
-		d.mu.Unlock()
-		return ok
-	}
-	victim := d.svc.roamVictimLocked(s, true)
-	if victim != nil {
-		claimLocked(victim)
+	settled := d.svc.settleOverLocked(s)
+	var victim *live
+	if !settled && !s.released {
+		if victim = d.svc.roamVictimLocked(s, true, d.phoneNow()); victim != nil {
+			claimLocked(victim)
+			d.svc.replacesLocked(s, victim.slot)
+		}
 	}
 	d.svc.mu.Unlock()
 	d.mu.Unlock()
 	if victim == nil {
-		return false
+		return settled
 	}
-	d.opt.Logf("phone slots: closing the oldest session of a listed phone for its new session")
+	d.opt.Logf("phone slots: closing an older session of a listed phone for its new session")
 	d.closeOwned(victim, wire.CodeReplaced)
 	d.svc.mu.Lock()
 	defer d.svc.mu.Unlock()
-	return d.svc.settleOverLocked(s)
+	return !s.over && !s.released
 }
 
 // claimLocked makes the caller the owner of l's close if nobody is; d.mu is held.
@@ -490,8 +488,14 @@ type liveLink struct {
 	code  uint16 // the code it closed with
 }
 
-func (k *liveLink) Send(p []byte) error                      { return k.l.sec.Send(p) }
-func (k *liveLink) Recv(ctx context.Context) ([]byte, error) { return k.l.sec.Recv(ctx) }
+func (k *liveLink) Send(p []byte) error { return k.l.sec.Send(p) }
+func (k *liveLink) Recv(ctx context.Context) ([]byte, error) {
+	p, err := k.l.sec.Recv(ctx)
+	if err == nil {
+		k.l.activity.record()
+	}
+	return p, err
+}
 func (k *liveLink) Close(code uint16) error {
 	k.d.mu.Lock()
 	won := claimLocked(k.l)
@@ -506,7 +510,8 @@ func (k *liveLink) Close(code uint16) error {
 // serveClient delivers a confirmed client session to the program of the registration that admitted it.
 func (d *Daemon) serveClient(ctx context.Context, sec *session.Secure, a clientAdmission) {
 	l := &live{remote: ident.B64.EncodeToString(sec.RemoteStatic), sec: sec, client: true, reg: a.reg, inv: a.inv,
-		slot: a.slot, accountVerified: a.accountVerified, clientID: a.clientID, tempWeb: a.tempWeb, closed: make(chan struct{})}
+		slot: a.slot, accountVerified: a.accountVerified, clientID: a.clientID, tempWeb: a.tempWeb, closed: make(chan struct{}),
+		activity: newClientActivity(d.phoneNow)}
 	if !d.registerClient(l) {
 		sec.Close(wire.CodeNotAdmitted)
 		if a.slot != nil {
@@ -547,7 +552,10 @@ func (d *Daemon) serveClient(ctx context.Context, sec *session.Secure, a clientA
 		d.spawn(func() { d.watchTempWebDeadline(ctx, l, spliceDone) })
 		spliceLink = &tempWebLink{liveLink: link}
 	}
-	err = stream.Splice(ctx, spliceLink, conn, conn, conn.CloseWrite)
+	served := make(chan struct{})
+	defer close(served)
+	d.spawn(func() { d.watchGonePhone(l, served) })
+	err = stream.Splice(ctx, spliceLink, programReader{conn, l.activity}, conn, conn.CloseWrite)
 	if err == nil || stream.Delivered(err) {
 		// The phone's stream reached the program up to its FIN: it may end normally (commitClient set a reset).
 		conn.SetLinger(-1)

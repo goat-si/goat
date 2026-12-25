@@ -2,9 +2,11 @@
 //! handshake and every direct-address ask holds one slot from before message 2 until its session ends, so phones and
 //! pairings take at most 8 of a relay's 32 active sessions, 12 on the node and 4 per key.
 //!
-//! A listed key may take one slot past its own cap when only its own slots are full and one of them is held by a
-//! registered session: an old socket can stay open when the phone returns. Message 1 proves nothing fresh (it can be
-//! replayed), so only the confirmed handshake closes the key's oldest session ([`super::Clients::roam`]).
+//! A listed key may take one slot past the caps when a registered session of its own can make way for it: an old socket
+//! can stay open when the phone returns. That is the session silent longest ([`super::activity`]), else, when only the
+//! key's own slots are full, its oldest. A full path needs a silent session on that path. Message 1 proves nothing fresh
+//! (it can be replayed), so only the confirmed handshake closes the other session ([`super::Clients::roam`]), and the
+//! slot past the caps takes its place in the step that releases it.
 //!
 //! A refusal for want of a slot is 4429, busy and retryable, never 4401 (which a phone reads as "no longer paired").
 //!
@@ -12,6 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use goat2_pen_net::conn::BoxConn;
 use goat2_pen_net::direct::DIRECT_LABEL;
@@ -24,11 +27,11 @@ pub const PHONE_SLOTS_PER_KEY: usize = 4;
 /// What one roam step found.
 #[derive(Debug)]
 pub enum RoamStep<O> {
-    /// The slot is within its key's cap.
+    /// The slot is within the caps.
     Settled,
     /// This session (claimed) makes way.
     Claimed(O),
-    /// No older session of the key is left to make way.
+    /// No session of the key may make way any more.
     Stuck,
 }
 
@@ -40,6 +43,8 @@ pub trait SlotOwner: Clone + Send + Sync + 'static {
     fn pairing(&self) -> bool;
     /// Another party already closes it.
     fn closing(&self) -> bool;
+    /// How long its phone has been silent, and whether that is long enough to give it up for a newer one.
+    fn silence(&self) -> (Duration, bool);
 }
 
 /// The path a link came on: its relay, or `direct` and the client's address key (`pathOf`).
@@ -57,13 +62,24 @@ struct Rec<O> {
     relay: String,
     key: String,
     owner: Option<O>,
+    /// Taken past a cap, until the session it replaces is gone.
     over: bool,
+    /// The slot past the caps that takes this one's place when it is released.
+    heir: Option<u64>,
+    /// The path of the slot this one past the caps is the heir of.
+    replaces: Option<String>,
+}
+
+/// Which caps have room for one more slot.
+struct Room {
+    key: bool,
+    path: bool,
+    node: bool,
 }
 
 struct State<O> {
     next: u64,
     held: HashMap<u64, Rec<O>>,
-    by_relay: HashMap<String, usize>,
     by_key: HashMap<String, usize>,
     total: usize,
     over_key: HashSet<String>,
@@ -74,7 +90,6 @@ impl<O> Default for State<O> {
         State {
             next: 0,
             held: HashMap::new(),
-            by_relay: HashMap::new(),
             by_key: HashMap::new(),
             total: 0,
             over_key: HashSet::new(),
@@ -158,7 +173,6 @@ impl<O: SlotOwner> PhoneSlots<O> {
     fn take(self: &Arc<Self>, st: &mut State<O>, relay: &str, key: &str, over: bool) -> Slot<O> {
         st.next += 1;
         let id = st.next;
-        *st.by_relay.entry(relay.to_owned()).or_default() += 1;
         *st.by_key.entry(key.to_owned()).or_default() += 1;
         st.total += 1;
         if over {
@@ -171,6 +185,8 @@ impl<O: SlotOwner> PhoneSlots<O> {
                 key: key.to_owned(),
                 owner: None,
                 over,
+                heir: None,
+                replaces: None,
             },
         );
         if let Some(h) = &self.on_change {
@@ -182,85 +198,124 @@ impl<O: SlotOwner> PhoneSlots<O> {
         }
     }
 
-    fn room(st: &State<O>, relay: &str) -> bool {
-        st.by_relay.get(relay).copied().unwrap_or(0) < PHONE_SLOTS_PER_RELAY
-            && st.total < PHONE_SLOTS_PER_NODE
+    /// `phoneRoomLocked`: the caps with room for a slot of `key` on `relay` beside the held slots other than `except`;
+    /// without `extra`, slots past the caps do not count (each of them still replaces another or goes), except on a path
+    /// they come to from another.
+    fn room(st: &State<O>, relay: &str, key: &str, except: u64, extra: bool) -> Room {
+        let (mut of_key, mut on_path, mut total) = (0, 0, 0);
+        for (_, r) in st.held.iter().filter(|(id, _)| **id != except) {
+            if r.over && !extra {
+                // The slot it replaces counts for the key and the node, on another path.
+                let from_another = r.replaces.as_ref().is_some_and(|p| *p != r.relay);
+                on_path += usize::from(from_another && r.relay == relay);
+                continue;
+            }
+            total += 1;
+            of_key += usize::from(r.key == key);
+            on_path += usize::from(r.relay == relay);
+        }
+        Room {
+            key: of_key < PHONE_SLOTS_PER_KEY,
+            path: on_path < PHONE_SLOTS_PER_RELAY,
+            node: total < PHONE_SLOTS_PER_NODE,
+        }
     }
 
     /// `reservePhoneLocked`: a slot for `key` on `relay` if all three caps have room.
     pub fn reserve(self: &Arc<Self>, relay: &str, key: &str) -> Option<Slot<O>> {
         let mut st = self.lock();
-        if !Self::room(&st, relay)
-            || st.by_key.get(key).copied().unwrap_or(0) >= PHONE_SLOTS_PER_KEY
-        {
-            return None;
-        }
-        Some(self.take(&mut st, relay, key, false))
+        let room = Self::room(&st, relay, key, 0, true);
+        (room.key && room.path && room.node).then(|| self.take(&mut st, relay, key, false))
     }
 
     /// `reservePhoneOrRoamLocked`: [`Self::reserve`] for a listed client's handshake, which may also take one slot
-    /// past the key's cap (the returned flag) when the relay and node caps have room, the key has no other such slot,
-    /// and a registered session of the key could make way. Nothing is closed here.
+    /// past the caps (the returned flag) when a registered session of the key can make way for it and the key has no
+    /// other such slot. Nothing is closed here.
     pub fn reserve_or_roam(self: &Arc<Self>, relay: &str, key: &str) -> Option<(Slot<O>, bool)> {
         let mut st = self.lock();
-        if !Self::room(&st, relay) {
-            return None;
-        }
-        if st.by_key.get(key).copied().unwrap_or(0) < PHONE_SLOTS_PER_KEY {
+        let room = Self::room(&st, relay, key, 0, true);
+        if room.key && room.path && room.node {
             return Some((self.take(&mut st, relay, key, false), false));
         }
-        if st.over_key.contains(key) || Self::victim(&st, key, 0, false).is_none() {
+        if st.over_key.contains(key)
+            || Self::victim(&st, relay, key, 0, &room, |o| !o.pairing()).is_none()
+        {
             return None;
         }
         Some((self.take(&mut st, relay, key, true), true))
     }
 
-    /// The oldest registered session of `key` other than slot `except` that is not a pairing (`roamVictimLocked`); with
-    /// `claiming` a session already closing does not count.
-    fn victim(st: &State<O>, key: &str, except: u64, claiming: bool) -> Option<O> {
-        st.held
+    /// The slot and session of `key` that makes way for slot `except` on `relay` (`roamVictimLocked`), of the ones
+    /// `may` allows: the one silent longest, else, when only the key's own slots are full, the oldest. A full path needs
+    /// a silent session on that path.
+    fn victim(
+        st: &State<O>,
+        relay: &str,
+        key: &str,
+        except: u64,
+        room: &Room,
+        may: impl Fn(&O) -> bool,
+    ) -> Option<(u64, O)> {
+        let own: Vec<(u64, O)> = st
+            .held
             .iter()
-            .filter(|(id, r)| **id != except && r.key == key)
-            .filter_map(|(_, r)| r.owner.as_ref())
-            .filter(|o| !(o.pairing() || (claiming && o.closing())))
-            .min_by_key(|o| o.number())
-            .cloned()
+            .filter(|(id, r)| **id != except && r.key == key && (room.path || r.relay == relay))
+            .filter_map(|(id, r)| Some((*id, r.owner.clone()?)))
+            .filter(|(_, o)| may(o))
+            .collect();
+        let silent = own
+            .iter()
+            .map(|v| (v.1.silence(), v))
+            .filter(|((_, silent), _)| *silent)
+            .max_by_key(|((quiet, _), _)| *quiet)
+            .map(|(_, v)| v.clone());
+        if silent.is_some() || !room.path || !room.node {
+            return silent;
+        }
+        own.into_iter().min_by_key(|(_, o)| o.number())
     }
 
-    /// The roam victim of `slot`'s key, for its confirmed handshake.
-    pub fn roam_victim(&self, slot: &Slot<O>) -> Option<O> {
-        let st = self.lock();
-        let key = st.held.get(&slot.id)?.key.clone();
-        Self::victim(&st, &key, slot.id, true)
-    }
-
-    /// One atomic step of `roamPhone` for a confirmed over-cap handshake: settled when its key is back within the cap,
-    /// else the key's oldest registered session that `claim` wins, else stuck. `claim` runs under the slots' lock and
-    /// must not block.
+    /// One atomic step of `roamPhone` for a confirmed handshake past the caps: settled when the ordinary slots leave
+    /// room for it, else the session that makes way and that `claim` wins, else stuck. `claim` runs under the slots'
+    /// lock and must not block.
     pub fn roam_step(&self, slot: &Slot<O>, claim: impl Fn(&O) -> bool) -> RoamStep<O> {
         let mut st = self.lock();
         let Some(r) = st.held.get(&slot.id) else {
             return RoamStep::Stuck;
         };
-        let key = r.key.clone();
-        if !r.over || st.by_key.get(&key).copied().unwrap_or(0) <= PHONE_SLOTS_PER_KEY {
-            if let Some(r) = st.held.get_mut(&slot.id) {
-                r.over = false;
-            }
-            st.over_key.remove(&key);
+        if !r.over {
             return RoamStep::Settled;
         }
-        let mut owners: Vec<O> = st
-            .held
-            .iter()
-            .filter(|(id, r)| **id != slot.id && r.key == key)
-            .filter_map(|(_, r)| r.owner.clone())
-            .filter(|o| !(o.pairing() || o.closing()))
-            .collect();
-        owners.sort_by_key(SlotOwner::number);
-        match owners.into_iter().find(|o| claim(o)) {
-            Some(v) => RoamStep::Claimed(v),
-            None => RoamStep::Stuck,
+        let (relay, key) = (r.relay.clone(), r.key.clone());
+        let room = Self::room(&st, &relay, &key, slot.id, false);
+        if room.key && room.path && room.node {
+            Self::end_over(&mut st, slot.id);
+            return RoamStep::Settled;
+        }
+        // A session another party claims between the choice and the claim is closing, so the next choice skips it.
+        while let Some((id, v)) = Self::victim(&st, &relay, &key, slot.id, &room, |o| {
+            !(o.pairing() || o.closing())
+        }) {
+            if !claim(&v) {
+                continue;
+            }
+            let from = st.held.get_mut(&id).map(|r| {
+                r.heir = Some(slot.id);
+                r.relay.clone()
+            });
+            if let Some(r) = st.held.get_mut(&slot.id) {
+                r.replaces = from;
+            }
+            return RoamStep::Claimed(v);
+        }
+        RoamStep::Stuck
+    }
+
+    /// `ordinaryLocked`: ends slot `id`'s time past the caps.
+    fn end_over(st: &mut State<O>, id: u64) {
+        if let Some(r) = st.held.get_mut(&id).filter(|r| r.over) {
+            r.over = false;
+            st.over_key.remove(&r.key);
         }
     }
 
@@ -271,27 +326,13 @@ impl<O: SlotOwner> PhoneSlots<O> {
         }
     }
 
-    /// `settleOverLocked`: an over-cap slot becomes an ordinary one once its key is back within its cap. Whether
-    /// `slot` is within the cap (false for a released slot).
-    pub fn settle(&self, slot: &Slot<O>) -> bool {
-        let mut st = self.lock();
-        let Some(r) = st.held.get(&slot.id) else {
-            return false;
-        };
-        if !r.over {
-            return true;
-        }
-        let key = r.key.clone();
-        if st.by_key.get(&key).copied().unwrap_or(0) > PHONE_SLOTS_PER_KEY {
-            return false;
-        }
-        if let Some(r) = st.held.get_mut(&slot.id) {
-            r.over = false;
-        }
-        st.over_key.remove(&key);
-        true
+    /// Whether `slot` is held within the caps.
+    pub fn ordinary(&self, slot: &Slot<O>) -> bool {
+        self.lock().held.get(&slot.id).is_some_and(|r| !r.over)
     }
 
+    /// `releasePhone`: a slot past the caps that waits for this one takes its place in the same step, so no other key
+    /// can.
     fn release(&self, id: u64) {
         let mut st = self.lock();
         let Some(r) = st.held.remove(&id) else {
@@ -300,7 +341,9 @@ impl<O: SlotOwner> PhoneSlots<O> {
         if r.over {
             st.over_key.remove(&r.key);
         }
-        dec(&mut st.by_relay, &r.relay);
+        if let Some(heir) = r.heir {
+            Self::end_over(&mut st, heir);
+        }
         dec(&mut st.by_key, &r.key);
         st.total -= 1;
         if let Some(h) = &self.on_change {
@@ -311,12 +354,12 @@ impl<O: SlotOwner> PhoneSlots<O> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use super::*;
 
     #[derive(Clone)]
-    struct O(u64, bool, Arc<AtomicBool>);
+    struct O(u64, bool, Arc<AtomicBool>, Arc<AtomicU64>);
 
     impl SlotOwner for O {
         fn number(&self) -> u64 {
@@ -328,10 +371,14 @@ mod tests {
         fn closing(&self) -> bool {
             self.2.load(Ordering::SeqCst)
         }
+        fn silence(&self) -> (Duration, bool) {
+            let s = self.3.load(Ordering::SeqCst);
+            (Duration::from_secs(s), s >= 45)
+        }
     }
 
     fn owner(n: u64) -> O {
-        O(n, false, Arc::new(AtomicBool::new(false)))
+        O(n, false, Arc::default(), Arc::default())
     }
 
     /// `phoneslots_test.go`: the three caps, and a released slot counts no more.
@@ -359,7 +406,7 @@ mod tests {
             b.reserve_or_roam("r1", "k").is_none(),
             "no registered session yet"
         );
-        let pairing = O(1, true, Arc::new(AtomicBool::new(false)));
+        let pairing = O(1, true, Arc::default(), Arc::default());
         b.own(&held[0], pairing);
         assert!(
             b.reserve_or_roam("r1", "k").is_none(),
@@ -373,10 +420,10 @@ mod tests {
             b.reserve_or_roam("r2", "k").is_none(),
             "one over-cap slot per key"
         );
-        assert_eq!(b.roam_victim(&over).unwrap().0, 3, "the oldest session");
-        assert!(!b.settle(&over), "still five slots");
+        assert_eq!(claimed(&b, &over).0, 3, "the oldest session");
+        assert!(!b.ordinary(&over), "still five slots");
         drop(held);
-        assert!(b.settle(&over));
+        assert!(b.ordinary(&over));
         assert_eq!(b.of_key("k"), 1);
     }
 
@@ -389,9 +436,111 @@ mod tests {
         b.own(&held[0], first.clone());
         let (over, _) = b.reserve_or_roam("r1", "k").unwrap();
         first.2.store(true, Ordering::SeqCst);
-        assert!(b.roam_victim(&over).is_none());
+        assert!(matches!(b.roam_step(&over, claim), RoamStep::Stuck));
         b.own(&held[1], owner(2));
-        assert_eq!(b.roam_victim(&over).unwrap().0, 2);
+        assert_eq!(claimed(&b, &over).0, 2);
+    }
+
+    fn claim(o: &O) -> bool {
+        !o.2.swap(true, Ordering::SeqCst)
+    }
+
+    fn claimed(b: &Arc<PhoneSlots<O>>, s: &Slot<O>) -> O {
+        match b.roam_step(s, claim) {
+            RoamStep::Claimed(o) => o,
+            RoamStep::Settled => panic!("settled"),
+            RoamStep::Stuck => panic!("stuck"),
+        }
+    }
+
+    fn hold(b: &Arc<PhoneSlots<O>>, relay: &str, key: &str, n: u64) -> (Slot<O>, O) {
+        let (s, o) = (b.reserve(relay, key).unwrap(), owner(n));
+        b.own(&s, o.clone());
+        (s, o)
+    }
+
+    fn silent(o: &O) {
+        o.3.store(45, Ordering::SeqCst);
+    }
+
+    /// A key's silent session goes before its oldest, and only a silent one on a full path or node makes way at all.
+    #[test]
+    fn a_silent_session_makes_way_on_a_full_path() {
+        let b = PhoneSlots::<O>::new();
+        let mine = hold(&b, "p", "a", 1);
+        let other = hold(&b, "q", "a", 2);
+        let mut held: Vec<_> = (0..7)
+            .map(|i| hold(&b, "p", ["c", "d"][i % 2], 3 + i as u64))
+            .collect();
+        assert!(b.reserve_or_roam("p", "a").is_none(), "nobody is silent");
+        silent(&held[0].1);
+        silent(&other.1);
+        assert!(
+            b.reserve_or_roam("p", "a").is_none(),
+            "another key's, and the key's on another path"
+        );
+        silent(&mine.1);
+        let (over, roam) = b.reserve_or_roam("p", "a").unwrap();
+        assert!(roam);
+        assert_eq!(claimed(&b, &over).0, 1);
+        drop(mine);
+        assert!(b.ordinary(&over));
+        // The node's 12, with path q far from full.
+        held.extend((0..3).map(|i| hold(&b, "q", "e", 20 + i)));
+        assert_eq!(b.total(), 12);
+        assert!(
+            b.reserve_or_roam("q", "e").is_none(),
+            "nobody of e is silent"
+        );
+        let (again, _) = b.reserve_or_roam("q", "a").unwrap();
+        assert_eq!(claimed(&b, &again).0, 2);
+        drop(other);
+        assert!(b.ordinary(&again));
+        assert_eq!(b.total(), 12);
+    }
+
+    /// `activity_test.go`: two keys replace their silent sessions on a full path at once; the place a closed session
+    /// leaves is its heir's, also before the heir looks.
+    #[test]
+    fn two_keys_replace_at_once_within_the_path_cap() {
+        let b = PhoneSlots::<O>::new();
+        let (old_a, old_b) = (hold(&b, "p", "a", 1), hold(&b, "p", "b", 2));
+        let _others: Vec<_> = (0..6)
+            .map(|i| hold(&b, "p", ["c", "d"][i % 2], 3 + i as u64))
+            .collect();
+        silent(&old_a.1);
+        silent(&old_b.1);
+        let (new_a, _) = b.reserve_or_roam("p", "a").unwrap();
+        let (new_b, _) = b.reserve_or_roam("p", "b").unwrap();
+        assert!(b.reserve_or_roam("p", "a").is_none(), "one per key");
+        assert_eq!(claimed(&b, &new_a).0, 1);
+        drop(old_a);
+        assert_eq!(claimed(&b, &new_b).0, 2, "a's place is not free");
+        assert!(b.ordinary(&new_a) && !b.ordinary(&new_b));
+        drop(old_b);
+        assert!(b.ordinary(&new_b));
+        assert_eq!(b.total(), PHONE_SLOTS_PER_RELAY);
+    }
+
+    /// `activity_test.go`: a replacement of a session on another path has its place on the new path once that one is
+    /// claimed.
+    #[test]
+    fn a_replacement_from_another_path_keeps_its_place() {
+        let b = PhoneSlots::<O>::new();
+        let mut a: Vec<_> = (0..4).map(|i| hold(&b, "q", "a", 1 + i)).collect();
+        let old_b = hold(&b, "p", "b", 5);
+        let _others: Vec<_> = (0..6)
+            .map(|i| hold(&b, "p", ["c", "d"][i % 2], 6 + i as u64))
+            .collect();
+        silent(&old_b.1);
+        let (new_a, _) = b.reserve_or_roam("p", "a").unwrap();
+        assert_eq!(claimed(&b, &new_a).0, 1, "its oldest, on q");
+        let (new_b, _) = b.reserve_or_roam("p", "b").unwrap();
+        assert_eq!(claimed(&b, &new_b).0, 5, "a's place is not free");
+        drop(old_b);
+        drop(a.remove(0));
+        assert!(b.ordinary(&new_a) && b.ordinary(&new_b));
+        assert_eq!(b.lock().held.values().filter(|r| r.relay == "p").count(), 8);
     }
 
     /// The hook sees the node-wide count after every change, in order.

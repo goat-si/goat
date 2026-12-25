@@ -398,8 +398,8 @@ Anything else is refused. After the key confirmation, a `tcp`, `mesh` or member 
 | 4402 | relay protocol error: bad frame, bad acknowledgement, bad challenge | relay, node |
 | 4403 | uplink authentication failed or timed out; a client or tunnel socket's entitlement refused (see below) | relay |
 | 4404 | offline: no uplink for that node, the uplink went away, a session failure without a code, no program for a service, a local connection that cannot be made | relay, node |
-| 4408 | timeout or overflow: pending, idle, handshake, window, receive queue, memory budget, a wait for an account joiner | relay, node |
-| 4409 | uplink replaced by a newer one for the same node; a listed client's session replaced by its newer session on another path (section "Phone slots") | relay, node |
+| 4408 | timeout or overflow: pending, idle, handshake, window, receive queue, memory budget, a wait for an account joiner, a phone that stayed silent after the program closed its session (section "Phone slots") | relay, node |
+| 4409 | uplink replaced by a newer one for the same node; a listed client's session replaced by its newer session (section "Phone slots") | relay, node |
 | 4429 | busy: a relay or node cap (pending, active, sockets, session caps, phone slots, account slots, service deliveries, metering account table) | relay, node |
 | 4430 | the account's monthly metered allowance is used up (section "Relay metering") | relay |
 | 4507 | a mesh sync's records could not be kept (the state folder cannot be written) | node |
@@ -990,7 +990,16 @@ Every kind `0x01` handshake admitted through a client list (`service` and `addrs
 
 A handshake that finds no free slot is refused with 4429 before message 2, after every other admission check has passed (a key the node would refuse anyway still gets 4401). 4429 is busy, never a verdict on the key: it takes none of a service invite's budget, a client retries after one of its sessions ends, and a race (section "Several relays") goes on on its other paths, because a slot closed elsewhere is returned only when its close reaches the node. With 8 per relay, phones and pairings take at most 8 of a relay's 256 active sessions for the node.
 
-**A phone that changed path.** A phone that leaves a network without closing its sockets (Wi-Fi to cellular) can hold all 4 of its slots with sessions that are already dead, even when it returns through the same relay or direct peer. So a listed client's `service` handshake that finds only its own key's 4 slots full (the path and node caps have room) is still admitted, with one extra slot, when the key holds a registered `service` session. A key has at most one such slot at a time. Message 1 can be replayed, so nothing is closed before the key confirmation: once the handshake is confirmed, the node closes the key's oldest registered `service` session with 4409 and serves the new one; if none is left by then, the new session is closed 4429. Only the key's own sessions are ever closed, never another key's, a pairing or an `addrs` session.
+**A phone that changed path.** A phone that leaves a network without closing its sockets (Wi-Fi to cellular) can hold slots with sessions that are already dead, even when it returns through the same relay or direct peer. So a listed client's `service` handshake that finds a cap full is still admitted, with one extra slot, when a registered `service` session of the same key can make way for it:
+
+- Only the key's own 4 slots are full: its session that has been silent longest, or its oldest one when none is silent.
+- The path or the node is full: only a silent one, and on a full path only one on that path.
+
+A key has at most one extra slot at a time, and extra slots count for every later handshake. Message 1 can be replayed, so nothing is closed before the key confirmation. Once the handshake is confirmed, the node closes the chosen session with 4409, the extra slot takes its place in the same step that returns that session's slot, and the new session is served. When the caps have room by then, nothing is closed and the extra slot becomes an ordinary one. When no session can make way any more, the new session is closed 4429. Only the key's own sessions are ever closed, never another key's, a pairing or an `addrs` session.
+
+**Silent sessions.** A session is silent when it brought the node no record of any type for 45 s (a phone answers the host's 30 s ping on its `goat2` socket), or for 10 s while the program has closed its side or the node has not been able to read on from the program for 10 s (it is sending, or the phone returns no credit). Silence alone closes nothing. A stream that is alive but quiet for 45 s can be chosen too, though only by a new session of its own phone that has no free slot. A phone whose slots are all taken by sessions it left less than 45 s ago can still be refused with 4429 on a full path.
+
+**A program that closed.** When the program has closed its side and the phone then sends no record for 30 s, counted from the later of that close and the phone's last record, the node closes the session with 4408 and its slot returns. A phone that still reads the rest returns credit and keeps its session. Without this rule a phone that is gone would hold the slot until its path gave up (90 s on a relay).
 
 ### Exact dial and the ready line
 
