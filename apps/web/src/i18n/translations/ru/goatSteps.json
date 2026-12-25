@@ -15,6 +15,8 @@
   "goatSteps.ask-for-a-secret.done": "Секрет запрошен",
   "goatSteps.attach-a-disposable-machine.active": "Подключение временной машины",
   "goatSteps.attach-a-disposable-machine.done": "Временная машина подключена",
+  "goatSteps.attach-files-to-the-reply.active": "Прикрепление файлов к ответу",
+  "goatSteps.attach-files-to-the-reply.done": "Файлы прикреплены к ответу",
   "goatSteps.browse-folders-over-ssh.active": "Просмотр папок по SSH",
   "goatSteps.browse-folders-over-ssh.done": "Папки просмотрены по SSH",
   "goatSteps.call-a-goat-capability.active": "Вызов возможности GOAT",

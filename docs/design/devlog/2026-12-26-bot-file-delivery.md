@@ -25,5 +25,7 @@ Owner report: a .docx or .hwp the bot made did not show under its message, and t
 ## Limits
 
 50 MB per file, 10 MB per image, 8 files per call, 32 per reply. Files waiting for a reply are lost if the host stops
-before the run ends, and so is an answer held for them that finished in that moment. On a phone, a coding thread may
-fold the closing words when the agent attaches files after writing them. The web keeps them.
+before the run ends, and so is an answer held for them that finished in that moment. A person's next message, or work
+after the answer, sends the held answer without its files, and the files follow as a message of their own at the end of
+the run. A folded turn then keeps the words too (replay_fold.rs, turnFolds.ts). On a phone, a coding thread may still
+fold them. The secret scan and the copy open the file separately, so a file changed in between is not scanned again.

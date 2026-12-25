@@ -15,6 +15,8 @@
   "goatSteps.ask-for-a-secret.done": "Secret demandé",
   "goatSteps.attach-a-disposable-machine.active": "Rattachement d’une machine jetable",
   "goatSteps.attach-a-disposable-machine.done": "Machine jetable rattachée",
+  "goatSteps.attach-files-to-the-reply.active": "Ajout de fichiers à la réponse",
+  "goatSteps.attach-files-to-the-reply.done": "Fichiers joints à la réponse",
   "goatSteps.browse-folders-over-ssh.active": "Exploration de dossiers via SSH",
   "goatSteps.browse-folders-over-ssh.done": "Dossiers explorés via SSH",
   "goatSteps.call-a-goat-capability.active": "Appel d’une capacité de GOAT",

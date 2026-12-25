@@ -130,6 +130,7 @@ function makeCtx(overrides: Partial<TimelineRowSharedState> = {}): TimelineRowSh
     onToggleTurnFold: vi.fn(),
     onToggleAttemptFold: vi.fn(),
     onFileOpen: vi.fn(),
+    onFileDownload: vi.fn(),
     openPullRequest: vi.fn(),
     onToggleWorkGroup: vi.fn(),
     onToggleWorkEntry: vi.fn(),
