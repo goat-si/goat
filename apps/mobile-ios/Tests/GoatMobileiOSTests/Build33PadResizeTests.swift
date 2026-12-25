@@ -128,6 +128,99 @@ final class Build33PadResizeTests: XCTestCase {
         }
     }
 
+    /// Back in the moment the window widens, or just before: both columns still show something, and the page is closed.
+    func testBackWhileTheWindowWidensLeavesNoEmptyWindow() async throws {
+        for pages in 1...2 {
+            for animated in [true, false] {
+                for start in [Start.back, .resize, .backThenWait] {
+                    let moment = "\(pages) pages, \(start) first, animated \(animated)"
+                    let (navigator, probe) = try await openShell()
+                    await narrow(navigator)
+                    try await openPages(pages, navigator, probe, moment)
+                    let stack = try openStack()
+                    if start == .resize { setWide() }
+                    stack.popViewController(animated: animated)
+                    if start == .backThenWait { await pause() }
+                    if start != .resize { setWide() }
+                    let isWide = await wait { navigator.usesColumns }
+                    XCTAssertTrue(isWide, moment)
+                    await settle()
+                    // UIKit drops a step without a slide when the window changes in the same turn. Nobody can make one by hand.
+                    if animated { XCTAssertEqual(navigator.path.count, pages - 1, moment) }
+                    expectBothColumns(navigator, probe, moment)
+                }
+            }
+        }
+    }
+
+    /// The same for a page that is just opening.
+    func testAPageThatOpensWhileTheWindowWidensIsShown() async throws {
+        for waits in [true, false] {
+            let (navigator, probe) = try await openShell()
+            await narrow(navigator)
+            XCTAssertTrue(navigator.navigate(.goatBot()))
+            if waits { await pause() }
+            setWide()
+            let isWide = await wait { navigator.usesColumns }
+            XCTAssertTrue(isWide, "waits \(waits)")
+            await settle()
+            XCTAssertEqual(navigator.path.map(\.name), [.goatBot])
+            expectBothColumns(navigator, probe, "waits \(waits)")
+        }
+    }
+
+    /// The window can be narrow again before the page is gone.
+    func testBackWhileTheWindowWidensAndNarrowsAgain() async throws {
+        let (navigator, probe) = try await openShell()
+        await narrow(navigator)
+        try await openPages(2, navigator, probe, "narrow")
+        try openStack().popViewController(animated: true)
+        setWide()
+        await pause()
+        await narrow(navigator)
+        await expectOnScreen("bot", probe, "narrow again")
+        XCTAssertEqual(navigator.path.map(\.name), [.goatBot])
+        await widen(navigator)
+        expectBothColumns(navigator, probe, "wide at last")
+    }
+
+    /// Back in the wide window while it narrows.
+    func testBackWhileTheWindowNarrowsShowsThePageBelow() async throws {
+        for start in [Start.back, .resize, .backThenWait] {
+            let moment = "\(start) first"
+            let (navigator, probe) = try await openShell()
+            try await openPages(2, navigator, probe, moment)
+            let stack = try openStack()
+            if start == .resize { setNarrow() }
+            stack.popViewController(animated: true)
+            if start == .backThenWait { await pause() }
+            await narrow(navigator)
+            await expectOnScreen("bot", probe, moment)
+            XCTAssertEqual(navigator.path.map(\.name), [.goatBot], moment)
+            XCTAssertTrue(shownLabels().contains("saved"), "\(moment): \(shownLabels())")
+            await widen(navigator)
+            expectBothColumns(navigator, probe, moment)
+        }
+    }
+
+    private enum Start { case back, resize, backThenWait }
+
+    private func openPages(_ count: Int, _ navigator: GoatNavigator, _ probe: Probe, _ moment: String) async throws {
+        XCTAssertTrue(navigator.navigate(.goatBot()))
+        await expectOnScreen("bot", probe, moment)
+        if count == 2 {
+            XCTAssertTrue(navigator.navigate(.newTaskProject(defaultMachine: false)))
+            await expectOnScreen("task", probe, moment)
+        }
+        await settle()
+    }
+
+    /// Into the middle of the slide of a page.
+    private func pause() async {
+        // discipline-allow: test-fixed-sleep lands inside UIKit's animation on purpose
+        try? await Task.sleep(for: .milliseconds(120))
+    }
+
     // MARK: - Shell
 
     private static let wide = CGSize(width: 1194, height: 834)
@@ -171,19 +264,50 @@ final class Build33PadResizeTests: XCTestCase {
     }
 
     private func narrow(_ navigator: GoatNavigator) async {
-        window?.traitOverrides.horizontalSizeClass = .compact
-        window?.frame = CGRect(origin: .zero, size: CGSize(width: 375, height: 834))
+        setNarrow()
         let done = await wait { !navigator.usesColumns }
         XCTAssertTrue(done, "the narrow window has one column")
         await settle()
     }
 
     private func widen(_ navigator: GoatNavigator) async {
-        window?.traitOverrides.horizontalSizeClass = .regular
-        window?.frame = CGRect(origin: .zero, size: Self.wide)
+        setWide()
         let done = await wait { navigator.usesColumns }
         XCTAssertTrue(done, "the wide window has columns again")
         await settle()
+    }
+
+    private func setNarrow() {
+        window?.traitOverrides.horizontalSizeClass = .compact
+        window?.frame = CGRect(origin: .zero, size: CGSize(width: 375, height: 834))
+    }
+
+    private func setWide() {
+        window?.traitOverrides.horizontalSizeClass = .regular
+        window?.frame = CGRect(origin: .zero, size: Self.wide)
+    }
+
+    /// The tabs of the list are on the left, and the page that is open, or the words that ask to choose one, on the right.
+    private func expectBothColumns(
+        _ navigator: GoatNavigator, _ probe: Probe, _ moment: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let labels = shownLabels()
+        XCTAssertTrue(labels.contains("Library"), "\(moment): no list in \(labels)", file: file, line: line)
+        if navigator.path.isEmpty {
+            XCTAssertTrue(labels.contains("Select a thread"), "\(moment): nothing beside the list in \(labels)", file: file, line: line)
+            XCTAssertTrue(probe.onScreen.isEmpty, "\(moment): \(probe.onScreen) is closed", file: file, line: line)
+        } else {
+            let page = navigator.path.count == 1 ? "bot" : "task"
+            XCTAssertTrue(probe.onScreen.contains(page), "\(moment): \(page) is open, on screen \(probe.onScreen)", file: file, line: line)
+            XCTAssertTrue(labels.contains("saved"), "\(moment): \(page) is not drawn in \(labels)", file: file, line: line)
+        }
+    }
+
+    private func shownLabels() -> [String] {
+        guard let window else { return [] }
+        return HostedScreen.elements(in: window).filter {
+            $0.accessibilityFrame.width > 1 && window.bounds.insetBy(dx: -1, dy: -1).contains($0.accessibilityFrame)
+        }.compactMap(\.accessibilityLabel)
     }
 
     private func expectOnScreen(
@@ -195,14 +319,18 @@ final class Build33PadResizeTests: XCTestCase {
 
     /// What the Back button does: pops the navigation stack that shows the page.
     private func goBack(toList: Bool = false, animated: Bool = true) async throws {
+        await settle()
+        let stack = try openStack()
+        if toList { stack.popToRootViewController(animated: animated) } else { stack.popViewController(animated: animated) }
+        await settle()
+    }
+
+    private func openStack() throws -> UINavigationController {
         func stacks(_ controller: UIViewController) -> [UINavigationController] {
             ((controller as? UINavigationController).map { [$0] } ?? []) + controller.children.flatMap(stacks)
         }
-        await settle()
         let open = window?.rootViewController.map(stacks) ?? []
-        let stack = try XCTUnwrap(open.last { $0.viewControllers.count > 1 && $0.viewIfLoaded?.window != nil }, "a page to leave")
-        if toList { stack.popToRootViewController(animated: animated) } else { stack.popViewController(animated: animated) }
-        await settle()
+        return try XCTUnwrap(open.last { $0.viewControllers.count > 1 && $0.viewIfLoaded?.window != nil }, "a page to leave")
     }
 
     /// UIKit moves the columns after the size changes, and a wrong write to the path comes with that.

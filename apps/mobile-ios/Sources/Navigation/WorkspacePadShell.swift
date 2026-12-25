@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// iPad workspace (RN `createWorkspaceStackNavigator.ios.tsx:340-445`, `WorkspaceNativeTabs.ios.tsx:376-405`):
 /// the selected tab fills the primary column with the tab bar at its bottom (four tabs and Settings), the
@@ -13,9 +16,13 @@ struct WorkspacePadShell: View {
     @SceneStorage(AdaptiveSceneSnapshot.padShellSceneIDStorageKey) private var storedSceneID: String = ""
     @ScaledMetric(relativeTo: .title3) private var composeButtonDiameter: CGFloat = 56
     let viewModel: WorkspaceViewModel
-    let collapsed: Bool
+    /// The window has room for one column only.
+    private let isNarrow: Bool
     let explicitSceneID: String?
     let onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)?
+    /// The split view is folded into one column. It follows `isNarrow` when no page is moving.
+    @State private var collapsed: Bool
+    @State private var pageMotion = WorkspacePageMotion()
     @State private var columnVisibility: NavigationSplitViewVisibility = WorkspaceSidebarChoice.visible
     /// Bumped when the split view must be told the suppressed visibility again.
     @State private var visibilityReasserts = 0
@@ -31,7 +38,8 @@ struct WorkspacePadShell: View {
         onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)? = nil
     ) {
         self.viewModel = viewModel
-        self.collapsed = collapsed
+        isNarrow = collapsed
+        _collapsed = State(initialValue: collapsed)
         self.explicitSceneID = sceneID
         self.onOpenNewWindow = onOpenNewWindow
     }
@@ -92,6 +100,10 @@ struct WorkspacePadShell: View {
         .workspaceFilesInspector(viewModel)
         // A window can be too narrow for two columns and still have a regular width.
         .environment(\.horizontalSizeClass, collapsed ? .compact : .regular)
+        .background { WorkspacePageMotionReader(motion: pageMotion) }
+        .onChange(of: isNarrow) { _, narrow in
+            pageMotion.whenStill { collapsed = narrow }
+        }
         .onAppear {
             restorePadSceneIfNeeded()
         }
@@ -373,6 +385,80 @@ private final class WorkspaceListPresence {
         defer { expectedUntil = nil }
         return expectedUntil.map { .now < $0 } ?? false
     }
+}
+
+/// Tells when no page slides in or out. A split view that folds or unfolds while one does loses the step back, and ends with
+/// nothing in either column of the wide window.
+@MainActor
+private final class WorkspacePageMotion {
+    private var next: (() -> Void)?
+    private var isWaiting = false
+    #if canImport(UIKit)
+    weak var view: UIView?
+    #endif
+
+    /// Runs the action when the pages are still, at once when they already are. A later action takes its place.
+    func whenStill(_ action: @escaping () -> Void) {
+        next = action
+        if !isWaiting { check() }
+    }
+
+    private func check() {
+        isWaiting = waitForPage()
+        guard !isWaiting else { return }
+        let action = next
+        next = nil
+        action?()
+    }
+
+    /// False when no page moves.
+    private func waitForPage() -> Bool {
+        #if canImport(UIKit)
+        guard let move = view?.window?.rootViewController.flatMap(Self.pageTransition(in:)) else { return false }
+        // The next turn, when UIKit has put the page in its place.
+        return move.animate(alongsideTransition: nil) { [weak self] _ in Task { self?.check() } }
+        #else
+        return false
+        #endif
+    }
+
+    #if canImport(UIKit)
+    /// A window that turns or is resized has a transition too, without a page that leaves.
+    private static func pageTransition(in controller: UIViewController) -> (any UIViewControllerTransitionCoordinator)? {
+        if controller is UINavigationController, let move = controller.transitionCoordinator, move.viewController(forKey: .from) != nil {
+            return move
+        }
+        return controller.children.lazy.compactMap(pageTransition(in:)).first
+    }
+    #endif
+}
+
+/// Gives `WorkspacePageMotion` a view in the window of the workspace.
+private struct WorkspacePageMotionReader: View {
+    let motion: WorkspacePageMotion
+
+    var body: some View {
+        #if canImport(UIKit)
+        Reader(motion: motion).allowsHitTesting(false).accessibilityHidden(true)
+        #else
+        Color.clear
+        #endif
+    }
+
+    #if canImport(UIKit)
+    private struct Reader: UIViewRepresentable {
+        let motion: WorkspacePageMotion
+
+        func makeUIView(context: Context) -> UIView {
+            let view = UIView()
+            view.isUserInteractionEnabled = false
+            motion.view = view
+            return view
+        }
+
+        func updateUIView(_ view: UIView, context: Context) { motion.view = view }
+    }
+    #endif
 }
 
 /// RN `WorkspaceEmptyDetail` (`features/layout/WorkspaceEmptyDetail.tsx:11-79`), which leaves Inbox and Library blank. Here
