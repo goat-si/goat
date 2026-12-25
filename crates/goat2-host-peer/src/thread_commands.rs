@@ -12,8 +12,12 @@ pub enum ThreadCommandKind {
     Control,
     /// Artifact commands: `ui_thread_control.artifacts/1`.
     Artifacts,
+    /// Artifact library commands: `ui_thread_control.artifact_library/1`.
+    ArtifactLibrary,
     /// mark_read: `ui_thread_control.mark_read/1`.
     MarkRead,
+    /// mark_read_many: ui_thread_control.mark_read_many/1.
+    MarkReadMany,
     /// Everything else in this list: `ui_thread_control.commands/1`.
     Command,
     /// delete_thread, archive_thread: `ui_thread_control.delete_archive/1`; the owner also needs
@@ -56,9 +60,13 @@ pub enum ThreadCommandKind {
 }
 
 impl ThreadCommandKind {
-    /// The capability an owner names for a kind that has no flag of its own on the peer client.
+    /// The capability a kind needs when its refusal only names the machine to update. The other
+    /// kinds have a flag and a message of their own. After a refused mark_read_many the client
+    /// sends single marks.
     pub fn capability(self) -> Option<&'static str> {
         match self {
+            Self::MarkReadMany => Some(crate::peer::MESH_CAP_UI_MARK_READ_MANY),
+            Self::RemoteVault => Some(crate::peer::MESH_CAP_REMOTE_VAULT),
             Self::Offload => Some(crate::peer::MESH_CAP_UI_OFFLOAD),
             Self::DeleteFinished => Some(crate::peer::MESH_CAP_UI_DELETE_FINISHED),
             _ => None,
@@ -104,7 +112,18 @@ macro_rules! forwarded {
             | ClientFrame::ArtifactSaveToWorkspace { machine: $bind, .. } => {
                 $body(ThreadCommandKind::Artifacts)
             }
+            ClientFrame::ArtifactQuery { machine: $bind, .. }
+            | ClientFrame::ArtifactFacets { machine: $bind, .. }
+            | ClientFrame::ArtifactPreviews { machine: $bind, .. }
+            | ClientFrame::ArtifactSetArchived { machine: $bind, .. }
+            | ClientFrame::ArtifactSetPurpose { machine: $bind, .. }
+            | ClientFrame::ArtifactMarkOpened { machine: $bind, .. } => {
+                $body(ThreadCommandKind::ArtifactLibrary)
+            }
             ClientFrame::MarkRead { machine: $bind, .. } => $body(ThreadCommandKind::MarkRead),
+            ClientFrame::MarkReadMany { machine: $bind, .. } => {
+                $body(ThreadCommandKind::MarkReadMany)
+            }
             ClientFrame::ChangeThread { machine: $bind, .. }
             | ClientFrame::EditQueued { machine: $bind, .. }
             | ClientFrame::CancelQueued { machine: $bind, .. }
@@ -241,6 +260,10 @@ mod tests {
             (
                 serde_json::json!({"type": "mark_read", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "seq": 3}),
                 ThreadCommandKind::MarkRead,
+            ),
+            (
+                serde_json::json!({"type": "mark_read_many", "reqId": "r", "clientRequestId": "c", "machine": machine, "entries": [{"threadId": "t", "seq": 3}]}),
+                ThreadCommandKind::MarkReadMany,
             ),
             (
                 serde_json::json!({"type": "delete_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine}),

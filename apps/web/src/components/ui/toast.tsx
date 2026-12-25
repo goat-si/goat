@@ -1,6 +1,6 @@
 import { Spinner } from "~/components/ui/spinner";
 
-import { Toast } from "~/popup/base-ui/toast.ts";
+import { Toast } from "~/lib/base-ui/toast.ts";
 import {
   useEffect,
   useLayoutEffect,
@@ -21,7 +21,7 @@ import {
   ChevronDownIcon,
   ChevronUpIcon,
   CopyIcon,
-} from "~/components/solar";
+} from "~/lib/solar";
 
 import { cn } from "~/lib/utils";
 import { Button, buttonVariants } from "~/components/ui/button";

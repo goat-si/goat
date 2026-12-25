@@ -23,7 +23,7 @@ import {
   type SelectionActionPoint,
 } from "~/lib/selectionActions";
 import { Button } from "../ui/button";
-import { v1PortalRoot } from "../../popup/base-ui/portalRoot";
+import { v1PortalRoot } from "../../lib/base-ui/portalRoot";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 
 export function AssistantSelectionToolbar({

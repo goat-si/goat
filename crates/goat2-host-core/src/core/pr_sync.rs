@@ -732,6 +732,7 @@ async fn run_loop(weak: Weak<Inner>) {
                     // Explicitly ignore CardUpdate::Refreshed so our own refresh_pr_card never loops.
                     Ok(
                         CardUpdate::Refreshed(_)
+                        | CardUpdate::RefreshedMany(_)
                         | CardUpdate::BotChanged(_)
                         | CardUpdate::BotProposalChanged(_)
                         | CardUpdate::BotWorkChanged { .. }

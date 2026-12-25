@@ -18,7 +18,7 @@ use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::discovery::{self, Discovered};
+use super::discovery::Discovered;
 use super::fetch::{self, Body, FetchError, Fetched};
 use super::net_guard::{EndpointPolicy, GuardRefusal};
 use super::refresh::TokenFailure;
@@ -212,7 +212,7 @@ impl McpOAuthBroker {
             "redirect_uris": [redirect_uri],
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
-            "token_endpoint_auth_method": "none",
+            "token_endpoint_auth_method": d.registration_auth_method(),
         });
         // A server that takes client metadata documents reads a client's scopes from the authorization request.
         if !scopes.is_empty() && !d.client_id_metadata_document_supported {
@@ -291,14 +291,15 @@ impl McpOAuthBroker {
         // are the only ones, and never replaced unrevoked.
         self.retire_if_stale(&req.server).await?;
         let active_challenge = self.pending_challenge(&req.server, req.account_id.as_deref());
-        let d = discovery::discover_with_hint(
-            &self.guard,
-            &server_url,
-            active_challenge
-                .as_ref()
-                .and_then(|c| c.resource_metadata.as_deref()),
-        )
-        .await?;
+        let d = self
+            .discover_sign_in(
+                &req.server,
+                &server_url,
+                active_challenge
+                    .as_ref()
+                    .and_then(|c| c.resource_metadata.as_deref()),
+            )
+            .await?;
 
         let storage_key =
             goat2_contracts::oauth_storage_key(&req.server, req.account_id.as_deref());
@@ -422,6 +423,7 @@ impl McpOAuthBroker {
                 q.append_pair("scope", &scopes.join(" "));
             }
         }
+        super::entra::drop_resource_from_url(&mut url, &d.issuer);
         let expires_at_ms = now_ms() + LOGIN_TTL_MS;
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let now = now_ms();
@@ -528,6 +530,7 @@ impl McpOAuthBroker {
             ("code_verifier", p.verifier.as_str()),
             ("resource", p.discovered.resource.as_str()),
         ];
+        super::entra::drop_resource(&mut form, &p.discovered.issuer);
         let basic = Self::client_auth(&p.client_id, p.client_secret.as_deref(), p.auth, &mut form);
         let resp = fetch::send(
             &self.guard,

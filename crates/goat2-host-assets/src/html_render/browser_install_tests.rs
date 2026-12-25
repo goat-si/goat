@@ -2,6 +2,24 @@ use super::*;
 use std::io::Write;
 use zip::write::SimpleFileOptions;
 
+/// Sets when a folder was last changed. Windows opens a folder only when asked to, and changes one only for a writer.
+pub(in crate::html_render) fn set_folder_modified(folder: &Path, at: std::time::SystemTime) {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        options.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    options
+        .open(folder)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(at))
+        .unwrap();
+}
+
 #[tokio::test]
 async fn stale_cleanup_only_removes_old_matching_directories() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
@@ -12,10 +30,7 @@ async fn stale_cleanup_only_removes_old_matching_directories() {
     }
     let old = std::time::SystemTime::now() - Duration::from_secs(7200);
     for name in [".install-old", "other-old"] {
-        std::fs::File::open(dir.path().join(name))
-            .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(old))
-            .unwrap();
+        set_folder_modified(&dir.path().join(name), old);
     }
     remove_stale_dirs(dir.path(), ".install-").await.unwrap();
     assert!(!dir.path().join(".install-old").exists());

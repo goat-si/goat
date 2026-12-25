@@ -107,6 +107,10 @@ impl HostCall {
         if !self.still_allowed() {
             return None;
         }
+        // GOAT itself answers for a declarative connector. Its address is no MCP server.
+        if !matches!(self.broker.declarative_connector(self.server()), Ok(None)) {
+            return None;
+        }
         let UpstreamCredential {
             authorization,
             policy,

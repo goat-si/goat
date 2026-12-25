@@ -261,6 +261,9 @@ pub(super) fn boxed_ui_thread_control<'a>(
             | goat2_contracts::ClientFrame::SwitchBranch {
                 client_request_id, ..
             }
+            | goat2_contracts::ClientFrame::MarkReadMany {
+                client_request_id, ..
+            }
             // ui_thread_control.mcp_apps/1: call_tool and update_model_context change state, so a peer's key
             // never replays or collides with this host's own UI or another peer.
             | goat2_contracts::ClientFrame::McpAppRequest {

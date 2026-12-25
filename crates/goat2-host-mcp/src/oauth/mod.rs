@@ -15,7 +15,9 @@
 
 pub mod challenge;
 mod credential;
+mod declarative;
 pub mod discovery;
+mod entra;
 mod fetch;
 mod flow;
 pub mod gateway;
@@ -30,6 +32,7 @@ mod records;
 mod refresh;
 mod refusal_text;
 mod server_requests;
+mod surface_probe;
 #[cfg(test)]
 mod tests;
 
@@ -110,6 +113,8 @@ pub struct McpOAuthBroker {
     /// outlived a sign-out or a newer sign-in drops them.
     sign_in_epochs: Mutex<HashMap<String, u64>>,
     record_locks: record_lock::RecordLocks,
+    /// One per declarative connector ([McpOAuthBroker::hold_connector_changes]).
+    change_locks: Mutex<HashMap<String, declarative::ChangeLocks>>,
     grants: Mutex<gateway::GatewayGrants>,
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
     /// The host's cards on a thread ([McpThreadPrompts]). Until they are set, every request of a server is refused.
@@ -166,6 +171,7 @@ impl McpOAuthBroker {
             pending: Mutex::new(Vec::new()),
             sign_in_epochs: Mutex::new(HashMap::new()),
             record_locks: record_lock::RecordLocks::default(),
+            change_locks: Mutex::new(HashMap::new()),
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
             thread_prompts: std::sync::OnceLock::new(),

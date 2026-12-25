@@ -71,6 +71,10 @@ describe("planCommand", () => {
     const caps = { remoteArtifacts: true } as unknown as CommandPlanContext["remoteCaps"];
     expect(planCommand({ type: "artifact_list", threadId: remoteKey }, ctx({ remoteCaps: caps }))).toMatchObject({ ok: true, body: { threadId: "t1", machine: studio } });
     expect(planCommand({ type: "artifact_list", threadId: "local" }, ctx())).toMatchObject({ ok: true, body: { threadId: "local" } });
+    // An older connected host forwards artifact_list only: it would not know the library frames.
+    expect(planCommand({ type: "artifact_query", threadId: remoteKey }, ctx({ remoteCaps: caps }))).toMatchObject({ ok: false, error: { reason: "remote_unsupported" } });
+    const library = { remoteArtifacts: true, remoteArtifactLibrary: true } as unknown as CommandPlanContext["remoteCaps"];
+    expect(planCommand({ type: "artifact_facets", threadId: remoteKey }, ctx({ remoteCaps: library }))).toMatchObject({ ok: true, body: { threadId: "t1", machine: studio } });
   });
 
   it("sends the thread's raw id when the command names its machine too", () => {

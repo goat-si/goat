@@ -315,6 +315,24 @@ pub struct ThreadLaunchArgs {
     /// (lane AT, docs/design/agent-attachments.md). Absent or empty attaches nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<String>>,
+    /// Outside clients only: show the thread under this thread of this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_thread_id: Option<ThreadId>,
+    /// Outside clients only: the external job the thread joins, one this client made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<goat2_contracts::ExternalJobId>,
+    /// Outside clients only: the client's own key for the job; the first launch with it makes the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_key: Option<String>,
+    /// Outside clients only: the client's session, whose launches share a job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_key: Option<String>,
+    /// Outside clients only: the title of a job this launch makes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_title: Option<String>,
+    /// Outside clients only: the client's name for its agent. Display only; no check reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// `task.create`: delegate a bounded task locally (via `thread.start`) or to a remote Pen 2 host.
@@ -1558,4 +1576,52 @@ pub struct MachinePlacementArgs {
     pub min_disk_bytes: Option<u64>,
     #[serde(default)]
     pub prefer_direct: Option<bool>,
+}
+
+/// `job.create`: a group for an outside client's launches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobCreateArgs {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The client's name for its agent. Display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    pub client_request_id: String,
+}
+
+/// `job.list`: the calling client's own jobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobListArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<goat2_contracts::ExternalJobListState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// `job.read`: one of the calling client's jobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobReadArgs {
+    pub job_id: goat2_contracts::ExternalJobId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_cursor: Option<String>,
+}
+
+/// `job.stop_running`: interrupt what runs in one of the calling client's jobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobStopRunningArgs {
+    pub job_id: goat2_contracts::ExternalJobId,
+    pub client_request_id: String,
 }

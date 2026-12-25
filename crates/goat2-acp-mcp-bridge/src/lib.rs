@@ -253,6 +253,8 @@ impl HttpRelay {
     ) -> Self {
         let client = reqwest::Client::builder()
             .connect_timeout(timeouts.connect)
+            // The bearer, session id and body go to this endpoint only: a 3xx is an HTTP error.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("build reqwest client");
         Self {

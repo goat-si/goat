@@ -23,6 +23,8 @@ import type { DiffFileContents } from "./DiffFileContents.ts";
 import type { DiffList } from "./DiffList.ts";
 import type { DiffPatch } from "./DiffPatch.ts";
 import type { Epoch } from "./Epoch.ts";
+import type { ExternalJob } from "./ExternalJob.ts";
+import type { ExternalJobId } from "./ExternalJobId.ts";
 import type { FleetMachineSummary } from "./FleetMachineSummary.ts";
 import type { FleetMachineUsage } from "./FleetMachineUsage.ts";
 import type { FleetSnapshot } from "./FleetSnapshot.ts";
@@ -78,6 +80,7 @@ import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
 import type { ReplayGap } from "./ReplayGap.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { ResetReason } from "./ResetReason.ts";
+import type { RunId } from "./RunId.ts";
 import type { ScreenBrowserPolicy } from "./ScreenBrowserPolicy.ts";
 import type { ScreenRelayRequestId } from "./ScreenRelayRequestId.ts";
 import type { ScreenRelayThreadKey } from "./ScreenRelayThreadKey.ts";
@@ -156,6 +159,11 @@ remotePanels?: boolean,
  * field ignores `machine` and would mark a same-id local thread). Omitted when false.
  */
 remoteMarkRead?: boolean,
+/**
+ * This host takes mark_read_many, for its own threads and for another machine's. A client sends
+ * single mark_read to a host without this field. Omitted when false.
+ */
+markReadMany?: boolean,
 /**
  * This host forwards the thread commands that name another machine (change_thread, queue edits,
  * retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
@@ -477,11 +485,27 @@ artifacts?: boolean,
  */
 remoteArtifacts?: boolean,
 /**
+ * This host serves the artifact library: `artifact_query`, `artifact_facets`,
+ * `artifact_previews`, `artifact_set_archived`, `artifact_set_purpose` and
+ * `artifact_mark_opened`. Omitted when false, which is also what a host before it sends.
+ */
+artifactLibrary?: boolean,
+/**
+ * This host forwards those frames to the machine they name. Omitted when false.
+ */
+remoteArtifactLibrary?: boolean,
+/**
  * This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
  * `thread_group.*` and `thread.force_stop` agent tools (capability
  * [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.
  */
 threadGroups?: boolean,
+/**
+ * This host keeps external jobs and serves `subscribe_external_jobs` and the `external_job_*` frames
+ * (capability [crate::EXTERNAL_JOBS_CAPABILITY]). Omitted when false, which is also what a host
+ * before it sends.
+ */
+externalJobs?: boolean,
 /**
  * This host serves `codex_hooks` (`list` and `update`) for Codex hook approval and management.
  * Omitted when false, which is also what a host before this field sends.
@@ -754,7 +778,30 @@ providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: stri
 /**
  * Unix milliseconds.
  */
-expiresAt: number, } | { "type": "machine_check_ended", subId: string, runId: string, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "providers", subId: string,
+expiresAt: number, } | { "type": "machine_check_ended", subId: string, runId: string, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "external_jobs", subId: string,
+/**
+ * Jobs with a running or waiting thread, latest launch first, at most
+ * [crate::EXTERNAL_JOBS_ACTIVE_MAX].
+ */
+active: Array<ExternalJob>,
+/**
+ * Every active job, also those `active` has no room for.
+ */
+activeTotal: number,
+/**
+ * Jobs with nothing running or waiting and not archived (`external_job_list` with `past`).
+ */
+pastTotal: number,
+/**
+ * Archived jobs with nothing running or waiting (`external_job_list` with `archived`).
+ */
+archivedTotal: number,
+/**
+ * Jobs that changed since this subscription's last frame, or were removed: ask again for an open
+ * `external_job_detail` or a loaded page that shows one. Empty on a subscription's first frame, which
+ * says nothing about what changed before it: ask again for everything open then.
+ */
+changedJobIds: Array<ExternalJobId>, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */
@@ -863,6 +910,13 @@ machine?: MachineRef, subId: string, threadId: ThreadId, cursor: ThreadCursor, i
  * use the existing item and run frames.
  */
 nativeAgents?: Array<NativeAgentSummary>, nativeAgentsTruncated?: number, nativeAgentsFrom?: number,
+/**
+ * The newest turn that finished, exactly as of `cursor` like the native history
+ * ([crate::Fold::last_settled_turn_id]): a client that resumed from kept lines, or
+ * got a truncated replay, knows it without older lines. Absent when no turn has
+ * finished, when unknown, and on older hosts.
+ */
+lastSettledTurnId?: RunId,
 /**
  * Which rule chose where this host's fresh replay starts. A client keeping a thread's
  * lines across restarts stores the value with them and, when a later `thread_caught_up`

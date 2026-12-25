@@ -415,6 +415,18 @@ impl HumanConnectorApprovalStore {
         Some(preview)
     }
 
+    /// Drops every open approval and install receipt of one connector.
+    pub fn forget_connector(&self, connector_id: &str) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, entry| entry.connector_id != connector_id);
+        self.completed_install_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connector_id);
+    }
+
     /// Lists non-expired pending approvals for UI / owner-phone display.
     pub fn list_pending(&self, now_ms: i64) -> Vec<ConnectorApprovalPreview> {
         let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
