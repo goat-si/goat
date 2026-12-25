@@ -43,22 +43,22 @@ public enum ThreadWorkLogText {
     public static let labelMaxLength = 200
 
     /// RN `formatDuration` (`packages/goat2-client/src/shared/orchestrationTiming.ts:51-69`).
-    public static func formatDuration(milliseconds: Double) -> String {
-        guard milliseconds.isFinite, milliseconds >= 0 else { return "0ms" }
-        if milliseconds < 1_000 { return "\(max(1, Int(milliseconds.rounded())))ms" }
+    public static func formatDuration(milliseconds: Double, locale: Locale? = nil) -> String {
+        guard milliseconds.isFinite, milliseconds >= 0 else { return ThreadWorkLogL10n.milliseconds(0, locale) }
+        if milliseconds < 1_000 { return ThreadWorkLogL10n.milliseconds(max(1, Int(milliseconds.rounded())), locale) }
         if milliseconds < 10_000 {
             let tenths = (milliseconds / 100).rounded() / 10
-            return tenths >= 10 ? "10s" : String(format: "%.1fs", tenths)
+            return ThreadWorkLogL10n.seconds(tenths >= 10 ? "10" : String(format: "%.1f", tenths), locale)
         }
         let totalSeconds = Int((milliseconds / 1_000).rounded())
-        if totalSeconds < 60 { return "\(totalSeconds)s" }
+        if totalSeconds < 60 { return ThreadWorkLogL10n.seconds("\(totalSeconds)", locale) }
         let hours = totalSeconds / 3_600
         let minutes = (totalSeconds % 3_600) / 60
         let seconds = totalSeconds % 60
         var parts: [String] = []
-        if hours > 0 { parts.append("\(hours)h") }
-        if minutes > 0 { parts.append("\(minutes)m") }
-        if seconds > 0 || minutes > 0 { parts.append("\(seconds)s") }
+        if hours > 0 { parts.append(ThreadWorkLogL10n.hours(hours, locale)) }
+        if minutes > 0 { parts.append(ThreadWorkLogL10n.minutes(minutes, locale)) }
+        if seconds > 0 || minutes > 0 { parts.append(ThreadWorkLogL10n.seconds("\(seconds)", locale)) }
         return parts.joined(separator: " ")
     }
 
@@ -109,7 +109,7 @@ public enum ThreadWorkGroupSummarizer {
     public static func summary(for activities: [ThreadFeedActivity]) -> (summary: String, hasFailure: Bool) {
         let tools = activities.filter { $0.kind != .reasoning }
         if !activities.isEmpty, tools.isEmpty {
-            return (activities.count == 1 ? "Thought" : "Thought (×\(activities.count))", false)
+            return (ThreadWorkLogL10n.thoughts(activities.count), false)
         }
         var order: [ThreadFeedToolAction] = []
         var members: [ThreadFeedToolAction: [ThreadFeedActivity]] = [:]
@@ -157,17 +157,9 @@ public enum ThreadWorkGroupSummarizer {
         let summarizedIDs = Set(selected.flatMap { $0.entries.map(\.id) })
         let remaining = tools.filter { !summarizedIDs.contains($0.id) }.count
         if remaining > 0 {
-            labels.append("Performed \(remaining) other \(remaining == 1 ? "action" : "actions")")
+            labels.append(ThreadWorkLogL10n.otherActions(remaining))
         }
-        let sentence = labels.enumerated().map { offset, label in
-            offset == 0 ? label : label.prefix(1).lowercased() + label.dropFirst()
-        }
-        let summary: String
-        if sentence.count < 3 {
-            summary = sentence.joined(separator: " and ")
-        } else {
-            summary = sentence.dropLast().joined(separator: ", ") + ", and " + (sentence.last ?? "")
-        }
+        let summary = ThreadWorkLogL10n.joined(labels)
         return (summary, phrases.contains { $0.failed > 0 })
     }
 
@@ -216,35 +208,15 @@ public enum ThreadWorkGroupSummarizer {
     }
 
     static func actionLabel(_ action: ThreadFeedToolAction, count: Int) -> String {
-        func plural(_ one: String, _ many: String) -> String { count == 1 ? one : many }
-        switch action {
-        case .read: return "Read \(count) \(plural("file", "files"))"
-        case .list: return "Listed files \(count) \(plural("time", "times"))"
-        case .edit: return "Changed \(count) \(plural("file", "files"))"
-        case .command: return "Ran \(count) \(plural("command", "commands"))"
-        case .threadCreate: return "Created \(count) \(plural("thread", "threads"))"
-        case .device: return "Used device controls \(count) \(plural("time", "times"))"
-        case .browser: return "Used browser \(count) \(plural("time", "times"))"
-        case .search: return "Searched the web \(count) \(plural("time", "times"))"
-        case .codeSearch: return "Searched code \(count) \(plural("time", "times"))"
-        case .other: return "Used \(count) \(plural("tool", "tools"))"
-        case .update: return "Received \(count) \(plural("update", "updates"))"
-        }
+        ThreadWorkLogL10n.summary(action, count: count)
     }
 
     static func exploreLabel(_ groups: [(ThreadFeedToolAction, [ThreadFeedActivity])]) -> String {
         let rank: [ThreadFeedToolAction] = [.read, .codeSearch, .list]
         let parts = groups
             .sorted { (rank.firstIndex(of: $0.0) ?? 0) < (rank.firstIndex(of: $1.0) ?? 0) }
-            .map { action, entries -> String in
-                let value = count(action, entries)
-                switch action {
-                case .read: return "\(value) \(value == 1 ? "file" : "files")"
-                case .list: return "\(value) \(value == 1 ? "list" : "lists")"
-                default: return "\(value) \(value == 1 ? "search" : "searches")"
-                }
-            }
-        return "Explored " + parts.joined(separator: ", ")
+            .map { (action: $0.0, count: count($0.0, $0.1)) }
+        return ThreadWorkLogL10n.explored(parts)
     }
 
     static func priority(_ action: ThreadFeedToolAction) -> Int {

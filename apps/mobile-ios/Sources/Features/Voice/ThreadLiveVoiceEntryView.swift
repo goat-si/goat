@@ -155,8 +155,8 @@ public struct ThreadLiveVoiceEntryButton: View {
         }
         .buttonStyle(OpaqueComposerActionButtonStyle())
         .disabled(!enabled)
-        .accessibilityLabel(isSessionActive ? "Open live voice" : "Start live voice")
-        .accessibilityHint("Starts a live voice conversation for this thread")
+        .accessibilityLabel(isSessionActive ? GoatL10n.sourceText("Open live voice") : GoatL10n.sourceText("Start live voice"))
+        .accessibilityHint(GoatL10n.sourceText("Starts a live voice conversation for this thread"))
     }
 }
 
@@ -212,10 +212,17 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
             }
         )
         #if os(iOS)
-        return content.fullScreenCover(isPresented: presented) { overlayContent }
+        return content.fullScreenCover(isPresented: presented) { modalContent }
         #else
-        return content.sheet(isPresented: presented) { overlayContent }
+        return content.sheet(isPresented: presented) { modalContent }
         #endif
+    }
+
+    /// VoiceOver stays in the notice and the call. On iOS the app is in another window, see VoiceOverlayWindowHost.
+    private var modalContent: some View {
+        overlayContent
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
     }
 
     @ViewBuilder

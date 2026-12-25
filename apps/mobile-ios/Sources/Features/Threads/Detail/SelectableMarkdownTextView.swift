@@ -169,6 +169,9 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
     var appendsInPlace = ThreadMarkdownLiveText.appendsInPlace
     let onOpenURL: (URL) -> Void
     let onPerformMenuAction: (ThreadFeedLinkMenu.Action) -> Void
+    var quote: MessageSelectionQuote? = nil
+    /// Who wrote the words, which VoiceOver reads before them.
+    var speaker: String? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -197,6 +200,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentHuggingPriority(.required, for: .vertical)
+        view.addGestureRecognizer(MessageSelectionTouch())
         return view
     }
 
@@ -239,6 +243,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         coordinator.menuOnlyLinks = []
         coordinator.onOpenURL = { _ in }
         coordinator.onPerformMenuAction = { _ in }
+        coordinator.quote = nil
     }
 
     private func needsApply(_ coordinator: Coordinator) -> Bool {
@@ -253,6 +258,8 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         context.coordinator.menuOnlyLinks = result.menuOnlyLinks
         context.coordinator.onOpenURL = onOpenURL
         context.coordinator.onPerformMenuAction = onPerformMenuAction
+        context.coordinator.quote = quote
+        if view.accessibilityLabel != speaker { view.accessibilityLabel = speaker }
 
         if view.quoteFillColor != quoteFillColor || view.quoteBorderColor != quoteBorderColor {
             view.quoteFillColor = quoteFillColor
@@ -265,7 +272,8 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         if needsApply(context.coordinator) {
             view.ensurePositiveContainerWidth(fallback: view.window?.windowScene?.screen.bounds.width ?? GoatSelectableProseUITextView.defaultContainerWidth)
             show(in: view, context.coordinator)
-            view.syncTextLayoutIfNeeded()
+            // Without a size yet, this would lay the text out for a width it does not get. The measurement does it for the right one.
+            if view.bounds.width > 0 { view.syncTextLayoutIfNeeded() }
             view.invalidateIntrinsicContentSize()
             view.setNeedsLayout()
         } else {
@@ -318,8 +326,8 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             if attr.length > 0, (attr.attribute(.goatBlockquoteSurface, at: attr.length - 1, effectiveRange: nil) as? Bool) == true {
                 height += 6
             }
-            if !resizes {
-                // Nothing to put back.
+            if !resizes || (uiView.bounds.width <= 0 && measureWidth < SelectableMarkdownSizing.maxMeasureWidth) {
+                // Nothing to put back. A view that has no size yet is about to get this one, and its text is laid out for it now.
             } else if savedSize.width > 0 {
                 uiView.textContainer.size = savedSize
             } else if uiView.bounds.width > 0 {
@@ -355,6 +363,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         var menuOnlyLinks: Set<String> = []
         var onOpenURL: (URL) -> Void = { _ in }
         var onPerformMenuAction: (ThreadFeedLinkMenu.Action) -> Void = { _ in }
+        var quote: MessageSelectionQuote?
 
         func textView(
             _ textView: UITextView,
@@ -401,6 +410,8 @@ struct ThreadMarkdownProseSegmentView: View {
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     @Environment(\.threadFeedHighlightInlineTokens) private var highlightInlineTokens
     @Environment(\.threadMarkdownIsTransient) private var isTransient
+    @Environment(\.messageSelectionQuote) private var selectionQuote
+    @Environment(\.threadProseInk) private var ink
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var parentOpenURL
     @State private var mediaPreview: ThreadMediaItem?
@@ -446,7 +457,8 @@ struct ThreadMarkdownProseSegmentView: View {
                 workspaceRoot: workspaceRoot,
                 canOpenFeedFile: openFeedFile != nil,
                 canOpenFeedMedia: workspaceMediaLoader != nil,
-                live: isTransient ? live : nil
+                live: isTransient ? live : nil,
+                ink: ink
             )
             let displayResult: ThreadMarkdownProseRenderResult = if highlightInlineTokens {
                 ThreadMarkdownProseRenderResult(
@@ -476,7 +488,8 @@ struct ThreadMarkdownProseSegmentView: View {
                 highlightInlineTokens: highlightInlineTokens,
                 liveSizes: isTransient ? live.sizes(for: built.cacheKey) : nil,
                 onOpenURL: openFromTextView,
-                onPerformMenuAction: performLinkAction
+                onPerformMenuAction: performLinkAction,
+                quote: selectionQuote
             )
         } else {
             staticFallbackBody
@@ -566,7 +579,7 @@ struct ThreadMarkdownProseSegmentView: View {
     /// Clean SwiftUI fallback used by headless `ImageRenderer` snapshots and macOS SPM builds.
     @ViewBuilder
     private var staticFallbackBody: some View {
-        let proseColor = isMutedProse ? palette.foregroundMuted.color : palette.foreground.color
+        let proseColor = isMutedProse ? palette.foregroundMuted.color : (ink ?? palette.foreground).color
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
                 switch entry {
@@ -763,24 +776,5 @@ struct ThreadMarkdownProseSegmentView: View {
         case .codeBlock, .table, .details, .mathBlock, .horizontalRule:
             EmptyView()
         }
-    }
-}
-
-private struct ProseSegmentMediaPreviewModifier: ViewModifier {
-    @Binding var item: ThreadMediaItem?
-    @StateObject private var loader: ThreadMediaLoader
-
-    init(item: Binding<ThreadMediaItem?>, loadWorkspace: (@MainActor @Sendable (String) async throws -> URL)?) {
-        self._item = item
-        self._loader = StateObject(wrappedValue: ThreadMediaLoader(loadWorkspace: loadWorkspace))
-    }
-
-    func body(content: Content) -> some View {
-        content.threadMediaViewer(
-            isPresented: Binding(get: { item != nil }, set: { if !$0 { item = nil } }),
-            items: item.map { [$0] } ?? [],
-            index: 0,
-            loader: loader
-        )
     }
 }

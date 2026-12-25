@@ -11,8 +11,8 @@ public enum SettingsDirectMode: String, CaseIterable, Equatable, Sendable, Ident
     public var label: String {
         switch self {
         case .off: GoatL10n.sourceText("Off (relay only)")
-        case .tailnet: "Tailnet direct"
-        case .lanAndTailnet: "LAN + Tailnet"
+        case .tailnet: GoatL10n.sourceText("Tailnet direct")
+        case .lanAndTailnet: GoatL10n.sourceText("LAN + Tailnet")
         }
     }
 }
@@ -28,6 +28,15 @@ public struct SettingsDirectAddressEntry: Identifiable, Equatable, Sendable {
         self.address = address
         self.subtitle = subtitle
         self.isUserAdded = isUserAdded
+    }
+
+    static let addedOnPhone = " · Added on this phone"
+
+    /// The line under the address. One added on this phone is saved with its English line.
+    func displaySubtitle(locale: Locale? = nil) -> String {
+        guard subtitle.hasSuffix(Self.addedOnPhone) else { return subtitle }
+        let kind = String(subtitle.dropLast(Self.addedOnPhone.count))
+        return GoatL10n.sourceText("\(kind) · Added on this phone", locale: locale)
     }
 }
 
@@ -261,7 +270,6 @@ public enum SettingsMachineCopy {
     /// Names the choice below it: which computer runs new work.
     public static var defaultComputer: String { GoatL10n.sourceText("Default computer") }
     public static var lastUsed: String { GoatL10n.sourceText("Last used") }
-    public static func thisComputer(_ name: String) -> String { GoatL10n.sourceText("\(name) (This computer)") }
     public static var resetLastUsed: String { GoatL10n.sourceText("Reset to Last used") }
     public static let lastUsedID = "last"
 }

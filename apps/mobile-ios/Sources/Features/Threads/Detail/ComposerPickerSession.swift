@@ -137,21 +137,25 @@ public struct ComposerRailPhrase: Sendable, Equatable {
     }
 
     public var accessibilityLabel: String {
-        "Model " + spokenWords
+        ([GoatL10n.sourceText("Model \(modelLabel)")] + spokenDetails).joined(separator: ", ")
     }
 
-    /// The button shows only the account's mark, so its words name the provider as well.
+    /// The button never writes the provider or the account, so its words name them.
     var spokenWords: String {
-        var parts = [modelLabel]
+        ([modelLabel] + spokenDetails).joined(separator: ", ")
+    }
+
+    private var spokenDetails: [String] {
+        var parts: [String] = []
         if let account { parts.append(accountName == nil ? account.name : account.fullLabel) }
         if isPersistent {
-            parts.append("Persistent")
+            parts.append(GoatL10n.sourceText("Persistent"))
         } else if let effortLabel {
-            parts.append("effort \(effortLabel)")
+            parts.append(GoatL10n.sourceText("effort \(ComposerPickerL10n.hostLabel(effortLabel))"))
         }
-        if boltCount == 1 { parts.append("Fast speed") }
-        if boltCount >= 2 { parts.append("Ultrafast speed") }
-        return parts.joined(separator: ", ")
+        if boltCount == 1 { parts.append(GoatL10n.sourceText("Fast speed")) }
+        if boltCount >= 2 { parts.append(GoatL10n.sourceText("Ultrafast speed")) }
+        return parts
     }
 }
 

@@ -17,7 +17,6 @@ final class Wave12BFloatingControlTests: XCTestCase {
             devicePreviewCount: 1,
             browserTabCount: 3,
             agents: pill("2/4"),
-            queuedCount: 2,
             stop: stop(),
             showsScrollToEnd: true
         )
@@ -25,7 +24,6 @@ final class Wave12BFloatingControlTests: XCTestCase {
             .devicePreview(1),
             .browserPreview(3),
             .agents(pill("2/4")),
-            .queued(2),
             .stop(stop()),
         ])
         XCTAssertTrue(full.hasCapsule)
@@ -35,7 +33,7 @@ final class Wave12BFloatingControlTests: XCTestCase {
         XCTAssertEqual(empty.visibleSegments, [])
         XCTAssertFalse(empty.hasCapsule)
 
-        let zeros = FloatingControlState(devicePreviewCount: 0, browserTabCount: 0, queuedCount: 0, stop: nil)
+        let zeros = FloatingControlState(devicePreviewCount: 0, browserTabCount: 0, stop: nil)
         XCTAssertEqual(zeros.visibleSegments, [])
         XCTAssertFalse(zeros.hasCapsule)
 
@@ -63,9 +61,6 @@ final class Wave12BFloatingControlTests: XCTestCase {
 
         let agents = FloatingControlState(devicePreviewCount: 1, agents: pill("1/1"))
         XCTAssertTrue(agents.previewCompact(hasStatus: false))
-
-        let queue = FloatingControlState(browserTabCount: 1, queuedCount: 2)
-        XCTAssertTrue(queue.previewCompact(hasStatus: false))
 
         let neither = FloatingControlState()
         XCTAssertFalse(neither.previewCompact(hasStatus: false))

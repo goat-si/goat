@@ -44,8 +44,7 @@ public enum ReviewAndDecisionsFormatting {
 
     /// The message of a failed provider action, or the RN fallback for that screen.
     static func actionErrorMessage(_ error: any Error, fallback: String) -> String {
-        let message = ((error as? any LocalizedError)?.errorDescription ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = PullRequestErrorText.shown((error as? any LocalizedError)?.errorDescription ?? "", of: error)
         return message.isEmpty ? fallback : message
     }
 }

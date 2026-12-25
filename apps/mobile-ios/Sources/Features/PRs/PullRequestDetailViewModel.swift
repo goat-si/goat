@@ -718,9 +718,7 @@ public final class PullRequestDetailViewModel {
     }
 
     private static func errorMessage(_ error: any Error, fallback: String) -> String {
-        let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? fallback : raw
+        PullRequestErrorText.message(error, fallback: fallback)
     }
 
     // MARK: - PAR-11 Live PR Subscription & PAR-13 Diff File Contents

@@ -12,62 +12,43 @@ extension ThreadFeedActivity {
         case .commandExecution:
             let command = callText?.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init)?
                 .trimmingCharacters(in: .whitespaces) ?? ""
-            if !command.isEmpty { return "\(commandVerb) \(ThreadWorkLogText.compact(command))" }
+            if !command.isEmpty { return ThreadWorkLogL10n.command(ThreadWorkLogText.compact(command), lifecycle) }
             if !title.isEmpty, !Self.genericCommandTitles.contains(title) { return Self.capitalized(title) }
-            return "\(commandVerb) command"
+            return ThreadWorkLogL10n.command(nil, lifecycle)
         case .subagent:
-            return title.isEmpty ? "Subagent" : title
+            return title.isEmpty ? GoatL10n.sourceText("Subagent") : title
         default:
-            if !title.isEmpty { return Self.capitalized(title) }
+            if !title.isEmpty { return ThreadWorkLogL10n.stepTitle(Self.capitalized(title)) }
         }
         switch kind {
-        case .reasoning: return lifecycle == .inProgress ? "Thinking" : "Thought"
+        case .reasoning: return ThreadWorkLogL10n.thought(inProgress: lifecycle == .inProgress)
         case .fileChange:
-            if changedFiles.count > 1 { return "Changed \(changedFiles.count) files" }
-            return "Changed \(changedFiles.first.map { ($0 as NSString).lastPathComponent } ?? "file")"
-        case .fileSearch: return searchLabel ?? "Searched files"
-        case .webSearch: return "Searched the web"
-        case .approvalRequest: return "Approval requested"
-        case .userInputRequest: return "Input requested"
-        case .runInterruptResult: return "Run interrupted"
-        case .handoff: return "Context handed off"
-        case .fork: return "Thread forked"
-        case .threadCreated: return "Thread created"
-        case .proposedPlan: return "Proposed plan"
+            if changedFiles.count > 1 { return ThreadWorkLogL10n.summary(.edit, count: changedFiles.count) }
+            return ThreadWorkLogL10n.changed(changedFiles.first.map { ($0 as NSString).lastPathComponent })
+        case .fileSearch: return searchLabel ?? GoatL10n.sourceText("Searched files")
+        case .webSearch: return GoatL10n.sourceText("Searched the web")
+        case .approvalRequest: return GoatL10n.sourceText("Approval requested")
+        case .userInputRequest: return GoatL10n.sourceText("Input requested")
+        case .runInterruptResult: return GoatL10n.sourceText("Run interrupted")
+        case .handoff: return GoatL10n.sourceText("Context handed off")
+        case .fork: return GoatL10n.sourceText("Thread forked")
+        case .threadCreated: return GoatL10n.sourceText("Thread created")
+        case .proposedPlan: return GoatL10n.sourceText("Proposed plan")
         case .dynamicTool:
             switch action {
             case .read:
-                let path = changedFiles.first?.trimmingCharacters(in: .whitespaces) ?? ""
-                let suffix = changedFiles.count > 1 ? " +\(changedFiles.count - 1) more" : ""
-                return path.isEmpty ? "Read file\(suffix)" : "Read \(path)\(suffix)"
-            case .search, .codeSearch: return searchLabel ?? "Tool call"
-            default: return "Tool call"
+                return ThreadWorkLogL10n.read(changedFiles.first?.trimmingCharacters(in: .whitespaces) ?? "", more: changedFiles.count - 1)
+            case .search, .codeSearch: return searchLabel ?? GoatL10n.sourceText("Tool call")
+            default: return GoatL10n.sourceText("Tool call")
             }
-        default: return "Activity"
+        default: return GoatL10n.sourceText("Activity")
         }
     }
 
-    /// RN `commandVerb`: "Running", "Failed", "Declined", "Stopped", otherwise "Ran".
-    private var commandVerb: String {
-        switch lifecycle {
-        case .inProgress: "Running"
-        case .failed: "Failed"
-        case .declined: "Declined"
-        case .stopped: "Stopped"
-        default: "Ran"
-        }
-    }
-
-    /// RN `formatSearchToolLabel`.
+    /// RN 'formatSearchToolLabel'.
     private var searchLabel: String? {
         func clean(_ value: String?) -> String? { value?.trimmingCharacters(in: .whitespaces).nilIfBlank }
-        let query = clean(searchQuery), glob = clean(searchGlob), target = clean(searchTarget)
-        if let query, let target { return "Searched \(query) in \(target)" }
-        if let glob, let target { return "Searched files \(glob) in \(target)" }
-        if let glob { return "Searched files \(glob)" }
-        if let query { return "Searched \(query)" }
-        if let target { return "Searched in \(target)" }
-        return nil
+        return ThreadWorkLogL10n.searched(query: clean(searchQuery), glob: clean(searchGlob), target: clean(searchTarget))
     }
 
     private static func capitalized(_ phrase: String) -> String {
