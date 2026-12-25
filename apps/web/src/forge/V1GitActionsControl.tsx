@@ -419,6 +419,12 @@ function LocalGitActionsControl({
     setExcludedFiles(new Set());
     setIsEditingFiles(false);
   };
+  // The dialog's title, help and buttons name every step the click runs, in the words of the action that opened it.
+  const commitDialogCopy = dialogCommitAction === "commit_push_pr"
+    ? { title: t("forge.commitPushKind", { kind: shortLabel }), help: t("forge.commitPushKindHelp", { kind: shortLabel }), submit: t("forge.commitPushKind", { kind: shortLabel }), newBranch: t("forge.commitPushKindNewBranch", { kind: shortLabel }) }
+    : dialogCommitAction === "commit_push"
+      ? { title: t("forge.commitPush"), help: t("forge.commitPushHelp"), submit: t("forge.commitPush"), newBranch: t("forge.commitPushNewBranch") }
+      : { title: t("forge.commitChanges"), help: t("forge.commitHelp"), submit: t("common.developerCommit"), newBranch: t("forge.commitNewBranch") };
   async function executeGitAction(input: GitActionInput) {
     if (!gitCwd || actionBusy.current || draftWriteBlocked) return;
     if (input.prTargetParent && !canUseFork) { toastManager.add({ type: "error", title: t("forge.actionFailed"), description: t("forge.forkParentUnavailable") }); return; }
@@ -785,14 +791,14 @@ function LocalGitActionsControl({
                 ? t("forge.pushCommits")
                 : visibleDialog === "create_pr"
                   ? t("forge.createKind", { kind: shortLabel })
-                  : t("forge.commitChanges")}
+                  : commitDialogCopy.title}
             </DialogTitle>
             <DialogDescription>
               {visibleDialog === "push"
                 ? t((gitStatus?.aheadCount ?? 0) === 1 ? "forge.pushDescriptionOne" : "forge.pushDescriptionOther", { count: gitStatus?.aheadCount ?? 0, branch: gitStatus?.refName ?? t("forge.currentBranch") })
                 : visibleDialog === "create_pr"
                   ? t("forge.createDescription", { kind: shortLabel, branch: gitStatus?.refName ?? t("forge.currentBranch") })
-                  : t("forge.commitHelp")}
+                  : commitDialogCopy.help}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
@@ -944,14 +950,14 @@ function LocalGitActionsControl({
                   disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(true)}
                 >
-                  {t("forge.commitNewBranch")}
+                  {commitDialogCopy.newBranch}
                 </Button>
                 <Button
                   size="sm"
                   disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(false)}
                 >
-                  {t("common.developerCommit")}
+                  {commitDialogCopy.submit}
                 </Button>
               </>
             ) : activeDialog === "push" ? (

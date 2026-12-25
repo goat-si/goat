@@ -182,6 +182,49 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(read.mock.calls.length).toBeGreaterThan(initialReads);
   });
 
+  // What the quick action is called for a branch with this status, and the action its dialog sends.
+  const COMMIT_ACTIONS = [
+    { action: "commit", quick: "Commit", status: { behindCount: 1 }, title: "Commit changes", submit: "Commit", newBranch: "Commit on new branch", help: /Review and confirm your commit/ },
+    { action: "commit_push", quick: "Commit & push", status: { pr: { number: 7, title: "Open", url: "https://example.test/7", baseRef: "main", headRef: "goat2_live_parity", state: "open" } }, title: "Commit & push", submit: "Commit & push", newBranch: "Commit & push on new branch", help: /pushed/ },
+    { action: "commit_push_pr", quick: "Commit, push & PR", status: {}, title: "Commit, push & PR", submit: "Commit, push & PR", newBranch: "Commit, push & PR on new branch", help: /pushed.*PR is opened/ },
+    { action: "commit_push_pr", quick: "Commit, push & MR", status: { sourceControlProvider: { kind: "gitlab", name: "GitLab", baseUrl: "https://gitlab.com" } }, title: "Commit, push & MR", submit: "Commit, push & MR", newBranch: "Commit, push & MR on new branch", help: /pushed.*MR is opened/ },
+  ] as const;
+  const dialog = () => document.body.querySelector<HTMLElement>('[role="dialog"]');
+  const buttonIn = (scope: ParentNode | null, name: string) => [...(scope?.querySelectorAll("button") ?? [])].find((item) => item.textContent?.trim() === name);
+  const field = (name: string) => dialog()?.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${name}"]`) ?? null;
+  async function type(name: string, value: string) {
+    await act(async () => {
+      const area = field(name)!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, value);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  async function show(threadId: string, gitCwd = "/repo") {
+    await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId={threadId} gitCwd={gitCwd} displayMode="panel" /></V1Boundary>));
+    await flush();
+  }
+  async function press(scope: ParentNode | null, name: string) {
+    const button = buttonIn(scope, name);
+    expect(button, name).toBeDefined();
+    await act(async () => { button!.click(); });
+    await flush();
+  }
+
+  it.each(COMMIT_ACTIONS)("names what the commit dialog does for $quick", async ({ action, quick, status, title, submit, newBranch, help }) => {
+    const base = makePort(async () => ({ ...baseGitStatus(), ...status }) as GitStatusResult);
+    const run = vi.fn(base.runGitAction);
+    installForgePort({ ...base, runGitAction: run });
+    await show("names-" + quick);
+    await press(container, quick);
+    expect(dialog()?.querySelector("h2")?.textContent).toBe(title);
+    expect(dialog()?.textContent).toMatch(help);
+    expect(buttonIn(dialog(), newBranch)).toBeDefined();
+    await type("Commit message", "Named");
+    if (action === "commit_push_pr") await type("Pull request title", "Named title");
+    await press(dialog(), submit);
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ action }), expect.anything());
+  });
+
   it("blocks new worktree draft writes and explains why", async () => {
     setNewThreadWorkspace({ envMode: "worktree", worktreePath: null });
     const base = makePort(async () => ({ ...baseGitStatus(), behindCount: 1 }));
