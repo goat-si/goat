@@ -46,6 +46,8 @@ describe("apps/web/index.html standalone CSP and externalized theme boot (P1-6)"
     expect(directives.get("manifest-src")).toBe("'self'");
     expect(directives.get("worker-src")).toBe("'self' blob:");
     expect(directives.get("font-src")).toBe("'self' data:");
+    // Live Voice opens its peer connection in this page: only the offline sandbox shells say webrtc 'block'.
+    expect(directives.has("webrtc")).toBe(false);
 
     // Meta CSP must never declare frame-ancestors (ignored with a browser console error) or invalid IPv6 literals.
     expect(directives.has("frame-ancestors")).toBe(false);

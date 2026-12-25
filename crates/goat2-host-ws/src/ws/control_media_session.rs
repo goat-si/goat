@@ -196,6 +196,8 @@ pub(super) async fn run_control_media_socket(
                     {
                         if carry_private_wipe {
                             writer_queue.push_private_wipe(meta.surface, 0, 0);
+                        } else {
+                            writer_queue.note_frame_skipped();
                         }
                         continue;
                     }
