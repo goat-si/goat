@@ -289,9 +289,10 @@ fn a_folder_that_holds_something_guarded_is_not_held_for_changes() {
 #[test]
 fn a_second_path_to_the_home_folder_leads_to_nothing_guarded() {
     let home = Home::new();
-    let Ok(mut tree) = home.files().tree(Path::new("/System/Volumes/Data")) else {
-        return;
-    };
+    let mut tree = home
+        .files()
+        .tree(Path::new("/System/Volumes/Data"))
+        .unwrap();
     assert!(
         home.at(".goat2").starts_with("/private"),
         "the walk below starts right"

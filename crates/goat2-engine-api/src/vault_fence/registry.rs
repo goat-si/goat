@@ -68,6 +68,8 @@ pub struct FolderList {
     pub repositories: Vec<PathBuf>,
     /// What agents may read and not change, such as GOAT's installation and the shell startup files.
     pub read_only: Vec<PathBuf>,
+    /// The fence could not say what it protects just now. An agent can cause that, so nothing may be opened by this list.
+    pub is_incomplete: bool,
 }
 
 /// The host's side of the fence. It is installed while the fence is turned on.

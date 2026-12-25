@@ -450,3 +450,25 @@ fn the_folder_of_a_helper_is_hidden_by_every_policy_and_from_goats_own_tools() {
     drop(helper);
     assert_eq!(hides(), [false, false]);
 }
+
+/// An agent can keep GOAT from finding its own installation, for example with the permissions of a folder above it.
+#[test]
+fn files_are_refused_while_the_fence_cannot_say_what_it_protects() {
+    use goat2_host_kit::fenced_files::FencedFiles;
+
+    let host = Host::new();
+    let fence = host.fence();
+    let (work, apps) = (host.home.join("work"), host.home.join("apps"));
+    std::fs::create_dir_all(&work).unwrap();
+    assert!(
+        FencedFiles::new(fence.folders())
+            .unwrap()
+            .folder(&work)
+            .is_ok()
+    );
+    std::fs::rename(&apps, host.home.join("elsewhere")).unwrap();
+    assert!(fence.folders().is_incomplete);
+    assert!(FencedFiles::new(fence.folders()).is_err());
+    std::fs::rename(host.home.join("elsewhere"), &apps).unwrap();
+    assert!(FencedFiles::new(fence.folders()).is_ok());
+}

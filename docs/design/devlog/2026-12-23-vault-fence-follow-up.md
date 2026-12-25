@@ -509,6 +509,10 @@ restored checkpoint could have been written into `~/Library/LaunchAgents`. The f
 neither starts in such a folder nor steps into one. That covers second mounts as well. With the fence on, files can therefore not be restored in a working tree that has
 the data folder, a protected start file or a recorded program in it. Without the rule, the new tests fail.
 
+A fifth review found no way past `HeldTree` and one P1 from part 1 beside it. When the policy could not be built, the list of protected files for GOAT's own tools was
+empty and the tools went on. An agent can cause that, for example with the permissions of a folder above GOAT's installation. The list now says that it is incomplete, and then every such
+file is refused.
+
 The list of helper folders belongs to the whole process, so tests that ran side by side saw each other's folders and failed now and then. The
 fence now asks for that list through `HostEnv`, and only tests about these folders set it. Without it `vault_fence_host_folders` fails.
 

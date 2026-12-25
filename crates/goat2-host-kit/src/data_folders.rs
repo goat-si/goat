@@ -72,6 +72,7 @@ impl From<FolderList> for GuardedFolders {
             projects: _,
             repositories: _,
             read_only,
+            is_incomplete: _,
         } = list;
         let mut private = private.into_iter();
         Self {

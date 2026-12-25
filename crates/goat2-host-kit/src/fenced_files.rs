@@ -227,7 +227,7 @@ impl FencedFiles {
     pub fn new(folders: FolderList) -> Result<Self, FenceRule> {
         let private = folders.private.clone();
         // A fenced agent always has something hidden from it. An empty list would open everything.
-        if private.is_empty() {
+        if private.is_empty() || folders.is_incomplete {
             return Err(FenceRule::NotChecked);
         }
         let guard = DataFolderGuard::new(GuardedFolders::from(folders)).map_err(|error| {

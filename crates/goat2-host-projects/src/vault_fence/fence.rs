@@ -456,6 +456,7 @@ impl HostFence for VaultFence {
             worktrees,
             projects,
             repositories,
+            is_incomplete: read_only.is_none(),
             read_only: read_only.unwrap_or_default(),
             private,
         }
