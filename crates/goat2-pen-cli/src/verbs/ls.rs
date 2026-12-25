@@ -19,6 +19,7 @@ use serde_json::Value;
 use super::Invocation;
 use super::common::{
     Dialed, Flags, answer_error, dial_checked, fail, local_view, open_state, sanitize, short,
+    shown_email,
 };
 
 /// `daemon.ErrNotRunning`.
@@ -494,7 +495,7 @@ fn print_members(ls: &Value, state_dir: &str, alias: &str) -> String {
             && chrono::Utc::now().timestamp_millis() - since < week
         {
             let account = match str_of(m, "email") {
-                "" => "an account without an email".into(),
+                "" => shown_email(""),
                 email => format!("Google {}", sanitize(email)),
             };
             w.push_str(&format!(
