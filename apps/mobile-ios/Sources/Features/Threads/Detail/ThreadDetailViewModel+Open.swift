@@ -17,6 +17,8 @@ public final class ThreadOpenStatus {
     /// A load failed before: the next one shows its skeleton at once, never a blank canvas after a failure.
     public internal(set) var hasFailed = false
     public internal(set) var isRequesting = false
+    /// The last socket to the thread's machine. It stays while the machine is away, so a new value means a new connection.
+    public internal(set) var liveSocketID: String?
 
     /// Observed: views draw before it is resolved and choose their connection row by it.
     var client: (any ThreadOpenClient)?
@@ -40,6 +42,12 @@ public final class ThreadOpenStatus {
     @ObservationIgnored var heldSendMessage: String?
     /// Frames of this thread arrived after its load failed, so the connection works again.
     @ObservationIgnored var heardSinceFailure = false
+    /// The socket the newest page was last asked for on.
+    @ObservationIgnored var askedSocketID: String?
+    /// Runs when the connection begins to count as slow.
+    @ObservationIgnored var onSlow: (@MainActor () -> Void)?
+    @ObservationIgnored let reads = ThreadOpenReads()
+    @ObservationIgnored let slowRetry = ThreadSlowRetry()
 
     public init() {}
 
@@ -54,6 +62,7 @@ public final class ThreadOpenStatus {
     func endRequest(_ id: UUID) { update { $0.requests[id] = nil } }
 
     func noteSocket(_ status: ThreadSocketStatus) {
+        if case .up(let id) = status, liveSocketID != id { liveSocketID = id }
         update {
             switch status {
             case .up: $0.socketDownSince = nil
@@ -81,6 +90,7 @@ public final class ThreadOpenStatus {
         guard isFromHost else { return }
         if failure != nil { failure = nil }
         hasFailed = false
+        slowRetry.reset()
         update { $0.failure = nil; $0.socketDownSince = nil }
     }
 
@@ -95,7 +105,10 @@ public final class ThreadOpenStatus {
         wake?.cancel()
         wake = nil
         let next = timeline.advance(to: now())
-        if link != timeline.shown { link = timeline.shown }
+        if link != timeline.shown {
+            link = timeline.shown
+            if link == .slow { onSlow?() }
+        }
         guard let next else { return }
         let delay = max(0, next.timeIntervalSince(now())) + 0.01
         wake = Task { [weak self] in
@@ -187,16 +200,26 @@ extension ThreadDetailViewModel {
         guard !opening.isClientResolved else { return }
         opening.client = try await ThreadOpenClientResolver.resolve(client)
         opening.isClientResolved = true
+        opening.onSlow = { [weak self] in
+            guard let self else { return }
+            self.opening.client?.probeIfSlow(threadID: self.threadID, machineID: self.machineID)
+        }
     }
 
-    func syncSocketStatus() {
+    /// `readsAgain` is false for a caller that reads the thread itself next.
+    func syncSocketStatus(readsAgain: Bool = true) {
         guard let opener = opening.client else { return }
-        let wasOffline = opening.link == .offline
+        let wasOffline = opening.link == .offline, wasBehind = opening.isBehind
         let status = opener.threadSocketStatus(threadID: threadID, machineID: machineID)
         opening.noteSocket(status)
         clearOlderHistoryErrorOnNewSocket()
         // A connection that came back brings the messages up to date, also when nothing else announces the thread.
-        if wasOffline, case .up = status, isDetailLoaded { requestLiveRefresh(debounceMs: 150) }
+        guard readsAgain, case .up(let socketID) = status else { return }
+        if socketID != opening.askedSocketID, wasBehind || opening.reads.isWaiting(besides: socketID) {
+            readAgain(on: socketID)
+        } else if wasOffline, isDetailLoaded {
+            requestLiveRefresh(debounceMs: 150)
+        }
     }
 
     var heldMessages: ThreadOpenHeld { !isDetailLoaded ? .nothing : opening.isFromHost ? .machinePage : .savedPage }
@@ -206,7 +229,19 @@ extension ThreadDetailViewModel {
         if let opener = opening.client {
             holdHistory()
             defer { holdHistory() }
-            return try await opener.readThread(threadID: threadID, machineID: machineID, over: held, shownFrom: historyToKeep)
+            while true {
+                var socketID: String?
+                if case .up(let id) = opener.threadSocketStatus(threadID: threadID, machineID: machineID) { socketID = id }
+                if let socketID { opening.askedSocketID = socketID }
+                let shownFrom = historyToKeep
+                do {
+                    return try await opening.reads.run(on: socketID) { [threadID, machineID] in
+                        try await opener.readThread(threadID: threadID, machineID: machineID, over: held, shownFrom: shownFrom)
+                    }
+                } catch is ThreadOpenReads.Superseded {
+                    GoatCoreLog.info("The thread's socket was replaced while its page was on its way; asking again")
+                }
+            }
         }
         let detail = try await client.loadThreadDetail(threadID: threadID, machineID: machineID)
         return ThreadOpenPage(
@@ -237,12 +272,21 @@ extension ThreadDetailViewModel {
     /// failure takes the screen.
     func noteOpenFailure(_ error: any Error) {
         let failure = ThreadOpenFailure(error)
-        opening.noteFailure(failure, socket: opening.client?.threadSocketStatus(threadID: threadID, machineID: machineID))
+        let socket = opening.client?.threadSocketStatus(threadID: threadID, machineID: machineID)
+        opening.noteFailure(failure, socket: socket)
         if isDetailLoaded, opening.client == nil || failure.kind != .deleted {
             GoatCoreLog.info("Thread refresh failed; the loaded thread stays: \(failure.details)")
         } else {
             opening.hasFailed = true
             loadState = .failed(failure.details)
+        }
+        if case .up(let id) = socket, id != opening.askedSocketID {
+            // The request went down with its socket, and the next one is up already.
+            readAgain(on: id)
+        } else if failure.kind == .slow {
+            retryAfterSlowAnswer()
+        } else {
+            opening.slowRetry.reset()
         }
     }
 
@@ -255,11 +299,13 @@ extension ThreadDetailViewModel {
         sendErrorMessage = message
     }
 
-    /// A failed load is tried again on its own only when something changed: another socket, or frames of this thread.
+    /// A failed load is tried again on its own only when something changed: another socket, or frames of this thread. A page that
+    /// did not come in time is also tried again after a wait (`ThreadSlowRetry`).
     var retriesFailedLoad: Bool {
         guard let opener = opening.client, let failure = opening.failure else { return true }
         guard case .up(let socketID) = opener.threadSocketStatus(threadID: threadID, machineID: machineID) else { return false }
-        return failure.kind == .offline || socketID != opening.failedSocketID || (failure.kind == .slow && opening.heardSinceFailure)
+        return failure.kind == .offline || socketID != opening.failedSocketID
+            || (failure.kind == .slow && (opening.heardSinceFailure || opening.slowRetry.isTrying))
     }
 
     // MARK: - After the first page

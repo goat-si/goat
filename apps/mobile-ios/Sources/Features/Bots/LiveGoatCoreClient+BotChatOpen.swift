@@ -178,6 +178,8 @@ extension LiveGoatCoreClient {
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(params)
         // The watch below ends the wait; the request's own limit only has to outlast it.
         let requestLimitMs = UInt64(timing.activePageTimeout.components.seconds) * 1_000 + 5_000
+        let stall = watchForStall(environmentID: environmentID)
+        defer { stall.cancel() }
         return try await withThrowingTaskGroup(of: String?.self) { group in
             defer { group.cancelAll() }
             group.addTask {

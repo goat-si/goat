@@ -16,10 +16,12 @@ final class GoatBotChatRecovery {
     /// The app was in the background, so its connections are gone and come back by themselves.
     private var isWaking = false
     static let quietFailures = 2
+    /// A computer that is back is asked this soon. Its bots and settings arrive in the first moments of a connection.
+    nonisolated static let settlingDelay: Duration = .milliseconds(150)
     private let wait = GoatBotViewModelTaskBox()
 
-    /// 1, 2, 4 … 30 seconds.
-    nonisolated static func delay(afterFailures failures: Int) -> Duration { .seconds(min(30, 1 << min(max(failures, 1) - 1, 5))) }
+    /// 0.5, 1, 2, 4 and then 8 seconds.
+    nonisolated static func delay(afterFailures failures: Int) -> Duration { .milliseconds(500 << min(max(failures, 1) - 1, 4)) }
 
     func reset() {
         cancelWait()
@@ -41,6 +43,9 @@ final class GoatBotChatRecovery {
 
     func noteWake() {
         cancelWait()
+        // The failures from before say nothing about the connection the app comes back to.
+        failures = 0
+        earlierFailures = 0
         isWaking = true
     }
 
@@ -57,39 +62,63 @@ final class GoatBotChatRecovery {
 
     func cancelWait() { wait.cancelAll() }
 
-    func schedule(_ retry: @escaping @MainActor () -> Void) {
+    /// `isBack` says whether the computer got another connection than the one that failed. Then the wait ends at once.
+    func schedule(isBack: (@Sendable () -> Bool)? = nil, _ retry: @escaping @MainActor () -> Void) {
         cancelWait()
         failures = max(failures, earlierFailures) + 1
         let delay = delay(failures), changes = GoatBotWorkspaceChanges()
-        wait.set("wait", Task {
-            await Self.pause(delay, changes)
+        wait.set("wait", Task { [weak self] in
+            let isBackNow = await Self.pause(delay, changes, isBack: isBack)
             guard !Task.isCancelled else { return }
+            if isBackNow {
+                self?.failures = 0
+                self?.earlierFailures = 0
+            }
             retry()
         })
     }
 
     /// Returns after `delay`, or earlier at a workspace change. Changes can come many times a second, so a part of the wait
-    /// always passes.
-    nonisolated static func pause(_ delay: Duration, _ changes: GoatBotWorkspaceChanges) async {
+    /// always passes. Only a new connection ends it without that part, and then this returns true.
+    @discardableResult
+    nonisolated static func pause(
+        _ delay: Duration, _ changes: GoatBotWorkspaceChanges, isBack: (@Sendable () -> Bool)? = nil
+    ) async -> Bool {
         let minimum = min(delay, max(.seconds(2), delay / 4))
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { try? await Task.sleep(for: delay) }
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                try? await Task.sleep(for: delay)
+                return false
+            }
             group.addTask {
                 defer { withExtendedLifetime(changes) {} }
                 try? await Task.sleep(for: minimum)
-                for await _ in changes.stream { return }
+                for await _ in changes.stream { break }
+                return false
             }
-            await group.next()
+            if let isBack {
+                group.addTask {
+                    // Its own changes, because a stream has one reader. Listens first, so no change is missed.
+                    let connections = GoatBotWorkspaceChanges()
+                    defer { withExtendedLifetime(connections) {} }
+                    if !isBack() { for await _ in connections.stream where isBack() { break } }
+                    try? await Task.sleep(for: min(delay, settlingDelay))
+                    return !Task.isCancelled
+                }
+            }
+            let isBackNow = await group.next() ?? false
             group.cancelAll()
+            return isBackNow
         }
     }
 }
 
 extension GoatBotFullViewModel {
-    /// Tries the chat again later. A client without bot calls can never load it.
-    func recoverChat(after error: any Error, generation captured: Int) {
+    /// Tries the chat again later, and at once when its computer is back. `connection` is the one the failed load or stream
+    /// started on. A client without bot calls can never load the chat.
+    func recoverChat(after error: any Error, generation captured: Int, startedOn connection: String?) {
         if case GoatCoreError.coreBindingNotAttached = error { return }
-        recovery.schedule { [weak self] in
+        recovery.schedule(isBack: isBackCheck(startedOn: connection)) { [weak self] in
             guard let self, captured == self.generation, self.bot != nil, self.chatID != nil else { return }
             self.streamTask?.cancel()
             self.loadTask?.cancel()

@@ -43,7 +43,8 @@ extension LiveGoatCoreClient {
         let state = connectionRecovery
         if state.claimHookInstall() {
             frames.onHostFrameRouted = { [weak self] event in
-                state.noteInbound(environmentID: event.environmentID, socketID: event.socketID)
+                // A keepalive says nothing about whether the host still answers.
+                if event.kind != .ping { state.noteInbound(environmentID: event.environmentID, socketID: event.socketID) }
                 self?.followRoutedFrame(event, state: state)
             }
             bridge.setSocketCloseDetailHandler { envID, socketID, code, _, refusalReason in

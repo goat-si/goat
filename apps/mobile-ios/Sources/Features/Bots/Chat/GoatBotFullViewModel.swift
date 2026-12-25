@@ -226,6 +226,9 @@ public final class GoatBotFullViewModel {
     var syncObserverTask: Task<Void, Never>? { didSet { taskBox.set("syncObserver", syncObserverTask) } }
     var syncTimeoutTask: Task<Void, Never>? { didSet { taskBox.set("syncTimeout", syncTimeoutTask) } }
     var visitTask: Task<Void, Never>? { didSet { taskBox.set("visit", visitTask) } }
+    @ObservationIgnored var connectionTask: Task<Void, Never>? { didSet { taskBox.set("connection", connectionTask) } }
+    /// The connection the chat's pictures are read on. It stays while the computer is away, so a new value means a new connection.
+    public internal(set) var attachmentConnection: String?
     var isScreenFocused = false
     var isScreenReading = false
     var serverLastVisitedAt: Date?

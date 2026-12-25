@@ -8,15 +8,19 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     struct CloseRecord { let socketID: String, code: UInt16, refusalReason: String? }
     struct Intervals {
         /// How long a foreground socket may stay silent before it is probed.
-        var heartbeat: TimeInterval = 20
-        var heartbeatProbeTimeout: TimeInterval = 8
+        var heartbeat: TimeInterval = LiveFastRecovery.heartbeat
+        var heartbeatProbeTimeout: TimeInterval = LiveFastRecovery.probeTimeout
+        /// When a read on screen gets no answer (`LiveGoatCoreClient+FastRecovery.swift`).
+        var stallDelay: TimeInterval = LiveFastRecovery.stallDelay
+        var slowProbeTimeout: TimeInterval = LiveFastRecovery.probeTimeout
+        var slowProbeSpacing: TimeInterval = LiveFastRecovery.slowProbeSpacing
         /// A dial younger than this survives a manual refresh, so repeated pulls cannot keep cancelling it.
         var freshDialGrace: TimeInterval = 3
         /// The longest a manual refresh holds its spinner.
         var settleDeadline: TimeInterval = 8
-        /// RN REMOTE_THREAD_RETRY_POLICY (packages/goat2-client/src/remoteThreadRecovery.ts): 1 s doubling to 30 s.
-        var threadRetryBase: TimeInterval = 1
-        var threadRetryMax: TimeInterval = 30
+        /// Sooner than RN REMOTE_THREAD_RETRY_POLICY (packages/goat2-client/src/remoteThreadRecovery.ts), which doubles 1 s to 30 s.
+        var threadRetryBase: TimeInterval = LiveFastRecovery.threadRetryBase
+        var threadRetryMax: TimeInterval = LiveFastRecovery.threadRetryMax
     }
 
     private struct Heard { let socketID: String, atNs: UInt64 }
@@ -31,6 +35,7 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     private var closeByEnv: [String: CloseRecord] = [:]
     private var heartbeatItem: DispatchWorkItem?
     private var heartbeatGeneration: UInt64 = 0
+    private var slowProbeAtNsByEnv: [String: UInt64] = [:]
     private var settleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var onlinePeersByEnv: [String: Set<String>] = [:]
     /// environment -> subscription id -> key ("threadId", or "nodeId::threadId" for a relayed one) of threads that caught up.
@@ -80,6 +85,16 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     }
 
     var hasHeartbeat: Bool { lock.withLock { heartbeatItem != nil } }
+
+    /// True when no slow read had this machine's socket asked within the spacing.
+    func claimSlowProbe(environmentID: String) -> Bool {
+        let now = DispatchTime.now().uptimeNanoseconds
+        return lock.withLock {
+            if let last = slowProbeAtNsByEnv[environmentID], now &- last < UInt64(intervals.slowProbeSpacing * 1_000_000_000) { return false }
+            slowProbeAtNsByEnv[environmentID] = now
+            return true
+        }
+    }
 
     // MARK: Why a socket closed
 

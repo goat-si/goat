@@ -103,6 +103,7 @@ extension GoatBotFullViewModel {
         streamEpoch += 1
         let epoch = streamEpoch
         let stream = service.chatEvents(botID: canonicalServiceBotID(for: bot), chatID: chatID)
+        let connection = currentConnection()
         streamTask = Task { [weak self] in
             do {
                 for try await event in stream {
@@ -112,12 +113,12 @@ extension GoatBotFullViewModel {
                 }
                 // The stream has nothing more to say, but the chat is still open.
                 guard let self, captured == self.generation, epoch == self.streamEpoch, !Task.isCancelled else { return }
-                self.recoverChat(after: GoatBotRosterSyncing(), generation: captured)
+                self.recoverChat(after: GoatBotRosterSyncing(), generation: captured, startedOn: connection)
             } catch {
                 guard let self, captured == self.generation, epoch == self.streamEpoch,
                       !(error is CancellationError), !Task.isCancelled else { return }
                 self.showRecoveryBanner(error)
-                self.recoverChat(after: error, generation: captured)
+                self.recoverChat(after: error, generation: captured, startedOn: connection)
             }
         }
     }

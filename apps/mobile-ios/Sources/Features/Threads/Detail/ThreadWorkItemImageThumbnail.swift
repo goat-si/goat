@@ -14,6 +14,7 @@ enum ThreadWorkItemImageDecoder {
 struct WorkItemImageThumbnail: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.threadWorkspaceMediaLoader) private var workspaceLoader
+    @Environment(\.sentAttachmentConnection) private var connection
     let image: ThreadToolImage
     let loader: (any SentAttachmentLoading)?
     let threadRef: GoatThreadRef?
@@ -23,6 +24,15 @@ struct WorkItemImageThumbnail: View {
     @State private var workspaceFile: URL?
     @State private var failedID: String?
     @State private var retryNonce = 0
+    @State private var reloads = SentAttachmentReloads()
+
+    /// What starts a load. The loaders come and go with the connection: a thumbnail drawn without one loads once it is there.
+    private struct LoadKey: Hashable {
+        let imageID: String
+        let retry: Int
+        let isUnavailable: Bool
+        let connection: String?
+    }
 
     /// Stable across row reuse, so a scrolled-back thumbnail draws from memory at once.
     private var cacheKey: String {
@@ -62,10 +72,12 @@ struct WorkItemImageThumbnail: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
         )
-        .task(id: "\(image.id)::\(retryNonce)") { await load() }
+        .task(id: LoadKey(imageID: image.id, retry: retryNonce, isUnavailable: unavailable, connection: connection)) { await load() }
     }
 
     private func load() async {
+        // What is drawn stays when only the connection changed.
+        if decoded?.id == image.id { return }
         failedID = nil
         if !isSVG, GoatImageCache.shared.cachedImage(forKey: cacheKey) != nil { return }
         let result: GoatCachedImage?
@@ -74,9 +86,9 @@ struct WorkItemImageThumbnail: View {
             result = await ThreadWorkItemImageDecoder.decode(data, key: cacheKey)
         case .attachment(let ref):
             guard let loader, let threadRef else { return }
-            await model.load(loader: loader, thread: threadRef, attachment: ThreadMessageAttachment(
+            await model.follow(loader: loader, thread: threadRef, attachment: ThreadMessageAttachment(
                 id: ref.attachmentID, kind: .image, name: "screen.png", mimeType: ref.mimeType, sizeBytes: ref.byteLen ?? 0
-            ))
+            ), connection: connection, retry: retryNonce)
             guard case .loaded(let data) = model.state else {
                 if case .failed = model.state { failedID = image.id }
                 return
@@ -84,6 +96,10 @@ struct WorkItemImageThumbnail: View {
             result = await ThreadWorkItemImageDecoder.decode(data, key: cacheKey)
         case .workspace(let path):
             guard let workspaceLoader else { return }
+            guard reloads.admits(connection: connection, retry: retryNonce) else {
+                failedID = image.id
+                return
+            }
             do {
                 let url = try await workspaceLoader(path)
                 if isSVG {

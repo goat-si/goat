@@ -46,8 +46,8 @@ extension DeferredLiveGoatCoreClient {
 private final class LiveReconnectRoamingState: @unchecked Sendable {
     static let defaultForegroundProbeTimeoutSeconds: TimeInterval = 3.0
     static let shortBackgroundProbeThresholdSeconds: TimeInterval = 30.0
-    static let defaultForegroundWatchdogIntervalSeconds: TimeInterval = 12.0
-    static let defaultPendingDialTimeoutSeconds: TimeInterval = 18.0
+    static let defaultForegroundWatchdogIntervalSeconds: TimeInterval = LiveFastRecovery.watchdogInterval
+    static let defaultPendingDialTimeoutSeconds: TimeInterval = LiveFastRecovery.pendingDialTimeout
 
     struct ActiveProbe { let subID: String, socketID: String, startedNs: UInt64, timeoutItem: DispatchWorkItem }
 
@@ -244,6 +244,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     static let manualRefreshReason = "manual-refresh"
     private var roamingState: LiveReconnectRoamingState { LiveReconnectRoamingAssociation.state(for: self) }
     var hasLivenessProbeInFlight: Bool { roamingState.hasActiveProbes }
+    func isProbing(environmentID: String, socketID: String) -> Bool { roamingState.isProbing(environmentID: environmentID, socketID: socketID) }
     func isEffectivelyBackgrounded() -> Bool { roamingState.isEffectivelyBackgrounded(presenceVisible: presenceAndPush.currentPresence().visible) }
 
     func setForegroundProbeTimeoutForTesting(_ seconds: TimeInterval) { roamingState.setForegroundProbeTimeout(seconds) }
@@ -540,7 +541,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             }
             LiveSubscriptionHub.shared.register(
                 client: self, environmentID: envID, subID: subID,
-                acceptedFrameTypes: ["host_status", "ping", "phone_hello", "cards_changed", "card_changed", "cards_caught_up", "inbox", "fleet", "fleet_delta"]
+                acceptedFrameTypes: ["host_status", "phone_hello", "cards_changed", "card_changed", "cards_caught_up", "inbox", "fleet", "fleet_delta"]
             ) { [weak self] _, _, _, _ in self?.handleForegroundProbeSatisfied(environmentID: envID, socketID: socketID, subID: subID) }
             do {
                 try bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "subscribe_host_status", "subId": subID]))
@@ -549,8 +550,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
                 if let taken = roamingState.takeProbe(environmentID: envID, subID: subID) { cancelProbeEntries([taken]) }
                 else { timeoutItem.cancel(); _ = LiveSubscriptionHub.shared.unregister(subID: subID) }
                 if teardownLiveSocketForReconnect(environmentID: envID, socketID: socketID, reason: "zombie-probe-send-failed") {
-                    notifyWorkspaceChanged()
-                    retryOfflineMachinesOnReconnectQueue(reason: "zombie-probe-send-failed")
+                    redialAfterDeadSocket(reason: "zombie-probe-send-failed")
                 }
             }
         }
@@ -577,8 +577,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         }
         guard !isEffectivelyBackgrounded(),
               teardownLiveSocketForReconnect(environmentID: environmentID, socketID: socketID, reason: "zombie-probe-timeout") else { return }
-        notifyWorkspaceChanged()
-        retryOfflineMachinesOnReconnectQueue(reason: "zombie-probe-timeout")
+        redialAfterDeadSocket(reason: "zombie-probe-timeout")
     }
 
     @discardableResult

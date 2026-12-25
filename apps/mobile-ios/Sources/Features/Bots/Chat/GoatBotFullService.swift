@@ -54,9 +54,12 @@ public protocol GoatBotFullServicing: Sendable {
     func listBotFiles(botID: String) async throws -> GoatBotFilesListing
     func readBotFilePreview(botID: String, file: GoatBotArtifactFile) async throws -> GoatBotFilePreview
     func isRosterSyncing(machineID: String?) async -> Bool
+    /// Names the connection the chat is read on; nil while its computer cannot be asked.
+    func connectionID(botID: String, chatID: String) -> String?
 }
 
 public extension GoatBotFullServicing {
+    func connectionID(botID: String, chatID: String) -> String? { nil }
     func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws {
         try await send(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey)
     }
