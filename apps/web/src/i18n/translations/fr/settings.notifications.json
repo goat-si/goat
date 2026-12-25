@@ -24,7 +24,7 @@
   "settings.notifications.modeAria": "Style d’alerte",
   "settings.notifications.modeDescription": "Choisissez si cet appareil affiche des bannières système, joue un son, ou les deux pendant que GOAT est ouvert.",
   "settings.notifications.modeTitle": "Style d’alerte",
-  "settings.notifications.mutedDescription": "{name} est en sourdine dans cette app jusqu'à {time}. Les demandes qui vous attendent s'affichent toujours, sans son.",
+  "settings.notifications.mutedDescription": "{name} est en sourdine dans cette app jusqu'à {time}. Les demandes qui vous attendent vous parviennent toujours.",
   "settings.notifications.mutedTitle": "En sourdine pour le moment",
   "settings.notifications.os.appOff": "Les notifications de GOAT sont désactivées dans les réglages du système.",
   "settings.notifications.os.checking": "Vérification de ce que votre système autorise…",

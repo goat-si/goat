@@ -96,6 +96,16 @@ describe("readWholeChat", () => {
     expect(await failing).toMatchObject({ reason: "failed" });
   });
 
+  it("says when the chat's machine cannot be reached", async () => {
+    const offline = fakeClient(lines(3));
+    Object.assign(offline.client.getSnapshot().state.threads.t!, { subscriptionError: "Remote machine is unavailable.", subscriptionErrorCode: "remote_unreachable" });
+    await expect(readWholeChat(offline.client, "t")).rejects.toMatchObject({ reason: "unreachable" });
+    const noCard = fakeClient(lines(3));
+    (noCard.client as { readAgentHistoryPage: unknown }).readAgentHistoryPage = () => { throw new Error("no card"); };
+    await expect(readWholeChat(noCard.client, "t")).rejects.toMatchObject({ reason: "unreachable" });
+    expect(noCard.stop).toHaveBeenCalledOnce();
+  });
+
   it("reads from an older host that names no epoch", async () => {
     expect(await readWholeChat(fakeClient(lines(600), { epoch: undefined }).client, "t")).toHaveLength(600);
   });

@@ -1,7 +1,7 @@
 {
   "alertBurst.dismiss": "关闭",
   "alertBurst.mute": "静音 1 小时",
-  "alertBurst.muted": "{name} 已静音至 {time}。需要你处理的请求仍会无声显示。",
+  "alertBurst.muted": "{name} 已静音至 {time}。需要你处理的请求仍会通知你。",
   "alertBurst.offer": "{name} 在一分钟内发出了 {count} 条提醒。",
   "alertBurst.unmute": "取消静音"
 }

@@ -1,7 +1,7 @@
 {
   "alertBurst.dismiss": "닫기",
   "alertBurst.mute": "1시간 음소거",
-  "alertBurst.muted": "{name} 알림을 {time}까지 음소거했어요. 확인이 필요한 요청은 소리 없이 계속 보여요.",
+  "alertBurst.muted": "{name} 알림을 {time}까지 음소거했어요. 확인이 필요한 요청은 계속 알려 드려요.",
   "alertBurst.offer": "{name}에서 1분 동안 알림 {count}개가 왔어요.",
   "alertBurst.unmute": "음소거 해제"
 }

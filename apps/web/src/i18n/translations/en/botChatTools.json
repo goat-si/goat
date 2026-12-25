@@ -22,6 +22,7 @@
   "botChatTools.export.stopped": "The run was stopped.",
   "botChatTools.export.timeout": "The computer that keeps this chat did not answer in time.",
   "botChatTools.export.title": "Export chat",
+  "botChatTools.export.unreachable": "The chat's computer cannot be reached right now.",
   "botChatTools.export.untitled": "Untitled",
   "botChatTools.export.you": "You",
   "botChatTools.exportChat": "Export chat…",

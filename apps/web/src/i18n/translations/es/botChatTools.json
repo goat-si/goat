@@ -22,6 +22,7 @@
   "botChatTools.export.stopped": "La ejecución se detuvo.",
   "botChatTools.export.timeout": "El equipo que guarda este chat no respondió a tiempo.",
   "botChatTools.export.title": "Exportar chat",
+  "botChatTools.export.unreachable": "Ahora no se puede acceder al equipo de este chat.",
   "botChatTools.export.untitled": "Sin título",
   "botChatTools.export.you": "Tú",
   "botChatTools.exportChat": "Exportar chat…",

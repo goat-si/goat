@@ -1,7 +1,7 @@
 {
   "alertBurst.dismiss": "Закрыть",
   "alertBurst.mute": "Без звука на 1 час",
-  "alertBurst.muted": "{name}: без звука до {time}. Запросы, которым нужны вы, показываются без звука.",
+  "alertBurst.muted": "{name}: без звука до {time}. Запросы, которым нужны вы, по-прежнему до вас доходят.",
   "alertBurst.offer": "{name}: оповещений за минуту — {count}.",
   "alertBurst.unmute": "Включить звук"
 }

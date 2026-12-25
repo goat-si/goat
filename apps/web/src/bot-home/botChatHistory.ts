@@ -10,7 +10,7 @@ export type ChatHistoryClient = Pick<HostClient, "commandTimeoutMs" | "getSnapsh
 /** The most lines the host answers in one page. */
 const PAGE_LINES = 256;
 
-export type ChatHistoryFailure = "cancelled" | "disconnected" | "failed" | "timeout";
+export type ChatHistoryFailure = "cancelled" | "disconnected" | "failed" | "timeout" | "unreachable";
 
 export class ChatHistoryError extends Error {
   readonly reason: ChatHistoryFailure;
@@ -55,7 +55,7 @@ function newestPosition(client: ChatHistoryClient, chatKey: string, signal: Abor
       const { connection, state } = client.getSnapshot();
       const view = state.threads[chatKey];
       if (connection !== "open") reject(new ChatHistoryError("disconnected"));
-      else if (view?.subscriptionError) reject(new ChatHistoryError("failed", view.subscriptionError));
+      else if (view?.subscriptionError) reject(new ChatHistoryError(view.subscriptionErrorCode === "remote_unreachable" ? "unreachable" : "failed", view.subscriptionError));
       else if (view?.caughtUp && (stale === null || (view.cursor !== null && view.cursor.epoch !== stale))) {
         // The cursor stays where the view caught up; lines that came in live since then are only in the view.
         resolve({ epoch: view.cursor?.epoch ?? "", seq: Math.max(view.cursor?.seq ?? 0, view.lines.at(-1)?.seq ?? 0) });
@@ -77,7 +77,7 @@ async function readPages(client: ChatHistoryClient, chatKey: string, newest: { r
       request = client.readAgentHistoryPage(chatKey, before, limit);
     } catch {
       // Nothing was asked: the link is down, or the chat's machine has not sent its card.
-      throw new ChatHistoryError("disconnected");
+      throw new ChatHistoryError(client.getSnapshot().connection === "open" ? "unreachable" : "disconnected");
     }
     let page;
     try {

@@ -22,6 +22,7 @@
   "botChatTools.export.stopped": "运行已停止。",
   "botChatTools.export.timeout": "保存此聊天的电脑未及时响应。",
   "botChatTools.export.title": "导出聊天",
+  "botChatTools.export.unreachable": "目前无法连接到此聊天所在的计算机。",
   "botChatTools.export.untitled": "无标题",
   "botChatTools.export.you": "你",
   "botChatTools.exportChat": "导出聊天…",

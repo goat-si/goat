@@ -66,6 +66,12 @@ describe("bot chat export", () => {
     expect(text).toMatch(/## Scout · [^\n]+\n\nCan you review the notes\?/);
   });
 
+  it("writes a context reference as the label the chat shows", () => {
+    const { text } = markdown([input(1, "p1", "Look at [Terminal 1](goat-context://v1/terminal/abc) please"), started(2, "r1", ["p1"]), finished(3, "r1")]);
+    expect(text).toContain("Look at Terminal 1 please");
+    expect(text).not.toContain("goat-context:");
+  });
+
   it("says when earlier messages are missing, and reports an empty chat as empty", () => {
     const empty = botChatExport({ threadId: "t", lines: [], botName: "R", title: "R", exportedAt: at(1), forked: true, peerBotName: () => null });
     expect(empty.messages).toBe(0);

@@ -22,6 +22,7 @@
   "botChatTools.export.stopped": "실행을 멈췄어요.",
   "botChatTools.export.timeout": "이 채팅이 있는 컴퓨터가 제때 답하지 않았어요.",
   "botChatTools.export.title": "채팅 내보내기",
+  "botChatTools.export.unreachable": "이 채팅이 있는 컴퓨터에 지금 연결할 수 없어요.",
   "botChatTools.export.untitled": "제목 없음",
   "botChatTools.export.you": "나",
   "botChatTools.exportChat": "채팅 내보내기…",

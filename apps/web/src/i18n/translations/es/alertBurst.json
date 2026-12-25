@@ -1,7 +1,7 @@
 {
   "alertBurst.dismiss": "Cerrar",
   "alertBurst.mute": "Silenciar 1 hora",
-  "alertBurst.muted": "{name} está en silencio hasta las {time}. Las solicitudes que te necesitan siguen apareciendo sin sonido.",
+  "alertBurst.muted": "{name} está en silencio hasta las {time}. Las solicitudes que te necesitan te siguen llegando.",
   "alertBurst.offer": "{name} envió {count} avisos en un minuto.",
   "alertBurst.unmute": "Reactivar"
 }

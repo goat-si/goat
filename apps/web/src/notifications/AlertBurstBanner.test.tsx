@@ -36,7 +36,7 @@ it("mutes with one click, says until when, and unmutes with one more", async () 
   expect(banner()?.getAttribute("role")).toBe("status");
   expect(banner()?.textContent).toContain("Scout sent 10 alerts in a minute.");
   await click("[data-alert-mute]");
-  expect(banner()?.textContent).toMatch(/Scout is muted until .*Requests that need you still show without sound\./);
+  expect(banner()?.textContent).toMatch(/Scout is muted until .*Requests that need you still reach you\./);
   expect(alertBursts.isMuted(scout.key, now)).toBe(true);
   await click("[data-alert-unmute]");
   expect(alertBursts.isMuted(scout.key, now)).toBe(false);

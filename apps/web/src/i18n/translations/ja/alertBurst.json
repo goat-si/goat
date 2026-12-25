@@ -1,7 +1,7 @@
 {
   "alertBurst.dismiss": "閉じる",
   "alertBurst.mute": "1 時間ミュート",
-  "alertBurst.muted": "{name} を {time} までミュートしました。対応が必要な依頼は音なしで表示されます。",
+  "alertBurst.muted": "{name} を {time} までミュートしました。対応が必要な依頼は引き続き届きます。",
   "alertBurst.offer": "{name} から 1 分間に {count} 件の通知がありました。",
   "alertBurst.unmute": "ミュート解除"
 }

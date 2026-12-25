@@ -1,7 +1,7 @@
 {
   "alertBurst.dismiss": "Dispensar",
   "alertBurst.mute": "Silenciar por 1 hora",
-  "alertBurst.muted": "{name} está em silêncio até {time}. Pedidos que precisam de você ainda aparecem sem som.",
+  "alertBurst.muted": "{name} está em silêncio até {time}. Pedidos que precisam de você ainda chegam até você.",
   "alertBurst.offer": "{name} enviou {count} alertas em um minuto.",
   "alertBurst.unmute": "Reativar"
 }
