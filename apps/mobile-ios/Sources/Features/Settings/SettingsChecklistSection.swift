@@ -175,7 +175,7 @@ struct SettingsChecklistStepRow: View {
                 HStack(spacing: 12) {
                     words
                     Spacer(minLength: 8)
-                    status.fixedSize(horizontal: true, vertical: false)
+                    status.lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 }
             }
             row {
@@ -222,7 +222,6 @@ struct SettingsChecklistStepRow: View {
         Text(item.localizedStatusLabel(locale: effectiveLocale))
             .font(item.status == .attention ? .caption.weight(.medium) : .caption)
             .foregroundStyle(item.status == .attention ? palette.danger.color : palette.foregroundMuted.color)
-            .lineLimit(1)
     }
 
     private func symbolColor(_ status: SettingsChecklistStatus) -> Color {

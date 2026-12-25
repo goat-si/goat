@@ -203,6 +203,23 @@ final class Build33PadResizeTests: XCTestCase {
         }
     }
 
+    /// The files column opens with the columns, also when the file still slides in while the window widens.
+    func testAFileThatOpensWhileTheWindowWidensHasTheFilesBesideIt() async throws {
+        let (navigator, probe) = try await openShell()
+        await narrow(navigator)
+        try await openPages(1, navigator, probe, "narrow")
+        let context = GoatFilesContext(GoatThreadRef(environmentId: "mac-studio", threadId: "thr-keychain"))
+        XCTAssertTrue(navigator.navigate(.threadFile(context, path: "README.md")))
+        await pause()
+        await widen(navigator)
+        await expectOnScreen("file", probe, "wide")
+        let hasFiles = await wait { self.shownLabels().contains("Close files") }
+        XCTAssertTrue(hasFiles, "no files beside the file in \(shownLabels())")
+        await settle()
+        XCTAssertTrue(shownLabels().contains("Close files"), "the files stay: \(shownLabels())")
+        XCTAssertNil(window?.rootViewController?.presentedViewController, "the files are a column and no sheet")
+    }
+
     private enum Start { case back, resize, backThenWait }
 
     private func openPages(_ count: Int, _ navigator: GoatNavigator, _ probe: Probe, _ moment: String) async throws {
@@ -235,6 +252,7 @@ final class Build33PadResizeTests: XCTestCase {
         )
         navigator.registry.register(.goatBot) { _ in Page(name: "bot", probe: probe) }
         navigator.registry.register(.newTaskProject) { _ in Page(name: "task", probe: probe) }
+        navigator.registry.register(.threadFile) { _ in Page(name: "file", probe: probe) }
         let suite = "Build33PadResizeTests.\(UUID().uuidString)"
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let workspace = WorkspaceViewModel(
