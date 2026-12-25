@@ -78,7 +78,7 @@ class Wave20RDirectAndStubUniFfiTest {
         )) {
             assertTrue("build.gradle.kts must still gate on $condition", buildGradle.contains(condition))
         }
-        assertTrue(buildGradle.contains("val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports"))
+        assertTrue(gradleExportsSource.contains("val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports"))
         val wave20 = gradleExports("wave20")
         val wave21 = gradleExports("wave21")
         assertEquals(63, wave20.size)
@@ -90,8 +90,10 @@ class Wave20RDirectAndStubUniFfiTest {
 
     private val buildGradle by lazy { File(repoRoot, "apps/mobile-android/app/build.gradle.kts").readText() }
 
+    private val gradleExportsSource by lazy { File(repoRoot, "apps/mobile-android/app/uniffi-exports.gradle.kts").readText() }
+
     private fun gradleExports(wave: String): List<String> {
-        val gate = buildGradle.substringAfter("val ${wave}RequiredUniFfiExports = listOf(").substringBefore("\n)")
+        val gate = gradleExportsSource.substringAfter("val ${wave}RequiredUniFfiExports = listOf(").substringBefore("\n)")
         return Regex("\"([^\"]+)\"").findAll(gate).map { it.groupValues[1] }.toList()
     }
 

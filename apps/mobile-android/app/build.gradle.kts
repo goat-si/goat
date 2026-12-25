@@ -1,7 +1,5 @@
 import groovy.json.JsonSlurper
 import java.io.File
-import java.util.zip.ZipFile
-
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -32,7 +30,6 @@ val includeSharedNativeLibs = providers
     .map(String::toBoolean)
     .orElse(false)
     .get()
-
 // ---- Push notifications (AS-01) ----
 // Firebase needs the google-services.json of our Firebase project. It is never committed. Give Gradle its path the way the
 // React Native app takes it: GOAT_ANDROID_GOOGLE_SERVICES_FILE (or -PgoatAndroidGoogleServicesFile). With the file, the
@@ -138,258 +135,9 @@ fun hasWave2AndWave3UniFfiExports(file: File?): Boolean {
 // Every Wave 20-R UniFFI export (63), named by its generated scaffolding symbol
 // (`uniffi_goat2_client_ffi_fn_<marker>`): unique even for methods such as `snapshot` or `reset`.
 // Bindings that lack any of them compile `src/uniffiStub` and fail `verifyGoatNativeFfiArtifacts`.
-val wave20RequiredUniFfiExports = listOf(
-    // thread_control_ffi (R-20A/B, 20)
-    "constructor_modelswitchguardhandle_new",
-    "constructor_modelswitchguardhandle_with_timeouts",
-    "method_modelswitchguardhandle_begin_switch",
-    "method_modelswitchguardhandle_confirm_switch",
-    "method_modelswitchguardhandle_fail_switch",
-    "method_modelswitchguardhandle_reconcile_snapshot",
-    "method_modelswitchguardhandle_pending_switch",
-    "method_modelswitchguardhandle_effective_selection_json",
-    "method_modelswitchguardhandle_clear_thread",
-    "method_modelswitchguardhandle_clear_all",
-    "constructor_threadcontrolfoldprojectorhandle_new",
-    "method_threadcontrolfoldprojectorhandle_apply_checkpoint_fold_json",
-    "method_threadcontrolfoldprojectorhandle_apply_card_overlay_json",
-    "method_threadcontrolfoldprojectorhandle_apply_event_json",
-    "method_threadcontrolfoldprojectorhandle_apply_events_json",
-    "method_threadcontrolfoldprojectorhandle_snapshot",
-    "method_threadcontrolfoldprojectorhandle_reset",
-    "func_model_switch_plan",
-    "func_sanitize_model_options",
-    "func_project_thread_control_fold",
-    // composer_subagent_ffi (R-20C/D, 24)
-    "func_classify_thread_child",
-    "func_fold_nested_thread_tree",
-    "func_summarize_mixed_fold",
-    "func_summarize_mixed_fold_with_host_counts",
-    "func_collect_turn_thread_targets",
-    "func_kept_turn_thread_result_place",
-    "func_lookup_turn_thread_card_place",
-    "func_composer_detect_canonical_trigger",
-    "func_composer_is_cursor_in_markdown_code",
-    "func_composer_is_currency_amount",
-    "func_composer_parse_mention_query",
-    "func_composer_should_fetch_computer_use_targets",
-    "func_composer_bare_at_categories",
-    "func_composer_replace_canonical_trigger",
-    "func_composer_serialize_file_link",
-    "func_composer_score_trigger_text",
-    "func_composer_build_slash_menu",
-    "func_composer_route_slash_command",
-    "func_composer_canonical_capability_uri",
-    "func_composer_expand_capability_chips",
-    "func_composer_prepare_message_for_send",
-    "func_composer_extract_goat_context_for_display",
-    "func_composer_collapse_goat_context_for_draft",
-    "func_composer_strip_goat_context_envelope",
-    // usage_omitted_ffi (R-20E/F, 19)
-    "func_usage_collapse_limit_peers",
-    "func_usage_parse_omitted_machines_json",
-    "func_usage_format_omitted_machines_notice",
-    "func_usage_parse_scoped_fleet_payload",
-    "func_usage_parse_peer_scoped_payload",
-    "func_usage_aggregate_fleet_with_collapse",
-    "func_deferred_parse_folded_turn_ranges_json",
-    "func_deferred_resolve_turn_range",
-    "func_deferred_plan_read_page",
-    "func_deferred_plan_next_read_page",
-    "func_deferred_merge_paginated_turn_lines_json",
-    "func_omitted_is_summarized_input_json",
-    "func_omitted_parse_turn_item_summary_json",
-    "func_omitted_parse_get_turn_item_response_json",
-    "func_turn_diff_parse_stat_json",
-    "func_turn_diff_collect_stats_from_page_json",
-    "func_file_change_inline_diff_line_count",
-    "func_file_change_extract_file_patch",
-    "func_file_change_parse_inline_diff_json",
-)
-// Every export Wave 21-R (#7025) added. The app calls only sanitize_assistant_reply so far, but its adapters use types that
-// changed with them, so older bindings do not compile and an older library does not match.
-val wave21RequiredUniFfiExports = listOf(
-    "constructor_artifactstorehandle_open_with_shell_cache",
-    "constructor_botsessionstorehandle_open_with_shell_cache",
-    "func_apply_pull_request_filter_change",
-    "func_approval_mesh_join_approve_v1_transcript",
-    "func_approval_phone_bind_pair_v1_transcript",
-    "func_approval_phone_bind_session_v1_transcript",
-    "func_approval_temp_web_grant_v1_transcript",
-    "func_classify_approval_qr_payload",
-    "func_composer_rank_trigger_candidates",
-    "func_composer_score_trigger_fields",
-    "func_composer_serialize_app_link",
-    "func_composer_serialize_thread_link",
-    "func_git_action_gates",
-    "func_git_action_needs_default_branch_confirmation",
-    "func_note_canonical_path",
-    "func_note_classify_write_reply",
-    "func_note_file_path",
-    "func_parse_issue_link",
-    "func_parse_pull_request_link",
-    "func_parse_pull_request_query",
-    "func_parse_pull_request_search_text",
-    "func_pull_request_action_gates",
-    "func_pull_request_menu_filters",
-    "func_resolve_pull_request_author",
-    "func_resolve_pull_request_merge_method",
-    "func_rollup_pull_request_checks",
-    "func_sanitize_assistant_reply",
-    "func_should_offer_allow_replay_gap",
-    "func_strip_leading_no_reply_echo",
-    "func_summarize_mixed_fold_with_unfolded",
-    "func_usage_format_widget_timestamp",
-    "func_usage_parse_direct_machine_payload",
-    "func_usage_project_widget_summary_in_zone_json",
-    "func_wire_project_usage_limit_recovery",
-    "func_wire_resolve_thread_card_status_json",
-    "method_artifactstorehandle_attach_shell_cache",
-    "method_artifactstorehandle_cache_status",
-    "method_artifactstorehandle_read_detail_through",
-    "method_artifactstorehandle_read_list_through",
-    "method_artifactstorehandle_read_text_through",
-    "method_artifactstorehandle_reopen_environment",
-    "method_artifactstorehandle_retire_environment",
-    "method_botsessionstorehandle_apply_bot_outbox_event_json",
-    "method_botsessionstorehandle_clear_bot_outbox",
-    "method_botsessionstorehandle_project_bot_outbox",
-    "method_botsessionstorehandle_reopen_bot_outbox",
-    "method_diffreadstorehandle_load_unified_diff_truncated",
-    "method_modelswitchguardhandle_effective_config",
-    "method_modelswitchguardhandle_expire_switch",
-    "method_notesstorehandle_build_hub_note_request",
-    "method_notesstorehandle_clear_host_catalog",
-    "method_notesstorehandle_clear_host_in_flight",
-    "method_notesstorehandle_clear_host_outbox",
-    "method_notesstorehandle_clear_in_flight",
-    "method_usageandqueueopshandle_widget_summary_in_zone_json",
-)
-// The Wave 22-R exports (#7043) the adapters call: the cache clear, and holding a message nobody confirmed.
-val wave22RequiredUniFfiExports = listOf(
-    "method_nativeclienthandle_machine_cache_sizes",
-    "method_nativeclienthandle_clear_machine_cache",
-    "method_nativeclienthandle_clear_all_caches",
-    "method_nativeclienthandle_card_sync_restarted",
-    "method_composeroutboxhandle_set_hold_uncertain_outbox_messages",
-    "method_composeroutboxhandle_resend_uncertain_outbox_entry",
-    "method_pentransportmanager_clear_direct_addrs",
-)
-// #7061 added this export together with a field of FfiRemoteCommandGateFlags that the adapters pass on.
-val remoteBranchingRequiredUniFfiExports = listOf("func_wire_method_supports_remote_machine_with_gates")
-// The 3D bot face (#7149, bot_face_ffi).
-val botFaceRequiredUniFfiExports = listOf(
-    "constructor_botfaceengine_new",
-    "method_botfaceengine_advance",
-    "method_botfaceengine_drag_by",
-    "method_botfaceengine_drag_end",
-    "method_botfaceengine_drag_start",
-    "method_botfaceengine_frame",
-    "method_botfaceengine_look_at",
-    "method_botfaceengine_play",
-    "method_botfaceengine_set_size",
-    "method_botfaceengine_set_state",
-    "method_botfaceengine_step",
-    "method_botfaceengine_tap",
-    "func_bot_face_advance_state",
-    "func_bot_face_reading_until",
-    "func_bot_face_rest",
-    "func_bot_face_size_rule",
-)
-// Bot colors, the Bots tab and Connect apps (#7168, #7170).
-val botRosterRequiredUniFfiExports = listOf(
-    "func_bot_color_palette",
-    "func_resolve_bot_color",
-    "func_project_connect_apps_json",
-    "method_botsessionstorehandle_change_roster_pin",
-    "method_botsessionstorehandle_list_bot_rooms",
-    "method_botsessionstorehandle_project_roster_view",
-)
-// Messages between threads and typed bot addresses (#7173, cross_thread_ffi).
-val crossThreadRequiredUniFfiExports = listOf(
-    "constructor_feedthreadtitleindexhandle_new",
-    "method_feedthreadtitleindexhandle_title_of",
-    "func_collect_cross_thread_targets",
-    "func_read_typed_bot_address",
-    "func_find_addressed_bot",
-    "func_korean_address",
-    "func_format_bot_handle",
-    "func_bot_mention_aliases",
-    "func_bot_chat_context_record",
-    "func_bot_recipient_context_record",
-)
-// The Inbox of every paired computer (#7169, inbox_requests_ffi).
-val inboxRequiredUniFfiExports = listOf(
-    "constructor_inboxfleethandle_new",
-    "method_inboxfleethandle_answer_target",
-    "method_inboxfleethandle_apply_list",
-    "method_inboxfleethandle_find",
-    "method_inboxfleethandle_remove_computer",
-    "method_inboxfleethandle_rows",
-    "method_inboxfleethandle_set_computers",
-    "func_inbox_action_command",
-    "func_inbox_answer_failure",
-    "func_inbox_available_actions",
-    "func_inbox_match_request",
-    "func_inbox_open_requests",
-    "func_inbox_request_state_new",
-    "func_inbox_request_transition",
-)
-// Cloud agents of a paired computer (cloud_agents ffi).
-val cloudAgentsRequiredUniFfiExports = listOf(
-    "func_cloud_agent_request_json",
-    "func_cloud_agents_available_json",
-    "func_cloud_agents_cost_limit_cents",
-    "func_cloud_agents_refresh_settles",
-    "func_cloud_agents_step_outcome",
-    "func_project_cloud_agents_json",
-)
-// Groups of threads and external jobs (thread_groups_ffi, external_jobs_ffi).
-val threadGroupsRequiredUniFfiExports = listOf(
-    "func_group_summary_parts",
-    "func_initial_cards_page_json",
-    "func_group_page_json",
-    "func_sheet_page_sub_id",
-    "func_mark_group_read_params_json",
-    "func_external_job_detail_params_json",
-    "func_past_jobs_params_json",
-    "func_parse_job_list_json",
-    "constructor_threadgroupshandle_new",
-    "method_threadgroupshandle_apply_frame_json",
-    "method_threadgroupshandle_clear_machine",
-    "method_threadgroupshandle_clear",
-    "method_threadgroupshandle_is_known",
-    "method_threadgroupshandle_thread_groups",
-    "constructor_groupsheethandle_new",
-    "method_groupsheethandle_view",
-    "method_groupsheethandle_begin_load",
-    "method_groupsheethandle_finish_load",
-    "method_groupsheethandle_fail_load",
-    "method_groupsheethandle_upsert",
-    "method_groupsheethandle_remove",
-    "constructor_externaljobshandle_new",
-    "method_externaljobshandle_set_supported",
-    "method_externaljobshandle_is_supported",
-    "method_externaljobshandle_apply_frame_json",
-    "method_externaljobshandle_disconnected",
-    "method_externaljobshandle_active",
-    "method_externaljobshandle_past_total",
-    "method_externaljobshandle_place",
-    "constructor_jobsheethandle_new",
-    "method_jobsheethandle_view",
-    "method_jobsheethandle_begin_refresh",
-    "method_jobsheethandle_begin_more",
-    "method_jobsheethandle_finish_load_json",
-    "method_jobsheethandle_fail_load",
-)
-// The keys and the pinch of the terminal (terminal_ergonomics ffi).
-val terminalErgonomicsRequiredUniFfiExports = listOf("func_terminal_key_bar", "func_terminal_pinch_font_size")
-// The approval link and web origin checks (approval_qr ffi).
-val approvalLinkRequiredUniFfiExports = listOf("func_is_blocked_approval_deep_link", "func_approval_temp_web_origin_refusal")
-val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
-    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
-    inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
-    terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports
+apply(from = "uniffi-exports.gradle.kts")
+@Suppress("UNCHECKED_CAST")
+val requiredUniFfiExports = extra["goatRequiredUniFfiExports"] as List<String>
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports
@@ -505,11 +253,15 @@ android {
             // no-op stub seam only when Wave-2 UniFFI bindings are absent (headless CI or pre-Wave-2
             // Rust trees prior to PR #6888).
             java.srcDir(if (useDirectUniFfiBindings) "src/uniffiDirect/java" else "src/uniffiStub/java")
+            if (!useDirectUniFfiBindings) java.srcDir("src/coreStandIn/java")
             // Compile-time Firebase token provider seam (zero reflection, 100% R8-safe).
             java.srcDir(if (useDirectFirebaseMessaging) "src/firebaseDirect/java" else "src/firebaseStub/java")
         }
     }
 
+    if (useDirectUniFfiBindings) {
+        sourceSets.getByName("test").java.srcDir("src/coreStandIn/java")
+    }
     // Play App Signing / Beta keystore continuity: release signing is supplied exclusively via
     // Gradle properties or CI environment variables (never committed). Without them, release builds
     // remain unsigned rather than silently signing with a debug key.
@@ -659,33 +411,9 @@ android {
     }
 }
 
+apply(from = "compose-stability.gradle.kts")
 val composeStabilityConfigFile = layout.buildDirectory.file("generated/compose/stability-config.conf")
-val composeStabilityConfigText = """
-    |// Immutable JDK & Android types passed through Compose state models.
-    |java.time.Instant
-    |java.time.LocalDate
-    |java.time.LocalTime
-    |java.time.LocalDateTime
-    |java.time.OffsetDateTime
-    |java.time.ZonedDateTime
-    |java.time.ZoneId
-    |java.time.Duration
-    |java.util.UUID
-    |android.net.Uri
-    |
-""".trimMargin()
-
-val generateComposeStabilityConfig = tasks.register("generateComposeStabilityConfig") {
-    group = "build"
-    description = "Generates Compose compiler stability configuration for immutable JDK and Android value types."
-    inputs.property("stabilityConfig", composeStabilityConfigText)
-    outputs.file(composeStabilityConfigFile)
-    doLast {
-        val out = composeStabilityConfigFile.get().asFile
-        out.parentFile.mkdirs()
-        out.writeText(composeStabilityConfigText)
-    }
-}
+val generateComposeStabilityConfig = tasks.named("generateComposeStabilityConfig")
 
 composeCompiler {
     stabilityConfigurationFiles.add(
@@ -851,215 +579,9 @@ tasks.matching { it.name == "assembleDevCutoverDebug" }.configureEach {
     }
 }
 
-// Aggregate alias so `./gradlew :app:testDebugUnitTest` runs unit tests across every channel flavor.
-tasks.register("testDebugUnitTest") {
-    group = "verification"
-    description = "Runs debug unit tests across preview, dev, devCutover, and production flavors."
-    dependsOn(
-        "testPreviewDebugUnitTest",
-        "testDevDebugUnitTest",
-        "testDevCutoverDebugUnitTest",
-        "testProductionDebugUnitTest",
-        "contactSheetPreviewDebug",
-    )
-}
+extra["goatExplicitVersionCode"] = explicitVersionCode
+apply(from = "verification.gradle.kts")
 
-// The headless contact sheet and other app-driving Robolectric tests under
-// src/testPreviewDebug/.../contactsheet run without the Compose test rule, so they depend on Compose's
-// process-wide recomposer getting frames. After other Compose tests in the same JVM it can stop getting
-// them under Robolectric, and clicks no longer recompose. These tests therefore run in their own task,
-// one fresh JVM per test class, and the regular preview debug unit-test task skips them.
-// The shared component gallery and its semantics test (src/testPreviewDebug/.../gallery) host Compose
-// the same way, so they run in that task too.
-val contactSheetTestPatterns = listOf(
-    "si.goat.mobile.contactsheet.*",
-    "si.goat.mobile.gallery.*",
-)
-// Robolectric tests that drive Compose without the Compose test rule or a per-test Recomposer depend
-// on Compose's process-wide AndroidUiDispatcher/Choreographer. Across 2,200+ tests spanning SDK
-// 30/32/33/34/35 sandboxes in one JVM, a dropped frame or sandbox transition leaves that dispatcher
-// wedged so later Compose tests never recompose. Run these classes with one JVM per class automatically
-// as part of test<Variant>UnitTest (unless a CLI --tests filter targets specific tests directly).
-val isolatedComposeRobolectricPatterns = listOf(
-    "si.goat.mobile.Beta14HundredMachineCpuRamTest",
-    "si.goat.mobile.Beta15PrBoardBotParityTest",
-    "si.goat.mobile.Beta16BotsThreadsListTest",
-    "si.goat.mobile.Beta17BootPerfHapticsTest",
-    "si.goat.mobile.Beta17DetailP0WorktreeAutoTest",
-    "si.goat.mobile.Beta17GateScriptNestedSubthreadsTest",
-    "si.goat.mobile.features.bots.chat.Beta17BotChatCleanViewTest",
-    "si.goat.mobile.features.richcontent.livehtml.Beta17HtmlRenderLiveFlashTest",
-    "si.goat.mobile.Beta18iOSParityBoardLiveQaNestedTest",
-    "si.goat.mobile.Beta19BoardHistoryUsagePtrTest",
-    "si.goat.mobile.Beta19BotsDeferredFilesTest",
-    "si.goat.mobile.Beta19ProdOverridesSettingsTest",
-    "si.goat.mobile.Beta19SubagentVsSubthreadTest",
-    "si.goat.mobile.Beta20DeadRpcsRecoveryGroupsTest",
-    "si.goat.mobile.Beta20SubagentRnParityTest",
-    "si.goat.mobile.Beta21BotsFullParityTest",
-    "si.goat.mobile.Beta21BotsWiringTest",
-    "si.goat.mobile.Beta21ComposerBannersSlashBgWorkTest",
-    "si.goat.mobile.Beta21IntegratorWiringTest",
-    "si.goat.mobile.Beta21LiveVoiceParityTest",
-    "si.goat.mobile.Beta21NewTaskScreensTest",
-    "si.goat.mobile.Beta21DarkChromeTest",
-    "si.goat.mobile.Beta21PullRequestsParityTest",
-    "si.goat.mobile.Beta21ThreadDetailWiringTest",
-    "si.goat.mobile.Beta22BotsAndNotesTest",
-    "si.goat.mobile.Beta22GhosttyTerminalTest",
-    "si.goat.mobile.Beta23BotsVoiceTest",
-    "si.goat.mobile.Beta23MarkdownMathMermaidTest",
-    "si.goat.mobile.Beta23MarkdownRenderTest",
-    "si.goat.mobile.Beta23NewTaskPushTerminalChromeTest",
-    "si.goat.mobile.Beta23Perf20HostAndCoreTest",
-    "si.goat.mobile.Beta23PrPerfSettingsTest",
-    "si.goat.mobile.Beta23ThreadsTopCollapseParityTest",
-    "si.goat.mobile.Beta24PushNotesPairingRemoteBranchTest",
-    "si.goat.mobile.Beta25IntegrationWiringTest",
-    "si.goat.mobile.Beta25LiveVoiceWebRTCTest",
-    "si.goat.mobile.features.bots.face.BotFaceComposeTest",
-    "si.goat.mobile.features.devtools.diff.Beta18DiffLiveSubsWidgetVisTest",
-    "si.goat.mobile.features.liveview.Beta18DevicePreviewTest",
-    "si.goat.mobile.features.voiceinput.Beta18LiveVoiceV2Test",
-    "si.goat.mobile.LiveTF3AndroidGoatBotParityTest",
-    "si.goat.mobile.Wave12FHeadlessEvidenceRenderTest",
-    "si.goat.mobile.Wave12GDecisionHistoryTest",
-    "si.goat.mobile.Wave12GFinalReviewUiTest",
-    "si.goat.mobile.Wave12GQrApprovalLauncherUiTest",
-    "si.goat.mobile.Wave12GRoundTwoCardTest",
-    "si.goat.mobile.features.pairing.FirstConnectionFaceTest",
-    "si.goat.mobile.features.richcontent.genui.card.GenUiCardInteractionsRobolectricTest",
-    "si.goat.mobile.features.richcontent.genui.card.GenUiCardSurfaceRobolectricTest",
-    "si.goat.mobile.features.usage.UsageAccountScreenTest",
-    "si.goat.mobile.features.usage.UsageFleetControlsTest",
-    "si.goat.mobile.parity4.Wave11FParity4N5203Test",
-    "si.goat.mobile.parity4.Wave11FParity4N5205Test",
-    "si.goat.mobile.parity6.Wave11FParity6N7403Test",
-    "si.goat.mobile.parity6.Wave11FParity6N7404Test",
-    "si.goat.mobile.ui.features.Wave2BSheetsComposeTest",
-    "si.goat.mobile.ui.features.inbox.InboxCardInteractionTest",
-    "si.goat.mobile.ui.features.threads.ThreadsKeyboardSelectionTest",
-    "si.goat.mobile.wave11fmount.Wave11FMountRobolectricTest",
-)
-val hasCliTestFilter = gradle.startParameter.taskRequests.any { req ->
-    req.args.any { it == "--tests" || it.startsWith("--tests=") }
-}
-val isolatedComposeUnitTestVariants = listOf("PreviewDebug", "DevDebug", "DevCutoverDebug", "ProductionDebug")
-
-tasks.withType<Test>().configureEach {
-    // 2,200+ Robolectric tests across SDK 34/35 exceed Gradle's default 512 MB test worker heap.
-    maxHeapSize = "2g"
-    if (name == "testPreviewDebugUnitTest") {
-        contactSheetTestPatterns.forEach { filter.excludeTestsMatching(it) }
-    }
-    if (!hasCliTestFilter && name in isolatedComposeUnitTestVariants.map { "test${it}UnitTest" }) {
-        isolatedComposeRobolectricPatterns.forEach { filter.excludeTestsMatching(it) }
-    }
-}
-afterEvaluate {
-    val previewDebugUnitTest = tasks.named<Test>("testPreviewDebugUnitTest")
-    tasks.register<Test>("contactSheetPreviewDebug") {
-        group = "verification"
-        description = "Runs the headless contact sheet walk (preview debug) with one JVM per test class."
-        testClassesDirs = previewDebugUnitTest.get().testClassesDirs
-        classpath = previewDebugUnitTest.get().classpath
-        contactSheetTestPatterns.forEach { filter.includeTestsMatching(it) }
-        forkEvery = 1
-        outputs.upToDateWhen { false }
-    }
-
-    isolatedComposeUnitTestVariants.forEach { variant ->
-        val baseTaskName = "test${variant}UnitTest"
-        val baseTask = tasks.findByName(baseTaskName) as? Test ?: return@forEach
-        val baseDeps = baseTask.taskDependencies.getDependencies(baseTask).toSet()
-        val isolatedTaskName = "test${variant}ComposeUnitTest"
-        val isolatedTask = tasks.register<Test>(isolatedTaskName) {
-            group = "verification"
-            description = "Runs Robolectric Compose tests for $variant with one fresh JVM per test class."
-            dependsOn(baseDeps)
-            testClassesDirs = baseTask.testClassesDirs
-            classpath = baseTask.classpath
-            systemProperties(baseTask.systemProperties)
-            // AGP opens the java.base packages Robolectric needs here, for example to close a file from a content provider.
-            jvmArgs(baseTask.jvmArgs.orEmpty())
-            maxHeapSize = "1g"
-            maxParallelForks = 2
-            forkEvery = 1
-            filter.isFailOnNoMatchingTests = false
-            isolatedComposeRobolectricPatterns.forEach { filter.includeTestsMatching(it) }
-        }
-        if (!hasCliTestFilter) {
-            baseTask.dependsOn(isolatedTask)
-        }
-    }
-}
-
-// Guard M5 production cutover releases against accidentally shipping default versionCode=1.
-tasks.matching { it.name == "assembleProductionRelease" || it.name == "bundleProductionRelease" }
-    .configureEach {
-        doFirst {
-            require(explicitVersionCode != null && explicitVersionCode > 1) {
-                "Production release builds require an explicit monotonic goatMobileVersionCode / " +
-                    "GOAT_MOBILE_BUILD_NUMBER > 1 exceeding the highest shipped RN versionCode."
-            }
-        }
-    }
-
-// The debug-only demo launch (src/debug/java/si/goat/mobile/DemoLaunch.kt) must leave no trace in
-// release: neither the launch extra nor the preview fixtures it boots on may reach a minified APK or bundle.
-val demoOnlyReleaseStrings = listOf(
-    "si.goat.mobile.DEMO",
-    "@android-builder",
-    "Android Compose build & verification bot",
-)
-
-/** Fails when the code in an .apk (classes.dex) or .aab (base/dex/classes.dex) under [dir] names the demo launch. */
-fun requireNoDemoLaunch(dir: File, extension: String) {
-    val archives = dir.listFiles { file -> file.extension == extension }.orEmpty()
-    require(archives.isNotEmpty()) { "No .$extension in $dir" }
-    archives.forEach { archive ->
-        ZipFile(archive).use { zip ->
-            val dexEntries = zip.entries().asSequence()
-                .filter { Regex("(.+/dex/)?classes\\d*\\.dex").matches(it.name) }
-                .toList()
-            require(dexEntries.isNotEmpty()) { "${archive.name} has no classes.dex" }
-            dexEntries.forEach { entry ->
-                val dexText = String(zip.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
-                demoOnlyReleaseStrings.forEach { needle ->
-                    require(!dexText.contains(needle)) {
-                        "${archive.name}/${entry.name} contains the demo-only string '$needle'"
-                    }
-                }
-            }
-        }
-    }
-}
-
-tasks.register("verifyPreviewReleaseExcludesDemoLaunch") {
-    group = "verification"
-    description = "Fails when the preview release APK carries the debug demo launch or its fixtures."
-    dependsOn("assemblePreviewRelease")
-    val apkDir = layout.buildDirectory.dir("outputs/apk/preview/release")
-    doLast { requireNoDemoLaunch(apkDir.get().asFile, "apk") }
-}
-
-tasks.register("verifyProductionReleaseExcludesDemoLaunch") {
-    group = "verification"
-    description = "Fails when the Google Play bundle carries the debug demo launch or its fixtures."
-    dependsOn("bundleProductionRelease")
-    val bundleDir = layout.buildDirectory.dir("outputs/bundle/productionRelease")
-    doLast { requireNoDemoLaunch(bundleDir.get().asFile, "aab") }
-}
-tasks.register("verifyProductionApkExcludesDemoLaunch") {
-    group = "verification"
-    description = "Fails when the production release APK carries the debug demo launch or its fixtures."
-    dependsOn("assembleProductionRelease")
-    val apkDir = layout.buildDirectory.dir("outputs/apk/production/release")
-    doLast { requireNoDemoLaunch(apkDir.get().asFile, "apk") }
-}
-// Nobody has to remember it: building the bundle or the APK runs the check, and one that fails it fails the build.
-tasks.matching { it.name == "bundleProductionRelease" }.configureEach { finalizedBy("verifyProductionReleaseExcludesDemoLaunch") }
-tasks.matching { it.name == "assembleProductionRelease" }.configureEach { finalizedBy("verifyProductionApkExcludesDemoLaunch") }
 
 // Hosted CI only (GitHub Actions sets CI=true). The hosted Native Android job builds the three flavors from scratch
 // in one run, and all Kotlin compile tasks share one Kotlin daemon: with three large compilations at once that
