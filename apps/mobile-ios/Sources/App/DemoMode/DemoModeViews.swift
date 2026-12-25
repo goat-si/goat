@@ -99,10 +99,11 @@ struct DemoModePill: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(maxWidth: .infinity)
-        .background(palette.screen.color.ignoresSafeArea(edges: .top))
+        // On the button itself: around the background, the element would reach under the Dynamic Island, where a tap does nothing.
         .accessibilityIdentifier(Self.accessibilityID)
         .accessibilityHint(DemoModeText.pillHint.string(language))
+        .frame(maxWidth: .infinity)
+        .background(palette.screen.color.ignoresSafeArea(edges: .top))
     }
 }
 

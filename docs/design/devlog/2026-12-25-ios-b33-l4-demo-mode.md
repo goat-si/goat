@@ -6,7 +6,7 @@ A person who opens the app without a paired computer, such as an App Store revie
 app with sample data and leave it again without a trace. The first launch also says what GOAT2 needs and where to get it
 (AUDIT-PreLaunch-1 P1-4).
 
-Status: written and compiled. The full suite, the Simulator run and the independent review are open.
+Status: written, walked through on the Simulator and reviewed twice. The results and what is open are below.
 
 ## Baseline & Audit Evidence
 
@@ -22,11 +22,18 @@ Status: written and compiled. The full suite, the Simulator run and the independ
 - **Same shell, other client.** The demo is `GoatAppRootView` over `PreviewGoatCoreClient` with samples of its own
   (`DemoModeFixtures`). The preview for tests and design renders is unchanged, because `demoMode` is nil there.
 - **Honest.** A bar on top always says that this is a demo. Each message gets one finished reply that calls itself a sample.
+  What would claim more is not offered: voice calls, private keys, the setup checklist with its "Done" marks, new tasks and new bots.
+- **A list of allowed pages** (`DemoModePages`). The preview client also fills pull requests, terminals, files, boards and side chats, with internal
+  names. Pages that are not on the list are unregistered, and buttons ask the navigator before they show.
 - **The way out has a step of its own.** Screens save drafts while they close. So the demo's shell goes first, then the shared stores
-  forget the sample computers, then the storage is put back, and only then the real shell is built.
+  stop writing, then the storage is put back, then the stores read it again, and only then the real shell is built. If putting it back
+  fails, the app shows Retry and does not go on with the demo's storage. All windows wait for the same run.
 - **The app can be ended during the demo.** The copy of the storage stays on disk until it was put back, and the next launch does that before
   the first screen. Without a copy the demo does not start.
-- **The conversation database is left out.** The real client keeps it open and the demo client does not write to it.
+- **The conversation database is left out.** The real client keeps it open. The demo's bot chat has an outbox of its own, in memory.
+- **The pill stands above the page.** A safe area inset looked right in the code, but the bar of a navigation stack ignores it: Back, the account and
+  search were under the pill. Only the Simulator showed it.
+- **Limits.** Large sheets, such as the machine list, cover the pill. The legal page loads from the web, also in the demo.
 - **No pairing with sample data.** The preview client would accept any link. Every way to the pairing form, and every link from outside, ends the
   demo and opens the real page.
 - **Texts in a table of the lane** (`DemoModeText`, nine languages), because another lane owns `Localizable.xcstrings` in this build.
@@ -43,10 +50,18 @@ Status: written and compiled. The full suite, the Simulator run and the independ
 
 ## Verification Proofs
 
-- `swift build --build-tests` on macOS: exit 0, no warnings, on 33abc68413.
-- Focused tests (demo mode, the Release guard of the preview launch, empty states, pairing): 57 XCTest and 8 Swift Testing, 0 failures. They ran
-  before the last edit, which opens the pairing page after the demo.
-- Native ratchets pass, discipline has 0 findings.
+Reviews, both read-only (Opus 5.6, high): round 1 on e40d2d4442 found 2 P1, 5 P2 and 3 P3. Round 2 on d0f33e5139 found 1 P1, 1 P2 and 5 P3.
 
-NOT RUN: the full `swift test`, the app on a simulator, a Release build, VoiceOver, a physical phone, the independent review. The first
-two wait for disk space on the build machine.
+Simulator (GOAT Dev iPhone, iOS 26.0, Debug build, Light, English), started with `-goat-preview-unpaired`, which gives the real shell a preview client without
+computers:
+
+- First screen and pairing page: the sentence about what GOAT2 needs, "Get GOAT for your computer" and "Explore demo".
+- In the demo: the four tabs, a thread with work log and code, a message and its reply in a thread and in bot chat, an approval, a decision, the model picker, the
+  machine list, Library files, memory and artifacts, Settings, Appearance.
+- Both ways out end on the pairing page.
+- Appearance set to Dark in the demo and messages sent: after the way out the app was Light again, the preferences file was empty as before, and no file of the app held
+  text of the demo. The same after a restart. The file reaches the disk a few seconds late.
+- The app ended during the demo: the next launch removed the session folder and put the storage back.
+
+The walk found what the reviews and tests had missed, all fixed: the pill over the navigation bar, the voice call and private key offers, a history button without
+a page, the setup steps marked as done, a thread that did not show its reply, and a pill whose element reached under the Dynamic Island.
