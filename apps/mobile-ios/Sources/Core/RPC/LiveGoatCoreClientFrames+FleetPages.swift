@@ -179,22 +179,34 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         lock.withLock { guard let c = statesByEnv[environmentID]?.capabilities else { return false }; return c.launchPages && c.crossMachineLaunchPages }
     }
 
-    /// Notes the first cards request of a socket. False when the socket already sent the same one.
-    func noteFirstPage(_ pageJSON: String, environmentID: String, socketID: String) -> Bool {
-        guard !socketID.isEmpty else { return false }
-        return lock.withLock {
-            var s = statesByEnv[environmentID] ?? EnvironmentState()
-            if let sent = s.sentFirstPage, sent == (socketID, pageJSON) { return false }
-            s.sentFirstPage = (socketID, pageJSON); statesByEnv[environmentID] = s; return true
+    /// The page to ask for on this socket, noted together with the request whose answers count from now on. An upgrade gets nil
+    /// when the socket asked for the same page before.
+    func claimFirstPage(environmentID: String, socketID: String, upgradeSubID: String?) -> String? {
+        guard !socketID.isEmpty else { return nil }
+        while true {
+            let announced = lock.withLock { statesByEnv[environmentID]?.announced ?? [] }
+            let page = initialCardsPageJson(capabilities: announced.sorted())
+            let isClaimed: Bool? = lock.withLock {
+                var s = statesByEnv[environmentID] ?? EnvironmentState()
+                // A hello came meanwhile and allows another page.
+                guard s.announced == announced else { return nil }
+                if upgradeSubID != nil, let sent = s.sentFirstPage, sent == (socketID, page) { return false }
+                s.sentFirstPage = (socketID, page)
+                // The core names the first request. An ID of an earlier connection would make its answer look replaced.
+                s.activeLiveCardsSubID = upgradeSubID
+                statesByEnv[environmentID] = s
+                return true
+            }
+            if let isClaimed { return isClaimed ? page : nil }
         }
     }
 
-    func setActiveLiveCardsSubID(_ subID: String?, for environmentID: String) {
+    /// The upgrade was not sent, so the answers to the request before it count again.
+    func dropUpgrade(subID: String, environmentID: String) {
         lock.withLock {
-            var s = statesByEnv[environmentID] ?? EnvironmentState()
-            s.activeLiveCardsSubID = subID
-            if subID == nil { s.sentFirstPage = nil }
-            statesByEnv[environmentID] = s
+            guard statesByEnv[environmentID]?.activeLiveCardsSubID == subID else { return }
+            statesByEnv[environmentID]?.activeLiveCardsSubID = nil
+            statesByEnv[environmentID]?.sentFirstPage = nil
         }
     }
 
@@ -362,24 +374,22 @@ extension LiveGoatCoreClient {
     /// means that nothing is missing, except on a host that sends only active cards: it is always asked without one.
     func upgradeFirstCardsRequestIfNeeded(environmentID: String, socketID: String) {
         let sock = socketID.isEmpty ? (lock.withLock { socketIDByEnv[environmentID] } ?? "") : socketID
-        let isZeroIdle = frames.fleetPages.supportsZeroIdle(for: environmentID), page = frames.fleetPages.firstPageJSON(for: environmentID)
+        let isZeroIdle = frames.fleetPages.supportsZeroIdle(for: environmentID), subID = "cards-upgrade-\(UUID().uuidString.lowercased())"
         guard !sock.isEmpty, isZeroIdle || frames.cardCursorStore.cursor(for: environmentID) == nil,
-              frames.fleetPages.noteFirstPage(page, environmentID: environmentID, socketID: sock) else { return }
+              let page = frames.fleetPages.claimFirstPage(environmentID: environmentID, socketID: sock, upgradeSubID: subID) else { return }
         if frames.onFleetPageOneShotCompleted == nil {
             frames.onFleetPageOneShotCompleted = { [weak self] e, s, sub in self?.sendFleetPageOneShotUnsubscribe(environmentID: e, socketID: s, subID: sub) }
         }
         let homeID = socketGovernor.currentHomeEnvironmentID ?? lock.withLock { activeMachineID ?? machineOrder.first }
-        let subID = "cards-upgrade-\(UUID().uuidString.lowercased())"
         let frameJSON = LiveGoatCoreClientProjections.encodeJSON([
             "type": "subscribe_cards", "subId": subID, "after": NSNull(),
             "includeRemote": homeID == nil || homeID == environmentID,
             "projectPage": LiveGoatCoreClientProjections.parseJSONObject(page) ?? [:],
         ])
-        frames.fleetPages.setActiveLiveCardsSubID(subID, for: environmentID)
         if isZeroIdle { frames.groupsAndJobs.beginAnswer(environmentID: environmentID) }
         do { try bridge.sendRawText(socketID: sock, text: frameJSON) }
         catch {
-            frames.fleetPages.setActiveLiveCardsSubID(nil, for: environmentID)
+            frames.fleetPages.dropUpgrade(subID: subID, environmentID: environmentID)
             GoatCoreLog.warning("upgradeFirstCardsRequestIfNeeded failed env=\(environmentID): \(error)")
         }
     }

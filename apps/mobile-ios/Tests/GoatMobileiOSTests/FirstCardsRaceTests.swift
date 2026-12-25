@@ -135,4 +135,107 @@ final class FirstCardsRaceTests: XCTestCase {
         XCTAssertFalse(gap.isFirst(), "the hello came in the gap")
         XCTAssertEqual(next.cardsRequests().count, 1)
     }
+
+    /// The wait is over and the request without a hello is on its way when the hello comes after all.
+    func testAHelloWhileTheRequestIsBeingSentAsksForMoreOnce() async throws {
+        let (host, socketID) = try await disconnectedHost()
+        let fake = host.fake, gap = Gate(), helloDone = Gate()
+        let next = await host.connectAgain()
+        fake.beforeSend = { type, isTopic in
+            guard type == "subscribe_cards", isTopic, gap.isFirst() else { return }
+            Self.hello(fake, socketID: socketID, then: helloDone)
+            helloDone.pass()
+        }
+        XCTAssertTrue(host.client.sendHeldFirstCards(environmentID: Host.env, socketID: socketID))
+
+        XCTAssertFalse(gap.isFirst(), "the hello came in the gap")
+        XCTAssertEqual(next.cardsRequests().map { $0["zeroIdleChildren"] as? Bool }, [nil, true])
+        // Only the second request counts from now on.
+        await next.emit(["type": "cards_caught_up", "subId": "sub-cards"])
+        XCTAssertEqual(next.frames("unsubscribe").compactMap { $0["subId"] as? String }, ["sub-cards"])
+        await next.emit(["type": "cards_caught_up", "subId": fake.cardsSubID])
+        let snapshot = try await host.client.loadWorkspaceSnapshot()
+        XCTAssertFalse(snapshot.isBotsSyncing)
+    }
+
+    /// The first send fails. While its next try waits, the hello comes and asks for more, and the older request goes out last.
+    func testAHelloBeforeTheNextTryOfAFailedSendLeavesOneRequestThatCounts() async throws {
+        let (host, socketID) = try await disconnectedHost()
+        let fake = host.fake, failed = Gate(), secondTry = Gate(), mayRetry = Gate()
+        host.client.lock.withLock { host.client.subscriptionRetryDelaysNs = [0] }
+        let next = await host.connectAgain()
+        fake.beforeSend = { type, isTopic in
+            guard type == "subscribe_cards", isTopic else { return }
+            if failed.isFirst() { throw SendFailed() }
+            if secondTry.isFirst() { mayRetry.pass() }
+        }
+        XCTAssertTrue(host.client.sendHeldFirstCards(environmentID: Host.env, socketID: socketID))
+        XCTAssertEqual(next.cardsRequests().count, 0, "the send failed")
+        await next.sayHello(Host.newHost)
+        XCTAssertEqual(next.frames("subscribe_cards").count, 1)
+        mayRetry.open()
+        for _ in 0..<1_000 where fake.cardsRequests.isEmpty {
+            // discipline-allow: test-fixed-sleep bounded poll of the requests sent
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(fake.cardsRequests.count, 1, "the older request went out after the newer one")
+
+        // The host answers both. The list of the older one is not shown, and the host is told to end it once.
+        await next.emit(["type": "cards_changed", "subId": "sub-cards", "cards": [Host.card("old")]])
+        await next.emit(["type": "cards_caught_up", "subId": "sub-cards"])
+        let early = try await host.client.loadWorkspaceSnapshot()
+        XCTAssertTrue(early.isBotsSyncing)
+        XCTAssertEqual(early.threads.count, 0)
+        XCTAssertEqual(next.frames("unsubscribe").compactMap { $0["subId"] as? String }, ["sub-cards"])
+        await next.emit(["type": "cards_changed", "subId": fake.cardsSubID, "cards": [Host.card("new")]])
+        await next.emit(["type": "cards_caught_up", "subId": fake.cardsSubID])
+        let snapshot = try await host.client.loadWorkspaceSnapshot()
+        XCTAssertFalse(snapshot.isBotsSyncing)
+        XCTAssertEqual(snapshot.threads.map(\.id), [Host.scoped("new")])
+    }
+
+    /// The first connection of the app. A thread is opened after the socket took over and before the first requests are put together.
+    func testAThreadOpenedDuringTheFirstConnectionDoesNotReplaceTheFirstRequests() async throws {
+        let gap = Gate(), opened = Gate()
+        let host = try await Host.connect { client, fake in
+            _ = client.socketGovernor.threadInterest.add(.init(hostEnvironmentID: Host.env, nodeID: "node-far", name: "Far")) { _ in }
+            fake.beforeSend = { type, _ in
+                guard type == "open_machine", gap.isFirst() else { return }
+                Thread.detachNewThread {
+                    client.ensureThreadSubscribed(environmentID: Host.env, rawThreadID: "one")
+                    opened.open()
+                }
+                opened.pass()
+            }
+        }
+        XCTAssertFalse(gap.isFirst(), "the thread was opened in the gap")
+        await host.sayHello(Host.newHost)
+
+        let topics = host.fake.subscribedTopics.map(\.topic)
+        XCTAssertEqual(Set(topics), [
+            "subscribe_thread", "subscribe_cards", "subscribe_projects", "subscribe_providers", "subscribe_inbox", "subscribe_fleet_summary",
+            "subscribe_host_status", "subscribe_settings",
+        ])
+        XCTAssertEqual(topics.count, 8, "each once")
+    }
+
+    /// The same with cards from an earlier connection: the phone asks for what changed since then.
+    func testAThreadAloneInTheKeptListDoesNotCostTheCursor() async throws {
+        let host = try await Host.connect(capabilities: ["launch_pages/1"])
+        await host.emit(["type": "cards_changed", "cards": [Host.card("one")]])
+        await host.emit(["type": "cards_caught_up", "cursor": ["epoch": "e1", "cardSeq": 42] as [String: Any]])
+        await host.goAway()
+        host.client.frames.rpcSession.clearEnvironment(Host.env)
+        _ = try host.client.frames.rpcSession.registerSubscription(
+            scopeID: "thread::\(Host.env)::one", environmentID: Host.env, socketID: host.socketID, topic: "subscribe_thread",
+            paramsJSON: #"{"threadId":"one"}"#
+        )
+        let next = await host.connectAgain()
+        await next.sayHello(["launch_pages/1"])
+
+        let requests = host.fake.cardsRequests.filter { $0.socketID == next.socketID }
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertTrue(requests.first?.cursor?.contains("\"cardSeq\":42") == true)
+        XCTAssertEqual(host.fake.subscribedTopics.count { $0.topic == "subscribe_thread" }, 1, "the thread is followed again")
+    }
 }

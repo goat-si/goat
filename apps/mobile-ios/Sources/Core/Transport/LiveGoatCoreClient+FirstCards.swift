@@ -2,14 +2,20 @@ import Foundation
 
 typealias HostSubscriptionRequest = (topic: String, paramsJSON: String?, cursor: String?)
 
-/// Cards requests that wait for the hello of their host. A host with `zero_idle_bootstrap/1` answers a request without its
-/// fields with every thread, so the phone asks once it knows what the host can do.
+/// The first cards request of every socket. It waits for the hello of its host, because a host with `zero_idle_bootstrap/1`
+/// answers a request without its fields with every thread.
+///
+/// The hello and the change to connected arrive on two threads. Whoever takes the held request sends it, so it goes out once.
 final class HeldFirstCards: @unchecked Sendable {
+    struct Request { let cursor: String? }
+    private struct Socket: Hashable { let environmentID: String, socketID: String }
+    private enum State { case held(Request), sending, sent }
+
     /// As long as the host gives its own hello (`MESH_HELLO_WAIT_SECS`).
     static let defaultWaitNanoseconds: UInt64 = 10_000_000_000
 
     private let lock = NSLock()
-    private var heldByEnv: [String: (socketID: String, cursor: String?)] = [:]
+    private var states: [Socket: State] = [:]
     private var waitNanoseconds = HeldFirstCards.defaultWaitNanoseconds
 
     var wait: UInt64 {
@@ -18,24 +24,45 @@ final class HeldFirstCards: @unchecked Sendable {
     }
 
     func hold(environmentID: String, socketID: String, cursor: String?) {
-        lock.withLock { heldByEnv[environmentID] = (socketID, cursor) }
+        lock.withLock {
+            // Not every socket that is replaced is closed through `forget`.
+            states = states.filter { socket, state in
+                if case .held = state { return true }
+                return socket.environmentID != environmentID
+            }
+            states[Socket(environmentID: environmentID, socketID: socketID)] = .held(Request(cursor: cursor))
+        }
     }
 
     /// The held request of this socket, once. Whoever takes it sends it.
-    func take(environmentID: String, socketID: String) -> (socketID: String, cursor: String?)? {
-        lock.withLock {
-            guard let held = heldByEnv[environmentID], held.socketID == socketID else { return nil }
-            heldByEnv[environmentID] = nil
-            return held
+    func take(environmentID: String, socketID: String) -> Request? {
+        let socket = Socket(environmentID: environmentID, socketID: socketID)
+        return lock.withLock {
+            guard case .held(let request) = states[socket] else { return nil }
+            states[socket] = .sending
+            return request
         }
+    }
+
+    func noteSent(environmentID: String, socketID: String) {
+        let socket = Socket(environmentID: environmentID, socketID: socketID)
+        lock.withLock { if case .sending = states[socket] { states[socket] = .sent } }
+    }
+
+    func isSent(environmentID: String, socketID: String) -> Bool {
+        lock.withLock { if case .sent = states[Socket(environmentID: environmentID, socketID: socketID)] { true } else { false } }
+    }
+
+    func forget(environmentID: String, socketID: String) {
+        lock.withLock { _ = states.removeValue(forKey: Socket(environmentID: environmentID, socketID: socketID)) }
     }
 }
 
 extension LiveGoatCoreClient {
-    /// Keeps the cards request back until the hello, or until the wait is over.
+    /// Keeps the cards request back until the hello, or until the wait is over. With a hello it goes out at once.
     func holdFirstCards(environmentID: String, socketID: String, cursor: String?) {
         heldFirstCards.hold(environmentID: environmentID, socketID: socketID, cursor: cursor)
-        // The hello may have come between the look for it and this line.
+        // Only now: a hello that came before this line found nothing to send and left it to this look.
         if frames.fleetPages.hasHello(from: socketID, environmentID: environmentID) {
             sendHeldFirstCards(environmentID: environmentID, socketID: socketID)
             return
@@ -43,9 +70,22 @@ extension LiveGoatCoreClient {
         let wait = heldFirstCards.wait
         Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(nanoseconds: wait)
-            guard let self, self.isCurrentSocket(environmentID: environmentID, socketID: socketID),
-                  self.sendHeldFirstCards(environmentID: environmentID, socketID: socketID) else { return }
+            guard let self else { return }
+            guard self.isCurrentSocket(environmentID: environmentID, socketID: socketID) else {
+                return self.heldFirstCards.forget(environmentID: environmentID, socketID: socketID)
+            }
+            guard self.sendHeldFirstCards(environmentID: environmentID, socketID: socketID) else { return }
             GoatCoreLog.warning("No hello in time env=\(environmentID) socketId=\(socketID); asked for cards without it")
+        }
+    }
+
+    /// The host said what it can do. Sends the held request, or asks for more when that went out before. A socket that is just
+    /// being taken over holds none yet, and one whose request is being sent looks for this hello itself.
+    func requestCardsAfterHello(environmentID: String, socketID: String) {
+        let socket = socketID.isEmpty ? (lock.withLock { socketIDByEnv[environmentID] } ?? "") : socketID
+        if sendHeldFirstCards(environmentID: environmentID, socketID: socket) { return }
+        if heldFirstCards.isSent(environmentID: environmentID, socketID: socket) {
+            upgradeFirstCardsRequestIfNeeded(environmentID: environmentID, socketID: socket)
         }
     }
 
@@ -53,17 +93,18 @@ extension LiveGoatCoreClient {
     @discardableResult
     func sendHeldFirstCards(environmentID: String, socketID: String) -> Bool {
         guard let held = heldFirstCards.take(environmentID: environmentID, socketID: socketID) else { return false }
-        let pages = frames.fleetPages, page = pages.firstPageJSON(for: environmentID)
-        // The hello has already asked for the same page.
-        guard pages.noteFirstPage(page, environmentID: environmentID, socketID: socketID) else { return true }
-        // The id of an earlier connection would make the answer look like one of a replaced request.
-        pages.setActiveLiveCardsSubID(nil, for: environmentID)
-        _ = pages.noteFirstPage(page, environmentID: environmentID, socketID: socketID)
+        let pages = frames.fleetPages
+        guard let page = pages.claimFirstPage(environmentID: environmentID, socketID: socketID, upgradeSubID: nil) else { return true }
         let isZeroIdle = pages.supportsZeroIdle(for: environmentID)
         if isZeroIdle { frames.groupsAndJobs.beginAnswer(environmentID: environmentID) }
         let homeID = socketGovernor.currentHomeEnvironmentID ?? lock.withLock { activeMachineID ?? machineOrder.first }
         let params = Self.cardsParamsJSON(includeRemote: homeID == nil || homeID == environmentID, firstPageJSON: page)
         dispatchWithRetries([("subscribe_cards", params, isZeroIdle ? nil : held.cursor)], environmentID: environmentID, socketID: socketID)
+        heldFirstCards.noteSent(environmentID: environmentID, socketID: socketID)
+        // A hello during the send was left to this look. For the page that was just asked for nothing goes out.
+        if pages.hasHello(from: socketID, environmentID: environmentID) {
+            upgradeFirstCardsRequestIfNeeded(environmentID: environmentID, socketID: socketID)
+        }
         return true
     }
 

@@ -46,14 +46,12 @@ extension LiveGoatCoreClient {
         // Before the hello of the host this holds no optional field, which an older host would refuse.
         let firstPage = frames.fleetPages.firstPageJSON(for: environmentID)
         let isZeroIdle = frames.fleetPages.supportsZeroIdle(for: environmentID)
-        let waitsForHello = !frames.fleetPages.hasHello(from: socketID, environmentID: environmentID)
-        if !waitsForHello { _ = frames.fleetPages.noteFirstPage(firstPage, environmentID: environmentID, socketID: socketID) }
-        if isZeroIdle { frames.groupsAndJobs.beginAnswer(environmentID: environmentID) }
 
         var toDispatch: [HostSubscriptionRequest]
-        if frames.rpcSession.hasRetainedSubscriptions(for: environmentID),
-           let replayed = try? frames.rpcSession.replaySubscriptionsForEnvironment(environmentID: environmentID, socketID: socketID),
-           !replayed.isEmpty {
+        let replayed = frames.rpcSession.hasRetainedSubscriptions(for: environmentID)
+            ? (try? frames.rpcSession.replaySubscriptionsForEnvironment(environmentID: environmentID, socketID: socketID)) ?? [] : []
+        // A thread opened just before this on the first connection is alone in the list, and everything else is still missing.
+        if replayed.contains(where: { $0.topic == "subscribe_cards" }) {
             toDispatch = replayed.filter { $0.topic != "subscribe_fleet" }.map { entry in
                 guard entry.topic == "subscribe_cards" else { return (entry.topic, entry.paramsJSON, entry.cursor) }
                 let held = entry.cursor ?? (frames.hasLiveCards(environmentID: environmentID) ? frames.cardCursorStore.cursor(for: environmentID) : nil)
@@ -69,13 +67,13 @@ extension LiveGoatCoreClient {
                 _ = try? frames.rpcSession.registerSubscription(scopeID: scopeID, environmentID: environmentID, socketID: socketID, topic: entry.topic, paramsJSON: entry.paramsJSON, cursor: cursor)
                 return (entry.topic, entry.paramsJSON, cursor)
             }
+            toDispatch += replayed.filter { $0.topic == "subscribe_thread" }.map { ($0.topic, $0.paramsJSON, $0.cursor) }
         }
         sendCurrentClientPresence(socketID: socketID)
         sendPushCoalesceIfSupported(environmentID: environmentID, socketID: socketID)
-        if waitsForHello, let cards = toDispatch.first(where: { $0.topic == "subscribe_cards" }) {
-            toDispatch.removeAll { $0.topic == "subscribe_cards" }
-            holdFirstCards(environmentID: environmentID, socketID: socketID, cursor: cards.cursor)
-        }
+        let cards = toDispatch.first { $0.topic == "subscribe_cards" }
+        toDispatch.removeAll { $0.topic == "subscribe_cards" }
+        holdFirstCards(environmentID: environmentID, socketID: socketID, cursor: cards?.cursor)
         dispatchWithRetries(toDispatch, environmentID: environmentID, socketID: socketID)
     }
 
@@ -275,12 +273,9 @@ extension LiveGoatCoreClient {
                 self?.sendFleetPageOneShotUnsubscribe(environmentID: envID, socketID: sockID, subID: subID)
             }
         }
-        let promoted = promoteConnectedSocket(environmentID: environmentID, socketID: socketID)
+        promoteConnectedSocket(environmentID: environmentID, socketID: socketID)
         sendPushCoalesceIfSupported(environmentID: environmentID, socketID: socketID)
-        let socket = socketID.isEmpty ? (lock.withLock { socketIDByEnv[environmentID] } ?? "") : socketID
-        if !promoted, !sendHeldFirstCards(environmentID: environmentID, socketID: socket) {
-            upgradeFirstCardsRequestIfNeeded(environmentID: environmentID, socketID: socketID)
-        }
+        requestCardsAfterHello(environmentID: environmentID, socketID: socketID)
     }
 
     func resubscribeFocusedThreadIfNeeded(environmentID: String) {
@@ -440,7 +435,7 @@ extension LiveGoatCoreClient {
 
     func performSocketClosedTeardown(environmentID: String, socketID: String, wasActive: Bool, closeCode: UInt16?, isRevoked: Bool) {
         frames.rpcSession.onSocketClosed(environmentID: environmentID, socketID: socketID, closeCode: closeCode)
-        _ = heldFirstCards.take(environmentID: environmentID, socketID: socketID)
+        heldFirstCards.forget(environmentID: environmentID, socketID: socketID)
         if isRevoked { frames.cardCursorStore.clear(environmentID: environmentID) }
         lock.withLock {
             _ = pushCoalesceSentSocketIDs.remove(socketID)
