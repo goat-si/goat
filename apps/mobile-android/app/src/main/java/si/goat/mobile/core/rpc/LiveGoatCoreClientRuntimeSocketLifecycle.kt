@@ -187,6 +187,13 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             rt.attachedSockets.remove(envId, attached)
             rt.firstCards.endConnection(envId)
             rt.frames.botRoster.disconnect(envId, socketId)
+            // Whoever closed it ended the whole connection of this computer. The one it was to replace may have been out of sight then.
+            if (existing != null) {
+                rt.connectedSocketIdsByEnv.remove(envId, existing.socketId)
+                rt.rpcCoordinator.onSocketClosed(envId, existing.socketId, closeCode = 1000)
+                runCatching { rt.bridge.closePenSocket(existing.socketId, 1000, "replaced") }
+            }
+            rt.rebuildHostList()
             return
         }
         rt.pendingSocketOpenedAtMs.remove(envId)

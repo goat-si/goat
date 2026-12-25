@@ -159,17 +159,34 @@ class FirstHelloTest {
         assertEquals(0, computer.requests().size)
     }
 
+    @Test
+    fun theConnectionItWasToReplaceIsClosedTooWhenBothEndOnTheWay() = runTest(UnconfinedTestDispatcher()) {
+        val computer = dialling()
+        val old = computer.runtime.attachedSockets.getValue(ENV).socketId
+        val attached = HookedMap(computer.runtime.attachedSockets).also { computer.runtime.replace("attachedSockets", it) }
+        attached.afterPut = { LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(computer.runtime, ENV, "closed on the way") }
+        computer.connects()
+        runCurrent()
+        assertNull("it was closed on the way", attached.afterPut)
+        assertEquals("neither stays open", setOf(old, NEXT), computer.bridge.closedSocketIds.map { it.first }.toSet())
+        assertNull(computer.runtime.attachedSockets[ENV])
+        assertNull("nothing names the old one", computer.runtime.connectedSocketIdsByEnv[ENV])
+        assertNull(computer.runtime.frames.botRoster.machines.value[ENV])
+        assertFalse("shown as offline, so it is dialled again", computer.client.workspace.value.hosts.single().isOnline)
+    }
+
     /** Runs one action at a fixed point of the next access. */
     private class HookedMap<V : Any>(from: Map<String, V>) : ConcurrentHashMap<String, V>(from) {
         var afterRemove: (() -> Unit)? = null
         var afterGet: (() -> Unit)? = null
         var beforePut: (() -> Unit)? = null
+        var afterPut: (() -> Unit)? = null
 
         override fun remove(key: String, value: V): Boolean = super.remove(key, value).also { afterRemove?.let { action -> afterRemove = null; action() } }
         override fun get(key: String): V? = super.get(key).also { afterGet?.let { action -> afterGet = null; action() } }
         override fun put(key: String, value: V): V? {
             beforePut?.let { action -> beforePut = null; action() }
-            return super.put(key, value)
+            return super.put(key, value).also { afterPut?.let { action -> afterPut = null; action() } }
         }
     }
 
