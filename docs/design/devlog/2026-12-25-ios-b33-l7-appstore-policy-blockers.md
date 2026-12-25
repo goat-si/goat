@@ -35,7 +35,9 @@ removes the saved one (AUDIT-PreLaunch-4, P1-1).
 - **A notification cannot ask.** Its reply goes out only when the provider of its thread is known and agreed to. The follow-up notification says so otherwise.
 - **Taking it back.** Settings, About shows "Stop sharing with AI providers" once there is an agreement. It also clears the voice notices.
 - **The voice notice is asked again once**, because the earlier one did not name the provider. A notice that cannot name who hears the call offers Try again and
-  accepts nothing. It also names the AI provider of the chat.
+  accepts nothing. It also names the AI provider of the chat, and Start records that agreement too. A call to, or a call that moves to, a chat whose provider was not
+  agreed to shows the notice again.
+- **An agreement is kept under the provider's company, or under the driver when the company is not known.** Labels and account names are only shown. Agents of the registry are told apart by their own id.
 - **Reports about AI output go to `POST https://auth.trygoat.ai/v1/reports`** (goat-cloud, `apps/goat-cloud/src/reports.ts`). They carry the reason, an optional note, the provider, the
   app version and the language. The server refuses other fields, so the reply is never sent, and the form says so. A retry keeps its `clientReportId` and does not count twice.
 - **Mail is the fallback**, to `jun@lidgeai.com` (`ProblemReport.address`), the address on `trygoat.ai/support`. A mail quotes up to 500 characters of the reply with keys replaced by
@@ -46,11 +48,10 @@ removes the saved one (AUDIT-PreLaunch-4, P1-1).
 ## Proof
 
 - Red on the base: the five tests of `Build33StoreBlockersTests` all failed (billing and beta words, report actions, Google apps, the default intent, the + button).
-  `Build33StoreConsentTests` covers types that did not exist on the base, so it could not run there.
-- `swift build --build-tests`: 0 warnings. `swift test` without the three hanging link tests of `Build26NewTaskListInboxTests`: 7,095 XCTest tests, 94 skipped,
-  and 904 Swift Testing tests. One failure in the last full run, `Build22NewTaskAndAttachmentsTests.testAShareOpenedWithoutAProjectGetsOneOnTheNextLaunch`. It reads
-  a folder while a background queue still deletes from it, in code this lane does not touch. It passed in the full run before and in 9 of 10 repeats.
-- The library builds for the iOS device SDK with 0 warnings, and `GoatMobileiOSApp.swift` type-checks against it.
+  The consent and report tests cover types that did not exist on the base, so they could not run there.
+- Independent review, Opus 5.6 high. Round 1 at `1b34e0a3f72`: 4 P1 (bot pictures, scheduled tasks, messages to another bot, naming of providers the list does not know), all fixed
+  with a test each. Round 2 at `23e5409931e`: 1 P1 (a live call sent words to a chat provider nobody agreed to), fixed with a test.
+- `POST /v1/reports` was checked with an invalid category (400 `invalid_category`). No real report was sent to production.
 - `node scripts/check-native-mobile-ratchets.ts --ios` and `node scripts/check-discipline.ts`: 0 findings.
 
 ## Open
@@ -61,6 +62,9 @@ removes the saved one (AUDIT-PreLaunch-4, P1-1).
 - Voice consent is per computer. A computer that switches its voice provider later does not ask again.
 - Figma and Apple Apps would still say "Not available yet" on a computer that sends a reason for them. The current host sends none.
 - `PrivacyInfo.xcprivacy` and the App Store privacy answers have to cover the report's note, provider and version. Those files belong to another lane.
+- Messages that already wait in the outbox when the person takes the agreement back are still sent, and the row in About says so. Holding them needs a check in
+  `LiveGoatCoreClient+OutboxRetry.swift`, which another lane owns.
+- A bot's purpose and instructions are saved on the computer without the question. They reach the provider when the bot answers.
 - A plan card asks in its feed row. If the row is recycled while the sheet is open, the sheet closes as Not now and the draft stays.
 
 NOT RUN: Simulator, a real iPhone, screenshots, VoiceOver, TestFlight and a PR, as the lane brief asks.

@@ -52,7 +52,7 @@ final class Build33StoreReportTests: XCTestCase {
         form.note = String(repeating: "가", count: 1_200)
         await form.send(build: build, locale: en)
         XCTAssertEqual(form.phase, .failed)
-        XCTAssertEqual(form.note.count, 1_200, "The words stay")
+        XCTAssertEqual(form.note.count, 1_000, "What the server takes is what the person sees")
         await form.send(build: build, locale: en)
         form.note = "Shorter"
         inbox.answer(true)

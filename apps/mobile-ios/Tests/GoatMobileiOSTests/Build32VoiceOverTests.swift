@@ -131,6 +131,7 @@ final class Build32VoiceOverTests: XCTestCase {
         XCTAssertTrue(store.awaitsStart)
         XCTAssertFalse(screen.settled().labels.contains("Chat below"), "The notice covers the chat")
 
+        await rig.waitUntil { store.noticeProvider != .loading }
         store.startAfterNotice()
         await rig.waitUntil { store.isConnected }
         XCTAssertFalse(screen.settled().labels.contains("Chat below"), "The call covers the chat")

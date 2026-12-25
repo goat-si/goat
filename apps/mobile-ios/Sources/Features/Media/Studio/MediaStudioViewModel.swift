@@ -487,7 +487,7 @@ public final class MediaStudioViewModel {
         guard let job = pendingJobs.first(where: { $0.id == id && $0.status == .failed }) else {
             return nil
         }
-        guard AIDataConsentGate.shared.allows(aiDataRecipient, in: aiDataScope, resume: { [weak self] in self?.retryJob(id: id) }) else { return nil }
+        guard AIDataConsentGate.shared.allows(aiDataRecipient(retrying: job.request), in: aiDataScope, resume: { [weak self] in self?.retryJob(id: id) }) else { return nil }
         pendingJobs.removeAll { $0.id == id }
         return startJob(request: job.request, reuseId: job.id)
     }

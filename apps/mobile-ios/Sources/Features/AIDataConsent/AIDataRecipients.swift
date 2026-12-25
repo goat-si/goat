@@ -9,11 +9,12 @@ extension ThreadDetailViewModel {
                 && (composerConfig.providerInstanceID == nil || $0.providerInstanceID == composerConfig.providerInstanceID)
         }
         let loaded: ThreadSummary? = if case .loaded(let detail) = loadState { detail.summary } else { nil }
+        let computerID = ComposerRemoteThreadIDParser.parse(threadID).remoteNodeID ?? loaded.map(ThreadAIProvider.computerID(of:)) ?? resolvedComposerEnvironmentID
+        let picked = ThreadAIProvider.driver(model?.providerDriver, instanceID: model?.providerInstanceID, computerID: computerID, client: client)
         return AIDataRecipient(
-            computerID: ComposerRemoteThreadIDParser.parse(threadID).remoteNodeID ?? loaded.map(ThreadAIProvider.computerID(of:)) ?? resolvedComposerEnvironmentID,
-            computerName: openMachineName,
+            computerID: computerID, computerName: openMachineName,
             // The provider the thread had says nothing about a model that was picked since.
-            drivers: model == nil ? [composerConfig.providerInstanceID, resolvedThreadProviderDriver] : [model?.providerDriver, model?.providerInstanceID],
+            drivers: model == nil ? [composerConfig.providerInstanceID, resolvedThreadProviderDriver] : [picked, model?.providerInstanceID],
             label: model?.providerLabel
         )
     }
@@ -41,8 +42,9 @@ extension NewTaskDraftViewModel {
         let model = availableModels.first {
             $0.id == config?.modelID && (config?.providerInstanceID == nil || $0.providerInstanceID == config?.providerInstanceID)
         }
+        let picked = ThreadAIProvider.driver(model?.providerDriver, instanceID: model?.providerInstanceID, computerID: computerID, client: flow.client)
         return AIDataRecipient(
-            computerID: computerID, computerName: environment?.label, drivers: [model?.providerDriver, config?.providerInstanceID],
+            computerID: computerID, computerName: environment?.label, drivers: [picked, config?.providerInstanceID],
             label: model?.providerLabel
         )
     }
@@ -67,9 +69,18 @@ extension GoatBotFullViewModel {
     }
 
     private func aiDataRecipient(state: GoatBotModelState?) -> AIDataRecipient {
-        AIDataRecipient(
-            computerID: outboxEnvironmentID, computerName: bot?.machineName,
-            drivers: [state?.providerID, state?.configuration.providerInstanceID]
+        let config = state?.configuration
+        let model = state?.availableModels.first {
+            $0.id == config?.modelID && (config?.providerInstanceID == nil || $0.providerInstanceID == config?.providerInstanceID)
+        }
+        let picked = ThreadAIProvider.driver(
+            model?.providerDriver, instanceID: model?.providerInstanceID, computerID: outboxEnvironmentID, client: liveVoiceClient as? any GoatCoreClientProtocol
+        )
+        // providerID can be a name the person gave the account, so it only names one that nothing else identifies.
+        let drivers = [picked, config?.providerInstanceID].compactMap(\.self)
+        return AIDataRecipient(
+            computerID: outboxEnvironmentID, computerName: bot?.machineName, drivers: drivers.isEmpty ? [state?.providerID] : drivers,
+            label: model?.providerLabel ?? state?.providerID
         )
     }
 
@@ -99,9 +110,19 @@ extension MediaStudioViewModel {
     /// The mask is painted on a sheet over the studio, which asks there.
     var aiDataMaskScope: String { aiDataScope + "|mask" }
 
-    var aiDataRecipient: AIDataRecipient {
-        let provider = resolvedModel?.provider
-        return AIDataRecipient(
+    var aiDataRecipient: AIDataRecipient { aiDataRecipient(provider: resolvedModel?.provider) }
+
+    /// A failed job goes again to the provider it was made for, whatever is picked now.
+    func aiDataRecipient(retrying request: MediaGenerateRequest) -> AIDataRecipient {
+        switch request {
+        case .generateImage(let made): aiDataRecipient(provider: made.provider)
+        case .editImage(let made): aiDataRecipient(provider: made.provider)
+        case .generateVideo(let made): aiDataRecipient(provider: made.provider)
+        }
+    }
+
+    private func aiDataRecipient(provider: String?) -> AIDataRecipient {
+        AIDataRecipient(
             computerID: environmentId, computerName: GoatMachineNameDirectory.shared.name(for: environmentId), drivers: [provider],
             label: MediaStudioLogic.formatProviderName(provider, capabilities: capabilities)
         )

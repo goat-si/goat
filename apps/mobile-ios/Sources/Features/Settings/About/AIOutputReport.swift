@@ -72,7 +72,13 @@ final class ProblemReportForm: Identifiable {
     nonisolated let id = UUID()
     let report: ProblemReport
     var category: AIOutputReport.Category?
-    var note = ""
+    /// Cut at what the server takes, while the person can still see it.
+    var note = "" {
+        didSet {
+            guard note.unicodeScalars.count > AIOutputReport.maxNote else { return }
+            note = String(String.UnicodeScalarView(note.unicodeScalars.prefix(AIOutputReport.maxNote)))
+        }
+    }
     private(set) var phase = Phase.writing
     @ObservationIgnored private let submit: Submit
     @ObservationIgnored private var attemptID = UUID()

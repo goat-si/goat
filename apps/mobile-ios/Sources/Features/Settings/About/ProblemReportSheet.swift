@@ -69,6 +69,7 @@ struct ProblemReportSheet: View {
                     Button(AppStoreComplianceL10n.reportByMail(language)) {
                         Task { await reporter.mail(form.report, note: form.note, locale: language) }
                     }
+                    Text(AppStoreComplianceL10n.reportMailContents(language)).font(.footnote).foregroundStyle(palette.foregroundMuted.color)
                 }
             }
         }

@@ -93,11 +93,18 @@ enum AppStoreComplianceL10n {
     }
 
     static func withdrawConsentDetail(_ l: Locale) -> String {
-        BotL10n.text(l, en: "GOAT asks again before your next message.", de: "GOAT fragt vor deiner nächsten Nachricht erneut.",
-                     es: "GOAT volverá a preguntar antes de tu próximo mensaje.", fr: "GOAT redemandera avant votre prochain message.",
-                     ja: "次のメッセージの前にもう一度確認します。", ko: "다음 메시지를 보내기 전에 다시 묻습니다.",
-                     ptBR: "O GOAT perguntará de novo antes da próxima mensagem.", ru: "GOAT спросит снова перед следующим сообщением.",
-                     zh: "发送下一条消息前会再次询问。")
+        BotL10n.text(
+            l,
+            en: "GOAT asks again before your next message. Messages already waiting are still sent.",
+            de: "GOAT fragt vor deiner nächsten Nachricht erneut. Bereits wartende Nachrichten werden noch gesendet.",
+            es: "GOAT volverá a preguntar antes de tu próximo mensaje. Los mensajes que ya están en espera se enviarán.",
+            fr: "GOAT redemandera avant votre prochain message. Les messages déjà en attente seront quand même envoyés.",
+            ja: "次のメッセージの前にもう一度確認します。すでに送信待ちのメッセージは送信されます。",
+            ko: "다음 메시지를 보내기 전에 다시 묻습니다. 이미 전송 대기 중인 메시지는 그대로 전송됩니다.",
+            ptBR: "O GOAT perguntará de novo antes da próxima mensagem. As mensagens que já estão na fila ainda serão enviadas.",
+            ru: "GOAT спросит снова перед следующим сообщением. Сообщения, которые уже ждут отправки, всё равно уйдут.",
+            zh: "发送下一条消息前会再次询问。已在等待发送的消息仍会发送。"
+        )
     }
 
     static func uploadNeedsConsent(_ l: Locale) -> String {
@@ -198,7 +205,37 @@ enum AppStoreComplianceL10n {
         )
     }
 
+    static func voiceChatUnnamed(_ l: Locale) -> String {
+        BotL10n.text(
+            l,
+            en: "Messages in this chat go to the AI provider set up on this computer.",
+            de: "Nachrichten in diesem Chat gehen an den KI-Anbieter, der auf diesem Computer eingerichtet ist.",
+            es: "Los mensajes de este chat se envían al proveedor de IA configurado en este ordenador.",
+            fr: "Les messages de ce chat sont envoyés au fournisseur d’IA configuré sur cet ordinateur.",
+            ja: "このチャットのメッセージは、このコンピュータに設定されているAIプロバイダーに送信されます。",
+            ko: "이 채팅의 메시지는 이 컴퓨터에 설정된 AI 제공업체에 전달돼요.",
+            ptBR: "As mensagens deste chat vão para o provedor de IA configurado neste computador.",
+            ru: "Сообщения этого чата отправляются провайдеру ИИ, настроенному на этом компьютере.",
+            zh: "此聊天中的消息会发送给这台电脑上设置的 AI 提供商。"
+        )
+    }
+
     // MARK: Reporting (Guideline 1.2)
+
+    static func reportMailContents(_ l: Locale) -> String {
+        BotL10n.text(
+            l,
+            en: "The email also quotes the start of the reply or prompt. You can edit it before you send it.",
+            de: "Die E-Mail zitiert auch den Anfang der Antwort oder der Eingabe. Du kannst sie vor dem Senden bearbeiten.",
+            es: "El correo también cita el principio de la respuesta o de la petición. Puedes editarlo antes de enviarlo.",
+            fr: "L’e-mail cite aussi le début de la réponse ou de la demande. Vous pouvez le modifier avant l’envoi.",
+            ja: "メールには回答またはプロンプトの冒頭も引用されます。送信前に編集できます。",
+            ko: "이메일에는 답변이나 프롬프트의 앞부분도 인용됩니다. 보내기 전에 고칠 수 있습니다.",
+            ptBR: "O e-mail também cita o início da resposta ou do pedido. Você pode editá-lo antes de enviar.",
+            ru: "В письме также цитируется начало ответа или запроса. Его можно изменить перед отправкой.",
+            zh: "邮件还会引用回复或提示词的开头。发送前可以编辑。"
+        )
+    }
 
     static func reportCategory(_ category: AIOutputReport.Category, _ l: Locale) -> String {
         switch category {

@@ -52,7 +52,9 @@ public final class ThreadLiveVoiceSessionStore {
     /// Who the notice names. Start waits while the computer is asked.
     private(set) var noticeProvider = LiveVoiceNoticeProvider.unknown
     /// The AI provider of the chat, which gets what the call sends there.
-    private(set) var noticeChatProvider: String?
+    private(set) var noticeChat: AIDataRecipient?
+    @ObservationIgnored private var startsWhenAgreed = false
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
     /// The call that just ended, readable until it is closed.
     public private(set) var endedCall: EndedLiveCall?
     /// What presents the call and draws its pill: a window's root overlay, or the composer that owns a private store.
@@ -145,21 +147,31 @@ public final class ThreadLiveVoiceSessionStore {
         self.client = client
         endedCall = nil
         isExpanded = true
-        if consent?.isAccepted(environmentID: target.environmentID) == false {
+        if needsNotice {
             waitForStart()
+        } else if consent != nil, AIDataConsentGate.shared.isRequired {
+            waitForStart(startsWhenAgreed: true)
         } else {
             start(target)
         }
     }
+
+    /// The computer's voice provider was never named to the person.
+    var needsNotice: Bool { activeTarget.flatMap { consent?.isAccepted(environmentID: $0.environmentID) } == false }
+
+    func showNotice() { waitForStart() }
 
     /// Start call on the notice: this computer does not show it again. A notice that could not name who hears the call accepts nothing.
     /// It asks the computer once more instead.
     public func startAfterNotice() {
         guard awaitsStart, let target = activeTarget else { return }
         switch noticeProvider {
-        case .loading: return
+        case .loading, .checking: return
         case .unknown: return nameProvider()
-        case .named, .computer: consent?.accept(environmentID: target.environmentID)
+        case .named, .computer:
+            consent?.accept(environmentID: target.environmentID)
+            // The notice names the chat's provider too, and what is said goes there as messages.
+            if AIDataConsentGate.shared.isRequired, let noticeChat { AIDataConsentGate.shared.store.agree(to: noticeChat) }
         case .notSetUp: break
         }
         start(target)
@@ -170,7 +182,8 @@ public final class ThreadLiveVoiceSessionStore {
         openOrResume(target: target, computerName: computerName, client: client, presenterID: presenterID)
     }
 
-    private func waitForStart() {
+    private func waitForStart(startsWhenAgreed: Bool = false) {
+        self.startsWhenAgreed = startsWhenAgreed
         startTask?.cancel()
         startTask = nil
         isMoving = false
@@ -185,30 +198,47 @@ public final class ThreadLiveVoiceSessionStore {
     }
 
     private func nameProvider() {
-        noticeChatProvider = nil
+        noticeTask?.cancel()
+        noticeChat = nil
         guard let client, let target = activeTarget else { noticeProvider = .unknown; return }
-        noticeProvider = .loading
-        Task {
-            async let answers = Self.chatProvider(of: target, client: client)
-            let capabilities = try? await client.fetchLiveVoiceV2Capabilities(environmentID: target.environmentID)
-            let chatProvider = await answers
-            guard awaitsStart, activeTarget?.environmentID == target.environmentID else { return }
+        noticeProvider = startsWhenAgreed ? .checking : .loading
+        noticeTask = Task {
+            async let answer = try? client.fetchLiveVoiceV2Capabilities(environmentID: target.environmentID)
+            let chat = await Self.chatRecipient(of: target, computerName: computerName, client: client)
+            guard isAsking(about: target), let current = activeTarget else { return }
+            if startsWhenAgreed, !AIDataConsentGate.shared.needsQuestion(chat) { return start(current) }
+            startsWhenAgreed = false
+            noticeProvider = .loading
+            let capabilities = await answer
+            guard isAsking(about: target) else { return }
             #if os(iOS)
             let hasWebRTC = true
             #else
             let hasWebRTC = false
             #endif
-            // The thread can change while the notice is open. Its provider is only named for the one that was asked about.
-            noticeChatProvider = activeTarget?.threadID == target.threadID ? chatProvider : nil
+            noticeChat = chat
             noticeProvider = LiveVoiceNoticeProvider(capabilities, hasWebRTC: hasWebRTC, chosen: LiveVoiceCallParts().chosenTransport())
         }
     }
 
-    private static func chatProvider(of target: LiveVoiceV2Target, client: any GoatCoreLiveVoiceProviding) async -> String? {
-        guard let core = client as? any GoatCoreClientProtocol else { return nil }
-        return await ThreadAIProvider.find(
+    /// The thread can change while the computer is asked. The notice then asks again about the new one.
+    private func isAsking(about target: LiveVoiceV2Target) -> Bool {
+        !Task.isCancelled && awaitsStart && activeTarget?.environmentID == target.environmentID && activeTarget?.threadID == target.threadID
+    }
+
+    private static func chatRecipient(
+        of target: LiveVoiceV2Target, computerName: String?, client: any GoatCoreLiveVoiceProviding
+    ) async -> AIDataRecipient {
+        if let core = client as? any GoatCoreClientProtocol, let found = await ThreadAIProvider.find(
             threadID: HostScopedThreadID.format(environmentID: target.environmentID, threadID: target.threadID), computerID: target.environmentID, client: core
-        )?.recipient.provider
+        ) { return found.recipient }
+        return AIDataRecipient(computerID: target.environmentID, computerName: computerName, drivers: [])
+    }
+
+    /// A call that follows the person to another thread sends its words to that thread's provider.
+    private func mayMove(to target: LiveVoiceV2Target) async -> Bool {
+        guard consent != nil, AIDataConsentGate.shared.isRequired, let client else { return true }
+        return !AIDataConsentGate.shared.needsQuestion(await Self.chatRecipient(of: target, computerName: computerName, client: client))
     }
 
     private func start(_ target: LiveVoiceV2Target) {
@@ -279,7 +309,9 @@ public final class ThreadLiveVoiceSessionStore {
         if target.environmentID != current.environmentID {
             computerName = nil
             waitForStart()
-        } else if !awaitsStart, let controller {
+        } else if awaitsStart {
+            nameProvider()
+        } else if let controller {
             let previous = startTask
             previous?.cancel()
             isMoving = true
@@ -287,6 +319,9 @@ public final class ThreadLiveVoiceSessionStore {
                 // One at a time: a move that is still closing its old session must not reopen over this one.
                 await previous?.value
                 guard !Task.isCancelled else { return }
+                let isAgreed = await self?.mayMove(to: target) ?? false
+                guard !Task.isCancelled else { return }
+                guard isAgreed else { self?.waitForStart(); return }
                 await controller.startBestPcmSession(target: target, continuesCall: true)
                 guard !Task.isCancelled, let self else { return }
                 self.isMoving = false

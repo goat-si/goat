@@ -40,9 +40,10 @@ struct AIDataRecipient: Equatable, Sendable {
             if let known = ConnectAppsAIProvider(providerID: driver) {
                 return Provider(name: known.company == known.name ? known.name : "\(known.company) (\(known.name))", key: known.company)
             }
-            if let name = ThreadProviderNames.name(driver: driver) ?? (index == 0 ? label : nil) { return Provider(name: name) }
+            // A label is what the person or the computer calls the account. The driver is the same everywhere, so it is what counts.
+            if let name = ThreadProviderNames.name(driver: driver) ?? (index == 0 ? label : nil) { return Provider(name: name, key: driver) }
         }
-        return (label ?? drivers.first).map { Provider(name: $0) }
+        return (drivers.first ?? label).map { Provider(name: $0) }
     }
 
     /// An image model is named "provider::model". Without a choice the computer takes one of its models, so each of their providers may get

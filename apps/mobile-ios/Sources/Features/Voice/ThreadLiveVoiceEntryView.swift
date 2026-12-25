@@ -229,7 +229,7 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
     private var overlayContent: some View {
         if let target = store.activeTarget, store.awaitsStart {
             LiveVoiceNoticeView(
-                target: target, computerName: store.computerName, provider: store.noticeProvider, chatProvider: store.noticeChatProvider,
+                target: target, computerName: store.computerName, provider: store.noticeProvider, chat: store.noticeChat,
                 onStart: { store.startAfterNotice() },
                 onCancel: { Task { await store.endAndDismiss() } }
             )
@@ -257,7 +257,8 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
                 onEnd: { Task { await store.endCall() } },
                 onOpenThread: onOpenThread.map { navigate in
                     { threadID in store.openThread(threadID, navigate: navigate) }
-                }
+                },
+                onAskAgain: store.needsNotice ? { store.showNotice() } : nil
             )
             .environment(\.goatPalette, palette)
         }

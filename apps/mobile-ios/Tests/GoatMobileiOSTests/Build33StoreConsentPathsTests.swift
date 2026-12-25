@@ -53,6 +53,29 @@ final class Build33StoreConsentPathsTests: XCTestCase {
         XCTAssertFalse(gate.store.covers(AIDataRecipient(computerID: "m", computerName: nil, drivers: ["opencode", "opencode", "claudeAgent"])))
     }
 
+    func testANameTheComputerGivesAnAccountDecidesNothing() {
+        func muse(_ label: String?) -> AIDataRecipient { AIDataRecipient(computerID: "m", computerName: nil, drivers: ["muse"], label: label) }
+        gate.store.agree(to: muse("Muse Code"))
+        XCTAssertEqual(muse("Muse Code").provider, "Muse Code")
+        XCTAssertTrue(gate.allowsWithoutAsking(muse(nil)), "A notification only knows the driver")
+        XCTAssertEqual(ThreadAIProvider.driver("acpRegistry", instanceID: "agent-1", computerID: "m", client: nil), "agent-1", "Agents of the registry are not one provider")
+        XCTAssertEqual(ThreadAIProvider.driver("codex", instanceID: "work", computerID: "m", client: nil), "codex")
+
+        let model = Build23BotsChannelsVoiceTests().makeBotModel()
+        func bot(_ option: ComposerModelOption?) -> AIDataRecipient {
+            model.activeModelState = GoatBotModelState(
+                providerID: "Claude via OpenCode",
+                configuration: ComposerConfiguration(modelID: "m", modelLabel: "M", providerInstanceID: "opencode-2"), availableModels: option.map { [$0] } ?? []
+            )
+            return model.aiDataRecipient
+        }
+        let known = bot(ComposerModelOption(
+            id: "m", displayName: "M", providerLabel: "Claude via OpenCode", providerInstanceID: "opencode-2", supportsReasoningEffort: false, providerDriver: "opencode"
+        ))
+        XCTAssertEqual(known.provider, "OpenCode")
+        XCTAssertNotEqual(bot(nil).providers.map(\.key), ["anthropic"])
+    }
+
     // MARK: Bot pictures
 
     func testABotPictureIsNotGeneratedBeforeAgree() async {
@@ -189,6 +212,12 @@ final class Build33StoreConsentPathsTests: XCTestCase {
         XCTAssertNotNil(model.draft.maskPath)
     }
 
+    func testARetriedPictureAsksAboutTheProviderItWasMadeFor() {
+        let model = MediaStudioViewModel(environmentId: "mac", client: PreviewMediaStudioClient())
+        let made = MediaGenerateRequest.generateImage(MediaGenerateImageArgs(prompt: "A goat", model: "gpt-image", provider: "openai"))
+        XCTAssertEqual(model.aiDataRecipient(retrying: made).provider, "OpenAI (ChatGPT)")
+    }
+
     func testAnAppInFullScreenAsksOnItsOwnScreenAndCommandsDoNotAsk() async throws {
         let model = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())
         await model.load()
@@ -215,10 +244,35 @@ final class Build33StoreConsentPathsTests: XCTestCase {
         await store.endAndDismiss()
         for language in GoatSupportedLocale.allCases {
             let words = LiveVoiceNoticeView.words(
-                for: rig.thread, provider: .computer, chatProvider: "Anthropic (Claude)", locale: Locale(identifier: language.rawValue)
+                for: rig.thread, provider: .computer, chat: recipient("env-1", "claudeAgent"), locale: Locale(identifier: language.rawValue)
             )
             XCTAssertTrue(words.contains("Anthropic (Claude)"), language.rawValue)
         }
+    }
+
+    func testACallAsksAgainForAChatWithAnotherProvider() async {
+        let rig = Build23VoiceRig(), store = rig.makeStore()
+        rig.consent.accept(environmentID: rig.thread.environmentID)
+        store.openOrResume(target: rig.thread, computerName: "Studio", client: rig)
+        XCTAssertNil(store.controller)
+        await rig.waitUntil { store.noticeProvider == .computer }
+        XCTAssertTrue(store.awaitsStart, "The voice notice was accepted, and the chat's provider was not")
+        XCTAssertEqual(store.noticeChat?.providers, [])
+        store.startAfterNotice()
+        await rig.waitUntil { store.isConnected }
+        XCTAssertEqual(rig.startedTargets.count, 1)
+        await store.endAndDismiss()
+
+        store.openOrResume(target: rig.thread, computerName: "Studio", client: rig)
+        await rig.waitUntil { store.isConnected }
+        XCTAssertEqual(rig.startedTargets.count, 2, "An agreed chat starts by itself")
+
+        gate.store.withdrawAll()
+        store.followOpenedThread(GoatThreadRef(environmentId: rig.thread.environmentID, threadId: "thr-b"))
+        await rig.waitUntil { store.awaitsStart }
+        XCTAssertTrue(store.awaitsStart, "The call does not move to a chat nobody agreed to")
+        XCTAssertEqual(rig.startedTargets.count, 2)
+        await store.endAndDismiss()
     }
 
     // MARK: Account

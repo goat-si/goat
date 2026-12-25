@@ -34,6 +34,25 @@ struct ThreadAIProvider: Equatable, Sendable {
 
     var recipient: AIDataRecipient { AIDataRecipient(computerID: computerID, computerName: computerName, drivers: [driver]) }
 
+    /// The client behind the app's wrappers, once it is open.
+    private static func live(_ client: (any GoatCoreClientProtocol)?) -> LiveGoatCoreClient? {
+        var current = client
+        while let next = current {
+            if let live = next as? LiveGoatCoreClient { return live }
+            current = (next as? any GoatCoreClientForwarding)?.readyForwardingTarget
+        }
+        return nil
+    }
+
+    /// All agents of the registry share one driver name. Their own id tells them apart, and a thread's card uses that id too.
+    static func driver(_ driver: String?, instanceID: String?, computerID: String, client: (any GoatCoreClientProtocol)?) -> String? {
+        guard let driver, ["acpregistry", "acp"].contains(driver.lowercased()) else { return driver }
+        guard let instanceID else { return nil }
+        return live(client)?.frames.threadList.mappedDriver(
+            forInstanceID: instanceID, environmentID: computerID, transportEnvironmentID: computerID
+        ) ?? instanceID
+    }
+
     /// From the live thread list, so without a request.
     static func listed(threadID: String, computerID: String?, client: any GoatCoreClientProtocol) async -> ThreadAIProvider? {
         guard let live = await LiveGoatCoreClient.resolveLiveClient(from: client) else { return nil }
