@@ -29,6 +29,9 @@
 ### 1. First cards request
 - Without a hello on this socket, the cards request is held. All other subscriptions go out at once.
 - The hello releases it, with the page and cursor that fit the capabilities. Each socket releases once.
+- **Android, connection setup:** the hold starts before the new socket can be used and lasts for the whole setup, also when the hello comes
+  during it. A held request that goes out and a hub change take turns, so the last request names the current hub. A refresh leaves a held
+  request alone.
 - After 10 s without a hello the plain request goes out, and a later hello upgrades it with the existing code. The host gives its hello the same
   10 s (`MESH_HELLO_WAIT_SECS`) and closes the connection when it cannot send it. The two clocks do not start together, so a very slow
   connection can still get the large answer first. The saved list stays on screen meanwhile.
@@ -66,7 +69,8 @@
   `local_ui_only`, as the host does. There is no import screen on the phone.
 - **Action:** "Move to project…" in the thread row menu, next to "Move under thread…". It shows only when the connected host announced the
   capability and this phone may operate there, and not for bots, subagents, side chats and archived threads. The sheet lists "No project" and the live projects of the
-  thread's machine, with search. A running thread or one in a worktree gets the reason in place of the list. Texts follow #7366 in English and Korean.
+  thread's machine, with search. A running thread or one in a worktree gets the reason in place of the list. Running is read from the card itself: an active run, open
+  questions, or the status queued, running or needs you. The card does not show subagents that outlive their turn, so there the host refuses. Texts follow #7366 in English and Korean.
 - **Refusals:** the host's message is shown and the sheet stays open. `remote_outdated` says that the computer needs a newer GOAT.
 - **Link rule:** one function per app takes exactly `codex://threads/<uuid>` and gives `codex-<uuid>` in lower case. Anything else of the scheme stays blocked.
   - Library parser of today: it blocks the scheme. The bridge asks the function before it drops a blocked link.
@@ -109,6 +113,35 @@ No change to `scripts/ratchets.json`. New Swift and Kotlin files stay under 350 
   too (`forgetSaved`). A filter in the library would change the frame path of both apps, so it is left out.
 - P2, accepted: the 10 s are described as what they are, a limit that makes the large answer unlikely.
 
+## Code review
+
+Independent, Opus 5.6 at high, code reading only.
+- `e62133491a`: PASS, 0 P0, 0 P1, 0 P2, 3 P3. All three fixed.
+- `54af42c9b4`: PASS, 0 P0, 0 P1, 1 P2, 3 P3. All four fixed. The P2 was a hub change during the setup of a connection on Android.
+- `230a1cca95` (merge of `goat2` at `9232afecb7` and those fixes): PASS, 0 P0, 0 P1, 0 P2, 3 P3. One is fixed in `5f55946775`, which no reviewer has read.
+
+Two P3 stay open. Both are races on Android that `goat2` has too: a hub change in the middle of a pull to refresh, or of the refresh after a late
+hello, can leave the older `includeRemote` in place until the next refresh or reconnect. The fix is to work out `includeRemote` inside
+`replaceOpenRequest` and to use it for those two refreshes.
+
 ## Verification proofs
 
-Not run yet.
+- Rust, on `230a1cca95`: `cargo test` for `goat2-client-core`, `goat2-client-markdown`, `goat2-client-ffi` and `goat2-host-ws`, 2,452 passed, 0 failed.
+- iOS, on `230a1cca95` (no iOS file changed since): the 15 test classes this branch touches, 125 tests, 0 failed.
+- iOS, the 26 Build19, Build23Storage and Build28 classes on `54af42c9b4`: 242 tests, 3 fail. The same three fail on the merge base `696a6fb18c` with
+  the same number of failed assertions: two in `Build19HapticsOverridesDriversTests`, one in `Build28ChipStripTests`.
+- Android: the whole unit test suite on `5f55946775`, 5,728 tests, 1 failed, 25 skipped. `Wave12FGoatBotFullTest.b2_dayLabelUsesLocaleUsAndUtc` also
+  fails on the merge base `696a6fb18c`: JDK 21 writes a narrow space before AM.
+- Android, new tests of the connection setup: each fails with the old rule put back.
+- Android, the app builds against the real library (`assembleDevCutoverDebug`, arm64).
+- `check:ratchets` with no ceiling raised, `check:regex-linear`, `check:parity` and `cargo fmt --check` pass.
+- Pictures of the move sheet in Light and Dark, English and Korean, rendered headless on both platforms. They showed a check mark outside the
+  margin on iOS, which is fixed.
+
+NOT RUN:
+- NOT RUN: a phone paired to a live host. The app was installed on the emulator and the scratch host was up, then a person paused the device before
+  the pairing was confirmed. So the first request after a real hello, and its size, were not measured.
+- NOT RUN: a move against a host built with #7366, and a first answer from a host built with #7365.
+- NOT RUN: the whole iOS suite on the final commit.
+- NOT RUN: trial merges with #7365 and #7366 after the last merge of `goat2`. Before it, both conflicted with `goat2` itself in generated contract files.
+- NOT RUN: hosted CI jobs with a `ci:*` label.
