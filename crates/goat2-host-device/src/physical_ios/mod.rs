@@ -90,6 +90,7 @@ pub(crate) fn native_rust_ios_selected(
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
+use goat2_host_kit::locked::Locked as _;
 use std::{
     collections::HashMap,
     sync::{
@@ -813,17 +814,11 @@ impl PhysicalIosService {
         }
     }
     fn lock(&self, id: &str) -> Arc<Mutex<()>> {
-        self.locks
-            .lock()
-            .unwrap()
-            .entry(id.into())
-            .or_default()
-            .clone()
+        self.locks.locked().entry(id.into()).or_default().clone()
     }
     fn screenshot_lock(&self, id: &str) -> Arc<Mutex<()>> {
         self.screenshot_locks
-            .lock()
-            .unwrap()
+            .locked()
             .entry(id.into())
             .or_default()
             .clone()
@@ -851,15 +846,10 @@ impl PhysicalIosService {
         Ok(())
     }
     fn control_epoch(&self, id: &str) -> u64 {
-        self.control_epochs
-            .lock()
-            .unwrap()
-            .get(id)
-            .copied()
-            .unwrap_or(0)
+        self.control_epochs.locked().get(id).copied().unwrap_or(0)
     }
     fn bump_control_epoch(&self, id: &str) -> u64 {
-        let mut epochs = self.control_epochs.lock().unwrap();
+        let mut epochs = self.control_epochs.locked();
         let entry = epochs.entry(id.into()).or_insert(0);
         *entry = entry.wrapping_add(1);
         *entry
@@ -872,12 +862,11 @@ impl PhysicalIosService {
     }
     fn clear_active_live_touches_for_device(&self, id: &str) {
         self.active_live_touches
-            .lock()
-            .unwrap()
+            .locked()
             .retain(|(udid, _), _| udid != id);
     }
     fn clear_all_active_live_touches(&self) {
-        self.active_live_touches.lock().unwrap().clear();
+        self.active_live_touches.locked().clear();
     }
     pub(crate) fn revoke_sessions(&self) {
         self.revoke();
@@ -887,14 +876,14 @@ impl PhysicalIosService {
     }
     pub(crate) async fn revoke_agent_sessions_and_fence(&self) {
         let fenced: Vec<(String, u64)> = {
-            let mut leases = self.leases.lock().unwrap();
+            let mut leases = self.leases.locked();
             self.agent_revocation_epoch.fetch_add(1, Ordering::AcqRel);
             self.clear_all_active_live_touches();
             self.revoke();
             let mut ids = std::collections::BTreeSet::new();
-            ids.extend(self.policies.lock().unwrap().keys().cloned());
-            ids.extend(self.control_epochs.lock().unwrap().keys().cloned());
-            ids.extend(self.locks.lock().unwrap().keys().cloned());
+            ids.extend(self.policies.locked().keys().cloned());
+            ids.extend(self.control_epochs.locked().keys().cloned());
+            ids.extend(self.locks.locked().keys().cloned());
             ids.into_iter()
                 .map(|udid| {
                     let epoch = self.bump_control_epoch(&udid);
@@ -975,7 +964,7 @@ impl PhysicalIosService {
         let allowed: Vec<&String> = usb.iter().filter(|udid| decide(udid)).collect();
         let mut ended = Vec::new();
         {
-            let mut policies = self.policies.lock().unwrap();
+            let mut policies = self.policies.locked();
             for udid in allowed {
                 let policy = policies.entry(udid.clone()).or_insert(DevicePolicy {
                     allow_control: false,
@@ -1078,12 +1067,7 @@ impl PhysicalIosService {
         }
     }
     pub fn device_policy(&self, id: &str) -> DevicePolicy {
-        self.policies
-            .lock()
-            .unwrap()
-            .get(id)
-            .copied()
-            .unwrap_or_default()
+        self.policies.locked().get(id).copied().unwrap_or_default()
     }
     pub async fn list_devices(&self) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError> {
         let _activity = self.activity_gate.read().await;
@@ -1104,7 +1088,7 @@ impl PhysicalIosService {
         }
         self.apply_usb_control_default(&devices).await;
         self.ensure_running()?;
-        *self.last_list_activity.lock().unwrap() = Some(Instant::now());
+        *self.last_list_activity.locked() = Some(Instant::now());
         for d in &mut devices {
             let p = self.device_policy(&d.udid);
             d.paused = p.paused || self.backend.is_privacy_curtain_active(&d.udid);
@@ -1232,8 +1216,7 @@ impl PhysicalIosService {
         self.idle.record_activity_at(&id, Instant::now());
         let result = self.backend.observe(&id, opts).await?;
         self.observations
-            .lock()
-            .unwrap()
+            .locked()
             .insert(id.clone(), result.clone());
         self.idle.record_activity_at(&id, Instant::now());
         Ok(result)
@@ -1370,13 +1353,9 @@ impl PhysicalIosService {
     ) -> Result<ControlLockLease, PhysicalIosError> {
         let id = validate_udid(id)?;
         self.ensure(&id, true)?;
-        let mut leases = self.leases.lock().unwrap();
+        let mut leases = self.leases.locked();
         self.ensure_agent_not_revoked(owner, agent_epoch)?;
-        self.control_epochs
-            .lock()
-            .unwrap()
-            .entry(id.clone())
-            .or_insert(0);
+        self.control_epochs.locked().entry(id.clone()).or_insert(0);
         leases.acquire_at(&id, owner, ttl, Instant::now())
     }
     pub fn acquire_control_lock_at(
@@ -1388,12 +1367,8 @@ impl PhysicalIosService {
     ) -> Result<ControlLockLease, PhysicalIosError> {
         let id = validate_udid(id)?;
         self.ensure(&id, true)?;
-        let mut leases = self.leases.lock().unwrap();
-        self.control_epochs
-            .lock()
-            .unwrap()
-            .entry(id.clone())
-            .or_insert(0);
+        let mut leases = self.leases.locked();
+        self.control_epochs.locked().entry(id.clone()).or_insert(0);
         leases.acquire_at(&id, owner, ttl, now)
     }
     pub fn release_control_lock(
@@ -1412,10 +1387,7 @@ impl PhysicalIosService {
         now: Instant,
     ) -> Result<(), PhysicalIosError> {
         let id = validate_udid(id)?;
-        self.leases
-            .lock()
-            .unwrap()
-            .release_at(&id, owner, lease, now)
+        self.leases.locked().release_at(&id, owner, lease, now)
     }
     pub async fn execute_action(
         &self,
@@ -1522,7 +1494,7 @@ impl PhysicalIosService {
             });
         }
         self.ensure_for(&id, true, source)?;
-        self.leases.lock().unwrap().verify_holder_at(
+        self.leases.locked().verify_holder_at(
             &id,
             owner,
             request.control_lease_id.as_deref(),
@@ -1533,7 +1505,7 @@ impl PhysicalIosService {
         let blocked = |bundle: &str| source == InputSource::Agent && self.blocks_for_agents(bundle);
         let requested_orientation = request.orientation;
         let (mut command, orientation) = {
-            let observations = self.observations.lock().unwrap();
+            let observations = self.observations.locked();
             let obs = observations.get(&id);
             if let Some(expected) = request.expected_observation_id.as_ref()
                 && obs.is_none_or(|o| &o.observation_id != expected)
@@ -1567,7 +1539,7 @@ impl PhysicalIosService {
             });
         }
         self.ensure_for(&id, true, source)?;
-        self.leases.lock().unwrap().verify_holder_at(
+        self.leases.locked().verify_holder_at(
             &id,
             owner,
             request.control_lease_id.as_deref(),
@@ -1779,8 +1751,7 @@ impl PhysicalIosService {
         }
         self.ensure_for(&id, true, source)?;
         self.leases
-            .lock()
-            .unwrap()
+            .locked()
             .verify_holder_at(&id, owner, control_lease_id, now)?;
 
         let contact_id = event.contact_id();
@@ -1788,8 +1759,7 @@ impl PhysicalIosService {
             PhysicalLiveTouchEvent::TouchBegin { orientation, .. } => {
                 if let Some(existing) = self
                     .active_live_touches
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .get(&(id.clone(), contact_id))
                     && (existing.conn_id != conn_id || existing.owner != owner)
                 {
@@ -1798,8 +1768,7 @@ impl PhysicalIosService {
                 let effective_orientation = orientation
                     .or_else(|| {
                         self.observations
-                            .lock()
-                            .unwrap()
+                            .locked()
                             .get(&id)
                             .map(|o| o.geometry.orientation)
                     })
@@ -1825,8 +1794,7 @@ impl PhysicalIosService {
                 }
                 self.ensure_for(&id, true, source)?;
                 self.leases
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .verify_holder_at(&id, owner, control_lease_id, now)?;
                 if source == InputSource::Agent && fg.as_ref().is_some_and(|f| f.locked) {
                     self.clear_active_live_touches_for_device(&id);
@@ -1845,7 +1813,7 @@ impl PhysicalIosService {
                 }
                 // Cancel-safe: record the active contact BEFORE awaiting send_live_touch so a
                 // mid-await cancellation on revocation/disconnect still sees and cancels it.
-                self.active_live_touches.lock().unwrap().insert(
+                self.active_live_touches.locked().insert(
                     (id.clone(), contact_id),
                     ActiveLiveTouch {
                         source,
@@ -1860,7 +1828,7 @@ impl PhysicalIosService {
                     .send_live_touch_for(&id, event, start_epoch, effective_orientation, source)
                     .await
                 {
-                    let mut active = self.active_live_touches.lock().unwrap();
+                    let mut active = self.active_live_touches.locked();
                     if active
                         .get(&(id.clone(), contact_id))
                         .is_some_and(|e| e.conn_id == conn_id && e.control_epoch == start_epoch)
@@ -1876,8 +1844,7 @@ impl PhysicalIosService {
                 // O(1) policy + epoch + active-touch validation only: ZERO foreground_state()/AX calls.
                 let active = self
                     .active_live_touches
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .get(&(id.clone(), contact_id))
                     .cloned();
                 let Some(active) = active else {
@@ -1887,8 +1854,7 @@ impl PhysicalIosService {
                 };
                 if active.control_epoch != start_epoch {
                     self.active_live_touches
-                        .lock()
-                        .unwrap()
+                        .locked()
                         .remove(&(id.clone(), contact_id));
                     return Err(if self.device_policy(&id).paused {
                         PhysicalIosError::DevicePaused
@@ -1912,8 +1878,7 @@ impl PhysicalIosService {
                 // cancellation still leaves the contact tracked for WS-exit TouchCancel + release_hid.
                 let active = self
                     .active_live_touches
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .get(&(id.clone(), contact_id))
                     .cloned();
                 let Some(active) = active else {
@@ -1923,8 +1888,7 @@ impl PhysicalIosService {
                 };
                 if active.control_epoch != start_epoch {
                     self.active_live_touches
-                        .lock()
-                        .unwrap()
+                        .locked()
                         .remove(&(id.clone(), contact_id));
                     return Err(if self.device_policy(&id).paused {
                         PhysicalIosError::DevicePaused
@@ -1940,7 +1904,7 @@ impl PhysicalIosService {
                     .send_live_touch_for(&id, event, start_epoch, effective_orientation, source)
                     .await?;
                 {
-                    let mut touches = self.active_live_touches.lock().unwrap();
+                    let mut touches = self.active_live_touches.locked();
                     if touches
                         .get(&(id.clone(), contact_id))
                         .is_some_and(|e| e.conn_id == conn_id && e.control_epoch == start_epoch)
@@ -1956,8 +1920,7 @@ impl PhysicalIosService {
                 // Cancel-safe: remove ONLY AFTER send_live_touch completes.
                 let active = self
                     .active_live_touches
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .get(&(id.clone(), contact_id))
                     .cloned();
                 let Some(active) = active else {
@@ -1967,8 +1930,7 @@ impl PhysicalIosService {
                 };
                 if active.control_epoch != start_epoch {
                     self.active_live_touches
-                        .lock()
-                        .unwrap()
+                        .locked()
                         .remove(&(id.clone(), contact_id));
                     return Err(if self.device_policy(&id).paused {
                         PhysicalIosError::DevicePaused
@@ -1983,7 +1945,7 @@ impl PhysicalIosService {
                     .send_live_touch_for(&id, event, start_epoch, active.orientation, source)
                     .await?;
                 {
-                    let mut touches = self.active_live_touches.lock().unwrap();
+                    let mut touches = self.active_live_touches.locked();
                     if touches
                         .get(&(id.clone(), contact_id))
                         .is_some_and(|e| e.conn_id == conn_id && e.control_epoch == start_epoch)
@@ -2008,7 +1970,7 @@ impl PhysicalIosService {
         let lock = self.lock(&id);
         let _guard = lock.lock().await;
         let to_cancel: Vec<_> = {
-            let mut active = self.active_live_touches.lock().unwrap();
+            let mut active = self.active_live_touches.locked();
             let keys: Vec<(String, u8)> = active
                 .iter()
                 .filter(|((udid, _), entry)| udid == &id && entry.conn_id == conn_id)
@@ -2099,14 +2061,14 @@ impl PhysicalIosService {
         let id = validate_udid(id)?;
         // Flip policy and revoke open sessions immediately before awaiting the per-device lock.
         {
-            let mut policies = self.policies.lock().unwrap();
+            let mut policies = self.policies.locked();
             let policy = policies.entry(id.clone()).or_default();
             policy.paused = true;
             policy.pauses += 1;
         }
         let epoch = self.bump_control_epoch(&id);
         self.clear_active_live_touches_for_device(&id);
-        self.leases.lock().unwrap().revoke_udid(&id);
+        self.leases.locked().revoke_udid(&id);
         self.revoke_device(&id);
         let _activity = self.activity_gate.read().await;
         self.ensure_running()?;
@@ -2138,7 +2100,7 @@ impl PhysicalIosService {
         let Ok(id) = validate_udid(id) else {
             return 0;
         };
-        let policies = self.policies.lock().unwrap();
+        let policies = self.policies.locked();
         policies.get(&id).map_or(0, |policy| policy.pauses)
     }
     /// Resumes the device unless it was paused again after `pauses` was read. That pause stays.
@@ -2157,7 +2119,7 @@ impl PhysicalIosService {
         }
         self.backend.resume_device(&id).await?;
         let paused_again = {
-            let mut policies = self.policies.lock().unwrap();
+            let mut policies = self.policies.locked();
             let policy = policies.entry(id.clone()).or_default();
             policy.paused = policy.pauses != pauses;
             policy.paused
@@ -2175,14 +2137,14 @@ impl PhysicalIosService {
         let id = validate_udid(id)?;
         let epoch = if !enabled {
             // A person's choice: the USB default never changes it again (auto_usb off).
-            let mut policies = self.policies.lock().unwrap();
+            let mut policies = self.policies.locked();
             let policy = policies.entry(id.clone()).or_default();
             policy.allow_control = false;
             policy.auto_usb = false;
             drop(policies);
             let epoch = self.bump_control_epoch(&id);
             self.clear_active_live_touches_for_device(&id);
-            self.leases.lock().unwrap().revoke_udid(&id);
+            self.leases.locked().revoke_udid(&id);
             self.revoke_device(&id);
             Some(epoch)
         } else {
@@ -2197,7 +2159,7 @@ impl PhysicalIosService {
         let lock = self.lock(&id);
         let _guard = lock.lock().await;
         {
-            let mut policies = self.policies.lock().unwrap();
+            let mut policies = self.policies.locked();
             let policy = policies.entry(id.clone()).or_default();
             policy.allow_control = enabled;
             policy.auto_usb = false;
@@ -2304,7 +2266,7 @@ impl PhysicalIosService {
     ) -> IdleStepReport {
         let list_idle_due = || {
             !self.has_device_activity.load(Ordering::Acquire)
-                && self.last_list_activity.lock().unwrap().is_some_and(|last| {
+                && self.last_list_activity.locked().is_some_and(|last| {
                     now.saturating_duration_since(last) >= self.list_idle_close_after
                 })
         };
@@ -2325,20 +2287,20 @@ impl PhysicalIosService {
                 .await;
             if report.stopped_sidecar {
                 self.has_device_activity.store(false, Ordering::Release);
-                *self.last_list_activity.lock().unwrap() = None;
+                *self.last_list_activity.locked() = None;
                 return report;
             }
             if report.slept.is_empty()
                 && report.closed_tunnels.is_empty()
                 && !self.has_device_activity.load(Ordering::Acquire)
             {
-                let last_list = *self.last_list_activity.lock().unwrap();
+                let last_list = *self.last_list_activity.locked();
                 if last_list.is_some_and(|last| {
                     now.saturating_duration_since(last) >= self.list_idle_close_after
                 }) && self.backend.stop_sidecar().await.is_ok()
                 {
                     report.stopped_sidecar = true;
-                    let mut activity = self.last_list_activity.lock().unwrap();
+                    let mut activity = self.last_list_activity.locked();
                     if *activity == last_list {
                         *activity = None;
                     }
@@ -2370,7 +2332,7 @@ impl PhysicalIosService {
         self.clear_all_active_live_touches();
         self.backend.seal_shutdown();
         self.revoke();
-        *self.last_list_activity.lock().unwrap() = None;
+        *self.last_list_activity.locked() = None;
         let timeout = self
             .idle
             .stop_media_timeout()

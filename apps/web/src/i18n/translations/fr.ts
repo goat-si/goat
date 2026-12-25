@@ -4,6 +4,9 @@ import ns_agents from "./fr/agents.json";
 import ns_alertBurst from "./fr/alertBurst.json";
 import ns_app from "./fr/app.json";
 import ns_appError from "./fr/appError.json";
+import ns_artifactAi from "./fr/artifactAi.json";
+import ns_artifactOffline from "./fr/artifactOffline.json";
+import ns_artifactShare from "./fr/artifactShare.json";
 import ns_artifacts from "./fr/artifacts.json";
 import ns_authGate from "./fr/authGate.json";
 import ns_automations from "./fr/automations.json";
@@ -195,6 +198,9 @@ const catalog = {
   ...ns_alertBurst,
   ...ns_app,
   ...ns_appError,
+  ...ns_artifactAi,
+  ...ns_artifactOffline,
+  ...ns_artifactShare,
   ...ns_artifacts,
   ...ns_authGate,
   ...ns_automations,

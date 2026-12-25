@@ -528,3 +528,43 @@ async fn writes_and_lease_changes_take_turns_on_the_pane_write_gate() {
     echoed(&mut sub.events, b"fourth").await;
     assert!(!core.log().iter().any(|line| line.ends_with("third")));
 }
+
+#[tokio::test]
+async fn activity_reads_ports_from_the_system_and_resumes_from_the_output() {
+    let (core, service, _clock, addr) = build_service_with_pane().await;
+    let mut info = service.list("thr_lease_1").await.unwrap().remove(0);
+    assert_eq!(info.address, addr);
+    info.pid = Some(std::process::id());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let mut found = service.activity(std::slice::from_ref(&info)).await;
+    let first = found.remove(&addr).unwrap();
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        assert!(first.ports.unwrap().contains(&port));
+    }
+    assert_eq!(first.resume_announced, None, "nobody followed the output");
+
+    let mut sub = service.subscribe(&addr, None, 4096, 80, 24).await.unwrap();
+    let mac = "0".repeat(64);
+    core.emit(
+        &addr,
+        format!("\x1b]7577;pid=1:time=1:argv=YQ==:mac={mac}\x07").as_bytes(),
+    );
+    while !matches!(
+        next_event(&mut sub.events).await,
+        TerminalEvent::Output { .. }
+    ) {}
+    let found = service.activity(std::slice::from_ref(&info)).await;
+    assert_eq!(found[&addr].resume_announced, Some(true));
+
+    info.live = false;
+    let found = service.activity(std::slice::from_ref(&info)).await;
+    let ended = TerminalActivity {
+        ports: Some(vec![]),
+        resume_announced: Some(false),
+    };
+    assert_eq!(found[&addr], ended);
+    info.is_mirror = true;
+    assert!(service.activity(&[info]).await.is_empty());
+}

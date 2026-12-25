@@ -1329,44 +1329,170 @@ pub(crate) async fn rebind_during_prune(owner: &Host) {
     );
 }
 
-/// A whole pass of an idle leader sends no heartbeat of its own. Each one a voter answers shows in
-/// the leader's metrics, and the regular ones come only every 3 s.
+/// [Route] that counts the requests this host writes to each peer. The line starts with the 48 byte preface of an
+/// automatic cluster, then every request is its length and its body (goat2_control::wire).
+struct CountedRoute {
+    route: Route,
+    sent: Arc<std::sync::Mutex<BTreeMap<u64, u64>>>,
+}
+
+impl crate::control_plane::RaftDialer for CountedRoute {
+    fn dial(&self, target: u64, addr: &str) -> crate::control_plane::RaftDialFuture {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dialed = self.route.dial(target, addr);
+        let sent = self.sent.clone();
+        Box::pin(async move {
+            let (mut answers, mut peer) = tokio::io::split(dialed.await?);
+            let (near, far) = tokio::io::duplex(256 * 1024);
+            let (mut requests, mut host) = tokio::io::split(far);
+            tokio::spawn(async move {
+                let forward = async {
+                    let mut preface = [0; 48];
+                    requests.read_exact(&mut preface).await?;
+                    peer.write_all(&preface).await?;
+                    loop {
+                        let len = requests.read_u32().await?;
+                        let mut body = vec![0; len as usize];
+                        requests.read_exact(&mut body).await?;
+                        // Before the peer has it, so whoever sees the answer sees the count too.
+                        *sent.lock().unwrap().entry(target).or_default() += 1;
+                        peer.write_u32(len).await?;
+                        peer.write_all(&body).await?;
+                    }
+                };
+                let _: std::io::Result<()> = forward.await;
+                let _ = peer.shutdown().await;
+            });
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut answers, &mut host).await;
+                let _ = host.shutdown().await;
+            });
+            Ok(Box::pin(near) as crate::control_plane::BoxedRaftStream)
+        })
+    }
+}
+
+/// A whole pass of an idle leader sends no heartbeat of its own. During a measurement the regular heartbeats are off,
+/// what else writes on a clock of its own (the lease keeper, proactive) is held or off, and nothing is left to
+/// replicate. The leader then sends its peers what this test asks for and what a pass adds. A machine that stalls for
+/// longer than the leader's quorum or a request may take ends the measurement, and a new one starts: no assertion
+/// depends on the time.
 pub(crate) async fn idle_passes_send_no_heartbeats(hosts: &BTreeMap<String, Host>) {
     let (_locks, _peers) = full_mesh_voters_default(hosts).await;
     let owner = &hosts["first"];
+    owner
+        .settings_store()
+        .update(|s| s.proactive_bot.enabled = false)
+        .unwrap();
     let n = node(owner).unwrap();
-    let acks = async || {
-        // The core publishes an answer right after it hands it on.
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        let metrics = n.raft().wait(None).metrics(|_| true, "acks").await.unwrap();
-        (metrics.heartbeat.unwrap(), metrics.last_log_index)
+    let sent = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+    owner.control_plane().attach_transport(
+        Arc::new(CountedRoute {
+            route: Route {
+                sender: "first".into(),
+                remotes: hosts
+                    .values()
+                    .map(|h| Arc::downgrade(&h.control_plane()))
+                    .collect(),
+            },
+            sent: sent.clone(),
+        }),
+        None,
+    );
+    let followers = ["second", "third"].map(|name| node(&hosts[name]).unwrap());
+    for follower in &followers {
+        follower.raft().runtime_config().elect(false);
+    }
+    let last_log = async || {
+        let metrics = n.raft().wait(None).metrics(|_| true, "log").await.unwrap();
+        metrics.last_log_index
+    };
+    // Asks for one heartbeat and waits until both followers answered it and have the whole log. It keeps the leader's
+    // quorum fresh, and what was asked for before it has gone out by then. The requests sent so far, or None when an
+    // answer was lost.
+    let heartbeat = async || {
+        let asked = openraft::Instant::now();
+        n.raft().trigger().heartbeat().await.unwrap();
+        let wait = n.raft().wait(Some(Duration::from_secs(5)));
+        let answered = wait.metrics(
+            |m| {
+                followers.iter().all(|f| {
+                    let at = m.heartbeat.as_ref().and_then(|a| a.get(&f.id()));
+                    let log = m.replication.as_ref().and_then(|r| r.get(&f.id()));
+                    at.cloned().flatten().is_some_and(|at| *at >= asked)
+                        && log.cloned().flatten().map(|l| l.index()) >= m.last_log_index
+                })
+            },
+            "both followers answer",
+        );
+        answered.await.ok()?;
+        Some(sent.lock().unwrap().clone())
     };
     let mut previous = None;
-    // The first passes may still write.
-    tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            let (_, before) = acks().await;
-            if super::tick(owner, &mut previous).await.is_ok() && acks().await.1 == before {
-                break;
+    let mut whole_passes = 0;
+    let mut measurements = 0;
+    let measured = async {
+        'measure: while whole_passes < 10 {
+            measurements += 1;
+            n.raft().runtime_config().heartbeat(true);
+            // The first passes may still write.
+            loop {
+                let before = last_log().await;
+                if super::tick(owner, &mut previous).await.is_ok() && last_log().await == before {
+                    break;
+                }
+            }
+            let _keeper = owner.bot_services().pool_join.lock().await;
+            n.raft().runtime_config().heartbeat(false);
+            // Every commit is told to each follower once. Without heartbeats a follower learns of this one that way
+            // only, so when both applied it no such message is still to come.
+            let write = goat2_control::state::Command::DesiredSet {
+                key: format!("test-last-write-{measurements}"),
+                spec_json: "{}".into(),
+                expected: None,
+            };
+            let Ok((written, _)) = n.propose(write).await else {
+                continue 'measure;
+            };
+            for follower in &followers {
+                let raft = follower.raft();
+                let wait = raft.wait(Some(Duration::from_secs(5)));
+                let applied = wait.applied_index_at_least(Some(written), "the last write");
+                if applied.await.is_err() {
+                    continue 'measure;
+                }
+            }
+            let Some(mut expected) = heartbeat().await else {
+                continue 'measure;
+            };
+            assert_eq!(expected.len(), 2, "both lines are counted: {expected:?}");
+            while whole_passes < 10 {
+                let passed = super::tick(owner, &mut previous).await;
+                // A pass that outlived the quorum stopped early or failed for that reason.
+                let view = n.metrics_view();
+                if !(view.leading && view.quorum_fresh) {
+                    continue 'measure;
+                }
+                passed.unwrap();
+                assert_eq!(
+                    last_log().await,
+                    Some(written),
+                    "an idle pass writes nothing"
+                );
+                let Some(requests) = heartbeat().await else {
+                    continue 'measure;
+                };
+                expected.values_mut().for_each(|count| *count += 1);
+                assert_eq!(
+                    requests, expected,
+                    "a pass sent its peers something of its own"
+                );
+                whole_passes += 1;
             }
         }
-    })
-    .await
-    .expect("the Hub settles");
-    let mut answered = 0;
-    let began = tokio::time::Instant::now();
-    for _ in 0..10 {
-        assert!(n.metrics_view().leading && n.metrics_view().quorum_fresh);
-        let before = acks().await;
-        super::tick(owner, &mut previous).await.unwrap();
-        let after = acks().await;
-        assert_eq!(after.1, before.1, "an idle pass writes nothing");
-        answered += u64::from(after.0 != before.0);
-    }
-    let regular = began.elapsed().as_secs() / 3 + 1;
-    println!("HUB_PASSES_WITH_A_HEARTBEAT {answered} of 10, {regular} regular");
-    assert!(
-        answered <= regular,
-        "{answered} passes sent one, {regular} were due"
-    );
+    };
+    tokio::time::timeout(Duration::from_secs(180), measured)
+        .await
+        .expect("ten whole idle passes");
+    println!("HUB_PASSES_WITHOUT_A_HEARTBEAT 10, measurements {measurements}");
 }

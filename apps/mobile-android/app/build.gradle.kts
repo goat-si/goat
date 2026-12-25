@@ -217,6 +217,7 @@ val wave21RequiredUniFfiExports = listOf(
     "func_approval_phone_bind_session_v1_transcript",
     "func_approval_temp_web_grant_v1_transcript",
     "func_classify_approval_qr_payload",
+    "func_composer_rank_slash_menu",
     "func_composer_rank_trigger_candidates",
     "func_composer_score_trigger_fields",
     "func_composer_serialize_app_link",

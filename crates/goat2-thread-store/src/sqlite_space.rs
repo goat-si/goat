@@ -14,6 +14,9 @@ use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode};
 
+mod fts_heal;
+pub use fts_heal::{FtsCheck, FtsHealth, heal_fts, is_damage};
+
 /// Default maximum combined SQLite main + WAL size (`32 GiB`) permitted before a destructive or
 /// full-rewrite schema migration/rebuild runs. Above or equal to this threshold, preflight fails
 /// closed so startup does not OOM or exhaust disk space rewriting a giant database.
@@ -461,15 +464,35 @@ pub fn compact_deleted(path: &Path, free: u64) -> rusqlite::Result<Compacted> {
     }
 }
 
-/// Copies src onto dst. On macOS this tries an APFS clone first.
-pub fn clone_or_copy(src: &Path, dst: &Path) -> io::Result<BackupMethod> {
+/// Copies src to dst, which must not exist, readable by this user alone. On macOS this tries an APFS clone first. A byte
+/// copy goes in pieces of [crate::fsutil::COPY_PIECE_BYTES] and asks `keep_going` before each one. When it says no, the
+/// error is [io::ErrorKind::Interrupted]. A failed or stopped copy leaves no dst behind.
+pub fn clone_or_copy(
+    src: &Path,
+    dst: &Path,
+    keep_going: impl FnMut() -> bool,
+) -> io::Result<BackupMethod> {
     #[cfg(target_os = "macos")]
     {
         if clone_file(src, dst).is_ok() {
             return Ok(BackupMethod::Clone);
         }
     }
-    std::fs::copy(src, dst)?;
+    let mut from = std::fs::File::open(src)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut to = options.open(dst)?;
+    let copied = crate::fsutil::copy_in_pieces(&mut from, &mut to, keep_going);
+    drop(to);
+    if let Err(why) = copied {
+        let _ = std::fs::remove_file(dst);
+        return Err(why);
+    }
     Ok(BackupMethod::Copy)
 }
 
@@ -705,13 +728,31 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_stopped_database_copy_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("a.sqlite"), dir.path().join("a.bak"));
+        std::fs::write(&src, vec![7u8; 9 * 1024 * 1024]).unwrap();
+        let mut pieces = 0;
+        let stopped = clone_or_copy(&src, &dst, || {
+            pieces += 1;
+            pieces < 3
+        });
+        assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(pieces, 3, "asked before each 4 MiB piece");
+        assert!(!dst.exists());
+        clone_or_copy(&src, &dst, || true).unwrap();
+        assert!(std::fs::read(&src).unwrap() == std::fs::read(&dst).unwrap());
+    }
+
     #[test]
     fn clone_or_copy_on_this_host_matches_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src.bin");
         let dst = dir.path().join("dst.bin");
         std::fs::write(&src, b"sqlite-bytes").unwrap();
-        let method = clone_or_copy(&src, &dst).unwrap();
+        let method = clone_or_copy(&src, &dst, || true).unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), b"sqlite-bytes");
         #[cfg(not(target_os = "macos"))]
         assert_eq!(method, BackupMethod::Copy);

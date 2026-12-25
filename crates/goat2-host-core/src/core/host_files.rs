@@ -2,6 +2,7 @@
 //! once as `Inner.files` (PART_HOT W4 A5).
 
 use super::*;
+use goat2_host_gateway::gateway::artifact_shares::ArtifactShares;
 use goat2_host_kit::archive_teardown::ArchiveTeardownScheduler as ArchiveTeardown;
 
 /// Files state, held once as `Inner.files` (PART_HOT W4 A5). The fields and their one lock
@@ -14,6 +15,8 @@ pub struct FilesState {
     /// Rendered artifact frames and their storage bridge (GOAT Artifacts P1-C), while the store is
     /// open.
     artifact_render: Option<Arc<goat2_host_assets::artifact_render::ArtifactRenderService>>,
+    /// Links to this machine's artifacts, once the gateway is up ([crate::gateway::production]).
+    artifact_shares: OnceLock<Arc<ArtifactShares>>,
     /// Committed artifact changes for `subscribe_artifacts` (GOAT Artifacts P1-B).
     artifact_updates: tokio::sync::broadcast::Sender<crate::api::ArtifactUpdate>,
     /// Serializes each artifact write with its publication, so subscribers see changes in commit
@@ -54,6 +57,7 @@ impl FilesState {
                 )
             }),
             artifacts,
+            artifact_shares: OnceLock::new(),
             artifact_updates: tokio::sync::broadcast::channel(crate::artifacts::UPDATES_CAPACITY).0,
             artifact_write_order: std::sync::Mutex::new(()),
             terminals,
@@ -75,6 +79,14 @@ impl FilesState {
         &self,
     ) -> &Option<Arc<goat2_host_assets::artifact_render::ArtifactRenderService>> {
         &self.artifact_render
+    }
+
+    pub(crate) fn artifact_shares(&self) -> Option<&Arc<ArtifactShares>> {
+        self.artifact_shares.get()
+    }
+
+    pub(crate) fn set_artifact_shares(&self, shares: Arc<ArtifactShares>) {
+        let _ = self.artifact_shares.set(shares);
     }
 
     /// Committed artifact changes for `subscribe_artifacts`.

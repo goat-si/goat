@@ -5,8 +5,11 @@ import {
   extractRecentTurns,
   formatSiblingSummary,
   keyOf,
+  machineOf,
+  mayQuoteChat,
   MAX_SIBLING_THREADS,
   sortedWorkspaceCards,
+  spokenTitle,
   truncateText,
   wrapUntrustedWorkspaceContext,
   type LiveVoicePendingToolConfirmation,
@@ -41,7 +44,7 @@ export function liveVoiceByokTools(mode: LiveVoiceMode, hostBound = false): read
   const commonRead: LiveVoiceByokToolDefinition = {
     type: "function",
     name: "list_active_threads",
-    description: "List active and recent GOAT 2 workspace threads with titles, status, branch, and short excerpt.",
+    description: "List active and recent GOAT 2 workspace threads with titles, status, branch, and a short excerpt of those open here.",
     parameters: {
       type: "object",
       properties: {
@@ -173,7 +176,7 @@ export function evaluateLiveVoiceToolCall(
     return {
       kind: "output",
       output: wrapUntrustedWorkspaceContext(
-        formatSiblingSummary(cards, source.activeThreadId),
+        formatSiblingSummary(source.client, cards, source.activeThreadId),
         MAX_TOOL_OUTPUT_CHARS,
       ),
       card: {
@@ -204,12 +207,13 @@ export function evaluateLiveVoiceToolCall(
     }
     const recent = extractRecentTurns(source.client, targetId);
     const body = [
-      `Thread: id=${truncateText(keyOf(card), 160)} title="${truncateText(card.title || card.id, 80)}" status=${card.status}`,
-      card.latestAnswerExcerpt ? `Latest excerpt: ${truncateText(card.latestAnswerExcerpt, 240)}` : null,
-      recent.length > 0 ? `Recent turns:\n${recent.map((t) => `${t.role}: ${t.text}`).join("\n")}` : "Recent turns: (not loaded in view)",
-    ]
-      .filter(Boolean)
-      .join("\n");
+      `Thread: id=${truncateText(keyOf(card), 160)} ${spokenTitle(card, 80)} status=${card.status}`,
+      recent.length > 0
+        ? `Recent turns:\n${recent.map((t) => `${t.role}: ${t.text}`).join("\n")}`
+        : mayQuoteChat(card)
+          ? "Recent turns: (not loaded in view)"
+          : `Its messages stay on ${machineOf(card)} and are not shared with this call.`,
+    ].join("\n");
     const title = truncateText(card.title || card.id, 64);
     return {
       kind: "output",

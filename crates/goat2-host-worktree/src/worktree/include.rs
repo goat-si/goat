@@ -7,7 +7,7 @@
 //! rebuilds those. Limits: 10 MB a file, 100 MB in total, 256 patterns; anything over is skipped and
 //! written to the preparation log.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
@@ -387,8 +387,18 @@ pub async fn copy_worktree_include(
     source_root: &Path,
     worktree: &Path,
 ) -> Result<Option<IncludeReport>, GitCommandError> {
+    copy_worktree_include_holding(git, source_root, worktree, None).await
+}
+
+/// [copy_worktree_include] whose copy keeps `hold` until it ends.
+pub(super) async fn copy_worktree_include_holding(
+    git: &Git,
+    source_root: &Path,
+    worktree: &Path,
+    hold: Option<super::blocking::Hold>,
+) -> Result<Option<IncludeReport>, GitCommandError> {
     let build_outputs = super::symlinks::load_effective_build_outputs(source_root, worktree);
-    copy_worktree_include_with_build_outputs(git, source_root, worktree, &build_outputs.paths).await
+    copy_listed(git, source_root, worktree, &build_outputs.paths, hold).await
 }
 
 /// Copies the files `.worktreeinclude` lists while also excluding any configured `buildOutputs`
@@ -398,6 +408,16 @@ pub async fn copy_worktree_include_with_build_outputs(
     source_root: &Path,
     worktree: &Path,
     extra_build_outputs: &[String],
+) -> Result<Option<IncludeReport>, GitCommandError> {
+    copy_listed(git, source_root, worktree, extra_build_outputs, None).await
+}
+
+async fn copy_listed(
+    git: &Git,
+    source_root: &Path,
+    worktree: &Path,
+    extra_build_outputs: &[String],
+    hold: Option<super::blocking::Hold>,
 ) -> Result<Option<IncludeReport>, GitCommandError> {
     let Some((patterns, extra)) = read_patterns(source_root) else {
         return Ok(None);
@@ -454,62 +474,115 @@ pub async fn copy_worktree_include_with_build_outputs(
         )
         .await?;
     complete("worktree.include", source_root, &ignored)?;
-    let ignored: std::collections::HashSet<&str> = ignored
+    let ignored = ignored
         .stdout
         .split('\0')
         .filter(|p| !p.is_empty())
+        .map(str::to_string)
         .collect();
-    // Both roots are opened once and held: every copy starts from these handles.
-    #[cfg(unix)]
-    let roots = fd::open_roots(source_root, worktree);
-    for relative in candidates {
-        if !ignored.contains(relative.as_str()) {
-            report.skipped.push((
-                relative,
-                "it is not ignored by git (commit it instead)".into(),
-            ));
-            continue;
-        }
-        if let Some(folder) = in_refused_folder(&relative) {
-            report.skipped.push((
-                relative,
-                format!("{folder}/ is build output; the setup script recreates it"),
-            ));
-            continue;
-        }
-        if let Some(output) =
-            super::symlinks::matches_configured_build_output(&relative, &configured_outputs)
-        {
-            report.skipped.push((
-                relative,
-                format!("{output} is configured in buildOutputs; the setup script recreates it"),
-            ));
-            continue;
-        }
-        let budget = MAX_TOTAL_BYTES.saturating_sub(report.copied_bytes);
-        #[cfg(unix)]
-        let copied = match &roots {
-            Ok(roots) => fd::copy_one(roots, &relative, budget),
-            Err(e) => Err(Skip::Reason(format!(
-                "the folders could not be opened: {e}"
-            ))),
-        };
+    let listed = Listed {
+        source_root: source_root.to_path_buf(),
+        worktree: worktree.to_path_buf(),
+        candidates,
+        ignored,
+        configured_outputs,
+    };
+    super::blocking::bulk(move |stop| {
+        let _hold = hold;
+        listed.copy(report, stop)
+    })
+    .await
+    .map(Some)
+    .map_err(|e| {
+        GitCommandError::new(
+            "worktree.include",
+            worktree,
+            super::git::GitFailureReason::Spawn,
+            format!("the copy did not run: {e}"),
+        )
+    })
+}
+
+/// The files to copy, as git listed them.
+struct Listed {
+    source_root: PathBuf,
+    worktree: PathBuf,
+    candidates: Vec<String>,
+    ignored: std::collections::HashSet<String>,
+    configured_outputs: Vec<String>,
+}
+
+impl Listed {
+    /// Copies one file after the other until `stop` is set.
+    fn copy(self, mut report: IncludeReport, stop: &super::blocking::Stop) -> IncludeReport {
+        #[cfg(test)]
+        super::blocking::step_probe::hit("include copies", &self.worktree);
+        let Self {
+            source_root,
+            worktree,
+            candidates,
+            ignored,
+            configured_outputs,
+        } = self;
         #[cfg(not(unix))]
-        let copied: Result<u64, Skip> = {
-            let _ = (budget, worktree);
-            Err(Skip::Reason(
-                "copying listed files needs macOS or Linux for now".into(),
-            ))
-        };
-        match copied {
-            Ok(bytes) => {
-                report.copied_bytes += bytes;
-                report.copied.push(relative);
+        let _ = &source_root;
+        // Both roots are opened once and held: every copy starts from these handles.
+        #[cfg(unix)]
+        let roots = fd::open_roots(&source_root, &worktree);
+        for relative in candidates {
+            if stop.check().is_err() {
+                break;
             }
-            Err(Skip::Reason(why)) => report.skipped.push((relative, why)),
-            Err(Skip::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(Skip::Io(e)) => report.skipped.push((relative, format!("copy failed: {e}"))),
+            if !ignored.contains(relative.as_str()) {
+                report.skipped.push((
+                    relative,
+                    "it is not ignored by git (commit it instead)".into(),
+                ));
+                continue;
+            }
+            if let Some(folder) = in_refused_folder(&relative) {
+                report.skipped.push((
+                    relative,
+                    format!("{folder}/ is build output; the setup script recreates it"),
+                ));
+                continue;
+            }
+            if let Some(output) =
+                super::symlinks::matches_configured_build_output(&relative, &configured_outputs)
+            {
+                report.skipped.push((
+                    relative,
+                    format!(
+                        "{output} is configured in buildOutputs; the setup script recreates it"
+                    ),
+                ));
+                continue;
+            }
+            let budget = MAX_TOTAL_BYTES.saturating_sub(report.copied_bytes);
+            #[cfg(unix)]
+            let copied = match &roots {
+                Ok(roots) => fd::copy_one(roots, &relative, budget),
+                Err(e) => Err(Skip::Reason(format!(
+                    "the folders could not be opened: {e}"
+                ))),
+            };
+            #[cfg(not(unix))]
+            let copied: Result<u64, Skip> = {
+                let _ = (budget, &worktree);
+                Err(Skip::Reason(
+                    "copying listed files needs macOS or Linux for now".into(),
+                ))
+            };
+            match copied {
+                Ok(bytes) => {
+                    report.copied_bytes += bytes;
+                    report.copied.push(relative);
+                }
+                Err(Skip::Reason(why)) => report.skipped.push((relative, why)),
+                Err(Skip::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(Skip::Io(e)) => report.skipped.push((relative, format!("copy failed: {e}"))),
+            }
         }
+        report
     }
-    Ok(Some(report))
 }
