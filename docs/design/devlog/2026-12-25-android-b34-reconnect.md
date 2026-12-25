@@ -42,8 +42,5 @@ See the delivery report of the lane for the counts of the last run.
 
 ## Open
 
-1. `DirectSupervisorUniFfi.kt` belongs to another lane. Its `create` has to wrap the binding once the Rust side is there:
-   `SupervisorHandle.withConfig(nativeConfig).let { DirectLinkHealthUniFfi.attach(it, DirectNativeSupervisorFleetBinding(it)) }`.
-   Until then `LocalLinkHealth` runs, also with the new bindings.
-2. Reported by the Rust lane on 2026-12-25: its offer on managed sockets has `client-ping/1` now. Not checked here, its commit is not on origin.
-3. `report_link_observation` and `all_link_health` have no caller on Android and are not wrapped.
+The first two points (the adapter in `DirectSupervisorUniFfi.create`, `client-ping/1` on managed sockets) are done, see the
+[ship entry](./2026-12-26-android-beta34-ship.md). `report_link_observation` and `all_link_health` have no caller on Android and are not wrapped.
