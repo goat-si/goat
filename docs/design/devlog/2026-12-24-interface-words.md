@@ -49,7 +49,7 @@ The owner chose the words. `apps/web/src/i18n/koreanOneWord.test.ts` keeps them.
 
 | Thing | Word | Former words |
 |---|---|---|
-| a computer in the fleet | 기기 | 머신, and 컴퓨터 in the sidebar and the panel of a bot |
+| a computer in the fleet | 기기 | 머신, and 컴퓨터 in the sidebar and the panel of a bot and in the standby backup |
 | a real phone, beside a simulator | 실물 기기 | 실기기, 실제 기기, 실물 폰 |
 | a phone, tablet, simulator or emulator, its panel and its settings page | 모바일 기기 | 디바이스, 폰 · 디바이스, 기기 패널 |
 | a chat a person starts, and the tabs of a bot | 새 대화, 대화 | 새 스레드, 새 채팅, 채팅 |

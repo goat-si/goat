@@ -21,8 +21,8 @@ it("names a computer and a phone with one word each", () => {
   expect(TEXTS.filter(([, text]) => /머신|디바이스/.test(text.replaceAll("가상 머신", "")))).toEqual([]);
 });
 
-it("names a computer 기기 in the sidebar and the panel of a bot, and a real phone 실물 기기", () => {
-  expect(TEXTS.filter(([key, text]) => /^bot(Sidebar|Home|Pool)\./.test(key) && text.includes("컴퓨터"))).toEqual([]);
+it("names a computer 기기 around a bot and in its standby backup, and a real phone 실물 기기", () => {
+  expect(TEXTS.filter(([key, text]) => /^(bot(Sidebar|Home|Pool)|settings\.machines\.standby)\./.test(key) && text.includes("컴퓨터"))).toEqual([]);
   expect(TEXTS.filter(([, text]) => /실기기|실제 기기/.test(text))).toEqual([]);
 });
 

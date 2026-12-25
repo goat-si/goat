@@ -95,7 +95,7 @@
   "settings.bot.computers.machinesOther": "기기 {count}대, {online}대 온라인",
   "settings.bot.computers.manageChannels": "채널 관리",
   "settings.bot.computers.manageMachines": "기기 관리",
-  "settings.bot.computers.title": "컴퓨터와 채널",
+  "settings.bot.computers.title": "기기와 채널",
   "settings.bot.discard": "되돌리기",
   "settings.bot.economy.cache.12h": "12시간",
   "settings.bot.economy.cache.24h": "24시간",
