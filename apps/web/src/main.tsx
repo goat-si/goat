@@ -16,7 +16,7 @@ import { preloadStartContent } from "./app/startContent.ts";
 import { preloadStartTerminals } from "./terminal/deferredThreadTerminals.tsx";
 import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
-import { HostProvider, createHostFromLocation, useClient, type HostContextValue } from "./host/HostProvider.tsx";
+import { HostProvider, createHostFromLocation, loadHostFromLocation, useClient, type HostContextValue } from "./host/HostProvider.tsx";
 import { isHostedBrowserOrigin } from "./hosted/hostedRuntime.ts";
 import { preloadStartLanguage } from "./i18n/startLanguage.ts";
 import { isElectronRenderer } from "./electronEnv.ts";
@@ -122,14 +122,14 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
   // CSS scoping / portal fixture for e2e/v1fixture.spec.ts: its own chunk, never part of the production entry.
   void import("./surfaces.ts").then(({ loadV1Fixture }) => loadV1Fixture()).then((V1Fixture) => createRoot(rootEl).render(<V1Fixture />));
 } else {
-  // A real host (desktop, ?host=, hosted, or none) mounts in this task (mount awaits only its start route chunk); the
-  // fake host for ?fake= scenes and the prototype demo is a separate chunk (host/demoHost.ts) loaded first, and so is a
+  // A real host (desktop, ?host=, or none) mounts in this task (mount awaits only its start route chunk); the hosted
+  // origin's session and the fake host for ?fake= scenes and the prototype demo are chunks loaded first, and so is a
   // ?fake= scene's UI state (scenes.ts, SB-05): both load in parallel.
   const host = createHostFromLocation();
   // An empty ?fake= names no scene (as before SB-05), so it needs no scene chunk.
   if (host && !scene) mount(host, {});
   else void Promise.all([
-    host ?? import("./host/demoHost.ts").then(({ createDemoHost }) => createDemoHost(new URLSearchParams(location.search), scene)),
+    host ?? loadHostFromLocation(),
     !scene
       ? {}
       : import("./scenes.ts").then(
@@ -137,7 +137,7 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
           // A real host (desktop, ?host=, hosted) ignores ?fake= for its connection: a scene chunk that did not load only
           // costs the scene's layout, never the app. The fake host has nothing real to fall back to.
           (error: unknown) => {
-            if (host) return {};
+            if (host || isHostedBrowserOrigin()) return {};
             throw error;
           },
         ),

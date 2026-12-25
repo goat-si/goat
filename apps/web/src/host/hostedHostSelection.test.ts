@@ -1,0 +1,53 @@
+// @vitest-environment jsdom
+// The hosted origin's boot (#7115): the sign-in code leaves the address before anything loads, and the page gets its one
+// session controller, never the demo host.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const chunk = vi.hoisted(() => ({ load: vi.fn() }));
+vi.mock("../hosted/hostedChunks.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../hosted/hostedChunks.ts")>()),
+  loadHostedSessionClient: chunk.load,
+}));
+vi.mock("./demoHost.ts", () => { throw new Error("the hosted origin must not load the demo host"); });
+
+import { __resetHostedAuthStoreForTests, getHostedAuthSnapshot } from "../hosted/hostedAuth.ts";
+import { isHostedWeb, setHostedHttpSource } from "../hosted/hostedHttp.ts";
+import { createHostFromLocation, loadHostFromLocation } from "./HostProvider.tsx";
+
+const hosted = (hash = "") => ({ hostname: "app.trygoat.ai", pathname: "/", search: "", hash }) as unknown as Location;
+
+beforeEach(() => {
+  __resetHostedAuthStoreForTests();
+  chunk.load.mockReset().mockImplementation(() => import("../hosted/hostedSessionClient.ts"));
+});
+afterEach(() => { setHostedHttpSource(null); vi.restoreAllMocks(); });
+
+describe("a hosted origin's host", () => {
+  it("is loaded, not created in place", () => {
+    expect(createHostFromLocation(hosted())).toBeNull();
+    expect(chunk.load).not.toHaveBeenCalled();
+  });
+
+  it("scrubs the sign-in code in the same task, before the session chunk arrives", async () => {
+    let arrive!: () => void;
+    chunk.load.mockImplementation(async () => {
+      await new Promise<void>((resolve) => { arrive = resolve; });
+      return import("../hosted/hostedSessionClient.ts");
+    });
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    const pending = loadHostFromLocation(hosted("#web_auth=" + "a".repeat(43)));
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/");
+    // No marker from this tab: the code is refused at once, whatever loads later.
+    expect(getHostedAuthSnapshot().status).toBe("unauthenticated");
+    arrive();
+    const host = await pending;
+    expect(host.hostedSession?.getSnapshot().client).toBe(host.client);
+    expect(isHostedWeb()).toBe(true);
+    host.hostedSession?.dispose();
+  });
+
+  it("rejects when the session chunk does not load", async () => {
+    chunk.load.mockRejectedValue(new Error("chunk missing"));
+    await expect(loadHostFromLocation(hosted())).rejects.toThrow("chunk missing");
+  });
+});
