@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::parse::{Command, Direction, Unreadable, Word, parse};
-use super::paths::{fold, follow, in_process_folder, is_output_stream, plain_path, spellings};
+use super::paths::{file_names, fold, in_process_folder, is_output_stream, plain_path, spellings};
 use super::{ShellDecision, ShellFinding, ShellInvocation, ShellPolicy, ShellVerdict};
 use crate::unix_paths::is_same_or_ancestor_bytes;
 
@@ -269,9 +269,9 @@ impl<'a> Judge<'a> {
         if !program.fixed || program.text.is_empty() {
             return self.unresolved("the name of a program is only known when it runs");
         }
-        let real = self.linked_name(&program.text);
+        let real = self.linked_names(&program.text);
         let names: Vec<&str> = std::iter::once(program.text.as_str())
-            .chain(real.as_deref())
+            .chain(real.iter().map(String::as_str))
             .chain(other_names.iter().map(String::as_str))
             .collect();
         let mut wraps = false;
@@ -308,7 +308,7 @@ impl<'a> Judge<'a> {
                     continue;
                 }
                 self.program(text, &words[at + 1..], adds, builtins);
-                if let Some(real) = self.linked_name(text) {
+                for real in self.linked_names(text) {
                     self.program(&real, &words[at + 1..], adds, false);
                 }
                 // Some split one argument into a command, or join all of them into a script.
@@ -346,22 +346,27 @@ impl<'a> Judge<'a> {
         }
     }
 
-    /// The file a program's path really leads to, when it has another name.
-    fn linked_name(&mut self, program: &str) -> Option<String> {
+    /// The files a program's path leads to, one link after the other, that have another name. A multi-call file
+    /// says nothing by its own name, but the links to it do.
+    fn linked_names(&mut self, program: &str) -> Vec<String> {
         if !program.contains('/') {
-            return None;
+            return Vec::new();
         }
         let path = match self.cwd.and_then(Path::to_str) {
             _ if program.starts_with('/') => program.to_owned(),
             Some(cwd) if !self.moved => format!("{cwd}/{program}"),
-            _ => return None,
+            _ => return Vec::new(),
         };
-        let Some(real) = follow(&path) else {
+        let Some(mut files) = file_names(&path) else {
             self.unresolved(format!("what {program} leads to is not certain"));
-            return None;
+            return Vec::new();
         };
-        let base = program_name(&real);
-        (base != program_name(program) && !lists(MULTI_CALL, &base)).then_some(real)
+        let own = program_name(program);
+        files.retain(|file| {
+            let base = program_name(file);
+            base != own && !lists(MULTI_CALL, &base)
+        });
+        files
     }
 
     /// Judge "name" as a program with "args". "more": it gets further arguments nobody knows yet. "builtins": it can be

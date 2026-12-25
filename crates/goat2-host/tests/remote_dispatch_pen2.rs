@@ -26,6 +26,8 @@ mod fleet_update_apply;
 mod fleet_update_report;
 #[path = "remote_dispatch_pen2/launch_send_fence.rs"]
 mod launch_send_fence;
+#[path = "remote_dispatch_pen2/mark_read_many.rs"]
+mod mark_read_many;
 #[path = "remote_dispatch_pen2/origin_wake_gate.rs"]
 mod origin_wake_gate;
 #[path = "remote_dispatch_pen2/preparation_retry.rs"]

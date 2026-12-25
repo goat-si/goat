@@ -1,0 +1,10 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "markReadMany": {
+      "failed": [{ "threadId": "gone", "code": "not_found", "reason": "thread_not_found" }]
+    }
+  }
+}

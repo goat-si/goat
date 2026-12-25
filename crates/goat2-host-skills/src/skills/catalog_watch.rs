@@ -1,22 +1,22 @@
 //! Watches the listed skill roots and reloads the ones that changed.
 //!
-//! One thread per [Catalog], started by its first listing. It sleeps in a channel receive without a
-//! timeout until the system reports a change to a skill, waits for a quiet moment, reads the changed
-//! roots again and goes back to sleep.
+//! One thread per [Catalog](super::catalog::Catalog), started by its first listing. It sleeps in a
+//! channel receive without a timeout until the system reports a change to a skill, waits for a quiet
+//! moment, reads the changed roots again and goes back to sleep.
 //!
 //! Nothing outside a root is watched: a skill folder that is a link out of its root is still listed
 //! where the listing allows it, and its changes are seen by the next listing.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock, Weak, mpsc};
+use std::sync::{Arc, RwLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use notify::event::Flag;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use super::catalog::{Catalog, RootKey, real_inside};
+use super::catalog::{Kept, RootKey, real_inside};
 
 /// Quiet time after the last change before the roots are read again.
 const DEBOUNCE: Duration = Duration::from_millis(250);
@@ -48,10 +48,9 @@ pub(super) enum Watch {
 
 impl Watch {
     /// Has the thread look at the catalog's roots again, starting it when this is the first call.
-    pub(super) fn follow(catalog: &Arc<Catalog>) {
-        let mut watch = catalog.watch();
-        if matches!(*watch, Self::NotStarted) {
-            *watch = match start(Arc::downgrade(catalog)) {
+    pub(super) fn follow(&mut self, kept: &Arc<Kept>) {
+        if matches!(self, Self::NotStarted) {
+            *self = match start(kept.clone()) {
                 Ok((tx, thread)) => Self::Running { tx, thread },
                 Err(why) => {
                     tracing::debug!(%why, "skill folders are not watched");
@@ -59,15 +58,16 @@ impl Watch {
                 }
             };
         }
-        if let Self::Running { tx, .. } = &*watch {
+        if let Self::Running { tx, .. } = self {
             let _ = tx.send(Message::Follow);
         }
     }
 
+    /// Ends the thread and waits for it, with what it is doing now.
     pub(super) fn stop(&mut self) {
         if let Self::Running { tx, thread } = std::mem::replace(self, Self::Unavailable) {
             let _ = tx.send(Message::Stop);
-            // The thread itself can drop the last handle on the catalog.
+            // A listener runs on the thread and can drop the last handle on the catalog there.
             if thread.thread().id() != std::thread::current().id() {
                 let _ = thread.join();
             }
@@ -76,7 +76,7 @@ impl Watch {
 }
 
 fn start(
-    catalog: Weak<Catalog>,
+    kept: Arc<Kept>,
 ) -> Result<(mpsc::Sender<Message>, JoinHandle<()>), Box<dyn std::error::Error>> {
     let (tx, rx) = mpsc::channel();
     let places: Arc<RwLock<Vec<Place>>> = Arc::default();
@@ -94,7 +94,7 @@ fn start(
     })?;
     let thread = std::thread::Builder::new()
         .name("skill-watch".into())
-        .spawn(move || run(&catalog, &rx, watcher, &places))?;
+        .spawn(move || run(&kept, &rx, watcher, &places))?;
     Ok((tx, thread))
 }
 
@@ -110,7 +110,7 @@ struct Place {
 }
 
 impl Place {
-    fn of(key: &RootKey, catalog: &Catalog) -> Self {
+    fn of(key: &RootKey, kept: &Kept) -> Self {
         let mut paths: Vec<PathBuf> = key.real().into_iter().collect();
         if let Some(parent) = parent_of(key)
             && let Some(name) = key.path.file_name()
@@ -121,7 +121,7 @@ impl Place {
             }
         }
         let folders = key.real().map_or_else(Vec::new, |root| {
-            let folders = catalog.folders(key);
+            let folders = kept.folders(key);
             folders
                 .iter()
                 .filter_map(|folder| real_inside(folder, &root))
@@ -182,7 +182,7 @@ fn relevant(event: &notify::Event, places: &[Place]) -> Option<Vec<PathBuf>> {
 }
 
 fn run(
-    catalog: &Weak<Catalog>,
+    kept: &Kept,
     rx: &mpsc::Receiver<Message>,
     mut watcher: RecommendedWatcher,
     places: &RwLock<Vec<Place>>,
@@ -201,17 +201,13 @@ fn run(
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             },
         };
-        let Some(catalog) = catalog.upgrade() else {
-            return;
-        };
         #[cfg(test)]
-        catalog
-            .wakeups
+        kept.wakeups
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match message {
             Some(Message::Stop) => return,
             Some(Message::Follow) => {
-                let new = follow(&catalog, &mut watcher, &mut watched, places);
+                let new = follow(kept, &mut watcher, &mut watched, places);
                 reread(&mut pending, new);
             }
             Some(Message::Changed(paths)) => match &mut pending {
@@ -231,8 +227,8 @@ fn run(
                     watched.remove(&path);
                 }
                 let keys = p.roots(&places.read().unwrap_or_else(|p| p.into_inner()));
-                catalog.reload(&keys);
-                let new = follow(&catalog, &mut watcher, &mut watched, places);
+                kept.reload(&keys);
+                let new = follow(kept, &mut watcher, &mut watched, places);
                 reread(&mut pending, new);
             }
         }
@@ -306,12 +302,12 @@ impl Pending {
 
 /// Watches exactly the folders the catalog's roots have now, and returns the newly watched ones.
 fn follow(
-    catalog: &Catalog,
+    kept: &Kept,
     watcher: &mut RecommendedWatcher,
     watched: &mut BTreeSet<PathBuf>,
     places: &RwLock<Vec<Place>>,
 ) -> Vec<PathBuf> {
-    let keys = catalog.keys();
+    let keys = kept.keys();
     let mut wanted: BTreeSet<PathBuf> = BTreeSet::new();
     // Roots before skill folders, so the limit costs edits before it costs added skills.
     for key in &keys {
@@ -320,7 +316,7 @@ fn follow(
     }
     for key in keys.iter().filter(|key| may_watch(key)) {
         if let Some(root) = key.real() {
-            for folder in catalog.folders(key) {
+            for folder in kept.folders(key) {
                 if wanted.len() >= MAX_WATCHED {
                     break;
                 }
@@ -329,7 +325,7 @@ fn follow(
         }
     }
     *places.write().unwrap_or_else(|p| p.into_inner()) =
-        keys.iter().map(|key| Place::of(key, catalog)).collect();
+        keys.iter().map(|key| Place::of(key, kept)).collect();
     let gone: Vec<PathBuf> = watched.difference(&wanted).cloned().collect();
     let new: Vec<PathBuf> = wanted.difference(watched).cloned().collect();
     if gone.is_empty() && new.is_empty() {
