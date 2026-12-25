@@ -135,8 +135,8 @@ extension GoatBotFullViewModel {
         return botRelative(sources)
     }
 
-    /// RN canClear: the chat can send and a session reset can run.
-    var canClearSession: Bool { chatCanSend && !resetBusy }
+    /// RN canClear: the chat can send and a session reset can run. The demo has no session to reset.
+    var canClearSession: Bool { chatCanSend && !resetBusy && !isDemo }
 
     public func pickSuggestion(_ item: GoatBotSuggestion) {
         guard let trigger = composerTrigger else { return }

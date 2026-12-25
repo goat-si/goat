@@ -281,11 +281,31 @@ final class DemoModeControllerTests: XCTestCase {
         XCTAssertNotNil(model.liveVoiceTarget, "the chat is open, so only the demo hides the call")
         XCTAssertTrue(model.canOpenModelPicker)
         XCTAssertTrue(model.composerMenuItems.contains(.resetBotMemory))
+        XCTAssertTrue(model.interceptsClear("/clear"))
         model.isDemo = true
+        XCTAssertFalse(model.interceptsClear("/clear"), "it is a message like any other then")
         XCTAssertFalse(model.composerMenuItems.contains(.resetSession) || model.composerMenuItems.contains(.resetBotMemory))
         XCTAssertNil(model.liveVoiceTarget)
         XCTAssertFalse(model.canOpenModelPicker, "the picker would open without models")
     }
+
+    #if os(macOS)
+    /// The capsule lays out exactly four subviews and collapses with any other number, so a hidden button leaves a view behind.
+    func testTheBotsMessageBoxKeepsItsSizeInTheDemo() async throws {
+        let model = GoatBotFullViewModel(service: GoatBotRouteScreen.service(for: DemoModeFixtures.makeClient()))
+        await model.start()
+        func height() -> CGFloat {
+            let bar = GoatBotComposerBar(viewModel: model, staticLayout: false).frame(width: 390).fixedSize(horizontal: false, vertical: true)
+            let hosting = NSHostingView(rootView: bar)
+            hosting.layoutSubtreeIfNeeded()
+            return hosting.fittingSize.height
+        }
+        let normal = height()
+        XCTAssertGreaterThanOrEqual(normal, ComposerCapsuleStyle.compactRowHeight)
+        model.isDemo = true
+        XCTAssertEqual(height(), normal, accuracy: 1)
+    }
+    #endif
 
     /// The allowed pages have rows of their own. A row for a page the demo does not open would do nothing.
     func testAllowedPagesOfferNothingThatCannotWork() async throws {
