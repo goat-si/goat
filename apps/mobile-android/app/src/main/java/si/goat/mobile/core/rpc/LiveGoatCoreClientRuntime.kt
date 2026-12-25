@@ -3,6 +3,7 @@ package si.goat.mobile.core.rpc
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -42,6 +43,7 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 
 /**
  * Internal Megazord runtime engine for [LiveGoatCoreClient], wiring Wave 18-A SQLite v3 ShellStore
@@ -668,8 +670,11 @@ internal class LiveGoatCoreClientRuntime(
         return performCanonicalRpc(transportEnv, method, wireParams, clientRequestId, timeoutMs)
     }
 
-    suspend fun dispatchReadyOutbox(attached: AttachedSocket, targetClientRequestId: String?, targetEntryId: String?): CoreActionResult =
-        outboxSync.dispatchReadyOutbox(attached, targetClientRequestId, targetEntryId)
+    suspend fun dispatchReadyOutbox(attached: AttachedSocket, targetClientRequestId: String?, targetEntryId: String?): CoreActionResult {
+        // The outbox holds this message, so its draft is not the only copy any more. A message of a bot chat first says so here.
+        if (targetEntryId != null) currentCoroutineContext()[ThreadDraftHandOver]?.takeIf { !it.isAccepted }?.onOutboxAccepted()
+        return outboxSync.dispatchReadyOutbox(attached, targetClientRequestId, targetEntryId)
+    }
     fun refreshOutboxSnapshots() = outboxSync.refreshOutboxSnapshots()
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId = outboxSync.resolveScopedThreadId(rawThreadId)
     /** Reading a page, and waiting for one that is being put in place, is no work for the main thread. */

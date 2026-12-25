@@ -151,6 +151,7 @@ data class PersistedThreadDraft(
     val draftText: String,
     val attachments: List<ComposerAttachment> = emptyList(),
     val updatedAtMs: Long = 0L,
+    val recipient: String = "",
 ) {
     val isEmpty: Boolean
         get() = draftText.isEmpty() && attachments.isEmpty()
@@ -215,6 +216,7 @@ class SharedPreferencesThreadDraftPersistence(
                     threadId,
                     JSONObject().apply {
                         put("text", record.draftText)
+                        if (record.recipient.isNotEmpty()) put("recipient", record.recipient)
                         put("attachments", attArray)
                         put("updatedAtMs", record.updatedAtMs)
                     },
@@ -264,6 +266,7 @@ class SharedPreferencesThreadDraftPersistence(
                     draftText = text,
                     attachments = attachments,
                     updatedAtMs = obj.optLong("updatedAtMs", 0L),
+                    recipient = obj.optString("recipient", ""),
                 )
                 if (!record.isEmpty) {
                     out[threadId] = record
@@ -276,6 +279,7 @@ class SharedPreferencesThreadDraftPersistence(
 
 data class ThreadDraftEntry(
     val draftText: String = "",
+    val recipient: String = "", // The other bot these words of a bot chat are for.
     val attachments: List<ComposerAttachment> = emptyList(),
     val draftRevision: Long = 0L,
     val isSending: Boolean = false,
@@ -522,7 +526,7 @@ class ThreadDraftStore(
         flows.getOrPut(threadId) { MutableStateFlow(ThreadDraftEntry()) }
 
     private fun draftContentChanged(prev: ThreadDraftEntry, next: ThreadDraftEntry): Boolean =
-        prev.draftText != next.draftText || prev.attachments != next.attachments
+        prev.draftText != next.draftText || prev.attachments != next.attachments || prev.recipient != next.recipient
 
     private fun updateTimestampLocked(threadId: String, entry: ThreadDraftEntry) {
         if (entry.draftText.isEmpty() && entry.attachments.isEmpty()) {
@@ -550,6 +554,7 @@ class ThreadDraftStore(
             }.maxOrNull() ?: 0
             flow.value = flow.value.copy(
                 draftText = record.draftText,
+                recipient = record.recipient,
                 attachments = record.attachments,
                 nextAttachmentSeq = maxOf(flow.value.nextAttachmentSeq, maxSeq + 1),
             )
@@ -566,6 +571,7 @@ class ThreadDraftStore(
             if (handedOver[threadId] == entry.draftRevision) continue
             snapshot[threadId] = PersistedThreadDraft(
                 draftText = entry.draftText,
+                recipient = entry.recipient,
                 attachments = entry.attachments,
                 updatedAtMs = persistedTimestamps[threadId] ?: clockMs(),
             )

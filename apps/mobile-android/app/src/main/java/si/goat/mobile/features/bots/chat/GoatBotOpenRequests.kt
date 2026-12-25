@@ -7,8 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.features.threads.detail.ThreadPendingJumps
 import si.goat.mobile.features.threads.detail.mergeLinkedPrompt
@@ -36,7 +38,16 @@ internal fun GoatBotOpenRequestEffect(
         if (navigator.state.botChatRequest != request) return@LaunchedEffect
         navigator.state.botChatRequest = null
         target.threadId?.let(viewModel::openChat)
-        request.prompt?.let { viewModel.updateComposer(mergeLinkedPrompt(viewModel.uiState.value.composerText, it)) }
+        request.prompt?.let(viewModel::addLinkedPrompt)
+    }
+}
+
+/** Adds the text of a link to the draft of the chat the link opens, once that chat is on screen. A chat that does not open leaves the text in the shown one. */
+internal fun GoatBotFullViewModel.addLinkedPrompt(prompt: String) {
+    fun GoatBotFullUiState.isSettled() = snapshot?.draftKey != null && !isSwitchingChat
+    viewModelScope.launch {
+        while (!uiState.value.isSettled()) uiState.first { it.isSettled() }
+        updateComposer(mergeLinkedPrompt(uiState.value.composerText, prompt))
     }
 }
 

@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -52,6 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -138,11 +140,12 @@ fun GoatSearchField(
                     innerTextField()
                 }
                 if (query.isNotEmpty()) {
+                    val clearSearch = stringResource(R.string.fleet_clear)
                     Box(
                         modifier = Modifier
                             .size(GoatLayout.MinTouchTarget)
                             .clip(CircleShape)
-                            .semantics { contentDescription = "Clear search" }
+                            .semantics { contentDescription = clearSearch }
                             .clickable(role = Role.Button, onClick = { onQueryChange("") }),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -365,11 +368,12 @@ fun GoatFeedbackBanner(
             }
         }
         if (onDismiss != null) {
+            val dismiss = stringResource(R.string.action_dismiss)
             Box(
                 modifier = Modifier
                     .size(GoatLayout.MinTouchTarget)
                     .clip(CircleShape)
-                    .semantics { contentDescription = "Dismiss" }
+                    .semantics { contentDescription = dismiss }
                     .clickable(
                         role = Role.Button,
                         onClick = onDismiss,

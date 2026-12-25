@@ -524,7 +524,7 @@ internal fun ComposerCompactModelTrigger(
     expanded: Boolean = false,
 ) {
     val colors = GoatTheme.colors
-    val indicators = composerChipIndicators(selection, model)
+    val indicators = composerChipIndicators(selection, model).let { shown -> shown.copy(effortLabel = shown.effortLabel?.let { effortLevelText(it) }) }
     val name = if (selection.modelId.isBlank() && selection.modelLabel == ComposerSelection().modelLabel) null
     else selection.modelLabel.ifBlank { model?.label ?: selection.modelId }
     val description = composerModelButtonDescription(name, indicators, model?.accountIn(selection)?.accountNameIfShared())
@@ -702,15 +702,6 @@ internal fun composerChipIndicators(
     )
 }
 
-/** The three common efforts have a name in every language. The others are names of their provider. */
-@Composable
-private fun spokenEffort(effort: String): String = when (effort.lowercase()) {
-    "low" -> stringResource(R.string.model_picker_effort_low)
-    "medium" -> stringResource(R.string.model_picker_effort_medium)
-    "high" -> stringResource(R.string.model_picker_effort_high)
-    else -> effort
-}
-
 /** What TalkBack reads for the model button: the model, the account when its provider has several, the speed, the effort and the mode. */
 @Composable
 private fun composerModelButtonDescription(name: String?, indicators: ComposerChipIndicators, accountName: String?): String {
@@ -724,7 +715,7 @@ private fun composerModelButtonDescription(name: String?, indicators: ComposerCh
             else -> null
         },
         if (indicators.persistent) stringResource(R.string.b30_picker_persistent) else null,
-        indicators.effortLabel?.let { stringResource(R.string.b33_model_effort, spokenEffort(it)) },
+        indicators.effortLabel?.let { stringResource(R.string.b33_model_effort, it) },
         indicators.modeLabel?.let { stringResource(R.string.b33_model_mode, it) },
     )
     return stringResource(R.string.b33_model_button, parts.joinToString(", "), stringResource(R.string.b33_model_change))

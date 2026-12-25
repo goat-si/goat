@@ -103,16 +103,7 @@ internal const val MODEL_FILTER_MANAGE_HIDDEN = "Manage hidden models"
 internal val PICKER_RUNTIME_MODES: List<String> =
     ComposerRuntimeMode.PICKER_ORDER.map { it.englishLabel }
 
-internal fun formatNoReasoningCaption(rawLabel: String): String {
-    val name = rawLabel.trim()
-    return if (name.isNotEmpty()) {
-        "$name has no reasoning levels to choose from."
-    } else {
-        "Choose a model to set its reasoning."
-    }
-}
-
-/** [ModelPickerState.noReasoningCaption] in the phone's language. The name of the model stays whole, whatever words are in it. */
+/** Below the quiet effort slider of a model without reasoning levels. The name of the model stays whole, whatever words are in it. */
 @Composable
 internal fun noReasoningText(picker: ModelPickerState, model: ComposerModelOption?): String {
     // Without a chosen model the draft's label is only a placeholder.
@@ -455,13 +446,13 @@ private fun EffortRail(
     }
 
     val railLabel = stringResource(if (steps.isEmpty()) R.string.b30_picker_effort_none else R.string.b30_picker_effort)
-    val railOff = stringResource(R.string.b30_picker_off)
+    val railLevel = steps.getOrNull(selectedIndex)?.let { effortLevelText(it) } ?: stringResource(R.string.b30_picker_off)
     val railSemantics = if (steps.isEmpty()) {
         Modifier.clearAndSetSemantics { contentDescription = railLabel }
     } else {
         Modifier.clearAndSetSemantics {
             contentDescription = railLabel
-            stateDescription = steps.getOrNull(selectedIndex) ?: railOff
+            stateDescription = railLevel
             progressBarRangeInfo = ProgressBarRangeInfo(
                 current = selectedIndex.coerceAtLeast(0).toFloat(),
                 range = 0f..(steps.size - 1).coerceAtLeast(1).toFloat(),
@@ -565,7 +556,7 @@ private fun EffortRail(
                         else -> TextAlign.Center
                     }
                     Text(
-                        text = shortEffortStepLabel(step, steps.size),
+                        text = effortLevelText(step, isShort = steps.size >= 5),
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,

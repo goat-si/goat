@@ -512,7 +512,10 @@ private fun GoatBotChatHeader(
                 tint = colors.foreground,
             )
         }
-        val opensHome = threadCopy()("Opens $botName's home")
+        val tr = threadCopy()
+        val opensHome = tr("Opens $botName's home")
+        val newChat = tr("New chat")
+        val reopenChat = tr("Reopen closed chat")
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
@@ -577,7 +580,7 @@ private fun GoatBotChatHeader(
                         .size(GoatTokens.MinTouchTarget)
                         .alpha(if (switchingChat) 0.5f else 1f)
                         .clickable(enabled = !switchingChat, role = Role.Button, onClick = onNewChat)
-                        .semantics { contentDescription = "New chat" },
+                        .semantics { contentDescription = newChat },
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
@@ -609,7 +612,7 @@ private fun GoatBotChatHeader(
             ) {
                 Icon(
                     imageVector = Icons.Outlined.History,
-                    contentDescription = "Reopen closed chat",
+                    contentDescription = reopenChat,
                     tint = colors.foreground,
                     modifier = Modifier.size(20.dp),
                 )
