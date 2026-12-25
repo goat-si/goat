@@ -323,13 +323,54 @@ fn other_processes_wait_until_the_metadata_is_written() {
         .unwrap()
         .replace_record(&record, &SEAL_KEY, || {
             let other = std::fs::File::options()
+                .read(true)
                 .append(true)
                 .open(folder.dir.join("vault.lock"))
                 .unwrap();
-            assert!(other.try_lock().is_err());
+            // Held, and not merely refused: Windows denies a lock on a handle without read access.
+            assert!(matches!(
+                other.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn the_vault_lock_is_private_and_held_by_one_at_a_time() {
+    let folder = Folder::empty();
+    let path = folder.dir.join("vault.lock");
+    // The first hold makes the file, the second finds it.
+    for _ in 0..2 {
+        let core = folder.core();
+        let held = core.hold().unwrap();
+        assert!(goat2_engine_api::private_fs::is_private_as_made(&path).unwrap());
+        let other = std::fs::File::options().read(true).open(&path).unwrap();
+        assert!(matches!(
+            other.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(held);
+        other.lock().unwrap();
+    }
+}
+
+#[test]
+fn a_lock_file_that_is_not_private_or_not_a_file_is_refused() {
+    let folder = Folder::empty();
+    let path = folder.dir.join("vault.lock");
+    std::fs::write(&path, b"").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert_eq!(folder.core().hold().err(), Some(VaultError::Storage));
+    assert!(!goat2_engine_api::private_fs::is_private_as_made(&path).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(folder.core().hold().err(), Some(VaultError::Storage));
 }
 
 #[test]
@@ -638,6 +679,7 @@ fn another_process_holding_the_vault_is_waited_for_then_reported() {
     let folder = Folder::old();
     let vault = folder.open().unwrap();
     let other = std::fs::File::options()
+        .read(true)
         .append(true)
         .open(folder.dir.join("vault.lock"))
         .unwrap();
