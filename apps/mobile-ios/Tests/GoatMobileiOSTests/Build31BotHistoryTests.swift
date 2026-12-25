@@ -6,7 +6,7 @@ import XCTest
 final class Build31BotHistoryTests: XCTestCase {
     private func open(_ client: LiveGoatCoreClient) async -> GoatBotFullViewModel {
         // A refresh waits two seconds for the lines between the new page and the old ones, and then shows them with a gap. Here it
-        // waits until they are there, however slow the Mac is. Build31BotRowsTests cover the gap.
+        // waits until they are there, however slow the Mac is. testAGapShowsUntilItsLinesCome covers the other way.
         client.threadOpens.timing.gapWait = .seconds(120)
         let model = Build31BotHost.model(client)
         model.loadPhase = .loading
@@ -123,6 +123,31 @@ final class Build31BotHistoryTests: XCTestCase {
             XCTAssertEqual(texts(model), turns(1...50), "read back before: \(readsBack)")
             model.cancelAllTasks()
         }
+    }
+
+    /// On a slow link the lines between take longer than a refresh waits. The chat says that some are missing, and they come by themselves.
+    func testAGapShowsUntilItsLinesCome() async throws {
+        let host = Build31BotHost()
+        host.addTurns(1...12)
+        let client = try await host.connect()
+        let model = await open(client)
+        await waitForTheRestOfTheFirstPage(model)
+        await readBack(model)
+        client.threadOpens.timing.gapWait = .zero
+        // The newest page is answered at once. The one after it has the lines between.
+        let mayAnswer = DispatchSemaphore(value: 0)
+        host.onNextPageTaken = { [weak host] in
+            host?.onNextPageTaken = { _ = mayAnswer.wait(timeout: .now() + 120) }
+        }
+        host.addTurns(13...50)
+        await model.refreshCurrentChat()
+        func gaps() -> Int { model.rows.filter { $0.kind == .historyGap }.count }
+        XCTAssertEqual(gaps(), 1, "the chat says that messages are missing")
+        XCTAssertEqual(model.rows.last?.text, "A50 is done.", "the newest ones are there")
+        mayAnswer.signal()
+        await waitUntilObserved("the lines between come", timeout: .seconds(120)) { gaps() == 0 }
+        XCTAssertEqual(texts(model), turns(1...50))
+        model.cancelAllTasks()
     }
 
     /// Two refreshes share one request, and its answer was taken before the newest messages were written. Nothing else asks again.
