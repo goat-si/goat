@@ -62,7 +62,8 @@ extension ThreadDetailViewModel {
         guard case .loaded(let detail) = loadState, detail.runState.phase == .running else { return }
         var next = detail.runState
         // A provider that has not started yet has no turn to steer; the message waits in the queue.
-        if state.isProviderStarting || isCompactingContext || activeRunStopState != nil || isStoppingRun { next.canSteer = false }
+        if state.isProviderStarting || isCompactingContext || activeRunStopState != nil || isStoppingRun
+            || state.control.canPromoteToSteer == false { next.canSteer = false }
         if runState != next { runState = next }
     }
 
@@ -104,11 +105,12 @@ extension ThreadDetailViewModel {
 
     /// What the live row says in place of "Thinking".
     func turnStatusLabel(locale: Locale) -> String? {
-        let isKorean = GoatL10n.isKoreanLocale(locale)
-        if isCompactingContext { return isKorean ? "컨텍스트 압축 중" : "Compacting context" }
+        if isCompactingContext { return GoatL10n.sourceText("Compacting context", locale: locale) }
         guard turnControl.isProviderStarting else { return nil }
-        guard let name = resolvedThreadProviderDriver.flatMap(ThreadProviderNames.name(driver:)) else { return isKorean ? "시작하는 중" : "Starting" }
-        return isKorean ? "\(name) 시작하는 중" : "Starting \(name)"
+        guard let name = resolvedThreadProviderDriver.flatMap(ThreadProviderNames.name(driver:)) else {
+            return GoatL10n.sourceText("Starting", locale: locale)
+        }
+        return GoatL10n.sourceText("Starting \(name)", locale: locale)
     }
 
     // MARK: Steer

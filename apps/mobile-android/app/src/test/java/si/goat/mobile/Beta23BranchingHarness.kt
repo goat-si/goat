@@ -3,6 +3,7 @@ package si.goat.mobile
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.inspector.WindowInspector
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -28,7 +29,6 @@ import org.junit.Before
 import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
-import org.robolectric.shadows.ShadowDialog
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
@@ -219,7 +219,8 @@ abstract class Beta23BranchingHarness : Beta22ThreadSteerSyncHarness() {
             settle()
             fun walk(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::walk)
             val all = mutableListOf(root)
-            ShadowDialog.getShownDialogs().filter { it.isShowing }.forEach { roots(it.window?.decorView, all) }
+            // A menu or a dialog has a window of its own.
+            WindowInspector.getGlobalWindowViews().forEach { roots(it, all) }
             return all.distinct().flatMap { walk(it.semanticsOwner.rootSemanticsNode) }
         }
 

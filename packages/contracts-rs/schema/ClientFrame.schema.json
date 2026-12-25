@@ -11343,6 +11343,24 @@
             "null"
           ]
         },
+        "worktreeBuildOutputBudgetGib": {
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeBuildOutputHours": {
+          "format": "uint32",
+          "maximum": 8760,
+          "minimum": 2,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "worktreeCleanupPreview": {
           "type": "boolean"
         },
@@ -12533,6 +12551,10 @@
       "additionalProperties": false,
       "description": "Move this host's idle threads into cold storage when `storageCompact` is advertised:\nthe history before each thread's last checkpoint is sealed into a compressed segment\nand the tool output files its log names are packed into one compressed file. Every\nread returns the same bytes afterwards. A thread is idle once it has not changed for\n`minIdleDays` days (default 7; an archived one after one day, or after `minIdleDays`\nwhen that is shorter); a thread with an active run or an input being delivered is left\nalone. With `dryRun: true` nothing changes and only the idle threads are counted.\nAnswered by `command_result` with `value.storageCompaction`. One pass runs at a time\nand each is bounded in time (`remaining` counts the idle threads it did not reach).\nLocal UI connections only.",
       "properties": {
+        "buildOutputs": {
+          "description": "Instead of idle threads: remove the debug output build tools made in idle\nworktrees, by the same rules as the automatic cleanup. Not with \"minIdleDays\".",
+          "type": "boolean"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,

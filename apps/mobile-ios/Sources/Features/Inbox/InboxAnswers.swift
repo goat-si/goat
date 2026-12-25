@@ -4,7 +4,8 @@ import Foundation
 /// buildPendingUserInputAnswers and resolvePendingUserInputAnswer, packages/goat2-client/src/shared/userInputDraft.ts
 /// :79-207). A typed answer wins; otherwise a multi-select sends every chosen value in option order and a single choice
 /// sends its value. Selections hold the values options send (`InboxQuestionOption.answerValue`), so two options that
-/// share a label stay distinct. Native questions carry no `required: false`, so every question needs an answer.
+/// share a label stay distinct. An optional question left blank gets no entry; a required one, free text included, holds the
+/// request back until it has an answer.
 @MainActor
 func inboxAnswerPayload(
     for item: InboxDecisionItem,
@@ -26,10 +27,14 @@ func inboxAnswerPayload(
         for option in question.options where chosen.contains(option.answerValue) && !values.contains(option.answerValue) {
             values.append(option.answerValue)
         }
-        guard let first = values.first else { return nil }
+        guard let first = values.first else {
+            if !question.required { continue }
+            return nil
+        }
         payload[question.id] = question.multiSelect ? .choices(values) : .text(first)
     }
-    return payload
+    // Nothing answered is nothing to send; the client refuses it too.
+    return payload.isEmpty ? nil : payload
 }
 
 extension InboxViewModel {

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import android.content.res.Resources
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -47,6 +49,7 @@ import si.goat.mobile.designsystem.components.GoatCard
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatTextField
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -62,6 +65,7 @@ private val FENCE_OPENER_REGEX = Regex("""^ {0,3}(`{3,}|~{3,})(.*)$""")
 private val WINDOWS_DRIVE_PREFIX = Regex("""^[A-Za-z]:""")
 
 internal const val PROPOSED_PLAN_AUTHOR_LABEL = "Plan"
+private const val UNTITLED_PLAN = "Proposed plan"
 
 /** True when [item] represents a `proposed_plan` turn item (`LiveGoatCoreClientItemParser.kt`). */
 fun isProposedPlanFeedItem(item: ThreadFeedItem): Boolean =
@@ -101,7 +105,7 @@ fun extractProposedPlanTitle(planMarkdown: String): String {
         val heading = headingTextOrNull(line)
         if (!heading.isNullOrEmpty()) return heading
     }
-    return "Proposed plan"
+    return UNTITLED_PLAN
 }
 
 /**
@@ -156,6 +160,18 @@ fun validateWorkspaceRelativePath(raw: String): String? {
     return trimmed
 }
 
+private const val PLAN_BAD_PATH = "Enter a valid relative workspace path (no leading '/' or '..')."
+private const val PLAN_NO_WORKSPACE = "Workspace path is unavailable."
+private const val PLAN_NEEDS_HOST = "Saving files requires a connected host."
+
+/** Why the plan was not saved, in the phone's language when this app wrote the reason. */
+private fun Resources.planSaveError(message: String): String = when (message) {
+    PLAN_BAD_PATH -> getString(R.string.b33_plan_bad_path)
+    PLAN_NO_WORKSPACE -> getString(R.string.b33_plan_no_workspace)
+    PLAN_NEEDS_HOST -> getString(R.string.b33_plan_needs_host)
+    else -> message
+}
+
 /** Dispatches canonical `workspace_write_file` RPC for `ProposedPlanCard`'s "Save to workspace". */
 suspend fun saveProposedPlanToWorkspaceRpc(
     coreClient: GoatCoreClient,
@@ -166,11 +182,11 @@ suspend fun saveProposedPlanToWorkspaceRpc(
     markdown: String,
 ): CoreActionResult {
     val safePath = validateWorkspaceRelativePath(relativePath)
-        ?: return CoreActionResult.Rejected("Enter a valid relative workspace path (no leading '/' or '..').")
+        ?: return CoreActionResult.Rejected(PLAN_BAD_PATH)
     val cleanRoot = workspaceRoot.trim()
-    if (cleanRoot.isEmpty()) return CoreActionResult.Rejected("Workspace path is unavailable.")
+    if (cleanRoot.isEmpty()) return CoreActionResult.Rejected(PLAN_NO_WORKSPACE)
     val rpc = coreClient as? LiveViewHostRpc
-        ?: return CoreActionResult.Unavailable("Saving files requires a connected host.")
+        ?: return CoreActionResult.Unavailable(PLAN_NEEDS_HOST)
     val scoped = HostScopedThreadId.parse(threadId, environmentId)
     val (transportEnv, machineRef) = ThreadRequestWireParser.resolveFleetTransportAndMachine(
         coreClient = coreClient,
@@ -228,6 +244,9 @@ fun ThreadProposedPlanCard(
     decision: ThreadPlanDecision? = null,
 ) {
     val colors = GoatTheme.colors
+    val tr = appCopy()
+    val resources = LocalContext.current.resources
+    val copyPlan = stringResource(R.string.b33_plan_copy)
     val scope = rememberCoroutineScope()
     val title = remember(markdown) { extractProposedPlanTitle(markdown) }
     val bodyMarkdown = remember(markdown) { stripDisplayedPlanMarkdown(markdown) }
@@ -272,14 +291,14 @@ fun ThreadProposedPlanCard(
                         .padding(horizontal = 8.dp, vertical = 2.dp),
                 ) {
                     Text(
-                        text = "Plan",
+                        text = stringResource(R.string.b33_plan),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = colors.foregroundMuted,
                     )
                 }
                 Text(
-                    text = title,
+                    text = if (title == UNTITLED_PLAN) stringResource(R.string.b33_plan_proposed) else title,
                     style = PendingTitleStyle,
                     color = colors.foreground,
                     maxLines = 2,
@@ -292,7 +311,7 @@ fun ThreadProposedPlanCard(
                     modifier = Modifier
                         .size(36.dp)
                         .workLogPressable(onTap = { onCopy(InlineMarkScanner.strip(exportContents)) }, onLongPress = null)
-                        .semantics { contentDescription = "Copy plan" },
+                        .semantics { contentDescription = copyPlan },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -319,7 +338,7 @@ fun ThreadProposedPlanCard(
 
             if (canCollapse) {
                 GoatPillButton(
-                    text = if (expanded) "Collapse plan" else "Expand plan",
+                    text = stringResource(if (expanded) R.string.b33_plan_collapse else R.string.b33_plan_expand),
                     onClick = { expanded = !expanded },
                 )
             }
@@ -329,7 +348,7 @@ fun ThreadProposedPlanCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (canDecide) GoatPrimaryButton(
-                    text = if (isSending) "Sending…" else "Approve & Proceed",
+                    text = stringResource(if (isSending) R.string.b24o_queued_sending else R.string.b33_plan_approve),
                     enabled = actionsEnabled,
                     onClick = {
                         if (submittingDecision || decided) return@GoatPrimaryButton
@@ -345,7 +364,7 @@ fun ThreadProposedPlanCard(
                             when (result) {
                                 CoreActionResult.Accepted -> {
                                     decided = true
-                                    actionStatus = "Plan approved."
+                                    actionStatus = resources.getString(R.string.b24f_plan_approved)
                                 }
                                 is CoreActionResult.QueuedOffline -> {
                                     decided = true
@@ -358,7 +377,7 @@ fun ThreadProposedPlanCard(
                     },
                 )
                 if (canDecide) GoatPillButton(
-                    text = "Revise / Reject",
+                    text = stringResource(R.string.b33_plan_revise),
                     enabled = actionsEnabled,
                     onClick = {
                         showReviseEditor = !showReviseEditor
@@ -366,7 +385,7 @@ fun ThreadProposedPlanCard(
                     },
                 )
                 GoatPillButton(
-                    text = if (saving) "Saving…" else "Save to workspace",
+                    text = if (saving) tr("Saving…") else stringResource(R.string.b33_plan_save_workspace),
                     enabled = canSave,
                     onClick = {
                         actionError = null
@@ -381,7 +400,7 @@ fun ThreadProposedPlanCard(
                     GoatTextField(
                         value = revisionFeedback,
                         onValueChange = { revisionFeedback = it },
-                        placeholder = "Describe changes or why to reject this plan",
+                        placeholder = stringResource(R.string.b33_plan_feedback),
                         enabled = actionsEnabled,
                         singleLine = false,
                         minLines = 2,
@@ -391,7 +410,7 @@ fun ThreadProposedPlanCard(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         GoatPrimaryButton(
-                            text = if (revisionFeedback.isBlank()) "Reject plan" else "Send revision",
+                            text = stringResource(if (revisionFeedback.isBlank()) R.string.b33_plan_reject else R.string.b33_plan_send_revision),
                             enabled = actionsEnabled,
                             onClick = {
                                 if (submittingDecision) return@GoatPrimaryButton
@@ -408,7 +427,7 @@ fun ThreadProposedPlanCard(
                                         CoreActionResult.Accepted -> {
                                             revisionFeedback = ""
                                             showReviseEditor = false
-                                            actionStatus = if (text.isEmpty()) "Plan rejected." else "Revision requested."
+                                            actionStatus = resources.getString(if (text.isEmpty()) R.string.b24f_plan_rejected else R.string.b24f_plan_revision_sent)
                                         }
                                         is CoreActionResult.QueuedOffline -> {
                                             revisionFeedback = ""
@@ -422,7 +441,7 @@ fun ThreadProposedPlanCard(
                             },
                         )
                         GoatPillButton(
-                            text = "Cancel",
+                            text = stringResource(R.string.action_cancel),
                             onClick = { showReviseEditor = false },
                         )
                     }
@@ -457,11 +476,11 @@ fun ThreadProposedPlanCard(
     if (showSaveDialog) {
         AlertDialog(
             onDismissRequest = { if (!saving) showSaveDialog = false },
-            title = { Text("Save plan to workspace") },
+            title = { Text(stringResource(R.string.b33_plan_save_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Enter a path relative to the thread's workspace. A file already at that path is replaced.",
+                        text = stringResource(R.string.b33_plan_save_detail),
                         style = PendingNoteStyle,
                         color = colors.foregroundMuted,
                     )
@@ -501,10 +520,10 @@ fun ThreadProposedPlanCard(
                             when (result) {
                                 CoreActionResult.Accepted -> {
                                     showSaveDialog = false
-                                    actionStatus = "Plan saved to workspace ($targetPath)."
+                                    actionStatus = resources.getString(R.string.b33_plan_saved, targetPath)
                                 }
-                                is CoreActionResult.Rejected -> saveDialogError = result.message
-                                is CoreActionResult.Unavailable -> saveDialogError = result.reason
+                                is CoreActionResult.Rejected -> saveDialogError = resources.planSaveError(result.message)
+                                is CoreActionResult.Unavailable -> saveDialogError = resources.planSaveError(result.reason)
                                 is CoreActionResult.QueuedOffline -> {
                                     showSaveDialog = false
                                     actionStatus = result.message
@@ -513,12 +532,12 @@ fun ThreadProposedPlanCard(
                         }
                     },
                 ) {
-                    Text(if (saving) "Saving…" else "Save")
+                    Text(if (saving) tr("Saving…") else stringResource(R.string.action_save))
                 }
             },
             dismissButton = {
                 TextButton(enabled = !saving, onClick = { showSaveDialog = false }) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.action_cancel))
                 }
             },
         )

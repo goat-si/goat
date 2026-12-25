@@ -65,6 +65,7 @@ import si.goat.mobile.R
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import si.goat.mobile.navigation.chrome.GoatChromeBackdrop
 import si.goat.mobile.designsystem.components.GoatFloatingSurface
 
@@ -346,7 +347,7 @@ internal fun WorkspaceAccountMenu(
                 pickingMachine = true
             } else {
                 close()
-                openAccountMenuRow(navigator, row, mediaTarget)
+                openAccountMenuRow(navigator, row, mediaTarget, hasSavedMachine = hosts.isNotEmpty())
             }
         },
         onPickMachine = { host ->
@@ -357,9 +358,9 @@ internal fun WorkspaceAccountMenu(
     )
 }
 
-internal fun openAccountMenuRow(navigator: GoatNavigator, row: AccountMenuRow, mediaTarget: String?) {
-    fun page(name: GoatRouteName) {
-        val route = GoatRoute.settingsPageRoute(name) ?: return
+internal fun openAccountMenuRow(navigator: GoatNavigator, row: AccountMenuRow, mediaTarget: String?, hasSavedMachine: Boolean = false) {
+    fun page(name: GoatRouteName, params: GoatRouteParams = GoatRouteParams.None) {
+        val route = GoatRoute.settingsPageRoute(name, params) ?: return
         navigator.navigate(route)
     }
     when (row) {
@@ -369,7 +370,10 @@ internal fun openAccountMenuRow(navigator: GoatNavigator, row: AccountMenuRow, m
         AccountMenuRow.MEDIA_STUDIO -> mediaTarget?.let { navigator.navigate(GoatRoute.MediaStudio(it)) }
         AccountMenuRow.USAGE -> page(GoatRouteName.SettingsUsage)
         AccountMenuRow.SETTINGS -> navigator.navigate(GoatRoute.Settings)
-        AccountMenuRow.PAIR_MACHINE -> page(GoatRouteName.SettingsEnvironmentNew)
+        AccountMenuRow.PAIR_MACHINE -> page(
+            GoatRouteName.SettingsEnvironmentNew,
+            if (hasSavedMachine) GoatRouteParams(mapOf("intent" to ConnectHubIntent.ADD_SERVER.wire)) else GoatRouteParams.None,
+        )
     }
 }
 

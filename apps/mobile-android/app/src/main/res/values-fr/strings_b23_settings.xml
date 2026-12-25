@@ -496,8 +496,6 @@
     <string name="b23_acct_waitlist">Liste d’attente de l’accès anticipé</string>
     <string name="b23_acct_relay_active">Relais E2EE géré actif</string>
     <string name="b23_acct_local_direct">Local et direct via Tailscale</string>
-    <string name="b23_acct_billing_paid">L’abonnement, les moyens de paiement et les factures se gèrent dans les réglages GOAT Cloud sur ordinateur ou sur le web.</string>
-    <string name="b23_acct_billing_free">L’utilisation en local et sur les machines appairées est gratuite. Les changements de forfait et la facturation se gèrent dans GOAT Desktop ou sur le web.</string>
     <string name="b23_acct_billing_waitlist">L’accès au relais cloud est sur liste d’attente. L’appairage local et via Tailscale reste disponible immédiatement.</string>
     <string name="b23_acct_runs_paired">Exécutions d’agent actives sur la machine appairée : %1$s</string>
     <string name="b23_acct_relay_hold">Le relais cloud est suspendu en raison d’une suppression en attente jusqu’à votre prochaine connexion.</string>

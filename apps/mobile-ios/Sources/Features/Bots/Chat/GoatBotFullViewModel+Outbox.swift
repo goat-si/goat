@@ -193,8 +193,11 @@ extension GoatBotFullViewModel {
 
     /// Not while a queued message is being changed: the box holds one message at a time.
     public func canEdit(rowID: String) -> Bool {
-        guard queuedEdit == nil, let row = rows.first(where: { $0.id == rowID }) else { return false }
-        return !row.text.isEmpty && (sentAttachmentsByKey[rowID] ?? []).isEmpty
+        rows.first { $0.id == rowID }.map(canEdit) ?? false
+    }
+
+    func canEdit(_ row: GoatBotChatRow) -> Bool {
+        queuedEdit == nil && !row.text.isEmpty && (sentAttachmentsByKey[row.id] ?? []).isEmpty
     }
 
     public func discard(rowID: String) {

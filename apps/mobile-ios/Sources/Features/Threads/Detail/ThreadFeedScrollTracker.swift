@@ -90,6 +90,7 @@ final class ThreadFeedScrollTracker {
     let places = ThreadFeedRowPlaces()
     /// Moves the feed, and tells which rows are laid out.
     let keeper = ThreadFeedOffsetKeeper()
+    let rowActions = ThreadFeedRowActionsStore()
     /// Used by the split of Build 29 only, which this feed no longer asks for.
     var eagerRows = ThreadFeedEagerRows()
     /// A fold opens or closes, or older rows take their place: at most about 400 ms. Never a wait for the network.
@@ -151,6 +152,7 @@ final class ThreadFeedScrollTracker {
         userScrolling = false
         foldSettling = false
         keeper.onRows = nil
+        keeper.rest()
         cancelAllTasks()
     }
 

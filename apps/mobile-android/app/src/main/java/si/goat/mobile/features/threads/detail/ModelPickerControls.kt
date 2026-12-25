@@ -82,13 +82,13 @@ internal fun PickerDropdownMenu(
 internal fun pickerChoiceLabel(choice: String): String =
     if (ComposerModeSemantics.isPersistent(choice)) stringResource(R.string.b30_picker_persistent) else appCopy().phrase(choice)
 
-/** The heading of the effort rail. A level keeps the name that the rail and the composer show. */
+/** The heading of the effort rail. */
 @Composable
 internal fun pickerEffortTitle(picker: ModelPickerState, model: ComposerModelOption?): String {
     val title = picker.effortTitle(model)
     return when {
-        title in ModelPickerState.effortSteps(model) -> title
-        title == "Reasoning" -> stringResource(R.string.b30_picker_effort)
+        title in ModelPickerState.effortSteps(model) -> effortLevelText(title)
+        title == NO_REASONING -> stringResource(R.string.b30_picker_effort)
         else -> pickerChoiceLabel(title)
     }
 }

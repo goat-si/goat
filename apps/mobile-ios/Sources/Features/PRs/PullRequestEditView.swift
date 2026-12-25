@@ -59,12 +59,16 @@ public struct PullRequestEditView: View {
 
     private var readOnlyReason: String? {
         guard let detail, !isAllowed else { return nil }
-        if !detail.isConnected { return "Reconnect to save changes." }
+        if !detail.isConnected { return GoatL10n.sourceText("Reconnect to save changes.") }
         if !detail.capabilities.canWrite || !detail.entry.canWrite {
-            return "This device isn't allowed to change source control on this environment."
+            return GoatL10n.sourceText("This device isn't allowed to change source control on this environment.")
         }
-        if params.field == .comment { return "You can't edit this comment." }
-        return "You can't edit this \(detail.entry.changeRequestSingular)."
+        if params.field == .comment { return GoatL10n.sourceText("You can't edit this comment.") }
+        return switch detail.entry.changeRequestSingular {
+        case "pull request": GoatL10n.sourceText("You can't edit this pull request.")
+        case "merge request": GoatL10n.sourceText("You can't edit this merge request.")
+        default: "You can't edit this \(detail.entry.changeRequestSingular)."
+        }
     }
 
     private var isUnchanged: Bool { !hasEdited || draftText == originalText }
@@ -240,7 +244,7 @@ public struct PullRequestEditView: View {
                 if !hasEdited { draftText = value }
             }
         } catch {
-            errorMessage = Self.formatError(error, fallback: "Couldn't load pull request details.")
+            errorMessage = Self.formatError(error, fallback: GoatL10n.sourceText("Couldn't load pull request details."))
         }
     }
 
@@ -266,7 +270,7 @@ public struct PullRequestEditView: View {
         } catch is CancellationError {
             return
         } catch {
-            completionError = Self.formatError(error, fallback: "Couldn't load suggestions.")
+            completionError = Self.formatError(error, fallback: GoatL10n.sourceText("Couldn't load suggestions."))
         }
         isLoadingCompletions = false
     }
@@ -290,7 +294,7 @@ public struct PullRequestEditView: View {
                 )
             case .comment:
                 guard let commentId = params.commentId else {
-                    errorMessage = "Missing comment identifier."
+                    errorMessage = GoatL10n.sourceText("Missing comment identifier.")
                     return
                 }
                 let kind = params.commentKind.flatMap(PullRequestCommentKind.init(rawValue:)) ?? .issueComment
@@ -304,7 +308,7 @@ public struct PullRequestEditView: View {
             coordinator.bumpRefresh(for: params.target)
             closeSheet()
         } catch {
-            errorMessage = Self.formatError(error, fallback: "The provider refused the change.")
+            errorMessage = Self.formatError(error, fallback: GoatL10n.sourceText("The provider refused the change."))
         }
     }
 
@@ -317,9 +321,7 @@ public struct PullRequestEditView: View {
     }
 
     private static func formatError(_ error: any Error, fallback: String) -> String {
-        let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? fallback : raw
+        PullRequestErrorText.message(error, fallback: fallback)
     }
 }
 

@@ -354,9 +354,9 @@ enum ThreadFeedRunFolds {
                 && (latestRun?.status == .interrupted || latestRun?.status == .cancelled)
             let label: String
             if interrupted {
-                label = duration.map { "You stopped after \($0)" } ?? "You stopped this response"
+                label = ThreadWorkLogL10n.stopped(after: duration)
             } else {
-                label = duration.map { "Worked for \($0)" } ?? "Worked"
+                label = ThreadWorkLogL10n.worked(for: duration)
             }
             var segments: [(runID: String, entries: ArraySlice<ThreadFeedGroupedEntry>, label: String)] = []
             let firstSteer = group.steerSegments.first?.startIndex ?? group.entries.count
@@ -366,11 +366,12 @@ enum ThreadFeedRunFolds {
                     ? group.steerSegments[offset + 1].startIndex
                     : group.entries.count
                 let entries = group.entries[segment.startIndex..<end]
-                var segmentLabel = "Continued"
+                var segmentLabel = ThreadWorkLogL10n.continued(for: nil)
                 if timingKnown {
                     let lastEnd = entries.map(\.endedAt).max() ?? segment.steer.createdAt
-                    segmentLabel = "Continued for "
-                        + ThreadWorkLogText.formatDuration(from: segment.steer.createdAt, to: lastEnd)
+                    segmentLabel = ThreadWorkLogL10n.continued(
+                        for: ThreadWorkLogText.formatDuration(from: segment.steer.createdAt, to: lastEnd)
+                    )
                 }
                 segments.append((steerFoldRunID(runID, steerID: segment.steer.id), entries, segmentLabel))
             }
@@ -398,7 +399,7 @@ enum ThreadFeedRunFolds {
                 runID: "deferred-work:\(group.id)",
                 createdAt: group.createdAt,
                 hiddenEntryIDs: [group.id],
-                label: "Earlier work",
+                label: ThreadWorkLogL10n.earlierWork(),
                 deferredWork: true
             )
         }

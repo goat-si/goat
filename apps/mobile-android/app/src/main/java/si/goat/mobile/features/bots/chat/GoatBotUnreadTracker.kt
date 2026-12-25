@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.isHistoryGapId
 import si.goat.mobile.core.transport.FleetKeyValueStore
 import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -156,7 +157,7 @@ fun goatBotNewBelowIds(entries: List<GoatBotEntry>): List<String> = entries.flat
     when (entry) {
         is GoatBotEntry.Bot, is GoatBotEntry.Artifact, is GoatBotEntry.HtmlRender -> listOf(entry.id)
         is GoatBotEntry.WorkResult -> entry.results.map { it.id }
-        is GoatBotEntry.Event -> if (entry.isNotice) listOf(entry.id) else emptyList()
+        is GoatBotEntry.Event -> if (entry.isNotice && !isHistoryGapId(entry.id)) listOf(entry.id) else emptyList()
         else -> emptyList()
     }
 }

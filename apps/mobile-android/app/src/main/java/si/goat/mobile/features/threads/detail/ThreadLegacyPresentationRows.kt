@@ -17,6 +17,7 @@ internal class ThreadLegacyPresentationRows(private val isIncluded: Boolean) {
 
     private var cachedKey: Key? = null
     private var cachedRows: List<ThreadFeedPresentationRow> = emptyList()
+    private val groupNames = ThreadWorkGroupNames()
     var projectionCount: Int = 0
         private set
 
@@ -38,6 +39,7 @@ internal class ThreadLegacyPresentationRows(private val isIncluded: Boolean) {
             expandedWorkGroupIds = draft.expandedWorkGroupIds,
             expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
             expandedToolCallIds = draft.expandedToolCallIds,
+            groupNames = groupNames,
         ).also {
             cachedKey = key
             cachedRows = it

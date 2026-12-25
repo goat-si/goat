@@ -175,7 +175,7 @@ extension GoatBotFullViewModel {
     private var faceConversation: BotFaceFacts.Conversation {
         func milliseconds(_ date: Date?) -> Int64? { date.map { Int64($0.timeIntervalSince1970 * 1000) } }
         var conversation = BotFaceFacts.Conversation()
-        let lastOfBot = rows.last { $0.kind != .user && $0.kind != .sessionCleared }
+        let lastOfBot = rows.last { $0.kind != .user && !$0.isDivider }
         conversation.status = if let lastRunEnd {
             BotFaceFacts.Conversation.status(afterRunThat: lastRunEnd.outcome)
         } else {

@@ -263,19 +263,8 @@ struct GoatBotParityCopy {
                             ru: "Не удалось переключить основной компьютер: \(reason)",
                             zh: "无法切换主电脑：\(reason)")
     }
-    func choice(_ machine: GoatBotPoolMachine, isThisComputer: Bool) -> String {
-        if isThisComputer {
-            return BotL10n.text(locale,
-                                en: "\(machine.name) (this computer)",
-                                de: "\(machine.name) (dieser Computer)",
-                                es: "\(machine.name) (este equipo)",
-                                fr: "\(machine.name) (cet ordinateur)",
-                                ja: "\(machine.name)（このコンピューター）",
-                                ko: "\(machine.name) (이 컴퓨터)",
-                                ptBR: "\(machine.name) (este computador)",
-                                ru: "\(machine.name) (этот компьютер)",
-                                zh: "\(machine.name)（此电脑）")
-        }
+    /// By its plain name also for the computer this phone is paired with: here it is not "this computer".
+    func choice(_ machine: GoatBotPoolMachine) -> String {
         if machine.isOnline { return machine.name }
         return BotL10n.text(locale,
                             en: "\(machine.name) (asleep or offline)",

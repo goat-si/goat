@@ -55,6 +55,10 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 
+/** [BotPoolChoice.local] is the computer that answered. On a phone it is not "this computer", so it has its name alone. */
+internal fun poolChoiceLabel(choice: BotPoolChoice, text: BotText): String =
+    if (choice.local || choice.online) choice.name else text.of("${choice.name} (asleep or offline)", "${choice.name} (잠들었거나 오프라인)")
+
 /** Port of the phases in apps/mobile/src/features/goat-bot/pool/PoolPrimaryCard.tsx. A null target is Auto. */
 private sealed interface Phase {
     data object Idle : Phase
@@ -161,12 +165,7 @@ private fun PrimaryPicker(
             val pick = { target: String? -> choose(if (target == current) Phase.Idle else Phase.Confirm(target)) }
             PoolChoiceRow(text.of("Auto (the main bot's computer)", "자동 (메인 봇의 기기)"), current == null) { pick(null) }
             BotPoolRules.choices(brain, machines).forEach { choice ->
-                val label = when {
-                    choice.local -> text.of("${choice.name} (this computer)", "${choice.name} (이 컴퓨터)")
-                    choice.online -> choice.name
-                    else -> text.of("${choice.name} (asleep or offline)", "${choice.name} (잠들었거나 오프라인)")
-                }
-                PoolChoiceRow(label, current == choice.nodeId) { pick(choice.nodeId) }
+                PoolChoiceRow(poolChoiceLabel(choice, text), current == choice.nodeId) { pick(choice.nodeId) }
             }
         }
         is Phase.Confirm -> PoolStatus(

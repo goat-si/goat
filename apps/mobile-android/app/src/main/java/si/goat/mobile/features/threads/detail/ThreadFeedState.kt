@@ -8,6 +8,7 @@ class ThreadFeedState {
     private val folds = mutableSetOf<String>()
     private val groups = mutableSetOf<String>()
     private val openedRows = mutableSetOf<String>()
+    private val groupNames = ThreadWorkGroupNames()
     private var cachedSource: si.goat.mobile.features.threads.ThreadFeedSource? = null
     private var cachedDisclosure: ThreadFeedDisclosure? = null
     private var cachedRows: List<ThreadFeedRow> = emptyList()
@@ -40,7 +41,7 @@ class ThreadFeedState {
         cachedSource = source
         cachedDisclosure = disclosure
         presentationCount++
-        cachedRows = ThreadFeedPresenter.rows(source, disclosure)
+        cachedRows = ThreadFeedPresenter.rows(source, disclosure, groupNames)
         return cachedRows
     }
 }

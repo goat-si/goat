@@ -1152,7 +1152,7 @@ class Beta17InboxNotesPRsUsageTest {
         )
         assertNull(
             "RECONNECTING environment must not prematurely fall back",
-            PullRequestEnvironmentFallbackResolver.resolveFallbackTarget(targetA, reconnectingCatalog, prEnvs),
+            PullRequestEnvironmentFallbackResolver.resolveFallbackTarget(targetA, reconnectingCatalog, mayAnswer = { true }, prEnvs),
         )
     }
 }

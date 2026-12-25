@@ -130,7 +130,7 @@ internal fun ConnectAppsScreen(controller: ConnectAppsController, onClose: () ->
                 ConnectAppsNarrowing(state, onPickComputer = { pickingComputer = true }, onTopic = controller::setTopic)
                 ConnectAppsNoticeLine(state.notice)
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    val searchable = state.phase == ConnectAppsPhase.READY && state.view.apps.isNotEmpty()
+                    val searchable = state.phase == ConnectAppsPhase.READY && state.view.listed.isNotEmpty()
                     ConnectAppsList(
                         state, controller, onApp, onAction, onOpenSettings != null,
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp + if (searchable) SearchBarClearance else 0.dp),

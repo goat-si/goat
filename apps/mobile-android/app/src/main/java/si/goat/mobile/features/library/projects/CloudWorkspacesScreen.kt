@@ -23,6 +23,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -36,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.l10n.appCopy
+import si.goat.mobile.features.pairing.flow.AccountSignOutDialog
 
 data class GoatAccountCallbacks(
     val onSignIn: () -> Unit,
@@ -281,8 +285,10 @@ private fun AccountPanel(snapshot: CloudAccountSnapshot, callbacks: GoatAccountC
             }
         }
         val signOutLabel = stringResource(R.string.settings_suite_account_sign_out)
+        var asksToSignOut by rememberSaveable { mutableStateOf(false) }
+        if (asksToSignOut) AccountSignOutDialog(onDismiss = { asksToSignOut = false }, onSignOut = callbacks.onSignOut)
         TextButton(
-            onClick = callbacks.onSignOut,
+            onClick = { asksToSignOut = true },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = signOutLabel },
         ) {
             Text(signOutLabel, color = colors.foregroundMuted, style = MaterialTheme.typography.labelMedium)

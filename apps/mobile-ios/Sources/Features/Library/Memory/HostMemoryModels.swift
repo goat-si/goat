@@ -5,11 +5,41 @@ public struct HostMemoryStatusSnapshot: Sendable, Equatable {
     public let syncEnabled: Bool
     public let fileCount: Int
     public let conflictCount: Int
+    /// The memory folder on that computer; nil when the host does not name it.
+    public let rootPath: String?
 
-    public init(syncEnabled: Bool, fileCount: Int, conflictCount: Int) {
+    public init(syncEnabled: Bool, fileCount: Int, conflictCount: Int, rootPath: String? = nil) {
         self.syncEnabled = syncEnabled
         self.fileCount = fileCount
         self.conflictCount = conflictCount
+        self.rootPath = rootPath
+    }
+}
+
+extension HostMemoryStatusSnapshot {
+    init(_ status: GoatCoreMemoryStatus) {
+        let root = status.memoryRootPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.init(syncEnabled: status.syncEnabled, fileCount: status.fileCount, conflictCount: status.conflictCount,
+                  rootPath: root.isEmpty ? nil : root)
+    }
+}
+
+/// The memory cards' text about the folder.
+enum HostMemoryCopy {
+    /// What the app names while a computer has not reported its folder.
+    static let defaultRoot = "~/.goat2/memory"
+
+    static func offline(root: String?, locale: Locale? = nil) -> String {
+        naming(root, in: GoatL10n.sourceText("Memory files in ~/.goat2/memory become available once this machine reconnects.", locale: locale))
+    }
+
+    static func empty(machine: String, root: String?, locale: Locale? = nil) -> String {
+        naming(root, in: GoatL10n.sourceText("Memories saved on \(machine) in ~/.goat2/memory will appear here.", locale: locale))
+    }
+
+    /// Every translation spells the default folder the same way, so the reported one takes its place.
+    private static func naming(_ root: String?, in text: String) -> String {
+        root.map { text.replacingOccurrences(of: defaultRoot, with: $0) } ?? text
     }
 }
 

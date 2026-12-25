@@ -5589,6 +5589,92 @@
         }
       ]
     },
+    "BuildOutputCleanup": {
+      "additionalProperties": false,
+      "description": "One pass over the debug output build tools made in this host's idle worktrees.",
+      "properties": {
+        "bytesFreed": {
+          "description": "Bytes that freed, or would free: files a compiler cache or another folder also has do not count.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kept": {
+          "description": "Outputs that stayed.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "remaining": {
+          "description": "Outputs due that the pass had no time for.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed": {
+          "description": "Outputs the pass removed, or would remove in a dry run.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "description": "The largest first.",
+          "items": {
+            "$ref": "#/$defs/BuildOutputRow"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "There were more outputs than rows.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "removed",
+        "bytesFreed",
+        "kept",
+        "remaining",
+        "rows",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "BuildOutputRow": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "description": "Null when it was not measured in time.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "removed": {
+          "description": "Removed, or to be removed in a dry run.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "removed",
+        "bytes",
+        "reason"
+      ],
+      "type": "object"
+    },
     "CacheKeepWarmState": {
       "anyOf": [
         {
@@ -38021,6 +38107,26 @@
             "null"
           ]
         },
+        "worktreeBuildOutputBudgetGib": {
+          "description": "GiB of such output idle worktrees may hold before the oldest goes sooner; null: no limit.\nAbsent on the wire while it has its default.",
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeBuildOutputHours": {
+          "description": "Hours a worktree is idle before the debug output a build tool made in it goes (never under 2;\nthe worktree and its files stay); null turns that cleanup off.\nAbsent on the wire while it has its default.",
+          "format": "uint32",
+          "maximum": 8760,
+          "minimum": 2,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "worktreeCleanupPreview": {
           "default": true,
           "type": "boolean"
@@ -38112,6 +38218,10 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "buildOutputs": {
+          "$ref": "#/$defs/BuildOutputCleanup",
+          "description": "Only for a request with \"buildOutputs\": what that pass did; the thread totals stay 0."
         },
         "candidates": {
           "description": "Idle threads when the pass started.",

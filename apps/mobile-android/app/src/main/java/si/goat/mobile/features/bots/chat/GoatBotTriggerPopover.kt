@@ -291,7 +291,7 @@ internal fun rememberGoatBotComposerTriggerController(
             cursor = GoatBotTriggerEngine.caretAfterEdit(slice.composerText, updated)
             lastObservedText = updated
             dismissedTriggerKey = null
-            viewModel.updateComposer(updated)
+            viewModel.updateComposerOf(slice.draftKey, updated)
         },
         onSelectRow = select@{ row ->
             val trigger = activeTrigger ?: return@select
@@ -302,7 +302,7 @@ internal fun rememberGoatBotComposerTriggerController(
                     cursor = nextCursor
                     lastObservedText = nextText
                     triggerRevision += 1L
-                    viewModel.updateComposer(nextText)
+                    viewModel.updateComposerOf(slice.draftKey, nextText)
                     viewModel.resetSession()
                 }
                 GoatBotSuggestionAction.MODEL -> {
@@ -310,7 +310,7 @@ internal fun rememberGoatBotComposerTriggerController(
                     cursor = nextCursor
                     lastObservedText = nextText
                     triggerRevision += 1L
-                    viewModel.updateComposer(nextText)
+                    viewModel.updateComposerOf(slice.draftKey, nextText)
                     viewModel.openModelPicker()
                 }
                 null -> {
@@ -325,7 +325,7 @@ internal fun rememberGoatBotComposerTriggerController(
                     lastObservedText = nextText
                     triggerRevision += 1L
                     dismissedTriggerKey = null
-                    viewModel.updateComposer(nextText)
+                    viewModel.updateComposerOf(slice.draftKey, nextText)
                 }
             }
         },

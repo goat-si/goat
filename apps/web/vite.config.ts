@@ -298,7 +298,7 @@ export default defineConfig({
     format: "es",
     // The diff pool sends pre-resolved grammars to workers. Specialize the library's worker
     // guard so the bundler can discard its unreachable second language catalog.
-    rolldownOptions: { transform: { define: { __DIFFS_WORKER__: "true" } } },
+    rolldownOptions: { output: { charset: "ascii" }, transform: { define: { __DIFFS_WORKER__: "true" } } },
     plugins: () => [wholeCjkFontsOnlyPlugin(), spreadsheetWasmPlugin()],
   },
   assetsInclude: ["**/*.wasm", "**/*.glb"],
