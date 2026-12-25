@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -50,6 +51,31 @@ final class DemoModeControllerTests: XCTestCase {
         XCTAssertTrue(controller.takePairingRequest())
         XCTAssertFalse(controller.takePairingRequest())
     }
+
+    #if os(macOS)
+    /// The header of the shell is a bar that ignores the safe area, so the whole page has to start below the pill.
+    func testThePillNeverCoversThePageAndLeavesItAloneWithoutADemo() async throws {
+        let controller = makeController()
+        XCTAssertEqual(pageTop(under: controller), 0)
+        controller.enter()
+        XCTAssertGreaterThanOrEqual(pageTop(under: controller), GoatTokens.Layout.minTouchTarget)
+    }
+
+    private func pageTop(under controller: DemoModeController) -> CGFloat {
+        final class Box { var top: CGFloat = -1 }
+        let box = Box()
+        let page = GeometryReader { proxy in
+            let _ = box.top = proxy.frame(in: .global).minY
+            Color.clear
+        }
+        .ignoresSafeArea()
+        .modifier(DemoModePillInset(controller: controller))
+        let hosting = NSHostingView(rootView: page)
+        hosting.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+        hosting.layoutSubtreeIfNeeded()
+        return box.top
+    }
+    #endif
 
     func testAPairingLinkDuringTheDemoIsKeptForTheRealShell() async throws {
         let controller = makeController(), link = try XCTUnwrap(URL(string: "goat2-native://pair/x"))

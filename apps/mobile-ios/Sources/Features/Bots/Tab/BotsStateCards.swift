@@ -17,10 +17,10 @@ struct BotsPairCard: View {
                     .frame(width: 36, height: 36)
                     .background(palette.groupedCard.color, in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(BotL10n.pairTitle(effectiveLocale))
+                    Text(DemoModeText.pairTitle.string(effectiveLocale))
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(palette.foreground.color)
-                    Text(BotL10n.pairSubtitle(effectiveLocale))
+                    Text(DemoModeText.whatGoatDoes.string(effectiveLocale))
                         .font(.system(size: 12))
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -45,6 +45,9 @@ struct BotsPairCard: View {
             .buttonStyle(.plain)
             .accessibilityLabel(BotL10n.scanPairingCode(effectiveLocale))
             }
+            GetGoatLink()
+                .frame(maxWidth: .infinity)
+                .padding(.top, 4)
         }
         .padding(20)
         .background(palette.card.color, in: RoundedRectangle(cornerRadius: 20, style: .continuous))

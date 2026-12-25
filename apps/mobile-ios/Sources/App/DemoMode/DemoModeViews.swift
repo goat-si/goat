@@ -58,13 +58,19 @@ private struct DemoModeLeavingView: View {
     }
 }
 
-/// The pill above a whole page: the shell, and the pages that cover it.
+/// The pill above a whole page: the shell, and the pages that cover it. The page starts below the pill. A safe area inset
+/// would not do, because the bar of a navigation stack ignores it and stays under the pill. Without a demo the page is untouched.
 struct DemoModePillInset: ViewModifier {
     var controller: DemoModeController = .shared
 
     func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .top, spacing: 0) {
-            if controller.phase == .active { DemoModePill { controller.exit() } }
+        if controller.phase == .active {
+            VStack(spacing: 0) {
+                DemoModePill { controller.exit() }
+                content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            content
         }
     }
 }
@@ -103,11 +109,8 @@ struct DemoModePill: View {
 /// For a person who has no computer to pair yet, below the ways to pair: get the computer app, or look around first.
 struct FirstLaunchOptions: View {
     static let exploreID = "demo-mode-explore"
-    static let downloadID = "get-goat-for-computer"
-    static let downloadURL = URL(string: "https://trygoat.ai/download/")!
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
-    @Environment(\.openURL) private var openURL
     @State private var startFailed = false
     /// False when the demo could not start.
     let onExplore: () -> Bool
@@ -132,21 +135,40 @@ struct FirstLaunchOptions: View {
 
     @ViewBuilder
     private func buttons(_ language: Locale) -> some View {
-        button(DemoModeText.getGoat.string(language), id: Self.downloadID) { openURL(Self.downloadURL) }
-            .accessibilityAddTraits(.isLink)
-        button(DemoModeText.explore.string(language), id: Self.exploreID) { startFailed = !onExplore() }
+        GetGoatLink()
+        Button { startFailed = !onExplore() } label: { FirstLaunchLabel(title: DemoModeText.explore.string(language)) }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(Self.exploreID)
     }
+}
 
-    private func button(_ title: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(palette.foreground.color)
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                .contentShape(Rectangle())
+/// Opens the page with the computer app. Also on the Bots tab's pair card, the first screen of a new person.
+struct GetGoatLink: View {
+    static let accessibilityID = "get-goat-for-computer"
+    static let url = URL(string: "https://trygoat.ai/download/")!
+    @Environment(\.locale) private var locale
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button { openURL(Self.url) } label: {
+            FirstLaunchLabel(title: DemoModeText.getGoat.string(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
+        .accessibilityAddTraits(.isLink)
+        .accessibilityIdentifier(Self.accessibilityID)
+    }
+}
+
+private struct FirstLaunchLabel: View {
+    @Environment(\.goatPalette) private var palette
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(palette.foreground.color)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
     }
 }
 
