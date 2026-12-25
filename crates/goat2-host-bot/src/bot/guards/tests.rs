@@ -775,6 +775,7 @@ fn queued_guard(host: &Host, thread: &ThreadId, input: &InputId) -> Pending {
         accepted: Instant::now(),
         run: None,
         receipt: None,
+        covered: false,
         lang: ReceiptLang::En,
     };
     host.bot_services()

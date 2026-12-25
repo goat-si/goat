@@ -145,6 +145,7 @@ impl Actor {
         }
         self.host.runtime_update(&self.id, |rt| {
             rt.latest_run_background_wake = is_background_wake;
+            rt.run_has_person = batch.iter().any(|q| q.source.is_human());
         });
         // Send boundary: on disk before anything reaches the engine.
         // A failed write fences the thread (inside the fence like every actor write).

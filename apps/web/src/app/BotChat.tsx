@@ -16,7 +16,7 @@ import { remoteBotModelLock } from "../bot-home/remoteBotModel.ts";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { botChatCardsEqual } from "../bot-home/botChatCards.ts";
 import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
-import { couldBeSuppressedBotAssistantReplyPrefix, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
+import { couldBeSuppressedBotAssistantReplyPrefix, isBotWorkingNote, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
 import { useRemoteThreadCommands, useRemoteThreadCommandsFlag } from "../host/remoteThreadCommands.ts";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
@@ -576,7 +576,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       if (e.kind === "user" && e.source === "system") continue;
       else if (e.kind === "user") items.push(<UserBubble key={e.key} text={e.text} />);
       // The thread and its folder let a file link open in the bot thread's panel, as the timeline's do.
-      else if (e.kind === "bot" && !(e.streaming ? couldBeSuppressedBotAssistantReplyPrefix(e.text) : isSuppressedBotAssistantReply(e.text))) items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={sanitizeBotAssistantText(e.text)} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} threadId={chatKey} cwd={effectiveThreadCwd(bot.card)} />} />);
+      else if (e.kind === "bot" && !isBotWorkingNote(e) && !(e.streaming ? couldBeSuppressedBotAssistantReplyPrefix(e.text) : isSuppressedBotAssistantReply(e.text))) items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={sanitizeBotAssistantText(e.text, e.streaming)} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} threadId={chatKey} cwd={effectiveThreadCwd(bot.card)} />} />);
       // Worker threads (child entries) are tasks: the right panel lists them, the chat never shows task cards (D3/D4).
       else if (e.kind === "ask") {
         items.push(<P.AskedLine key={e.key} text={webTForLocale("botChat.askedPrefix", { summary: e.summary }, locale)} state={"· " + (e.answer ? localizeAskAnswer(e.answer, locale) : webTForLocale("botChat.waitingState", undefined, locale))} />);

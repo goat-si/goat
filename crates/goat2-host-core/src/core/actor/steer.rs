@@ -166,6 +166,7 @@ impl Actor {
                     if q.source.is_human() {
                         self.host.runtime_update(&self.id, |rt| {
                             rt.latest_run_background_wake = false;
+                            rt.run_has_person = true;
                         });
                     }
                 }

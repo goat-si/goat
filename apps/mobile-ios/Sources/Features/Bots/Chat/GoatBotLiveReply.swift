@@ -48,6 +48,14 @@ struct GoatBotLiveReply {
     /// Whether the text can stand in a page that was just read.
     var isReadable: Bool { itemID != nil && !text.isEmpty && !isHidden && !isLeftOver && (isShown || (!isIncomplete && !isSilent)) }
     private var isSilent: Bool { GoatBotPageProjection.isSuppressedStreamingBotText(text) }
+    /// The row has the text as it came, so the next piece can be added to it.
+    private var isRowWhole = true
+
+    /// What the row shows: the text without an engine's own lines and leaked blocks, also ones that have only started.
+    private var shownText: String {
+        guard text.contains("::") || text.contains("<") || text.hasSuffix(":") else { return text }
+        return ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(text, streaming: true)
+    }
 
     mutating func receive(_ piece: GoatBotReplyPiece, now: Date) -> [GoatBotStreamEvent] {
         var events: [GoatBotStreamEvent] = []
@@ -90,7 +98,10 @@ struct GoatBotLiveReply {
         let end = length
         text += fresh
         length += fresh.utf16.count
-        return isShown ? [.appendText(rowID: rowID, offset: end, text: fresh)] : show()
+        guard isShown else { return show() }
+        let shown = shownText, wasWhole = isRowWhole
+        isRowWhole = shown == text
+        return wasWhole && isRowWhole ? [.appendText(rowID: rowID, offset: end, text: fresh)] : [.replaceText(rowID: rowID, text: shown)]
     }
 
     /// A page is asked for now. It has every reply that ended before.
@@ -143,12 +154,14 @@ struct GoatBotLiveReply {
             let gone: [GoatBotStreamEvent] = wasShown && isHidden ? [.removeRow(rowID: rowID)] : []
             return gone + [.snapshot(page)]
         }
-        if isLast(text, rowsBefore) {
+        let shown = shownText
+        if isLast(shown, rowsBefore) {
             // The page has these words under another id. More of the reply shows it again.
             isShown = false
             return [.snapshot(page)]
         }
-        let row = GoatBotChatRow(id: rowID, kind: .bot, text: text, createdAt: startedAt, isStreaming: true)
+        isRowWhole = shown == text
+        let row = GoatBotChatRow(id: rowID, kind: .bot, text: shown, createdAt: startedAt, isStreaming: true)
         if let place { page.rows[place] = row } else { page.rows.append(row) }
         knownRowIDs.insert(rowID)
         isShown = true
@@ -171,7 +184,7 @@ struct GoatBotLiveReply {
     private mutating func finish() -> [GoatBotStreamEvent] {
         defer { end() }
         guard isShown else { return [] }
-        ended.append(Ended(row: GoatBotChatRow(id: rowID, kind: .bot, text: text, createdAt: startedAt), rowsBefore: rowsBefore))
+        ended.append(Ended(row: GoatBotChatRow(id: rowID, kind: .bot, text: shownText, createdAt: startedAt), rowsBefore: rowsBefore))
         return [.finishRow(rowID: rowID)]
     }
 
@@ -190,14 +203,16 @@ struct GoatBotLiveReply {
 
     private mutating func show() -> [GoatBotStreamEvent] {
         guard isShown || (!isHidden && !isSilent) else { return [] }
-        if isShown { return [.replaceText(rowID: rowID, text: text)] }
+        let shown = shownText
+        isRowWhole = shown == text
+        if isShown { return [.replaceText(rowID: rowID, text: shown)] }
         isShown = true
         var events: [GoatBotStreamEvent] = []
         if rowID != Self.tailID, knownRowIDs.remove(Self.tailID) != nil { events.append(.removeRow(rowID: Self.tailID)) }
         if knownRowIDs.insert(rowID).inserted {
-            events.append(.insertRow(GoatBotChatRow(id: rowID, kind: .bot, text: text, createdAt: startedAt, isStreaming: true)))
+            events.append(.insertRow(GoatBotChatRow(id: rowID, kind: .bot, text: shown, createdAt: startedAt, isStreaming: true)))
         } else {
-            events.append(.replaceText(rowID: rowID, text: text))
+            events.append(.replaceText(rowID: rowID, text: shown))
         }
         return events
     }

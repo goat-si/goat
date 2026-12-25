@@ -218,7 +218,11 @@ extension GoatBotPageProjection {
                 } else {
                     if isPlaceholder(row.text) { continue }
                 }
-                let sanitized = sanitizeBotReplyText(row.text)
+                var sanitized = sanitizeBotReplyText(row.text)
+                if row.isStreaming {
+                    sanitized = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(sanitized, streaming: true)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                }
                 if sanitized.isEmpty || (row.isStreaming ? isSuppressedStreamingBotText(sanitized) : isPlaceholder(sanitized)) {
                     continue
                 }
