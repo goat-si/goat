@@ -83,23 +83,19 @@ struct Build29StoreComplianceTests {
 
     // MARK: - Account card
 
+    /// Since Build 33 the page opens in the app, where a page that does not load says why (Build33StoreHygieneTests).
     @MainActor
     @Test func deleteAccountOpensTheDeletionPageWithoutAComputer() async {
         let signedIn = CloudAccountSnapshot(status: .signedIn, roomState: .paused, email: "ada@example.com", accountId: "acct-1")
-        for succeeds in [true, false] {
-            var opened: [URL] = []
-            let model = CloudWorkspacesViewModel(
-                accountClient: PreviewCloudAccountClient(snapshot: signedIn), runClient: PreviewCloudRunClient(), now: { 0 },
-                openURL: { opened.append($0); return succeeds }
-            )
-            await model.refresh()
-            #expect(model.account.machines.isEmpty)
-            await model.openAccountDeletion()
-            #expect(opened.map(\.absoluteString) == ["https://trygoat.ai/account/delete/"])
-            #expect(model.account.hasAccount)
-            // A page that did not open is not silent.
-            #expect(model.accountError?.contains("https://trygoat.ai/account/delete/") == (succeeds ? nil : true))
-        }
+        let model = CloudWorkspacesViewModel(
+            accountClient: PreviewCloudAccountClient(snapshot: signedIn), runClient: PreviewCloudRunClient(), now: { 0 }
+        )
+        await model.refresh()
+        #expect(model.account.machines.isEmpty)
+        #expect(!model.showsAccountDeletion)
+        model.showsAccountDeletion = true
+        #expect(model.account.hasAccount)
+        #expect(LegalDocument.accountDeletion.url.absoluteString == "https://trygoat.ai/account/delete/")
     }
 
     @Test func signedOutTitleNamesNoProvider() {

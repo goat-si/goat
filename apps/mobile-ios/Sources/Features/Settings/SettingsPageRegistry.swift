@@ -523,6 +523,22 @@ private struct SettingsLegalModalHost: View {
     }
 }
 
+/// One document of trygoat.ai over the page that links to it. A page that does not load shows why, a retry and a contact.
+struct LegalDocumentSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let document: LegalDocument
+
+    var body: some View {
+        NavigationStack {
+            SettingsStatefulPage(SettingsLegalViewModel(
+                document: document,
+                onClose: { dismiss() },
+                onOpenURL: { url in Task { await SettingsSystemLinks.open(url) } }
+            )) { SettingsLegalPage(model: $0) }
+        }
+    }
+}
+
 /// Opens links outside the app (RN Linking.openURL).
 enum SettingsSystemLinks {
     @MainActor
