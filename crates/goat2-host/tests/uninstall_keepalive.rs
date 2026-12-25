@@ -9,8 +9,13 @@ use goat2_host_testkit as _;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use goat2_contracts::{RequestId, SecretRequest, ThreadId};
+use goat2_host::secrets::{
+    FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests, system_clock,
+};
 use goat2_host_service::keepalive;
 use serde_json::{Value, json};
 
@@ -306,6 +311,45 @@ fn an_uninstall_leaves_another_data_folders_server_running() {
     assert!(m.bin().join("goat2").exists());
 }
 
+/// No request is open: the ledger of a host nobody asked for a secret.
+struct NoRequests;
+
+#[async_trait::async_trait]
+impl SecretRequestLedger for NoRequests {
+    async fn load(
+        &self,
+        _: &ThreadId,
+        _: &RequestId,
+    ) -> Result<Option<LedgerRequest>, LedgerError> {
+        Ok(None)
+    }
+    async fn scope(&self, _: &ThreadId) -> Result<String, LedgerError> {
+        Ok("scratch".into())
+    }
+    async fn record(&self, _: &ThreadId, _: &SecretRequest) -> Result<(), LedgerError> {
+        Ok(())
+    }
+}
+
+/// Uses the features that make a folder of their own on first use, through the code a host runs for them.
+fn use_what_makes_folders(data: &Path) {
+    // An MCP server that starts on demand (keys/).
+    goat2_host::mcp_servers::lazy::load_or_create_cache_key(data).unwrap();
+    // A saved appearance setting (settings/).
+    goat2_host::appearance::AppearanceStore::open(data)
+        .update_client(|s| s.theme_mode = "dark".into())
+        .unwrap();
+    // A secret delivered as a file (secret-files/).
+    let store = FileSecretStore::open(data.join("secrets")).unwrap();
+    SecretRequests::new(Arc::new(store), Arc::new(NoRequests), None, system_clock())
+        .unwrap()
+        .ensure_turn_files_dir(&ThreadId::from("thr_a"))
+        .unwrap();
+    for name in ["keys", "secret-files", "settings"] {
+        assert!(data.join(name).is_dir(), "{name}");
+    }
+}
+
 #[test]
 fn a_purge_of_a_folder_with_a_persons_files_is_refused_before_anything_stops() {
     let mut m = Machine::new();
@@ -321,6 +365,7 @@ fn a_purge_of_a_folder_with_a_persons_files_is_refused_before_anything_stops() {
         .unwrap();
     let running = || goat2_host::server::status(&data)["running"] == true;
     wait_for("the host", Duration::from_secs(60), running);
+    use_what_makes_folders(&data);
     let args = [
         "--yes",
         "--purge-data",
@@ -342,7 +387,9 @@ fn a_purge_of_a_folder_with_a_persons_files_is_refused_before_anything_stops() {
         (1, &json!("uninstall_blocked")),
         "{refused}"
     );
-    assert!(refused["blockers"][0].as_str().unwrap().contains("my-app"));
+    // The person's folder is the only name the uninstall does not know.
+    let why = refused["blockers"][0].as_str().unwrap();
+    assert!(why.contains("(my-app)"), "{why}");
     assert!(still, "the refused uninstall stopped the host");
     assert_eq!(purged, 0, "{done}");
     assert!(!data.exists());
