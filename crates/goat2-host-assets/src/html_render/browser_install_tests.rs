@@ -2,6 +2,29 @@ use super::*;
 use std::io::Write;
 use zip::write::SimpleFileOptions;
 
+/// The folders the cleanups deleted or looked at, and the threads they ran on.
+static REMOVALS: Mutex<Vec<(PathBuf, std::thread::ThreadId)>> = Mutex::new(Vec::new());
+
+pub(super) fn note_removal(path: &Path) {
+    let noted = (path.to_path_buf(), std::thread::current().id());
+    REMOVALS.lock().unwrap().push(noted);
+}
+
+/// How many folders in `root` were removed. Deleting a browser of hundreds of files must not hold the async worker
+/// (#7116), so a removal on the calling thread fails.
+#[track_caller]
+pub(in crate::html_render) fn removals_off_this_thread(root: &Path) -> usize {
+    let threads: Vec<_> = REMOVALS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path.starts_with(root))
+        .map(|(_, thread)| *thread)
+        .collect();
+    assert!(!threads.contains(&std::thread::current().id()));
+    threads.len()
+}
+
 /// Sets when a folder was last changed. Windows opens a folder only when asked to, and changes one only for a writer.
 pub(in crate::html_render) fn set_folder_modified(folder: &Path, at: std::time::SystemTime) {
     let mut options = std::fs::OpenOptions::new();
@@ -39,6 +62,7 @@ async fn stale_cleanup_only_removes_old_matching_directories() {
     remove_stale_dirs(dir.path(), "").await.unwrap();
     assert!(!dir.path().join("other-old").exists());
     assert!(dir.path().join(".install-new").exists());
+    assert_eq!(removals_off_this_thread(dir.path()), 2);
 }
 
 fn archive(entries: &[(&str, &[u8])]) -> tempfile::TempDir {

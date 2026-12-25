@@ -32,7 +32,7 @@ data class InlineMarkdownColors(
 data class InlineImageMatch(val range: IntRange, val source: String, val alt: String, val title: String?)
 
 private val ANGLE_AUTOLINK = Regex("""<(https?://[^>\s]+)>""", RegexOption.IGNORE_CASE)
-private val BARE_THREAD_LINK = Regex("""(?<![\w/])(?:goat-thread|t3-thread)://v1/[^\s<>()\[\]'"`\u1100-\u11FF\u3000-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]*[^\s<>()\[\]'"`.,;:!?\u1100-\u11FF\u3000-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]""")
+private val BARE_THREAD_LINK = Regex("""(?<![\w/])(?:codex://threads/[0-9a-fA-F-]{36}(?![A-Za-z0-9_/?#-])|(?:goat-thread|t3-thread)://v1/[^\s<>()\[\]'"`\u1100-\u11FF\u3000-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]*[^\s<>()\[\]'"`.,;:!?\u1100-\u11FF\u3000-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF])""")
 private const val MAX_INLINE_DEPTH = 16
 
 internal fun isCjkOrHangulChar(ch: Char): Boolean {
@@ -257,7 +257,7 @@ private fun appendInline(
                 continue
             }
         }
-        if ((c == 'g' || c == 't') && !rules.insideLink) {
+        if ((c == 'g' || c == 't' || c == 'c') && !rules.insideLink) {
             val bare = BARE_THREAD_LINK.matchAt(text, i)
             val threadId = bare?.value?.let(::parseThreadLinkHref)
             if (bare != null && threadId != null && rules.canOpenThreadLink(threadId)) {

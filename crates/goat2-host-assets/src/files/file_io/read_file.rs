@@ -122,6 +122,9 @@ pub fn read_with_scope(
     scope: Option<&ThreadInternalScope>,
     escaped_budget: usize,
 ) -> Outcome<WorkspaceFile> {
+    if git_uri::is_git_uri(requested) {
+        return git_uri::read(cwd, requested, range, internal, escaped_budget);
+    }
     let guard = InternalGuard::new(internal)?;
     let (relative, target) = resolve_read_target(cwd, requested, allow_missing, &guard, scope)?;
     let Some(target) = target else {

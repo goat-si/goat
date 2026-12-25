@@ -334,6 +334,22 @@ pub fn composer_rank_trigger_candidates(
 }
 
 #[uniffi::export]
+pub fn composer_rank_slash_menu(
+    query: String,
+    commands: Vec<FfiProviderSlashCommandInput>,
+    skills: Vec<FfiSlashSkillInput>,
+) -> FfiSlashMenuRanking {
+    catch_unwind(AssertUnwindSafe(|| {
+        let commands: Vec<core::ProviderSlashCommandInput> =
+            commands.into_iter().map(Into::into).collect();
+        let skills: Vec<core::SlashSkillInput> = skills.into_iter().map(Into::into).collect();
+        core::rank_slash_menu(&query, &commands, &skills)
+    }))
+    .unwrap_or_default()
+    .into()
+}
+
+#[uniffi::export]
 pub fn composer_build_slash_menu(
     query: String,
     context: FfiComposerSlashContext,

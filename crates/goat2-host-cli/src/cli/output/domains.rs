@@ -251,6 +251,29 @@ pub(super) fn render_secret_human(value: &Value, cmd: &SecretCommand) -> Option<
             let name = value.get("name").and_then(Value::as_str)?;
             Some(format!("Deleted secret {name}."))
         }
+        SecretCommand::Discover { .. } => {
+            let items = value.get("items").and_then(Value::as_array)?;
+            if items.is_empty() {
+                return Some("1Password lists no items here.".to_owned());
+            }
+            let text = |item: &Value, key: &str| {
+                item.get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or("-")
+                    .to_owned()
+            };
+            let mut lines = vec!["TITLE\tVAULT\tSUGGESTED NAME\tREFERENCE".to_owned()];
+            lines.extend(items.iter().map(|item| {
+                ["title", "vault", "suggestedName", "reference"]
+                    .map(|key| text(item, key))
+                    .join("\t")
+            }));
+            if value.get("truncated").and_then(Value::as_bool) == Some(true) {
+                lines.push("There are more items. Name a vault with --vault.".to_owned());
+            }
+            lines.push("Nothing was read or saved. To use an item, add its reference to a project's secrets.".to_owned());
+            Some(lines.join("\n"))
+        }
     }
 }
 

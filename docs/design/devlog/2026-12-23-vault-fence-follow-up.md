@@ -427,7 +427,7 @@ NOT RUN:
 - Real sign-ins of `gh` in the Keychain, and real installs and updates of providers with the fence on. The tests use programs that stand in.
 - Linux on aarch64, kernels with Landlock below 6, real container and display services.
 
-## 8. Merges of goat2 at 79b3a94b03, 9232afecb7 and a3d85aa2e9 (2026-12-25)
+## 8. Merges of goat2 at 79b3a94b03, 9232afecb7, a3d85aa2e9, ca1f111808 and 452ae38407 (2026-12-25)
 
 - The Android recording tool of Phone Use starts `adb` and `xcrun` for a while. It now asks the fence like the other device commands, so an
   `adb` that agents can change runs behind it.
@@ -438,6 +438,8 @@ NOT RUN:
   replica is not kept went to `goat2-host-ports` too.
 - On macOS the terminal asks `/bin/ps` and `/usr/sbin/lsof` for the ports that its programs listen on. Both are tools of the system. The list of program
   starts names them.
+- `workspace.read` now takes `git://` addresses. Git starts for them like for every other read of files, so behind the fence, and the working folder of a
+  fenced caller is checked first.
 
 The tests below ran after the first merge. After the later ones Clippy of the whole workspace and the ratchets ran again, and of the tests those of
 the crates with conflicts, those of the fence in six crates and the test files of the fence in `goat2-host`.
