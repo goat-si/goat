@@ -64,7 +64,10 @@ const endpointDigest = (url: string, credential: string) => digest([new URL(url)
  * account keeps its generation and gets its scope back, anything else ends it as usual (confirmHostAccount).
  */
 export function suspectHostAccount(url: string, credential: string): void {
-  if (suspected || verified?.endpoint !== endpointDigest(url, credential)) return;
+  const endpoint = endpointDigest(url, credential);
+  // Whatever this process said before, it has to say again.
+  if (signedOutEndpoint === endpoint) signedOutEndpoint = null;
+  if (suspected || verified?.endpoint !== endpoint) return;
   suspected = true;
   notify();
 }
@@ -203,9 +206,9 @@ export function syncHostAccount(
     // The choice alone says nothing: this very host process has to have said that nobody is signed in.
     else if (!signedOut || signedOutEndpoint !== endpoint) return;
     if (signedOut) fenceSignedOutHost(config);
-    // A sign-in that is only started takes the choice back. What is open stays until the host names an account.
-    const inLocalUse = verified?.account === LOCAL_USE && verified.endpoint === endpoint;
-    const localUse = signedOut && window.goat2Host !== undefined && (next.skippedLocal === true || inLocalUse);
+    // A sign-in that is only started takes the choice back. What is open stays until the host names an account, also
+    // when the host restarts meanwhile and says once more that nobody is signed in.
+    const localUse = signedOut && window.goat2Host !== undefined && (next.skippedLocal === true || verified?.account === LOCAL_USE);
     confirmHostAccount(config, signedOut ? null : next.data.account?.accountId ?? null, localUse);
   } else if (previous.data && answeredNow) invalidateAccount();
 }

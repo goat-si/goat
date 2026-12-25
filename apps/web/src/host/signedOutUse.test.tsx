@@ -238,6 +238,49 @@ describe("text of someone who uses the desktop app without signing in", () => {
     expect(app.field()?.value).toBe("");
   });
 
+  it("goes on when the host restarts while a sign-in is only started", async () => {
+    const { m, app } = await localUse();
+    app.type("signed-out text");
+    host.login = { deviceCode: "d", userCode: "U", verificationUri: "https://example.test", provider: "google", intervalSec: 5, expiresAtMs: Date.now() + 600_000 };
+    await act(async () => { await m.account.beginCloudSignIn("google"); });
+    host.stop();
+    await app.pass();
+    await app.send("waited for the host");
+    host.start();
+    await app.pass(3_000);
+    expect(app.field()?.value).toBe("signed-out text");
+    expect(host.inputs.map((input) => input.text)).toEqual(["waited for the host"]);
+    host.stop();
+    host.account = "owner";
+    await app.pass();
+    await app.send("waited again");
+    host.start();
+    await app.pass(3_000);
+    expect(app.field()?.value).toBe("");
+    expect(host.inputs).toHaveLength(1);
+  });
+
+  it("does not open again by the choice alone once the host refused the token", async () => {
+    const { m, app } = await localUse();
+    app.type("signed-out text");
+    host.login = { deviceCode: "d", userCode: "U", verificationUri: "https://example.test", provider: "google", intervalSec: 5, expiresAtMs: Date.now() + 600_000 };
+    await act(async () => { await m.account.beginCloudSignIn("google"); });
+    host.refuseToken();
+    await app.pass(1_000);
+    expect(app.field()?.value).toBe("");
+    act(() => { m.account.skipCloudAuthGateLocally(); });
+    expect(m.identity.hostAccountSuspected()).toBe(true);
+    expect(app.field()?.value).toBe("");
+    await app.pass(40_000);
+    expect(app.client().getSnapshot().accessRefused).toBe("authentication");
+    expect(app.field()?.value).toBe("");
+    // The same process takes the token again and says itself that nobody is signed in.
+    host.acceptAgain();
+    await act(async () => { await m.account.refreshCloudAccountStatus({ silent: true, immediate: true }); });
+    await app.pass(10_000);
+    expect(app.field()?.value).toBe("signed-out text");
+  });
+
   it("is not there for a ?host= page", async () => {
     host.start();
     delete window.goat2Host;

@@ -59,7 +59,8 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 - Its scope holds no account generation and no fence, so a sign-in or sign-out neither moves nor empties it. An account's
   sign-in hides it and ends waiting messages, signing out and choosing local use again brings the text back.
 - What was typed in this window while nobody was signed in goes there when the person chooses local use.
-- A started sign-in takes the choice back, but what is open stays until the host names an account.
+- A started sign-in takes the choice back, but what is open stays until the host names an account, also over a host
+  restart. After a refused token the host has to say again that nobody is signed in.
 - Accepted by the owner: everybody who opens the app signed out on the same computer account can read this text. It is
   plain text in the app's browser storage, as drafts always were.
 - "The same host" is the app's own host, named by the app's origin as for a signed-in owner. The page has no host id
@@ -86,10 +87,15 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
   reproduced and fixed. One P2 stays open, see below.
 - vitest run --project unit src/host/signedOutUse.test.tsx: every line of the decision, the wanted behaviour failed on the
   first branch. The isolation cases fail with their rule removed.
+- Review of 64e2b2db1b (use without signing in): two findings reproduced and fixed (the choice alone opened local use again
+  after a refused token, a host restart during a started sign-in dropped it). A third is older than this work, see below.
 - No test of #6023 or #6223 was changed.
 - NOT RUN: the packaged desktop app with a real host and Pen.
 
 ## Open Gaps
+- A window writes the signed-out fence once. If another window signs an account in and closes, and the host is then signed
+  out where no window hears it, that same account finds its earlier state again after its next sign-in. Measured the same
+  on 8d09bebbef. Only the account's own state is concerned, so the rules of #6023 were left as they are.
 - Queue over an app quit: ask before quitting while messages wait, then a sealed queue with Electron `safeStorage`.
 - An earlier draft over 16 KiB is replaced by newer typing when a key is pressed during the few milliseconds of its read
   back, or when the disk does not give it back. That is the present rule of the draft store (its spill browser test).
