@@ -118,7 +118,10 @@ struct SentAttachmentActions<Label: View>: View {
 
     private var isVideo: Bool { SentAttachmentMediaClassifier.isVideo(item) }
     private var isAudio: Bool { SentAttachmentMediaClassifier.isAudio(item) }
-    private var isOffline: Bool { loader is OfflineAttachmentLoader }
+    private var isOffline: Bool {
+        if let phone = loader as? PhoneFirstAttachmentLoader { return phone.picked[item.id] == nil && phone.host is OfflineAttachmentLoader }
+        return loader is OfflineAttachmentLoader
+    }
     private var aspectRatio: CGFloat {
         poster?.aspectRatio ?? ThreadMarkdownVideoLayout.defaultAspectRatio
     }

@@ -89,6 +89,33 @@ async fn work_without_a_start_event_stays_after_the_message_that_announced_it() 
     host.shutdown().await;
 }
 
+/// ACP closes the plan of a turn after its answer.
+#[tokio::test]
+async fn a_plan_closed_after_the_answer_leaves_the_files_with_it() {
+    let (_dir, host, fake, id) = retry_fixture("reply-files-plan");
+    let turn = turn_with_a_file(&host, &fake, &id).await;
+    said(&fake, &id, &turn, "answer", "The report is ready.");
+    let mut plan = assistant_completed_item(&id, &turn, "plan", "");
+    plan.body = serde_json::from_value(serde_json::json!({
+        "type": "todo_list", "planId": "plan", "steps": [],
+    }))
+    .unwrap();
+    assert!(fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id: turn.clone(),
+            item: plan,
+            locator: None,
+        },
+    ));
+    let lines = log(&host, &fake, &id, &turn).await;
+    assert!(
+        lines.contains(&"The report is ready. +1".to_owned()),
+        "{lines:?}"
+    );
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_message_from_the_person_stays_after_the_answer_they_had_seen() {
     let (_dir, host, fake, id) = retry_fixture("reply-files-person");

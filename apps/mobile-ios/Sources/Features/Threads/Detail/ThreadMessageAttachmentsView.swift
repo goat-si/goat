@@ -353,7 +353,7 @@ public struct ThreadMessageAttachmentsView: View {
                 fillSlot: fillSlot,
                 entry: entry,
                 canRetry: sentAttachmentLoader != nil && resolvedThreadRef != nil,
-                canOpenPreview: entry.tapRoute != nil || (sentAttachmentLoader != nil && resolvedThreadRef != nil),
+                canOpenPreview: sentAttachmentLoader != nil && resolvedThreadRef != nil,
                 onRetry: retry,
                 onPreview: { preview = entry.attachment }
             )

@@ -155,12 +155,18 @@ export function runAgent(script: ReplayScript, input: NodeJS.ReadableStream, wri
     opened.set(session, { cwd: String(params.cwd ?? process.cwd()), mcpServers: (params.mcpServers ?? []) as McpServer[] });
   async function deliver(session: string, files: ReadonlyArray<string>) {
     const { cwd, mcpServers } = opened.get(session) ?? { cwd: process.cwd(), mcpServers: [] };
-    const paths = files.map((file) => {
-      const copy = path.join(cwd, path.basename(file));
-      fs.copyFileSync(file, copy);
-      return copy;
-    });
-    await callGoatTool(mcpServers, "goat_call", { path: "attachment.deliver", args: { paths, clientRequestId: "replay-files" } });
+    // A folder of its own: the bot works in the person's home folder, where a copy could replace a file of the same name.
+    const folder = fs.mkdtempSync(path.join(cwd, "goat-e2e-"));
+    try {
+      const paths = files.map((file) => {
+        const copy = path.join(folder, path.basename(file));
+        fs.copyFileSync(file, copy, fs.constants.COPYFILE_EXCL);
+        return copy;
+      });
+      await callGoatTool(mcpServers, "goat_call", { path: "attachment.deliver", args: { paths, clientRequestId: "replay-files" } });
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
   }
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const models = { currentModelId: REPLAY_MODEL_ID, availableModels: [{ modelId: REPLAY_MODEL_ID, name: "Replay (dev)" }] };

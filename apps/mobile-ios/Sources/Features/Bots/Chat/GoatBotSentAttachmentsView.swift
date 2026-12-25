@@ -20,7 +20,7 @@ extension GoatBotFullViewModel {
         }
         let picked = sentAttachmentsByKey.values.joined()
         guard !picked.isEmpty else { return host }
-        return GoatBotSentAttachmentLoader(picked: Dictionary(picked.map { ($0.id, $0.localURI) }, uniquingKeysWith: { first, _ in first }), host: host)
+        return GoatBotSentAttachmentLoader(picked: Dictionary(picked.map { ($0.id, $0.localURI) }, uniquingKeysWith: { first, _ in first }), host: host ?? (sentAttachmentHostOffline ? OfflineAttachmentLoader() : nil))
     }
 
     var sentAttachmentHostOffline: Bool {
