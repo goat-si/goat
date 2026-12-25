@@ -25,7 +25,7 @@ pub(crate) trait ToolRunner: Send + Sync {
     -> Result<Output, String>;
 
     /// Starts a command that goes on until it is interrupted. Its output can be read.
-    fn start(&self, program: &str, args: &[&str], line: StartLine) -> Result<Child, String>;
+    async fn start(&self, program: &str, args: &[&str], line: StartLine) -> Result<Child, String>;
 }
 
 pub(crate) struct SystemRunner;
@@ -41,8 +41,8 @@ impl ToolRunner for SystemRunner {
         run_direct_command(program, args, None, deadline).await
     }
 
-    fn start(&self, program: &str, args: &[&str], line: StartLine) -> Result<Child, String> {
-        direct_child(program, args, line == StartLine::Stdout)
+    async fn start(&self, program: &str, args: &[&str], line: StartLine) -> Result<Child, String> {
+        direct_child(program, args, line == StartLine::Stdout).await
     }
 }
 

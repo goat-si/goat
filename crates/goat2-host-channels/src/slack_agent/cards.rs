@@ -562,6 +562,7 @@ mod tests {
                         warning: None,
                     },
                 ]),
+                exact: false,
             },
         };
         assert!(!approval_allows_session(&approval, Some(&suppressed_item)));
@@ -576,6 +577,7 @@ mod tests {
             prompt: Some("cua_action".into()),
             reason: None,
             options: None,
+            exact: false,
         };
         assert!(!approval_allows_session(&approval, Some(&no_options_item)));
 
@@ -602,6 +604,7 @@ mod tests {
                     warning: None,
                 },
             ]),
+            exact: false,
         };
         assert!(approval_allows_session(
             &approval,

@@ -160,5 +160,6 @@
         <item>새 메시지</item>
         <item>시작하는 중</item>
         <item>{0} 시작하는 중</item>
+        <item>프로바이더가 이 한도의 초기화 시간을 알려주지 않았어요.</item>
     </string-array>
 </resources>

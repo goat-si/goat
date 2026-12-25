@@ -33,6 +33,8 @@ import type { FoldedTurnDigest } from "./FoldedTurnDigest.ts";
 import type { GitActionProgressEvent } from "./GitActionProgressEvent.ts";
 import type { GitStackedAction } from "./GitStackedAction.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
+import type { GroupRollupCounts } from "./GroupRollupCounts.ts";
+import type { GroupRollupSummary } from "./GroupRollupSummary.ts";
 import type { HostAdmission } from "./HostAdmission.ts";
 import type { HostDiskPressure } from "./HostDiskPressure.ts";
 import type { HostFolderNotResponding } from "./HostFolderNotResponding.ts";
@@ -57,6 +59,7 @@ import type { NotificationDismissReason } from "./NotificationDismissReason.ts";
 import type { PenImplStatus } from "./PenImplStatus.ts";
 import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
 import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
+import type { PhoneAlertDetail } from "./PhoneAlertDetail.ts";
 import type { PhoneAlertKind } from "./PhoneAlertKind.ts";
 import type { PhoneCapacity } from "./PhoneCapacity.ts";
 import type { PhoneInviteEndReason } from "./PhoneInviteEndReason.ts";
@@ -164,6 +167,11 @@ remoteMarkRead?: boolean,
  * single mark_read to a host without this field. Omitted when false.
  */
 markReadMany?: boolean,
+/**
+ * This host takes `attended` on mark_read and mark_read_many. A client leaves the member out for a host
+ * without this field. Omitted when false.
+ */
+readAttended?: boolean,
 /**
  * This host forwards the thread commands that name another machine (change_thread, queue edits,
  * retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
@@ -422,6 +430,10 @@ crossMachineLaunchPages?: boolean,
  */
 descendantPages?: boolean,
 /**
+ * [crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]: `projectPage.initial.zeroIdleChildren`. Omitted when false.
+ */
+zeroIdleBootstrap?: boolean,
+/**
  * [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.
  */
 fleetThreadPages?: boolean,
@@ -494,6 +506,15 @@ artifactLibrary?: boolean,
  * This host forwards those frames to the machine they name. Omitted when false.
  */
 remoteArtifactLibrary?: boolean,
+/**
+ * This window may share artifacts of this machine by link (`artifact_share`). Omitted when
+ * false: a phone, the hosted web and a host before it.
+ */
+artifactShares?: boolean,
+/**
+ * This host takes `ai` in the capabilities of `artifact_render_open`. Omitted when false.
+ */
+artifactAi?: boolean,
 /**
  * This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
  * `thread_group.*` and `thread.force_stop` agent tools (capability
@@ -778,7 +799,7 @@ providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: stri
 /**
  * Unix milliseconds.
  */
-expiresAt: number, } | { "type": "machine_check_ended", subId: string, runId: string, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "external_jobs", subId: string,
+expiresAt: number, } | { "type": "machine_check_ended", subId: string, runId: string, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, title?: string, subtitle?: string, preview?: string, detail?: PhoneAlertDetail, bodyCut?: boolean, viaPush: boolean, } | { "type": "push_seal_key", reqId: string, environmentId: string, accountId: string, deviceId: string, keyEpoch: number, kid: string, pushSealKey?: PushSealKeyMaterial, confirmed: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "external_jobs", subId: string,
 /**
  * Jobs with a running or waiting thread, latest launch first, at most
  * [crate::EXTERNAL_JOBS_ACTIVE_MAX].
@@ -846,7 +867,31 @@ update?: boolean,
 /**
  * When present, replace metadata only for this remote machine.
  */
-nodeId?: string, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
+nodeId?: string, } | { "type": "group_rollups", subId: string,
+/**
+ * The linked machine these rows belong to; absent for this host.
+ */
+nodeId?: string,
+/**
+ * The store epoch `seq` and every `latestSeq` belong to. A new epoch always comes with `reset`.
+ */
+epoch: Epoch, seq: number,
+/**
+ * Drop this machine's rows first. Omitted when false.
+ */
+reset?: boolean, rows: Array<GroupRollupSummary>, totals: GroupRollupCounts, groupCount: number,
+/**
+ * Threads whose unread state is not known yet. Omitted when zero.
+ */
+unreadPending?: number,
+/**
+ * Threads of a machine without this capability that these counts miss. Omitted when zero.
+ */
+omittedCount?: number,
+/**
+ * The machine is offline: these are its last known counts. Omitted when false.
+ */
+stale?: boolean, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */

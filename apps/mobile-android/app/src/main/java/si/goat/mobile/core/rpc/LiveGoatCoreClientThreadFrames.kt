@@ -41,7 +41,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal val ALL_HOST_FRAME_WIRE_TYPES: List<String> = listOf(
     "projects", "thread_groups", "external_jobs", "providers", "inbox", "attention", "settings", "cards_reset", "card_changed",
-    "card_page", "cards_changed", "card_removed", "cards_caught_up", "mesh_hello", "phone_hello", "thread_reset",
+    "card_page", "group_rollups", "cards_changed", "card_removed", "cards_caught_up", "mesh_hello", "phone_hello", "thread_reset",
     "thread_event", "thread_event_batch", "thread_usage", "prompt_suggestion", "thread_caught_up", "browser_tab_owner",
     "browser_tab_owners_caught_up", "agent_cursor", "item_started", "text_append", "page", "thread_find_matches",
     "history_backfill", "project_clones", "storage_cleanup_report", "storage_cleanup_run", "artifact_updated",
@@ -312,7 +312,7 @@ internal class LiveGoatCoreClientThreadFrames(
                 runBoundaries = emptyList(),
                 pendingResends = emptyList(),
                 pendingApprovals = emptyList(),
-                pendingUserInputs = emptyList(),
+                pendingUserInputs = emptyList(), gaps = emptyList(),
                 hasLoadedHistory = false,
                 hasMoreHistory = false,
                 oldestSeq = null,
@@ -324,6 +324,15 @@ internal class LiveGoatCoreClientThreadFrames(
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
             environmentId = environmentId, threadId = scopedId, eventKind = "reset", isStreaming = false, nowMs = clockMs(),
         )
+    }
+
+    /** The replay is over: what it was to bring is here, except for the lines the computer says it left out. */
+    fun noteReplayGap(scopedId: String, closed: LiveThreadCoverage.Hole?, left: ThreadReplayGap?) {
+        if (closed == null && left == null) return
+        threadFlows[scopedId]?.update { shown ->
+            val gaps = if (closed == null) shown?.gaps else shown?.gaps?.without(closed.after + 1, closed.before - 1)
+            shown?.copy(gaps = if (left == null) gaps.orEmpty() else gaps.orEmpty().withGap(left.fromSeq - 1, left.toSeq + 1))
+        }
     }
 
     fun handleThreadCaughtUp(
@@ -427,6 +436,7 @@ internal class LiveGoatCoreClientThreadFrames(
         val written = live.logHolds(scopedId, past.items)
         threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }.update { current ->
             (current ?: defaultThreadSnapshot(scopedId)).forNewLog().withoutRows(written).withHistory(past.items, past.runBoundaries, known, hasOlder)
+                .let { if (minAppliedSeq == null) it else it.copy(gaps = it.gaps.without(minAppliedSeq, past.maxSeq)) }
         }
         if (reqId.isNotEmpty()) pendingBackfillWaiters.remove(reqId)?.deferred?.complete(minAppliedSeq)
     }

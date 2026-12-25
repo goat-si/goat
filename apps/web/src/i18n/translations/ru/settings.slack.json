@@ -141,7 +141,7 @@
   "settings.slack.manifest.appNameAria": "Название приложения Slack",
   "settings.slack.manifest.copyJson": "Скопировать JSON",
   "settings.slack.manifest.copyYaml": "Скопировать YAML",
-  "settings.slack.manifest.create": "Create Slack App ↗",
+  "settings.slack.manifest.create": "Создать приложение Slack ↗",
   "settings.slack.manifest.createAria": "Создать приложение Slack по этому манифесту (откроет Slack)",
   "settings.slack.manifest.fallback": "Если Slack откроется без манифеста, выберите From a manifest и вставьте скопированный YAML.",
   "settings.slack.manifest.hidePreview": "Скрыть манифест",

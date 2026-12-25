@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import XCTest
 @testable import GoatMobileiOSCore
 
 // Behavior of the device Settings pages, checked against the RN screens:
@@ -321,16 +323,20 @@ struct SettingsDevicePagesTests {
         #expect(row(model.sections, "quiet-hours")?.subtitle == "Mute non-urgent alerts during your scheduled quiet window.")
         #expect(row(model.sections, "quiet-hours")?.kind == .toggle(isOn: false))
         #expect(section(model.sections, "delivery")?.rows.map(\.id) == ["quiet-hours", "phone-away"])
-        #expect(row(model.sections, "phone-away")?.title == "Only notify phone when away")
-        #expect(row(model.sections, "phone-away")?.subtitle == "Avoid buzzing your phone while you are actively using GOAT on desktop.")
+        #expect(row(model.sections, "phone-away")?.title == "Only notify my phone when I'm away")
+        #expect(row(model.sections, "phone-away")?.subtitle == "Your phone gets alerts even while your computer is on or in use.")
         #expect(row(model.sections, "phone-away")?.symbol == "iphone")
-        #expect(row(model.sections, "phone-away")?.kind == .toggle(isOn: true))
+        #expect(row(model.sections, "phone-away")?.kind == .toggle(isOn: false))
+        #expect(section(model.sections, "desktop-grace") == nil, "the wait only exists while alerts wait for the person to leave")
         let turns = section(model.sections, "finished-turns")
         #expect(turns?.title == "Finished turns")
         #expect(turns?.rows.map(\.title) == ["Off", "When unfocused", "Long runs only (1m+)", "Always"])
         #expect(row(model.sections, "turn-unfocused")?.kind == .choice(selected: true))
+        await model.perform("phone-away")
+        #expect(host.updates.last?.phoneOnlyWhenAway == true)
+        #expect(row(model.sections, "phone-away")?.subtitle == "Alerts wait while you use your computer and arrive when you step away.")
         let grace = section(model.sections, "desktop-grace")
-        #expect(grace?.title == "Desktop grace before phone alert")
+        #expect(grace?.title == "Wait before sending requests")
         #expect(grace?.rows.map(\.title) == ["Immediate", "15s", "30s", "60s"])
         #expect(row(model.sections, "grace-30")?.kind == .choice(selected: true))
     }
@@ -367,7 +373,7 @@ struct SettingsDevicePagesTests {
     @Test func failedHostSaveRevertsAndShowsTheComputerMessage() async {
         let opened = Opened()
         let host = ScriptedHostNotifications()
-        host.snapshot = HostNotificationSettingsSnapshot(settings: HostNotificationSettings(), canWrite: true)
+        host.snapshot = HostNotificationSettingsSnapshot(settings: HostNotificationSettings(phoneOnlyWhenAway: true), canWrite: true)
         host.nextUpdate = .failed(message: nil)
         let (model, _) = notificationsModel(permission: .enabled, host: host, opened: opened)
         await model.load()
@@ -406,7 +412,7 @@ struct SettingsDevicePagesTests {
         await model.perform("phone-away")
         await model.perform("turn-off")
         #expect(host.updates.isEmpty)
-        #expect(row(model.sections, "phone-away")?.kind == .toggle(isOn: true))
+        #expect(row(model.sections, "phone-away")?.kind == .toggle(isOn: false))
     }
 
     @Test func aboutRowsMatchTheAppSectionAndHideUpdateChecks() {
@@ -582,3 +588,48 @@ struct SettingsDevicePagesTests {
     }
 }
 
+/// Opt-in headless pictures of the notification settings. Skips unless GOAT_SNAPSHOT_DIR is set.
+@MainActor
+final class SettingsNotificationsSnapshotTests: XCTestCase {
+    func testWriteSnapshots() async throws {
+        #if canImport(UIKit)
+        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
+            throw XCTSkip("Set GOAT_SNAPSHOT_DIR to write snapshots")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (name, away) in [("always", false), ("when-away", true)] {
+            for scheme in [ColorScheme.light, .dark] {
+                let host = ScriptedHostNotifications()
+                host.snapshot = HostNotificationSettingsSnapshot(settings: HostNotificationSettings(phoneOnlyWhenAway: away), canWrite: true)
+                let (model, _) = notificationsModel(permission: .enabled, host: host, opened: Opened())
+                await model.load()
+                let palette = GoatColorPalette.resolved(for: scheme)
+                let page = NavigationStack { SettingsNotificationsPage(model: model) }
+                    .environment(\.goatPalette, palette).environment(\.locale, Locale(identifier: "ko")).tint(palette.focus.color)
+                let controller = UIHostingController(rootView: page)
+                controller.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+                let size = CGSize(width: 402, height: 1700)
+                let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+                window.rootViewController = controller
+                window.makeKeyAndVisible()
+                controller.view.frame = window.bounds
+                controller.view.layoutIfNeeded()
+                // discipline-allow: test-fixed-sleep layout settles before a headless render; no child process or deadline
+                try? await Task.sleep(for: .milliseconds(600))
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 2
+                format.opaque = true
+                let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    controller.view.layer.render(in: UIGraphicsGetCurrentContext()!)
+                }
+                let suffix = scheme == .dark ? "dark" : "light"
+                try XCTUnwrap(image.pngData()).write(to: directory.appendingPathComponent("headless-ios-notification-settings-\(name)-\(suffix).png"))
+                window.isHidden = true
+            }
+        }
+        #else
+        throw XCTSkip("Snapshot rendering needs UIKit")
+        #endif
+    }
+}

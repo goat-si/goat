@@ -275,9 +275,9 @@ object ThreadRequestWireParser {
         val requestId = obj.optNonNullString("requestId").trim().ifEmpty { null }
         val runId = obj.optNonNullString("runId").trim().ifEmpty { null }
         val summary = obj.optNonNullString("summary").trim()
-            .ifEmpty { obj.optNonNullString("context").trim() }
+            .ifEmpty { usageLimitContext(obj.optNonNullString("context").trim()) }
             .ifEmpty { obj.optJSONObject("failure")?.optNonNullString("message")?.trim().orEmpty() }
-            .ifEmpty { "Usage limit reached." }
+            .ifEmpty { USAGE_LIMIT_SUMMARY }
         val resetAt = obj.optNonNullString("resetAt").trim()
             .ifEmpty { obj.optNonNullString("usageLimitResetAt").trim() }
             .ifEmpty { null }
@@ -781,7 +781,7 @@ object ThreadRequestWireParser {
                 ?.takeIf { it > 0 }
             if (explicit != null) result[runId] = explicit
         }
-        if (!snapshot.hasMoreHistory && !atHistoryCap) {
+        if (!snapshot.hasMoreHistory && snapshot.gaps.isEmpty() && !atHistoryCap) {
             val checkpointRunIds = snapshot.items
                 .filter { it.toolCall?.itemType == "checkpoint" && !it.runId.isNullOrBlank() }
                 .mapNotNullTo(HashSet()) { it.runId }

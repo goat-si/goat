@@ -1,0 +1,121 @@
+package si.goat.mobile.designsystem.components
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.launch
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+
+/**
+ * Asks before a form closes with words the person typed. Every way out goes through it: the close button and Back call
+ * [close], and a sheet that can be dragged or tapped away asks [holds]. A form that saved closes without it.
+ */
+@Stable
+internal class GoatDiscardGuard(private val isDirty: () -> Boolean, private val onClose: () -> Unit) {
+    var isAsking by mutableStateOf(false)
+        private set
+
+    /** Closes a form with nothing to lose, and asks about any other. */
+    fun close() {
+        if (!holds()) onClose()
+    }
+
+    /** True when the form has to stay because the person is asked first. */
+    fun holds(): Boolean = isDirty().also { if (it) isAsking = true }
+
+    fun keepEditing() {
+        isAsking = false
+    }
+
+    fun discard() {
+        isAsking = false
+        onClose()
+    }
+}
+
+/** Show a [GoatDiscardDialog] for it next to the form. */
+@Composable
+internal fun rememberDiscardGuard(isDirty: Boolean, onClose: () -> Unit): GoatDiscardGuard {
+    val dirty by rememberUpdatedState(isDirty)
+    val close by rememberUpdatedState(onClose)
+    return remember { GoatDiscardGuard({ dirty }, { close() }) }
+}
+
+@Composable
+internal fun GoatDiscardDialog(guard: GoatDiscardGuard) {
+    if (!guard.isAsking) return
+    val colors = GoatTheme.colors
+    AlertDialog(
+        onDismissRequest = guard::keepEditing,
+        containerColor = colors.card,
+        shape = RoundedCornerShape(GoatTokens.CardRadius),
+        title = { Text(stringResource(R.string.b33_l6_discard_title), style = MaterialTheme.typography.titleMedium, color = colors.foreground) },
+        text = { Text(stringResource(R.string.b33_l6_discard_message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
+        confirmButton = {
+            TextButton(onClick = guard::discard) {
+                Text(stringResource(R.string.b33_l6_discard), style = MaterialTheme.typography.labelLarge, color = colors.danger)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = guard::keepEditing) {
+                Text(stringResource(R.string.b33_l6_discard_keep), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+            }
+        },
+    )
+}
+
+/**
+ * A sheet with a form in it. It stays while it is busy, and whichever way the person leaves it (its buttons through [close], Back, a
+ * swipe or a tap outside), typed words are asked about first. The sheet takes [state] and [properties] and has a [GoatFormSheetBack].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Stable
+internal class GoatFormSheet(val state: SheetState, val close: () -> Unit, val leave: () -> Unit) {
+    /** Material hides a sheet on Back without asking, so [GoatFormSheetBack] answers Back. */
+    val properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun rememberGoatFormSheet(isDirty: Boolean, isBusy: Boolean = false, skipPartiallyExpanded: Boolean = true, onClose: () -> Unit): GoatFormSheet {
+    val guard = rememberDiscardGuard(isDirty = isDirty, onClose = onClose)
+    // The sheet keeps the first of these it is given, so it reads what is true when it is asked.
+    val mayHide by rememberUpdatedState({ !isBusy && !guard.holds() })
+    val closeNow by rememberUpdatedState(onClose)
+    val state = rememberModalBottomSheetState(
+        skipPartiallyExpanded = skipPartiallyExpanded,
+        confirmValueChange = remember { { target: SheetValue -> target != SheetValue.Hidden || mayHide() } },
+    )
+    val scope = rememberCoroutineScope()
+    GoatDiscardDialog(guard)
+    return remember(state, scope) {
+        GoatFormSheet(
+            state = state,
+            close = { if (mayHide()) closeNow() },
+            leave = { if (mayHide()) scope.launch { state.hide() }.invokeOnCompletion { closeNow() } },
+        )
+    }
+}
+
+/** Back for [form], placed in the content of its sheet. */
+@Composable
+internal fun GoatFormSheetBack(form: GoatFormSheet) = GoatSheetBack { BackHandler(onBack = form.leave) }

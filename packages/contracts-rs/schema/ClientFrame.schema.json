@@ -510,6 +510,10 @@
       "additionalProperties": false,
       "description": "The bridges a shell asks for when it renders an artifact. A bridge is granted only when the\nartifact declared the capability too (`ArtifactCapabilities`).",
       "properties": {
+        "ai": {
+          "description": "`window.goat.ai` (tool-free completions a person allowed, through the shell). Asked for only\nwhen `host_status.artifactAi` is set, and omitted when false: older hosts and clients refuse\na field they do not know.",
+          "type": "boolean"
+        },
         "storage": {
           "default": false,
           "description": "`window.goat.storage` (per-artifact key-value storage through the shell).",
@@ -551,6 +555,98 @@
         },
         {
           "type": "string"
+        }
+      ]
+    },
+    "ArtifactShareAction": {
+      "description": "What `artifact_share` does. Every action answers with the artifact's live links.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "What a link to this version would show, and what is taken out of it first.",
+          "properties": {
+            "op": {
+              "const": "review",
+              "type": "string"
+            },
+            "version": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "version"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Makes a link to a version whose review the person approved.",
+          "properties": {
+            "op": {
+              "const": "create",
+              "type": "string"
+            },
+            "reviewSha256": {
+              "maxLength": 64,
+              "minLength": 64,
+              "type": "string"
+            },
+            "ttlMs": {
+              "description": "1 minute to 90 days.",
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "version": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "version",
+            "reviewSha256",
+            "ttlMs"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Ends a link for good and deletes its copy.",
+          "properties": {
+            "op": {
+              "const": "revoke",
+              "type": "string"
+            },
+            "snapshotId": {
+              "$ref": "#/$defs/PublishedSnapshotId"
+            }
+          },
+          "required": [
+            "op",
+            "snapshotId"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2414,6 +2510,10 @@
       "additionalProperties": false,
       "description": "What a `subscribe_cards` asks for beyond today's cards stream (capability [PUSH_CAPABILITY]).\nEvery field is absent-only (null is invalid); an empty object asks for nothing.",
       "properties": {
+        "groupRollups": {
+          "description": "A linked host asks for this host's `group_rollups` beside its cards. Sent only to a peer whose hello lists\nthe mesh capability `group_rollups/1`: an older one refuses the field. Omitted when false.",
+          "type": "boolean"
+        },
         "known": {
           "$ref": "#/$defs/KnownCards",
           "description": "Resume a cursorless subscription from the card versions the client holds."
@@ -3368,6 +3468,23 @@
       "required": [
         "providerId",
         "prompt"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogCursor": {
+      "additionalProperties": false,
+      "description": "Where the next catalog page starts: the last row of the page before it.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "updatedAt",
+        "id"
       ],
       "type": "object"
     },
@@ -4505,6 +4622,27 @@
       ],
       "type": "string"
     },
+    "GroupPageFilter": {
+      "description": "Which of a group's threads a `projectPage.group` read answers.",
+      "oneOf": [
+        {
+          "enum": [
+            "all"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "active",
+          "description": "Running, queued or needing the person.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "Everything else.",
+          "type": "string"
+        }
+      ]
+    },
     "HostNotificationSettings": {
       "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
       "properties": {
@@ -4529,14 +4667,14 @@
         },
         "heldEscalationSecs": {
           "default": 30,
-          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding).",
+          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding). Used only with `when_away`.",
           "format": "uint32",
           "maximum": 300,
           "minimum": 0,
           "type": "integer"
         },
         "hidePreviews": {
-          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners, replacing them with a generic calm placeholder while keeping\nthread routing and notification delivery intact (default `false`).",
+          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners while keeping thread routing and notification delivery intact\n(default `false`). Phones get no text at all and word the alert themselves.",
           "type": "boolean"
         },
         "muteExemptNeedsYou": {
@@ -4544,10 +4682,23 @@
           "description": "When `true` (default), `needs_you` asks bypass quiet hours.",
           "type": "boolean"
         },
+        "phoneDelivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhoneDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When alerts go to the phone; absent means `always`. A host that knows this member always sends it."
+        },
         "phoneOnlyWhenAway": {
-          "default": true,
-          "description": "Only send non-urgent mobile pushes when the person is away from desktop (default `true`).",
-          "type": "boolean"
+          "description": "The mirror of [Self::phone_delivery] for apps that predate it: true means `when_away`. A host always sends\nit; an app that writes [Self::phone_delivery] writes both.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "quietHours": {
           "anyOf": [
@@ -6409,6 +6560,21 @@
       ],
       "type": "string"
     },
+    "PhoneDelivery": {
+      "description": "When this computer's alerts go to the person's phone ([HostNotificationSettings::phone_delivery]).",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Right away, also while the computer is on or in use.",
+          "type": "string"
+        },
+        {
+          "const": "when_away",
+          "description": "Alerts wait while the person uses this computer and go out once they step away.",
+          "type": "string"
+        }
+      ]
+    },
     "PhoneProtectedApps": {
       "additionalProperties": false,
       "description": "The apps a person adds to, or takes out of, the list of apps agents may not see or use on phones.\nBundle or package identifiers in lowercase. Only a person changes it (`SETTINGS_ACCESS`\n`protectedPhoneApps`); it is no part of any settings patch.",
@@ -7306,6 +7472,13 @@
               "description": "Leave quiet threads of an external job ([crate::ThreadCard::external_job_id]) out of the first answer and its\ncounts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an\nolder host refuses the field. Omitted when false.",
               "type": "boolean"
             },
+            "initialBudget": {
+              "description": "Most cards that are not active in the first answer (default\n[crate::ZERO_IDLE_BUDGET_DEFAULT]). Only with `zeroIdleChildren`.",
+              "format": "uint32",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
             "kind": {
               "const": "initial",
               "type": "string"
@@ -7319,10 +7492,62 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "zeroIdleChildren": {
+              "description": "Send no idle thread beyond `initialBudget`: active cards, a recent window and\n`group_rollups` ([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]). Not together with the\nlaunch, descendant, external job or archived fields, nor with a `sort` other than updated_at. Omitted when\nfalse.",
+              "type": "boolean"
             }
           },
           "required": [
             "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One group's threads on one machine, newest update first\n([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]).",
+          "properties": {
+            "before": {
+              "description": "Opaque page cursor from the group's last `card_page`.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "filter": {
+              "$ref": "#/$defs/GroupPageFilter",
+              "description": "Defaults to `all`."
+            },
+            "groupKey": {
+              "description": "`groupKey` of the group's row.",
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "group",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Page size (default [crate::GROUP_PAGE_DEFAULT]).",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "nodeId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "groupKey",
+            "before"
           ],
           "type": "object"
         },
@@ -8187,6 +8412,10 @@
       ],
       "type": "string"
     },
+    "PublishedSnapshotId": {
+      "description": "A published snapshot (`pub_<32 hex>`, 128 random bits): the unguessable part of its link.",
+      "type": "string"
+    },
     "PullRequestAction": {
       "oneOf": [
         {
@@ -8290,6 +8519,24 @@
       "required": [
         "action"
       ],
+      "type": "object"
+    },
+    "PullRequestArtifactQuery": {
+      "additionalProperties": false,
+      "description": "Which build artifacts a `pull_request_workflow_runs` read is about: all of the pull request's\n(empty), one archive's contents (`artifactId`), or one text file in it (`entry` as well).",
+      "properties": {
+        "artifactId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "entry": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "PullRequestAssigneeCandidatesWireInput": {
@@ -11326,6 +11573,24 @@
             "null"
           ]
         },
+        "worktreeBuildOutputBudgetGib": {
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeBuildOutputHours": {
+          "format": "uint32",
+          "maximum": 8760,
+          "minimum": 2,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "worktreeCleanupPreview": {
           "type": "boolean"
         },
@@ -12516,6 +12781,10 @@
       "additionalProperties": false,
       "description": "Move this host's idle threads into cold storage when `storageCompact` is advertised:\nthe history before each thread's last checkpoint is sealed into a compressed segment\nand the tool output files its log names are packed into one compressed file. Every\nread returns the same bytes afterwards. A thread is idle once it has not changed for\n`minIdleDays` days (default 7; an archived one after one day, or after `minIdleDays`\nwhen that is shorter); a thread with an active run or an input being delivered is left\nalone. With `dryRun: true` nothing changes and only the idle threads are counted.\nAnswered by `command_result` with `value.storageCompaction`. One pass runs at a time\nand each is bounded in time (`remaining` counts the idle threads it did not reach).\nLocal UI connections only.",
       "properties": {
+        "buildOutputs": {
+          "description": "Instead of idle threads: remove the debug output build tools made in idle\nworktrees, by the same rules as the automatic cleanup. Not with \"minIdleDays\".",
+          "type": "boolean"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -14259,6 +14528,10 @@
           "const": "update_settings",
           "type": "string"
         },
+        "vaultFenceEnabled": {
+          "description": "Sets [crate::HostSettings::vault_fence_enabled]. Absent leaves it; null is invalid.\nA person's setting. Linked machines, web sessions and browsers that the host cannot\nplace are refused.",
+          "type": "boolean"
+        },
         "worktreeCleanup": {
           "anyOf": [
             {
@@ -15764,6 +16037,13 @@
     {
       "description": "Records the person's read position: the host keeps `lastReadSeq` per thread in\n`~/.goat2/ui-state.json` (batched writes), never in the thread log. Cards then derive\n`unread` from it.",
       "properties": {
+        "attended": {
+          "description": "Whether a person was there (host_status readAttended); absent means true. false only moves the read\nmark: the person's phone keeps its alert until an attended read, which may name the same seq.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -15802,8 +16082,62 @@
       "type": "object"
     },
     {
+      "description": "Marks one group's threads read up to a rollup sequence (capability\n[crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]). Only direct members on that machine whose newest news is at\nor below `untilSeq` change; a thread with later news stays unread. Another epoch, an unknown group or an\n`untilSeq` above the current sequence is refused and changes nothing. Never repeat a refused frame\nwith a newer row's sequence unless the person asks again: that row can cover news nobody saw.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "`epoch` of the frame that carried the row."
+        },
+        "groupKey": {
+          "description": "`groupKey` of the row.",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Machine of the row; omitted for this host."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "mark_group_read",
+          "type": "string"
+        },
+        "untilSeq": {
+          "description": "`latestSeq` of the row the person saw.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "groupKey",
+        "untilSeq",
+        "epoch"
+      ],
+      "type": "object"
+    },
+    {
       "description": "mark_read for many threads of one machine at once (host_status markReadMany). The threads are\nmarked in one step and their cards go out together. A thread that is gone fails alone, in\nvalue.markReadMany.failed. A repeated thread keeps its highest seq.",
       "properties": {
+        "attended": {
+          "description": "Whether a person was there (host_status readAttended); absent means true. false only moves the read\nmark: the person's phone keeps its alert until an attended read, which may name the same seq.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -22416,6 +22750,50 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Move a thread and its side chats to a project of its machine, or to none with an\nexplicit null (#7315). The working folder follows. Refused while a run is active and\nfor a worktree thread.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "projectId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_thread_project",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -25625,6 +26003,81 @@
     },
     {
       "additionalProperties": false,
+      "description": "List the Codex conversations of the target machine that are not in GOAT 2 yet\n(#7315). The Codex home is only read. Answers `codexCatalog`.",
+      "properties": {
+        "archived": {
+          "description": "Only archived conversations, or only active ones; absent lists both.",
+          "type": "boolean"
+        },
+        "before": {
+          "$ref": "#/$defs/CodexCatalogCursor",
+          "description": "Rows after this one (`codexCatalog.next`); absent for the first page."
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_codex_threads",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Import Codex conversations of the target machine by id (#7315). The Codex home is only\nread, and a conversation GOAT 2 already has is left alone. Answers `codexImport`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadIds": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        },
+        "type": {
+          "const": "import_codex_threads",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadIds"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -26300,6 +26753,9 @@
     {
       "additionalProperties": false,
       "properties": {
+        "artifacts": {
+          "$ref": "#/$defs/PullRequestArtifactQuery"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -26505,10 +26961,21 @@
           "description": "Also return this page's merge hazard report (`PullRequestDiffResult.mergeProof`).",
           "type": "boolean"
         },
+        "patchesDeferred": {
+          "type": "boolean"
+        },
         "path": {
           "maxLength": 4096,
           "minLength": 1,
           "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
         },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestRef"
@@ -27802,6 +28269,40 @@
         "reqId",
         "clientRequestId",
         "artifactId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Shares one version by link, lists the links or ends one, from a window on this machine\nonly (`host_status.artifactShares`). Answer: `command_result` with `artifactShares`.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ArtifactShareAction"
+        },
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "artifact_share",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "artifactId",
+        "action"
       ],
       "type": "object"
     },

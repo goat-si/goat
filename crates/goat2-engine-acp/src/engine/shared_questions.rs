@@ -49,7 +49,7 @@ impl Shared {
     ) {
         let mut out = Vec::new();
         {
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             let Some(turn_id) = state.turn.as_ref().map(|t| t.turn_id.clone()) else {
                 drop(state);
                 let _ = responder.respond(answer(None));
@@ -113,7 +113,7 @@ impl Shared {
             mcp_tool_approval_elicitation_disposition(&policy, &params, native_id.as_deref());
         let mut out = Vec::new();
         {
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             let unique_id =
                 str_field(&params, "elicitationId").filter(|id| state.url_completions.observe(id));
             if disposition == Some(Disposition::Allow) {

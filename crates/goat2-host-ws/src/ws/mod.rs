@@ -26,6 +26,7 @@ mod feeds_fleet;
 mod feeds_inbox;
 mod feeds_status;
 mod flow_marks;
+mod lanes;
 mod live_access;
 mod live_view_control;
 mod locate_thread;
@@ -38,6 +39,7 @@ pub mod phone;
 mod phones_feed;
 mod preview;
 mod project_pages;
+mod project_pages_rollups;
 mod push;
 mod push_seal;
 pub mod remote_app;
@@ -57,6 +59,7 @@ mod replay_gap;
 mod storage_compact;
 mod storage_measure;
 mod streams;
+pub mod tcp_drain;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_ping;
 mod thread_feed;
@@ -98,7 +101,7 @@ use crate::{
 use axum::{
     Router,
     extract::{
-        DefaultBodyLimit, Json, Query, State, WebSocketUpgrade,
+        ConnectInfo, DefaultBodyLimit, Json, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode},
@@ -652,6 +655,7 @@ fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWi
 async fn upgrade(
     State(app): State<App>,
     Query(auth): Query<Auth>,
+    peer: Option<axum::Extension<ConnectInfo<tcp_drain::UiPeer>>>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -688,9 +692,10 @@ async fn upgrade(
     } else {
         crate::api::SealedSender::Browser
     };
+    let probe = peer.and_then(|axum::Extension(ConnectInfo(peer))| peer.probe);
     ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| Box::pin(connection(socket, app, None, sender)))
+        .on_upgrade(move |socket| Box::pin(connection(socket, probe, app, None, sender)))
 }
 
 /// Whether a request names this computer itself and no proxy passed it on. The peer address says nothing, because a

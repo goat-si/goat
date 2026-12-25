@@ -1,45 +1,34 @@
 package si.goat.mobile.core.transport
 
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
+import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreLog
-import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntimeSocketLifecycle
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The check behind a pull to refresh: asks each connected machine for its status and, when no answer comes back,
- * closes the dead socket and dials a new one without waiting for the retry pause. Same rules and time limits as
- * React Native's packages/client-runtime/src/connection/checkNow.ts.
+ * closes the dead socket and dials a new one without waiting for the retry pause. Same rules as React Native's
+ * packages/client-runtime/src/connection/checkNow.ts, which waits five seconds for a silent computer instead of three.
  */
 internal class LiveHostLinkCheck(
     private val rt: LiveGoatCoreClientRuntime,
     private val forgetPaths: () -> Unit = {
         DirectCoreUtilityUniFfi.penForgetPaths()
-        DirectCoreUtilityUniFfi.penRetireTunnels()
+        retireOldPenTunnels()
     },
 ) {
-    private val questions = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
-    private val questionSeq = AtomicLong()
     private val runningLock = Any()
     private var running: Deferred<CoreActionResult>? = null
-
-    /** Every text frame of a current socket: the host's answer carries the question's subscription id. */
-    fun onInboundText(rawJson: String) {
-        if (questions.isEmpty()) return
-        for ((subId, answer) in questions) if (rawJson.contains("\"$subId\"")) answer.complete(Unit)
-    }
 
     /**
      * Verifies or replaces the links of the machine on screen and of the hub, then subscribes to the lists again.
@@ -85,7 +74,7 @@ internal class LiveHostLinkCheck(
 
     private suspend fun check(id: String, reason: String): Boolean {
         val attached = rt.attachedSockets[id]
-        if (attached != null && (!isDialable(id) || answers(attached))) {
+        if (attached != null && (!isDialable(id) || rt.fastRecovery.answers(attached) { answerTimeoutMs(id) })) {
             LiveGoatCoreClientRuntimeSocketLifecycle.onHostConnected(rt, attached, replaceSubscriptions = true)
             return true
         }
@@ -105,28 +94,22 @@ internal class LiveHostLinkCheck(
         return true
     }
 
-    private suspend fun answers(attached: LiveGoatCoreClientRuntime.AttachedSocket): Boolean {
-        val id = attached.environmentId
-        val subId = "link-check-$id-${questionSeq.incrementAndGet()}"
-        val answer = CompletableDeferred<Unit>()
-        questions[subId] = answer
-        try {
-            val question = JSONObject().put("type", LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS).put("subId", subId)
-            if (!rt.sendFireAndForgetFrame(id, question)) return false
-            withTimeoutOrNull(ANSWER_TIMEOUT_MS) {
-                while (!answer.isCompleted && rt.attachedSockets[id] == attached) withTimeoutOrNull(POLL_MS) { answer.await() }
-            }
-            return (answer.isCompleted && rt.attachedSockets[id] == attached).also { if (it) rt.unsubscribeOnHost(id, subId) }
-        } finally {
-            questions.remove(subId)
-        }
-    }
+    /** Ends before the budget, or nothing would be dialed. Only what is being sent is worth more than the refresh somebody asked for. */
+    private fun answerTimeoutMs(id: String): Long =
+        if (rt.fastRecovery.isSending(id)) LiveFastRecovery.MAX_PROBE_MS
+        else rt.fastRecovery.probeTimeoutMs(id).coerceIn(ANSWER_TIMEOUT_MS, MAX_ANSWER_TIMEOUT_MS)
 
     /** Dials now unless a newer socket or a dial that just began is already there. */
     private fun redial(id: String, dead: LiveGoatCoreClientRuntime.AttachedSocket?) = synchronized(rt.dialLock(id)) {
         val current = rt.attachedSockets[id]
         if (current != null && current != dead) return@synchronized
-        if (current != null) LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(rt, id, "link_check_timeout")
+        if (current != null) {
+            rt.fastRecovery.onSilent(id)
+            LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(rt, id, "link_check_timeout", keepsSecond = true)
+            if (rt.hasPendingSocket(id) && rt.activeEnvironmentId == id) {
+                rt.workspaceFlow.update { it.copy(connectionState = CoreConnectionState.Connecting(rt.hostLookup(id)?.label ?: id)) }
+            }
+        }
         val dialedAt = rt.pendingSocketOpenedAtMs[id]
         if (dialedAt != null && rt.hasPendingSocket(id) && rt.clockMs() - dialedAt < FRESH_DIAL_MS) return@synchronized
         rt.reconnect.redialNow(id)
@@ -135,6 +118,7 @@ internal class LiveHostLinkCheck(
     companion object {
         const val CHECK_BUDGET_MS: Long = 10_000L
         const val ANSWER_TIMEOUT_MS: Long = 5_000L
+        const val MAX_ANSWER_TIMEOUT_MS: Long = 8_000L
         private const val FRESH_DIAL_MS: Long = 5_000L
         private const val POLL_MS: Long = 100L
         private const val MAX_IDLE_POLLS: Int = 3

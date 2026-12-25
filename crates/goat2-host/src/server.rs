@@ -5,6 +5,7 @@
 //! is held on every local address ([bind_exclusive]), and `/health` names the server that answers
 //! (pid, generation, instance) so a client checks it reached the server `host.json` describes.
 
+#[cfg(test)]
 use std::net::SocketAddr;
 #[cfg(test)]
 use std::path::Path;
@@ -40,6 +41,7 @@ use goat2_host_assets::html_render::browser_install;
 use goat2_host_kit::data_dir::prepare_data_dir_for_storage;
 use goat2_host_kit::owner_log::append_owner_generation;
 pub use goat2_host_kit::owner_log::{OWNER_LOG, OwnerGeneration, last_owner_generation};
+use goat2_host_projects::vault_fence;
 
 /// The owner tag recorded in the owner log (v1 `serverOwnerTag`).
 pub fn owner_tag(owner: HostOwner, owner_id: Option<&str>) -> String {
@@ -554,7 +556,9 @@ async fn start_inner(
         host.enable_provider_install_recipes();
     }
 
-    let (listener, port_guard) = bind_exclusive(cfg.port)?;
+    let accounts = vault_fence_accounts(&cfg, &data_dir);
+    let (listener, port_guard) =
+        vault_fence::serve(cfg.port, &data_dir, host.settings_store(), accounts)?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let mcp_url = format!("http://127.0.0.1:{port}/mcp");
     host.set_mcp_url(mcp_url.clone());
@@ -727,7 +731,10 @@ async fn start_inner(
     .merge(host.mcp_oauth_gateway_router());
     // Before the main server answers, so that a failure here leaves nothing running.
     let agent_listener = goat2_host_kit::agent_listener::AgentListener::start(
-        crate::diagnostics::otlp::http::traced(for_agents.clone()),
+        goat2_host_control_runtime::control::agent_callers::only_agents(
+            crate::diagnostics::otlp::http::traced(for_agents.clone()),
+            host.clone(),
+        ),
     )?;
     host.set_agent_mcp_url(agent_listener.mcp_url.clone());
     let app = Router::new()
@@ -836,12 +843,7 @@ async fn start_inner(
     ));
     let app = crate::diagnostics::otlp::http::traced(app);
     let server = tokio::spawn(async move {
-        if let Err(err) = axum::serve(
-            with_tcp_nodelay(listener),
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        {
+        if let Err(err) = goat2_host_ws::ws::tcp_drain::serve(listener, app).await {
             tracing::error!(%err, "server stopped");
         }
     });
@@ -902,6 +904,30 @@ mod open_files;
 mod start_support;
 pub use open_files::*;
 pub(crate) use start_support::*;
+
+/// Reads the provider accounts for the Vault fence, when it asks. Neither of their crates knows the other.
+pub fn vault_fence_accounts(
+    cfg: &HostConfig,
+    data_dir: &std::path::Path,
+) -> vault_fence::AskChosen {
+    use goat2_contracts::EngineDriver::{Antigravity, ClaudeAgent, Codex, Fx, Grok};
+    use goat2_host_engines::providers::fence_choices::{chosen, host_programs};
+    let (programs, data_dir) = (
+        host_programs([
+            ("GOAT2_CODEX_BIN", Codex, cfg.codex_bin.clone()),
+            ("GOAT2_CLAUDE_BIN", ClaudeAgent, cfg.claude_bin.clone()),
+            ("GOAT2_GROK_BIN", Grok, cfg.grok_bin.clone()),
+            ("GOAT2_FX_BIN", Fx, cfg.fx_bin.clone()),
+            (
+                "GOAT2_ANTIGRAVITY_BIN",
+                Antigravity,
+                cfg.antigravity_bin.clone(),
+            ),
+        ]),
+        data_dir.to_path_buf(),
+    );
+    Arc::new(move || chosen(&data_dir, &programs))
+}
 
 #[cfg(all(test, unix))]
 mod tests;

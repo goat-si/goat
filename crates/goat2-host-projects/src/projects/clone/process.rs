@@ -1,6 +1,9 @@
 //! Supervising one git attempt: settling its process group, reading its stderr, and the stall and
 //! total deadlines.
 
+use goat2_host_kit::fenced_start::{NEVER_RAN, never_ran, sign_in_hint_for};
+#[cfg(unix)]
+use goat2_host_kit::fenced_start::{find_for_work, log_refusal};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -321,7 +324,29 @@ pub(super) async fn run_clone(
     // and briefly holds the writer's descriptor: retry a few times, as the host's other Git spawns do.
     // ETXTBSY is a Unix errno (libc is a Unix-only dependency here); Windows spawns once.
     #[cfg(unix)]
-    let spawned = {
+    let fenced = {
+        let found = match folder.path() {
+            Ok(path) => find_for_work(&program, &path, &[]).await,
+            Err(e) if goat2_engine_api::vault_fence::installed().is_some() => Err(e),
+            // Without a fence nobody needs it.
+            Err(_) => find_for_work(&program, std::path::Path::new("."), &[]).await,
+        };
+        match found {
+            Err(e) => Some(Err(e)),
+            Ok(found) => match found.fence {
+                Some(request) => Some(folder.spawn_git_fenced(request, &found.path, &args).await),
+                None => None,
+            },
+        }
+    };
+    #[cfg(unix)]
+    let is_fenced = fenced.is_some();
+    #[cfg(not(unix))]
+    let is_fenced = false;
+    #[cfg(unix)]
+    let spawned = if let Some(spawned) = fenced {
+        spawned.inspect_err(|e| log_refusal("git", e))
+    } else {
         let mut attempts = 0u64;
         loop {
             match folder.spawn_git(&program, &args) {
@@ -433,12 +458,15 @@ pub(super) async fn run_clone(
     if status.is_some_and(|s| s.success()) {
         return Ok(());
     }
+    let detail = if never_ran(is_fenced, status.and_then(|s| s.code())) {
+        format!("git could not start: {NEVER_RAN}")
+    } else if tail.is_empty() {
+        "The repository could not be cloned.".to_owned()
+    } else {
+        tail.join(" ") + sign_in_hint_for(is_fenced, &all)
+    };
     Err(CloneError {
-        detail: if tail.is_empty() {
-            "The repository could not be cloned.".to_owned()
-        } else {
-            tail.join(" ")
-        },
+        detail,
         ssh_rejection: is_ssh_rejection(&all),
         reason: classify_git_clone_failure(&all),
         effect: CloneEffect::Unknown,

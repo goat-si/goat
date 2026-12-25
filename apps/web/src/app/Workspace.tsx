@@ -13,8 +13,9 @@ import { RailBadge } from "../shell/RailBadge.tsx";
 import { Rail as PaperRail } from "../paper/parts.tsx"; // By name: a compiled `P.Rail` held P in a local, keeping every part in the entry.
 import { useArtifactsFeed } from "../artifacts/api.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, onOpenArtifactsStudio, onOpenInArtifacts, onRequestArtifactRevision } from "../artifacts/navigation.ts";
+import { followSavedArtifacts } from "../artifacts/offline/deferredCopies.ts";
 import { useClient, useHostContext, useHostSelector, useMachineInterest } from "../host/HostProvider.tsx";
-import { useHostProjects } from "../host/useHostProjects.ts";
+import { useHostProjects, useRetryHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
 import { useBotChatSelection } from "../bot-home/useBotChatSelection.tsx";
 import { runBotTabCommand } from "../ui-state/botTabCommands.ts";
@@ -80,7 +81,8 @@ import { MachineCheckDialog } from "../secrets/MachineCheckDialog.tsx";
 import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx";
 import { ProactiveDot, useProactiveAttention } from "../bot-home/proactiveAttention.tsx";
 import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
-import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner, WorkspaceStatusBannerFallback } from "./workspaceParts.tsx";
+import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner } from "./workspaceParts.tsx";
+import { WorkspaceBannerRows } from "./WorkspaceBannerRows.tsx";
 import { BotChatRoute, ConnectHubRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
@@ -113,16 +115,18 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const locale = useWebLocale();
   const webT = useWebT();
   const [ui, setUi] = useUi(store);
-  // ratchet-allow react-effect-hooks -- Artifact links and the shelf share one navigation destination.
+  const client = useClient();
+  // ratchet-allow react-effect-hooks -- Artifact links and the shelf share one navigation destination; saved copies are followed for as long.
   useEffect(() => {
+    const stopFollowing = followSavedArtifacts(client);
     const open = () => setUi({ mode: "artifacts" });
     const stopLink = onOpenInArtifacts((artifact) => {
       openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact));
       open();
     });
     const stopShelf = onOpenArtifactsStudio(open);
-    return () => { stopLink(); stopShelf(); };
-  }, [setUi]);
+    return () => { stopLink(); stopShelf(); stopFollowing(); };
+  }, [setUi, client]);
   // ratchet-allow react-effect-hooks -- Route source-thread requests to the owning machine.
   useEffect(() => onOpenArtifactSourceThread((id, machine) => setUi(sourceThreadPatch(id, machine))), [setUi]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
@@ -140,14 +144,14 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const hostBots = useHostSelector((s) => s.state.bots, Object.is);
   const connection = useHostSelector((s) => s.connection, Object.is);
   const demo = useHostSelector((s) => s.demo, Object.is);
-  const client = useClient();
   // A task row's menu in the bot inspector (#5893): Open peeks it, Archive and Delete clear it.
   const openTaskMenu = useTaskRowMenu(client, (id) => setUi({ panelThreadId: id }), (id) => setUi((s) => (s.panelThreadId === id ? { panelThreadId: null } : {})));
   const poolMain = usePoolMain(client);
   useMachineInterest(poolMain && poolMain !== "waiting" && !poolMain.local ? poolMain.machine : null, "visible");
   const rows = useHostSelector((s) => poolMain === null ? botRows(s.state) : poolMainRows(s.state.cards, poolMain), botRowsEqual);
   const { desktop, build, now } = useHostContext();
-  const { projects, unavailable: projectsUnavailable } = useHostProjects();
+  const { projects, unavailable: projectsUnavailable, loaded: projectsLoaded } = useHostProjects();
+  const retryProjects = useRetryHostProjects();
   // Publish host projects at app root so lifted CommandPalette sees them across all modes (bots, threads, fleet, inbox, settings).
   usePublishHostProjects(projects, projectsUnavailable);
   const hostSearcher = resolveHostThreadSearcher(client);
@@ -327,6 +331,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = false) => {
     const mergedActions = hostedSnap.active ? <HostedTopBarActions actions={actions} /> : actions;
     return (
+      <>
       <TopBar
         lights={lights}
         controlsLeft={titlebarLayout.controlsLeft}
@@ -343,6 +348,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         title={title}
         actions={mergedActions}
       />
+      <WorkspaceBannerRows status={ui.mode !== "threads" && !(ui.mode === "bots" && bot !== null)} />
+      </>
     );
   };
   const splitTitle = useHostSelector((s) => (splitThreadId ? s.state.cards[splitThreadId]?.title ?? null : null), Object.is);
@@ -666,7 +673,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     : bot
     ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} title={splitTitle} onSwitch={openSplitDialog} onOpenFull={splitThreadId && splitTitle !== null ? () => openSplitThreadFull(splitThreadId) : undefined} onClose={closeSplitPane} rowRef={setBotPanelRow} navigationKey={botPanelThreadId ?? ""} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{chatTabs}<BotChatRoute key={JSON.stringify([bot.poolKey, bot.botId, botPanelThreadId])} bot={bot} rightPanelOpen={botInspectorActivityVisible} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setInspectorTabState({ botId: inspectorBot, tab: "activity" }); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); setWorkFocusRequest((r) => ({ botId: bot.botId, nonce: (r?.nonce ?? 0) + 1 })); }} onShowTurnDiff={showBotThreadPanel} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} /></div>} panel={botRightPanel} />
-    : <P.Main chat={poolMain && connection === "open" ? <div role="status">{webT("context.cannotAccept")}</div> : <Disconnected />} panel={null} />;
+    : <P.Main chat={poolMain && poolMain !== "waiting" && connection === "open"
+      ? <div role="status" style={{ alignItems: "center", color: "var(--goat2-muted)", display: "flex", flex: 1, fontSize: 13, justifyContent: "center", padding: 24, textAlign: "center" }}>{webT("context.cannotAccept")}</div>
+      : <Disconnected />} panel={null} />;
 
   const projectsUnavailableRef = useLatestRef(projectsUnavailable);
   const paletteBots = rows.map((r) => ({
@@ -811,7 +820,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     );
   } else if (ui.mode === "pulls") {
     screen = (
-      <LazyRouteBoundary route="pulls-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} rail={rail} sidebar={pendingSidebar} main={<RouteSuspenseFallback />} />}><PullsMode rail={rail} top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} wrapSidebar={wrapFrameSidebar} projects={projects} projectsUnavailable={projectsUnavailable} onExit={() => setUi({ mode: "threads" })} onOpenSourceControl={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_PROJECTS_GIT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))} /><LazyRouteLoaded route="pulls-content" /></Suspense></LazyRouteBoundary>
+      <LazyRouteBoundary route="pulls-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} rail={rail} sidebar={pendingSidebar} main={<RouteSuspenseFallback />} />}><PullsMode rail={rail} top={renderTopBar(<TopBarTitle>{webT("nav.pullRequests")}</TopBarTitle>, stamp)} wrapSidebar={wrapFrameSidebar} projects={projects} projectsUnavailable={projectsUnavailable} projectsLoaded={projectsLoaded} onRetryProjects={retryProjects} onExit={() => setUi({ mode: "threads" })} onOpenSourceControl={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_PROJECTS_GIT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))} /><LazyRouteLoaded route="pulls-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "usage") {
     screen = (
@@ -892,11 +901,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const initialAccountPending = authGateEligible && cloudAccountSnap.phase === "loading" && cloudAccountSnap.data === null;
   const authGateDismissed = authGateDismissedForKey === authGateKey && (isForcedAuthGate || cloudAccountSnap.skippedLocal === true);
   const setAuthGateDismissed = (dismissed: boolean) => setAuthGateDismissedForKey(dismissed ? authGateKey : null);
-  const authGateBlocking =
-    hostedAuthBlocking ||
-    (!authGateDismissed && authGateEligible && shouldShowCloudAuthGate(cloudAccountSnap, isForcedAuthGate));
+  const localAuthGateBlocking = !authGateDismissed && authGateEligible && shouldShowCloudAuthGate(cloudAccountSnap, isForcedAuthGate);
+  const authGateBlocking = hostedAuthBlocking || localAuthGateBlocking;
+  // Once shown, the local gate stays mounted through its own steps. The hosted gate mounts from its snapshot alone.
   const [authGateMounted, setAuthGateMounted] = useState(false);
-  if (authGateBlocking && !authGateMounted) setAuthGateMounted(true);
+  if (localAuthGateBlocking && !authGateMounted) setAuthGateMounted(true);
   else if ((!authGateEligible || authGateDismissed) && authGateMounted) setAuthGateMounted(false);
 
   const runtimeProfile = resolveRuntimeSurfaceProfile({ isDesktopElectron: desktop });
@@ -956,7 +965,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           <HostedTempSessionCountdown expiresAtMs={hostedTempSessionExpiresAt} fallbackNowMs={FAKE_TEMP_SESSION_NOW_MS} />
         ) : null}
         {hostedSnap.active && hostedSnap.gate === "ready" ? <HostedPrimaryHubOfflineBanner /> : null}
-        {ui.mode !== "threads" && !(ui.mode === "bots" && bot !== null) ? <WorkspaceStatusBannerFallback /> : null}
         {!showsDisconnected && !isHostedLive ? <DesktopHostDownBanner /> : null}
         <div style={hostedSnap.active ? { flex: 1, minHeight: 0, position: "relative" } : { display: "contents" }}>
           {ui.mode === "settings"

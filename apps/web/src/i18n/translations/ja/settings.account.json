@@ -26,7 +26,7 @@
   "settings.account.deleteDialogRetryLead": "前回のクラウド削除が完了しませんでした。以下で確認して削除を再試行してください。",
   "settings.account.deleteDialogRetryTitle": "アカウント削除を完了",
   "settings.account.deleteDialogTitle": "GOAT Cloud アカウントを削除",
-  "settings.account.deleteKeptHeading": "お使いのコンピュータに残るもの",
+  "settings.account.deleteKeptHeading": "お使いのコンピューターに残るもの",
   "settings.account.deleteKeptProjects": "ディスク上のローカルプロジェクト、ソースファイル、Git リポジトリ。",
   "settings.account.deleteKeptThreads": "ローカルファイルを別途削除しない限り、~/.goat2 内のローカルスレッド履歴と設定。",
   "settings.account.deleteRemovedCloudIdentity": "GOAT Cloud アカウントおよび連携されたログイン情報。",

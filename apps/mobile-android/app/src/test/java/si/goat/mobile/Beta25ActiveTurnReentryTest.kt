@@ -581,6 +581,7 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
     @Test
     fun r9_aChangeAfterAnAnswerIsTestedToo() = open { bridge, client ->
         loaded(bridge)
+        bridge.answersLinkQuestions = false
         val socket = client.runtime.attachedSockets.getValue(HUB).socketId
         client.onNetworkAvailable()
         advanceTimeBy(200)
@@ -594,21 +595,24 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
     @Test
     fun r9_aChangeBeforeTheAnswerIsTestedAfterIt() = open { bridge, client ->
         loaded(bridge)
+        bridge.answersLinkQuestions = false
         val socket = client.runtime.attachedSockets.getValue(HUB).socketId
         client.onNetworkAvailable()
         advanceTimeBy(100)
         client.onNetworkAvailable()
         advanceTimeBy(100)
-        bridge.frame("""{"type":"agent_cursor","threadId":"thr-other"}""")
-        advanceTimeBy(4_900)
+        val question = JSONObject(bridge.sentRawTextFrames.last { "subscribe_host_status" in it.second }.second).getString("subId")
+        bridge.frame("""{"type":"host_status","subId":"$question"}""")
+        advanceTimeBy(2_800)
         assertTrue("It answered once", bridge.closedSocketIds.none { it.first == socket })
-        advanceTimeBy(5_100)
+        advanceTimeBy(5_100) // A second socket is on its way since the first change, and has eight seconds.
         assertTrue(bridge.closedSocketIds.any { it.first == socket })
     }
 
     @Test
     fun r9_anotherNetworkTestsAConnectionThatLooksFine() = open { bridge, client ->
         loaded(bridge)
+        bridge.answersLinkQuestions = false
         val socket = client.runtime.attachedSockets.getValue(HUB).socketId
         client.onNetworkAvailable()
         runCurrent()
@@ -618,6 +622,8 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         runCurrent()
         assertEquals("One at a time", 1, bridge.sentRawTextFrames.count { it.first == socket && "subscribe_host_status" in it.second })
         advanceTimeBy(5_100)
+        assertTrue("A second socket is on its way", bridge.closedSocketIds.none { it.first == socket })
+        advanceTimeBy(3_000)
         assertTrue("Silence ends it", bridge.closedSocketIds.any { it.first == socket })
     }
 

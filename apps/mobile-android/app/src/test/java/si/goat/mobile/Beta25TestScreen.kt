@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -69,7 +70,9 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         val folder = System.getenv("AND_B31_RENDER_DIR")?.takeIf { it.isNotBlank() } ?: return
         val root = activity.window.decorView
         val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-        root.draw(Canvas(bitmap))
+        // A sheet has a window of its own above the page.
+        val canvas = Canvas(bitmap)
+        windows().filter { it.width > 0 && it.isShown }.forEach { it.draw(canvas) }
         File(folder).mkdirs()
         File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -86,11 +89,16 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
             if (view is ViewRootForTest) owners += view
             if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
         }
+        windows().forEach(::walk)
+        return owners.flatMap { it.measureAndLayoutForTest(); it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
+    }
+
+    /** The page and what opens over it, from back to front. */
+    @Suppress("UNCHECKED_CAST")
+    private fun windows(): List<View> {
         val global = Class.forName("android.view.WindowManagerGlobal")
         val field = global.getDeclaredField("mViews").apply { isAccessible = true }
-        @Suppress("UNCHECKED_CAST")
-        (field.get(global.getMethod("getInstance").invoke(null)) as List<View>).toList().forEach(::walk)
-        return owners.flatMap { it.measureAndLayoutForTest(); it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
+        return (field.get(global.getMethod("getInstance").invoke(null)) as List<View>).toList()
     }
 
     private fun SemanticsNode.shows(label: String) = config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } ||
@@ -105,6 +113,20 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
     fun boundsOf(label: String): Rect = nodes().first { it.shows(label) }.boundsInWindow.let {
         val density = activity.resources.displayMetrics.density
         Rect(it.left / density, it.top / density, it.right / density, it.bottom / density)
+    }
+
+    /** True for a text that did not fit and ends early. */
+    fun isCut(label: String): Boolean {
+        val layouts = mutableListOf<TextLayoutResult>()
+        nodes().first { it.shows(label) && it.config.getOrNull(SemanticsActions.GetTextLayoutResult) != null }.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+        return layouts.single().let { it.isLineEllipsized(0) || it.getLineRight(0) > it.size.width + 1f }
+    }
+
+    /** Every line of the text is there, however many it takes. */
+    fun isWhole(label: String): Boolean {
+        val layouts = mutableListOf<TextLayoutResult>()
+        nodes().first { it.shows(label) && it.config.getOrNull(SemanticsActions.GetTextLayoutResult) != null }.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+        return layouts.single().let { !it.multiParagraph.didExceedMaxLines && it.getLineEnd(it.lineCount - 1) == it.layoutInput.text.length }
     }
 
     /** False for a text that its layout left out. */

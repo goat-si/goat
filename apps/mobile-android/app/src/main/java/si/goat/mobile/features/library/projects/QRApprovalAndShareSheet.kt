@@ -52,6 +52,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.designsystem.components.GoatSheetBack
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.l10n.appCopy
@@ -475,13 +476,15 @@ private fun GoatModalSheet(
         shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
-        BackHandler(enabled = true) {
-            if (!dismissible) return@BackHandler
-            scope.launch {
-                try {
-                    sheetState.hide()
-                } finally {
-                    closeOnce()
+        GoatSheetBack {
+            BackHandler(enabled = true) {
+                if (!dismissible) return@BackHandler
+                scope.launch {
+                    try {
+                        sheetState.hide()
+                    } finally {
+                        closeOnce()
+                    }
                 }
             }
         }

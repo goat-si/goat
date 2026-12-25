@@ -41,7 +41,7 @@ internal object LiveNotesWireCodec {
         }
         val isLocalOnly = method.startsWith("notes.") || MobileWireFfi.classifyClientFrameMachineSupport(method) == "local_only"
         if (isLocalOnly && transport.isNotEmpty() && target != transport) {
-            return "Notes require a direct connection to this Hub." to "local_only"
+            return "Notes require a direct connection to this computer." to "local_only"
         }
         return null
     }

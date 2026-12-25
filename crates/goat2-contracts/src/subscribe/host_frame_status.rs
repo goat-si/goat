@@ -189,6 +189,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 mark_read_many: bool,
+                /// This host takes `attended` on mark_read and mark_read_many. A client leaves the member out for a host
+                /// without this field. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                read_attended: bool,
                 /// This host forwards the thread commands that name another machine (change_thread, queue edits,
                 /// retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
                 /// to that machine. A host before this field ignores `machine` on the open frames and would act
@@ -451,6 +456,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 descendant_pages: bool,
+                /// [crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]: `projectPage.initial.zeroIdleChildren`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                zero_idle_bootstrap: bool,
                 /// [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
@@ -524,6 +533,15 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_artifact_library: bool,
+                /// This window may share artifacts of this machine by link (`artifact_share`). Omitted when
+                /// false: a phone, the hosted web and a host before it.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                artifact_shares: bool,
+                /// This host takes `ai` in the capabilities of `artifact_render_open`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                artifact_ai: bool,
                 /// This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
                 /// `thread_group.*` and `thread.force_stop` agent tools (capability
                 /// [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.

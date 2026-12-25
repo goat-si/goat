@@ -25,6 +25,12 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/contextUsage.json",
     // groups/hostPressureAgents.ts
     "!./translations/en/rail.hostPressureAgents.json",
+    // groups/artifactShare.ts
+    "!./translations/en/artifactShare.json",
+    // groups/artifactAi.ts
+    "!./translations/en/artifactAi.json",
+    // groups/artifactOffline.ts
+    "!./translations/en/artifactOffline.json",
     // groups/threadCleanup.ts
     "!./translations/en/threadCleanup.json",
     // groups/settings.ts
@@ -103,6 +109,10 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/terminalPaste.json",
     // groups/cloudAgents.ts
     "!./translations/en/cloudAgents.json",
+    // groups/codexImport.ts
+    "!./translations/en/codexImport.json",
+    // groups/projectMove.ts
+    "!./translations/en/projectMove.json",
     // groups/externalJobs.ts
     "!./translations/en/externalJobs.json",
     // groups/prWatch.ts

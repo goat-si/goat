@@ -419,6 +419,15 @@ const KNOWN_REFUSALS: &[(&str, &str)] = &[
     ),
 ];
 
+/// [fence_refusal] for every call of a batch, when it applies.
+pub fn fence_refusals(calls: &[(AppCallCtx, AppMethod, Value)]) -> Option<Vec<(u64, AppError)>> {
+    let refused = |(ctx, _, _): &(AppCallCtx, AppMethod, Value)| {
+        fence_refusal(&ctx.thread).map(|refusal| (ctx.call_id, refusal))
+    };
+    let refused: Vec<_> = calls.iter().filter_map(refused).collect();
+    (!refused.is_empty()).then_some(refused)
+}
+
 /// The local, fixed-text error for a remote refusal. An unknown code is kept only as a checked token.
 pub fn refusal_error(refusal: &RemoteAppRefusal) -> AppError {
     let effect = effect_of(refusal.effect);
@@ -443,6 +452,18 @@ pub fn refusal_error(refusal: &RemoteAppRefusal) -> AppError {
     error
 }
 
+/// Why an agent behind the Vault fence uses no desktop app, here or on another machine. An app of the person runs without the
+/// fence, and a terminal or an editor would open or run anything for the agent.
+pub fn fence_refusal(thread: &ThreadId) -> Option<AppError> {
+    goat2_engine_api::vault_fence::is_fenced(thread.as_str()).then(|| {
+        AppError::new(
+            "vault_fence",
+            "This agent runs behind the Vault fence, so it cannot use desktop apps. Nothing was sent.",
+            Effect::NotSent,
+        )
+    })
+}
+
 #[async_trait]
 impl AppEngine for RoutingAppEngine {
     async fn readiness(&self, thread: &ThreadId) -> AppReadiness {
@@ -459,6 +480,9 @@ impl AppEngine for RoutingAppEngine {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
+        if let Some(refusal) = fence_refusal(&ctx.thread) {
+            return Err(refusal);
+        }
         match self
             .remote_target(&ctx, method, &args)
             .map_err(|error| *error)?
@@ -476,6 +500,10 @@ impl AppEngine for RoutingAppEngine {
         &self,
         calls: &[(AppCallCtx, AppMethod, Value)],
     ) -> Option<Vec<(u64, AppError)>> {
+        let fenced = fence_refusals(calls);
+        if fenced.is_some() {
+            return fenced;
+        }
         let mut refused = Vec::new();
         let mut local = Vec::new();
         for (ctx, method, args) in calls {

@@ -7,6 +7,9 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, params};
 
 use crate::contract::{CardFile, ThreadCard};
 use crate::error::Result;
+use crate::rollups::RollupWrites;
+
+mod rollup_rows;
 
 pub const INDEX_FILE: &str = "cards.sqlite";
 pub const SCHEMA_VERSION: i64 = 1;
@@ -74,6 +77,8 @@ pub struct Index {
     conn: Connection,
     fsync: bool,
     ops_since_maintain: Cell<u32>,
+    /// Rollup rows that go into the next transaction of card rows.
+    staged: RollupWrites,
 }
 
 pub fn is_corruption(err: &rusqlite::Error) -> bool {
@@ -103,6 +108,10 @@ fn flush_wal_before_backup(path: &Path) {
     }
 }
 
+/// The longest the copy before a rebuild may take. The host waits for it at start, and the index is made again from the
+/// threads with or without it.
+const BACKUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn backup_before_rebuild(path: &Path) {
     if !path.is_file() {
         return;
@@ -110,7 +119,9 @@ fn backup_before_rebuild(path: &Path) {
     let mut backup_os = path.as_os_str().to_owned();
     backup_os.push(".pre-rebuild.bak");
     let backup_path = std::path::PathBuf::from(backup_os);
-    let _ = crate::fsutil::clone_file_backup(path, &backup_path);
+    let until = std::time::Instant::now() + BACKUP_LIMIT;
+    let _ =
+        crate::fsutil::clone_file_backup(path, &backup_path, || std::time::Instant::now() < until);
 }
 
 fn remove_files(path: &Path) -> std::io::Result<()> {
@@ -209,10 +220,12 @@ impl Index {
         }
         // Best effort: a file that keeps them still works, only its writes stay slower.
         let _ = conn.execute_batch(DROP_OLD_CARD_INDEXES);
+        conn.execute_batch(rollup_rows::TABLES)?;
         let index = Index {
             conn,
             fsync,
             ops_since_maintain: Cell::new(0),
+            staged: RollupWrites::default(),
         };
         index.configure()?;
         let _ = index.maintain();
@@ -250,8 +263,10 @@ impl Index {
             conn,
             fsync,
             ops_since_maintain: Cell::new(0),
+            staged: RollupWrites::default(),
         };
         index.configure()?;
+        index.conn.execute_batch(rollup_rows::TABLES)?;
         index.conn.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE cards (
@@ -452,14 +467,19 @@ impl Index {
                 [],
             )?;
         }
+        rollup_rows::write(&tx, &self.staged)?;
         tx.commit()?;
+        self.staged = RollupWrites::default();
         self.note_ops(rows.len().clamp(1, u32::MAX as usize) as u32);
         Ok(())
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM cards WHERE id = ?1", params![id])?;
+        // One statement batch in one transaction: a mark must not outlive its thread's row.
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM cards WHERE id = ?1", params![id])?;
+        tx.execute("DELETE FROM thread_marks WHERE id = ?1", params![id])?;
+        tx.commit()?;
         self.note_ops(8);
         self.maybe_maintain();
         Ok(())

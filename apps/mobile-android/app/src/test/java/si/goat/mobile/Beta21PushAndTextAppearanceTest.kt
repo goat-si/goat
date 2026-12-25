@@ -101,16 +101,18 @@ class Beta21PushAndTextAppearanceTest {
         .apply { gapTo?.let { put("gap", JSONObject().put("from", 1).put("to", it)) } }
         .toString()
 
-    private fun tags() = manager.activeNotifications.map { it.tag }.toSet()
+    private fun tags() = manager.phoneAlerts().map { it.alertEvent }.toSet()
 
     @Test
     fun a5_everyEventOfAnAttentionFrameBecomesItsOwnAlert() {
         val poster = PhoneAlertPoster(context, foreground = { false })
         poster.onAttention("env", attention(event("a", 1, "question", request = "req-a"), event("b", 2, "finished"), event("c", 3, "failed")), safe)
         assertEquals(setOf("env/a", "env/b", "env/c"), tags())
-        val ask = manager.activeNotifications.single { it.tag == "env/a" }.notification
+        val ask = manager.alertOf("a").notification
         assertEquals("req-a", ask.extras.getString("goat.request"))
-        assertEquals(listOf("Reply", "Approve", "Deny"), ask.actions.map { it.title.toString() })
+        assertTrue("the request is not on screen", ask.actions.isNullOrEmpty())
+        poster.onAttention("env", attention(event("d", 4, "approval", request = "req-d")), safe)
+        assertTrue("this event has no words of the request either", manager.alertOf("d").notification.actions.isNullOrEmpty())
     }
 
     @Test
@@ -149,7 +151,7 @@ class Beta21PushAndTextAppearanceTest {
     fun a5_computersThatSendPhoneAlertsAlertThroughThoseOnly() {
         for ((capabilities, expected) in listOf(listOf("phone_alerts/1") to setOf("env/host"), emptyList<String>() to setOf("env/a", "env/host"))) {
             manager.cancelAll()
-            context.getSharedPreferences("goat_attention_cursors", Context.MODE_PRIVATE).edit().clear().commit()
+            for (file in listOf("goat_attention_cursors", "phone_alerts")) context.getSharedPreferences(file, Context.MODE_PRIVATE).edit().clear().commit()
             val bridge = FakeNativeClientBridge()
             val client = LiveGoatCoreClient(PenChannel.RELEASE, bridge, alertContext = context, ioDispatcher = StandardTestDispatcher())
             val hello = JSONObject().put("type", "phone_hello").put("environmentId", "env").put("label", "Mac")
@@ -157,7 +159,7 @@ class Beta21PushAndTextAppearanceTest {
             bridge.emitInboundFrame("env", "socket", hello.toString())
             client.didBecomeActive()
             client.didEnterBackground()
-            bridge.emitInboundFrame("env", "socket", attention(event("a", 1, "question", "t1", "r1")))
+            bridge.emitInboundFrame("env", "socket", attention(event("a", 1, "question", "t2", "r2")))
             bridge.emitInboundFrame(
                 "env", "socket",
                 """{"type":"phone_alert","eventId":"host","threadId":"t1","requestId":"r1","kind":"needs_you","viaPush":false}""",
@@ -341,21 +343,21 @@ class Beta21PushAndTextAppearanceTest {
         repeat(2) { ingress.onMessage(ask, "0:$it") }
         assertEquals(setOf("env/ev-1"), tags())
         repeat(2) { ingress.onMessage(ask - "eventId" + ("threadId" to "t2"), "0:same") }
-        assertEquals(setOf("env/ev-1", "env/0%3Asame"), tags())
+        assertEquals(setOf("env/ev-1", "env/0:same"), tags())
         ingress.onMessage(emptyMap())
         ingress.onMessage(mapOf("kind" to "dismiss", "threadId" to "t1", "environmentId" to "env", "reason" to "request_resolved", "threadOpenAsks" to "0"))
-        assertEquals(setOf("env/0%3Asame"), tags())
+        assertEquals(setOf("env/0:same"), tags())
     }
 
     @Test
     fun p0_3_theSocketRepeatOfAPushThatArrivedIsDropped() {
         GoatPushMessageHandler.isAppInForeground = { false }
         GoatFcmPushIngressHandler(context).onMessage(mapOf("kind" to "bot_reply", "eventId" to "ev", "threadId" to "t1", "environmentId" to "env"))
-        val shown = manager.activeNotifications.single().notification
+        val shown = manager.phoneAlerts().single().notification
         PhoneAlertPoster(context, foreground = { false }).onFrame(
             "env", """{"type":"phone_alert","eventId":"ev","threadId":"t1","kind":"bot_reply","viaPush":false}""", safe,
         )
-        assertSame("not posted again, which would sound twice", shown, manager.activeNotifications.single().notification)
+        assertSame("not posted again, which would sound twice", shown, manager.phoneAlerts().single().notification)
     }
 
     @Test

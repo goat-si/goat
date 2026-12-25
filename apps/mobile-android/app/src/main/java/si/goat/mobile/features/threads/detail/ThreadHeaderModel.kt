@@ -39,6 +39,8 @@ data class ThreadActionsMenuItem(
     val selected: Boolean = false,
     val disabled: Boolean = false,
     val destructive: Boolean = false,
+    /** The icon of a direct action that moved into the menu. */
+    val icon: ThreadHeaderIcon? = null,
 )
 
 /** Width budget inputs ported from RN `components/ui/headerMenu.android.ts:15-28`. */
@@ -419,6 +421,7 @@ fun mergeAndroidHeaderOverflowMenu(
     overflowActions: List<ThreadHeaderAction>,
     menuTitle: String? = THREAD_ACTIONS_MENU_TITLE,
     menuItems: List<ThreadActionsMenuItem> = emptyList(),
+    moreLabel: String = MORE_ACTIONS_LABEL,
 ): MergedAndroidOverflowMenu? {
     if (overflowActions.isEmpty() && menuItems.isEmpty()) return null
     val overflowRows = overflowActions.mapIndexed { index, action ->
@@ -429,6 +432,7 @@ fun mergeAndroidHeaderOverflowMenu(
             selected = action.selected,
             disabled = action.disabled || action.loading,
             destructive = action.destructive,
+            icon = action.icon,
             onClick = action.onClick,
         )
     }
@@ -436,7 +440,7 @@ fun mergeAndroidHeaderOverflowMenu(
     val hasCallerMenu = menuItems.isNotEmpty()
     return MergedAndroidOverflowMenu(
         title = if (hasCallerMenu) menuTitle else null,
-        accessibilityLabel = if (hasCallerMenu) menuTitle ?: MORE_ACTIONS_LABEL else MORE_ACTIONS_LABEL,
+        accessibilityLabel = if (hasCallerMenu) menuTitle ?: moreLabel else moreLabel,
         items = overflowRows + menuRows,
     )
 }

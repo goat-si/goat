@@ -211,7 +211,7 @@
 
     <!-- Pull Requests -->
     <string name="pr_title">拉取请求</string>
-    <string name="pr_status_open">打开</string>
+    <string name="pr_status_open">开放</string>
     <string name="pr_status_merged">已合并</string>
     <string name="pr_status_closed">已关闭</string>
     <string name="pr_status_draft">草稿</string>
@@ -333,7 +333,7 @@
     <string name="notifications_delivery_quiet_hours">推送与免打扰时段</string>
     <string name="notifications_empty">暂无通知</string>
     <string name="notifications_lock_screen_hide_title">在锁定屏幕上隐藏消息内容</string>
-    <string name="notifications_lock_screen_hide_detail">此设备上的提醒只显示 GOAT 和更新类型。关闭后会显示会话名称和消息预览。</string>
+    <string name="notifications_lock_screen_hide_detail">开启后，此设备的通知只显示通知类型。关闭后，会显示对话名称和内容。</string>
     <string name="notifications_agent_alerts_title">来自智能体的提醒</string>
     <string name="notifications_agent_scope_all">所有智能体</string>
     <string name="notifications_agent_scope_all_detail">你的会话、你的机器人，以及他人与你共享的智能体。</string>
@@ -342,9 +342,6 @@
     <string name="notifications_agent_scope_update_host">请更新这台电脑，以选择哪些智能体可以提醒你。</string>
     <string name="notifications_generic_bot_reply">机器人有新回复</string>
     <string name="notifications_generic_needs_attention">需要你处理</string>
-    <string name="notifications_generic_turn_finished">任务已完成</string>
-    <string name="notifications_generic_turn_failed">任务失败</string>
-    <string name="notifications_generic_sealed">新通知</string>
     <string name="settings_host_setting_not_saved">电脑未能保存该设置。</string>
 
     <!-- Diagnostics -->
@@ -361,8 +358,8 @@
     <string name="adaptive_rail_navigation">导航</string>
     <string name="adaptive_rail_close">关闭</string>
     <string name="adaptive_pending_badge">%1$d 项待处理</string>
-    <string name="adaptive_connect_hub_title">连接你的中枢</string>
-    <string name="adaptive_connect_hub_detail">扫描 Hub 显示的二维码即可在此查看其会话。</string>
+    <string name="adaptive_connect_hub_title">连接你的电脑</string>
+    <string name="adaptive_connect_hub_detail">扫描电脑上显示的二维码即可在此查看其会话。</string>
     <string name="adaptive_scan_qr_code">扫描二维码</string>
     <string name="adaptive_empty_thread_title">选择一个线程</string>
     <string name="adaptive_empty_thread_detail">请从侧边栏选择一个线程，或开启新线程。</string>

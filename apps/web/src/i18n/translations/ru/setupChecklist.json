@@ -22,7 +22,7 @@
   "setupChecklist.step.notifications.title": "Включить уведомления",
   "setupChecklist.step.pair_machine.action": "Открыть Устройства",
   "setupChecklist.step.pair_machine.description": "Свяжите телефон или второй компьютер для доступа к этому хосту.",
-  "setupChecklist.step.pair_machine.title": "Подключить телефон или другой компьютер",
+  "setupChecklist.step.pair_machine.title": "Подключить телефон или другую машину",
   "setupChecklist.step.providers.action": "Открыть Провайдеры",
   "setupChecklist.step.providers.description": "Войдите в CLI провайдера или настройте модели для начала работы.",
   "setupChecklist.step.providers.title": "Подключить ИИ-провайдера",

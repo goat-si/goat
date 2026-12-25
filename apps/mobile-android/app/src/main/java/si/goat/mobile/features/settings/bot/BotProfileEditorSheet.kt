@@ -17,7 +17,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +39,8 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFaceChoice
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.BOT_NEUTRAL_COLOR
 import si.goat.mobile.features.bots.BotRosterEntry
@@ -187,17 +188,20 @@ internal fun BotProfileEditorSheet(
     val busy = saving || uploading
     val patch = botProfilePatch(saved, draft)
     val canSave = !busy && draft.name.isNotBlank() && patch.length() > 0 && draft.tools?.isValid != false
+    val form = rememberGoatFormSheet(isDirty = patch.length() > 0, isBusy = busy, onClose = onDismiss)
     ModalBottomSheet(
-        onDismissRequest = { if (!busy) onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busy }),
+        onDismissRequest = onDismiss,
+        sheetState = form.state,
         containerColor = colors.screen,
+        properties = form.properties,
     ) {
+        GoatFormSheetBack(form)
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.b21_bot_cancel)) }
+                TextButton(onClick = form.close, enabled = !busy) { Text(stringResource(R.string.b21_bot_cancel)) }
                 Text(stringResource(R.string.b21_bot_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 TextButton(
                     enabled = canSave,

@@ -1949,6 +1949,48 @@
             "deviceId"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An external MCP server on this host that needs the person to sign in again. The host opens it when a call of the\nthread is refused, and closes it when that sign-in is done.",
+          "properties": {
+            "accountId": {
+              "description": "The connector account to sign in, absent for a server with one sign-in.",
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "mcp_sign_in",
+              "type": "string"
+            },
+            "moreAccess": {
+              "description": "The sign-in works, and the server asks for more permissions.",
+              "type": "boolean"
+            },
+            "server": {
+              "description": "The server's name in the host's settings.",
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "server"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1962,7 +2004,8 @@
             "enum": [
               "browser",
               "desktop",
-              "phone"
+              "phone",
+              "mcp_sign_in"
             ]
           },
           "type": "string"
@@ -5307,6 +5350,10 @@
         },
         {
           "properties": {
+            "exact": {
+              "description": "`prompt` and `reason` are the whole action the person is asked about: nothing else would run or be\nallowed. Only then may a surface that shows just this text approve it. Omitted when false.",
+              "type": "boolean"
+            },
             "options": {
               "items": {
                 "$ref": "#/$defs/ApprovalOption"

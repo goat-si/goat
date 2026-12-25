@@ -22,6 +22,8 @@ tokio.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+# A Vault fence with fixed answers (vault_fence::FixedFence).
+goat2-engine-api = { path = "../goat2-engine-api", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [[bin]]

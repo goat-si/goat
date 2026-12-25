@@ -24,10 +24,16 @@ interface LiveVoiceAudioBridge {
 
     /**
      * Puts the phone in call mode without a recorder of its own, for a call whose sound the WebView carries. There is always
-     * one owner of the microphone. A second call sets the output again, because the WebView picks one too.
+     * one owner of the microphone.
      */
     suspend fun startCallAudio() = Unit
+
+    /** Sets the output of that call again, because the WebView picks one too. It never asks for the audio. */
+    suspend fun routeCallAudio() = Unit
     fun setCaptureMuted(muted: Boolean)
+
+    /** Asks for the audio that another app took. A muted call wants it too, because its replies are heard. */
+    fun reclaimAudio() = Unit
     fun stopCapture()
     fun configurePlayback(sampleRateHz: Int) = Unit
     suspend fun configurePlaybackSuspended(sampleRateHz: Int) = configurePlayback(sampleRateHz)

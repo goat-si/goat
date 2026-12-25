@@ -202,7 +202,7 @@ function isMedia(value: unknown): value is LiveV2Media {
   return false;
 }
 
-const STARTED_KEYS = ["sessionId", "epoch", "scopeRevision", "acceptedFeatures", "media", "expiresAt"];
+const STARTED_KEYS = ["sessionId", "epoch", "scopeRevision", "acceptedFeatures", "media", "expiresAt", "linkedChatsAllowed"];
 
 /** The start answer, checked against the transport that was offered. */
 export function parseLiveV2Started(value: unknown, offered: LiveV2Transport): LiveV2Started | null {
@@ -212,6 +212,7 @@ export function parseLiveV2Started(value: unknown, offered: LiveV2Transport): Li
   if (!isSafeCount(value["expiresAt"]) || !isMedia(value["media"]) || value["media"].kind !== offered) return null;
   const features = value["acceptedFeatures"];
   if (
+    !optional(value["linkedChatsAllowed"], (v) => typeof v === "boolean") ||
     !isRec(features) ||
     !only(features, FEATURE_KEYS) ||
     typeof features["canType"] !== "boolean" ||

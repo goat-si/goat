@@ -1,0 +1,13 @@
+{
+  "projectMove.blockedRunning": "Stop this thread before moving it.",
+  "projectMove.blockedWorktree": "This thread works in a worktree of its project. Switch it to the project folder first.",
+  "projectMove.close": "Close",
+  "projectMove.failed": "Could not move the thread",
+  "projectMove.loading": "Loading projects…",
+  "projectMove.noMatch": "No projects match",
+  "projectMove.none": "No project",
+  "projectMove.noneDetail": "Works in the default folder",
+  "projectMove.note": "The messages stay. The working folder changes to the project's. Agents other than Codex continue in a new session with the recent history.",
+  "projectMove.search": "Search projects",
+  "projectMove.title": "Move to project"
+}

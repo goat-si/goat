@@ -90,7 +90,8 @@ pub(crate) fn probe_gnome_shell_major_for_env(env: &[(String, String)]) -> Optio
     if !pure_wayland_gnome {
         return None;
     }
-    let mut cmd = Command::new("gnome-shell");
+    let program = goat2_engine_api::vault_fence::program::unchangeable("gnome-shell").ok()?;
+    let mut cmd = Command::new(program);
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     cmd.arg("--version")
         .stdin(Stdio::null())

@@ -37,6 +37,7 @@ import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import si.goat.mobile.features.threads.detail.ThreadReplayGap
 
 internal data class PhonePushTargetRecord(val baseUrl: String, val accountId: String, val entitlement: String? = null)
 
@@ -228,7 +229,7 @@ internal class LiveGoatCoreClientFrames(
     fun onEnvironmentDisconnected(environmentId: String) {
         cardDigests.clearEnvironment(environmentId)
         cardsStore.onEnvironmentDisconnected(environmentId); groupsAndJobs.disconnect(environmentId)
-        inbox.onDisconnected(environmentId)
+        inbox.onDisconnected(environmentId); firstCards?.endConnection(environmentId)
         onEnvironmentDisconnectedCallback?.invoke(environmentId)
     }
     fun projectsForEnvironment(environmentId: String): List<LiveProjectRecord> = cardsStore.projectsForEnvironment(environmentId)
@@ -425,7 +426,8 @@ internal class LiveGoatCoreClientFrames(
             }
             "cards_caught_up" -> {
                 firstCards?.leftOut(environmentId, root)?.forEach { cardDigests.invalidate(it.compositeId); cardsStore.removeCard(environmentId, it.environmentId, it.threadId); firstCards?.forgetSaved(environmentId, it) }
-                cardsStore.handleCardsCaughtUp(environmentId, root)
+                val showsAlready = cardsStore.handleCardsCaughtUp(environmentId, root, isOnlyActive = firstCards?.sendsOnlyActive(environmentId) == true)
+                if (showsAlready && root.isNull("machine")) firstCards?.noteAnswer(environmentId)
             }
             "terminal_status", "terminal_exited", "terminal_opened", "terminal_closed",
             "terminal_removed", "terminal_changed", "terminals", "terminals_snapshot", "terminal_resume" -> {
@@ -463,9 +465,10 @@ internal class LiveGoatCoreClientFrames(
                 threadFrames.handleThreadReset(targetEnv, root)
             }
             "thread_caught_up" -> {
-                coverage.caughtUp(HostScopedThreadId.format(targetEnv, (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()))
-                val caughtUpId = (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()
-                threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv, coverage.newest(HostScopedThreadId.format(targetEnv, caughtUpId)))
+                val scopedId = HostScopedThreadId.format(targetEnv, (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim())
+                val closed = coverage.caughtUp(scopedId)
+                threadFrames.noteReplayGap(scopedId, closed, ThreadReplayGap.of(root))
+                threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv, coverage.newest(scopedId))
             }
             "thread_event", "thread_event_batch" -> {
                 val rawThreadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
@@ -627,7 +630,7 @@ internal class LiveGoatCoreClientFrames(
     }
 
     private fun handleMemoryStatusFrame(environmentId: String, root: JSONObject) {
-        val s = root.optJSONObject("status") ?: root; memoryStatusByEnv[environmentId] = MemoryStatus(s.optInt("fileCount", 0).coerceAtLeast(0), s.optInt("conflictCount", 0).coerceAtLeast(0), s.optBoolean("syncEnabled", false))
+        val s = root.optJSONObject("status") ?: root; memoryStatusByEnv[environmentId] = MemoryStatus(s.optInt("fileCount", 0).coerceAtLeast(0), s.optInt("conflictCount", 0).coerceAtLeast(0), s.optBoolean("syncEnabled", false), s.optNonNullString("memoryRootPath").trim().ifEmpty { null })
     }
 
     private fun resolveFrameScopeEnv(transportEnvId: String, root: JSONObject, routedMachineNodeId: String? = null): String {
@@ -675,6 +678,6 @@ internal class LiveGoatCoreClientFrames(
             DirectWave19RoutingAndDeliveryUniFfi.knownHostFrameWireTypes()?.takeIf { it.isNotEmpty() } ?: ALL_HOST_FRAME_WIRE_TYPES
 
         internal val HANDLED_FRAME_TYPES: Set<String> =
-            (ALL_HOST_FRAME_WIRE_TYPES - NON_SUBSCRIPTION_HOST_FRAMES).toSet() + LEGACY_FRAME_ALIASES + setOf("group_rollups")
+            (ALL_HOST_FRAME_WIRE_TYPES - NON_SUBSCRIPTION_HOST_FRAMES).toSet() + LEGACY_FRAME_ALIASES
     }
 }

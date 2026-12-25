@@ -169,7 +169,7 @@
   "settings.channels.sidecars.error.tokenRequired": "新建槽位需要 Bearer 令牌。",
   "settings.channels.sidecars.failedCredentials": "凭据被拒绝",
   "settings.channels.sidecars.lastError": "最近的错误",
-  "settings.channels.sidecars.openDm": "Open DM",
+  "settings.channels.sidecars.openDm": "打开私信",
   "settings.channels.sidecars.openDmLimited": "列出发送者时 Open DM 不起作用。只接受列出的发送者。",
   "settings.channels.sidecars.openDmOff": "关闭",
   "settings.channels.sidecars.openDmOn": "Open DM 已开启",

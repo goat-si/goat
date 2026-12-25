@@ -434,6 +434,9 @@ pub fn read_tailscale_from(programs: &[String], limit: Duration) -> TailscaleRea
         if program.starts_with('/') && !std::path::Path::new(&program).exists() {
             continue;
         }
+        let Ok(program) = goat2_engine_api::vault_fence::program::unchangeable(program) else {
+            continue;
+        };
         let mut cmd = Command::new(program);
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         cmd.no_console_window();

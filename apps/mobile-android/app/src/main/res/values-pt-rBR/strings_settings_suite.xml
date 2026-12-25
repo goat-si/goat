@@ -34,7 +34,7 @@
     <string name="settings_suite_section_app">Aplicativo</string>
     <string name="settings_suite_route_account">Conta</string>
     <string name="settings_suite_route_account_delete">Excluir conta</string>
-    <string name="settings_suite_route_hub_devices">Dispositivos do hub</string>
+    <string name="settings_suite_route_hub_devices">Computadores vinculados</string>
     <string name="settings_suite_route_paired_hosts">Hosts pareados</string>
     <string name="settings_suite_route_machines">Máquinas</string>
     <string name="settings_suite_route_notifications">Notificações</string>
@@ -119,10 +119,10 @@
     <string name="settings_suite_word_break">Quebra de linha</string>
     <string name="settings_suite_quiet_hours">Horário silencioso</string>
     <string name="settings_suite_needs_you_bypasses">Ações urgentes ignoram o silêncio</string>
-    <string name="settings_suite_only_when_away">Notificar celular apenas ausente</string>
+    <string name="settings_suite_only_when_away">Notificar meu celular só quando eu estiver ausente</string>
     <string name="settings_suite_delivery_quiet_hours">Entrega e horário silencioso</string>
     <string name="settings_suite_finished_turns">Turnos concluídos</string>
-    <string name="settings_suite_desktop_grace">Espera no desktop antes do celular</string>
+    <string name="settings_suite_desktop_grace">Espera antes de enviar solicitações</string>
     <string name="settings_suite_allow_notifications">Permitir notificações</string>
     <string name="settings_suite_send_test_notification">Enviar notificação de teste</string>
     <string name="settings_suite_open_system_notifications">Abrir configurações de notificação do sistema</string>
@@ -166,9 +166,9 @@
     <string name="settings_suite_version">Versão</string>
     <string name="settings_suite_connection">Conexão</string>
     <string name="settings_suite_reconnect">Reconectar</string>
-    <string name="settings_suite_hub_role">Função de Hub</string>
-    <string name="settings_suite_set_as_hub">Definir como Hub</string>
-    <string name="settings_suite_current_hub">Hub atual</string>
+    <string name="settings_suite_hub_role">Função de computador principal</string>
+    <string name="settings_suite_set_as_hub">Definir como computador principal</string>
+    <string name="settings_suite_current_hub">Computador principal atual</string>
     <string name="settings_suite_worktree_cleanup">Limpeza das árvores de trabalho</string>
     <string name="settings_suite_check_for_updates">Verificar se há atualizações</string>
     <string name="settings_suite_providers">Provedores</string>

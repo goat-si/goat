@@ -211,7 +211,7 @@
 
     <!-- Pull Requests -->
     <string name="pr_title">プルリクエスト</string>
-    <string name="pr_status_open">開く</string>
+    <string name="pr_status_open">オープン</string>
     <string name="pr_status_merged">マージ済み</string>
     <string name="pr_status_closed">クローズ済み</string>
     <string name="pr_status_draft">ドラフト</string>
@@ -333,7 +333,7 @@
     <string name="notifications_delivery_quiet_hours">配信とサイレント時間</string>
     <string name="notifications_empty">通知はありません</string>
     <string name="notifications_lock_screen_hide_title">ロック画面でメッセージ内容を隠す</string>
-    <string name="notifications_lock_screen_hide_detail">このデバイスの通知には GOAT と更新の種類だけが表示されます。オフにするとスレッド名とメッセージのプレビューが表示されます。</string>
+    <string name="notifications_lock_screen_hide_detail">オンにすると、このデバイスの通知には種類だけが表示されます。オフにすると、会話の名前と内容が表示されます。</string>
     <string name="notifications_agent_alerts_title">エージェントからの通知</string>
     <string name="notifications_agent_scope_all">すべてのエージェント</string>
     <string name="notifications_agent_scope_all_detail">自分のスレッド、自分のボット、他の人が共有したエージェント。</string>
@@ -342,9 +342,6 @@
     <string name="notifications_agent_scope_update_host">通知するエージェントを選ぶには、このコンピューターを更新してください。</string>
     <string name="notifications_generic_bot_reply">ボットから新しい返信</string>
     <string name="notifications_generic_needs_attention">対応が必要です</string>
-    <string name="notifications_generic_turn_finished">ターンが完了しました</string>
-    <string name="notifications_generic_turn_failed">ターンが失敗しました</string>
-    <string name="notifications_generic_sealed">新しい通知</string>
     <string name="settings_host_setting_not_saved">コンピュータが設定を保存しませんでした。</string>
 
     <!-- Diagnostics -->
@@ -361,8 +358,8 @@
     <string name="adaptive_rail_navigation">ナビゲーション</string>
     <string name="adaptive_rail_close">閉じる</string>
     <string name="adaptive_pending_badge">%1$d件保留中</string>
-    <string name="adaptive_connect_hub_title">ハブを接続</string>
-    <string name="adaptive_connect_hub_detail">ハブに表示される QR コードをスキャンすると、ここにセッションが表示されます。</string>
+    <string name="adaptive_connect_hub_title">コンピューターを接続</string>
+    <string name="adaptive_connect_hub_detail">コンピューターに表示される QR コードをスキャンすると、ここにセッションが表示されます。</string>
     <string name="adaptive_scan_qr_code">QRコードをスキャン</string>
     <string name="adaptive_empty_thread_title">スレッドを選択</string>
     <string name="adaptive_empty_thread_detail">サイドバーからスレッドを選択するか、新しいスレッドを開始してください。</string>

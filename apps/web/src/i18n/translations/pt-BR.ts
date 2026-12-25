@@ -4,6 +4,9 @@ import ns_agents from "./pt-BR/agents.json";
 import ns_alertBurst from "./pt-BR/alertBurst.json";
 import ns_app from "./pt-BR/app.json";
 import ns_appError from "./pt-BR/appError.json";
+import ns_artifactAi from "./pt-BR/artifactAi.json";
+import ns_artifactOffline from "./pt-BR/artifactOffline.json";
+import ns_artifactShare from "./pt-BR/artifactShare.json";
 import ns_artifacts from "./pt-BR/artifacts.json";
 import ns_authGate from "./pt-BR/authGate.json";
 import ns_automations from "./pt-BR/automations.json";
@@ -28,6 +31,7 @@ import ns_childApprovals from "./pt-BR/childApprovals.json";
 import ns_cloudAgents from "./pt-BR/cloudAgents.json";
 import ns_codeCell from "./pt-BR/codeCell.json";
 import ns_codexHooks from "./pt-BR/codexHooks.json";
+import ns_codexImport from "./pt-BR/codexImport.json";
 import ns_common from "./pt-BR/common.json";
 import ns_composer from "./pt-BR/composer.json";
 import ns_composerTasks from "./pt-BR/composerTasks.json";
@@ -88,6 +92,7 @@ import ns_prLink from "./pt-BR/prLink.json";
 import ns_prWatch from "./pt-BR/prWatch.json";
 import ns_preview from "./pt-BR/preview.json";
 import ns_previewSessions from "./pt-BR/previewSessions.json";
+import ns_projectMove from "./pt-BR/projectMove.json";
 import ns_proofTimeline from "./pt-BR/proofTimeline.json";
 import ns_providerSetup from "./pt-BR/providerSetup.json";
 import ns_providers from "./pt-BR/providers.json";
@@ -195,6 +200,9 @@ const catalog = {
   ...ns_alertBurst,
   ...ns_app,
   ...ns_appError,
+  ...ns_artifactAi,
+  ...ns_artifactOffline,
+  ...ns_artifactShare,
   ...ns_artifacts,
   ...ns_authGate,
   ...ns_automations,
@@ -219,6 +227,7 @@ const catalog = {
   ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
+  ...ns_codexImport,
   ...ns_common,
   ...ns_composer,
   ...ns_composerTasks,
@@ -279,6 +288,7 @@ const catalog = {
   ...ns_prWatch,
   ...ns_preview,
   ...ns_previewSessions,
+  ...ns_projectMove,
   ...ns_proofTimeline,
   ...ns_providerSetup,
   ...ns_providers,

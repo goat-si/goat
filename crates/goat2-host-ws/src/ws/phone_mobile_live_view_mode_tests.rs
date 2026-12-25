@@ -250,6 +250,7 @@ fn phone_update_settings_allows_only_notification_fields_under_settings_write() 
     // The phone's composer switch: prompt suggestions on this machine, alone or with notifications.
     for suggestions in [
         json!({"type":"update_settings","reqId":"r","clientRequestId":"c","defaultExecutionMachine":"hub"}),
+        json!({"type":"update_settings","reqId":"r","clientRequestId":"c","vaultFenceEnabled":true}),
         json!({"type": "update_settings", "reqId": "r-p1", "clientRequestId": "c-p1", "promptSuggestions": false}),
         json!({
             "type": "update_settings",
@@ -270,6 +271,10 @@ fn phone_update_settings_allows_only_notification_fields_under_settings_write() 
     for blocked in [
         json!({"type":"update_settings","reqId":"r","clientRequestId":"c","defaultExecutionMachine":"hub",
             "machine":{"nodeId":"node-1","name":"Mac Studio"}}),
+        json!({"type":"update_settings","reqId":"r","clientRequestId":"c","vaultFenceEnabled":true,
+            "machine":{"nodeId":"node-1","name":"Mac Studio"}}),
+        json!({"type":"update_settings","reqId":"r","clientRequestId":"c","vaultFenceEnabled":true,
+            "cuaStrictInputGuards":false}),
         json!({"type": "update_settings", "reqId": "r-e", "clientRequestId": "c-e"}),
         json!({
             "type": "update_settings",

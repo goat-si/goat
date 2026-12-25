@@ -1,6 +1,5 @@
 package si.goat.mobile.features.prs.review
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,7 +32,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -65,7 +63,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
 import si.goat.mobile.designsystem.components.GoatSheetGrabber
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -343,16 +343,18 @@ private fun CommentSheet(
 ) {
     val tr = appCopy()
     val colors = GoatTheme.colors
+    val form = rememberGoatFormSheet(isDirty = state.commentDraft.isNotBlank(), skipPartiallyExpanded = false, onClose = onDismiss)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = form.state,
         containerColor = colors.sheet,
         contentColor = colors.foreground,
         tonalElevation = 0.dp,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { GoatSheetGrabber() },
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
+        properties = form.properties,
     ) {
-        BackHandler { onDismiss() }
+        GoatFormSheetBack(form)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -372,7 +374,7 @@ private fun CommentSheet(
                     modifier = Modifier
                         .size(GoatLayout.MinTouchTarget)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .clickable(role = Role.Button, onClick = form.close)
                         .semantics { contentDescription = closeLabel },
                     contentAlignment = Alignment.Center,
                 ) {

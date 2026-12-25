@@ -4,6 +4,9 @@ import ns_agents from "./ru/agents.json";
 import ns_alertBurst from "./ru/alertBurst.json";
 import ns_app from "./ru/app.json";
 import ns_appError from "./ru/appError.json";
+import ns_artifactAi from "./ru/artifactAi.json";
+import ns_artifactOffline from "./ru/artifactOffline.json";
+import ns_artifactShare from "./ru/artifactShare.json";
 import ns_artifacts from "./ru/artifacts.json";
 import ns_authGate from "./ru/authGate.json";
 import ns_automations from "./ru/automations.json";
@@ -28,6 +31,7 @@ import ns_childApprovals from "./ru/childApprovals.json";
 import ns_cloudAgents from "./ru/cloudAgents.json";
 import ns_codeCell from "./ru/codeCell.json";
 import ns_codexHooks from "./ru/codexHooks.json";
+import ns_codexImport from "./ru/codexImport.json";
 import ns_common from "./ru/common.json";
 import ns_composer from "./ru/composer.json";
 import ns_composerTasks from "./ru/composerTasks.json";
@@ -88,6 +92,7 @@ import ns_prLink from "./ru/prLink.json";
 import ns_prWatch from "./ru/prWatch.json";
 import ns_preview from "./ru/preview.json";
 import ns_previewSessions from "./ru/previewSessions.json";
+import ns_projectMove from "./ru/projectMove.json";
 import ns_proofTimeline from "./ru/proofTimeline.json";
 import ns_providerSetup from "./ru/providerSetup.json";
 import ns_providers from "./ru/providers.json";
@@ -195,6 +200,9 @@ const catalog = {
   ...ns_alertBurst,
   ...ns_app,
   ...ns_appError,
+  ...ns_artifactAi,
+  ...ns_artifactOffline,
+  ...ns_artifactShare,
   ...ns_artifacts,
   ...ns_authGate,
   ...ns_automations,
@@ -219,6 +227,7 @@ const catalog = {
   ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
+  ...ns_codexImport,
   ...ns_common,
   ...ns_composer,
   ...ns_composerTasks,
@@ -279,6 +288,7 @@ const catalog = {
   ...ns_prWatch,
   ...ns_preview,
   ...ns_previewSessions,
+  ...ns_projectMove,
   ...ns_proofTimeline,
   ...ns_providerSetup,
   ...ns_providers,

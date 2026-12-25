@@ -41,7 +41,10 @@ uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+goat2-engine-api = { workspace = true, features = ["test-support"] }
 goat2-host-core = { workspace = true, features = ["test-support"] }
+# The fake Vault fence (fenced_start::test_support).
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 goat2-host-gateway = { workspace = true, features = ["test-support"] }
 goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-store = { workspace = true, features = ["test-support"] }

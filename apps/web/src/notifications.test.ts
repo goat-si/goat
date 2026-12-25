@@ -789,7 +789,8 @@ describe("notification preferences (P5-N)", () => {
       botAlertsOnHost: false,
       hostNotifications: {
         turnCompleteMode: "unfocused",
-        phoneOnlyWhenAway: true,
+        phoneDelivery: "always",
+        phoneOnlyWhenAway: false,
         awayAfterSecs: 60,
         heldEscalationSecs: 30,
         muteExemptNeedsYou: true,

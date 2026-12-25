@@ -47,6 +47,8 @@ import {
   getManualUnreadThreadIds,
   isThreadManuallyUnread,
   markThreadUnread,
+  readByPerson,
+  useAttendedRead,
   useManualUnreadThreads,
 } from "./useReadBaselines.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
@@ -192,8 +194,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   useWindowListener("goat2-mark-thread-unread", (event) => markUnreadRef.current((event as CustomEvent<string>).detail));
   // Cmd+F / Ctrl+F: find in the open thread, keyed like its timeline (a remote thread's key carries its machine).
   useThreadFindShortcut(selectedKey);
-  const markRead = (ids: readonly string[]) =>
-    markThreadsRead({ client, visits, readPositions: uiRef.current.readPositions, setUi }, ids);
+  const markRead = (ids: readonly string[], attended?: boolean) =>
+    markThreadsRead({ client, visits, readPositions: uiRef.current.readPositions, setUi }, ids, attended);
   // The open thread is read whichever way it was opened (sidebar, link, history, worker panel): marked when it opens
   // (again once its card arrives) and when the person leaves it, so what arrived while it was open is read too.
   // If the person explicitly marked the open thread unread, leaving it keeps that manual unread mark intact.
@@ -217,11 +219,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   useEffect(() => {
     const id = ui.threadId;
     if (!id) return;
-    void markReadRef.current([id]);
+    void markReadRef.current([id], readByPerson(client, id));
     return () => {
-      if (!isThreadManuallyUnread(id)) void markReadRef.current([id]);
+      if (!isThreadManuallyUnread(id)) void markReadRef.current([id], readByPerson(client, id));
     };
-  }, [ui.threadId, selectedLoaded]);
+  }, [client, ui.threadId, selectedLoaded]);
+  useAttendedRead(ui.threadId);
   const parentColumn = useRef<HTMLDivElement>(null);
   const parentScroll = useRef<{ threadId: string; offset: number; atEnd: boolean } | null>(null);
   // MUX-2: a Space's chat panes are split thread columns; the thread opened in the single view stays the canvas below.
@@ -582,7 +585,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             if (sidebarOverlay) onDismissOverlay?.();
           }}
           onError={setSidebarError}
-          onMarkThreadsRead={markRead} />
+          onMarkThreadsRead={(ids) => markRead(ids)} />
         </SidebarOrganizeProvider>
       </V1Boundary>
       {mux.terminalsDock}

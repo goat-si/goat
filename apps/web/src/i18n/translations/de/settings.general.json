@@ -100,7 +100,7 @@
   "settings.general.jump.snooze": "Wiedervorlage",
   "settings.general.jump.textGeneration": "Textgenerierung",
   "settings.general.jump.usageLimits": "Nutzungslimits",
-  "settings.general.jump.worktrees": "Arbeitsbäume",
+  "settings.general.jump.worktrees": "Worktrees",
   "settings.general.keepAwake.description": "Verhindert den Ruhezustand im Leerlauf, solange auf dieser Maschine Vorgänge laufen. Wird der Deckel eines Laptops geschlossen, kann er trotzdem in den Ruhezustand wechseln.",
   "settings.general.keepAwake.displayDescription": "Verhindert zusätzlich das Abdunkeln oder Ausschalten des Bildschirms, während Agenten arbeiten oder eine Remotesitzung aktiv ist. Wird im Akkubetrieb unter 20 % automatisch freigegeben.",
   "settings.general.keepAwake.displayTitle": "Bildschirm bei Aktivität wach halten",

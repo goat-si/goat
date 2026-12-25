@@ -137,6 +137,8 @@ data class ThreadSummary(
     val isSettled: Boolean = false,
     val snoozedUntilEpochMs: Long? = null,
     val providerId: String? = null,
+    /** The session of the Codex app this thread runs on, in lower case. A `codex://threads` link names it. */
+    val codexSessionId: String? = null,
     /** The external job this thread works for, on the computer that sent the card. */
     val externalJob: ExternalJobRef? = null,
     /** What a bot's face reads from the card. Null for a card from this phone's cache. */
@@ -220,4 +222,6 @@ data class WorkspaceSnapshot(
     val cacheSummary: ClientCacheSummary = ClientCacheSummary(),
     val isOffline: Boolean = false,
     val isLoading: Boolean = false,
+    /** A connected computer has not sent its thread list yet, so an empty [threads] says nothing. */
+    val awaitsThreads: Boolean = false,
 )

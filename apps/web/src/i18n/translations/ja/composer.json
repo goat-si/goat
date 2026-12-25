@@ -167,7 +167,7 @@
   "composer.pendingInput.dismiss": "回答せずに質問を閉じる",
   "composer.pendingInput.hide": "質問と選択肢を隠す",
   "composer.pendingInput.show": "質問と選択肢を表示",
-  "composer.phone": "Phone",
+  "composer.phone": "スマホ",
   "composer.phoneDescription": "このターンで接続済みの端末やシミュレーターを見て操作します",
   "composer.pinFull": "スキルを {count} 件ピン留めしています。先に 1 件外してください。",
   "composer.pinShortcut": "{shortcut} でこのスキルをピン留め・解除",

@@ -334,6 +334,29 @@ impl OutboxDeliveryEngine {
         new_socket_generation: u64,
         now_ms: u64,
     ) -> Result<Vec<OutboxEntry>, OutboxDeliveryError> {
+        self.replace_socket(environment_id, new_socket_generation, false, now_ms)
+    }
+
+    /// [Self::on_socket_reconnected] for a new socket that took over from one that was still attached. The swap is no failure
+    /// of the message, so a send in flight gets its attempt back, until its sends reach twice `max_attempts`: a
+    /// message that itself breaks the connection must end. Nothing else changes: the send stays uncertain and keeps
+    /// its request id, which the host uses to drop a repeat.
+    pub fn on_socket_swapped(
+        &mut self,
+        environment_id: &str,
+        new_socket_generation: u64,
+        now_ms: u64,
+    ) -> Result<Vec<OutboxEntry>, OutboxDeliveryError> {
+        self.replace_socket(environment_id, new_socket_generation, true, now_ms)
+    }
+
+    fn replace_socket(
+        &mut self,
+        environment_id: &str,
+        new_socket_generation: u64,
+        refund_attempt: bool,
+        now_ms: u64,
+    ) -> Result<Vec<OutboxEntry>, OutboxDeliveryError> {
         if environment_id.trim().is_empty() {
             return Err(OutboxDeliveryError::Contract(
                 CoreContractError::InvalidInput {
@@ -376,6 +399,7 @@ impl OutboxDeliveryEngine {
             .collect();
         affected.sort_by_key(|(_, seq)| *seq);
 
+        let refund_below = self.policy.max_attempts.saturating_mul(2);
         let mut reconciled = Vec::with_capacity(affected.len());
         for (entry_id, _) in affected {
             self.in_flight_started_at_ms.remove(&entry_id);
@@ -383,6 +407,9 @@ impl OutboxDeliveryEngine {
                 entry.in_flight_socket_generation = None;
                 entry.updated_at_ms = now_ms;
                 entry.mark_uncertain(OutboxUncertainCause::ConnectionReplaced);
+                if refund_attempt && entry.lifetime_attempts < refund_below {
+                    entry.attempt_count = entry.attempt_count.saturating_sub(1);
+                }
                 if entry.attempt_count >= self.policy.max_attempts {
                     entry.status = OutboxEntryStatus::FailedPermanent;
                     entry.next_retry_at_ms = None;

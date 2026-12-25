@@ -333,7 +333,7 @@
     <string name="notifications_delivery_quiet_hours">Delivery &amp; quiet hours</string>
     <string name="notifications_empty">No notifications</string>
     <string name="notifications_lock_screen_hide_title">Hide message content on lock screen</string>
-    <string name="notifications_lock_screen_hide_detail">Alerts on this device show only GOAT and the kind of update. Turn off to show thread names and message previews.</string>
+    <string name="notifications_lock_screen_hide_detail">When on, alerts on this device show only what kind of alert it is. When off, they show the conversation\'s name and text.</string>
     <string name="notifications_agent_alerts_title">Alerts from agents</string>
     <string name="notifications_agent_scope_all">All agents</string>
     <string name="notifications_agent_scope_all_detail">Your threads, your bots and agents others share with you.</string>
@@ -342,9 +342,6 @@
     <string name="notifications_agent_scope_update_host">Update this computer to choose which agents alert you.</string>
     <string name="notifications_generic_bot_reply">New bot reply</string>
     <string name="notifications_generic_needs_attention">Needs your attention</string>
-    <string name="notifications_generic_turn_finished">Turn finished</string>
-    <string name="notifications_generic_turn_failed">Turn failed</string>
-    <string name="notifications_generic_sealed">New notification</string>
     <string name="settings_host_setting_not_saved">The computer did not save the setting.</string>
 
     <!-- Diagnostics -->
@@ -361,8 +358,8 @@
     <string name="adaptive_rail_navigation">Navigation</string>
     <string name="adaptive_rail_close">Close</string>
     <string name="adaptive_pending_badge">%1$d pending</string>
-    <string name="adaptive_connect_hub_title">Connect your hub</string>
-    <string name="adaptive_connect_hub_detail">Scan the QR code your hub shows to see its sessions here.</string>
+    <string name="adaptive_connect_hub_title">Connect your computer</string>
+    <string name="adaptive_connect_hub_detail">Scan the QR code your computer shows to see its sessions here.</string>
     <string name="adaptive_scan_qr_code">Scan QR code</string>
     <string name="adaptive_empty_thread_title">Select a thread</string>
     <string name="adaptive_empty_thread_detail">Choose a thread from the sidebar or start a new thread.</string>

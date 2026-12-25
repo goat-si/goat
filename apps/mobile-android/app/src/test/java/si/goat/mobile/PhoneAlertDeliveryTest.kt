@@ -30,50 +30,59 @@ class PhoneAlertDeliveryTest {
     @Test fun genericPublicVersionRoutingAndDuplicateSuppression() {
         val poster = PhoneAlertPoster(context, foreground = { false })
         repeat(2) { poster.onFrame("host", frame, NotificationPrivacyMode.SAFE_GENERIC) }
-        val safe = manager.activeNotifications.single().notification
+        val safe = manager.phoneAlerts().single().notification
         assertEquals("GOAT", safe.extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("New bot reply", safe.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("New reply", safe.extras.getString(Notification.EXTRA_TEXT))
         assertNotNull(safe.contentIntent)
         assertEquals(Notification.VISIBILITY_PRIVATE, safe.visibility)
-        poster.onFrame("host", frame.replace("Aa","BB"), NotificationPrivacyMode.FULL)
-        assertEquals(2, manager.activeNotifications.size)
-        val full = manager.activeNotifications.single { it.notification.extras.getString(Notification.EXTRA_TEXT) == "Reply" }.notification
-        assertEquals("New bot reply", full.publicVersion.extras.getString(Notification.EXTRA_TEXT))
+        poster.onFrame("host", frame.replace("Aa","BB").replace("t1","t2"), NotificationPrivacyMode.FULL)
+        assertEquals(2, manager.phoneAlerts().size)
+        val full = manager.phoneAlerts().single { it.notification.extras.getString(Notification.EXTRA_TEXT) == "Reply" }.notification
+        assertEquals("New reply", full.publicVersion.extras.getString(Notification.EXTRA_TEXT))
     }
     @Test fun suppressForegroundMalformedAndDuplicatePush() {
         PhoneAlertPoster(context, foreground = { true }).onFrame("env",frame,NotificationPrivacyMode.FULL)
-        val poster = PhoneAlertPoster(context, foreground = { false }, pushRegistered = { true })
+        val poster = PhoneAlertPoster(context, foreground = { false }, pushRegistered = { it == "env" })
         poster.onFrame("env",frame.replace("false","true"),NotificationPrivacyMode.FULL)
         poster.onFrame("env",frame.replace("\"t1\"","{}"),NotificationPrivacyMode.FULL)
-        assertTrue(manager.activeNotifications.isEmpty())
+        assertTrue(manager.phoneAlerts().isEmpty())
+        // That push comes from "env" only. No push will come for a computer this phone is not registered with.
+        poster.onFrame("other",frame.replace("false","true"),NotificationPrivacyMode.FULL)
+        assertEquals("other", manager.phoneAlerts().single().notification.extras.getString("goat.host"))
     }
     @Test fun legacyAttentionStripsRequestAndDoesNotUseCachedContent() {
         val poster = PhoneAlertPoster(context, foreground = { false })
         poster.onAttention("env", """{"kind":"failed","eventId":"ev","botId":"b","taskId":"x","generation":2,"request":{"threadId":"t","requestId":"q","prompt":"private"}}""", NotificationPrivacyMode.SAFE_GENERIC)
-        val n = manager.activeNotifications.single().notification
-        assertEquals("Turn failed", n.extras.getString(Notification.EXTRA_TEXT))
+        val n = manager.phoneAlerts().single().notification
+        assertEquals("A task stopped", n.extras.getString(Notification.EXTRA_TEXT))
         assertFalse(n.extras.toString().contains("private"))
     }
     @Test fun notificationTapLinksResolveToTheIntendedDestinations() {
         val poster = PhoneAlertPoster(context, foreground = { false })
         poster.onFrame("env", frame, NotificationPrivacyMode.SAFE_GENERIC)
-        val threadIntent = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
+        val threadIntent = shadowOf(manager.phoneAlerts().single().notification.contentIntent).savedIntent
         val threadLink = GoatDeepLink.parse(threadIntent.data.toString()) as GoatDeepLink.Detail
         assertEquals(GoatRoute.Thread(GoatThreadTarget.Existing(si.goat.mobile.navigation.GoatThreadRef("env", "t1"))), threadLink.route)
         poster.onFrame("env", frame.replace("\"Aa\"", "\"ev2\"").replace("\"threadId\"", "\"botId\":\"bot-1\",\"threadId\""), NotificationPrivacyMode.SAFE_GENERIC)
-        val botIntent = shadowOf(manager.activeNotifications.single { it.tag.endsWith("ev2") }.notification.contentIntent).savedIntent
+        val botIntent = shadowOf(manager.alertOf("ev2").notification.contentIntent).savedIntent
         val botLink = GoatDeepLink.parse(botIntent.data.toString()) as GoatDeepLink.Detail
-        // A bot reply opens the bot chat (goat2-client-core push_normalizer.rs, kind bot_reply with a botId).
-        assertEquals(GoatRoute.GoatBot("bot-1", "env"), botLink.route)
+        // A bot has several chats. The thread names the one that answered, and the navigator opens it as that bot's chat.
+        assertEquals(GoatRoute.Thread(GoatThreadTarget.Existing(si.goat.mobile.navigation.GoatThreadRef("env", "t1"))), botLink.route)
         poster.onAttention("env", """{"kind":"failed","eventId":"ev3","botId":"bot-1","taskId":"task","generation":2}""", NotificationPrivacyMode.SAFE_GENERIC)
-        val legacy = shadowOf(manager.activeNotifications.single { it.tag.endsWith("ev3") }.notification.contentIntent).savedIntent
+        val legacy = shadowOf(manager.alertOf("ev3").notification.contentIntent).savedIntent
         assertEquals(GoatRoute.GoatBot("bot-1", "env"), (GoatDeepLink.parse(legacy.data.toString()) as GoatDeepLink.Detail).route)
+        poster.onAttention("env", """{"kind":"finished","eventId":"ev4","botId":"bot-1","threadId":"t2","generation":2}""", NotificationPrivacyMode.SAFE_GENERIC)
+        val attention = shadowOf(manager.alertOf("ev4").notification.contentIntent).savedIntent
+        assertEquals(
+            GoatRoute.Thread(GoatThreadTarget.Existing(si.goat.mobile.navigation.GoatThreadRef("env", "t2"))),
+            (GoatDeepLink.parse(attention.data.toString()) as GoatDeepLink.Detail).route,
+        )
     }
 
     @Test fun malformedOptionalBotIdIsOmittedWithoutLosingTheThreadAlert() {
         val poster = PhoneAlertPoster(context, foreground = { false })
         poster.onFrame("env", frame.replace("\"threadId\"", "\"botId\":{},\"threadId\""), NotificationPrivacyMode.FULL)
-        val intent = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
+        val intent = shadowOf(manager.phoneAlerts().single().notification.contentIntent).savedIntent
         assertFalse(intent.hasExtra("botId"))
         assertEquals("t1", intent.getStringExtra("threadId"))
     }
@@ -81,7 +90,7 @@ class PhoneAlertDeliveryTest {
     @Test fun blockedChannelDoesNotPost() {
         manager.createNotificationChannel(android.app.NotificationChannel("bot_replies", "Replies", NotificationManager.IMPORTANCE_NONE))
         PhoneAlertPoster(context, foreground = { false }).onFrame("env", frame, NotificationPrivacyMode.FULL)
-        assertTrue(manager.activeNotifications.isEmpty())
+        assertTrue(manager.phoneAlerts().isEmpty())
     }
 
     @Test fun localAlertPreferenceDefaultsOnAndPersistsAcrossInstances() {
@@ -100,11 +109,11 @@ class PhoneAlertDeliveryTest {
         val attention = """{"kind":"failed","eventId":"legacy","botId":"b","taskId":"x","generation":2}"""
         poster.onFrame("env", frame, NotificationPrivacyMode.SAFE_GENERIC)
         poster.onAttention("env", attention, NotificationPrivacyMode.SAFE_GENERIC)
-        assertTrue(manager.activeNotifications.isEmpty())
+        assertTrue(manager.phoneAlerts().isEmpty())
         preferences.enabled = true
         poster.onFrame("env", frame, NotificationPrivacyMode.SAFE_GENERIC)
         poster.onAttention("env", attention, NotificationPrivacyMode.SAFE_GENERIC)
-        assertEquals(2, manager.activeNotifications.size)
+        assertEquals(2, manager.phoneAlerts().size)
     }
 
 
@@ -120,9 +129,9 @@ class PhoneAlertDeliveryTest {
         assertFalse(frames.last().getBoolean("visible"))
         assertTrue(frames.last().getLong("seq") > frames.first().getLong("seq"))
         bridge.emitInboundFrame("env", "stale", frame)
-        assertTrue(manager.activeNotifications.isEmpty())
+        assertTrue(manager.phoneAlerts().isEmpty())
         bridge.emitInboundFrame("env", "socket", frame)
-        assertEquals(1, manager.activeNotifications.size)
+        assertEquals(1, manager.phoneAlerts().size)
     }
 
     @Test fun dismissReadLeavesAsksAndOtherMachinesAlone() {
@@ -133,10 +142,10 @@ class PhoneAlertDeliveryTest {
         poster.onFrame("other", frame, safe)
         val read = """{"type":"notification_dismissed","threadId":"t1","reason":"thread_read","threadOpenAsks":1}"""
         poster.onFrame("env", read, safe)
-        assertEquals(2, manager.activeNotifications.size)
+        assertEquals(2, manager.phoneAlerts().size)
         poster.onFrame("env", read.replace("thread_read","request_resolved").replace(":1}",":0}"), safe)
-        assertEquals(1, manager.activeNotifications.size)
-        assertTrue(manager.activeNotifications.single().tag.startsWith("other/"))
+        assertEquals(1, manager.phoneAlerts().size)
+        assertEquals("other", manager.phoneAlerts().single().notification.extras.getString("goat.host"))
     }
 
     @Config(sdk = [33])
@@ -152,7 +161,7 @@ class PhoneAlertDeliveryTest {
         assertFalse(prepareAlertPermission(app, true))
         assertTrue(prepareAlertPermission(app, false))
         PhoneAlertPoster(app, foreground = { false }).onFrame("env", frame, NotificationPrivacyMode.FULL)
-        assertTrue(manager.activeNotifications.isEmpty())
+        assertTrue(manager.phoneAlerts().isEmpty())
     }
 
     @Test fun explicitSettingsTestUsesNeedsYouChannelWithNoPrivateData() {
@@ -161,7 +170,7 @@ class PhoneAlertDeliveryTest {
         assertFalse(postSettingsTest(context))
         preferences.enabled = true
         assertTrue(postSettingsTest(context))
-        val test = manager.activeNotifications.single().notification
+        val test = manager.phoneAlerts().single().notification
         assertEquals("needs_you", test.channelId)
         assertEquals("GOAT test notification", test.extras.getString(Notification.EXTRA_TITLE))
     }
@@ -174,23 +183,23 @@ class PhoneAlertDeliveryTest {
         poster.onFrame("env", ask.replace("Aa", "second").replace("r1", "r2"), safe)
         val restarted = PhoneAlertPoster(context, foreground = { true })
         restarted.onFrame("env", """{"type":"notification_dismissed","threadId":"t1","requestId":"r1","reason":"request_resolved","threadOpenAsks":1}""", safe)
-        assertEquals("env/second", manager.activeNotifications.single().tag)
+        assertEquals("env/second", manager.phoneAlerts().single().alertEvent)
     }
 
     @Test fun wireIdsWithDelimitersKeepBothOriginalIds() {
         val poster = PhoneAlertPoster(context, foreground = { false })
         poster.onFrame("org::mac", frame.replace("t1", "raw::id"), NotificationPrivacyMode.SAFE_GENERIC)
-        val intent = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
+        val intent = shadowOf(manager.phoneAlerts().single().notification.contentIntent).savedIntent
         val link = GoatDeepLink.parse(intent.data.toString()) as GoatDeepLink.Detail
         assertEquals(si.goat.mobile.navigation.GoatThreadRef("org::mac", "raw::id"), link.route.threadRef)
     }
 
-    @Test fun fullHeadingUsesShortStatusAndNeverFillsAnAbsentPreview() {
+    @Test fun aThreadThisPhoneKnowsNamesTheAlertOfAnOlderComputer() {
         val poster = PhoneAlertPoster(context, foreground = { false }) { _, _ -> "Inbox" }
-        poster.onFrame("env", org.json.JSONObject(frame).put("preview",org.json.JSONObject.NULL).toString(), NotificationPrivacyMode.FULL)
-        val alert = manager.activeNotifications.single().notification
-        assertEquals("Inbox · Replied", alert.extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("", alert.extras.getString(Notification.EXTRA_TEXT))
+        poster.onFrame("env", frame, NotificationPrivacyMode.FULL)
+        val alert = manager.phoneAlerts().single().notification
+        assertEquals("Inbox", alert.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Reply", alert.extras.getString(Notification.EXTRA_TEXT))
         assertEquals("GOAT", alert.publicVersion.extras.getString(Notification.EXTRA_TITLE))
     }
 }

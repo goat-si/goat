@@ -29,7 +29,9 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
         val others = input.installed.filter { it.id !in taken }.distinctBy { it.id }.map { app ->
             appOf(null, app, null, input, local, id = if (listed.any { it.id == app.id }) "connector:${app.id}" else app.id)
         }
-        val apps = listed + others
+        // Set up and only out of reach right now. An older computer names no accounts for it.
+        val setUp = input.installed.filter { it.setupState in SET_UP }.mapTo(HashSet()) { it.id }
+        val apps = (listed + others).map { if (input.googleAppsUnreleased && it.isUnusedGoogleApp && it.connectorId !in setUp) it.copy(isUnlisted = true) else it }
         val recommended = recommended(input, apps)
         return ConnectAppsView(
             apps = apps,
@@ -40,6 +42,17 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
             featuredIds = featured(catalog, apps).filter { it !in recommended },
         )
     }
+
+    /**
+     * Nobody signed in to it and nothing about it waits for an answer. One that is connected, was connected before, or asks for
+     * something stays, so the person can leave it or say no.
+     */
+    private val ConnectApp.isUnusedGoogleApp: Boolean
+        get() = sharesGoogleData && approval == null && accounts.isEmpty() && !turnedOff && state in NEVER_CONNECTED
+
+    private val SET_UP = setOf("connected", "active", "")
+
+    private val NEVER_CONNECTED = setOf(ConnectAppState.NOT_CONNECTED, ConnectAppState.CONNECTING, ConnectAppState.FAILED, ConnectAppState.CANCELLED)
 
     private fun appOf(
         entry: CatalogApp?, installed: InstalledApp?, channel: AppChannel?, input: ConnectAppsInput, local: ConnectAppsLocal,
@@ -110,7 +123,7 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
     private fun hostState(app: InstalledApp?, channel: AppChannel?, closed: Boolean): ConnectAppState {
         if (channel != null) return if (channel.connected) ConnectAppState.CONNECTED else ConnectAppState.NOT_CONNECTED
         if (app == null) return ConnectAppState.NOT_CONNECTED
-        val setUp = app.setupState in setOf("connected", "active", "")
+        val setUp = app.setupState in SET_UP
         return when {
             app.setupState == "pending_approval" -> ConnectAppState.PENDING_APPROVAL
             isTurnedOff(app) -> ConnectAppState.NOT_CONNECTED
@@ -189,6 +202,7 @@ private val ConnectApp.needsAttention: Boolean
 
 /** The list as sections. [words] gives the translated words of an app, so a search finds what the person reads. */
 internal fun ConnectAppsView.sections(filter: ConnectAppsFilter, words: (ConnectApp) -> String): List<ConnectAppsSection> {
+    val apps = listed
     val sections = when {
         filter.query.isNotBlank() -> listOf(ConnectAppsSection(ConnectAppsSectionKind.RESULTS, apps.filter { matches(filter.query, it, words(it)) }))
         filter.connectedOnly -> listOf(

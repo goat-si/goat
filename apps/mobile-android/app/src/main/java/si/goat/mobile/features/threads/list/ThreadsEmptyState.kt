@@ -44,6 +44,8 @@ data class ThreadsCatalogEmptyInput(
     val hasLoadedShellSnapshot: Boolean = false,
     val connectionPhase: ThreadsCatalogConnectionPhase = ThreadsCatalogConnectionPhase.AVAILABLE,
     val connectionError: String? = null,
+    /** The computer no longer knows this phone. Only pairing again helps. */
+    val needsPairing: Boolean = false,
     val isOffline: Boolean = false,
 )
 
@@ -145,6 +147,7 @@ internal fun toThreadsCatalogEmptyInput(
         hasLoadedShellSnapshot = false,
         connectionPhase = if (isOffline) ThreadsCatalogConnectionPhase.OFFLINE else ThreadsCatalogConnectionPhase.ERROR,
         connectionError = connectionState.message.trim().takeIf { it.isNotEmpty() },
+        needsPairing = true,
         isOffline = isOffline,
     )
 
@@ -207,11 +210,11 @@ internal fun deriveThreadsEmptyState(
 
         !catalogState.hasConnections -> ThreadsEmptyState(
             kind = ThreadsEmptyStateKind.CONNECT_YOUR_HUB,
-            title = if (ko) "허브 연결" else "Connect your hub",
+            title = if (ko) "컴퓨터를 연결하세요" else "Connect your computer",
             detail = if (ko) {
-                "허브에 표시된 QR 코드를 스캔하면 이곳에서 세션을 확인할 수 있습니다."
+                "컴퓨터에 표시된 QR 코드를 스캔하면 이곳에서 세션을 확인할 수 있습니다."
             } else {
-                "Scan the QR code your hub shows to see its sessions here."
+                "Scan the QR code your computer shows to see its sessions here."
             },
             loading = false,
             showSkeleton = false,
@@ -253,7 +256,7 @@ internal fun deriveThreadsEmptyState(
                         loading = false,
                         showSkeleton = false,
                         showsAddEnvironment = !catalogState.hasReadyEnvironment,
-                        actionKind = ThreadsEmptyActionKind.RETRY,
+                        actionKind = if (catalogState.needsPairing) ThreadsEmptyActionKind.PAIR else ThreadsEmptyActionKind.RETRY,
                         customErrorDetail = customError,
                     )
 
@@ -268,7 +271,7 @@ internal fun deriveThreadsEmptyState(
                     loading = false,
                     showSkeleton = false,
                     showsAddEnvironment = !catalogState.hasReadyEnvironment,
-                    actionKind = ThreadsEmptyActionKind.RETRY,
+                    actionKind = if (catalogState.needsPairing) ThreadsEmptyActionKind.PAIR else ThreadsEmptyActionKind.RETRY,
                     customErrorDetail = customError,
                 )
             }

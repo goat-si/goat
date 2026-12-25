@@ -7,6 +7,8 @@ use std::time::Duration;
 use super::transport::{Ctx, GhError, Rest, fixed_failure};
 use crate::forge::ForgeError;
 
+#[path = "diff_batch.rs"]
+mod batch;
 #[path = "diff_frame.rs"]
 mod frame;
 #[path = "diff_page.rs"]
@@ -17,6 +19,8 @@ mod paths;
 #[cfg(test)]
 #[path = "diff_tests.rs"]
 mod tests;
+
+pub(crate) use batch::rpc_diff_batch;
 
 fn request_route(params: &Value) -> Result<String, ForgeError> {
     for key in ["cwd", "host"] {

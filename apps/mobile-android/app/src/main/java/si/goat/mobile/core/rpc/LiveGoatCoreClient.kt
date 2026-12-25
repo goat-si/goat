@@ -93,10 +93,12 @@ import si.goat.mobile.features.notes.LiveNotesHostCalls
 import si.goat.mobile.features.notes.NotesHostCalls
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.prs.LivePullRequestCoreCalls
+import si.goat.mobile.features.prs.PullRequestRoutingPermissions
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.earlierPullRequestRoutingImpl
 import si.goat.mobile.features.settings.provideraccounts.ProviderAccentPreferences
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -191,7 +193,6 @@ class LiveGoatCoreClient private constructor(
     @Volatile private var bridgeLifecycleOwnedByDriver = false
     @Volatile private var bridgeMemoryOwnedByDriver = false
     @Volatile private var visible = true
-    @Volatile private var pushRegisteredFlag = false
     @Volatile private var lastForegroundSurface: NativeClientSurface = NativeClientSurface.Workspace
 
     override val nativeClientBridge: NativeClientBridge get() = bridge
@@ -200,7 +201,7 @@ class LiveGoatCoreClient private constructor(
 
     private val alertPoster: PhoneAlertPoster? = (alertContext ?: applicationContext)?.let { ctx ->
         PhoneAlertPoster(
-            ctx.applicationContext, foreground = { visible }, pushRegistered = { pushRegisteredFlag },
+            ctx.applicationContext, foreground = { visible }, pushRegistered = { it in pushController.pushRegistrationState.value.registeredEnvironments },
             sendsPhoneAlerts = { runtime.frames.hostSupportsCapability(it, PhoneAlertPoster.PHONE_ALERTS_CAPABILITY) },
         ) { env, id ->
             _workspace.value.threads.firstOrNull { r -> r.environmentId == env && (r.id == id || r.id == HostScopedThreadId.format(env, id)) }?.title
@@ -264,7 +265,7 @@ class LiveGoatCoreClient private constructor(
     private val sealedPush: SealedPushProvisioner? = secretStore?.let { SealedPushProvisioner(SealedPushStore(it)) }
     private val pushController = LiveGoatCoreClientHostConnector.createPushController(
         bridge, runtime, { pairingController }, cloudAuthController, pushGatewayOverride, ioDispatcher, sealedPush,
-    ) { pushRegisteredFlag = it }
+    )
 
     private val roster = LiveBotRoster(
         runtime, workspace, { pairingController.getHost(it) != null },
@@ -311,7 +312,7 @@ class LiveGoatCoreClient private constructor(
     init {
         hostConnector = LiveGoatCoreClientHostConnector(
             bridge, runtime, _workspace, { pairingController }, pushController, botAvatarCache,
-            terminalsStore, missingKeyText, { visible }, { pushRegisteredFlag = it }, clockMs, sealedPush,
+            terminalsStore, missingKeyText, { visible }, clockMs, sealedPush,
         )
         pairingController = LiveGoatCoreClientPairing(
             bridge = bridge, penChannel = penChannel, secretStore = secretStore,
@@ -330,6 +331,11 @@ class LiveGoatCoreClient private constructor(
             ioDispatcher = ioDispatcher, clockMs = clockMs,
             approvalSigner = { applicationContext?.let(::AndroidBiometricApprovalSigner) },
         )
+        pairingController.earlierRouting = liveSettingsSuite.earlierPullRequestRoutingImpl()
+        runtime.pullRequestRouting = PullRequestRoutingPermissions(
+            read = pairingController::getPullRequestRouting,
+            write = { id, routing -> pairingHost.setPullRequestRouting(id, routing) },
+        )
         hostDelegates.roster = roster; hostDelegates.actions = actions
         hostDelegates.push = pushController; hostDelegates.liveView = LiveGoatCoreClientLiveViewRpc(runtime, penHttp)
         surfaces.git = LiveGitHostCalls(runtime); surfaces.notes = LiveNotesHostCalls(runtime)
@@ -339,7 +345,7 @@ class LiveGoatCoreClient private constructor(
         sealedPush?.let { keys -> runtime.onPushSealKey = { env, socket, raw -> LiveGoatCoreClientHostConnector.onPushSealKey(runtime, keys, env, socket, raw) } }
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
         runtime.onInboundBinaryFrame = { envId, payload -> terminalsStore.handleInboundTerminalBinaryFrame(envId, payload) != null }
-        runtime.frames.onCardsCaughtUp = { envId -> terminalsStore.onCardsCaughtUp(envId); maybeSendSetPushPolicy(envId) }
+        runtime.frames.onCardsCaughtUp = { envId -> runtime.firstCards.noteAnswer(envId); terminalsStore.onCardsCaughtUp(envId); maybeSendSetPushPolicy(envId) }
         runtime.frames.onHostStatusUpdated = { envId, status -> roster.onHostStatusUpdated(envId, status); maybeSendSetPushPolicy(envId) }
         runtime.frames.onEnvironmentDisconnectedCallback = { envId ->
             pushPolicySentSocketByEnv.remove(envId)
@@ -644,7 +650,7 @@ class LiveGoatCoreClient private constructor(
     override fun willResignActive() { if (!bridgeLifecycleOwnedByDriver) runCatching { bridge.willResignActive(clockMs()) } }
 
     override fun didEnterBackground() {
-        visible = false; runtime.markBackgrounded(); runtime.reportVisibility(false); runtime.reconnect.setForeground(false)
+        visible = false; runtime.markBackgrounded(); runtime.reportVisibility(false); runtime.setForeground(false)
         if (quiescedInBackground.compareAndSet(false, true)) {
             runCatching {
                 bridge.setActiveSurface(NativeClientSurface.Background, clockMs())
@@ -659,7 +665,7 @@ class LiveGoatCoreClient private constructor(
     }
 
     override fun didBecomeActive() {
-        visible = true; quiescedInBackground.set(false); runtime.reportVisibility(true); runtime.reconnect.setForeground(true)
+        visible = true; quiescedInBackground.set(false); runtime.reportVisibility(true); runtime.setForeground(true)
         runCatching {
             if (!bridgeLifecycleOwnedByDriver) bridge.resumeWrites(clockMs())
             bridge.setActiveSurface(lastForegroundSurface, clockMs())
@@ -669,10 +675,15 @@ class LiveGoatCoreClient private constructor(
         runtime.scheduleDrain()
     }
 
-    /** Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer. */
-    fun onNetworkAvailable() {
+    /**
+     * Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer, and a
+     * second one is dialled beside each. Without [isPathChange] this is the first network the app sees, which replaces nothing.
+     */
+    fun onNetworkAvailable(isPathChange: Boolean = true) {
+        runtime.fastRecovery.onNetworkChanged()
+        if (visible && isPathChange) runtime.linkHealth.onNetworkPathChange()
         runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
-        if (visible) runtime.probeConnectedSockets()
+        if (visible) runtime.fastRecovery.probeAll()
     }
 
     override fun onUiHidden() {

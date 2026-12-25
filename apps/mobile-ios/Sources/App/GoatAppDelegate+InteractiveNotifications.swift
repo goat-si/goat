@@ -232,14 +232,15 @@ public struct GoatNotificationActionCopy: Sendable, Equatable {
     public let failureBody: String
 
     public static func resolved(for locale: Locale = GoatL10n.activeLocale) -> GoatNotificationActionCopy {
+        func word(_ key: String) -> String { GoatL10n.string(forKey: "phone_alert_" + key, defaultValue: key, locale: locale) }
         return GoatNotificationActionCopy(
-            replyTitle: GoatL10n.sourceText("Reply", locale: locale),
-            replySendButtonTitle: GoatL10n.sourceText("Send", locale: locale),
-            replyPlaceholder: GoatL10n.sourceText("Reply...", locale: locale),
-            approveTitle: GoatL10n.sourceText("Approve", locale: locale),
-            denyTitle: GoatL10n.sourceText("Deny", locale: locale),
+            replyTitle: word("action_reply"),
+            replySendButtonTitle: word("action_send"),
+            replyPlaceholder: word("reply_placeholder"),
+            approveTitle: word("action_approve"),
+            denyTitle: word("action_deny"),
             failureTitle: "GOAT",
-            failureBody: GoatL10n.sourceText("Could not send response. Tap to open GOAT.", locale: locale)
+            failureBody: word("answer_not_sent")
         )
     }
 }
@@ -320,7 +321,9 @@ public enum InteractiveNotificationActionCoordinator {
     public static let denyActionIdentifier = "si.goat.mobile.action.NOTIFICATION_QUICK_DENY"
 
     public static let needsYouApprovalCategoryIdentifier = "GOAT_NEEDS_YOU_APPROVAL"
+    public static let needsYouQuestionCategoryIdentifier = "GOAT_NEEDS_YOU_QUESTION"
     public static let needsYouKindCategoryIdentifier = "needs_you"
+    public static let updateCategoryIdentifier = "GOAT_UPDATE"
     public static let botReplyCategoryIdentifier = "GOAT_BOT_REPLY"
     public static let botReplyKindCategoryIdentifier = "bot_reply"
     public static let threadReplyCategoryIdentifier = "GOAT_THREAD_REPLY"
@@ -359,12 +362,23 @@ public enum InteractiveNotificationActionCoordinator {
             isDestructive: true
         )
         return [
-            GoatNotificationCategoryDescriptor(identifier: needsYouApprovalCategoryIdentifier, actions: [reply, approve, deny]),
-            GoatNotificationCategoryDescriptor(identifier: needsYouKindCategoryIdentifier, actions: [reply, approve, deny]),
+            GoatNotificationCategoryDescriptor(identifier: needsYouApprovalCategoryIdentifier, actions: [approve, deny]),
+            GoatNotificationCategoryDescriptor(identifier: needsYouQuestionCategoryIdentifier, actions: [reply]),
+            // A request that is not on screen as a whole is answered in the app.
+            GoatNotificationCategoryDescriptor(identifier: needsYouKindCategoryIdentifier, actions: []),
+            GoatNotificationCategoryDescriptor(identifier: updateCategoryIdentifier, actions: []),
             GoatNotificationCategoryDescriptor(identifier: botReplyCategoryIdentifier, actions: [reply]),
             GoatNotificationCategoryDescriptor(identifier: botReplyKindCategoryIdentifier, actions: [reply]),
             GoatNotificationCategoryDescriptor(identifier: threadReplyCategoryIdentifier, actions: [reply]),
         ]
+    }
+
+    static func hiddenWords(_ category: String) -> String {
+        switch category {
+        case botReplyCategoryIdentifier, botReplyKindCategoryIdentifier: "hidden_reply"
+        case needsYouApprovalCategoryIdentifier, needsYouQuestionCategoryIdentifier, needsYouKindCategoryIdentifier: "hidden_request"
+        default: "hidden_unopened"
+        }
     }
 
     #if canImport(UserNotifications)
@@ -385,12 +399,20 @@ public enum InteractiveNotificationActionCoordinator {
                 }
                 return UNNotificationAction(identifier: action.identifier, title: action.title, options: options)
             }
+            #if os(iOS)
+            // What iOS writes when the phone's own setting hides previews on the lock screen.
             return UNNotificationCategory(
                 identifier: descriptor.identifier,
                 actions: actions,
                 intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: GoatL10n.string(
+                    forKey: "phone_alert_" + hiddenWords(descriptor.identifier), defaultValue: "GOAT", locale: locale
+                ),
                 options: []
             )
+            #else
+            return UNNotificationCategory(identifier: descriptor.identifier, actions: actions, intentIdentifiers: [], options: [])
+            #endif
         }
         return Set(categories)
     }

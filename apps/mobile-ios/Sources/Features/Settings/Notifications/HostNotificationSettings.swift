@@ -60,7 +60,7 @@ public struct HostNotificationSettings: Equatable, Sendable {
     public init(
         quietHours: HostQuietHours? = nil,
         turnCompleteMode: TurnCompleteNotificationMode = .unfocused,
-        phoneOnlyWhenAway: Bool = true,
+        phoneOnlyWhenAway: Bool = false,
         awayAfterSecs: Int = 60,
         heldEscalationSecs: Int = 30,
         muteExemptNeedsYou: Bool = true,

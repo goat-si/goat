@@ -34,7 +34,7 @@
     <string name="settings_suite_section_app">App</string>
     <string name="settings_suite_route_account">Konto</string>
     <string name="settings_suite_route_account_delete">Konto löschen</string>
-    <string name="settings_suite_route_hub_devices">Hub-Geräte</string>
+    <string name="settings_suite_route_hub_devices">Verknüpfte Computer</string>
     <string name="settings_suite_route_paired_hosts">Gekoppelte Hosts</string>
     <string name="settings_suite_route_machines">Maschinen</string>
     <string name="settings_suite_route_notifications">Benachrichtigungen</string>
@@ -119,10 +119,10 @@
     <string name="settings_suite_word_break">Zeilenumbruch</string>
     <string name="settings_suite_quiet_hours">Ruhezeiten</string>
     <string name="settings_suite_needs_you_bypasses">Eingaben umgehen Ruhezeiten</string>
-    <string name="settings_suite_only_when_away">Mobilgerät nur bei Abwesenheit benachrichtigen</string>
+    <string name="settings_suite_only_when_away">Smartphone nur bei Abwesenheit benachrichtigen</string>
     <string name="settings_suite_delivery_quiet_hours">Zustellung &amp; Ruhezeiten</string>
     <string name="settings_suite_finished_turns">Abgeschlossene Durchläufe</string>
-    <string name="settings_suite_desktop_grace">Desktop-Wartezeit vor Mobil-Hinweis</string>
+    <string name="settings_suite_desktop_grace">Wartezeit vor dem Senden von Anfragen</string>
     <string name="settings_suite_allow_notifications">Benachrichtigungen erlauben</string>
     <string name="settings_suite_send_test_notification">Testbenachrichtigung senden</string>
     <string name="settings_suite_open_system_notifications">System-Mitteilungseinstellungen öffnen</string>
@@ -166,9 +166,9 @@
     <string name="settings_suite_version">Version</string>
     <string name="settings_suite_connection">Verbindung</string>
     <string name="settings_suite_reconnect">Neu verbinden</string>
-    <string name="settings_suite_hub_role">Hub-Rolle</string>
-    <string name="settings_suite_set_as_hub">Als Hub festlegen</string>
-    <string name="settings_suite_current_hub">Aktueller Hub</string>
+    <string name="settings_suite_hub_role">Rolle als Hauptcomputer</string>
+    <string name="settings_suite_set_as_hub">Als Hauptcomputer festlegen</string>
+    <string name="settings_suite_current_hub">Aktueller Hauptcomputer</string>
     <string name="settings_suite_worktree_cleanup">Worktree-Bereinigung</string>
     <string name="settings_suite_check_for_updates">Nach Updates suchen</string>
     <string name="settings_suite_providers">Anbieter</string>

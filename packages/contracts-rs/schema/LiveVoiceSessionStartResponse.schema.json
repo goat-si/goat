@@ -112,6 +112,10 @@
       "description": "Structural invariant: always `false`. Consumer OAuth token proxying is forbidden.",
       "type": "boolean"
     },
+    "linkedChatsAllowed": {
+      "description": "True when a person allowed every Google Workspace app for the voice vendor of this call, so the\npage may quote chats of linked machines, whose contents this host cannot check. Left out\notherwise. The call ends when that is withdrawn.",
+      "type": "boolean"
+    },
     "mode": {
       "$ref": "#/$defs/LiveVoiceMode"
     },

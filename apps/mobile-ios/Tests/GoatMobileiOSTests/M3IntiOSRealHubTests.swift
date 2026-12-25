@@ -107,6 +107,8 @@ final class M3IntiOSRealHubTests: XCTestCase {
         XCTAssertEqual(bridge.openedSockets[0].localSignKeyB64, "")
         XCTAssertEqual(bridge.openedSockets[0].service, "goat2")
         XCTAssertEqual(bridge.openedSockets[0].wsPath, "/ws")
+        bridge.sayHello(environmentID: "env-mbp", socketID: bridge.openedSockets[0].socketID)
+        await client.waitForDrainIdle()
         XCTAssertTrue(bridge.subscribedTopics.contains(where: { $0.topic == "subscribe_cards" }))
         XCTAssertTrue(bridge.subscribedTopics.contains(where: { $0.topic == "subscribe_inbox" }))
 

@@ -218,6 +218,34 @@ pub(crate) async fn enable(handle: &TabHandle) {
 pub(crate) struct Covered {
     since: f64,
     complete: bool,
+    /// Times nobody watched the fields, each from its start up to (not including) its end.
+    gaps: Vec<(f64, f64)>,
+}
+
+impl Covered {
+    /// None when the answer cannot be read, so it covers nothing.
+    fn parse(read: &Value) -> Option<Self> {
+        let gap = |gap: &Value| Some((gap[0].as_f64()?, gap[1].as_f64()?));
+        Some(Self {
+            since: read["since"].as_f64()?,
+            complete: read["complete"].as_bool()?,
+            gaps: read["gaps"]
+                .as_array()?
+                .iter()
+                .map(gap)
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    /// Whether every value a sensitive field held when this was logged is known.
+    fn covers(&self, logged_at: f64) -> bool {
+        self.complete
+            && logged_at >= self.since
+            && !self
+                .gaps
+                .iter()
+                .any(|(from, to)| (*from..*to).contains(&logged_at))
+    }
 }
 
 /// Reads the values the sensitive fields of the handle's document held into the tab's log secrets.
@@ -234,10 +262,7 @@ pub(crate) async fn read_history(handle: &TabHandle) -> Option<Covered> {
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
     handle.with_tab(|t| t.logs.console.remember(values));
-    Some(Covered {
-        since: read["since"].as_f64()?,
-        complete: read["complete"].as_bool()?,
-    })
+    Covered::parse(&read)
 }
 
 /// Withholds a message whose document is gone ([Console::orphan]); returns whether it was one.
@@ -406,8 +431,40 @@ pub(super) fn settle_replayed(
             Some(frame) => (frames.get(frame).and_then(Option::as_ref), frame.as_str()),
         };
         known.loader.get(frame).map(|(_, loader)| loader) == replay.document.as_ref()
-            && covered.is_some_and(|c| c.complete && replay.logged_at >= c.since)
+            && covered.is_some_and(|c| c.covers(replay.logged_at))
             && (entry.child.is_none() || always_open(frame))
     });
     tab.logs.dropped += (before - tab.logs.entries.len()) as u64;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_history_covers_nothing_before_it_began_or_inside_a_gap() {
+        let answer =
+            json!({"values": [], "complete": true, "since": 10.0, "gaps": [[20, 23], [30, 31]]});
+        let covered = Covered::parse(&answer).unwrap();
+        for (at, shown) in [
+            (9.9, false),
+            (10.0, true),
+            (19.9, true),
+            (20.0, false),
+            (22.9, false),
+            (23.0, true),
+            (30.5, false),
+            (31.0, true),
+        ] {
+            assert_eq!(covered.covers(at), shown, "{at}");
+        }
+        let mut partial = answer.clone();
+        partial["complete"] = json!(false);
+        assert!(!Covered::parse(&partial).unwrap().covers(15.0));
+        for gaps in [json!(null), json!([[20]]), json!([["a", 23]])] {
+            let mut unreadable = answer.clone();
+            unreadable["gaps"] = gaps;
+            assert!(Covered::parse(&unreadable).is_none(), "{unreadable}");
+        }
+    }
 }

@@ -187,6 +187,8 @@ internal data class GoatBotComposerRenderSlice(
     val target: GoatBotComposerTarget? = null,
     /** Whether the text can go to another bot of this computer. */
     val addressesBots: Boolean = true,
+    /** Where the unsent words of this chat are kept. */
+    val draftKey: String? = null,
 ) {
     val canAttach: Boolean get() = canType && attachmentsSupported && !editsQueued
 }
@@ -223,6 +225,7 @@ internal fun buildGoatBotComposerRenderSlice(
         followUpMode = state.offeredFollowUpMode(),
         editsQueued = state.editingQueuedId != null,
         addressesBots = state.editingQueuedId == null && snapshot?.addressesBots != false,
+        draftKey = snapshot?.draftKey,
     )
 }
 

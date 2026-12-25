@@ -206,7 +206,7 @@ class NotesModelTest {
         assertFalse(canEditNoteDraft(allowed = false, connected = false, knownEnvironment = false))
 
         val noResult = noteThreadPresentation(NoteThreadLink("t1", host = null, lastResult = null), null)
-        assertEquals("Thread · This hub", noResult.label.resolveEnglish())
+        assertEquals("Thread · This computer", noResult.label.resolveEnglish())
         assertEquals("No result yet", noResult.status.resolveEnglish())
 
         val running = noteThreadPresentation(

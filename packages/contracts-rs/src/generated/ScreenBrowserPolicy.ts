@@ -17,6 +17,7 @@ generation: number,
  */
 agentAccess: boolean,
 /**
- * Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains.
+ * Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains. An entry ":<port>" blocks that
+ * port on every host.
  */
 blockedBrowserHosts: Array<string>, };

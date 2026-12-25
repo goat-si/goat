@@ -43,6 +43,7 @@
   "usage.fleet.statusUnreachable": "Pas de réponse",
   "usage.fleet.statusUnsupported": "Ancien GOAT",
   "usage.fleet.thisMachine": "Cette machine",
+  "usage.fleet.totalCovers": "Ces totaux couvrent {reported} machines sur {total}. Les autres n’ont pas pu être lues.",
   "usage.fleet.unattributedAccount": "Non attribué",
   "usage.fleet.updatedVia": "Mis à jour {time} · via {machine}",
   "usage.header.allProviders": "Tous les fournisseurs",

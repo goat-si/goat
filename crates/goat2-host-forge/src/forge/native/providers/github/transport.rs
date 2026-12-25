@@ -309,6 +309,21 @@ pub(crate) fn fixed_failure(error: &GhError) -> ForgeError {
     }
 }
 
+/// The reason as its own error: sign-in problems are not "unavailable" here, because callers fall
+/// back to another read for that one.
+pub(crate) fn reason_failure(error: &GhError) -> ForgeError {
+    if let Some(fence) = error.fence() {
+        return fence;
+    }
+    match error.reason() {
+        Reason::NotFound => ForgeError::NotFound,
+        Reason::Unauthenticated => ForgeError::Unauthenticated,
+        Reason::Forbidden => ForgeError::Forbidden,
+        Reason::RateLimited(retry_at) => ForgeError::RateLimited { retry_at },
+        Reason::Failed => ForgeError::Transport,
+    }
+}
+
 /// `fixedFailure` applied to a raw REST/GraphQL error, which carries no v1 `reason`: transport.
 pub(crate) fn raw_failure(error: &GhError) -> ForgeError {
     error.fence().unwrap_or(ForgeError::Transport)

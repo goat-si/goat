@@ -216,7 +216,7 @@ class LiveVoiceCallStore(
         val before = current.controller.snapshot.value
         end()
         val moved = open(entry)
-        if (before.isMuted) moved.controller.toggleMute()
+        if (before.isMutedByPerson) moved.controller.toggleMute()
         if (before.audioRoute?.output == LiveVoiceAudioOutput.EARPIECE) {
             moved.controller.snapshot.value.actions?.setSpeakerOn(false)
         }

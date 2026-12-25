@@ -591,7 +591,7 @@ class Beta21NotesParityTest {
         }
 
         override suspend fun readNote(environmentId: String, path: String): CoreValueResult<NoteDocumentItem> =
-            notes[path]?.let { CoreValueResult.Success(document(path, it)) } ?: CoreValueResult.Failure("Note not found on hub.")
+            notes[path]?.let { CoreValueResult.Success(document(path, it)) } ?: CoreValueResult.Failure("Note not found on the computer.")
 
         override suspend fun writeNote(environmentId: String, input: NoteWriteRequest): CoreValueResult<NoteWriteOutcome> {
             writes += input

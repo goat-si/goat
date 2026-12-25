@@ -6,7 +6,8 @@
 // - a bare `goat-thread://v1/<id>`;
 // - #5665: the link "Copy > Thread link" writes for opening outside GOAT, `[Title](goat2-nightly://threads/<id>)` (any
 //   goat2 channel scheme, the mobile `threads/<environment>/<id>` shape too) or, for the origins a caller names, a web
-//   page's `[Title](https://<origin>/threads/<id>)`, both with an optional `?machine=<node id>`, labelled or bare.
+//   page's `[Title](https://<origin>/threads/<id>)`, both with an optional `?machine=<node id>`, labelled or bare;
+// - #7315: the Codex app's own link, `codex://threads/<session uuid>`, labelled or bare. It names the thread an import made.
 // Pure local text helpers only, safe for Hermes and the web alike.
 
 import { isJsWhitespace, NextCharIndex, trimEndChars, type LinearScanMeter } from "./linearText.ts";
@@ -20,6 +21,15 @@ export interface PastedThreadLink {
   readonly host: string | null;
   /** The title the link carries; null for a bare link. */
   readonly title: string | null;
+  /** Set for a Codex app link: the Codex session it names. */
+  readonly codexSession?: string;
+}
+
+const CODEX_THREAD_HREF = /^codex:\/\/threads\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+
+/** The session a Codex app link (`codex://threads/<uuid>`) names, in lower case; null for any other href. */
+export function codexSessionOfHref(href: string): string | null {
+  return CODEX_THREAD_HREF.exec(href)?.[1]?.toLowerCase() ?? null;
 }
 
 export type PastedThreadSegment =
@@ -231,7 +241,7 @@ function appLinkPattern(appOrigins: ReadonlyArray<string>): RegExp {
   const key = appOrigins.join("\n");
   const cached = appLinkPatterns.get(key);
   if (cached) return cached;
-  const prefixes = [String.raw`goat2(?:-[a-z0-9]+)?:\/\/threads\/`, ...appOrigins.map((origin) => escapeRegExp(origin) + String.raw`\/threads\/`)];
+  const prefixes = [String.raw`goat2(?:-[a-z0-9]+)?:\/\/threads\/`, String.raw`codex:\/\/threads\/`, ...appOrigins.map((origin) => escapeRegExp(origin) + String.raw`\/threads\/`)];
   const href = (part: string) =>
     prefixes.map((prefix, index) => appHref(prefix, part, index === 0)).join("|");
   const pattern = new RegExp(
@@ -247,8 +257,13 @@ function appLinkPattern(appOrigins: ReadonlyArray<string>): RegExp {
   return pattern;
 }
 
-/** The thread an app link names: its last path part, and the machine parameter as the host. */
-function appLinkThread(href: string): { readonly threadId: string; readonly host: string | null } {
+/** The thread an app link names: its last path part, and the machine parameter as the host. Null for a Codex app link
+ * that names no session (`codex://threads/new`). */
+function appLinkThread(href: string): Pick<PastedThreadLink, "threadId" | "host" | "codexSession"> | null {
+  if (href.startsWith("codex:")) {
+    const codexSession = codexSessionOfHref(href);
+    return codexSession === null ? null : { threadId: "codex-" + codexSession, host: null, codexSession };
+  }
   const query = href.indexOf("?");
   const path = query < 0 ? href : href.slice(0, query);
   const machine = query < 0 ? null : href.slice(query + 1 + "machine=".length);
@@ -314,15 +329,17 @@ function findAppLinks(text: string, appOrigins: ReadonlyArray<string>): PastedTh
     const groups = match.groups ?? {};
     const labelled = groups.appWrappedHref ?? groups.appHref;
     if (labelled !== undefined) {
-      links.push({ start, end: start + match[0].length, ...appLinkThread(labelled), title: cleanTitle(groups.appWrappedLabel ?? groups.appLabel) });
+      const thread = appLinkThread(labelled);
+      if (thread) links.push({ start, end: start + match[0].length, ...thread, title: cleanTitle(groups.appWrappedLabel ?? groups.appLabel) });
       continue;
     }
     const bare = trimEndChars(groups.appBare ?? "", ".,;:!?'\"");
     if (bare.length === 0) continue;
     const end = start + bare.length;
     const thread = appLinkThread(bare);
+    if (!thread) continue;
     const bracketed = bracketedLabelLink(text, start, end, thread.threadId);
-    links.push(bracketed ? { ...bracketed, host: thread.host } : { start, end, ...thread, title: null });
+    links.push(bracketed ? { ...bracketed, ...thread } : { start, end, ...thread, title: null });
   }
   return links;
 }

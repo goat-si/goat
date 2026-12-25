@@ -556,16 +556,19 @@ fn is_slack_upload_url(raw: &str) -> bool {
     })
 }
 
-/// One open file, its size checked on that handle, read in full and never past the cap.
-async fn read_bounded(path: &Path) -> Result<Vec<u8>, SlackError> {
+/// One open file, its size checked on that handle, read in full and never past the cap. held is the id of a file that
+/// was opened already, for an agent behind the Vault fence. Then the path is not opened.
+async fn read_bounded(path: &Path, held: Option<&str>) -> Result<Vec<u8>, SlackError> {
     let too_big = || {
         SlackError::validation(format!(
             "the file must exist and hold 1 to {UPLOAD_MAX_BYTES} bytes"
         ))
     };
-    let mut file = crate::attachments::open_channel_file(path)
-        .map(tokio::fs::File::from_std)
-        .map_err(|_| too_big())?;
+    let file = match held {
+        Some(id) => crate::fenced_upload::take(id).ok_or_else(too_big)?,
+        None => crate::attachments::open_channel_file(path).map_err(|_| too_big())?,
+    };
+    let mut file = tokio::fs::File::from_std(file);
     let info = file.metadata().await.map_err(|_| too_big())?;
     if !info.is_file() || info.len() == 0 || info.len() > UPLOAD_MAX_BYTES {
         return Err(too_big());
@@ -590,13 +593,24 @@ async fn upload(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>, Sla
     }
     goat2_host_secrets::check_outbound_upload_path(Path::new(&path))
         .map_err(|err| SlackError::validation(err.to_string()))?;
-    // The file a link leads to is checked too, and it is that one which is read.
-    let real = tokio::fs::canonicalize(&path)
-        .await
-        .map_err(|_| SlackError::validation("the file does not exist"))?;
-    goat2_host_secrets::check_outbound_upload_path(&real)
-        .map_err(|err| SlackError::validation(err.to_string()))?;
-    let bytes = read_bounded(&real).await?;
+    let held = match params.get(crate::fenced_upload::HELD_FILE) {
+        None => None,
+        Some(id) => Some(
+            id.as_str()
+                .ok_or_else(|| SlackError::validation("the id of an open file must be a string"))?,
+        ),
+    };
+    let bytes = if held.is_some() {
+        read_bounded(Path::new(&path), held).await?
+    } else {
+        // The file a link leads to is checked too, and it is that one which is read.
+        let real = tokio::fs::canonicalize(&path)
+            .await
+            .map_err(|_| SlackError::validation("the file does not exist"))?;
+        goat2_host_secrets::check_outbound_upload_path(&real)
+            .map_err(|err| SlackError::validation(err.to_string()))?;
+        read_bounded(&real, None).await?
+    };
     let filename = Path::new(&path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

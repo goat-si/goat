@@ -158,6 +158,26 @@ impl AtomicBinaryUpdater {
         self
     }
 
+    /// Validate the manifest, verify its Ed25519 signature, check that the target triple matches, and enforce a strictly
+    /// monotonic SemVer upgrade.
+    pub fn check_manifest(
+        &self,
+        manifest: &UpdateManifest,
+        keyring: &TrustedKeyring,
+        current_version: &str,
+        expected_target_triple: &str,
+    ) -> Result<(), UpdaterError> {
+        verify_manifest_signature_with_limit(manifest, keyring, self.max_payload_bytes)?;
+        validate_target_triple(expected_target_triple)?;
+        if manifest.target_triple != expected_target_triple {
+            return Err(UpdaterError::TargetTripleMismatch {
+                expected: expected_target_triple.to_owned(),
+                actual: manifest.target_triple.clone(),
+            });
+        }
+        ensure_strict_upgrade(current_version, &manifest.version)
+    }
+
     /// Verify `manifest` against `keyring`, `current_version` (strict SemVer upgrade, blocking
     /// downgrades and replays), and `expected_target_triple` (blocking cross-platform binaries),
     /// stage `candidate_path` beside `target_path`, re-verify exact size and SHA-256 on the staged
@@ -177,17 +197,8 @@ impl AtomicBinaryUpdater {
     where
         F: FnOnce(&Path) -> Result<(), String>,
     {
-        // 1. Validate manifest, verify Ed25519 signature, check target_triple match, and enforce
-        // strict monotonic SemVer upgrade BEFORE touching disk.
-        verify_manifest_signature_with_limit(manifest, keyring, self.max_payload_bytes)?;
-        validate_target_triple(expected_target_triple)?;
-        if manifest.target_triple != expected_target_triple {
-            return Err(UpdaterError::TargetTripleMismatch {
-                expected: expected_target_triple.to_owned(),
-                actual: manifest.target_triple.clone(),
-            });
-        }
-        ensure_strict_upgrade(current_version, &manifest.version)?;
+        // 1. BEFORE touching disk.
+        self.check_manifest(manifest, keyring, current_version, expected_target_triple)?;
 
         // 2. Validate target_path parent, target_path, and candidate_path (reject symlinks).
         let parent = target_path

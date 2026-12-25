@@ -1,4 +1,5 @@
 import { orchestrationChangeCommand, type ThreadGroupsFeed } from "../threadGroups.ts";
+import type { GroupRollups } from "../groupRollups.ts";
 import type { OrchestrationRequest } from "@goat2/contracts-rs";
 // HostClient layer 5: providers, thread starts and tracked mutations, storage cleanup, projects, fleet, inbox, machine open state, machine interest and usage.
 // The feed logic is @goat2/client feedCommands.ts; this layer gives it slots over the HostClient fields and the socket.
@@ -60,6 +61,9 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   }
 
   watchThreadGroups(cb: (feed: ThreadGroupsFeed) => void): () => void { return this.threadGroupsFeed.watch(cb); }
+  watchGroupRollups(cb: (rollups: GroupRollups) => void): () => void { return this.groupRollupsFeed.watch(cb); }
+  /** untilSeq: latestSeq of the row on screen. A refusal is for the person to see, never to repeat with a newer row. */
+  markGroupRead(groupKey: string, untilSeq: number, machine?: MachineRef) { return this.groupRollupsFeed.markRead(groupKey, untilSeq, machine); }
   changeOrchestration(request: OrchestrationRequest, clientRequestId?: string): Promise<CommandResult> { return this.trackedMutation(orchestrationChangeCommand(request), clientRequestId); }
 
   /** Per-machine providers feed on a remote machine (capability-gated by `host_status.remoteSettings`). */
@@ -160,6 +164,12 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   watchProjects(cb: ((feed: ProjectsFeed) => void) | ((feed: MachineProjectsFeed) => void), machine?: MachineRef): () => void {
     if (machine) return this.remoteProjectsFeed.watch(machine, cb as (feed: MachineProjectsFeed) => void);
     return Feeds.watchReplayedFeed(this.feedSlots.projects, this.feedSlots.link, "projects", cb as (feed: ProjectsFeed) => void);
+  }
+  /** Asks for this host's projects again after it refused them. */
+  retryProjects(): void {
+    if (this.projectWatchers.size === 0 || !this.feedSlots.link.isOpen()) return;
+    this.projectsSubId = Feeds.unsubscribeFeed(this.feedSlots.link, this.projectsSubId);
+    this.subscribeProjects();
   }
   protected subscribeProjects() { Feeds.subscribeReplayedFeed(this.feedSlots.projects, this.feedSlots.link, "projects"); }
   protected publishProjects(feed: ProjectsFeed) { Feeds.publishReplayedFeed(this.feedSlots.projects, feed); }

@@ -3,6 +3,9 @@
 // bot, so these cards summarize them and open their own settings pages.
 import { useState } from "react";
 import type { BotProfile } from "@goat2/contracts-rs";
+import { useClient } from "../../host/HostProvider.tsx";
+import { threadKey } from "../../host/threadIdentity.ts";
+import { confirmClearSession } from "../../threads/clearSessionConfirm.ts";
 import { useFleetFeed } from "../../fleet/useFleetFeed.ts";
 import { readHostHomeMetadata } from "../../fleet/fleetControlMeta.ts";
 import { machineOnline } from "../../fleet/machineState.ts";
@@ -34,6 +37,7 @@ function SwitchRow({ label, description, on, disabled, onChange }: { label: stri
 
 export function MemoryCard({ bot, editable, onOpenSettings }: { bot: BotProfile; editable: boolean; onOpenSettings: (path: string) => void }) {
   const tr = useWebT();
+  const client = useClient();
   const remote = useRemoteBots();
   const cmd = useCardCommand(bot.botId + ":memory");
   const sessionCmd = useCardCommand(bot.botId + ":session");
@@ -48,6 +52,8 @@ export function MemoryCard({ bot, editable, onOpenSettings }: { bot: BotProfile;
   const resetSession = async () => {
     if (!editable || sessionCmd.busy) return;
     setNotice(null);
+    const card = () => client.getSnapshot().state.cards[threadKey(bot.sessionThreadId, remote?.machine)];
+    if (!(await confirmClearSession({ title: bot.name, action: tr("settings.bot.session.reset"), card }))) return;
     const res = await sessionCmd.run(
       {
         type: "clear_session",

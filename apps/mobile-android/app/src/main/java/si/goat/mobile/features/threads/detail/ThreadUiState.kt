@@ -326,7 +326,7 @@ class ThreadDraftStore(
         flows.getOrPut(threadId) { MutableStateFlow(ThreadDraftEntry()) }
 
     private fun draftContentChanged(prev: ThreadDraftEntry, next: ThreadDraftEntry): Boolean =
-        prev.draftText != next.draftText || prev.attachments != next.attachments
+        prev.draftText != next.draftText || prev.attachments != next.attachments || prev.recipient != next.recipient
 
     private fun updateTimestampLocked(threadId: String, entry: ThreadDraftEntry) {
         if (entry.draftText.isEmpty() && entry.attachments.isEmpty()) {
@@ -354,6 +354,7 @@ class ThreadDraftStore(
             }.maxOrNull() ?: 0
             flow.value = flow.value.copy(
                 draftText = record.draftText,
+                recipient = record.recipient,
                 attachments = record.attachments,
                 nextAttachmentSeq = maxOf(flow.value.nextAttachmentSeq, maxSeq + 1),
             )
@@ -370,6 +371,7 @@ class ThreadDraftStore(
             if (handedOver[threadId] == entry.draftRevision) continue
             snapshot[threadId] = PersistedThreadDraft(
                 draftText = entry.draftText,
+                recipient = entry.recipient,
                 attachments = entry.attachments,
                 updatedAtMs = persistedTimestamps[threadId] ?: clockMs(),
             )
@@ -476,6 +478,7 @@ data class ThreadUiState(
     val runStopPhase: ThreadRunStopPhase = ThreadRunStopPhase.NONE,
     val isForceStopping: Boolean = false,
     val feedbackMessage: String? = null,
+    val feedbackIsGoodNews: Boolean = false,
     val hasSnapshot: Boolean = false,
     /** Nothing of the thread is here yet, and its card shows no open request: see [allowsColdSend]. */
     val canSendCold: Boolean = false,

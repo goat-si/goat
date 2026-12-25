@@ -20,6 +20,21 @@ mod instances;
 
 #[cfg(test)]
 mod approval_scope_tests;
+#[cfg(test)]
+mod fence_tests;
+
+/// The answer to an agent while the Vault fence is on. It asked for another program, home folder or sign-in of an account, and
+/// GOAT starts some of those without the fence. It holds for another machine as well: an agent there would get around its own
+/// fence with the help of this one. None without a fence.
+fn refused_by_fence() -> Option<SurfaceResult> {
+    goat2_engine_api::vault_fence::installed()?;
+    Some(SurfaceResult::err(
+        ErrorCode::PermissionDenied,
+        "vault_fence",
+        "The Vault fence is on, so an agent cannot add, install, sign in or remove a provider account, here or on another machine. Ask the person to do it in GOAT's own window on the computer that has the account, in Settings > Providers.",
+        false,
+    ))
+}
 
 /// Dispatch any of the 6 provider lifecycle MCP paths.
 pub(crate) async fn handle_host(
@@ -52,6 +67,15 @@ async fn handle_login(host: &Host, caller: &Caller, args: Value) -> SurfaceResul
                 );
             }
         };
+    // Cancelling leaves the sign-in as it was.
+    if decoded
+        .action
+        .as_deref()
+        .is_none_or(|action| action == "start")
+        && let Some(refused) = refused_by_fence()
+    {
+        return refused;
+    }
     let target =
         match crate::control::remote_settings::resolve_target(host, decoded.host.as_deref()) {
             Ok(t) => t,
@@ -64,6 +88,9 @@ async fn handle_login(host: &Host, caller: &Caller, args: Value) -> SurfaceResul
 }
 
 async fn handle_auth_respond(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    if let Some(refused) = refused_by_fence() {
+        return refused;
+    }
     let decoded: goat2_host_ports::mcp::provider_lifecycle::ProviderAuthRespondArgs =
         match serde_json::from_value(args) {
             Ok(v) => v,
@@ -88,6 +115,9 @@ async fn handle_auth_respond(host: &Host, caller: &Caller, args: Value) -> Surfa
 }
 
 async fn handle_logout(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    if let Some(refused) = refused_by_fence() {
+        return refused;
+    }
     let decoded: goat2_host_ports::mcp::provider_lifecycle::ProviderLogoutArgs =
         match serde_json::from_value(args) {
             Ok(v) => v,

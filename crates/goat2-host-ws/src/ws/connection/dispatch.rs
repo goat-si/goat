@@ -9,7 +9,7 @@ use super::*;
     reason = "the arms keep the text they had in the connection loop, where tx and the other locals were owned"
 )]
 pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
-    let FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone, local_window } = cx;
+    let FrameCx { app, tx, thread_tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone, local_window } = cx;
     match frame {
         ClientFrame::ScreenTabReply { id, outcome } => {
             match (app.host.screen_relay(), relay_seq) {
@@ -43,9 +43,20 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             // A host without push/1 ignores options, as an older host does.
             let options = options.filter(|_| app.options.push);
             if let Some(Err(reason)) = options.as_ref().map(|o| o.check(after.is_some())) { error(&tx,Some(sub_id),None,"bad_frame",reason); return; }
+            let mut zero = None;
             let pages = match project_page {
                 None => None,
-                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, fold_descendants, archived_pages, fold_external_jobs }) => {
+                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, zero_idle_children: true, initial_budget, fold_descendants, archived_pages, fold_external_jobs }) => {
+                    match project_pages_rollups::ZeroIdle::new(&*app.host, sort.as_deref(), launch_children || cross_machine_launch_children || fold_descendants || archived_pages || fold_external_jobs, initial_budget) {
+                        Ok(asked) => { zero = Some(asked); None }
+                        Err(reason) => { error(tx,Some(sub_id),None,"bad_frame",reason); return; }
+                    }
+                }
+                Some(goat2_contracts::ProjectCardRequest::Initial { initial_budget: Some(_), .. }) => {
+                    error(tx,Some(sub_id),None,"bad_frame","initialBudget needs zeroIdleChildren");
+                    return;
+                }
+                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, fold_descendants, archived_pages, fold_external_jobs, .. }) => {
                     match project_pages::ProjectFeed::new(sort.as_deref(), launch_children, cross_machine_launch_children, fold_descendants, fold_external_jobs, app.host.this_machine().map(|m| m.node_id)) {
                         Ok(pages) => Some(pages.with_archived_pages(archived_pages)),
                         Err(reason) => { error(tx,Some(sub_id),None,"bad_frame",reason); return; }
@@ -54,6 +65,11 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 Some(request) => {
                     if subs.contains_key(&sub_id) {
                         error(tx,Some(sub_id),None,"bad_frame","project read requires a fresh subId");
+                    } else if matches!(request, goat2_contracts::ProjectCardRequest::Group { .. }) {
+                        let feeds = subs.values().filter_map(|s| s.hidden.clone()).collect();
+                        if let Err(reason) = project_pages_rollups::group_page(&app.host, tx, sub_id.clone(), request, include_remote == Some(true), feeds) {
+                            error(tx,Some(sub_id),None,"bad_frame",reason);
+                        }
                     } else if let Err(reason) = project_pages::terminal(&*app.host, tx, &sub_id, request, include_remote == Some(true), subs) {
                         error(tx,Some(sub_id),None,"bad_frame",reason);
                     }
@@ -63,9 +79,14 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             subs.remove(&sub_id);
             let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
             if let Some(trigger) = app.host.overflow_trigger() { trigger.register(&tx.dropped); }
-            let hidden = pages.as_ref().map(|feed| feed.hidden.clone());
+            let hidden = zero.as_ref().map(|zero| zero.shown.clone()).or_else(|| pages.as_ref().map(|feed| feed.hidden.clone()));
             let feed = FeedOptions { local_management: phone.is_none(), pages, policy: app.options.push.then(|| push_policy.clone()), options: options.unwrap_or_default() };
-            let handle=tokio::spawn(async move { cards(host,tx,id,after,remote,Some(feed)).await });
+            let handle=tokio::spawn(async move {
+                match zero {
+                    Some(zero) => project_pages_rollups::feed(host,tx,id,remote.is_some(),feed,zero).await,
+                    None => cards(host,tx,id,after,remote,Some(feed)).await,
+                }
+            });
             let mut sub = Sub::new(handle,None,live);
             sub.hidden = hidden;
             subs.insert(sub_id,sub);
@@ -133,7 +154,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             allow_replay_gap,
         } => {
             subs.remove(&sub_id);
-            let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
+            let host=app.host.clone(); let tx=thread_tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
             let budget = TailBudget::from_subscribe(compact_window, max_turns, max_bytes).with_replay_flags(fold_settled_turns, allow_replay_gap);
             let accept_batches = accept_batches == Some(true);
             // The open thread is the connection's focus: its card is never held (push/1).
@@ -148,6 +169,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
         ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&sub_id); subs.remove(&sub_id); }
         ClientFrame::ResyncItem { sub_id, item_id } => { if let Some(sender)=subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _=sender.send(item_id); } }
         ClientFrame::ReadPage { req_id, thread_id, machine, before, limit, include_inherited, inherited_cursor, max_bytes } => {
+            let tx = thread_tx;
             if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); return; }
             if inherited_cursor.is_some() && include_inherited != Some(true) { error(&tx,None,Some(req_id),"bad_frame","inherited cursor requires opt-in"); return; }
             if let Some(machine) = remote_thread::remote_machine(&*app.host, machine) {
@@ -168,6 +190,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             });
         }
         ClientFrame::HistoryBackfill { req_id, thread_id, machine, from_seq, before_seq, limit, max_bytes } => {
+            let tx = thread_tx;
             if limit == 0 || limit > replay_gap::BACKFILL_MAX_LIMIT { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); return; }
             if from_seq < 1 || before_seq <= from_seq { error(&tx,None,Some(req_id),"bad_frame","fromSeq must be >= 1 and < beforeSeq"); return; }
             if let Some(machine) = remote_thread::remote_machine(&*app.host, machine) {
@@ -696,6 +719,6 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 ),
             );
         }
-        frame => super::dispatch_rest::dispatch_rest(frame, FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone, local_window }).await,
+        frame => super::dispatch_rest::dispatch_rest(frame, FrameCx { app, tx, thread_tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone, local_window }).await,
     }
 }

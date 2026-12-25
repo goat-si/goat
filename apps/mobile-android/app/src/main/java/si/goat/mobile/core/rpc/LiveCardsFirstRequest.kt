@@ -1,15 +1,21 @@
 package si.goat.mobile.core.rpc
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectThreadGroupsUniFfi
 import si.goat.mobile.core.ffi.ThreadGroupsFfi
+import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
 
 /**
- * What the phone asks each paired computer for first. A computer gets only the fields its hello announced on this connection. When hello
- * brings more than the open request asked for, the list is asked for again. One that sends only active threads is always asked for its
+ * What the phone asks each paired computer for first. The request waits for the hello of the connection, because a computer gets only the fields
+ * it announced, and one with many threads would answer a request without them with every thread. When a hello comes after the wait and brings
+ * more than the open request asked for, the list is asked for again. One that sends only active threads is always asked for its
  * whole list, and what the answer leaves out goes from the screen.
  */
 internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, private val rules: ThreadGroupsFfi = DirectThreadGroupsUniFfi) {
@@ -23,6 +29,21 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     private class Answer { val ids = HashSet<String>(); val complete = HashSet<String>() }
 
     private val answers = HashMap<String, Answer>()
+
+    /** The connection of each computer whose request waits for the hello. */
+    private val held = ConcurrentHashMap<String, String>()
+
+    /** The connections that are still being set up. Their request is held at the end of it. */
+    private val opening = ConcurrentHashMap<String, String>()
+
+    /** The computers whose list has not come yet on this connection. Without it nobody knows whether there are threads. */
+    private val unanswered = HashSet<String>()
+
+    /** A held request goes out, and a hub change asks again, one after the other. So the last request knows the current hub. */
+    private val sending = Any()
+
+    /** The cards subscriptions a connection has ended. Their last frames can still be on the way. */
+    private val ended = ConcurrentHashMap<String, MutableSet<String>>()
 
     private fun socketOf(environmentId: String): String? = rt.attachedSockets[environmentId]?.socketId
 
@@ -62,8 +83,117 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         hellos[environmentId] = Hello(socketId, List(list.length()) { list.optString(it).trim() }.filter { it.isNotEmpty() })
     }
 
-    /** Asks again when the open request asked for less than this hello allows. A request for changes only needs no paging. */
+    /** Keeps the request of this connection back until the hello, or until [HELLO_WAIT_MS] are over. */
+    fun hold(environmentId: String, socketId: String) {
+        synchronized(sending) {
+            held[environmentId] = socketId
+            finishConnection(environmentId, socketId)
+        }
+        // The hello can come while the connection is set up.
+        if (hasHello(environmentId)) {
+            release(environmentId, socketId)
+            return
+        }
+        rt.scope.launch {
+            delay(HELLO_WAIT_MS)
+            if (release(environmentId, socketId)) GoatCoreLog.w("No hello in time env=$environmentId socket=$socketId; asked for cards without it")
+        }
+    }
+
+    /** Whether the request of this connection still waits, for the hello or for the end of the setup. */
+    fun isHeld(environmentId: String): Boolean {
+        val socketId = socketOf(environmentId) ?: return false
+        return opening[environmentId] == socketId || held[environmentId] == socketId
+    }
+
+    /** Sends the held request once. False when this connection holds none. */
+    private fun release(environmentId: String, socketId: String): Boolean = synchronized(sending) {
+        if (!held.remove(environmentId, socketId) || socketOf(environmentId) != socketId) return false
+        val includeRemote = LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(rt, environmentId)
+        limitRosterWait(environmentId, socketId, isSent = send(environmentId, includeRemote))
+        true
+    }
+
+    /** Asks again after a hub change. A request that is still held works out what it asks for when it goes out. */
+    fun replaceOpenRequest(environmentId: String, includeRemote: Boolean): Unit = synchronized(sending) {
+        if (isHeld(environmentId)) return
+        endOpenRequest(environmentId)
+        send(environmentId, includeRemote)
+    }
+
+    /** Asks a computer for its list, or for what changed since the saved cursor. */
+    fun send(environmentId: String, includeRemote: Boolean): Boolean {
+        val cursor = cursor(environmentId)
+        return rt.subscribeOnHost(
+            "ws:cards:$environmentId", environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS, params(environmentId, cursor, includeRemote), cursor,
+        )
+    }
+
+    /** The bot roster gives up on an answer 45 s after it was asked for. */
+    fun limitRosterWait(environmentId: String, socketId: String, isSent: Boolean) {
+        fun giveUp() {
+            rt.frames.botRoster.fail(environmentId, socketId)
+            if (socketOf(environmentId) == socketId) noteAnswer(environmentId)
+        }
+        if (!isSent) giveUp() else rt.scope.launch { delay(ROSTER_WAIT_MS); giveUp() }
+    }
+
+    /** The whole list of this computer is on the screen, or nobody waits for it any more. */
+    fun noteAnswer(environmentId: String) = publishUnanswered { remove(environmentId) }
+
+    private fun publishUnanswered(change: HashSet<String>.() -> Boolean): Unit = synchronized(unanswered) {
+        if (!unanswered.change()) return
+        val waits = unanswered.isNotEmpty()
+        rt.workspaceFlow.update { if (it.awaitsThreads == waits) it else it.copy(awaitsThreads = waits) }
+    }
+
+    fun endOpenRequest(environmentId: String) {
+        val subId = rt.rpcCoordinator.subscriptionIdForScope(environmentId, "ws:cards:$environmentId") ?: return
+        noteEnded(environmentId, subId)
+        rt.unsubscribeOnHost(environmentId, subId)
+    }
+
+    /** A new connection knows nothing of the subscriptions of the old one, and can use their ids again. */
+    fun startConnection(environmentId: String, socketId: String) {
+        if (opening[environmentId] == socketId) return
+        forgetConnection(environmentId)
+        opening[environmentId] = socketId
+        publishUnanswered { add(environmentId) }
+    }
+
+    /** The connection is gone, so its list will not come. */
+    fun endConnection(environmentId: String) {
+        forgetConnection(environmentId)
+        noteAnswer(environmentId)
+    }
+
+    fun finishConnection(environmentId: String, socketId: String) {
+        opening.remove(environmentId, socketId)
+    }
+
+    private fun forgetConnection(environmentId: String) {
+        held.remove(environmentId)
+        opening.remove(environmentId)
+        ended.remove(environmentId)
+    }
+
+    fun noteEnded(environmentId: String, subId: String) {
+        ended.getOrPut(environmentId) { ConcurrentHashMap.newKeySet() }.add(subId)
+    }
+
+    /** False for a frame of a cards subscription that this connection has ended: it would mix into the answer that took its place. */
+    fun accepts(environmentId: String, rawJson: String): Boolean {
+        val old = ended[environmentId] ?: return true
+        if (UniFFIPenSocketProxy.extractTopLevelFrameType(rawJson) !in CARDS_SUBSCRIPTION_FRAMES) return true
+        if (old.none { rawJson.contains("\"$it\"") }) return true
+        val subId = runCatching { JSONObject(rawJson) }.getOrNull()?.optNullableString("subId") ?: return true
+        return subId !in old || subId == rt.rpcCoordinator.subscriptionIdForScope(environmentId, "ws:cards:$environmentId")
+    }
+
+    /** Sends the request that waited for this hello. Else asks again when the open one asked for less than the hello allows; a request for changes
+     * only needs no paging. */
     fun afterHello(environmentId: String) {
+        socketOf(environmentId)?.let { if (hasHello(environmentId) && release(environmentId, it)) return }
         val open = asked[environmentId]?.takeIf { it.socketId == socketOf(environmentId) } ?: return
         val page = page(environmentId)
         if (page == open.page || (open.hasCursor && !isOnlyActive(page))) return
@@ -115,6 +245,17 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     fun clearEnvironment(environmentId: String) {
         hellos.remove(environmentId)
         asked.remove(environmentId)
+        endConnection(environmentId)
         synchronized(answers) { answers.remove(environmentId) }
+    }
+
+    companion object {
+        /** As long as the host gives its own hello (MESH_HELLO_WAIT_SECS). */
+        const val HELLO_WAIT_MS = 10_000L
+        private const val ROSTER_WAIT_MS = 45_000L
+        private val CARDS_SUBSCRIPTION_FRAMES = setOf(
+            "cards_reset", "card_changed", "cards_changed", "card_removed", "card_page", "cards_caught_up", "group_rollups", "bot_changed", "bot_removed",
+            "error",
+        )
     }
 }

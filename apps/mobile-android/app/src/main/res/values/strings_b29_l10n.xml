@@ -128,7 +128,7 @@
         <item>Capabilities</item>
         <item>Categories</item>
         <item>Change files</item>
-        <item>Change hub</item>
+        <item>Change computer</item>
         <item>Change machine</item>
         <item>Changed files aren\'t available on this host.</item>
         <item>Changes</item>
@@ -190,13 +190,13 @@
         <item>Connect a paired GOAT2 computer first.</item>
         <item>Connect an environment</item>
         <item>Connect an environment to see usage.</item>
-        <item>Connect hub</item>
+        <item>Connect computer</item>
         <item>Connect with Google</item>
-        <item>Connect your hub</item>
-        <item>Connect your hub before creating a task.</item>
+        <item>Connect your computer</item>
+        <item>Connect your computer before creating a task.</item>
         <item>Connected</item>
         <item>Connected machines</item>
-        <item>Connected to the new hub, but couldn\'t remove {0}. Remove it from Environments.</item>
+        <item>Connected to the new computer, but couldn\'t remove {0}. Remove it from Environments.</item>
         <item>Connecting</item>
         <item>Connecting to environment</item>
         <item>Connecting…</item>
@@ -235,6 +235,7 @@
         <item>Could not load usage from {0}.</item>
         <item>Could not load usage telemetry.</item>
         <item>Could not mark thread read</item>
+        <item>Could not move the thread</item>
         <item>Could not move thread</item>
         <item>Could not open link</item>
         <item>Could not open side chat.</item>
@@ -283,7 +284,7 @@
         <item>Couldn\'t reach environments: {0}</item>
         <item>Couldn\'t read the other machines\' usage. Try again.</item>
         <item>Couldn\'t read {0}\'s usage. Try again.</item>
-        <item>Couldn\'t save the new hub.</item>
+        <item>Couldn\'t save the new computer.</item>
         <item>Couldn\'t search the host</item>
         <item>Couldn\'t search users on the host</item>
         <item>Couldn\'t unlink this {0*}</item>
@@ -430,8 +431,8 @@
         <item>Hide drafts</item>
         <item>Hour</item>
         <item>Hours</item>
-        <item>Hub</item>
-        <item>Hub unreachable</item>
+        <item>Main computer</item>
+        <item>Computer unreachable</item>
         <item>Idle</item>
         <item>If your server provider shows a host key, check that it matches.</item>
         <item>Images can be PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF or SVG, up to 10 MB.</item>
@@ -485,6 +486,7 @@
         <item>Loading more pull requests</item>
         <item>Loading paired machines…</item>
         <item>Loading projects from the saved environment.</item>
+        <item>Loading projects…</item>
         <item>Loading usage…</item>
         <item>Local</item>
         <item>Machine refused this key. Scan the QR code again.</item>
@@ -514,6 +516,8 @@
         <item>More reviewers match than the provider returned. Keep typing to narrow it down.</item>
         <item>Move down</item>
         <item>Move draft to this line</item>
+        <item>Move to project</item>
+        <item>Move to project…</item>
         <item>Move to top level</item>
         <item>Move under thread</item>
         <item>Move under thread…</item>
@@ -556,6 +560,7 @@
         <item>No pairing QR payload detected.</item>
         <item>No project</item>
         <item>No projects found</item>
+        <item>No projects match</item>
         <item>No projects on {0}</item>
         <item>No projects yet</item>
         <item>No provider on the selected environments reports subscription limits.</item>
@@ -687,7 +692,7 @@
         <item>Reconnect to save changes.</item>
         <item>Reconnect to start a thread on {0}.</item>
         <item>Reconnecting</item>
-        <item>Reconnecting hub…</item>
+        <item>Reconnecting to computer…</item>
         <item>Reconnecting to {0}</item>
         <item>Reconnecting…</item>
         <item>Regenerate title</item>
@@ -777,6 +782,7 @@
         <item>Search labels…</item>
         <item>Search people and teams with access to this repository.</item>
         <item>Search people by name or handle on the repositories\' hosts.</item>
+        <item>Search projects</item>
         <item>Search pull requests</item>
         <item>Search reviewers</item>
         <item>Search the labels of the repositories this list covers.</item>
@@ -829,6 +835,7 @@
         <item>Starting the thread…</item>
         <item>State</item>
         <item>Stop</item>
+        <item>Stop this thread before moving it.</item>
         <item>Stop watching</item>
         <item>Stopped with an error</item>
         <item>Stopping…</item>
@@ -869,8 +876,9 @@
         <item>The environment could not be updated.</item>
         <item>The folder path cannot be empty.</item>
         <item>The host didn\'t answer. Try again in a moment.</item>
+        <item>The messages stay. The working folder changes to the project\'s. Agents other than Codex continue in a new session with the recent history.</item>
         <item>The new computer can now join your GOAT2 mesh. You can revoke its access anytime in Settings &gt; Account.</item>
-        <item>The new hub is connected. {0*}</item>
+        <item>The new computer is connected. {0*}</item>
         <item>The prompt opens in a new task once the clone starts.</item>
         <item>The provider could not complete this action. Try again.</item>
         <item>The provider has more reviewers than are listed here. Search to find them.</item>
@@ -923,6 +931,7 @@
         <item>This temporary web login QR code expired. Request a new QR code in the browser and scan again.</item>
         <item>This thread is still starting a turn. Try again once it\'s running.</item>
         <item>This thread is waiting on you. Respond to the pending request before snoozing it.</item>
+        <item>This thread works in a worktree of its project. Switch it to the project folder first.</item>
         <item>This website origin is not allowed for temporary web login.</item>
         <item>This week</item>
         <item>Those threads and any archived threads are deleted from GOAT. Provider sessions are kept.</item>
@@ -1012,6 +1021,7 @@
         <item>Work on {0}</item>
         <item>Worker</item>
         <item>Working</item>
+        <item>Works in the default folder</item>
         <item>Worktree</item>
         <item>Write a comment…</item>
         <item>Write feedback on this line…</item>
@@ -1098,6 +1108,10 @@
         <item>“{0}” is deleted on its machine. Only its machine can restore it, from its Recently deleted list if it keeps one.</item>
         <item>{0} is reached only through {1}, so it goes too, with its drafts and unsent messages.</item>
         <item>{0} are reached only through {1}, so they go too, with their drafts and unsent messages.</item>
+        <item>No supported repository origin found.</item>
+        <item>repository origin unavailable</item>
+        <item>Host revoked this device. Pair again.</item>
+        <item>No paired host is connected.</item>
     </string-array>
     <string-array name="b29_copy_text">
         <item>* if billed at full API rate</item>
@@ -1207,7 +1221,7 @@
         <item>Capabilities</item>
         <item>Categories</item>
         <item>Change files</item>
-        <item>Change hub</item>
+        <item>Change computer</item>
         <item>Change machine</item>
         <item>Changed files aren\'t available on this host.</item>
         <item>Changes</item>
@@ -1269,13 +1283,13 @@
         <item>Connect a paired GOAT2 computer first.</item>
         <item>Connect an environment</item>
         <item>Connect an environment to see usage.</item>
-        <item>Connect hub</item>
+        <item>Connect computer</item>
         <item>Connect with Google</item>
-        <item>Connect your hub</item>
-        <item>Connect your hub before creating a task.</item>
+        <item>Connect your computer</item>
+        <item>Connect your computer before creating a task.</item>
         <item>Connected</item>
         <item>Connected machines</item>
-        <item>Connected to the new hub, but couldn\'t remove {0}. Remove it from Environments.</item>
+        <item>Connected to the new computer, but couldn\'t remove {0}. Remove it from Environments.</item>
         <item>Connecting</item>
         <item>Connecting to environment</item>
         <item>Connecting…</item>
@@ -1314,6 +1328,7 @@
         <item>Could not load usage from {0}.</item>
         <item>Could not load usage telemetry.</item>
         <item>Could not mark thread read</item>
+        <item>Could not move the thread</item>
         <item>Could not move thread</item>
         <item>Could not open link</item>
         <item>Could not open side chat.</item>
@@ -1362,7 +1377,7 @@
         <item>Couldn\'t reach environments: {0}</item>
         <item>Couldn\'t read the other machines\' usage. Try again.</item>
         <item>Couldn\'t read {0}\'s usage. Try again.</item>
-        <item>Couldn\'t save the new hub.</item>
+        <item>Couldn\'t save the new computer.</item>
         <item>Couldn\'t search the host</item>
         <item>Couldn\'t search users on the host</item>
         <item>Couldn\'t unlink this {0*}</item>
@@ -1509,8 +1524,8 @@
         <item>Hide drafts</item>
         <item>Hour</item>
         <item>Hours</item>
-        <item>Hub</item>
-        <item>Hub unreachable</item>
+        <item>Main computer</item>
+        <item>Computer unreachable</item>
         <item>Idle</item>
         <item>If your server provider shows a host key, check that it matches.</item>
         <item>Images can be PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF or SVG, up to 10 MB.</item>
@@ -1564,6 +1579,7 @@
         <item>Loading more pull requests</item>
         <item>Loading paired machines…</item>
         <item>Loading projects from the saved environment.</item>
+        <item>Loading projects…</item>
         <item>Loading usage…</item>
         <item>Local</item>
         <item>Machine refused this key. Scan the QR code again.</item>
@@ -1593,6 +1609,8 @@
         <item>More reviewers match than the provider returned. Keep typing to narrow it down.</item>
         <item>Move down</item>
         <item>Move draft to this line</item>
+        <item>Move to project</item>
+        <item>Move to project…</item>
         <item>Move to top level</item>
         <item>Move under thread</item>
         <item>Move under thread…</item>
@@ -1635,6 +1653,7 @@
         <item>No pairing QR payload detected.</item>
         <item>No project</item>
         <item>No projects found</item>
+        <item>No projects match</item>
         <item>No projects on {0}</item>
         <item>No projects yet</item>
         <item>No provider on the selected environments reports subscription limits.</item>
@@ -1766,7 +1785,7 @@
         <item>Reconnect to save changes.</item>
         <item>Reconnect to start a thread on {0}.</item>
         <item>Reconnecting</item>
-        <item>Reconnecting hub…</item>
+        <item>Reconnecting to computer…</item>
         <item>Reconnecting to {0}</item>
         <item>Reconnecting…</item>
         <item>Regenerate title</item>
@@ -1856,6 +1875,7 @@
         <item>Search labels…</item>
         <item>Search people and teams with access to this repository.</item>
         <item>Search people by name or handle on the repositories\' hosts.</item>
+        <item>Search projects</item>
         <item>Search pull requests</item>
         <item>Search reviewers</item>
         <item>Search the labels of the repositories this list covers.</item>
@@ -1908,6 +1928,7 @@
         <item>Starting the thread…</item>
         <item>State</item>
         <item>Stop</item>
+        <item>Stop this thread before moving it.</item>
         <item>Stop watching</item>
         <item>Stopped with an error</item>
         <item>Stopping…</item>
@@ -1948,8 +1969,9 @@
         <item>The environment could not be updated.</item>
         <item>The folder path cannot be empty.</item>
         <item>The host didn\'t answer. Try again in a moment.</item>
+        <item>The messages stay. The working folder changes to the project\'s. Agents other than Codex continue in a new session with the recent history.</item>
         <item>The new computer can now join your GOAT2 mesh. You can revoke its access anytime in Settings &gt; Account.</item>
-        <item>The new hub is connected. {0*}</item>
+        <item>The new computer is connected. {0*}</item>
         <item>The prompt opens in a new task once the clone starts.</item>
         <item>The provider could not complete this action. Try again.</item>
         <item>The provider has more reviewers than are listed here. Search to find them.</item>
@@ -2002,6 +2024,7 @@
         <item>This temporary web login QR code expired. Request a new QR code in the browser and scan again.</item>
         <item>This thread is still starting a turn. Try again once it\'s running.</item>
         <item>This thread is waiting on you. Respond to the pending request before snoozing it.</item>
+        <item>This thread works in a worktree of its project. Switch it to the project folder first.</item>
         <item>This website origin is not allowed for temporary web login.</item>
         <item>This week</item>
         <item>Those threads and any archived threads are deleted from GOAT. Provider sessions are kept.</item>
@@ -2091,6 +2114,7 @@
         <item>Work on {0}</item>
         <item>Worker</item>
         <item>Working</item>
+        <item>Works in the default folder</item>
         <item>Worktree</item>
         <item>Write a comment…</item>
         <item>Write feedback on this line…</item>
@@ -2177,5 +2201,9 @@
         <item>“{0}” is deleted on its machine. Only its machine can restore it, from its Recently deleted list if it keeps one.</item>
         <item>{0} is reached only through {1}, so it goes too, with its drafts and unsent messages.</item>
         <item>{0} are reached only through {1}, so they go too, with their drafts and unsent messages.</item>
+        <item>No supported repository origin found.</item>
+        <item>repository origin unavailable</item>
+        <item>Host revoked this device. Pair again.</item>
+        <item>No paired host is connected.</item>
     </string-array>
 </resources>

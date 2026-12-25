@@ -110,6 +110,7 @@ fn is_allowed_scheme(scheme: &str) -> bool {
             | "https"
             | "mailto"
             | "goat-thread"
+            | "codex"
             | "t3-thread"
             | "goat-citation"
             | "t3-citation"

@@ -43,6 +43,7 @@ futures-util.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 # Codex's config.toml (goat2 doctor hook-footprint).
@@ -59,5 +60,4 @@ windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 axum.workspace = true
-sha2.workspace = true
 tempfile.workspace = true

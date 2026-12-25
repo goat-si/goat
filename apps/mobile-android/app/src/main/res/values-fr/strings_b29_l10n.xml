@@ -126,7 +126,7 @@
         <item>Fonctionnalités</item>
         <item>Catégories</item>
         <item>Modifier des fichiers</item>
-        <item>Changer de hub</item>
+        <item>Changer d’ordinateur</item>
         <item>Changer de machine</item>
         <item>Les fichiers modifiés ne sont pas disponibles sur cet hôte.</item>
         <item>Modifications</item>
@@ -188,13 +188,13 @@
         <item>Connectez d\'abord un ordinateur GOAT2 jumelé.</item>
         <item>Connectez un environnement</item>
         <item>Connectez un environnement pour voir l\'utilisation.</item>
-        <item>Connecter un hub</item>
+        <item>Connecter un ordinateur</item>
         <item>Se connecter avec Google</item>
-        <item>Connecter votre hub</item>
-        <item>Connectez votre hub avant de créer une tâche.</item>
+        <item>Connectez votre ordinateur</item>
+        <item>Connectez votre ordinateur avant de créer une tâche.</item>
         <item>Connecté</item>
         <item>Machines connectées</item>
-        <item>Connecté au nouveau hub, mais impossible de supprimer {0}. Supprimez-le depuis Environnements.</item>
+        <item>Connecté au nouvel ordinateur, mais impossible de supprimer {0}. Supprimez-le depuis Environnements.</item>
         <item>Connexion en cours</item>
         <item>Connexion à l’environnement</item>
         <item>Connexion…</item>
@@ -233,6 +233,7 @@
         <item>Impossible de charger l\'utilisation de {0}.</item>
         <item>Impossible de charger les données d\'utilisation.</item>
         <item>Impossible de marquer le fil comme lu</item>
+        <item>Impossible de déplacer le fil</item>
         <item>Impossible de déplacer le fil</item>
         <item>Impossible d\'ouvrir le lien</item>
         <item>Impossible d\'ouvrir la discussion parallèle.</item>
@@ -281,7 +282,7 @@
         <item>Impossible de joindre les environnements : {0}</item>
         <item>Impossible de lire l’utilisation des autres machines. Réessayez.</item>
         <item>Impossible de lire l’utilisation de {0}. Réessayez.</item>
-        <item>Impossible d’enregistrer le nouveau hub.</item>
+        <item>Impossible d’enregistrer le nouvel ordinateur.</item>
         <item>Impossible d’effectuer la recherche sur l’hôte</item>
         <item>Impossible de rechercher des utilisateurs sur l\'hôte</item>
         <item>Dissociation impossible ({0*})</item>
@@ -428,8 +429,8 @@
         <item>Masquer les brouillons</item>
         <item>Heure</item>
         <item>Heures</item>
-        <item>Hub</item>
-        <item>Hub inaccessible</item>
+        <item>Ordinateur principal</item>
+        <item>Ordinateur inaccessible</item>
         <item>Inactif</item>
         <item>Si votre hébergeur affiche une clé d’hôte, vérifiez qu’elle correspond.</item>
         <item>Les images peuvent être au format PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF ou SVG, jusqu\'à 10 Mo.</item>
@@ -483,6 +484,7 @@
         <item>Chargement de pull requests supplémentaires</item>
         <item>Chargement des machines appairées…</item>
         <item>Chargement des projets depuis l’environnement enregistré.</item>
+        <item>Chargement des projets…</item>
         <item>Chargement de l\'utilisation…</item>
         <item>Local</item>
         <item>La machine a refusé cette clé. Scannez à nouveau le code QR.</item>
@@ -512,6 +514,8 @@
         <item>Plus de relecteurs correspondent que ceux renvoyés par le fournisseur. Continuez à saisir pour affiner.</item>
         <item>Descendre</item>
         <item>Déplacer le brouillon vers cette ligne</item>
+        <item>Déplacer vers un projet</item>
+        <item>Déplacer vers un projet…</item>
         <item>Déplacer au premier niveau</item>
         <item>Déplacer sous un fil</item>
         <item>Déplacer sous un fil…</item>
@@ -554,6 +558,7 @@
         <item>Aucun QR code d\'association détecté.</item>
         <item>Sans projet</item>
         <item>Aucun projet trouvé</item>
+        <item>Aucun projet correspondant</item>
         <item>Aucun projet sur {0}</item>
         <item>Aucun projet</item>
         <item>Aucun fournisseur des environnements sélectionnés ne signale de limites d\'abonnement.</item>
@@ -685,7 +690,7 @@
         <item>Reconnectez-vous pour enregistrer les modifications.</item>
         <item>Reconnectez-vous pour démarrer un fil sur {0}.</item>
         <item>Reconnexion</item>
-        <item>Reconnexion au hub…</item>
+        <item>Reconnexion à l’ordinateur…</item>
         <item>Reconnexion à {0}</item>
         <item>Reconnexion…</item>
         <item>Régénérer le titre</item>
@@ -775,6 +780,7 @@
         <item>Rechercher des étiquettes…</item>
         <item>Recherchez des personnes et équipes ayant accès à ce dépôt.</item>
         <item>Recherchez des personnes par nom ou identifiant sur les hôtes des dépôts.</item>
+        <item>Rechercher des projets</item>
         <item>Rechercher des pull requests</item>
         <item>Rechercher des relecteurs</item>
         <item>Recherchez parmi les étiquettes des dépôts de cette liste.</item>
@@ -827,6 +833,7 @@
         <item>Démarrage du fil…</item>
         <item>État</item>
         <item>Arrêter</item>
+        <item>Arrêtez ce fil avant de le déplacer.</item>
         <item>Ne plus surveiller</item>
         <item>Arrêté avec une erreur</item>
         <item>Arrêt…</item>
@@ -867,8 +874,9 @@
         <item>L’environnement n’a pas pu être mis à jour.</item>
         <item>Le chemin du dossier ne peut pas être vide.</item>
         <item>L’hôte n’a pas répondu. Réessayez dans un instant.</item>
+        <item>Les messages sont conservés. Le dossier de travail devient celui du projet. Les agents autres que Codex continuent dans une nouvelle session avec l\'historique récent.</item>
         <item>Le nouvel ordinateur peut désormais rejoindre votre mesh GOAT2. Vous pouvez révoquer son accès à tout moment dans Réglages &gt; Compte.</item>
-        <item>Le nouveau hub est connecté. {0*}</item>
+        <item>Le nouvel ordinateur est connecté. {0*}</item>
         <item>Le prompt s\'ouvre dans une nouvelle tâche dès que le clonage démarre.</item>
         <item>Le fournisseur n\'a pas pu effectuer cette action. Réessayez.</item>
         <item>Le fournisseur a plus de relecteurs que ceux listés ici. Recherchez pour les trouver.</item>
@@ -921,6 +929,7 @@
         <item>Ce code QR de connexion web temporaire a expiré. Demandez un nouveau code QR dans le navigateur et scannez à nouveau.</item>
         <item>Ce fil est en train de démarrer. Réessayez une fois qu\'il est lancé.</item>
         <item>Ce fil vous attend. Répondez à la demande en attente avant de le mettre en veille.</item>
+        <item>Ce fil travaille dans un worktree de son projet. Passez d\'abord au dossier du projet.</item>
         <item>Cette origine de site web n\'est pas autorisée pour la connexion web temporaire.</item>
         <item>Cette semaine</item>
         <item>Ces fils et les fils archivés sont supprimés de GOAT. Les sessions du fournisseur sont conservées.</item>
@@ -1010,6 +1019,7 @@
         <item>Travailler sur {0}</item>
         <item>Exécutant</item>
         <item>En cours</item>
+        <item>Travaille dans le dossier par défaut</item>
         <item>Worktree</item>
         <item>Rédigez un commentaire…</item>
         <item>Écrivez un commentaire sur cette ligne…</item>
@@ -1096,5 +1106,9 @@
         <item>« {0} » est supprimé sur sa machine. Seule cette machine peut le restaurer, depuis sa liste des éléments supprimés récemment si elle en conserve une.</item>
         <item>{0} n’est accessible que par {1} et sera donc aussi retiré, avec ses brouillons et messages non envoyés.</item>
         <item>{0} ne sont accessibles que par {1} et seront donc aussi retirés, avec leurs brouillons et messages non envoyés.</item>
+        <item>Aucun dépôt Git distant pris en charge pour ce projet.</item>
+        <item>Aucun dépôt Git distant pris en charge pour ce projet.</item>
+        <item>Cet ordinateur a retiré l’accès de cet appareil. Associez-le de nouveau.</item>
+        <item>Aucun ordinateur associé n’est connecté.</item>
     </string-array>
 </resources>

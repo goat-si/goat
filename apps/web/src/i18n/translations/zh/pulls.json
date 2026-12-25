@@ -63,6 +63,7 @@
   "pulls.noProjectsTitle": "此工作区中没有项目",
   "pulls.noRepoDescription": "工作区中的项目都没有指向已配置的 Git 托管远程仓库。",
   "pulls.noRepoTitle": "未找到代码托管仓库",
+  "pulls.offlineDescription": "重新连接后会显示列表。",
   "pulls.openExternalAria": "在 {host} 上打开 PR #{number}",
   "pulls.refreshAria": "刷新拉取请求",
   "pulls.resetFilters": "重置筛选",

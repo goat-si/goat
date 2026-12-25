@@ -543,11 +543,13 @@ internal fun ThreadRouteHeader(
         }
     }
     val baseChrome = headerProjection(ref, state, workspace, loading, threadMetadata, boardSummary, projectScripts, liveTerminalCount)
+    val liveViewThread = LocalLiveViewThread.current ?: { ref }
     val routes = destinations ?: ThreadChromeDestinations.routed(
         navigator = navigator,
         ref = ref,
         cwd = workspace.summaryFor(ref)?.threadCwd,
         projectName = baseChrome.projectTitle,
+        liveViewThread = liveViewThread,
     )
     val runScript = routes.runProjectScript
     val scriptRoutes = if (runScript == null) routes else routes.copy(
@@ -701,30 +703,19 @@ internal fun ThreadRouteHeader(
         onRevertCheckpoint = defaultRevertCheckpoint,
     )
 
-    val localizedBoardTitle = stringResource(R.string.w11f_board_title)
     val localizedBoardSubtitle = boardCounts?.let { counts ->
         localizedBoardMenuSubtitle(counts.needsYou, counts.active)
             .map { it.resolve() }
             .joinToString(" · ")
             .ifBlank { null }
     }
-    val localizedFindTitle = stringResource(R.string.w11f_find_in_thread)
-    val localizedSideChatTitle = stringResource(R.string.w11f_mount_open_side_chat)
-    val localizedComputerUseTitle = stringResource(R.string.w11f_mount_computer_use_history)
-    val localizedOpenBrowserTitle = stringResource(R.string.b25_open_browser)
     val localizedMenu = model.menuItems.map { item ->
-        when (item.id) {
-            "board" -> item.copy(title = localizedBoardTitle, subtitle = localizedBoardSubtitle ?: item.subtitle)
-            "find-in-thread" -> item.copy(title = localizedFindTitle)
-            "side-chat-open" -> item.copy(title = localizedSideChatTitle)
-            "input-history" -> item.copy(title = localizedComputerUseTitle)
-            OPEN_BROWSER_ITEM_ID -> item.copy(title = localizedOpenBrowserTitle)
-            "resume-queue" -> if (resumeTarget == ThreadResumeTarget.QUEUE) item else item.copy(title = ThreadOperationalCopy.resumeRun())
-            else -> item
-        }
+        val shown = item.localized(baseChrome.projectScripts, resumeTarget)
+        if (item.id == "board") shown.copy(subtitle = localizedBoardSubtitle ?: item.subtitle) else shown
     }
+    val localizedActions = model.directActions.map { it.localized(baseChrome.liveTerminalCount) }
 
-    val title = if (baseChrome.sideChat is ThreadSideChatRole.SideChat || baseChrome.isDraft) model.title else {
+    val title = if (baseChrome.sideChat is ThreadSideChatRole.SideChat || baseChrome.isDraft) localizedHeaderTitle(model.title, baseChrome) else {
         threadDisplayTitle(
             title = model.title, summary = summary,
             firstPrompt = if (summary?.title.isNullOrBlank()) loadedFirstPrompt(coreClient, effectiveThreadKey) else null,
@@ -735,7 +726,7 @@ internal fun ThreadRouteHeader(
         title = title,
         subtitle = threadLinkSubtitle(presentation.link) ?: model.subtitle,
         onNavigateBack = onBack,
-        directActions = model.directActions,
+        directActions = localizedActions,
         // [workspace] only holds this thread and its computer, and the parent can be on another one.
         menuItems = localizedMenu.withParentThread(resolveThreadParent(ref, meta, coreClient?.workspace?.value ?: workspace), effectiveOnOpenThread),
         compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0,

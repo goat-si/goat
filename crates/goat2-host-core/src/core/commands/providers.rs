@@ -215,6 +215,7 @@ pub(super) fn provider_refusal(
         R::NotFound(m) => command_error(Reason::ProviderNotFound, m),
         R::DriverUnavailable(m) => command_error(Reason::DriverUnavailable, m),
         R::NotAvailable(m) => command_error(Reason::NotAvailable, m),
+        R::NotAllowed(m) => command_error(Reason::NotAllowed, m),
         R::Invalid(m) => command_error(Reason::InvalidRequest, m),
         R::Internal(m) => command_error(Reason::Internal, m),
     }

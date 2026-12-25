@@ -886,6 +886,22 @@ impl ComposerOutboxHandle {
 }
 
 impl ComposerOutboxHandle {
+    /// A new socket took over from one that was still attached. The native client calls it when it attaches a socket, so an
+    /// app calls nothing and this is not exported.
+    pub(crate) fn on_socket_swapped(
+        &self,
+        environment_id: String,
+        new_socket_generation: u64,
+        now_ms: u64,
+    ) -> Result<(), FfiOutboxError> {
+        self.mutate_outbox(|outbox| {
+            outbox
+                .on_socket_swapped(&environment_id, new_socket_generation, now_ms)
+                .map(|_| ())
+                .map_err(Into::into)
+        })
+    }
+
     /// Construct a sibling persistent `ComposerOutboxHandle` beside `conversations_path` for
     /// [`crate::native_client_ffi::NativeClientHandle`].
     ///

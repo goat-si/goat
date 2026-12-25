@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Phone alerts. The first block is crates/goat2-contracts/tests/fixtures/phone_alert_content_v1.json. -->
+    <string name="phone_alert_status_approval">Approbation requise</string>
+    <string name="phone_alert_status_question">Question</string>
+    <string name="phone_alert_status_decision">Choix requis</string>
+    <string name="phone_alert_status_signin">Connexion requise</string>
+    <string name="phone_alert_status_secret">Saisie requise</string>
+    <string name="phone_alert_status_needs_you">Action requise</string>
+    <string name="phone_alert_status_failed">Échec</string>
+    <string name="phone_alert_status_stalled">Bloqué</string>
+    <string name="phone_alert_cause_usage_limit">Vous avez atteint la limite d’utilisation.</string>
+    <string name="phone_alert_cause_auth">La connexion a expiré. Reconnectez-vous.</string>
+    <string name="phone_alert_cause_network">La connexion a été coupée et le travail s’est arrêté.</string>
+    <string name="phone_alert_cause_crashed">La tâche s’est arrêtée de façon inattendue.</string>
+    <string name="phone_alert_cause_stalled">Aucun progrès depuis un moment.</string>
+    <string name="phone_alert_finished_fallback">Terminé. Ouvrez GOAT pour voir le résultat.</string>
+    <string name="phone_alert_hidden_finished">Nouveau résultat</string>
+    <string name="phone_alert_hidden_reply">Nouvelle réponse</string>
+    <string name="phone_alert_hidden_request">Action requise</string>
+    <string name="phone_alert_hidden_failed">Une tâche s’est arrêtée</string>
+    <string name="phone_alert_hidden_unopened">Nouvelle notification</string>
+    <string name="phone_alert_preview_notice">Les notifications affichent désormais le contenu de la réponse.</string>
+    <string name="phone_alert_preview_notice_hide">Masquer le contenu</string>
+    <string name="phone_alert_channel_needs_you">Approbations, questions et choix qui vous attendent.</string>
+    <string name="phone_alert_channel_bot_replies">Réponses de vos bots.</string>
+    <string name="phone_alert_channel_turn_updates">Tâches terminées ou arrêtées.</string>
+</resources>

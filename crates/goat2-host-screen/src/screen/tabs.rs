@@ -379,10 +379,10 @@ async fn call_single_step(
         let Some((_minted, tab_ref, stored_url)) = resolve() else {
             return (stale(), false);
         };
-        if stored_url.is_some_and(|url| {
-            goat2_contracts::blocked_browser_hosts::url_is_blocked(&url, &policy.blocked_hosts)
+        if let Some(url) = stored_url.filter(|url| {
+            goat2_contracts::blocked_browser_hosts::url_is_blocked(url, &policy.blocked_hosts)
         }) {
-            return (blocked_host::blocked(), false);
+            return (blocked_host::blocked(&url, &policy.blocked_hosts), false);
         }
         let _secret_cursor_guard = ctx.cursor_phases.map(|phases| {
             let cursor_ref = tab_cursor_ref(ctx, &tab_ref);

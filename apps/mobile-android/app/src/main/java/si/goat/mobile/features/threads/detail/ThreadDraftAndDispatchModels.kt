@@ -67,6 +67,7 @@ data class PersistedThreadDraft(
     val draftText: String,
     val attachments: List<ComposerAttachment> = emptyList(),
     val updatedAtMs: Long = 0L,
+    val recipient: String = "",
 ) {
     val isEmpty: Boolean
         get() = draftText.isEmpty() && attachments.isEmpty()
@@ -131,6 +132,7 @@ class SharedPreferencesThreadDraftPersistence(
                     threadId,
                     JSONObject().apply {
                         put("text", record.draftText)
+                        if (record.recipient.isNotEmpty()) put("recipient", record.recipient)
                         put("attachments", attArray)
                         put("updatedAtMs", record.updatedAtMs)
                     },
@@ -180,6 +182,7 @@ class SharedPreferencesThreadDraftPersistence(
                     draftText = text,
                     attachments = attachments,
                     updatedAtMs = obj.optLong("updatedAtMs", 0L),
+                    recipient = obj.optString("recipient", ""),
                 )
                 if (!record.isEmpty) {
                     out[threadId] = record
@@ -192,6 +195,7 @@ class SharedPreferencesThreadDraftPersistence(
 
 data class ThreadDraftEntry(
     val draftText: String = "",
+    val recipient: String = "", // The other bot these words of a bot chat are for.
     val attachments: List<ComposerAttachment> = emptyList(),
     val draftRevision: Long = 0L,
     val isSending: Boolean = false,

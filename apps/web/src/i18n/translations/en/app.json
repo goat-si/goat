@@ -1,4 +1,6 @@
 {
+  "app.accountPending": "Your account is not confirmed yet. Your earlier drafts and waiting messages come back here once it is.",
+  "app.boot.checkingAccount": "Checking your account. What you typed and your unsent messages stay in this window until that is done.",
   "app.boot.connecting": "Connecting to the GOAT host…",
   "app.boot.hostDown": "GOAT's local host stopped.",
   "app.boot.retry": "Try again",
@@ -15,6 +17,8 @@
   "app.demoCommit": "Demo · {commit}",
   "app.demoTooltip": "No GOAT host is connected: this prototype runs a demo host in the page.",
   "app.deviceRefused": "GOAT did not accept this device.",
+  "app.deviceRefusedDesktopHint": "GOAT on this computer may have been restarted or replaced. Try again. If it stays, quit GOAT and open it again.",
+  "app.deviceRefusedHint": "Its access may have ended or been removed. Open GOAT on the computer you connect to and add this device again.",
   "app.disconnectedBots": "Not connected to GOAT host. Messages you send wait here until it connects.",
   "app.errorBoundary.copied": "Copied details",
   "app.errorBoundary.copyDetails": "Copy error details",
@@ -55,6 +59,7 @@
   "app.hostStartRelaunchHint": "Quit GOAT and open it again to retry after fixing the issue.",
   "app.loading": "Loading…",
   "app.loadingBots": "Loading bots…",
+  "app.localUsePending": "This computer has not confirmed yet that nobody is signed in. Your earlier drafts and waiting messages come back here once it has.",
   "app.reload": "Reload",
   "app.spinner": "Loading",
   "app.toast.copyError": "Copy error",

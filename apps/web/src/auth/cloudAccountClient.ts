@@ -5,6 +5,7 @@ import { visibleInterval } from "../lib/visibleInterval.ts";
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import { confirmHostAccount, syncHostAccount } from "../host/hostIdentity.ts";
+import { tokenMayBeOutdated } from "../host/hostRefusal.ts";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { refreshActiveMachineIdentity } from "../identity/machineIdentity.ts";
 import type { AccountSignInFlow } from "../settings/AccountSignInSheet.tsx";
@@ -47,6 +48,7 @@ export {
   type CloudAccountStatusPayload, type CloudAccountStoreSnapshot, type CloudAuthProvider, type CloudEarlyAccessInfo,
   type CloudLoginStartPayload, type CloudProviderAvailability, type CloudRedeemPayload,
 } from "./cloudAccountCodec.ts";
+import { initialReadAnswered, initialReadEntered, initialReadPending, initialReadStarted, resetInitialRead } from "./initialAccountRead.ts";
 import { readSkippedLocalFlag, writeSkippedLocalFlag } from "./cloudAuthGateSkipFlag.ts";
 import { webT } from "../i18n/index.ts";
 
@@ -72,7 +74,6 @@ function makeInitialSnapshot(): CloudAccountStoreSnapshot {
 let state: CloudAccountStoreSnapshot = makeInitialSnapshot();
 const listeners = new Set<() => void>();
 let hydratedForKey: string | null = null;
-let settledForKey: string | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let statusPollTimer: ReturnType<typeof setInterval> | null = null;
 let stopMeshJoinPoll: (() => void) | null = null;
@@ -111,6 +112,10 @@ function emit(next: CloudAccountStoreSnapshot): void {
   const previous = state;
   state = next;
   syncHostAccount(previous, next, activeConfig);
+  notifyListeners();
+}
+
+function notifyListeners(): void {
   for (const listener of listeners) listener();
 }
 
@@ -287,6 +292,7 @@ export async function refreshCloudAccountStatus(opts?: {
   hydratedForKey = key;
   statusRefreshInFlight = key;
   clearPenRetryTimer();
+  initialReadStarted(key, notifyListeners);
   const epoch = accountEpoch;
   const prevAuth = state.data?.authenticated ?? null;
   const prevAcctId = state.data?.account?.accountId ?? null;
@@ -363,13 +369,11 @@ export async function refreshCloudAccountStatus(opts?: {
         nowMs: Date.now(),
       });
     }
-    if (authChanged) {
-      refreshActiveMachineIdentity();
-    }
+    if (authChanged) refreshActiveMachineIdentity();
     return data;
   } catch (err) {
     if (read !== statusRead || epoch !== accountEpoch) return state.data;
-    if (err instanceof AccountHttpError && (err.status === 401 || err.status === 403)) confirmHostAccount(config, null);
+    if (err instanceof AccountHttpError && (err.status === 401 || err.status === 403) && !tokenMayBeOutdated(config.baseUrl, config.token)) confirmHostAccount(config, null);
     if (err instanceof AccountHttpError && err.status === 404) {
       // Host does not expose /api/account/status: keep local-only flow unblocked (including silent retries after initial 503).
       if (state.data === null && (!opts?.silent || state.phase === "loading")) {
@@ -406,10 +410,7 @@ export async function refreshCloudAccountStatus(opts?: {
   } finally {
     if (read === statusRead) {
       statusRefreshInFlight = null;
-      if (settledForKey !== key && penRetryTimer === null) {
-        settledForKey = key;
-        for (const listener of listeners) listener();
-      }
+      if (initialReadAnswered(key, penRetryTimer === null)) notifyListeners();
     }
   }
 }
@@ -613,6 +614,7 @@ export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<Acc
     // Cancelled or signed out while the host was starting it: the user no longer wants this sign-in.
     if (epoch !== accountEpoch) return;
     accountEpoch += 1;
+    if (state.skippedLocal) initialReadEntered(configKey(config));
     writeSkippedLocalFlag(false);
     accountSwitch = fromAccountId !== null ? { deviceCode: login.deviceCode, fromAccountId } : null;
     emit({
@@ -935,13 +937,15 @@ export function useCloudAccountStore<T>(first: ((snapshot: CloudAccountStoreSnap
   return useSelectedSnapshot(CLOUD_ACCOUNT_STORE, select, typeof first === "function" ? enabled : first);
 }
 
-/** A route must not start editing under a temporary owner while the first account read is outstanding. */
+/** A route must not start editing under a temporary owner while the first account read is outstanding (initialAccountRead.ts). */
 export function useInitialAccountPending(): boolean {
   return useCloudAccountStore(() => {
     const config = activeConfig();
-    return config === null ? settledForKey === null : settledForKey !== configKey(config);
+    return initialReadPending(config && configKey(config), state.skippedLocal === true);
   });
 }
+
+export const accountReadUnderWay = (): "asking" | "due" | null => statusRefreshInFlight !== null ? "asking" : penRetryTimer !== null ? "due" : null;
 
 /** Internal bridge for sibling `cloudAccountManage.ts` (keeps `cloudAccountClient.ts` < 1000 lines). */
 export function getCloudAccountHttpBridge(): {
@@ -986,7 +990,7 @@ export function __resetCloudAccountStoreForTests(opts?: {
   stopLoginTimers();
   detachStoreWatchers();
   hydratedForKey = null;
-  settledForKey = null;
+  resetInitialRead();
   penRetryAttempts = 0;
   lastBackgroundRefreshAt = 0;
   testConfigOverride = opts?.config;

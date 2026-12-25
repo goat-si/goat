@@ -328,7 +328,11 @@ internal class LiveGoatCoreClientCardsStore(
         cardPagesByEnv.remove(environmentId)
     }
 
-    fun handleCardsCaughtUp(environmentId: String, root: JSONObject) {
+    /**
+     * [isOnlyActive]: the answer left finished threads out, so nobody can go on from its cursor. The Rust library has read the frame before.
+     * Returns true when the list is the one that shows already. Else [onCardsCaughtUpProvider] tells when it does.
+     */
+    fun handleCardsCaughtUp(environmentId: String, root: JSONObject, isOnlyActive: Boolean = false): Boolean {
         val remoteNode = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
         val isDelta = root.optBoolean("delta", false)
         val isPartial = synchronized(cardsLock) {
@@ -337,9 +341,9 @@ internal class LiveGoatCoreClientCardsStore(
         var cursorChanged = false
         var effectiveCursor: String? = if (remoteNode.isEmpty()) cardsCursorByEnv[environmentId] else root.optJSONObject("cursor")?.toString()
         if (remoteNode.isEmpty()) {
-            if (isPartial) {
+            if (isPartial || isOnlyActive) {
                 cursorChanged = cardsCursorByEnv.remove(environmentId) != null; effectiveCursor = null
-                if (cursorChanged) onCardsCursorUpdatedProvider()?.invoke(environmentId, null)
+                if (cursorChanged || isOnlyActive) onCardsCursorUpdatedProvider()?.invoke(environmentId, null)
             } else {
                 root.optJSONObject("cursor")?.let { cursorObj ->
                     val prev = cardsCursorByEnv[environmentId]
@@ -367,7 +371,7 @@ internal class LiveGoatCoreClientCardsStore(
             }
             cardCount to decision
         }
-        if (action == LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.SKIP_DUPLICATE) return
+        if (action == LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.SKIP_DUPLICATE) return true
         GoatCoreLog.i("Cards caught up env=$environmentId count=$count partial=$isPartial")
         when (action) {
             LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.COALESCE_PUBLISH -> schedulePublishCards()
@@ -376,6 +380,7 @@ internal class LiveGoatCoreClientCardsStore(
             else -> Unit
         }
         if (invokeCaughtUpInline) onCardsCaughtUpProvider()?.invoke(environmentId)
+        return false
     }
 
     fun handleCardPageFrame(environmentId: String, root: JSONObject) {

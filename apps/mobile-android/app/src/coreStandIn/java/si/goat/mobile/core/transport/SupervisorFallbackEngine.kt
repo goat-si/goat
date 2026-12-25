@@ -3,6 +3,9 @@ package si.goat.mobile.core.transport
 import kotlin.math.floor
 import kotlin.math.min
 
+/** Rust KEEPALIVE_PONG_TIMEOUT_MS (crates/goat2-client-core supervisor/types.rs). */
+private const val SUPERVISOR_PONG_TIMEOUT_MS: Long = 10_000L
+
 internal fun createFallbackSupervisorBinding(config: SupervisorFleetConfig): SupervisorFleetBinding =
     FallbackSupervisorFleetBinding(config)
 
@@ -12,8 +15,8 @@ internal fun createFallbackSupervisorBinding(config: SupervisorFleetConfig): Sup
  * - SplitMix64 AWS Full Jitter (`300ms..30s`)
  * - `>= 30s` healthy-uptime reset gate
  * - `4430` 60s over-cap floor
- * - 5-failure 60s circuit breaker with half-open probe
- * - 45s quiet keepalive + 10s pong timeout
+ * - 5-failure circuit breaker with half-open probe
+ * - quiet keepalive; LiveGoatCoreClientReconnect decides how long an answer may take
  * - 1-hop `MAX_ACTIVE_MOBILE_SOCKETS = 2` (Home Hub + at most 1 ephemeral Direct peer with 60s/300s idle & 15s switch grace)
  */
 private class FallbackSupervisorFleetBinding(
@@ -424,7 +427,11 @@ private class FallbackSupervisorFleetBinding(
 
     override fun clearHostForManualRetry(environmentId: String): List<SupervisorAction> = synchronized(lock) {
         clearHostSlotLocked(environmentId)
-        hosts.remove(environmentId)
+        val previous = hosts.remove(environmentId)
+        // The pause the relay asked for with 4430 outlives a manual retry.
+        if (previous != null && !previous.revoked) {
+            previous.overCapUntilMs?.let { entryLocked(environmentId).overCapUntilMs = it }
+        }
         emptyList()
     }
 
@@ -463,7 +470,7 @@ private class FallbackSupervisorFleetBinding(
                 if (st is SupervisorHostState.Connected) {
                     if ((nowMs - st.lastActivityAtMs) >= LiveGoatCoreClientReconnect.QUIET_RESUME_MS) {
                         if (entry.awaitingPongDeadlineMs == null) {
-                            entry.awaitingPongDeadlineMs = nowMs + LiveGoatCoreClientReconnect.DEFAULT_KEEPALIVE_PONG_TIMEOUT_MS
+                            entry.awaitingPongDeadlineMs = nowMs + SUPERVISOR_PONG_TIMEOUT_MS
                         }
                         actions += SupervisorAction.ProbeSocket(envId, st.socketId)
                     }
@@ -544,7 +551,7 @@ private class FallbackSupervisorFleetBinding(
                         if (lastSent == null || (nowMs - lastSent) >= config.keepaliveIntervalMs) {
                             entry.lastKeepaliveSentAtMs = nowMs
                             if (entry.awaitingPongDeadlineMs == null) {
-                                entry.awaitingPongDeadlineMs = nowMs + LiveGoatCoreClientReconnect.DEFAULT_KEEPALIVE_PONG_TIMEOUT_MS
+                                entry.awaitingPongDeadlineMs = nowMs + SUPERVISOR_PONG_TIMEOUT_MS
                             }
                             actions += SupervisorAction.SendKeepalivePing(envId, st.socketId)
                         }

@@ -13,9 +13,12 @@ macro_rules! host_frame_cards_threads {
             /// `set_client_presence` and may read orchestration; older clients drop the unknown frame type.
             /// `viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a
             /// phone registered there can leave it to the push.
-            /// `preview` is the first line of the reply, answer or ask as plain text (at most 160 characters),
-            /// absent when there is none or the host predates it. It travels only on this end-to-end encrypted
-            /// socket: the push relay's doorbells never carry message text.
+            /// `title` (a thread or bot name) and `subtitle` (a side chat or routine name) are at most 120 bytes.
+            /// `preview` is the summary of the reply or answer, the reason a run ended or the exact text of a request,
+            /// at most 240 bytes. An alert without `title` and `preview` hides its text (`hidePreviews`). `detail` is
+            /// the kind of request or cause, for the phone to word. `bodyCut` says that `preview` is not the whole
+            /// request, so nothing on the phone may approve it. All of it travels only on this end-to-end encrypted
+            /// socket and in sealed pushes: the push relay never reads message text.
             PhoneAlert {
                 event_id: String,
                 kind: crate::PhoneAlertKind,
@@ -28,7 +31,19 @@ macro_rules! host_frame_cards_threads {
                 request_id: Option<crate::RequestId>,
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
+                title: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                subtitle: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
                 preview: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                detail: Option<crate::PhoneAlertDetail>,
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                body_cut: bool,
                 via_push: bool,
             },
             /// The answer to a paired phone's push_seal_key, on its own end-to-end encrypted socket only. confirmed
@@ -284,6 +299,53 @@ macro_rules! host_frame_cards_threads {
                     regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
                 )]
                 node_id: Option<String>,
+            },
+            /// Exact thread counts per group of one machine (capability [crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]).
+            /// A row replaces the row with the same `nodeId` and `groupKey`; `total` 0 removes it. `totals` and
+            /// `groupCount` cover every group, also those without a row here. At most
+            /// [crate::GROUP_ROLLUP_ROWS_MAX] rows.
+            GroupRollups {
+                sub_id: String,
+                /// The linked machine these rows belong to; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::push::read_node",
+                    serialize_with = "crate::push::write_node"
+                )]
+                #[ts(optional)]
+                #[schemars(
+                    with = "String",
+                    length(min = 1, max = 256),
+                    regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+                )]
+                node_id: Option<String>,
+                /// The store epoch `seq` and every `latestSeq` belong to. A new epoch always comes with `reset`.
+                epoch: Epoch,
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64")]
+                seq: u64,
+                /// Drop this machine's rows first. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                reset: bool,
+                #[schemars(length(max = 500))]
+                rows: Vec<crate::GroupRollupSummary>,
+                totals: crate::GroupRollupCounts,
+                group_count: u32,
+                /// Threads whose unread state is not known yet. Omitted when zero.
+                #[serde(default, skip_serializing_if = "crate::subscribe::project_cards::is_zero_u32")]
+                #[ts(as = "Option<u32>", optional)]
+                unread_pending: u32,
+                /// Threads of a machine without this capability that these counts miss. Omitted when zero.
+                #[serde(default, skip_serializing_if = "crate::subscribe::project_cards::is_zero_u32")]
+                #[ts(as = "Option<u32>", optional)]
+                omitted_count: u32,
+                /// The machine is offline: these are its last known counts. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                stale: bool,
             },
             /// Several changed cards at once, each as one `card_changed` would carry it, in the order they
             /// would have gone (at most [crate::CARDS_CHANGED_MAX]). Sent only on a connection that turned

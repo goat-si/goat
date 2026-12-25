@@ -8,4 +8,10 @@ export type ArtifactRenderCapabilities = {
 /**
  * `window.goat.storage` (per-artifact key-value storage through the shell).
  */
-storage: boolean, };
+storage: boolean,
+/**
+ * `window.goat.ai` (tool-free completions a person allowed, through the shell). Asked for only
+ * when `host_status.artifactAi` is set, and omitted when false: older hosts and clients refuse
+ * a field they do not know.
+ */
+ai?: boolean, };

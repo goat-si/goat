@@ -5,14 +5,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import androidx.compose.foundation.clickable
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -27,60 +27,58 @@ import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatMenu
+import si.goat.mobile.designsystem.components.GoatMenuAction
+import si.goat.mobile.designsystem.components.MessageMoreButton
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 /**
- * Long-press and accessibility actions for GOAT Bot chat bubbles, matching RN
+ * Actions of a GOAT Bot message, in the "..." menu under it and for TalkBack, matching RN
  * `apps/mobile/src/features/goat-bot/GoatBotMessageActions.tsx` (Copy, Select text, Share)
  * plus Quote reply and delivery recovery actions (Retry / Edit / Cancel queued / Delete).
  */
 enum class GoatBotMessageActionKind(
-    val label: String,
+    @StringRes val label: Int,
     val destructive: Boolean = false,
 ) {
-    COPY("Copy"),
-    SELECT_TEXT("Select text"),
-    SHARE("Share"),
-    QUOTE_REPLY("Quote reply"),
-    RETRY("Retry"),
-    EDIT("Edit"),
-    CANCEL_QUEUED("Cancel queued", destructive = true),
-    DISCARD_FAILED("Delete", destructive = true),
-    REPORT("Report AI output"),
+    COPY(R.string.action_copy),
+    SELECT_TEXT(R.string.b33_select_text),
+    SHARE(R.string.action_share),
+    QUOTE_REPLY(R.string.b33_quote_reply),
+    RETRY(R.string.action_retry),
+    EDIT(R.string.action_edit),
+    CANCEL_QUEUED(R.string.b23t_cancel_queued, destructive = true),
+    DISCARD_FAILED(R.string.action_delete, destructive = true),
+    REPORT(R.string.b28_report_action),
 }
-
-/** The name of the action in the phone's language, as far as it is translated. */
-@Composable
-internal fun GoatBotMessageActionKind.shownLabel(): String =
-    if (this == GoatBotMessageActionKind.REPORT) stringResource(R.string.b28_report_action) else label
 
 object GoatBotMessageActionsCopy {
     const val COPIED = "Message copied"
     const val COPY_FAILED = "Could not copy. Try again."
     const val SHARE_FAILED = "Could not share. Try again."
-    const val SELECT_TEXT_TITLE = "Select text"
-    const val DONE = "Done"
     const val MAX_QUOTE_CHARS = 400
 }
 
@@ -137,23 +135,25 @@ object GoatBotMessageActionsResolver {
         }
     }
 
-    /** Formats a message excerpt as a clean Markdown blockquote prefix for the composer. */
+    /** The beginning of a whole message, for its quote. Words that somebody selected are quoted as they are. */
+    fun quoteExcerpt(text: String): String {
+        val normalized = text.trim()
+        val limit = GoatBotMessageActionsCopy.MAX_QUOTE_CHARS
+        return if (normalized.length > limit) normalized.take(limit).trimEnd() + "…" else normalized
+    }
+
+    /** Formats [text] as a clean Markdown blockquote prefix for the composer. */
     fun formatQuotedReply(text: String): String {
         val normalized = text.trim()
         if (normalized.isEmpty()) return ""
-        val excerpt = if (normalized.length > GoatBotMessageActionsCopy.MAX_QUOTE_CHARS) {
-            normalized.take(GoatBotMessageActionsCopy.MAX_QUOTE_CHARS).trimEnd() + "…"
-        } else {
-            normalized
-        }
-        return excerpt.lines().joinToString("\n") { line ->
+        return normalized.lines().joinToString("\n") { line ->
             if (line.isBlank()) ">" else "> $line"
         } + "\n\n"
     }
 
     /** Prepends a formatted quote into the composer without clobbering existing typed text. */
-    fun mergeQuotedReplyIntoDraft(existingDraft: String, messageText: String): String {
-        val quote = formatQuotedReply(messageText)
+    fun mergeQuotedReplyIntoDraft(existingDraft: String, quotedText: String): String {
+        val quote = formatQuotedReply(quotedText)
         if (quote.isEmpty()) return existingDraft
         if (existingDraft.isBlank()) return quote
         if (existingDraft.startsWith(quote)) return existingDraft
@@ -179,65 +179,44 @@ internal fun shareBotMessage(context: Context, text: String): Boolean = runCatch
     true
 }.getOrDefault(false)
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * The line under a message: when it was sent or how its delivery goes ([caption]), and the "..." menu with its [actions]. The menu stands
+ * at the side of the message, so the caption never moves it.
+ */
 @Composable
-internal fun GoatBotMessageActionSheet(
+internal fun GoatBotMessageFooter(
     actions: List<GoatBotMessageActionKind>,
     onSelect: (GoatBotMessageActionKind) -> Unit,
-    onDismiss: () -> Unit,
+    isOwn: Boolean,
+    caption: (@Composable () -> Unit)? = null,
 ) {
-    if (actions.isEmpty()) return
-    val colors = GoatTheme.colors
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.screen,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 16.dp)
-                .testTag("goat-bot-message-action-sheet"),
-        ) {
-            actions.forEachIndexed { index, action ->
-                val tint = if (action.destructive) colors.danger else colors.foreground
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = GoatTokens.MinTouchTarget)
-                        .clickable(role = Role.Button) {
-                            onDismiss()
-                            onSelect(action)
-                        }
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                        .testTag("goat-bot-message-action-${action.name.lowercase()}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Icon(
-                        imageVector = actionIcon(action),
-                        contentDescription = null,
-                        tint = tint,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = action.shownLabel(),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = tint,
-                    )
-                }
-                if (index < actions.lastIndex) {
-                    HorizontalDivider(
-                        thickness = GoatTokens.BorderWidth,
-                        color = colors.divider,
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                    )
-                }
+    if (actions.isEmpty() && caption == null) return
+    var isOpen by remember { mutableStateOf(false) }
+    val more: @Composable () -> Unit = {
+        if (actions.isNotEmpty()) {
+            MessageMoreButton(onClick = { isOpen = true }, modifier = Modifier.offset(x = if (isOwn) 8.dp else (-8).dp)) {
+                if (isOpen) GoatBotMessageMenu(actions, onSelect, onDismiss = { isOpen = false })
             }
         }
     }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!isOwn) more()
+        caption?.invoke()
+        if (isOwn) more()
+    }
 }
+
+@Composable
+internal fun GoatBotMessageMenu(actions: List<GoatBotMessageActionKind>, onSelect: (GoatBotMessageActionKind) -> Unit, onDismiss: () -> Unit) = GoatMenu(
+    expanded = true,
+    onDismissRequest = onDismiss,
+    items = actions.map { action ->
+        GoatMenuAction(
+            id = action.name, title = stringResource(action.label), onClick = { onSelect(action) }, icon = actionIcon(action),
+            destructive = action.destructive,
+        )
+    },
+)
 
 /**
  * Full-message selection sheet matching RN `GoatBotSelectTextSheet` (`GoatBotMessageActions.tsx:148-210`)
@@ -270,7 +249,7 @@ internal fun GoatBotSelectTextSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = GoatBotMessageActionsCopy.SELECT_TEXT_TITLE,
+                    text = stringResource(R.string.b33_select_text),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.foreground,
@@ -281,7 +260,7 @@ internal fun GoatBotSelectTextSheet(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Text(
-                        text = GoatBotMessageActionsCopy.DONE,
+                        text = stringResource(R.string.action_done),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.foreground,
                     )
@@ -296,7 +275,7 @@ internal fun GoatBotSelectTextSheet(
                     .semantics { contentDescription = "Message text" },
             ) {
                 Text(
-                    text = text,
+                    text = InlineMarkScanner.strip(text),
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.foreground,
                 )

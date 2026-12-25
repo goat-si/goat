@@ -126,7 +126,7 @@
         <item>Funciones</item>
         <item>Categorías</item>
         <item>Cambiar archivos</item>
-        <item>Cambiar hub</item>
+        <item>Cambiar de ordenador</item>
         <item>Cambiar de máquina</item>
         <item>Los archivos modificados no están disponibles en este host.</item>
         <item>Cambios</item>
@@ -188,13 +188,13 @@
         <item>Conecta primero una computadora GOAT2 vinculada.</item>
         <item>Conecta un entorno</item>
         <item>Conecta un entorno para ver el uso.</item>
-        <item>Conectar hub</item>
+        <item>Conectar ordenador</item>
         <item>Conectar con Google</item>
-        <item>Conecta tu hub</item>
-        <item>Conecta tu hub antes de crear una tarea.</item>
+        <item>Conecta tu ordenador</item>
+        <item>Conecta tu ordenador antes de crear una tarea.</item>
         <item>Conectado</item>
         <item>Máquinas conectadas</item>
-        <item>Conectado al nuevo hub, pero no se pudo quitar {0}. Quítalo desde Entornos.</item>
+        <item>Conectado al nuevo ordenador, pero no se pudo quitar {0}. Quítalo desde Entornos.</item>
         <item>Conectando</item>
         <item>Conectando con el entorno</item>
         <item>Conectando…</item>
@@ -233,6 +233,7 @@
         <item>No se pudo cargar el uso de {0}.</item>
         <item>No se pudieron cargar los datos de uso.</item>
         <item>No se pudo marcar el hilo como leído</item>
+        <item>No se pudo mover el hilo</item>
         <item>No se pudo mover el hilo</item>
         <item>No se pudo abrir el enlace</item>
         <item>No se pudo abrir el chat lateral.</item>
@@ -281,7 +282,7 @@
         <item>No se pudo conectar con los entornos: {0}</item>
         <item>No se pudo leer el uso de las otras máquinas. Inténtalo de nuevo.</item>
         <item>No se pudo leer el uso de {0}. Inténtalo de nuevo.</item>
-        <item>No se pudo guardar el nuevo hub.</item>
+        <item>No se pudo guardar el nuevo ordenador.</item>
         <item>No se pudo buscar en el host</item>
         <item>No se pudieron buscar usuarios en el host</item>
         <item>No se pudo desvincular este {0*}</item>
@@ -428,8 +429,8 @@
         <item>Ocultar borradores</item>
         <item>Hora</item>
         <item>Horas</item>
-        <item>Hub</item>
-        <item>Hub inaccesible</item>
+        <item>Ordenador principal</item>
+        <item>Ordenador inaccesible</item>
         <item>Inactivo</item>
         <item>Si tu proveedor de servidores muestra una clave de host, comprueba que coincida.</item>
         <item>Las imágenes pueden ser PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF o SVG, de hasta 10 MB.</item>
@@ -483,6 +484,7 @@
         <item>Cargando más pull requests</item>
         <item>Cargando equipos emparejados…</item>
         <item>Cargando proyectos del entorno guardado.</item>
+        <item>Cargando proyectos…</item>
         <item>Cargando uso…</item>
         <item>Local</item>
         <item>El equipo rechazó esta clave. Escanea el código QR de nuevo.</item>
@@ -512,6 +514,8 @@
         <item>Coinciden más revisores de los que devolvió el proveedor. Sigue escribiendo para acotar la búsqueda.</item>
         <item>Mover abajo</item>
         <item>Mover borrador a esta línea</item>
+        <item>Mover a un proyecto</item>
+        <item>Mover a un proyecto…</item>
         <item>Mover al nivel superior</item>
         <item>Mover bajo un hilo</item>
         <item>Mover bajo un hilo…</item>
@@ -554,6 +558,7 @@
         <item>No se detectó ningún QR de vinculación.</item>
         <item>Sin proyecto</item>
         <item>No se encontraron proyectos</item>
+        <item>Ningún proyecto coincide</item>
         <item>No hay proyectos en {0}</item>
         <item>Aún no hay proyectos</item>
         <item>Ningún proveedor en los entornos seleccionados informa límites de suscripción.</item>
@@ -685,7 +690,7 @@
         <item>Vuelve a conectarte para guardar los cambios.</item>
         <item>Vuelve a conectarte para iniciar un hilo en {0}.</item>
         <item>Reconectando</item>
-        <item>Reconectando el hub…</item>
+        <item>Reconectando con el ordenador…</item>
         <item>Reconectando con {0}</item>
         <item>Reconectando…</item>
         <item>Regenerar título</item>
@@ -775,6 +780,7 @@
         <item>Buscar etiquetas…</item>
         <item>Busca personas y equipos con acceso a este repositorio.</item>
         <item>Busca personas por nombre o usuario en los hosts de los repositorios.</item>
+        <item>Buscar proyectos</item>
         <item>Buscar solicitudes de incorporación</item>
         <item>Buscar revisores</item>
         <item>Busca las etiquetas de los repositorios de esta lista.</item>
@@ -827,6 +833,7 @@
         <item>Iniciando hilo…</item>
         <item>Estado</item>
         <item>Detener</item>
+        <item>Detén este hilo antes de moverlo.</item>
         <item>Dejar de seguir</item>
         <item>Detenido con un error</item>
         <item>Deteniendo…</item>
@@ -867,8 +874,9 @@
         <item>No se pudo actualizar el entorno.</item>
         <item>La ruta de la carpeta no puede estar vacía.</item>
         <item>El host no respondió. Inténtalo de nuevo en un momento.</item>
+        <item>Los mensajes se conservan. La carpeta de trabajo pasa a ser la del proyecto. Los agentes que no son Codex continúan en una sesión nueva con el historial reciente.</item>
         <item>La nueva computadora ya puede unirse a tu malla de GOAT2. Puedes revocar su acceso en cualquier momento en Ajustes &gt; Cuenta.</item>
-        <item>El nuevo hub está conectado. {0*}</item>
+        <item>El nuevo ordenador está conectado. {0*}</item>
         <item>El prompt se abre en una tarea nueva cuando empieza la clonación.</item>
         <item>El proveedor no pudo completar esta acción. Inténtalo de nuevo.</item>
         <item>El proveedor tiene más revisores de los listados aquí. Busca para encontrarlos.</item>
@@ -921,6 +929,7 @@
         <item>Este código QR de inicio de sesión web temporal ha caducado. Solicita un nuevo código QR en el navegador y vuelve a escanear.</item>
         <item>Este hilo aún está iniciando un turno. Inténtalo cuando esté en marcha.</item>
         <item>Este hilo te está esperando. Responde a la solicitud pendiente antes de posponerlo.</item>
+        <item>Este hilo trabaja en un worktree de su proyecto. Cámbialo primero a la carpeta del proyecto.</item>
         <item>Este origen de sitio web no está permitido para el inicio de sesión web temporal.</item>
         <item>Esta semana</item>
         <item>Esos hilos y los archivados se eliminan de GOAT. Las sesiones del proveedor se conservan.</item>
@@ -1010,6 +1019,7 @@
         <item>Trabajar en {0}</item>
         <item>Trabajador</item>
         <item>Trabajando</item>
+        <item>Trabaja en la carpeta predeterminada</item>
         <item>Worktree</item>
         <item>Escribe un comentario…</item>
         <item>Escribe comentarios sobre esta línea…</item>
@@ -1096,5 +1106,9 @@
         <item>“{0}” se elimina en su máquina. Solo esa máquina puede restaurarlo, desde su lista de eliminados recientemente si conserva una.</item>
         <item>Solo se llega a {0} a través de {1}, así que también se quita, con sus borradores y mensajes sin enviar.</item>
         <item>Solo se llega a {0} a través de {1}, así que también se quitan, con sus borradores y mensajes sin enviar.</item>
+        <item>No se encontró un remoto de Git compatible para este proyecto.</item>
+        <item>No se encontró un remoto de Git compatible para este proyecto.</item>
+        <item>Este ordenador ha retirado el acceso al dispositivo. Vuelve a vincularlo.</item>
+        <item>No hay ningún ordenador vinculado conectado.</item>
     </string-array>
 </resources>

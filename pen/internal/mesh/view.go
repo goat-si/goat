@@ -293,7 +293,7 @@ func compute(meshID string, recs []*Record, bare map[string]bool, direct bool) *
 			usedNonces[c.Nonce] = true
 			m := Member{NodeID: c.NodeID, SignPub: c.SignPub, NoisePub: c.NoisePub, Name: c.Name, AdmittedBy: b.By, Since: b.At}
 			if b.Via != nil {
-				m.Via, m.Email = *b.Via, *b.Email
+				m.Via, m.Email = *b.Via, EmailOf(*b.Email)
 			}
 			v.Members[c.SignPub] = m
 			v.admission[c.SignPub] = r.Hash

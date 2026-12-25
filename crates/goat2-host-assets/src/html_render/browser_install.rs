@@ -95,7 +95,7 @@ fn cached_executable(roots: &[PathBuf], release: Release) -> Option<PathBuf> {
     roots
         .iter()
         .map(|root| release.executable(root))
-        .find(|path| runnable(path))
+        .find(|path| chromium::is_trusted(path))
 }
 
 type InstallResult = Result<PathBuf, String>;
@@ -160,8 +160,15 @@ fn pinned_release_and_roots(data_dir: &Path) -> Result<(Release, Vec<PathBuf>), 
     Ok((release, roots))
 }
 
-fn install_root(roots: Vec<PathBuf>) -> Result<PathBuf, String> {
-    let Some(cache_root) = roots.into_iter().next() else {
+fn install_root(roots: Vec<PathBuf>, release: Release) -> Result<PathBuf, String> {
+    let had_one = !roots.is_empty();
+    // Agents behind the Vault fence could change a browser there.
+    let is_open =
+        |root: &PathBuf| goat2_engine_api::vault_fence::agent_writable(&release.executable(root));
+    let Some(cache_root) = roots.into_iter().find(|root| !is_open(root)) else {
+        if had_one {
+            return Err(FENCED_FOLDER.to_owned());
+        }
         return Err("GOAT has no folder for its headless browser.".to_owned());
     };
     if !cache_root.is_absolute() {
@@ -220,12 +227,12 @@ async fn ensure_in(
     if !auto_install {
         return Err(AUTO_INSTALL_OFF.to_owned());
     }
-    let cache_root = install_root(roots)?;
+    let cache_root = install_root(roots, release)?;
     let mut receiver = {
         let mut states = installs()?;
         match states.get(&cache_root) {
             Some(State::Installing(receiver)) => receiver.clone(),
-            Some(State::Done(path)) if runnable(path) => return Ok(path.clone()),
+            Some(State::Done(path)) if chromium::is_trusted(path) => return Ok(path.clone()),
             _ => start_install(&mut states, cache_root, release, url),
         }
     };
@@ -236,6 +243,9 @@ async fn ensure_in(
         .clone();
     result.unwrap_or_else(|| Err("The browser install stopped before it finished.".to_owned()))
 }
+
+const FENCED_FOLDER: &str = "Agents can change the folder that GOAT2_CHROME_HEADLESS_SHELL_DIR names, so GOAT keeps no browser there while the Vault fence is on. Remove the variable to use GOAT's own folder.";
+const FENCED_BROWSER: &str = "Agents can change the browser that GOAT2_BROWSER_HELPER_EXECUTABLE names, so GOAT does not use it while the Vault fence is on.";
 
 /// Uses `GOAT2_BROWSER_HELPER_EXECUTABLE` when set (a missing path is an error, as in the DirectCDP
 /// backend), else a system browser, else the pinned shell in the `GOAT2_CHROME_HEADLESS_SHELL_DIR` root
@@ -254,8 +264,10 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
         std::env::var_os(chromium::ENV_EXECUTABLE).filter(|value| !value.is_empty())
     {
         let path = PathBuf::from(configured);
-        return if runnable(&path) {
+        return if chromium::is_trusted(&path) {
             Ok(path)
+        } else if runnable(&path) {
+            Err(FENCED_BROWSER.to_owned())
         } else {
             Err(format!(
                 "{} does not point at an executable browser ({}).",
@@ -274,11 +286,11 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
     if !chromium::auto_install_enabled() {
         return Err(AUTO_INSTALL_OFF.to_owned());
     }
-    let cache_root = install_root(roots)?;
+    let cache_root = install_root(roots, release)?;
     let mut states = installs()?;
     match states.get(&cache_root) {
         Some(State::Installing(_)) => return Err(INSTALLING.to_string()),
-        Some(State::Done(path)) if runnable(path) => return Ok(path.clone()),
+        Some(State::Done(path)) if chromium::is_trusted(path) => return Ok(path.clone()),
         Some(State::Failed(error)) => {
             let error = error.clone();
             states.remove(&cache_root);
@@ -332,12 +344,54 @@ impl PoolProfile {
 #[cfg(unix)]
 impl Drop for PoolProfile {
     fn drop(&mut self) {
-        let mut active = ACTIVE_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = std::fs::remove_dir_all(&self.0);
-        if let Some(active) = active.as_mut() {
-            active.remove(&self.0);
+        // The profile stays registered until it is gone. Removing it takes long: not on an async worker (#7116).
+        let path = std::mem::take(&mut self.0);
+        let remove = move || {
+            #[cfg(test)]
+            tests::note_removal(&path);
+            let _ = std::fs::remove_dir_all(&path);
+            let mut active = ACTIVE_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(active) = active.as_mut() {
+                active.remove(&path);
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(remove)),
+            Err(_) => remove(),
         }
     }
+}
+
+/// Removes a folder unless a running host owns it. The lock covers only the check: a pool profile is made under a
+/// new random name, so a folder that is not in use here never comes into use.
+fn remove_unless_in_use(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    tests::note_removal(path);
+    #[cfg(unix)]
+    if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("pool-"))
+        .and_then(|rest| rest.split_once('-'))
+        .and_then(|(pid, _)| pid.parse::<libc::pid_t>().ok())
+        .filter(|pid| *pid > 0)
+        .is_some_and(|pid| {
+            // Unknown errors are treated as alive; only ESRCH proves the owner is gone.
+            (unsafe { libc::kill(pid, 0) }) == 0
+                || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+        })
+    {
+        return Ok(());
+    }
+    let in_use = ACTIVE_PROFILES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|profiles| profiles.contains(path));
+    if in_use {
+        return Ok(());
+    }
+    std::fs::remove_dir_all(path)
 }
 
 /// Remove only old directories; never follow symlinks or remove recent or active work.
@@ -357,30 +411,11 @@ pub async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()>
         }
         let age = if prefix == ".install-" { 3600 } else { 900 };
         if metadata.modified()?.elapsed().unwrap_or_default() > Duration::from_secs(age) {
+            // Deleting an old browser or profile takes long: not on an async worker (#7116).
             let path = entry.path();
-            let active = ACTIVE_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
-            #[cfg(unix)]
-            if entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.strip_prefix("pool-"))
-                .and_then(|rest| rest.split_once('-'))
-                .and_then(|(pid, _)| pid.parse::<libc::pid_t>().ok())
-                .filter(|pid| *pid > 0)
-                .is_some_and(|pid| {
-                    // Unknown errors are treated as alive; only ESRCH proves the owner is gone.
-                    (unsafe { libc::kill(pid, 0) }) == 0
-                        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-                })
-            {
-                continue;
-            }
-            if !active
-                .as_ref()
-                .is_some_and(|profiles| profiles.contains(&path))
-            {
-                std::fs::remove_dir_all(path)?;
-            }
+            tokio::task::spawn_blocking(move || remove_unless_in_use(&path))
+                .await
+                .map_err(std::io::Error::other)??;
         }
     }
     Ok(())

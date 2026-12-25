@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import android.text.format.DateUtils
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,7 +24,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -31,14 +34,22 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
+/** The host's reset time as a day and a clock time of the person who reads it. */
+@Composable
+private fun limitResetTime(resetAt: String): String {
+    val context = LocalContext.current
+    val at = LiveGoatCoreClientProjections.parseRfc3339Ms(resetAt) ?: return resetAt
+    return DateUtils.formatDateTime(context, at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_ALL)
+}
+
 private const val CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage"
-private const val CHATGPT_WORKSPACE_ADMIN_REQUEST =
-    "Hi, I hit our workspace's ChatGPT usage limit for third-party apps. Could we increase the usage limit?"
 
 /**
  * In-thread `UsageLimitRecoveryCard` (`B18-DTL-01` / `S2-13`, matching RN
@@ -87,25 +98,26 @@ fun ThreadUsageLimitRecoveryCard(
                     modifier = Modifier.size(15.dp),
                 )
                 Text(
-                    text = if (recovery.isChatGptLimit) "ChatGPT usage limit reached" else "Usage limit reached",
+                    text = stringResource(if (recovery.isChatGptLimit) R.string.b33_limit_chatgpt else R.string.b33_limit),
                     style = PendingBodyStyle.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                     modifier = Modifier.semantics { heading() },
                 )
             }
 
-            if (recovery.summary.isNotBlank()) {
+            // The line about the reset below says the same.
+            if (recovery.summary.isNotBlank() && !(recovery.resetUnknown && recovery.summary == USAGE_LIMIT_RESET_UNSAID)) {
                 Text(
-                    text = recovery.summary,
+                    text = if (recovery.summary == USAGE_LIMIT_SUMMARY) stringResource(R.string.b33_limit_sentence) else recovery.summary,
                     style = PendingNoteStyle,
                     color = colors.foregroundMuted,
                 )
             }
 
             val resetCopy = when {
-                recovery.resetUnknown -> "The provider did not say when this limit resets."
-                !recovery.resetAt.isNullOrBlank() -> "Usage limit resets ${recovery.resetAt}."
-                else -> "The provider did not report a reset time. Retry manually when your limit is available."
+                recovery.resetUnknown -> stringResource(R.string.b33_limit_unsaid)
+                !recovery.resetAt.isNullOrBlank() -> stringResource(R.string.b33_limit_resets, limitResetTime(recovery.resetAt))
+                else -> stringResource(R.string.b33_limit_unreported)
             }
             Text(
                 text = resetCopy,
@@ -119,13 +131,13 @@ fun ThreadUsageLimitRecoveryCard(
             ) {
                 if (!recovery.runId.isNullOrBlank()) {
                     GoatPrimaryButton(
-                        text = if (responding) "Retrying…" else "Retry now",
+                        text = stringResource(if (responding) R.string.common_retrying else R.string.b33_retry_now),
                         enabled = enabled,
                         onClick = onRetry,
                     )
                 }
                 GoatPillButton(
-                    text = "Not now",
+                    text = stringResource(R.string.b22_voice_not_now),
                     enabled = enabled,
                     onClick = onDismiss,
                 )
@@ -134,18 +146,19 @@ fun ThreadUsageLimitRecoveryCard(
             if (recovery.isChatGptLimit) {
                 val guidance = when {
                     recovery.isWorkspaceLimit && adminStatus == "copied" ->
-                        "Request copied. Send it to your workspace admin."
+                        stringResource(R.string.b33_limit_copied)
                     recovery.isWorkspaceLimit ->
-                        "You've reached your workspace's limit for using your ChatGPT plan in other apps. Ask your workspace admin for increased usage limits."
-                    else -> "Review your usage settings in ChatGPT."
+                        stringResource(R.string.b33_limit_workspace)
+                    else -> stringResource(R.string.b33_limit_review)
                 }
                 Text(text = guidance, style = PendingNoteStyle, color = colors.foregroundMuted)
+                val adminRequest = stringResource(R.string.b33_limit_request)
                 GoatPillButton(
-                    text = if (recovery.isWorkspaceLimit) "Copy request for admin" else "Manage usage",
+                    text = stringResource(if (recovery.isWorkspaceLimit) R.string.b33_limit_copy else R.string.usage_limits_manage_usage),
                     enabled = !responding,
                     onClick = {
                         if (recovery.isWorkspaceLimit) {
-                            clipboard.setText(AnnotatedString(CHATGPT_WORKSPACE_ADMIN_REQUEST))
+                            clipboard.setText(AnnotatedString(adminRequest))
                             adminStatus = "copied"
                         } else {
                             runCatching { uriHandler.openUri(CHATGPT_USAGE_URL) }
@@ -155,7 +168,7 @@ fun ThreadUsageLimitRecoveryCard(
                 )
                 if (adminStatus == "open-failed") {
                     Text(
-                        text = "Could not open ChatGPT. Go to chatgpt.com -> Settings -> Usage.",
+                        text = stringResource(R.string.b33_limit_open_failed),
                         style = PendingNoteStyle,
                         color = colors.danger,
                     )
@@ -169,7 +182,7 @@ fun ThreadUsageLimitRecoveryCard(
                 ) {
                     onToggleSnooze?.let { toggleSnooze ->
                         GoatPillButton(
-                            text = if (recovery.snoozed) "Wake now" else "Snooze until reset",
+                            text = stringResource(if (recovery.snoozed) R.string.b33_wake_now else R.string.b33_snooze_until_reset),
                             enabled = enabled,
                             onClick = toggleSnooze,
                         )

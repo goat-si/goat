@@ -922,7 +922,7 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         )
         XCTAssertTrue(delivered.value.isEmpty, "Invalid phone_alert with blank eventId must be dropped")
 
-        // Valid frame under default `.safeGeneric` privacy must hide thread title & preview
+        // Until the saved choice arrives the client must hide thread title & preview
         let alertFrame = LiveGoatCoreClientProjections.encodeJSON([
             "type": "phone_alert",
             "eventId": "evt-1",
@@ -936,7 +936,7 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         let safePayload = try XCTUnwrap(delivered.value.first)
         XCTAssertEqual(safePayload.title, "GOAT")
         XCTAssertFalse(safePayload.body.contains("Secret"), "safeGeneric must never leak preview text")
-        XCTAssertEqual(safePayload.collapseID, "goat-turn:thr-alert-1")
+        XCTAssertTrue(safePayload.identifier.hasSuffix("/thr:thr-alert-1"))
         XCTAssertEqual(safePayload.userInfo["threadId"] as? String, "thr-alert-1")
         XCTAssertEqual(safePayload.userInfo["environmentId"] as? String, env1)
 
@@ -944,7 +944,7 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         bridge.emitInboundFrame(environmentID: env1, socketID: sock, rawJSON: alertFrame)
         XCTAssertEqual(delivered.value.count, 1, "Duplicate phone_alert eventId must be deduplicated")
 
-        // Full privacy mode includes clamped title + sanitized preview, and bot_reply uses goat-bot-reply collapse ID
+        // The full text is the computer's own words, unchanged, under the conversation's name
         client.lock.withLock { client.notificationPrivacy = .fullPreview }
         bridge.emitInboundFrame(
             environmentID: env1,
@@ -955,15 +955,15 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
                 "kind": "bot_reply",
                 "threadId": "thr-alert-1",
                 "botId": "bot-main",
-                "preview": "### > - **Ready** [docs](https://goat.si)",
+                "preview": "Kept ~/old_build and a_b*c",
                 "viaPush": false,
             ])
         )
         XCTAssertEqual(delivered.value.count, 2)
         let fullPayload = try XCTUnwrap(delivered.value.last)
-        XCTAssertEqual(fullPayload.collapseID, "goat-bot-reply")
-        XCTAssertEqual(fullPayload.body, "Ready docs")
-        XCTAssertTrue(fullPayload.title.contains("Bot replied"))
+        XCTAssertTrue(fullPayload.identifier.hasSuffix("/bot:bot-main/thr:thr-alert-1"))
+        XCTAssertEqual(fullPayload.body, "Kept ~/old_build and a_b*c")
+        XCTAssertEqual(fullPayload.title, "Deploy Production Cluster Verification")
         XCTAssertEqual(fullPayload.userInfo["botId"] as? String, "bot-main")
 
         // Foreground appActive == true suppresses banner
@@ -980,6 +980,30 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
             ])
         )
         XCTAssertEqual(delivered.value.count, 2, "Foreground app must suppress local phone_alert banner")
+
+        // S9: the computer has a relay, but this phone never registered with it, so the alert is shown here.
+        client.phoneAlertAppActiveOverrideForTesting = false
+        func alert(_ id: String, viaPush: Bool) -> String {
+            LiveGoatCoreClientProjections.encodeJSON([
+                "type": "phone_alert", "eventId": id, "kind": "turn_completed", "threadId": "thr-alert-1", "preview": "Done and tested", "viaPush": viaPush,
+            ])
+        }
+        let target = HostPushTarget(baseURL: "https://relay.example.test", accountID: "acct", entitlement: "")
+        client.presenceAndPush.recordPushTarget(target, for: env1)
+        bridge.emitInboundFrame(environmentID: env1, socketID: sock, rawJSON: alert("evt-4", viaPush: true))
+        XCTAssertEqual(delivered.value.count, 3, "a relay on the computer is not a push to this phone")
+
+        // S8: once registered the push brings it; when the push failed, the copy with the same id still comes through, once.
+        client.presenceAndPush.markRegistered(
+            accountKey: LivePresenceAndPushState.accountKey(for: target), fingerprint: "f", environmentIDs: [env1],
+            target: target, deviceID: "dev", phoneKeyRef: "", noiseKeyB64: ""
+        )
+        bridge.emitInboundFrame(environmentID: env1, socketID: sock, rawJSON: alert("evt-5", viaPush: true))
+        XCTAssertEqual(delivered.value.count, 3)
+        bridge.emitInboundFrame(environmentID: env1, socketID: sock, rawJSON: alert("evt-5", viaPush: false))
+        XCTAssertEqual(delivered.value.count, 4)
+        bridge.emitInboundFrame(environmentID: env1, socketID: sock, rawJSON: alert("evt-5", viaPush: false))
+        XCTAssertEqual(delivered.value.count, 4)
     }
 
     func testInboundFrameSingleJSONParseOutsideLock() throws {
@@ -1703,7 +1727,7 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
                 "eventId": "evt-early-1",
                 "kind": "turn_completed",
                 "threadId": "thr-early-1",
-                "preview": "```swift\nlet x = 1\n```\nBuild succeeded cleanly",
+                "preview": "Build succeeded cleanly",
                 "viaPush": false,
             ]),
             machineNameLookup: { $0 }
@@ -1717,8 +1741,7 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         XCTAssertEqual(received.value.first?.eventID, "evt-early-1")
         XCTAssertEqual(
             received.value.first?.preview,
-            "Build succeeded cleanly",
-            "sanitizePreviewLine must skip fenced code header/body rather than returning 'swift'"
+            "Build succeeded cleanly"
         )
 
         // Interior whitespace in eventId or threadId must be rejected

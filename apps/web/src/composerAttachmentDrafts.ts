@@ -8,13 +8,17 @@
 import { setUpdateDraftBlocker } from "./desktop/updateDraftGuard";
 import type { DesktopSnapShotContext } from "./env.d.ts";
 import type { HostClient } from "./host/client.ts";
+import { hostDraftScope } from "./host/hostIdentity.ts";
+import { registerTypedCarrier } from "./host/ownerHandover.ts";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "./composerDraftStore";
 import { forgetOwnerUpload, releaseDraftAttachment } from "./lib/attachmentUploadQueue";
 import {
   clearDraftPersistence,
+  copyDraftEntries,
   flushDraftPersistence,
   hydrateDraft as hydratePersistedDraft,
   resetDraftPersistenceForTests,
+  restartRecoveredUploads,
   writeDraftPersistence,
 } from "./composerDraftIdb.ts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
@@ -152,6 +156,23 @@ export function writeComposerAttachmentDraft(
   if (entries.length === 0 && !removed) return;
   notify();
 }
+
+/** Files staged under a client nobody was confirmed for go to the window's next client, after the ones its draft has. */
+registerTypedCarrier((from) => {
+  const left = [...(draftsByClient.get(from)?.drafts ?? [])];
+  return (to) => {
+    for (const [key, entries] of left) {
+      const [draftKey, threadId, machineNodeId] = JSON.parse(key) as [string | null, string | null, string | null];
+      const nextKey = composerAttachmentDraftKey(draftKey, threadId, machineNodeId, hostDraftScope(to));
+      // The read starts bringing back what is on disk, and that joins these (composerDraftIdb.ts mergeRestoredEntries).
+      const earlier = readComposerAttachmentDraft(to, nextKey);
+      const files = copyDraftEntries(entries);
+      if (files.length === 0) continue;
+      writeComposerAttachmentDraft(to, nextKey, [...earlier, ...files]);
+      restartRecoveredUploads(nextKey, files);
+    }
+  };
+});
 
 /** Starts a send from this draft: the function that ends it (once), or null while another send from it is in flight. */
 export function beginComposerAttachmentSend(client: HostClient, key: string): (() => void) | null {

@@ -137,7 +137,9 @@ impl McpSurface {
             }
         };
         let threads = HostThreads::new(self.0.clone());
-        match tokio::task::spawn_blocking(move || decoded.run(&projects, &threads)).await {
+        let fenced = crate::mcp::fenced_paths::fenced(caller);
+        let run = move || decoded.run_for(&projects, &threads, fenced.as_ref());
+        match tokio::task::spawn_blocking(run).await {
             Ok(Ok(FrameAnswer::Created(result))) => SurfaceResult::ok(result),
             Ok(Err(error)) => SurfaceError {
                 code: error.code,
@@ -249,9 +251,11 @@ impl McpSurface {
             }
         };
         let threads = HostThreads::new(self.0.clone());
+        // The guard above is the run's. This is the Vault fence.
+        let behind_fence = crate::mcp::fenced_paths::fenced(caller);
         match tokio::task::spawn_blocking(move || {
             let _fenced = _fenced;
-            decoded.run(&projects, &threads)
+            decoded.run_for(&projects, &threads, behind_fence.as_ref())
         })
         .await
         {

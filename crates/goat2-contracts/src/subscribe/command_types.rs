@@ -143,6 +143,49 @@ pub struct StorageCompaction {
     pub loose_bytes_removed: u64,
     /// Size of the compacted threads' packs afterwards.
     pub pack_bytes: u64,
+    /// Only for a request with "buildOutputs": what that pass did; the thread totals stay 0.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "BuildOutputCleanup")]
+    pub build_outputs: Option<Box<BuildOutputCleanup>>,
+}
+
+/// Most rows [BuildOutputCleanup] names.
+pub const BUILD_OUTPUT_ROWS_MAX: usize = 200;
+
+/// One pass over the debug output build tools made in this host's idle worktrees.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildOutputCleanup {
+    /// Outputs the pass removed, or would remove in a dry run.
+    pub removed: u64,
+    /// Bytes that freed, or would free: files a compiler cache or another folder also has do not count.
+    pub bytes_freed: u64,
+    /// Outputs that stayed.
+    pub kept: u64,
+    /// Outputs due that the pass had no time for.
+    pub remaining: u64,
+    /// The largest first.
+    pub rows: Vec<BuildOutputRow>,
+    /// There were more outputs than rows.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildOutputRow {
+    pub path: String,
+    /// Removed, or to be removed in a dry run.
+    pub removed: bool,
+    /// Null when it was not measured in time.
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<u64>")]
+    pub bytes: Option<u64>,
+    pub reason: String,
 }
 
 /// Result of `handoff_take_over` once active agent control on the thread has yielded to the person.
@@ -339,6 +382,105 @@ pub struct PullRequestWorkflowRuns {
     #[schemars(with = "Vec<DispatchWorkflow>")]
     #[ts(optional)]
     pub workflows: Option<Vec<DispatchWorkflow>>,
+    /// The build artifacts of the pull request's runs, when the read asked for them.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<PullRequestArtifact>")]
+    #[ts(optional)]
+    pub artifacts: Option<Vec<PullRequestArtifact>>,
+    /// The contents of the one artifact the read named.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "PullRequestArtifactView")]
+    #[ts(optional)]
+    pub artifact: Option<Box<PullRequestArtifactView>>,
+}
+
+/// Which build artifacts a `pull_request_workflow_runs` read is about: all of the pull request's
+/// (empty), one archive's contents (`artifactId`), or one text file in it (`entry` as well).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestArtifactQuery {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "u64", range(min = 1))]
+    #[ts(optional, type = "number")]
+    pub artifact_id: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String", length(min = 1, max = 1024))]
+    #[ts(optional)]
+    pub entry: Option<String>,
+}
+
+impl PullRequestArtifactQuery {
+    pub fn is_valid(&self) -> bool {
+        self.artifact_id
+            .is_none_or(|id| (1..=crate::limits::MAX_SAFE_WIRE_INTEGER).contains(&id))
+            && self
+                .entry
+                .as_ref()
+                .is_none_or(|entry| self.artifact_id.is_some() && (1..=1024).contains(&entry.len()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestArtifact {
+    #[ts(type = "number")]
+    pub id: u64,
+    #[ts(type = "number")]
+    pub run_id: u64,
+    pub name: String,
+    /// The size of the archive.
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    pub expired: bool,
+    pub created_at: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestArtifactEntry {
+    pub path: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    pub is_directory: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestArtifactText {
+    pub path: String,
+    /// With known secret patterns masked.
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestArtifactView {
+    pub artifact: PullRequestArtifact,
+    pub entries: Vec<PullRequestArtifactEntry>,
+    /// All entries of the archive, also those `entries` leaves out.
+    pub entry_count: u32,
+    pub truncated: bool,
+    pub text: Option<PullRequestArtifactText>,
+    /// Why the archive or the named entry is not shown.
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]

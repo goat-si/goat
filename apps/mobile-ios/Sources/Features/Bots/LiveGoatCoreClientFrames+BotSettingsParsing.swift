@@ -245,7 +245,7 @@ extension LiveGoatCoreClientBotSettingsStore {
         return HostNotificationSettings(
             quietHours: quietHours,
             turnCompleteMode: (obj["turnCompleteMode"] as? String).flatMap(TurnCompleteNotificationMode.init(rawValue:)) ?? .unfocused,
-            phoneOnlyWhenAway: (obj["phoneOnlyWhenAway"] as? Bool) ?? true,
+            phoneOnlyWhenAway: (obj["phoneOnlyWhenAway"] as? Bool) ?? false,
             awayAfterSecs: (obj["awayAfterSecs"] as? Int) ?? 60,
             heldEscalationSecs: (obj["heldEscalationSecs"] as? Int) ?? 30,
             muteExemptNeedsYou: (obj["muteExemptNeedsYou"] as? Bool) ?? true,

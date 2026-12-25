@@ -541,6 +541,24 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::Goat1ImportReport")]
             pub goat1_import: Option<Box<crate::Goat1ImportReport>>,
+            /// Result of `list_codex_threads`. Absent-only.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::CodexCatalog")]
+            pub codex_catalog: Option<Box<crate::CodexCatalog>>,
+            /// Result of `import_codex_threads`. Absent-only.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::CodexImportReport")]
+            pub codex_import: Option<Box<crate::CodexImportReport>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
@@ -828,6 +846,16 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::ProviderAccounts")]
             pub provider_accounts: Option<Box<crate::ProviderAccounts>>,
+            /// set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault
+            /// fence is on. A sentence for the person. Absent when everything counts.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "String")]
+            pub provider_notice: Option<String>,
             /// Result of `delete_finished_threads`.
             #[serde(
                 default,
@@ -855,6 +883,15 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::CloudAgentResult")]
             pub cloud_agent: Option<Box<crate::CloudAgentResult>>,
+            /// Result of `mark_group_read`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::GroupReadResult")]
+            pub group_read: Option<Box<crate::GroupReadResult>>,
             /// Result of mark_read_many.
             #[serde(
                 default,

@@ -439,6 +439,18 @@ impl MegazordInner {
         })
     }
 
+    /// Sends in flight on the older socket go again. One that was still attached costs them no attempt.
+    fn reconcile_outbox(&self, environment_id: &str, outcome: &FfiRpcAttachOutcome, now_ms: u64) {
+        let (env, epoch) = (environment_id.to_owned(), outcome.attachment_epoch);
+        if outcome.previous_socket.is_some() {
+            let _ = self.composer_outbox.on_socket_swapped(env, epoch, now_ms);
+        } else {
+            let _ = self
+                .composer_outbox
+                .on_socket_reconnected(env, epoch, now_ms);
+        }
+    }
+
     pub(crate) fn attach_socket_prepare<F>(
         &self,
         environment_id: &str,
@@ -462,11 +474,7 @@ impl MegazordInner {
                 subsystem: "rpc".into(),
                 reason: e.to_string(),
             })?;
-        let _ = self.composer_outbox.on_socket_reconnected(
-            environment_id.to_owned(),
-            outcome.attachment_epoch,
-            now_ms,
-        );
+        self.reconcile_outbox(environment_id, &outcome, now_ms);
         let managed_info = build_managed_info(outcome.attachment_epoch);
         let wake = {
             let mut guard = self.lock_runtime()?;
@@ -507,11 +515,7 @@ impl MegazordInner {
                 subsystem: "rpc".into(),
                 reason: e.to_string(),
             })?;
-        let _ = self.composer_outbox.on_socket_reconnected(
-            environment_id.to_owned(),
-            outcome.attachment_epoch,
-            now_ms,
-        );
+        self.reconcile_outbox(environment_id, &outcome, now_ms);
         let wake = {
             let mut guard = self.lock_runtime()?;
             guard.record_active_attachment(
@@ -777,6 +781,10 @@ impl MegazordInner {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "outbox_swap_tests.rs"]
+mod outbox_swap_tests;
 
 #[cfg(test)]
 #[path = "revocation_tests.rs"]

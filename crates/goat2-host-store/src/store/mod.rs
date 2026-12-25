@@ -38,12 +38,15 @@ pub use goat2_thread_store::CardStatusCounts;
 #[cfg(any(test, feature = "test-support"))]
 pub use goat2_thread_store::Faults as StoreFaults;
 pub use goat2_thread_store::FlushWaker as StoreFlushWaker;
+/// Exact thread counts per group (lane A `Store::rollups`).
+pub use goat2_thread_store::rollups::{ReadState, RollupIndex, RollupRows, is_news};
 /// Removing a connector's data from a thread (lane A `Store::purge_connector_data`).
 pub use goat2_thread_store::{
     Asked, ConnectorPurge, ConnectorPurgeReport, read_copied_log, sqlite_space,
 };
 /// Cold storage of idle threads (lane A `Store::compact_cold_thread`).
 pub use goat2_thread_store::{ColdPolicy, ColdReport};
+pub use goat2_thread_store::{FirstCards, GroupCards, Rollups};
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
 use goat2_thread_store::{Store, StoreOptions};
 
@@ -262,6 +265,11 @@ pub trait ThreadStore: Send + Sync + 'static {
         &self,
         after: Option<&CardCursor>,
     ) -> (CardsAfter, std::sync::mpsc::Receiver<StoreCardUpdate>);
+    /// Exact thread counts per group, and the first cards, pages and group reads that need no walk over the cards
+    /// (lane A `Store::rollups`). None: this store keeps none, and the host serves no zero-idle first answer.
+    fn rollups(&self) -> Option<goat2_thread_store::Rollups<'_>> {
+        None
+    }
     fn delete(&self, id: &ThreadId) -> StoreResult<()>;
     /// [Self::delete], also answering the `cardSeq` of the card removal when the thread left
     /// the index (an error reported after that included). Stores that cannot tell answer `None`.

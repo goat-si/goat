@@ -84,6 +84,10 @@ impl SlotGovernor {
         self.direct_slot.is_some()
     }
 
+    pub(crate) fn has_racer_slot(&self) -> bool {
+        self.racer_slot.is_some()
+    }
+
     pub(crate) fn holds_slot(&self, environment_id: &str) -> bool {
         self.home_slot
             .as_ref()

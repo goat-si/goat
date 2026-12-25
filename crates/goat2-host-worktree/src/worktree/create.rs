@@ -16,12 +16,14 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
 use super::attach::outside_managed_note;
+use super::blocking::Hold;
 use super::directory::{
     WorktreesDirectoryStatus, cache_scratch_root, ensure_unindexed, is_managed_worktree_path,
     managed_worktrees_directories, resolve_available_worktrees_directory,
@@ -31,7 +33,7 @@ use super::git::{
     Git, GitCommandError, GitFailureReason, GitOptions, LineSink, NON_INTERACTIVE_ENV,
     WORKTREE_ADD_STALL, WORKTREE_BASE_FETCH_STALL,
 };
-use super::include::{IncludeReport, copy_worktree_include};
+use super::include::{IncludeReport, copy_worktree_include_holding};
 use super::list::{WorktreeRecord, list_worktrees};
 use super::names::{
     available_worktree_path, generated_worktree_name, is_same_worktree_path, refuse_option_like_ref,
@@ -275,18 +277,24 @@ fn real(path: &Path) -> PathBuf {
 }
 
 /// Releases GOAT's creation lock if the creation is dropped (cancelled) before it hands the
-/// worktree to its caller (v1's interruption-safe `release`, `GitVcsDriverCore.ts:3969-3980,4142-4188`).
+/// worktree to its caller, once the last bulk step that still writes there has ended (v1's interruption-safe `release`, `GitVcsDriverCore.ts:3969-3980,4142-4188`).
 struct LockGuard {
     git: Git,
     cwd: PathBuf,
     path: PathBuf,
     reason: String,
-    armed: bool,
+    armed: AtomicBool,
+}
+
+impl LockGuard {
+    fn disarm(&self) {
+        self.armed.store(false, Ordering::Release);
+    }
 }
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        if !self.armed {
+        if !*self.armed.get_mut() {
             return;
         }
         ACTIVE_LOCKS
@@ -553,7 +561,7 @@ pub async fn create_worktree_cancellable(
 
     // GOAT's creation lock stays releasable until the worktree is handed to the caller: a
     // cancellation anywhere before `Ok` (submodules, config writes) unlocks it.
-    let mut guard: Option<LockGuard> = None;
+    let mut guard: Option<Arc<LockGuard>> = None;
     if existing != Some(ExistingBranch::Reused) {
         let pinned_hooks_dir = verify_post_checkout_hook_before_add(git, input).await?;
         let help = git
@@ -636,13 +644,13 @@ pub async fn create_worktree_cancellable(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(lock_reason.clone());
-        let mut lock_guard = LockGuard {
+        let lock_guard = Arc::new(LockGuard {
             git: git.clone(),
             cwd: cwd.to_path_buf(),
             path: path.clone(),
             reason: lock_reason.clone(),
-            armed: true,
-        };
+            armed: AtomicBool::new(true),
+        });
         created.lock_reason = Some(lock_reason.clone());
         let added = async {
             // One admin change at a time per repository (admin.rs); a transient race with a git
@@ -697,11 +705,12 @@ pub async fn create_worktree_cancellable(
                     git,
                     plan,
                     &path,
-                    &super::cow_seed::OsCowCloner,
+                    std::sync::Arc::new(super::cow_seed::OsCowCloner),
                     super::cow_seed::CowFallbackCheckoutConfig {
                         workers: &workers,
                         env: &env,
                         on_line: Some(log),
+                        hold: Some(lock_guard.clone()),
                     },
                 )
                 .await?;
@@ -772,7 +781,7 @@ pub async fn create_worktree_cancellable(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&lock_reason);
-            lock_guard.armed = false;
+            lock_guard.disarm();
             if error.detail.contains("already exists") && error.detail.contains("branch") {
                 error.reason = GitFailureReason::BranchAlreadyExists;
             }
@@ -803,7 +812,7 @@ pub async fn create_worktree_cancellable(
             Ok(oid) => created.carry_snapshot_oid = Some(oid),
             Err(mut error) => {
                 error.reason = GitFailureReason::Carry;
-                if let Some(g) = guard.as_mut() {
+                if let Some(g) = &guard {
                     unlock_if_ours(git, cwd, &path, &g.reason).await;
                 }
                 let retained = super::remove::remove_worktree(git, cwd, &path, true)
@@ -816,12 +825,12 @@ pub async fn create_worktree_cancellable(
                         error.detail,
                         path.display()
                     );
-                } else if let Some(g) = guard.as_mut() {
+                } else if let Some(g) = &guard {
                     ACTIVE_LOCKS
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .remove(&g.reason);
-                    g.armed = false;
+                    g.disarm();
                 }
                 return Err(error);
             }
@@ -874,7 +883,8 @@ pub async fn create_worktree_cancellable(
             }
             created.symlinks = Some(report);
         }
-        match copy_worktree_include(git, cwd, &path).await {
+        let hold = guard.clone().map(|lock| lock as Hold);
+        match copy_worktree_include_holding(git, cwd, &path, hold).await {
             Ok(Some(report)) => {
                 if !report.copied.is_empty() {
                     log(&format!(
@@ -934,8 +944,8 @@ pub async fn create_worktree_cancellable(
             }
         }
     }
-    if let Some(g) = guard.as_mut() {
-        g.armed = false;
+    if let Some(g) = &guard {
+        g.disarm();
     }
     Ok(created)
 }

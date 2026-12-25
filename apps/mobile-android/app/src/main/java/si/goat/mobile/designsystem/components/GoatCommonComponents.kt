@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -52,6 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -69,7 +71,7 @@ import si.goat.mobile.designsystem.theme.iconMuted
  * Android deviations: a focus-ink border while focused, the whole pill focusing the editor on tap,
  * [ImeAction.Search] clearing focus on submit, a 48dp ripple clear button,
  * and exposes [placeholder] as `contentDescription` on the text field node while keeping outer
- * padding with the caller.
+ * padding with the caller. [onSubmit] also runs when the keyboard's search key is pressed.
  */
 @Composable
 fun GoatSearchField(
@@ -78,6 +80,7 @@ fun GoatSearchField(
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     autoFocus: Boolean = false,
+    onSubmit: () -> Unit = {},
 ) {
     val colors = GoatTheme.colors
     val focusManager = LocalFocusManager.current
@@ -100,7 +103,7 @@ fun GoatSearchField(
         cursorBrush = SolidColor(colors.focus),
         // Search terms are names and paths: no autocorrect (RN WorkspaceSearchField.tsx:56-57).
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
-        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); onSubmit() }),
         interactionSource = interactionSource,
         modifier = modifier
             .fillMaxWidth()
@@ -138,11 +141,12 @@ fun GoatSearchField(
                     innerTextField()
                 }
                 if (query.isNotEmpty()) {
+                    val clearSearch = stringResource(R.string.fleet_clear)
                     Box(
                         modifier = Modifier
                             .size(GoatLayout.MinTouchTarget)
                             .clip(CircleShape)
-                            .semantics { contentDescription = "Clear search" }
+                            .semantics { contentDescription = clearSearch }
                             .clickable(role = Role.Button, onClick = { onQueryChange("") }),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -365,11 +369,12 @@ fun GoatFeedbackBanner(
             }
         }
         if (onDismiss != null) {
+            val dismiss = stringResource(R.string.action_dismiss)
             Box(
                 modifier = Modifier
                     .size(GoatLayout.MinTouchTarget)
                     .clip(CircleShape)
-                    .semantics { contentDescription = "Dismiss" }
+                    .semantics { contentDescription = dismiss }
                     .clickable(
                         role = Role.Button,
                         onClick = onDismiss,

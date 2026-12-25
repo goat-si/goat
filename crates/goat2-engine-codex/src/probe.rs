@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::time::{Instant, timeout_at};
 
+use crate::engine::fence::{self, Purpose};
 use crate::engine::{
     CodexEngineOptions, base_launch, instance_layout, instance_options, materialize,
 };
@@ -109,17 +110,17 @@ pub(crate) fn parse_skills_list(
 
 /// Read workspace skills from the instance's own app-server without sending a prompt.
 pub async fn probe_workspace(
-    options: &CodexEngineOptions,
+    own: &CodexEngineOptions,
     target: &ProviderTarget,
     cwd: &str,
 ) -> Result<goat2_engine_api::WorkspaceProbeResult, goat2_engine_api::EngineError> {
     use goat2_engine_api::EngineError;
-    let layout = instance_layout(options, Some(target));
+    let layout = instance_layout(own, Some(target));
     if let Some(layout) = layout.as_ref() {
         materialize(layout)
             .map_err(|_| EngineError::Unavailable("Could not prepare provider home.".into()))?;
     }
-    let options = instance_options(options, target.launch.as_ref());
+    let options = instance_options(own, target.launch.as_ref());
     let redactor = Redactor::for_layout(layout.as_ref());
     let mut launch = base_launch(
         &options,
@@ -128,13 +129,15 @@ pub async fn probe_workspace(
         layout.as_ref(),
     );
     launch.kill_grace = FORCE_KILL_AFTER;
+    fence::set(&mut launch, own, Some(target), Purpose::Helper)
+        .map_err(|reason| EngineError::Unavailable(redactor.diagnostic(&reason)))?;
     let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
     let deadline = Instant::now() + PROBE_TIMEOUT;
     let answer = loop {
         let Some(candidate) = attempts.next() else {
             unreachable!("first attempt always exists")
         };
-        let mut child = match ChildProcess::spawn(&candidate) {
+        let mut child = match ChildProcess::start(&candidate).await {
             Ok(child) => child,
             Err(_) => {
                 attempts.failed("could not start");
@@ -317,15 +320,15 @@ pub async fn probe_instance_full_route(
 
 /// [probe_instance_full_route] with an explicit budget (tests).
 pub async fn probe_instance_full_route_with(
-    options: &CodexEngineOptions,
+    own: &CodexEngineOptions,
     target: &ProviderTarget,
     budget: Duration,
 ) -> (ProbeOutcome, Option<String>) {
     let mut route = None;
     // The shared home comes from the factory's own settings: an instance's environment
     // cannot move it.
-    let layout = instance_layout(options, Some(target));
-    let options = instance_options(options, target.launch.as_ref());
+    let layout = instance_layout(own, Some(target));
+    let options = instance_options(own, target.launch.as_ref());
     let hint = match &layout {
         Some(HomeLayout::AuthOverlay { .. }) => LoginHint::Instance,
         Some(HomeLayout::Direct { .. }) => {
@@ -354,7 +357,7 @@ pub async fn probe_instance_full_route_with(
         Ok(_) => {
             probe_layout_full(
                 &options,
-                Some(&target.instance_id),
+                Some((own, target)),
                 layout.as_ref(),
                 hint,
                 budget,
@@ -436,7 +439,7 @@ fn without_private_home(mut result: ProviderProbeResult, redact: &Redactor) -> P
 
 async fn probe_layout_full(
     options: &CodexEngineOptions,
-    instance_id: Option<&ProviderInstanceId>,
+    whose: Option<(&CodexEngineOptions, &ProviderTarget)>,
     layout: Option<&HomeLayout>,
     login_hint: LoginHint,
     budget: Duration,
@@ -447,7 +450,7 @@ async fn probe_layout_full(
     let program = options.program.clone();
     let mut binary_path = resolve_binary(&program, options);
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
-    let volume_key = instance_id.map_or("codex", |id| id.as_str());
+    let volume_key = whose.map_or("codex", |(_, target)| target.instance_id.as_str());
     if let Some(issue) = crate::state_volume::preflight_codex_state_volume(options, layout).await {
         crate::state_volume::record_volume_issue(volume_key, &issue);
         return ProbeOutcome {
@@ -467,12 +470,21 @@ async fn probe_layout_full(
     let spawned_at_ms = now_ms();
     let mut launch = base_launch(options, &program, cwd.clone(), layout);
     launch.kill_grace = FORCE_KILL_AFTER;
+    let (own, target) = whose.map_or((options, None), |(own, target)| (own, Some(target)));
+    if let Err(reason) = fence::set(&mut launch, own, target, Purpose::Helper) {
+        let version =
+            failure_after_version(options, &program, &cwd, checked_at, binary_path, reason);
+        return ProbeOutcome {
+            probe: version.await,
+            usage: ProbeUsageUpdate::Unchanged,
+        };
+    }
     let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
     let (outcome, stderr_brief) = loop {
         let Some(candidate) = attempts.next() else {
             unreachable!("first attempt always exists")
         };
-        let mut child = match ChildProcess::spawn(&candidate) {
+        let mut child = match ChildProcess::start(&candidate).await {
             Err(_) if attempts.has_more() => {
                 attempts.failed("could not start");
                 continue;
@@ -612,7 +624,11 @@ async fn probe_layout_full(
             if routes_away_from_openai(snapshot.effective_base_url.as_deref()) {
                 route.clone_from(&snapshot.effective_base_url);
             }
-            let usage = usage_from_snapshot(instance_id, &mut snapshot, &checked_at);
+            let usage = usage_from_snapshot(
+                whose.map(|(_, target)| &target.instance_id),
+                &mut snapshot,
+                &checked_at,
+            );
             let probe = from_snapshot(
                 snapshot,
                 login_hint,

@@ -9,8 +9,8 @@
   "handoff.action.stopping": "Deteniendo...",
   "handoff.action.takeOver": "Asumir control",
   "handoff.action.takingOver": "Asumiendo control…",
-  "handoff.create": "Crear worktree",
-  "handoff.createForThread": "Crear un worktree para este hilo",
+  "handoff.create": "Crear árbol de trabajo",
+  "handoff.createForThread": "Crear un árbol de trabajo para este hilo",
   "handoff.creating": "Creando…",
   "handoff.desktopAccess": "Acceso al escritorio: {purpose}",
   "handoff.error.takeOver": "No se pudo asumir el destino del traspaso.",
@@ -41,6 +41,6 @@
   "handoff.status.opened": "En curso",
   "handoff.status.pending": "Pendiente",
   "handoff.status.withdrawn": "Retirada",
-  "handoff.worktreeCreated": "Worktree creado.",
-  "handoff.worktreeFailed": "No se pudo crear el worktree."
+  "handoff.worktreeCreated": "Árbol de trabajo creado.",
+  "handoff.worktreeFailed": "No se pudo crear el árbol de trabajo."
 }

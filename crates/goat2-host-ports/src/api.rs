@@ -195,6 +195,16 @@ pub trait WsHost: Send + Sync + 'static {
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Removes the debug output build tools made in this host's idle worktrees, or says what would go.
+    async fn clean_build_outputs(
+        &self,
+        _dry_run: bool,
+    ) -> Result<goat2_contracts::BuildOutputCleanup, CommandError> {
+        Err(command_error(
+            Reason::NotAvailable,
+            "this host has no worktrees",
+        ))
+    }
     /// B-08: the data directory whose `bot-api.json` holds this host's bot API keys; None = this
     /// host serves no `bot_api` frames.
     fn bot_api_data_dir(&self) -> Option<std::path::PathBuf> {
@@ -1481,6 +1491,10 @@ pub trait McpHost: Send + Sync + 'static {
     }
     /// Whether the calling thread is currently in read-only Plan mode.
     async fn caller_in_plan_mode(&self, _caller: &Caller) -> bool {
+        false
+    }
+    /// Whether this thread runs behind the Vault fence, or will when it starts.
+    async fn thread_runs_fenced(&self, _thread: &str) -> bool {
         false
     }
     /// The Pool brain fence of one non-read call (`GOAT2_POOL=1`): the MCP router asks it for every

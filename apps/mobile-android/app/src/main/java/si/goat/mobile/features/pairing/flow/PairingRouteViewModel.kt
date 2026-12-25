@@ -24,6 +24,7 @@ import si.goat.mobile.features.pairing.pairing.PenMachine
 import si.goat.mobile.features.pairing.pairing.PenPairingOutcome
 import si.goat.mobile.features.pairing.pairing.PenPairingRequest
 import si.goat.mobile.features.pairing.pairing.PenPairingView
+import si.goat.mobile.features.pairing.pairing.SavedEnvironment
 
 /** RN `readClipboardTextSafely` result (usePairingLifecycleGuards.ts). */
 sealed interface ClipboardRead {
@@ -60,6 +61,9 @@ class PairingRouteViewModel(
 
     private var params = params
     private var openedIntent: ConnectHubIntent? = null
+
+    /** The computer that "Change machine" replaces, chosen with [openedIntent]: once paired, the new computer is the one in use. */
+    private var replaceTarget: SavedEnvironment? = null
     private var connections = PairingConnectionsSnapshot(loaded = false)
     private var hubAttempt = 0
     private var submitting = false
@@ -106,6 +110,7 @@ class PairingRouteViewModel(
             penFlow.invalidate()
             submitting = false
             openedIntent = null
+            replaceTarget = null
             scope.launch { cancelRunningPen() }
             resetForRoute()
             onConnections(connections)
@@ -127,7 +132,10 @@ class PairingRouteViewModel(
         connections = snapshot
         val resolved = resolveConnectHubIntent(params.intent, params.routeFor, snapshot.environments.size)
         // Fixed once the saved environments are known (lines 96-104).
-        if (snapshot.loaded && openedIntent == null) openedIntent = resolved
+        if (snapshot.loaded && openedIntent == null) {
+            openedIntent = resolved
+            replaceTarget = if (resolved == ConnectHubIntent.CHANGE_HUB) replaceTargetIn(snapshot) else null
+        }
         val intent = openedIntent ?: resolved
         _state.update {
             it.copy(
@@ -143,6 +151,12 @@ class PairingRouteViewModel(
         }
         decideFirstConnection()
         maybeAutoConnect()
+    }
+
+    /** The computer the page was opened for, else the one in use. An id that is not saved here names nothing to remove. */
+    private fun replaceTargetIn(snapshot: PairingConnectionsSnapshot): SavedEnvironment? {
+        val id = params.replaceEnvironmentId ?: selectHubEnvironmentId(snapshot.environments, snapshot.storedHubId)
+        return snapshot.environments.firstOrNull { it.environmentId == id }
     }
 
     /** Once for the page: the face of a first connection stays while the machine it greets is being paired. */
@@ -417,8 +431,7 @@ class PairingRouteViewModel(
     private suspend fun completeHubPairing(pairedId: String, isCurrent: () -> Boolean): Boolean {
         if (!isCurrent()) return false
         val intent = _state.value.intent
-        val replaceId = params.replaceEnvironmentId ?: selectHubEnvironmentId(connections.environments, connections.storedHubId)
-        val replacedLabel = connections.environments.firstOrNull { it.environmentId == replaceId }?.label ?: replaceId.orEmpty()
+        val replaced = replaceTarget
         // RN `remember` rejects when the hub could not be saved; nothing is replaced then (penHubPairing.ts:56-60).
         when (val saved = host.rememberHub(intent, pairedId)) {
             CoreActionResult.Accepted -> Unit
@@ -427,14 +440,16 @@ class PairingRouteViewModel(
             is CoreActionResult.QueuedOffline -> throw IllegalStateException(saved.message)
         }
         if (!isCurrent()) return false
-        if (intent != ConnectHubIntent.CHANGE_HUB || replaceId == null || replaceId == pairedId) return true
+        if (intent != ConnectHubIntent.CHANGE_HUB || replaced == null || replaced.environmentId == pairedId) return true
+        if (connections.environments.none { it.environmentId == replaced.environmentId }) return true
+        val replacedLabel = replaced.label.ifBlank { replaced.environmentId }
         val removalFailed = try {
-            val notice = host.hubDependentsNotice(replaceId, replacedLabel)
-            val confirmed = notice == null || askRemoval(replacedLabel, notice)
+            // Its drafts, unsent messages and tasks go with it, so only the person can decide, also when no other computer depends on it.
+            val confirmed = askRemoval(replacedLabel, host.hubDependentsNotice(replaced.environmentId, replacedLabel))
             if (!confirmed || !isCurrent()) {
                 false
             } else {
-                host.removeEnvironment(replaceId) !is CoreActionResult.Accepted
+                host.removeEnvironment(replaced.environmentId) !is CoreActionResult.Accepted
             }
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
@@ -442,12 +457,12 @@ class PairingRouteViewModel(
         }
         if (!isCurrent()) return false
         if (!removalFailed) return true
-        _state.update { it.copy(completionError = "Connected to the new hub, but couldn't remove $replacedLabel. Remove it from Environments.") }
+        _state.update { it.copy(completionError = "Connected to the new computer, but couldn't remove $replacedLabel. Remove it from Environments.") }
         emit(PairingEffect.Haptic(success = false))
         return false
     }
 
-    private suspend fun askRemoval(label: String, notice: String): Boolean {
+    private suspend fun askRemoval(label: String, notice: String?): Boolean {
         val answer = CompletableDeferred<Boolean>()
         pendingRemoval = answer
         _state.update { it.copy(dialog = PairingDialog.RemoveOldHub(label, notice)) }

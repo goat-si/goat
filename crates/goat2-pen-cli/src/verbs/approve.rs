@@ -1,6 +1,6 @@
 //! `approve`, ported from pen/internal/cli/account.go.
 use super::Invocation;
-use super::common::{Flags, open_state, sanitize, short};
+use super::common::{Flags, open_state, sanitize, short, shown_email};
 use super::revoke::{call, fingerprint_of, str_of};
 use chrono::{Local, TimeZone};
 use goat2_pen_store::Home;
@@ -53,7 +53,7 @@ fn print_pending(out: &mut dyn Write, p: &Value) {
         str_of(p, "id"),
         sanitize(str_of(p, "name")),
         short(str_of(p, "nodeId")),
-        sanitize(str_of(p, "email")),
+        shown_email(str_of(p, "email")),
         time,
         str_of(p, "fingerprint")
     );
@@ -145,7 +145,7 @@ fn execute(
         "approved {} ({}, {}), fingerprint {}; told:",
         str_of(m, "name"),
         short(str_of(m, "nodeId")),
-        sanitize(str_of(m, "email")),
+        shown_email(str_of(m, "email")),
         fingerprint_of(str_of(m, "noisePub"))
     );
     let results: &[Value] = v["results"].as_array().map_or(&[], Vec::as_slice);
@@ -167,6 +167,22 @@ fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `printable_test.go`: an account may share no email, and the output says so.
+    #[test]
+    fn a_request_without_an_email_says_so() {
+        let mut out = Vec::new();
+        print_pending(
+            &mut out,
+            &json!({"id":"1234","name":"n","nodeId":"abcdefgh","email":""}),
+        );
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("signed in as an account without an email at "),
+            "{out}"
+        );
+    }
+
     #[test]
     fn fingerprints_normalize_as_go() {
         assert_eq!(norm(" ab cd	"), "ABCD");

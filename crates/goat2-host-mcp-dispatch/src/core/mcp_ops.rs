@@ -363,7 +363,8 @@ impl McpHost for McpSurface {
         caller: &Caller,
         args: crate::api::TerminalListArgs,
     ) -> SurfaceResult {
-        super::mcp_terminal::list(self, caller, args).await
+        let listed = super::mcp_terminal::list(self, caller, args).await;
+        super::mcp_terminal_activity::add(self, caller, listed).await
     }
 
     async fn terminal_read(
@@ -671,6 +672,10 @@ impl McpHost for McpSurface {
 
     async fn caller_in_plan_mode(&self, caller: &Caller) -> bool {
         self.is_caller_in_plan_mode(caller)
+    }
+
+    async fn thread_runs_fenced(&self, thread: &str) -> bool {
+        Host::thread_runs_fenced(self, &ThreadId::new(thread)).await
     }
 
     async fn brain_fence(&self, caller: &Caller, _path: &str) -> Result<(), SurfaceResult> {

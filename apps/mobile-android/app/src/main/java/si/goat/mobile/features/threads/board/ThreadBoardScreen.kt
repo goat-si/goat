@@ -64,6 +64,7 @@ import si.goat.mobile.R
 import si.goat.mobile.features.liveview.overlay.resolve
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatFilterPill
+import si.goat.mobile.designsystem.components.GoatSheetBack
 import si.goat.mobile.designsystem.components.rememberSystemReduceMotionEnabled
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -109,42 +110,44 @@ fun ThreadBoardSheet(
         // RN MobileBoardHost.tsx:94-97 (U7-06): Back clears an active event jump/highlight before closing.
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
-        BackHandler(enabled = true) {
-            if (!viewModel.handleBack()) {
-                dismissScope.launch {
-                    try {
-                        sheetState.hide()
-                    } finally {
-                        dismissSheet()
+        GoatSheetBack {
+            BackHandler(enabled = true) {
+                if (!viewModel.handleBack()) {
+                    dismissScope.launch {
+                        try {
+                            sheetState.hide()
+                        } finally {
+                            dismissSheet()
+                        }
                     }
                 }
             }
-        }
-        // P0-10: Apply imePadding() OUTSIDE BoxWithConstraints so the keyboard lifts the sheet
-        // instead of subtracting IME height from a fixed inner Column height and crushing QuickSteer.
-        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        BoxWithConstraints(Modifier.fillMaxWidth().imePadding()) {
-            val wide = maxWidth >= GoatTokens.MediumBreakpoint + 100.dp
-            val sheetHeight = resolveThreadBoardSheetHeight(
-                availableHeight = maxHeight,
-                wide = wide,
-                imeVisible = imeVisible || planEditor != null,
-            )
-            planEditor?.let { editor ->
-                ThreadBoardPlanEditorBody(editor, onClose = viewModel::closePlanEditor, modifier = Modifier.height(sheetHeight))
-                return@BoxWithConstraints
-            }
-            Column(Modifier.fillMaxWidth().height(sheetHeight)) {
-                BoardHeader(state, onEditPlan = viewModel::openPlanEditor, onDismiss = dismissSheet)
-                ThreadBoardBody(
-                    viewModel = viewModel,
-                    onOpenEvent = onOpenEvent,
+            // P0-10: Apply imePadding() OUTSIDE BoxWithConstraints so the keyboard lifts the sheet
+            // instead of subtracting IME height from a fixed inner Column height and crushing QuickSteer.
+            val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            BoxWithConstraints(Modifier.fillMaxWidth().imePadding()) {
+                val wide = maxWidth >= GoatTokens.MediumBreakpoint + 100.dp
+                val sheetHeight = resolveThreadBoardSheetHeight(
+                    availableHeight = maxHeight,
                     wide = wide,
-                    modifier = Modifier.weight(1f),
-                    onDismiss = dismissSheet,
-                    rescueClient = rescueClient,
-                    onOpenThread = onOpenThread,
+                    imeVisible = imeVisible || planEditor != null,
                 )
+                planEditor?.let { editor ->
+                    ThreadBoardPlanEditorBody(editor, onClose = viewModel::closePlanEditor, modifier = Modifier.height(sheetHeight))
+                    return@BoxWithConstraints
+                }
+                Column(Modifier.fillMaxWidth().height(sheetHeight)) {
+                    BoardHeader(state, onEditPlan = viewModel::openPlanEditor, onDismiss = dismissSheet)
+                    ThreadBoardBody(
+                        viewModel = viewModel,
+                        onOpenEvent = onOpenEvent,
+                        wide = wide,
+                        modifier = Modifier.weight(1f),
+                        onDismiss = dismissSheet,
+                        rescueClient = rescueClient,
+                        onOpenThread = onOpenThread,
+                    )
+                }
             }
         }
     }

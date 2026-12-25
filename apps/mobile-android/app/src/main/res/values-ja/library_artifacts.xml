@@ -50,10 +50,10 @@
     <string name="library_rn_732335dfdf7e7ef7" formatted="false">マシンが接続されていません。</string>
     <string name="library_rn_7f99aaba0befc867" formatted="false">マシン</string>
     <string name="library_rn_daf2d32015369cd8" formatted="false">自分</string>
-    <string name="library_rn_32f5b805bc37a878" formatted="false">{machine} の ~/.goat2/memory に保存されたメモリがここに表示されます。</string>
+    <string name="library_rn_32f5b805bc37a878" formatted="false">{machine} の {path} に保存されたメモリがここに表示されます。</string>
     <string name="library_rn_2f890e1e55af5ae5" formatted="false">メモリ</string>
     <string name="library_rn_830837a9da9b58cb" formatted="false">メモリファイルが見つかりませんでした。</string>
-    <string name="library_rn_f938f53ce737dbd1" formatted="false">このマシンが再接続されると ~/.goat2/memory のメモリファイルを利用できます。</string>
+    <string name="library_rn_f938f53ce737dbd1" formatted="false">このマシンが再接続されると {path} のメモリファイルを利用できます。</string>
     <string name="library_rn_d1c7b6e7d2c93bbb" formatted="false">メモリは{machine}で管理されています</string>
     <string name="library_rn_a5d6d6aff21f8d40" formatted="false">このマシンではメモリを利用できません。</string>
     <string name="library_rn_b5efd270578af6bd" formatted="false">メモリはあなたのマシンに保存されます</string>

@@ -1,14 +1,14 @@
 {
   "genui.actionSent": "Aktion gesendet",
   "genui.collapse": "Einklappen",
-  "genui.commandProposalPrefix": "Vorgeschlagener Befehl (vor Ausfuehrung pruefen):",
+  "genui.commandProposalPrefix": "Vorgeschlagener Befehl (vor Ausführung prüfen):",
   "genui.copied": "Kopiert",
   "genui.copy": "Kopieren",
   "genui.dismiss": "Ausblenden",
   "genui.dismissed": "Interaktive Karte ausgeblendet",
   "genui.expand": "Ausklappen",
-  "genui.openFileUnavailable": "Dateivorschau in diesem Kontext nicht verfuegbar",
-  "genui.reset": "Zurueckgesetzt",
+  "genui.openFileUnavailable": "Dateivorschau in diesem Kontext nicht verfügbar",
+  "genui.reset": "Zurückgesetzt",
   "genui.restore": "Karte anzeigen",
   "genui.streaming": "Interaktive Karte wird gerendert..."
 }

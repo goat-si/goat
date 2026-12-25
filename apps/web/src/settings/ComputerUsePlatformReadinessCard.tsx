@@ -12,7 +12,7 @@ import {
   type ComputerUsePlatformKind,
 } from "../host/computerUseViewModel.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import type { GuidePane } from "./PermissionsPage.tsx";
 import type { DriverInstallPhase } from "./useComputerUseDriverInstall.ts";
@@ -145,6 +145,8 @@ export function ComputerUsePlatformReadinessCard({
   driverInstall,
 }: ComputerUsePlatformReadinessCardProps) {
   const t = useWebT();
+  // The texts below take the language as an argument: React Compiler keeps a call whose arguments did not change.
+  const locale = useWebLocale();
   const [troubleshootingOpen, setTroubleshootingOpen] = useState(false);
 
   if (platform === "macos") {
@@ -153,6 +155,7 @@ export function ComputerUsePlatformReadinessCard({
       bundleId: helper.bundleId,
       isHelperApp: helper.isHelperApp,
       source: helper.source,
+      locale,
     });
     return (
       <section aria-label={t("settings.computerUse.mac.title")} data-cua-permissions-card="" style={cardStyle}>
@@ -315,7 +318,7 @@ export function ComputerUsePlatformReadinessCard({
                     </div>
                     {waiting ? (
                       <p role="status" style={{ ...text(12, MUTED), margin: 0 }}>
-                        {cuaWaitingHint({ name: granteeLabel, isHelperApp: helper.isHelperApp })}
+                        {cuaWaitingHint({ name: granteeLabel, isHelperApp: helper.isHelperApp, locale })}
                       </p>
                     ) : null}
                   </div>
@@ -410,7 +413,7 @@ export function ComputerUsePlatformReadinessCard({
 
   const platformReadiness =
     platform === "windows" || platform === "linux"
-      ? derivePlatformReadinessChecklist(platform, permissions)
+      ? derivePlatformReadinessChecklist(platform, permissions, locale)
       : null;
   const installPhase = driverInstall?.phase ?? null;
   // The banner shows while the host says it can install a driver (or one is installing); once the next check
@@ -423,10 +426,10 @@ export function ComputerUsePlatformReadinessCard({
     <section aria-label={t("settings.computerUse.platformAria")} data-cua-non-mac="" style={cardStyle}>
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <h2 style={{ ...text(15, INK, 600), margin: 0 }}>
-          {nonMacPlatformGuidance(platform).title}
+          {nonMacPlatformGuidance(platform, locale).title}
         </h2>
         <p style={{ ...text(12, MUTED), margin: 0 }}>
-          {nonMacPlatformGuidance(platform).detail}
+          {nonMacPlatformGuidance(platform, locale).detail}
         </p>
       </div>
 

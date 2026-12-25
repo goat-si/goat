@@ -110,6 +110,41 @@ describe("GhosttyTerminalCore snapshots", () => {
     vi.restoreAllMocks();
   });
 
+  it("reuses one cell for the same plain letter and keeps every styled cell its own", async () => {
+    const core = await createCore();
+    core.write("aa \x1b[31ma\x1b[0m\x1b[1ma\x1b[0m\x1b[4ma\x1b[0m\x1b[2ma\x1b[0m\x1b[7ma\x1b[0m\r\na한é");
+    const first = core.snapshot();
+    const [row, next] = [first.rowData[0]!.cells, first.rowData[1]!.cells];
+    expect(row[1]).toBe(row[0]);
+    expect(next[0]).toBe(row[0]);
+    expect(row[3]).not.toBe(row[0]);
+    expect(row[4]).toMatchObject({ text: "a", bold: true });
+    expect(row[5]).toMatchObject({ text: "a", underline: true });
+    expect(row[6]!.foreground).not.toEqual(row[0]!.foreground);
+    expect(row[7]).toMatchObject({ foreground: row[0]!.background, background: row[0]!.foreground });
+    expect(next[1]!.text).toBe("한");
+    expect(next[2]!.wide).toBe(GHOSTTY_CELL_WIDE.spacerTail);
+    expect(next[3]!.text).toBe("é");
+    core.selectAll();
+    expect(core.snapshot().rowData[0]!.cells[0]).toMatchObject({ text: "a", selected: true });
+    core.clearSelection();
+    core.setTheme({ foreground: { r: 1, g: 2, b: 3 }, background: { r: 4, g: 5, b: 6 }, cursor: { r: 1, g: 2, b: 3 } });
+    expect(core.snapshot().rowData[0]!.cells[0]).toMatchObject({ foreground: { r: 1, g: 2, b: 3 }, background: { r: 4, g: 5, b: 6 } });
+    expect(row[0]!.foreground).toEqual({ r: 255, g: 255, b: 255 });
+  });
+
+  it("writes any amount of output without a new allocation, also when the instance is full", async () => {
+    const core = await createCore();
+    const alloc = vi.spyOn(runtimeOf(core), "allocUninitialized").mockImplementation(() => {
+      throw new Error("the instance is full");
+    });
+    core.write("x".repeat(100_000) + "\r\n한글 end");
+    core.write(new TextEncoder().encode("y".repeat(20_000) + "\r\nbytes"));
+    expect(alloc).not.toHaveBeenCalled();
+    alloc.mockRestore();
+    expect(core.snapshot().rowData.map((row) => row.text)).toContain("bytes");
+  });
+
   it.each([
     { key: "ArrowLeft", expected: "\x1b[1;5D" },
     { key: "ArrowRight", expected: "\x1b[1;5C" },

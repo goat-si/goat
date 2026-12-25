@@ -20,6 +20,7 @@ pub mod allowed_model_providers;
 pub mod app_event;
 pub mod appearance;
 pub mod artifact;
+pub mod artifact_share;
 pub mod attachment_upload;
 pub mod attention;
 pub mod blocked_browser_hosts;
@@ -38,6 +39,7 @@ pub mod cloud_agent;
 pub mod code_join;
 pub mod codegen;
 pub mod codex_hooks;
+pub mod codex_import;
 pub mod computer_use_permissions;
 pub mod connect;
 pub mod connection_caps;
@@ -120,6 +122,7 @@ pub mod queue;
 pub mod remote_app;
 pub mod remote_phone;
 pub mod remote_vault;
+pub mod rollups;
 pub mod scheduled_task;
 pub mod screen;
 pub mod screen_relay;
@@ -183,6 +186,7 @@ pub use account_join::*;
 pub use app_event::*;
 pub use appearance::*;
 pub use artifact::*;
+pub use artifact_share::*;
 pub use attachment_upload::{
     AttachmentImageMimeType, AttachmentUploadRequest, AttachmentUploadUrl,
 };
@@ -204,6 +208,7 @@ pub use client_ws_dict::{
 pub use cloud_agent::*;
 pub use code_join::*;
 pub use codex_hooks::*;
+pub use codex_import::*;
 pub use computer_use_permissions::{
     ComputerUseApp, ComputerUseApps, ComputerUseControlState, ComputerUseDisplayServer,
     ComputerUseDisplayServerKnown, ComputerUseDriverInstall, ComputerUseDriverSource,
@@ -298,6 +303,7 @@ pub use read_marks::*;
 pub use realtime_voice::*;
 pub use remote_app::*;
 pub use remote_vault::*;
+pub use rollups::*;
 pub use scheduled_task::*;
 pub use screen::*;
 pub use screen_run::*;

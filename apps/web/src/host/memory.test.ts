@@ -271,6 +271,7 @@ describe("watchMemoryStatus and HostClient.watchMemoryStatus", () => {
       state: "unavailable",
       status: null,
       message: "memory is not available on this host",
+      retry: expect.any(Function),
     });
     unsubScoped();
 

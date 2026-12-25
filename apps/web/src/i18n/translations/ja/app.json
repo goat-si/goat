@@ -1,4 +1,6 @@
 {
+  "app.accountPending": "アカウントはまだ確認されていません。確認されると、以前の下書きと待機中のメッセージがここに戻ります。",
+  "app.boot.checkingAccount": "アカウントを確認しています。確認が終わるまで、入力した内容と未送信のメッセージはこのウィンドウに残ります。",
   "app.boot.connecting": "GOAT ホストに接続しています…",
   "app.boot.hostDown": "GOAT のローカルホストが停止しました。",
   "app.boot.retry": "再試行",
@@ -15,6 +17,8 @@
   "app.demoCommit": "デモ · {commit}",
   "app.demoTooltip": "GOAT ホストに接続されていません。このプロトタイプはページ内でデモ用ホストを実行しています。",
   "app.deviceRefused": "GOAT はこのデバイスを受け入れませんでした。",
+  "app.deviceRefusedDesktopHint": "このコンピューターのGOATが再起動または入れ替えられた可能性があります。もう一度お試しください。続く場合はGOATを終了して開き直してください。",
+  "app.deviceRefusedHint": "アクセス権が終了したか、削除された可能性があります。接続先のコンピューターでGOATを開き、このデバイスをもう一度追加してください。",
   "app.disconnectedBots": "GOAT ホストに接続されていません。送信したメッセージは、接続されるまでここで待機します。",
   "app.errorBoundary.copied": "詳細をコピーしました",
   "app.errorBoundary.copyDetails": "エラーの詳細をコピー",
@@ -55,6 +59,7 @@
   "app.hostStartRelaunchHint": "問題を解決した後、GOAT を終了してもう一度開き、再試行してください。",
   "app.loading": "読み込み中…",
   "app.loadingBots": "ボットを読み込み中…",
+  "app.localUsePending": "このコンピューターに誰もサインインしていないことを、まだ確認できていません。確認でき次第、以前の下書きと待機中のメッセージがここに戻ります。",
   "app.reload": "再読み込み",
   "app.spinner": "読み込み中",
   "app.toast.copyError": "エラーをコピー",

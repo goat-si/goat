@@ -1,4 +1,6 @@
 {
+  "app.accountPending": "Votre compte n’est pas encore confirmé. Vos brouillons précédents et vos messages en attente reviendront ici ensuite.",
+  "app.boot.checkingAccount": "Vérification de votre compte. Votre texte et vos messages non envoyés restent dans cette fenêtre jusqu’à la fin.",
   "app.boot.connecting": "Connexion à l’hôte GOAT…",
   "app.boot.hostDown": "L’hôte local GOAT s’est arrêté.",
   "app.boot.retry": "Réessayer",
@@ -15,6 +17,8 @@
   "app.demoCommit": "Démo · {commit}",
   "app.demoTooltip": "Aucun hôte GOAT n’est connecté : ce prototype exécute un hôte de démonstration dans la page.",
   "app.deviceRefused": "GOAT n’a pas accepté cet appareil.",
+  "app.deviceRefusedDesktopHint": "GOAT a peut-être été redémarré ou remplacé sur cet ordinateur. Réessayez. Si cela persiste, quittez GOAT puis rouvrez-le.",
+  "app.deviceRefusedHint": "Son accès a peut-être expiré ou été retiré. Ouvrez GOAT sur l’ordinateur auquel vous vous connectez et ajoutez à nouveau cet appareil.",
   "app.disconnectedBots": "Non connecté à l’hôte GOAT. Les messages que vous envoyez attendent ici jusqu’à la connexion.",
   "app.errorBoundary.copied": "Détails copiés",
   "app.errorBoundary.copyDetails": "Copier les détails de l’erreur",
@@ -55,6 +59,7 @@
   "app.hostStartRelaunchHint": "Corrigez le problème, puis quittez GOAT et rouvrez-le pour réessayer.",
   "app.loading": "Chargement…",
   "app.loadingBots": "Chargement des bots…",
+  "app.localUsePending": "Cet ordinateur n’a pas encore confirmé que personne n’est connecté. Vos brouillons et messages en attente reviendront ici dès que ce sera fait.",
   "app.reload": "Recharger",
   "app.spinner": "Chargement",
   "app.toast.copyError": "Copier l’erreur",

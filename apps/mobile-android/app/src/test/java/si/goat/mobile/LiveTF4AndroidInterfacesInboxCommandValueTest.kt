@@ -447,6 +447,9 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         val bridge = FakeNativeClientBridge()
         val live = attachLiveClient(bridge, dispatcher)
         runCurrent()
+        val hello = """{"type":"phone_hello","environmentId":"env-hub-1","hello":{"capabilities":[]}}"""
+        bridge.emitInboundFrame("env-hub-1", "pen-env-hub-1-1", hello)
+        runCurrent()
 
         val cardsSub = bridge.sentSubscriptions.firstOrNull { it.topic == "subscribe_cards" }
         assertNotNull("subscribe_cards must be sent on connect", cardsSub)
@@ -544,6 +547,8 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         )
         runCurrent()
 
+        bridge.emitInboundFrame("env-hub-1", "pen-env-hub-1-2", hello)
+        runCurrent()
         val resumedCards = bridge.sentSubscriptions.firstOrNull { it.topic == "subscribe_cards" }
         assertNotNull(resumedCards?.cursor)
         val parsedCardsCursor = JSONObject(resumedCards!!.cursor!!)
@@ -634,6 +639,7 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         runCurrent()
 
         // Background then foreground with NO reply from zombie socket
+        bridge.answersLinkQuestions = false
         live.didEnterBackground()
         now += 60_000L
         bridge.openedManagedSockets.clear()

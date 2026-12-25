@@ -523,7 +523,8 @@ class Beta14RealBugParityTest {
         advanceUntilIdle()
         assertFalse("Spinner must terminate on error", vm.uiState.value.isLoadingOlderHistory)
         assertFalse("Transcript spinner must terminate on error", vm.transcriptState.value.isLoadingOlderHistory)
-        assertEquals("Network interrupted", vm.uiState.value.actionErrorMessage)
+        assertTrue("The top of the chat offers to try again", vm.transcriptState.value.olderHistoryFailed)
+        assertNull("It says so in that one place", vm.uiState.value.actionErrorMessage)
     }
 
     @Test

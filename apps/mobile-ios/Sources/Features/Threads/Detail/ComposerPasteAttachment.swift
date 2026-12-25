@@ -60,7 +60,7 @@ enum ComposerPasteAttachment {
 
     private static func isSingleURL(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.range(of: "^(?:https?|goat-thread)://\\S+$", options: [.regularExpression, .caseInsensitive]) != nil
+        return trimmed.range(of: "^(?:https?|goat-thread|codex)://\\S+$", options: [.regularExpression, .caseInsensitive]) != nil
     }
 }
 

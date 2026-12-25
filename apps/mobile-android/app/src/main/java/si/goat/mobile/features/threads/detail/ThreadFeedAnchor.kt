@@ -34,7 +34,7 @@ internal data class FeedPlace(val index: Int, val offset: Int) {
 internal data class FeedRowOnScreen(val key: Any, val index: Int, val offset: Int, val size: Int = 0)
 
 /** Compose looks for the row at the edge only among the rows near its old index. */
-private const val ROWS_COMPOSE_SEARCHES = 90
+internal const val ROWS_COMPOSE_SEARCHES = 90
 private const val BLANK_GRACE_MS = 64L
 
 /**

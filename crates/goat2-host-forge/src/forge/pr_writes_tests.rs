@@ -1025,6 +1025,8 @@ impl ScopedForgeBackend for AllowedWrites {
                         jobs: vec![],
                         truncated: false,
                         workflows: None,
+                        artifacts: None,
+                        artifact: None,
                     },
                 ))
             }
@@ -1071,6 +1073,9 @@ impl ScopedForgeBackend for AllowedWrites {
                     revision: None,
                     withheld_files_readable: None,
                     merge_proof: None,
+                    patches_deferred: None,
+                    files: None,
+                    patches_cursor: None,
                 },
             ))
         }

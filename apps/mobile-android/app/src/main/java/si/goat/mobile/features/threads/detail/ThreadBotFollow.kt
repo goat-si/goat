@@ -56,6 +56,7 @@ internal class ThreadBotFollowController(
     private val ref: GoatThreadRef,
     private val scope: CoroutineScope,
     private val onFeedback: (String) -> Unit,
+    private val onSent: (String) -> Unit = onFeedback,
 ) {
     var choosing by mutableStateOf<ThreadFollowAction?>(null)
         private set
@@ -84,7 +85,7 @@ internal class ThreadBotFollowController(
             try {
                 val target = coreClient.threadKey(ref.environmentId, session)
                 when (val result = coreClient.sendMessage(target, ThreadBotFollowCopy.message(action, ref.threadId))) {
-                    CoreActionResult.Accepted -> onFeedback(ThreadBotFollowCopy.sent(action, bot.name))
+                    CoreActionResult.Accepted -> onSent(ThreadBotFollowCopy.sent(action, bot.name))
                     else -> ComposerCopy.formatActionError(result)?.let(onFeedback)
                 }
             } catch (cancelled: CancellationException) {

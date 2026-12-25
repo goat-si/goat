@@ -8,6 +8,7 @@ import { webT, type WebLocale } from "../i18n/index.ts";
 import { CodeCellApprovalContext } from "./CodeCellApprovalContext.tsx";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { newId } from "../host/client.ts";
+import { dockKeys, useDockLoading } from "../dock/keptDocks.ts";
 import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 
@@ -20,6 +21,8 @@ export interface ComposerDock {
   readonly primary: ReactNode;
   readonly placeholder: string | null;
   readonly inputDisabled: boolean;
+  /** The kept dock is still being read back: the field may hold an answer, so nothing of it may be sent or run. */
+  readonly loading: boolean;
   readonly error: string | null;
   /** An open request's waiting item is in an older page: its card can only be dismissed until that page is here. */
   readonly missingItems: boolean;
@@ -72,11 +75,15 @@ export function useComposerDock(input: {
     (onChange: () => void) => client.watchHostStatus(() => onChange()),
     () => client.decisionFreeText() === true,
   );
+  // A verified desktop owner's answers go with the drafts through a host restart and an app quit; others end with the client.
+  const kept = threadId === null ? null : dockKeys(client, [input.machine?.nodeId, input.draftScope ?? threadId]);
+  const loading = useDockLoading(kept?.draftKey);
   const dock = useV1RequestDock({
     threadId,
     ...(input.machine ? { machine: input.machine } : {}),
     // A remote thread's id can repeat on another machine: its typed answers are kept under both (node id, stable).
-    draftScope: threadId === null ? null : JSON.stringify([client.rendererSession, input.machine?.nodeId, input.draftScope ?? threadId]),
+    draftScope: kept?.key ?? null,
+    keptDraftKey: kept?.draftKey ?? null,
     openRequests: live ? input.openRequests : [],
     requestItems: live ? input.requestItems : {},
     draft: input.draft,
@@ -131,11 +138,12 @@ export function useComposerDock(input: {
     primary: wrap(dock.primary),
     placeholder: dock.placeholder,
     inputDisabled: dock.inputDisabled,
+    loading,
     error: dock.error,
     missingItems: dock.missingItems,
     cuaState: dock.cuaState,
     ...(dock.resumeComputerUsePause ? { resumeComputerUsePause: dock.resumeComputerUsePause } : {}),
     onInput: dock.onInput,
-    beforeSend: (text?: string) => (dock.active ? dock.submit(text) : Promise.resolve(true)),
+    beforeSend: (text?: string) => (loading ? Promise.resolve(false) : dock.active ? dock.submit(text) : Promise.resolve(true)),
   };
 }

@@ -21,7 +21,6 @@ import { Button } from "../components/ui/button";
 import { CheckboxMark } from "../components/ui/checkbox";
 import { Kbd } from "../components/ui/kbd";
 import { ChevronLeftIcon, ChevronRightIcon, ShieldIcon } from "../components/solar";
-import { isEditableFocused } from "../lib/editableFocus";
 import { derivePendingUserInputProgress } from "../pendingUserInput";
 import { markdownProseDirection, textDirection } from "../textDirection";
 import type { HostClient } from "../host/client.ts";
@@ -29,8 +28,8 @@ import { useWebT } from "../i18n/index.ts";
 import { CodeCellApprovalContext } from "../requests/CodeCellApprovalContext.tsx";
 import { McpApprovalSummaryLine } from "../requests/McpApprovalSummaryLine.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { hasBlockingShortcutOverlay } from "../keybindingsStore";
-import { HandoffCard, type HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
+import { pressInboxSubmit, questionKey } from "../ui-state/questionKeys.ts";
+import type { HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
 import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
 import {
   ComputerUseApprovalDock,
@@ -39,7 +38,8 @@ import {
   type ComputerUseApprovalDecision,
 } from "../cua/ComputerUseApprovalDock.tsx";
 import { DockSigninDrawer, openDefaultComputerUseSettings } from "../dock/DockQueueChrome.tsx";
-import { extractSafeHttpsUrl, toDockHandoff, toDockSecretItem, toSecretHostFacts } from "../dock/dockItems.ts";
+import { extractSafeHttpsUrl, toDockSecretItem, toSecretHostFacts } from "../dock/dockItems.ts";
+import { DockHandoffCard } from "../dock/DockHandoffCard.tsx";
 import {
   HANDOFF_QUESTION_ID,
   KNOWN_APPROVAL_DECISIONS,
@@ -312,14 +312,12 @@ export function HandoffCardBody({
     const machinePatch = machine ? { machine } : {};
     return (
       <section data-inbox-question-card={requestId} className="goat2-inbox-card">
-        <HandoffCard
+        <DockHandoffCard
           key={requestId}
-          environmentId={GOAT2_ENVIRONMENT_ID}
-          handoff={toDockHandoff(threadId, handoffEntry, t("dock.handoff.header"))}
-          inherited={false}
-          layout="dock"
-          offline={disabled || submitting}
-          location={handoffEntry.handoff.location}
+          threadId={threadId}
+          entry={handoffEntry}
+          machine={machine}
+          disabled={disabled || submitting}
           {...(hostClient
             ? {
                 onTakeOver: async () => {
@@ -430,29 +428,14 @@ export function QuestionCardBody({
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey ||
-        isImeComposingEvent(event) ||
-        hasBlockingShortcutOverlay()
-      ) {
+      const key = questionKey(event, reqId, activeQuestion.multiSelect === true);
+      if (key === null) return;
+      if (key === "send") {
+        event.preventDefault();
+        pressInboxSubmit(reqId);
         return;
       }
-      if (isEditableFocused(event.target)) return;
-      if (
-        event.target instanceof HTMLElement &&
-        event.target.closest(
-          '[role="dialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
-        )
-      ) {
-        return;
-      }
-      const digit = Number.parseInt(event.key, 10);
-      if (Number.isNaN(digit) || digit < 1 || digit > 9) return;
-      const option = activeQuestion.options[digit - 1];
+      const option = activeQuestion.options[key];
       if (!option) return;
       event.preventDefault();
       setDraftAnswers((prev) => {
@@ -472,7 +455,7 @@ export function QuestionCardBody({
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [activeQuestion, canRespond, disabled, isHandoff, isSecret, isSignin, liveInput.questions, submitting]);
+  }, [activeQuestion, canRespond, disabled, isHandoff, isSecret, isSignin, liveInput.questions, reqId, submitting]);
 
   if (isSecret) {
     const secretEntry = liveDock?.secretRequests.get(reqId) ?? null;

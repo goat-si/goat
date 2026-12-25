@@ -17,6 +17,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -55,6 +56,7 @@ import si.goat.mobile.designsystem.theme.applySystemBarAppearance
 import si.goat.mobile.features.notes.NotesOutboxWorkerEffect
 import si.goat.mobile.features.settings.appearance.AgentThemeReviewHost
 import si.goat.mobile.features.settings.bot.ConnectorOAuthReturns
+import si.goat.mobile.features.settings.notifications.PreviewNoticeHost
 import si.goat.mobile.features.settings.pages.ComputerThemedApp
 import si.goat.mobile.features.usage.widget.attachAgentActivityWidgetCoordinator
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
@@ -82,6 +84,8 @@ import si.goat.mobile.designsystem.theme.GoatThemePalettes
 import si.goat.mobile.navigation.GoatWorkspaceApp
 import si.goat.mobile.navigation.phoneOrientation
 import si.goat.mobile.DemoLaunch
+import si.goat.mobile.features.demo.DemoModeHost
+import si.goat.mobile.features.demo.DemoModeSession
 import si.goat.mobile.R
 
 class MainActivity : FragmentActivity() {
@@ -104,6 +108,9 @@ class MainActivity : FragmentActivity() {
 
     /** Holds the debug demo client above activity recreation; always empty in release (no demo launch). */
     private val demoClients: DemoClientHolder by viewModels()
+
+    /** The sample world for someone without a computer. It is in memory only and never touches [activeCoreClient]. */
+    internal val demoMode: DemoModeSession by viewModels()
 
     private var legacyLocalePrefs: SharedPreferences? = null
     private val legacyLocaleListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -178,7 +185,7 @@ class MainActivity : FragmentActivity() {
             SideEffect { applySystemBarAppearance(darkTheme) }
 
             val workspaceContent: @Composable () -> Unit = {
-                ComputerThemedApp(client, preferences, darkTheme) {
+                DemoModeHost(demoMode) { ComputerThemedApp(client, preferences, darkTheme) {
                     Box {
                         GoatWorkspaceApp(
                             coreClient = client,
@@ -190,12 +197,15 @@ class MainActivity : FragmentActivity() {
                             biometricAuthorizer = biometricAuthorizer,
                             navigation = shell.navigation,
                         )
-                        // Asks about a look an agent just applied, on whatever screen is open.
-                        AgentThemeReviewHost(client, Modifier.align(Alignment.TopCenter))
+                        Column(Modifier.align(Alignment.TopCenter)) {
+                            if (demoClient == null) PreviewNoticeHost(client, app.preferencesStore)
+                            // Asks about a look an agent just applied, on whatever screen is open.
+                            AgentThemeReviewHost(client)
+                        }
                         // One live call for the whole app, above the navigation host, so leaving a thread keeps it.
                         LiveVoiceCallHost(onOpenThread = ::openThreadFromCall)
                     }
-                }
+                } }
             }
             val resolvedPaletteId = GoatThemePalettes.resolve(preferences.activeThemeId(darkTheme)).id
             ProvideGoatHaptics {
@@ -330,6 +340,8 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // A link or a share is about the real app. Only opening the app again keeps the demo.
+        if (intent.action != Intent.ACTION_MAIN || intent.data != null || intent.extras != null) demoMode.exit()
         deliverLink(intent)
     }
 

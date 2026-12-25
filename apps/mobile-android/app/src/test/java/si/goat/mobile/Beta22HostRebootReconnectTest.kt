@@ -105,6 +105,9 @@ class Beta22HostRebootReconnectTest {
 
         fun connect(id: String = HUB): String = lastSocket(id).also { state(id, it, connected = true) }
 
+        /** What a computer says first on every connection. The phone asks for cards after it. */
+        fun hello() = frame(JSONObject().put("type", "phone_hello").put("environmentId", HUB).put("hello", JSONObject().put("capabilities", JSONArray())))
+
         /** The close as the app sees it: the detail callback first, then the socket state change. */
         fun close(id: String, socketId: String, code: Int, refusal: String? = null) {
             bridge.emitCloseDetail(id, socketId, code, "", refusal)
@@ -190,6 +193,7 @@ class Beta22HostRebootReconnectTest {
 
         val fresh = phone.connect()
         assertTrue(phone.isOnline())
+        phone.hello()
         assertTrue("the new session must carry the card list",
             phone.subscriptionsOn(fresh).any { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS })
         phone.bridge.rpcResponder = { true to "{}" }
@@ -300,6 +304,7 @@ class Beta22HostRebootReconnectTest {
 
     @Test
     fun pullingOnADeadLinkClosesItAndDialsAFreshOne() = phoneTest { phone ->
+        phone.bridge.answersLinkQuestions = false
         val dead = phone.connect()
         val result = phone.pull()
         advanceTimeBy(5_500L)
@@ -310,11 +315,13 @@ class Beta22HostRebootReconnectTest {
         advanceTimeBy(200L)
         runCurrent()
         assertEquals(CoreActionResult.Accepted, result.await())
+        phone.hello()
         assertTrue(phone.subscriptionsOn(fresh).any { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS })
     }
 
     @Test
     fun pullingWhileTheMachineIsStillDownEndsInTimeAndKeepsRetrying() = phoneTest { phone ->
+        phone.bridge.answersLinkQuestions = false
         phone.connect()
         val started = testScheduler.currentTime
         val result = phone.pull().await()
@@ -330,6 +337,7 @@ class Beta22HostRebootReconnectTest {
     @Test
     fun pullingKeepsALinkThatAnswers() = phoneTest { phone ->
         val live = phone.connect()
+        phone.hello()
         val cards = phone.subscriptionsOn(live).count { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS }
         val result = phone.pull()
         phone.answerStatusQuestions(live)
@@ -342,6 +350,7 @@ class Beta22HostRebootReconnectTest {
 
     @Test
     fun framesThatWereAlreadyOnTheWayDoNotProveALiveLink() = phoneTest { phone ->
+        phone.bridge.answersLinkQuestions = false
         val dead = phone.connect()
         phone.pull()
         advanceTimeBy(1_000L)
@@ -403,7 +412,7 @@ class Beta22HostRebootReconnectTest {
     @Test
     fun pullingReplacesADialThatHangs() = phoneTest { phone ->
         val hung = phone.lastSocket()
-        advanceTimeBy(20_000L)
+        advanceTimeBy(6_000L) // After eight seconds it is replaced without a pull.
         phone.pull()
         assertTrue(phone.bridge.closedSocketIds.any { it.first == hung })
         assertEquals(2, phone.dials())
@@ -436,14 +445,16 @@ class Beta22HostRebootReconnectTest {
     @Test
     fun reconnectingADeadLinkClosesItSoTheNextRetriesAreNotBlocked() = phoneTest { phone ->
         val dead = phone.connect()
+        phone.bridge.answersLinkQuestions = false
         phone.client.reconnectActiveHost()
         runCurrent()
-        assertTrue(phone.bridge.closedSocketIds.any { it.first == dead })
+        assertFalse("It stays until the new one is open", phone.bridge.closedSocketIds.any { it.first == dead })
         val dials = phone.dials()
         phone.close(HUB, phone.lastSocket(), 1006)
-        assertFalse(phone.isOnline())
         advanceTimeBy(5_000L)
         runCurrent()
+        assertTrue("It gave no answer", phone.bridge.closedSocketIds.any { it.first == dead })
+        assertFalse(phone.isOnline())
         assertTrue("a failed reconnect is retried", phone.dials() > dials)
     }
 
@@ -566,7 +577,7 @@ class Beta22HostRebootReconnectTest {
             val dials = phone.dials()
             phone.close(HUB, phone.lastSocket(), code)
             assertEquals("closed $code", cause())
-            advanceTimeBy(30_500L)
+            advanceTimeBy(2_000L)
             runCurrent()
             assertTrue("still retried", phone.dials() > dials)
         }

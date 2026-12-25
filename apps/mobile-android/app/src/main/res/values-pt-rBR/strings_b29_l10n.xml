@@ -126,7 +126,7 @@
         <item>Recursos</item>
         <item>Categorias</item>
         <item>Alterar arquivos</item>
-        <item>Alterar hub</item>
+        <item>Trocar de computador</item>
         <item>Trocar de máquina</item>
         <item>Os arquivos alterados não estão disponíveis neste host.</item>
         <item>Alterações</item>
@@ -188,13 +188,13 @@
         <item>Conecte primeiro um computador GOAT2 emparelhado.</item>
         <item>Conecte um ambiente</item>
         <item>Conecte um ambiente para ver o uso.</item>
-        <item>Conectar hub</item>
+        <item>Conectar computador</item>
         <item>Conectar com o Google</item>
-        <item>Conecte seu hub</item>
-        <item>Conecte seu hub antes de criar uma tarefa.</item>
+        <item>Conecte seu computador</item>
+        <item>Conecte seu computador antes de criar uma tarefa.</item>
         <item>Conectado</item>
         <item>Máquinas conectadas</item>
-        <item>Conectado ao novo hub, mas não foi possível remover {0}. Remova-o em Ambientes.</item>
+        <item>Conectado ao novo computador, mas não foi possível remover {0}. Remova-o em Ambientes.</item>
         <item>Conectando</item>
         <item>Conectando ao ambiente</item>
         <item>Conectando…</item>
@@ -233,6 +233,7 @@
         <item>Não foi possível carregar o uso de {0}.</item>
         <item>Não foi possível carregar os dados de uso.</item>
         <item>Não foi possível marcar a conversa como lida</item>
+        <item>Não foi possível mover a conversa</item>
         <item>Não foi possível mover a thread</item>
         <item>Não foi possível abrir o link</item>
         <item>Não foi possível abrir o chat lateral.</item>
@@ -281,7 +282,7 @@
         <item>Não foi possível acessar os ambientes: {0}</item>
         <item>Não foi possível ler o uso das outras máquinas. Tente novamente.</item>
         <item>Não foi possível ler o uso de {0}. Tente novamente.</item>
-        <item>Não foi possível salvar o novo hub.</item>
+        <item>Não foi possível salvar o novo computador.</item>
         <item>Não foi possível pesquisar no host</item>
         <item>Não foi possível buscar usuários no host</item>
         <item>Não foi possível desvincular este {0*}</item>
@@ -428,8 +429,8 @@
         <item>Ocultar rascunhos</item>
         <item>Hora</item>
         <item>Horas</item>
-        <item>Hub</item>
-        <item>Hub inacessível</item>
+        <item>Computador principal</item>
+        <item>Computador inacessível</item>
         <item>Ocioso</item>
         <item>Se o provedor do seu servidor mostrar uma chave de host, confira se ela corresponde.</item>
         <item>As imagens podem ser PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF ou SVG, de até 10 MB.</item>
@@ -483,6 +484,7 @@
         <item>Carregando mais pull requests</item>
         <item>Carregando máquinas pareadas…</item>
         <item>Carregando projetos do ambiente salvo.</item>
+        <item>Carregando projetos…</item>
         <item>Carregando uso…</item>
         <item>Local</item>
         <item>A máquina recusou esta chave. Escaneie o código QR novamente.</item>
@@ -512,6 +514,8 @@
         <item>Mais revisores correspondem do que o provedor retornou. Continue digitando para refinar.</item>
         <item>Mover para baixo</item>
         <item>Mover rascunho para esta linha</item>
+        <item>Mover para um projeto</item>
+        <item>Mover para um projeto…</item>
         <item>Mover para o nível superior</item>
         <item>Mover para baixo de uma conversa</item>
         <item>Mover para baixo de uma thread…</item>
@@ -554,6 +558,7 @@
         <item>Nenhum QR code de pareamento detectado.</item>
         <item>Sem projeto</item>
         <item>Nenhum projeto encontrado</item>
+        <item>Nenhum projeto corresponde</item>
         <item>Nenhum projeto em {0}</item>
         <item>Nenhum projeto ainda</item>
         <item>Nenhum provedor nos ambientes selecionados informa limites de assinatura.</item>
@@ -685,7 +690,7 @@
         <item>Reconecte para salvar as alterações.</item>
         <item>Reconecte para iniciar uma conversa em {0}.</item>
         <item>Reconectando</item>
-        <item>Reconectando ao hub…</item>
+        <item>Reconectando ao computador…</item>
         <item>Reconectando a {0}</item>
         <item>Reconectando…</item>
         <item>Gerar título novamente</item>
@@ -775,6 +780,7 @@
         <item>Pesquisar etiquetas…</item>
         <item>Pesquise pessoas e equipes com acesso a este repositório.</item>
         <item>Pesquise pessoas por nome ou usuário nos hosts dos repositórios.</item>
+        <item>Buscar projetos</item>
         <item>Buscar pull requests</item>
         <item>Buscar revisores</item>
         <item>Pesquise as etiquetas dos repositórios desta lista.</item>
@@ -827,6 +833,7 @@
         <item>Iniciando conversa…</item>
         <item>Estado</item>
         <item>Parar</item>
+        <item>Pare esta conversa antes de movê-la.</item>
         <item>Parar de acompanhar</item>
         <item>Parou com um erro</item>
         <item>Parando…</item>
@@ -867,8 +874,9 @@
         <item>Não foi possível atualizar o ambiente.</item>
         <item>O caminho da pasta não pode estar vazio.</item>
         <item>O host não respondeu. Tente novamente em instantes.</item>
+        <item>As mensagens são mantidas. A pasta de trabalho passa a ser a do projeto. Agentes que não são o Codex continuam em uma nova sessão com o histórico recente.</item>
         <item>O novo computador agora pode entrar no seu mesh GOAT2. Você pode revogar o acesso a qualquer momento em Ajustes &gt; Conta.</item>
-        <item>O novo hub está conectado. {0*}</item>
+        <item>O novo computador está conectado. {0*}</item>
         <item>O prompt abre em uma nova tarefa quando a clonagem começar.</item>
         <item>O provedor não conseguiu concluir esta ação. Tente novamente.</item>
         <item>O provedor tem mais revisores do que os listados aqui. Pesquise para encontrá-los.</item>
@@ -921,6 +929,7 @@
         <item>Este código QR de login temporário na web expirou. Solicite um novo código QR no navegador e escaneie novamente.</item>
         <item>Esta conversa ainda está iniciando. Tente novamente quando estiver em execução.</item>
         <item>Esta conversa está esperando você. Responda à solicitação pendente antes de adiá-la.</item>
+        <item>Esta conversa trabalha em um worktree do projeto. Mude primeiro para a pasta do projeto.</item>
         <item>Esta origem de site não é permitida para login temporário na web.</item>
         <item>Esta semana</item>
         <item>Essas conversas e as arquivadas são excluídas do GOAT. As sessões do provedor são mantidas.</item>
@@ -1010,6 +1019,7 @@
         <item>Trabalhar no {0}</item>
         <item>Executor</item>
         <item>Trabalhando</item>
+        <item>Trabalha na pasta padrão</item>
         <item>Worktree</item>
         <item>Escreva um comentário…</item>
         <item>Escreva feedback sobre esta linha…</item>
@@ -1096,5 +1106,9 @@
         <item>“{0}” é excluída na máquina dela. Somente essa máquina pode restaurá-la, pela lista de excluídas recentemente, se mantiver uma.</item>
         <item>{0} só é acessível por {1}, então também será removido, com seus rascunhos e mensagens não enviadas.</item>
         <item>{0} só são acessíveis por {1}, então também serão removidos, com seus rascunhos e mensagens não enviadas.</item>
+        <item>Nenhum remoto Git compatível encontrado para este projeto.</item>
+        <item>Nenhum remoto Git compatível encontrado para este projeto.</item>
+        <item>O computador removeu o acesso deste dispositivo. Pareie novamente.</item>
+        <item>Nenhum computador pareado está conectado.</item>
     </string-array>
 </resources>

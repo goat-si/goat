@@ -102,14 +102,14 @@
         },
         "heldEscalationSecs": {
           "default": 30,
-          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding).",
+          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding). Used only with `when_away`.",
           "format": "uint32",
           "maximum": 300,
           "minimum": 0,
           "type": "integer"
         },
         "hidePreviews": {
-          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners, replacing them with a generic calm placeholder while keeping\nthread routing and notification delivery intact (default `false`).",
+          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners while keeping thread routing and notification delivery intact\n(default `false`). Phones get no text at all and word the alert themselves.",
           "type": "boolean"
         },
         "muteExemptNeedsYou": {
@@ -117,10 +117,23 @@
           "description": "When `true` (default), `needs_you` asks bypass quiet hours.",
           "type": "boolean"
         },
+        "phoneDelivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhoneDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When alerts go to the phone; absent means `always`. A host that knows this member always sends it."
+        },
         "phoneOnlyWhenAway": {
-          "default": true,
-          "description": "Only send non-urgent mobile pushes when the person is away from desktop (default `true`).",
-          "type": "boolean"
+          "description": "The mirror of [Self::phone_delivery] for apps that predate it: true means `when_away`. A host always sends\nit; an app that writes [Self::phone_delivery] writes both.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "quietHours": {
           "anyOf": [
@@ -431,7 +444,8 @@
             "awayAfterSecs": 60,
             "heldEscalationSecs": 30,
             "muteExemptNeedsYou": true,
-            "phoneOnlyWhenAway": true,
+            "phoneDelivery": "always",
+            "phoneOnlyWhenAway": false,
             "turnCompleteMode": "unfocused"
           },
           "description": "Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing)."
@@ -652,6 +666,10 @@
           "description": "Extra instructions for generated thread titles (v1 `threadTitleInstructions`,\nsettings.ts:1331, a TrimmedString defaulting to \"\"). Trimmed of ECMAScript whitespace on\nread like v1; at most [THREAD_TITLE_INSTRUCTIONS_MAX_UTF16] UTF-16 units after trimming\n(a GOAT 2 bound; the schema's maxLength counts code points and applies before trimming, so\na padded value serde accepts can fail the schema; serde is authoritative).",
           "maxLength": 4096,
           "type": "string"
+        },
+        "vaultFenceEnabled": {
+          "description": "Whether agents start behind the Vault fence, where they cannot read GOAT's data folders or the\nKeychain. Off by default, and then nothing changes. Turning it on takes these away from a fenced\nagent: Git sign-ins that are only in the Keychain, Docker, Podman and tmux, changes to shell\nstartup files and login items, and synthetic keyboard and pointer input. A session can then not\nbe handed to the provider's own terminal UI. Sessions that GOAT cannot fence run as before, and\nGOAT goes on asking before it uses a saved secret for them. A person's setting, changed in this\ncomputer's window or on a paired phone. Left out of the JSON while off.",
+          "type": "boolean"
         },
         "worktreeCleanup": {
           "$ref": "#/$defs/WorktreeCleanup",
@@ -888,6 +906,21 @@
         "rust"
       ],
       "type": "string"
+    },
+    "PhoneDelivery": {
+      "description": "When this computer's alerts go to the person's phone ([HostNotificationSettings::phone_delivery]).",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Right away, also while the computer is on or in use.",
+          "type": "string"
+        },
+        {
+          "const": "when_away",
+          "description": "Alerts wait while the person uses this computer and go out once they step away.",
+          "type": "string"
+        }
+      ]
     },
     "ProactiveBotSettings": {
       "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and `PERSON_ONLY_KEYS`.",
@@ -1492,6 +1525,26 @@
           "format": "uint32",
           "maximum": 3650,
           "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeBuildOutputBudgetGib": {
+          "description": "GiB of such output idle worktrees may hold before the oldest goes sooner; null: no limit.\nAbsent on the wire while it has its default.",
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeBuildOutputHours": {
+          "description": "Hours a worktree is idle before the debug output a build tool made in it goes (never under 2;\nthe worktree and its files stay); null turns that cleanup off.\nAbsent on the wire while it has its default.",
+          "format": "uint32",
+          "maximum": 8760,
+          "minimum": 2,
           "type": [
             "integer",
             "null"

@@ -58,6 +58,7 @@ import si.goat.mobile.features.threads.detail.ThreadLinkClock
 import si.goat.mobile.features.threads.detail.ThreadLoadProblem
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.ThreadOpenStore
+import si.goat.mobile.features.threads.detail.SlowLinkSource
 import si.goat.mobile.features.threads.detail.ThreadSyncStore
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -80,7 +81,9 @@ class Beta24ThreadOpenScreenTest {
     private val loads = mutableListOf<Job>()
 
     /** One thread whose messages and connection the test decides. */
-    private inner class Client(first: ThreadDetailSnapshot, private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base {
+    private inner class Client(first: ThreadDetailSnapshot, private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base, SlowLinkSource {
+        val isSlow = MutableStateFlow(false)
+        override fun observeSlowLink(environmentId: String) = isSlow
         val thread = MutableStateFlow<ThreadDetailSnapshot?>(first)
         val shell = MutableStateFlow(base.workspace.value.let { now ->
             now.copy(
@@ -135,15 +138,24 @@ class Beta24ThreadOpenScreenTest {
     }
 
     @Test
-    fun state4_aSlowConnectionSaysSoAndKeepsTheMessages() = inEveryLook("4-slow", { Client(messages()).also { savedAt(12); load() } }, waitMs = 4_800) {
+    fun state4_aSlowConnectionSaysSoAndKeepsTheMessages() = inEveryLook("4-slow", { Client(messages()).also { savedAt(12); load(); it.isSlow.value = true } }, waitMs = 1_000) {
         assertShown("The build is green again")
         assertShown(if (ko) "연결 느림 · 저장된 메시지 표시 중" else "Slow connection · Showing saved messages")
         assertShown(if (ko) "연결 느림" else "Slow connection")
         assertNothingSays("ffline", "오프라인")
+        val retry = requireNotNull(byTag("thread_open_retry")) { "A slow thread can be asked for again" }
+        assertTrue("${retry.size}", retry.size.height >= 48 * density && retry.size.width >= 48 * density)
+    }
+
+    /** The words the owner saw over messages that were complete and live. */
+    @Test
+    fun state4_aLongSyncOverAConnectionThatWorksIsNotCalledSlow() = inEveryLook("4-long-sync", { Client(messages()).also { savedAt(12); load() } }, waitMs = 9_000) {
+        assertShown("The build is green again")
+        assertNothingSays("Slow", "느")
     }
 
     @Test
-    fun state4_aSlowFirstLoadHasOneCaption() = inEveryLook("4-slow-cold", { Client(empty()).also { load() } }, waitMs = 4_800) {
+    fun state4_aSlowFirstLoadHasOneCaption() = inEveryLook("4-slow-cold", { Client(empty()).also { load(); it.isSlow.value = true } }, waitMs = 1_000) {
         assertShown(if (ko) "연결이 느립니다. 계속 불러오는 중입니다." else "Slow connection. Still loading.")
         assertNothingSays("ffline", "오프라인")
     }
@@ -200,13 +212,14 @@ class Beta24ThreadOpenScreenTest {
     }) {
         assertShown(if (ko) "최신 상태 확인 중…" else "Checking the latest status…")
         assertShown("cargo test")
-        val buttons = listOf("Allow once", "Allow session", "Decline").map(::button)
+        val labels = if (ko) listOf("한 번 허용", "이 세션에서 허용", "거절") else listOf("Allow once", "Allow session", "Decline")
+        val buttons = labels.map(::button)
         assertNothingSays("Decline with feedback", "피드백과 함께 거절")
         assertTrue("$buttons", buttons.all { it.config.getOrNull(SemanticsProperties.Disabled) != null })
         ThreadOpenStore.confirmed(key, System.currentTimeMillis())
         idle(300)
         assertNothingSays("Checking the latest", "최신 상태 확인")
-        assertNull("Confirmed, it can be answered", button("Allow once").config.getOrNull(SemanticsProperties.Disabled))
+        assertNull("Confirmed, it can be answered", button(labels.first()).config.getOrNull(SemanticsProperties.Disabled))
     }
 
     // ---- What must never happen ----
@@ -290,6 +303,7 @@ class Beta24ThreadOpenScreenTest {
             Shown(controller.get().window.decorView, shownClient).apply {
                 idle(waitMs)
                 if (name?.startsWith("2-") == true || name?.startsWith("4-slow-cold") == true) awaitTag("thread_open_skeleton")
+                draw() // What just came has no size before this.
                 if (name != null) save("$name-${if (dark) "dark" else "light"}")
                 check()
             }
@@ -352,10 +366,11 @@ class Beta24ThreadOpenScreenTest {
             idle(200)
         }
 
+        fun draw(): Bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also { root.draw(Canvas(it)) }
+
         fun save(name: String) {
             val dir = System.getenv("AND_B24_RENDER_DIR") ?: return
-            val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-            root.draw(Canvas(bitmap))
+            val bitmap = draw()
             File(dir).mkdirs()
             File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }

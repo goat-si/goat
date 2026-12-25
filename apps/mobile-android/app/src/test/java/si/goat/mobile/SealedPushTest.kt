@@ -118,7 +118,7 @@ class SealedPushTest {
         return data(bare.copy(ciphertext = base64Url(cipher.doFinal(payload.toString().toByteArray()))))
     }
 
-    private fun shown() = manager.activeNotifications.map { it.notification.extras.getString(Notification.EXTRA_TEXT) }
+    private fun shown() = manager.phoneAlerts().map { it.notification.extras.getString(Notification.EXTRA_TEXT) }
 
     @Test fun vectorsDeriveAndOpen() {
         assertEquals(2, fixture.getJSONArray("vectors").length())
@@ -182,24 +182,25 @@ class SealedPushTest {
         val request = "env:env_1/thr:thr_abc/req:req_42"
         val push = seal(key, 5, "alert", request)
         repeat(2) { GoatPushMessageHandler.onPushData(context, push) }
-        val alert = manager.activeNotifications.single().notification
+        val alert = manager.phoneAlerts().single().notification
+        // Without the app's saved choice at hand the content stays hidden.
         assertEquals("GOAT", alert.extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("Needs your attention", alert.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("Needs you", alert.extras.getString(Notification.EXTRA_TEXT))
         assertEquals("thr_abc", shadowOf(alert.contentIntent).savedIntent.getStringExtra("threadId"))
 
         // One of another thread, and one the socket delivered for the same thread.
         GoatPushMessageHandler.onPushData(context, seal(key, 6, "alert", "env:env_1/thr:thr_other") { put("threadId", "thr_other"); remove("requestId") })
         val socket = """{"type":"phone_alert","eventId":"sock","threadId":"thr_abc","kind":"bot_reply","viaPush":false}"""
         PhoneAlertPoster(context, foreground = { false }).onFrame("env_1", socket, NotificationPrivacyMode.SAFE_GENERIC)
-        assertEquals(3, manager.activeNotifications.size)
+        assertEquals(3, manager.phoneAlerts().size)
 
         GoatPushMessageHandler.onPushData(context, seal(key, 8, "clear", request))
-        assertEquals("only that ask", 2, manager.activeNotifications.size)
+        assertEquals("only that ask", 2, manager.phoneAlerts().size)
         GoatPushMessageHandler.onPushData(context, seal(key, 9, "clear", "env:env_1/thr:thr_abc"))
-        assertEquals("thr_other", manager.activeNotifications.single().notification.extras.getString("goat.thread"))
+        assertEquals("thr_other", manager.phoneAlerts().single().notification.extras.getString("goat.thread"))
         // An alert sent before the clear and delivered after it.
         GoatPushMessageHandler.onPushData(context, seal(key, 7, "alert", request))
-        assertEquals(1, manager.activeNotifications.size)
+        assertEquals(1, manager.phoneAlerts().size)
     }
 
     /** The payload has the computer's own id, "env_1"; this phone keeps it as "mac". */
@@ -208,16 +209,16 @@ class SealedPushTest {
         assertTrue(store.add(key))
         val thread = "env:env_1/thr:thr_abc"
         GoatPushMessageHandler.onPushData(context, seal(key, 5, "alert", "$thread/req:req_42"))
-        val sealed = manager.activeNotifications.single().notification
+        val sealed = manager.phoneAlerts().single().notification
         assertEquals("mac", sealed.extras.getString("goat.host"))
         assertEquals("mac", shadowOf(sealed.contentIntent).savedIntent.getStringExtra("environmentId"))
         for (host in listOf("mac", "env_1", "other")) {
             val socket = """{"type":"phone_alert","eventId":"sock-$host","threadId":"thr_abc","kind":"bot_reply","viaPush":false}"""
             PhoneAlertPoster(context, foreground = { false }).onFrame(host, socket, NotificationPrivacyMode.SAFE_GENERIC)
         }
-        assertEquals(4, manager.activeNotifications.size)
+        assertEquals(4, manager.phoneAlerts().size)
         GoatPushMessageHandler.onPushData(context, seal(key, 6, "clear", thread) { put("tsMs", System.currentTimeMillis() + 1) })
-        assertEquals("another computer's alert stays", "other", manager.activeNotifications.single().notification.extras.getString("goat.host"))
+        assertEquals("another computer's alert stays", "other", manager.phoneAlerts().single().notification.extras.getString("goat.host"))
     }
 
     @Test fun aLateClearLeavesTheAlertsSentAfterIt() {
@@ -233,12 +234,12 @@ class SealedPushTest {
         val socket = """{"type":"phone_alert","eventId":"sock","threadId":"thr_abc","kind":"bot_reply","viaPush":false}"""
         PhoneAlertPoster(context, foreground = { false }).onFrame("env_1", socket, NotificationPrivacyMode.SAFE_GENERIC)
         GoatPushMessageHandler.onPushData(context, seal(key, 7, "alert", thread) + ("goat_seal_ct" to "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
-        assertEquals(4, manager.activeNotifications.size)
+        assertEquals(4, manager.phoneAlerts().size)
         GoatPushMessageHandler.onPushData(context, seal(key, 5, "clear", thread) { put("tsMs", sentAt) })
-        assertEquals("only the older ask went", setOf("new", null), manager.activeNotifications.map { it.notification.extras.getString("goat.request") }.toSet())
-        assertEquals(3, manager.activeNotifications.size)
+        assertEquals("only the older ask went", setOf("new", null), manager.phoneAlerts().map { it.notification.extras.getString("goat.request") }.toSet())
+        assertEquals(3, manager.phoneAlerts().size)
         GoatPushMessageHandler.onPushData(context, seal(key, 8, "clear", thread) { put("tsMs", System.currentTimeMillis() + 1) })
-        assertEquals(0, manager.activeNotifications.size)
+        assertEquals(0, manager.phoneAlerts().size)
     }
 
     @Test fun whatCannotBeOpenedStillRingsWithoutSayingAnything() {
@@ -246,7 +247,7 @@ class SealedPushTest {
         val push = seal(key, 1, "alert", "env:env_1/thr:thr_abc")
         GoatPushMessageHandler.onPushData(context, push)
         assertEquals("no key", listOf("New notification"), shown())
-        val neutral = manager.activeNotifications.single().notification
+        val neutral = manager.phoneAlerts().single().notification
         assertEquals("GOAT", neutral.extras.getString(Notification.EXTRA_TITLE))
         assertNull(shadowOf(neutral.contentIntent).savedIntent.data)
         assertNull(neutral.extras.getString("goat.thread"))

@@ -7,7 +7,7 @@
   "status.diskFull.label": "磁盘已满",
   "status.fenced.detail": "此线程无法保存日志。GOAT 正在重试。",
   "status.fenced.label": "线程已停止",
-  "status.hostDisconnected.detail": "与 GOAT 主机的连接已断开。正在自动重新连接，未发送的消息会安全地保留在这里。",
+  "status.hostDisconnected.detail": "与 GOAT 主机的连接已断开。正在自动重新连接，此窗口打开期间，未发送的消息会在这里等待。",
   "status.hostDisconnected.detailWithCount": "与 GOAT 主机的连接已断开 ({count}次)。正在自动重连。",
   "status.hostDisconnected.label": "主机已断开",
   "status.offline.detail": "未连接到 GOAT 主机。你发送的消息会在此等待，连接后发出。",

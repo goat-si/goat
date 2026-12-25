@@ -69,7 +69,8 @@ class Beta32SharedCollectionCopyTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + CoroutineExceptionHandler { _, e -> errors += e })
         val host = PersistedPairedHost("a", "A", "a", "", "", emptyList(), emptyList(), ConnectionRouteKind.PEN_RELAY)
         val reconnect = LiveGoatCoreClientReconnect(scope, { host }, { listOf(host) }, { true }, { false }, {})
-        field(reconnect, "socketMonitors").set(reconnect, LastEntryGoneMap())
+        val monitors = requireNotNull(field(reconnect, "keepalive").get(reconnect))
+        field(monitors, "sockets").set(monitors, LastEntryGoneMap())
         try {
             reconnect.registerKeepaliveMonitor(
                 LiveGoatCoreClientReconnect.SocketMonitor(

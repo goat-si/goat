@@ -57,6 +57,10 @@ internal data class SealedPushPayload(
     val title: String?,
     val subtitle: String?,
     val body: String?,
+    /** The kind of request, or why a run ended. */
+    val detail: String?,
+    /** The body is not the whole request. */
+    val bodyCut: Boolean,
     val badgeCount: Long?,
     val tsMs: Long,
     val ttlSec: Long,
@@ -64,7 +68,7 @@ internal data class SealedPushPayload(
     companion object {
         private val MEMBERS = setOf(
             "v", "op", "eventId", "kind", "structuralKey", "environmentId", "threadId", "botId", "requestId",
-            "title", "subtitle", "body", "badgeCount", "tsMs", "ttlSec",
+            "title", "subtitle", "body", "detail", "bodyCut", "badgeCount", "tsMs", "ttlSec",
         )
 
         fun read(plaintext: ByteArray): SealedPushPayload? = try {
@@ -87,6 +91,8 @@ internal data class SealedPushPayload(
                 title = json.text("title"),
                 subtitle = json.text("subtitle"),
                 body = json.text("body"),
+                detail = json.text("detail"),
+                bodyCut = json.present("bodyCut")?.let { it as? Boolean ?: throw JSONException("bodyCut is not true or false") } ?: false,
                 badgeCount = json.whole("badgeCount"),
                 tsMs = json.whole("tsMs") ?: return null,
                 ttlSec = json.whole("ttlSec") ?: return null,
@@ -106,12 +112,12 @@ internal data class SealedPushPayload(
     private fun isValid(): Boolean {
         fun id(s: String) = s.isNotEmpty() && s.utf8Size() <= 256 && s.none(Char::isISOControl)
         fun text(s: String?, max: Int) = s == null || s.utf8Size() <= max
-        return listOfNotNull(eventId, kind, environmentId, threadId, botId, requestId).all(::id) &&
+        return listOfNotNull(eventId, kind, environmentId, threadId, botId, requestId, detail).all(::id) &&
             SealedPushKeys.isValid(structuralKey) &&
             structuralKey.startsWith(SealedPushKeys.environmentPart(environmentId) + "/") &&
             text(title, 120) && text(subtitle, 120) && text(body, 240) &&
             (badgeCount == null || badgeCount in 0..1_000_000) && tsMs > 0 && ttlSec in 1..0xFFFF_FFFFL &&
-            (op == "alert" || (op == "clear" && title == null && subtitle == null && body == null))
+            (op == "alert" || (op == "clear" && title == null && subtitle == null && body == null && detail == null && !bodyCut))
     }
 
     private fun String.utf8Size() = toByteArray(Charsets.UTF_8).size
@@ -130,6 +136,13 @@ internal object SealedPushKeys {
     fun of(environmentId: String, threadId: String, requestId: String?): String {
         val thread = environmentPart(environmentId) + "/thr:" + component(threadId)
         return if (requestId == null) thread else thread + "/req:" + component(requestId)
+    }
+
+    /** The key of an alert, as the computer builds it. */
+    fun of(environmentId: String, kind: String, threadId: String, botId: String?, requestId: String?): String = when {
+        kind == "needs_you" -> of(environmentId, threadId, requestId)
+        kind == "bot_reply" && botId != null -> environmentPart(environmentId) + "/bot:" + component(botId) + "/thr:" + component(threadId)
+        else -> of(environmentId, threadId, null)
     }
 
     /** The thread's own key; clearing it clears every alert of the thread. */
