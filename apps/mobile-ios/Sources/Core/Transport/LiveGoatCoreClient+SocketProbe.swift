@@ -30,7 +30,10 @@ extension LiveGoatCoreClient {
             subID: subID, socketID: socketID, startedNs: DispatchTime.now().uptimeNanoseconds, pingID: nil,
             timeoutItem: probeTimeoutItem(environmentID: envID, subID: subID, timeout: timeout)
         )
-        if let prev = roamingState.installProbe(environmentID: envID, probe: probe) { cancelProbeEntries([prev]) }
+        if let prev = roamingState.installProbe(environmentID: envID, probe: probe) {
+            cancelProbeEntries([prev])
+            if prev.pingID == nil { endHostStatusFeed(socketID: prev.socketID, subID: prev.subID) }
+        }
         reportLink(.probeSent, environmentID: envID, socketID: socketID)
         // The host grants pings a moment after the socket opened, so this is asked each time.
         if let core = linkBridge, core.isClientPingGranted(socketID: socketID), let ping = core.sendClientPing(socketID: socketID) {
@@ -82,9 +85,11 @@ extension LiveGoatCoreClient {
         // The answer to this very question: the pong of its ping, or the host_status with its number.
         linkBridge?.onKeepalivePong(environmentID: environmentID, socketID: socketID, nowMs: Self.epochMs())
         reconnectQueue.async { [weak self] in self?.cancelNeedlessReplacement(environmentID: environmentID) }
-        if !isPong {
-            try? bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "unsubscribe", "subId": subID]))
-        }
+        if !isPong { endHostStatusFeed(socketID: socketID, subID: subID) }
+    }
+
+    private func endHostStatusFeed(socketID: String, subID: String) {
+        try? bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "unsubscribe", "subId": subID]))
     }
 
     private func handleProbeTimeout(environmentID: String, subID: String, timeout: TimeInterval) {

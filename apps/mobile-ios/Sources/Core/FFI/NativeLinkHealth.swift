@@ -10,6 +10,8 @@ public enum NativeLinkObservation: Sendable, Equatable {
     case probeSent
     case answered(rttMs: UInt64)
     case closed(closeCode: UInt16, retryAtMs: UInt64?)
+    /// Nobody wants the machine connected any more. It is about the machine, whatever socket it names. A dial that is given up while
+    /// another socket stays, or follows, is `closed`.
     case stopped
 }
 

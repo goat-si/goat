@@ -205,24 +205,70 @@ final class Build34LinkHealthTests: XCTestCase {
         let host = try await SlowNetHost(), core = host.bridge.core
         core.grantsPing = true
         host.client.setForegroundProbeTimeoutForTesting(30)
-        func pong(_ id: String) { host.emit(["type": "client_pong", "id": id, "clientTsMs": 1, "hostTsMs": 2]) }
+        func pong(_ id: Int) { host.emit(["type": "client_pong", "id": id, "clientTsMs": 1, "hostTsMs": 2]) }
         wake(host)
         await eventually("It pings") { core.pings == 1 }
         XCTAssertFalse(host.bridge.rawTexts.contains { probeSubID(ofQuestion: $0) != nil }, "A ping is the whole question")
         // The app is suspended before the pong comes. It arrives after the next ping left.
         wake(host)
         await eventually("It pings again") { core.pings == 2 }
-        pong("1")
+        pong(1)
         host.sendCard()
         host.emit(["type": "host_status", "subId": "hs"])
         await quiet(host)
         XCTAssertTrue(host.client.hasActiveForegroundProbeForTesting)
         XCTAssertEqual(core.pongs, [])
-        pong("2")
+        pong(2)
         await eventually("The probe ends") { !host.client.hasActiveForegroundProbeForTesting }
         XCTAssertEqual(core.pongs, [host.socketID])
         XCTAssertFalse(host.bridge.inner.closedSockets.contains(host.socketID))
         host.client.handleSceneDidEnterBackground()
+    }
+
+    /// The pong of a ping that left over the old network can still arrive. The governor asks again after each change.
+    func testAnotherNetworkAsksAgainWhileAQuestionIsOpen() async throws {
+        let host = try await SlowNetHost(), core = host.bridge.core
+        core.grantsPing = true
+        host.client.setForegroundProbeTimeoutForTesting(30)
+        holdDials(host)
+        wake(host)
+        await eventually("It pings") { core.pings == 1 }
+        host.client.handleNetworkPathSatisfied(isExpensive: true)
+        await eventually("It pings again") { core.pings == 2 }
+        host.emit(["type": "client_pong", "id": 1, "clientTsMs": 1, "hostTsMs": 2])
+        await quiet(host)
+        XCTAssertEqual(core.pongs, [])
+        core.dueProbes = [("env-1", host.socketID)]
+        core.deadlineMs = LiveGoatCoreClient.epochMs()
+        host.client.scheduleLinkDeadlineIfNeeded()
+        await eventually("The governor's question is a ping of its own") { core.pings == 3 }
+        core.deadlineMs = nil
+        host.emit(["type": "client_pong", "id": 2, "clientTsMs": 1, "hostTsMs": 2])
+        await quiet(host)
+        XCTAssertEqual(core.pongs, [])
+        host.emit(["type": "client_pong", "id": 3, "clientTsMs": 1, "hostTsMs": 2])
+        await eventually("Its pong ends it") { core.pongs == [host.socketID] }
+        host.client.handleSceneDidEnterBackground()
+    }
+
+    /// Asking again helps with a machine that removed this phone. The core only ever blocks for the relay's used up amount.
+    func testAskingAgainNeverShortensTheMinuteOfTheCore() async throws {
+        let host = try await SlowNetHost(), link = host.client.connectionRecovery.link
+        let until = LiveGoatCoreClient.epochMs() + 60_000
+        link.note(.closed(closeCode: 4401, retryAtMs: nil), environmentID: "env-1", socketID: "s", nowMs: LiveGoatCoreClient.epochMs())
+        link.forgetRefusal(environmentID: "env-1")
+        host.bridge.core.health = NativeLinkHealth(environmentID: "env-1", phase: .reconnecting, dialBlockedUntilMs: until)
+        XCTAssertEqual(host.client.dialBlockedUntilMs(environmentID: "env-1"), until)
+    }
+
+    func testAMachineIsLetGoOnlyWhenNobodyWantsIt() async throws {
+        let host = try await SlowNetHost(), core = host.bridge.core
+        host.bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(
+            environmentID: "env-1", socketID: host.socketID, state: "disconnected", detail: "closeCode=4401 refusalReason=unlisted"
+        )], hasMore: false))
+        await quiet(host)
+        XCTAssertEqual(core.steps(of: host.socketID).last, .stopped, "It removed this phone")
+        XCTAssertEqual(host.client.connectionRecovery.link.dialBlockedUntilMs(environmentID: "env-1", nowMs: LiveGoatCoreClient.epochMs()), .max)
     }
 
     /// The host's grant arrives a moment after the socket opened.
@@ -280,6 +326,7 @@ final class Build34LinkHealthTests: XCTestCase {
         let next = try XCTUnwrap(host.bridge.inner.openedSockets.last?.socketID)
         host.answerProbes()
         await eventually("The second one is given up") { host.bridge.inner.closedSockets == [next] }
+        XCTAssertEqual(host.bridge.core.steps(of: next), [.connecting, .closed(closeCode: 1006, retryAtMs: nil)], "The machine is still wanted")
         // Its last word may still arrive.
         await host.socketState("connected", socketID: next)
         XCTAssertEqual(host.client.lock.withLock { host.client.socketIDByEnv["env-1"] }, host.socketID)
@@ -419,7 +466,12 @@ final class LinkCoreDouble: @unchecked Sendable {
     private var storedCalls: [String] = [], storedPongs: [String] = [], storedSyncing: [Bool] = []
     private var storedKeepalive: Bool?, storedAllows = false, storedWakes = 0, storedPings: UInt32 = 0
     private var storedHealth: NativeLinkHealth?, storedDeadline: UInt64?, storedPen: NativePenSocketLinkHealth?, storedGrants = false
+    private var storedDue: [(environmentID: String, socketID: String)] = []
 
+    var dueProbes: [(environmentID: String, socketID: String)] {
+        get { lock.withLock { storedDue } }
+        set { lock.withLock { storedDue = newValue } }
+    }
     var calls: [String] { lock.withLock { storedCalls } }
     var pongs: [String] { lock.withLock { storedPongs } }
     var syncing: [Bool] { lock.withLock { storedSyncing } }
@@ -440,6 +492,7 @@ final class LinkCoreDouble: @unchecked Sendable {
     fileprivate func addWake() { lock.withLock { storedWakes += 1 } }
     fileprivate func addPong(_ socketID: String) { lock.withLock { storedPongs.append(socketID) } }
     fileprivate func addSyncing(_ on: Bool) { lock.withLock { storedSyncing.append(on) } }
+    fileprivate func takeDue() -> [(environmentID: String, socketID: String)] { lock.withLock { defer { storedDue = [] }; return storedDue } }
     fileprivate func ping() -> UInt32 { lock.withLock { storedPings += 1; return storedPings } }
 }
 
@@ -459,7 +512,7 @@ extension SlowNetBridge: NativeLinkHealthBridge {
     }
     func linkHealth(environmentID: String, nowMs: UInt64) -> NativeLinkHealth? { core.health }
     func nextDeadlineMs(nowMs: UInt64) -> UInt64? { core.deadlineMs }
-    func takeDueProbes() -> [(environmentID: String, socketID: String)] { [] }
+    func takeDueProbes() -> [(environmentID: String, socketID: String)] { core.takeDue() }
     func socketLinkHealth(socketID: String) -> NativePenSocketLinkHealth? { core.pen }
     func isClientPingGranted(socketID: String) -> Bool { core.grantsPing }
     func sendClientPing(socketID: String) -> UInt32? { core.ping() }

@@ -665,7 +665,8 @@ extension LiveGoatCoreClient {
             }
             if let (rec, socks, demand) = redial {
                 for (sockID, wasActive) in socks {
-                    reportLink(.stopped, environmentID: targetEnv, socketID: sockID)
+                    // It is dialed again below.
+                    reportLink(.closed(closeCode: 1006, retryAtMs: nil), environmentID: targetEnv, socketID: sockID)
                     socketGovernor.releaseSocket(environmentID: targetEnv, socketID: sockID)
                     bridge.closeManagedSocket(socketID: sockID, reason: "direct-addresses-changed")
                     performSocketClosedTeardown(environmentID: targetEnv, socketID: sockID, wasActive: wasActive, closeCode: nil, isRevoked: false)
@@ -732,7 +733,7 @@ extension LiveGoatCoreClient {
         }
         for e in toClose {
             clearPendingDialTimestamp(environmentID: e.envID)
-            reportLink(.stopped, environmentID: e.envID, socketID: e.socketID)
+            reportGivenUp(environmentID: e.envID, socketID: e.socketID)
             bridge.closeManagedSocket(socketID: e.socketID, reason: e.reason)
             // Only a machine without any socket is let go.
             if lock.withLock({ socketIDByEnv[e.envID] == nil }) { bridge.syncSupervisorDisconnectHost(e.envID) }

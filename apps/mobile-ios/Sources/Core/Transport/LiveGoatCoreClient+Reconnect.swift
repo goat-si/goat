@@ -525,8 +525,8 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         for e in pendingDials {
             // The caller asks the old socket again.
             roamingState.condemn(environmentID: e.envID, socketID: nil)
-            // Without a socket the caller dials again at once, and the machine has been away since it was lost.
-            if lock.withLock({ socketIDByEnv[e.envID] != nil }) { reportLink(.stopped, environmentID: e.envID, socketID: e.socketID) }
+            // The caller dials again at once, and the machine has been away since it was lost.
+            reportLink(.closed(closeCode: 1006, retryAtMs: nil), environmentID: e.envID, socketID: e.socketID)
             roamingState.clearPendingDial(environmentID: e.envID)
             socketGovernor.releaseSocket(environmentID: e.envID, socketID: e.socketID)
             _ = cancelSupersededPendingDial(socketID: e.socketID, generation: e.generation, reason: "superseded-pending")

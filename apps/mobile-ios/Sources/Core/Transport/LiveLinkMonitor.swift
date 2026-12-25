@@ -26,7 +26,7 @@ final class LiveLinkMonitor: @unchecked Sendable {
         var answers = 0
         var isSlow = false
         var overCapUntilMs: UInt64?
-        var isUnlisted = false, wasAskedAgain = false
+        var isUnlisted = false
         /// What the host still sends to bring the phone up to date, and since when.
         var syncs: [String: UInt64] = [:]
         var uploads = 0
@@ -65,7 +65,6 @@ final class LiveLinkMonitor: @unchecked Sendable {
                     link.overCapUntilMs = max(link.overCapUntilMs ?? 0, retryAtMs ?? 0, nowMs + Self.overCapFloorMs)
                 }
                 if closeCode == Self.unlistedCode { link.isUnlisted = true }
-                link.wasAskedAgain = false
                 if link.socketID == socketID || link.socketID == nil {
                     link.downSinceMs = link.downSinceMs ?? nowMs
                     (link.socketID, link.probeSentAtMs) = (nil, nil)
@@ -120,11 +119,9 @@ final class LiveLinkMonitor: @unchecked Sendable {
         lock.withLock {
             guard links[environmentID]?.isUnlisted == true else { return }
             links[environmentID]?.isUnlisted = false
-            links[environmentID]?.wasAskedAgain = true
         }
     }
 
-    func wasAskedAgain(environmentID: String) -> Bool { lock.withLock { links[environmentID]?.wasAskedAgain ?? false } }
     func forget(environmentID: String) { lock.withLock { _ = links.removeValue(forKey: environmentID) } }
 
     /// A dial that was given up can still report that it is connected.

@@ -110,7 +110,7 @@ extension LiveGoatCoreClient {
         clearPendingDialTimestamp(environmentID: environmentID)
         socketGovernor.releaseSocket(environmentID: environmentID, socketID: pending.socketID)
         _ = cancelSupersededPendingDial(socketID: pending.socketID, generation: pending.generation)
-        reportLink(.stopped, environmentID: environmentID, socketID: pending.socketID)
+        reportGivenUp(environmentID: environmentID, socketID: pending.socketID)
     }
 
     /// The replacement is connected and carries the machine from here on. What still waited on the old socket fails, so its caller

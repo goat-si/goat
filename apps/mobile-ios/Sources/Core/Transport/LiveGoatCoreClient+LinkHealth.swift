@@ -14,8 +14,17 @@ extension LiveGoatCoreClient {
         let nowMs = Self.epochMs()
         connectionRecovery.link.note(observation, environmentID: environmentID, socketID: socketID, nowMs: nowMs)
         guard let core = linkBridge, core.hasCoreLinkHealth else { return }
-        core.reportLinkObservation(environmentID: environmentID, socketID: socketID, observation: observation, nowMs: nowMs)
+        var step = observation
+        // A machine that removed this phone is not one that is being reconnected.
+        if case .closed(closeCode: LiveLinkMonitor.unlistedCode, _) = observation { step = .stopped }
+        core.reportLinkObservation(environmentID: environmentID, socketID: socketID, observation: step, nowMs: nowMs)
         scheduleLinkDeadlineIfNeeded()
+    }
+
+    /// This client gave a socket up. The machine itself is let go only when no other socket to it is open or on its way.
+    func reportGivenUp(environmentID: String, socketID: String) {
+        let hasAnother = lock.withLock { socketIDByEnv[environmentID] != nil || pendingSocketIDByEnv[environmentID] != nil }
+        reportLink(hasAnother ? .closed(closeCode: 1006, retryAtMs: nil) : .stopped, environmentID: environmentID, socketID: socketID)
     }
 
     func linkHealth(environmentID: String) -> NativeLinkHealth {
@@ -34,11 +43,9 @@ extension LiveGoatCoreClient {
 
     /// The moment before which no dial to this machine may leave, whoever asks for it.
     func dialBlockedUntilMs(environmentID: String) -> UInt64? {
-        let nowMs = Self.epochMs(), monitor = connectionRecovery.link
-        let own = monitor.dialBlockedUntilMs(environmentID: environmentID, nowMs: nowMs)
+        let nowMs = Self.epochMs()
+        let own = connectionRecovery.link.dialBlockedUntilMs(environmentID: environmentID, nowMs: nowMs)
         guard let core = linkBridge?.linkHealth(environmentID: environmentID, nowMs: nowMs)?.dialBlockedUntilMs, core > nowMs else { return own }
-        // The core blocks a machine that removed this phone for good. A person who asks again gets one dial.
-        if own == nil, monitor.wasAskedAgain(environmentID: environmentID) { return nil }
         return max(core, own ?? 0)
     }
 
@@ -115,8 +122,9 @@ extension LiveGoatCoreClient {
         guard let core = linkBridge, core.hasCoreLinkHealth else { return }
         let due = core.takeDueProbes()
         guard !due.isEmpty else { return }
+        // Also a socket that is being asked: what the governor asks for now is not answered by the pong of an earlier ping.
         probeConnectedSocketsOnReconnectQueue(reason: "keepalive") { environmentID, socketID in
-            isProbing(environmentID: environmentID, socketID: socketID) || !due.contains { $0.environmentID == environmentID && $0.socketID == socketID }
+            !due.contains { $0.environmentID == environmentID && $0.socketID == socketID }
         }
     }
 

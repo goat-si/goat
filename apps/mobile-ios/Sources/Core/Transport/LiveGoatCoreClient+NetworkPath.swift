@@ -106,14 +106,15 @@ extension LiveGoatCoreClient {
             let before = self.lock.withLock { self.socketIDByEnv }
             self.cancelAllPendingDialsForFreshRace(reason: "network-changed")
             self.retryOfflineMachinesOnReconnectQueue(reason: "network-changed")
-            // A socket opened over the old network can look connected and be dead. A probe that is already on its way decides sooner.
-            self.probeConnectedSocketsOnReconnectQueue(reason: "network-changed") { envID, socketID in
-                self.isProbing(environmentID: envID, socketID: socketID)
-            }
+            // A socket opened over the old network can look connected and be dead. The answer to a question that left before the change
+            // says nothing about it now, so each socket is asked again.
+            if let core = self.linkBridge, core.hasCoreLinkHealth { _ = core.takeDueProbes() }
+            self.probeConnectedSocketsOnReconnectQueue(reason: "network-changed")
             // Whichever answers first carries on. The old one keeps its subscriptions until then.
             if isExpensive == false { self.replaceRelaySocketsForDirectRoute() }
             for (environmentID, socketID) in before { self.dialReplacement(environmentID: environmentID, beside: socketID, reason: .pathChange) }
             self.scheduleFailoverDeadlineTimerIfNeeded()
+            self.scheduleLinkDeadlineIfNeeded()
             self.armForegroundReconnectWatchdogIfNeeded()
         }
     }
