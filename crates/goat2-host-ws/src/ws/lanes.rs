@@ -40,8 +40,8 @@ pub(super) struct Lanes {
     rest: Lane,
     /// Thread bytes taken in a row while other frames waited.
     ahead: usize,
-    /// Bytes the other queue may take next.
-    share: usize,
+    /// Bytes the other queue may take next; negative after a frame larger than its share.
+    share: isize,
 }
 
 impl Lanes {
@@ -72,7 +72,9 @@ impl Lanes {
         if self.share > 0
             && let Ok(out) = self.rest.rx.try_recv()
         {
-            self.share = self.share.saturating_sub(out.len().max(MIN_CHARGE));
+            self.share = self
+                .share
+                .saturating_sub_unsigned(out.len().max(MIN_CHARGE));
             return Some((out, &self.rest.tx));
         }
         tokio::select! {
@@ -83,7 +85,7 @@ impl Lanes {
                 } else if !out.retired() {
                     self.ahead = self.ahead.saturating_add(out.len());
                     if self.ahead > EXCLUSIVE_BYTES {
-                        self.share = self.share.saturating_add(out.len().div_ceil(THREAD_BYTES_PER_OTHER));
+                        self.share = self.share.saturating_add_unsigned(out.len().div_ceil(THREAD_BYTES_PER_OTHER));
                     }
                 }
                 Some((out, &threads.tx))
@@ -172,6 +174,23 @@ mod tests {
         let share = bytes('c') as f64 / (bytes('c') + bytes('t')) as f64;
         assert!((0.2..0.3).contains(&share), "{share}");
         assert_eq!(written.len(), 512, "nothing is lost");
+    }
+
+    #[tokio::test]
+    async fn large_waiting_frames_do_not_overtake_small_thread_frames_past_their_share() {
+        let mut lanes = Lanes::new(64 * KB * KB, true);
+        let (rest, threads) = (lanes.tx(), lanes.thread_tx());
+        for _ in 0..1024 {
+            queue(&threads, 't', KB);
+        }
+        for _ in 0..64 {
+            queue(&rest, 'c', 32 * KB);
+        }
+        let written = written(&mut lanes).await;
+        // 768 KiB of thread frames follow the first 256: a third of that and the frame it ends in.
+        let last_thread = written.iter().rposition(|(name, _)| *name == 't').unwrap();
+        let cards = names(&written[..last_thread]).matches('c').count() * 32;
+        assert!((224..=288).contains(&cards), "{cards} KiB");
     }
 
     #[tokio::test]

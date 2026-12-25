@@ -1447,6 +1447,7 @@ async fn phone_connection(
     };
     let listed = app.sockets.opened(client.log_id(), noise_pub);
     session.challenge = Some(listed.challenge());
+    let host = app.host.clone();
     let connection = Box::pin(connection(
         socket,
         None,
@@ -1454,9 +1455,11 @@ async fn phone_connection(
         Some(session),
         sender,
     ));
+    let stalled = move |since| Duration::from_millis(host.stalled_ms_since(since));
     tokio::select! {
+        biased; // what has arrived is read before the time is up
         () = connection => {}
-        () = listed.abandoned() => {
+        () = listed.abandoned(stalled) => {
             tracing::info!(phone = %client.log_id(), "an older phone stream was silent after a newer one opened: closing it");
         }
     }

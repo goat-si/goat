@@ -2,7 +2,21 @@
 use super::*;
 
 /// A challenged phone has a third of this to answer.
-const SILENCE: Duration = Duration::from_secs(3);
+const SILENCE: Duration = Duration::from_secs(15);
+
+async fn another_socket(first: &Socket) -> Socket {
+    let addr = match first.get_ref() {
+        tokio_tungstenite::MaybeTlsStream::Plain(tcp) => tcp.peer_addr().unwrap(),
+        _ => unreachable!(),
+    };
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+        .await
+        .unwrap();
+    let hello: serde_json::Value =
+        serde_json::from_str(&socket.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+    assert_eq!(hello["type"], "phone_hello");
+    socket
+}
 
 /// Two sockets of the paired phone on one router, the older first.
 async fn two_sockets() -> (
@@ -22,33 +36,38 @@ async fn two_sockets() -> (
         Client::Paired(vec!["orchestration:read".into()]),
     )
     .await;
-    let addr = match older.get_ref() {
-        tokio_tungstenite::MaybeTlsStream::Plain(tcp) => tcp.peer_addr().unwrap(),
-        _ => unreachable!(),
-    };
-    let (mut newer, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
-        .await
-        .unwrap();
-    let hello: serde_json::Value =
-        serde_json::from_str(&newer.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
-    assert_eq!(hello["type"], "phone_hello");
+    let newer = another_socket(&older).await;
     (older, newer, phones, server, tmp)
 }
 
-#[tokio::test]
-async fn a_newer_socket_makes_the_host_ping_the_older_one_at_once() {
-    let (mut older, mut newer, phones, server, _tmp) = two_sockets().await;
-    // The heartbeat is 30 s away: this ping is the question.
-    let frame = tokio::time::timeout(LONG, older.next())
+/// Answers the next ping. The heartbeat is 30 s away: this one is the question.
+async fn answer_ping(socket: &mut Socket) {
+    let frame = tokio::time::timeout(LONG, socket.next())
         .await
         .expect("a ping")
         .unwrap()
         .unwrap();
     let ping: serde_json::Value = serde_json::from_str(&frame.into_text().unwrap()).unwrap();
     assert_eq!(ping["type"], "ping");
-    send(&mut older, json!({"type":"pong","at":ping["at"]})).await;
-    // Both are served.
-    for socket in [&mut older, &mut newer] {
+    send(socket, json!({"type":"pong","at":ping["at"]})).await;
+}
+
+/// The second of three sockets says nothing. Its end shows that the time to answer has passed, for the first one too,
+/// which was asked before it.
+#[tokio::test]
+async fn an_older_socket_that_answers_outlives_a_silent_one() {
+    let (mut older, mut silent, phones, server, _tmp) = two_sockets().await;
+    answer_ping(&mut older).await;
+    let mut newest = another_socket(&older).await;
+    answer_ping(&mut older).await;
+    tokio::time::timeout(LONG, async {
+        while let Some(Ok(frame)) = silent.next().await {
+            assert!(frame.into_text().unwrap().contains("\"ping\""));
+        }
+    })
+    .await
+    .expect("the silent socket is still open");
+    for socket in [&mut older, &mut newest] {
         send(socket, json!({"type":"transport_negotiate","offer":[]})).await;
         let reply = tokio::time::timeout(LONG, next_frame(socket))
             .await

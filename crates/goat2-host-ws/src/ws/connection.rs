@@ -886,7 +886,7 @@ pub(super) async fn connection(
             }, if phone.is_some() => {
                 break;
             }
-            () = phone::challenged(&mut challenge) => if !phone::send_ping(&mut sink, &challenge).await { break; },
+            () = phone::challenged(&mut challenge) => if !phone::send_ping(&mut sink, &challenge, flow.behind()).await { break; },
             state = live_access::changed(&mut live_access_rx) => {
                 drop_unwatchable_previews(&mut subs, &tx, &state);
             }
