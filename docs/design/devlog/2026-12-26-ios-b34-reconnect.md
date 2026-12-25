@@ -87,3 +87,30 @@ Proofs, on the same kind of build as above:
   files pass against these bindings without the 14 calls.
 
 NOT RUN: `swift build`, `swift test`, `xcodebuild`, the simulator, the app with that core linked, and a real change of networks.
+
+## The hello of a replacement (after `b2e2957d3e`)
+
+An audit suspected that the close of the old socket takes the new one's `phone_hello` with it. It did, and a second defect was next to it:
+
+- The cleanup after a close went by machine. It runs on another thread than the frames, and after the old socket left the client's
+  tables, so the new socket could have said hello by then. The capabilities, scopes and preview state it had brought were gone until its
+  next hello, its first cards request asked as for an old host, and requests that waited on it failed.
+- A hello that arrived before the "connected" of its socket kept the subscription id of the old socket's cards. The cards of the new
+  socket were then dropped as those of a list that nobody asked for, and the phone unsubscribed from them. This needed no race.
+
+`LiveConnectionOwners` notes which socket the state of a machine belongs to. A socket claims it before anything of its hello is stored,
+and waits for a cleanup that is running. The end of a socket cleans up only what is still its own. A hello on another socket forgets the
+list of the old one. Previews compare the socket themselves, and a closed socket fails only the requests that waited on it. A 4401 still
+clears everything.
+
+Proofs, on the same kind of build as above:
+
+- `Build34ReplacementHelloTests`: three tests fail on `b2e2957d3e` in each of 3 runs and pass now. The others hold the limits of the
+  change. 46 of 46 Build 34 tests pass, 5 times in a row.
+- 884 of 908 test files: 6,486 of 6,834 tests pass, against 6,426 of 6,820 with the sources of `b2e2957d3e`. No test fails only on the
+  new side.
+- The changed files compile without a warning against the bindings of the Rust core of `goat2` at `daf46af20b`.
+
+The audit named a delay of about 10 seconds. The tests show the lost state and the wrong request. They do not measure that time.
+
+NOT RUN: `swift build`, `swift test`, `xcodebuild`, the simulator, and a real change of networks.

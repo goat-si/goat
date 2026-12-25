@@ -124,6 +124,8 @@ extension LiveGoatCoreClient {
         let live = lock.withLock { socketIDByEnv[environmentID] }
         guard live != socketID else { return false }
         bridge.closeManagedSocket(socketID: socketID, reason: "superseded-pending")
+        // It may have said hello, and has no other end that would forget that.
+        defer { performSocketClosedTeardown(environmentID: environmentID, socketID: socketID, wasActive: true, closeCode: nil, isRevoked: false) }
         guard let live, teardownLiveSocketForReconnect(environmentID: environmentID, socketID: live, reason: "fenced-by-cancelled-dial") else { return true }
         notifyWorkspaceChanged()
         retryOfflineMachinesImmediately(reason: "fenced-by-cancelled-dial")
@@ -147,9 +149,9 @@ extension LiveGoatCoreClient {
         presenceAndPush.clearSocket(socketID)
         sealedPush.forgetSocket(socketID)
         frames.memory.clear(environmentID, socketID: socketID)
-        frames.livePreview.handleDisconnected(environmentID: environmentID)
+        frames.livePreview.handleDisconnected(environmentID: environmentID, socketID: socketID)
         cancelRemoteProviderHydrations(forTransport: environmentID)
-        failPendingRPCs(for: environmentID, error: GoatCoreError.environmentOffline(environmentID: environmentID))
+        failPendingRPCs(for: environmentID, on: socketID, error: GoatCoreError.environmentOffline(environmentID: environmentID))
         bridge.closeManagedSocket(socketID: socketID, reason: reason)
         GoatCoreLog.info("A replacement took over env=\(environmentID) closed=\(socketID) reason=\(reason)")
     }

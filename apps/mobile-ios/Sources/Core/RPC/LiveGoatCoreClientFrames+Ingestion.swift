@@ -24,7 +24,9 @@ extension LiveGoatCoreClientFrames {
             return
         }
         let routed = HostFrameRouter.route(rawJSON: rawJSON, preParsedRoot: root, environmentID: environmentID, socketID: socketID)
-        if frameType != "phone_hello" {
+        if frameType == "phone_hello" {
+            connectionOwners.claim(environmentID: environmentID, socketID: socketID)
+        } else {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
             livePreview.handleFrame(frameType, root: root, environmentID: environmentID, routed: routed)
         }
@@ -207,6 +209,8 @@ extension LiveGoatCoreClientFrames {
             else { pushSealSupportedEnvs.remove(environmentID) }
             pushCoalesceSupportedByEnv[environmentID] = supportsPush
         }
+        // The list the old socket had open is not the one whose cards come now.
+        if fleetPages.forgetHello(notFrom: socketID, environmentID: environmentID) { groupsWentAway(environmentID: environmentID) }
         fleetPages.updateCapabilitiesFromPhoneHello(capabilities, environmentID: environmentID, socketID: socketID)
         _ = catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
         if let pushObj = root["push"] as? [String: Any],
@@ -222,7 +226,7 @@ extension LiveGoatCoreClientFrames {
         onPhoneHello?(environmentID, socketID)
         if supportsPush { onPushCapabilityAdvertised?(environmentID, socketID) }
         memory.handle("phone_hello", root: root, environmentID: environmentID, socketID: socketID)
-        livePreview.handleFrame("phone_hello", root: root, environmentID: environmentID)
+        livePreview.handleFrame("phone_hello", root: root, environmentID: environmentID, socketID: socketID)
         memory.notifyAccessChanged(environmentID)
     }
 

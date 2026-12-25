@@ -153,7 +153,8 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
     /// For a socket that took the place of another one. True when the last hello came through the old one, and is forgotten.
     func forgetHello(notFrom socketID: String, environmentID: String) -> Bool {
         lock.withLock {
-            guard let s = statesByEnv[environmentID], s.hasNegotiatedHello, !s.helloSocketID.isEmpty, s.helloSocketID != socketID else { return false }
+            guard !socketID.isEmpty, let s = statesByEnv[environmentID], s.hasNegotiatedHello, !s.helloSocketID.isEmpty,
+                  s.helloSocketID != socketID else { return false }
             statesByEnv[environmentID] = EnvironmentState()
             return true
         }

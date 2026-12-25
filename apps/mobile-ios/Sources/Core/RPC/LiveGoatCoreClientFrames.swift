@@ -141,6 +141,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     let memory = LiveMemoryStore()
     let providerAccountsStore = LiveProviderAccountsStore()
     let livePreview = LivePreviewRelayBroker()
+    let connectionOwners = LiveConnectionOwners()
 
     init(cardCursorStore: LiveCardCursorStore = .inMemory()) { self.cardCursorStore = cardCursorStore }
 

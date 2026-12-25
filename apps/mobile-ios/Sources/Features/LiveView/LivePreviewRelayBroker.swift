@@ -15,6 +15,8 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         var emergencyStopped = false
         var sessionGeneration: UInt64 = 0
         var isConnected = false
+        /// The socket that brought the last hello.
+        var helloSocketID = ""
     }
 
     private struct FrameSubscriber {
@@ -76,9 +78,14 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
 
     // MARK: - Inbound Host Frames
 
-    func handleFrame(_ frameType: String, root: [String: Any], environmentID: String, routed: NormalizedHostFrameEvent? = nil) {
+    func handleFrame(
+        _ frameType: String, root: [String: Any], environmentID: String, socketID: String = "", routed: NormalizedHostFrameEvent? = nil
+    ) {
         switch frameType {
         case "phone_hello":
+            // Another socket takes over. What was open on the old one ends first, because its close may be heard only later.
+            let old = lock.withLock { envStates[environmentID].flatMap { $0.isConnected ? $0.helloSocketID : nil } } ?? ""
+            if !socketID.isEmpty, !old.isEmpty, old != socketID { handleDisconnected(environmentID: environmentID, socketID: old) }
             let helloObj = root["hello"] as? [String: Any]
             let rawCaps = (helloObj?["capabilities"] as? [String]) ?? (root["capabilities"] as? [String]) ?? []
             let caps = Set(rawCaps)
@@ -95,6 +102,7 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
                 st.sessionGeneration &+= 1
                 if st.sessionGeneration == 0 { st.sessionGeneration = 1 }
                 st.isConnected = true
+                st.helloSocketID = socketID
                 envStates[environmentID] = st
                 return (st.sessionGeneration, Array((sessionSubscribers[environmentID] ?? [:]).values))
             }
@@ -251,15 +259,17 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         }
     }
 
-    func handleDisconnected(environmentID: String) {
+    /// Does nothing for a socket whose place another one took. Without a socket it ends whatever is open.
+    func handleDisconnected(environmentID: String, socketID: String = "") {
         let prefix = "\(environmentID)::"
-        let (sessionSubs, frameSubs, controlSubs, hubSessions): (
+        let ended: (
             [AsyncStream<RemoteBrowserSessionState>.Continuation],
             [AsyncStream<RemoteBrowserFrameEvent>.Continuation],
             [AsyncStream<RemoteBrowserControlState?>.Continuation],
             [DeviceHubActiveSession]
-        ) = lock.withLock {
+        )? = lock.withLock {
             var st = envStates[environmentID] ?? EnvState()
+            if !socketID.isEmpty, !st.helloSocketID.isEmpty, st.helloSocketID != socketID { return nil }
             st.isConnected = false
             envStates[environmentID] = st
             for key in Array(browserTabsByEnvThread.keys) where key.hasPrefix(prefix) {
@@ -278,6 +288,7 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             let cSubs = controlSubscribersByKey.filter { $0.key.hasPrefix(prefix) }.flatMap { $0.value.values.map(\.continuation) }
             return (sSubs, fSubs, cSubs, detachedHubs)
         }
+        guard let (sessionSubs, frameSubs, controlSubs, hubSessions) = ended else { return }
         for sub in sessionSubs { sub.yield(.disconnected) }
         for sub in frameSubs { sub.yield(.unavailable(reason: "disconnected")) }
         for sub in controlSubs { sub.yield(nil) }

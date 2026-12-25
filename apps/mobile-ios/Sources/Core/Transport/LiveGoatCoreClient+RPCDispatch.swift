@@ -304,7 +304,7 @@ extension LiveGoatCoreClient {
                         guard socketIDByEnv[transportEnvID] == socketID else {
                             return .failure(GoatCoreError.environmentOffline(environmentID: transportEnvID))
                         }
-                        pendingRPCs[requestID] = (environmentID: transportEnvID, continuation: continuation)
+                        pendingRPCs[requestID] = (environmentID: transportEnvID, socketID: socketID, continuation: continuation)
                         return nil
                     }
                     if let immediate { continuation.resume(with: immediate) }

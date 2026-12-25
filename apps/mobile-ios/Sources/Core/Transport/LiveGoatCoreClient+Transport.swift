@@ -266,6 +266,7 @@ extension LiveGoatCoreClient {
         if wasRevoked { LiveRemovedMachines.shared.forget(client: self, environmentID: environmentID) }
         clearPendingDialTimestamp(environmentID: environmentID)
         guard let sock = resolvedSocket else { return false }
+        frames.connectionOwners.claim(environmentID: environmentID, socketID: sock)
         if let replaced { retireReplacedSocket(environmentID: environmentID, socketID: replaced) }
         let isRelay = (bridge as? any PenRoamingBridgeProtocol)?.isSocketOnRelay(socketID: sock) ?? false
         reportLink(.connected(isRelay: isRelay, rttMs: nil), environmentID: environmentID, socketID: sock)
@@ -468,14 +469,17 @@ extension LiveGoatCoreClient {
         guard wasActive else { return }
         presenceAndPush.clearSocket(socketID)
         sealedPush.forgetSocket(socketID)
-        frames.fleetPages.disconnect(environmentID: environmentID); frames.groupsWentAway(environmentID: environmentID)
         frames.memory.clear(environmentID, socketID: socketID)
-        frames.livePreview.handleDisconnected(environmentID: environmentID)
-        frames.botSettings.cancelHostStatusWaiters(for: environmentID)
-        frames.catalog.clearPoolOwner(for: environmentID)
-        cancelRemoteProviderHydrations(forTransport: environmentID)
+        frames.livePreview.handleDisconnected(environmentID: environmentID, socketID: socketID)
+        // Another socket can be up by now, or have said hello. What the machine said on it stays. A machine that removed this phone loses all.
+        frames.connectionOwners.release(environmentID: environmentID, socketID: isRevoked ? nil : socketID) {
+            frames.fleetPages.disconnect(environmentID: environmentID); frames.groupsWentAway(environmentID: environmentID)
+            frames.botSettings.cancelHostStatusWaiters(for: environmentID)
+            frames.catalog.clearPoolOwner(for: environmentID)
+            cancelRemoteProviderHydrations(forTransport: environmentID)
+        }
         pruneStaleRemotePoolBots()
-        failPendingRPCs(for: environmentID, error: GoatCoreError.environmentOffline(environmentID: environmentID))
+        failPendingRPCs(for: environmentID, on: isRevoked ? nil : socketID, error: GoatCoreError.environmentOffline(environmentID: environmentID))
     }
 
     func deliverRPCResponse(requestID: String, result: Result<String?, any Error>) {
@@ -497,13 +501,15 @@ extension LiveGoatCoreClient {
         lock.withLock { pendingRPCs.removeValue(forKey: requestID)?.continuation }?.resume(with: result)
     }
 
-    func failPendingRPCs(for environmentID: String, error: any Error) {
+    /// With a socket, only the requests that wait on that one.
+    func failPendingRPCs(for environmentID: String, on socketID: String? = nil, error: any Error) {
+        let socketID = socketID?.isEmpty == true ? nil : socketID
         let toFail: [CheckedContinuation<String?, any Error>] = lock.withLock {
             var matched: [CheckedContinuation<String?, any Error>] = []
-            for (reqID, entry) in pendingRPCs where entry.environmentID == environmentID {
+            for (reqID, entry) in pendingRPCs where entry.environmentID == environmentID && (socketID ?? entry.socketID) == entry.socketID {
                 matched.append(entry.continuation); pendingRPCs.removeValue(forKey: reqID)
             }
-            for key in inFlightReadRPCs.keys.filter({ $0.environmentID == environmentID }) {
+            for key in inFlightReadRPCs.keys.filter({ $0.environmentID == environmentID && (socketID ?? $0.socketID) == $0.socketID }) {
                 if let flight = inFlightReadRPCs[key] { matched.append(contentsOf: finishSharedFlightLocked(flight, result: .failure(error))) }
             }
             return matched
