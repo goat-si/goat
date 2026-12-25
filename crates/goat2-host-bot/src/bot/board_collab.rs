@@ -300,9 +300,9 @@ pub(crate) fn input_accepted(host: &Host, thread: &ThreadId, input: &InputId) {
 }
 
 /// Before `from_run` (on `from_thread`) sends `to_thread` an input keyed `delivery`: when it is a
-/// hand-off between two bots that is board work (`board`: a board delivery says so; otherwise the
-/// sending run is internal or carries a flow), check it against its flow, store it and mark the
-/// input internal. Ok(None): not board work between two bots, send as usual. Err: send nothing.
+/// hand-off between two bots, check it against its flow and store it. A run in no flow starts one: hidden for board work
+/// (`board`: a board delivery says so), else a conversation. The input of a hidden flow is marked internal. Ok(None):
+/// not between two bots, send as usual. Err: send nothing.
 pub fn prepare(
     host: &Host,
     from_thread: &ThreadId,
@@ -347,13 +347,11 @@ fn prepare_from(
     if !super::runtime::installed(host) {
         return Ok(None);
     }
-    let (Some(from), Some(to)) = (
+    if let (Some(from), Some(to)) = (
         conversation_bot(host, from_thread),
         conversation_bot(host, to_thread),
-    ) else {
-        return Ok(None);
-    };
-    if from.bot_id == to.bot_id {
+    ) && from.bot_id == to.bot_id
+    {
         // Internal work never moves into another conversation of its own bot.
         let hidden = internal || cursor.as_ref().is_some_and(|c| flow_is_internal(host, c));
         return match hidden && from_thread != to_thread {
@@ -361,19 +359,46 @@ fn prepare_from(
             false => Ok(None),
         };
     }
-    if !board && cursor.is_none() && !internal {
+    // A worker, or another thread a bot started, counts as that bot. A bot and its own threads are one.
+    let (Some(from), Some(to)) = (owning_bot(host, from_thread), owning_bot(host, to_thread))
+    else {
+        return Ok(None);
+    };
+    if from.bot_id == to.bot_id {
         return Ok(None);
     }
     if internal && cursor.is_none() {
         return Err(Refusal::FlowUnknown);
     }
+    let hidden = internal || cursor.as_ref().is_some_and(|c| flow_is_internal(host, c));
+    let in_conversation = !board && !hidden;
+    let refuse = |refusal: Refusal| match in_conversation {
+        true => Refusal::InConversation(Box::new(refusal)),
+        false => refusal,
+    };
+    // What the run learned from its own answered hand-offs counts, however it read the answer.
+    let answered = with_flows(host, |f| {
+        (
+            false,
+            f.ledger.reached_by(from_run, |hop| is_answered(host, hop)),
+        )
+    })
+    .0;
+    let cursor = cursor.map(|at| Cursor {
+        hop: at.hop.max(answered),
+        ..at
+    });
     let request = HopRequest {
         cursor: cursor.as_ref(),
         from: &from.bot_id,
         to: &to.bot_id,
         to_thread,
         delivery,
-        visibility: Visibility::Internal,
+        visibility: match in_conversation {
+            true => Visibility::Conversation,
+            false => Visibility::Internal,
+        },
+        from_run: Some(from_run),
         from_external: crate::bot::capabilities::is_external_boundary(host, from_thread),
         to_external: crate::bot::capabilities::is_external_boundary(host, to_thread),
         now_ms: chrono::Utc::now().timestamp_millis(),
@@ -387,11 +412,11 @@ fn prepare_from(
         // The stop must outlive a restart: unstored, it is refused as unavailable (the stop
         // stays in memory and its write is tried again on next use).
         Err(Refusal::HopLimitExceeded { .. }) if !stored => {
-            return Err(Refusal::Unavailable(
+            return Err(refuse(Refusal::Unavailable(
                 "the stop of this bot-to-bot exchange could not be stored".to_owned(),
-            ));
+            )));
         }
-        other => other?,
+        other => other.map_err(refuse)?,
     };
     let prepared = Prepared {
         host: host.clone(),
@@ -403,9 +428,9 @@ fn prepare_from(
     };
     if !stored {
         drop(prepared);
-        return Err(Refusal::Unavailable(
+        return Err(refuse(Refusal::Unavailable(
             "the bot-to-bot exchange could not be stored".to_owned(),
-        ));
+        )));
     }
     // Only the work of an internal flow is hidden: an answer in a conversation belongs in the chat.
     let internal_flow = with_flows(host, |f| (false, f.ledger.is_internal(&admitted.flow))).0;
@@ -432,6 +457,20 @@ fn prepare_from(
     }
     tracing::info!(target: "goat2_host_core::bot::board_collab", flow = %admitted.flow, hop = admitted.hop, from = %from.bot_id, to = %to.bot_id, "bot-to-bot board hand-off");
     Ok(Some(prepared))
+}
+
+/// The bot a thread works for: its own chat, a worker, or any other thread a bot started.
+fn owning_bot(host: &Host, thread: &ThreadId) -> Option<goat2_contracts::BotProfile> {
+    crate::core::actor::resolve_owning_bot(host, &host.store().card(thread)?)
+}
+
+/// Whether the run that took `hop` has ended. Read from the target's log: a waiter gets the answer before the hook of
+/// that run's end is called.
+fn is_answered(host: &Host, hop: &Hop) -> bool {
+    hop.taken_by.as_ref().is_some_and(|run| {
+        (host.store().fold(&hop.to_thread))
+            .is_none_or(|fold| fold.active_run_id.as_ref() != Some(run))
+    })
 }
 
 /// Whether the flow `at` stands in is hidden from the person.
@@ -654,7 +693,8 @@ pub fn is_internal_run(host: &Host, run: &RunId) -> bool {
 /// that takes one of an internal flow is internal work whatever else it carries.
 pub(crate) fn bound(host: &Host, run: &RunId, inputs: &[InputId]) {
     let internal = with_flows(host, |f| {
-        let (changed, cursor) = f.ledger.take(inputs);
+        let (mut changed, cursor) = f.ledger.take(inputs);
+        changed |= f.ledger.taken_by(inputs, run);
         let mut report = false;
         for input in inputs {
             report |= f.reports.remove(input);

@@ -555,10 +555,8 @@ impl McpSurface {
         let client_request_id = key
             .clone()
             .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call")));
-        // P0-05 (C04): a hand-off between two bots that is board work (the sending run is internal
-        // or carries a board flow) passes its flow's hop, ring, crossing and boundary checks and
-        // its input is marked internal before anything is uploaded or sent; dropped unsent, the
-        // hop and the mark go.
+        // P0-05 (C04): a hand-off between two bots passes its flow's hop, ring, crossing and boundary checks, and board
+        // work is marked internal, before anything is uploaded or sent. Dropped unsent, the hop and the mark go.
         let board_hop = match outside_client {
             Some(_) => None,
             None => match goat2_host_bot::bot::board_collab::prepare(
@@ -848,10 +846,14 @@ impl McpSurface {
     }
 }
 
-/// A refused bot-to-bot board hand-off ([goat2_host_bot::bot::board_collab::Refusal]).
+/// A refused hand-off between bots ([goat2_host_bot::bot::board_collab::Refusal]).
 fn board_hop_refusal(refusal: &goat2_host_bot::bot::board_collab::Refusal) -> SurfaceResult {
     use goat2_host_bot::bot::board_collab::Refusal;
-    let (code, retryable) = match refusal {
+    let inner = match refusal {
+        Refusal::InConversation(inner) => inner.as_ref(),
+        other => other,
+    };
+    let (code, retryable) = match inner {
         Refusal::HopLimitExceeded { .. } => (ErrorCode::ResourceExhausted, false),
         Refusal::RingDetected { .. } => (ErrorCode::FailedPrecondition, false),
         Refusal::Crossed { .. } => (ErrorCode::Conflict, false),
@@ -859,6 +861,7 @@ fn board_hop_refusal(refusal: &goat2_host_bot::bot::board_collab::Refusal) -> Su
         Refusal::FlowUnknown => (ErrorCode::FailedPrecondition, false),
         Refusal::OwnConversation => (ErrorCode::PermissionDenied, false),
         Refusal::Unavailable(_) => (ErrorCode::Unavailable, true),
+        Refusal::InConversation(_) => (ErrorCode::FailedPrecondition, false),
     };
     SurfaceResult::err(code, refusal.code(), refusal.message(), retryable)
 }

@@ -41,6 +41,7 @@ impl World {
             to_thread: &thread(to),
             delivery: &delivery,
             visibility: Visibility::Internal,
+            from_run: None,
             from_external: ext.0,
             to_external: ext.1,
             now_ms: self.now,
@@ -192,6 +193,7 @@ fn a_retry_keeps_its_hop_and_a_failed_send_leaves_nothing() {
         to_thread: Box::leak(Box::new(thread("b"))),
         delivery,
         visibility: Visibility::Internal,
+        from_run: None,
         from_external: false,
         to_external: false,
         now_ms: 5,
@@ -376,19 +378,26 @@ async fn hand_offs_fence_the_boundary_unknown_flows_and_own_conversations() {
             .flat_map(|f| f.hops.iter())
             .all(|h| h.delivery != "k-out")
     );
-    // A person's run that is not board work sends as usual.
-    assert!(
-        prepare(
-            &host,
-            &owner.session_thread_id,
-            &RunId::new("run-person"),
-            &external,
-            "k-person",
-            false,
-        )
-        .unwrap()
-        .is_none()
-    );
+    // A person's run that is not board work starts a conversation: counted from hop 1 and never marked internal.
+    let hop = prepare(
+        &host,
+        &owner.session_thread_id,
+        &RunId::new("run-person"),
+        &external,
+        "k-person",
+        false,
+    )
+    .unwrap()
+    .expect("a hand-off between two bots");
+    assert_eq!(hop.hop, 1);
+    assert_eq!(input_marks(dir.path()), 1, "a conversation is not hidden");
+    drop(hop);
+    let stored = Ledger::load(&dir.path().join(FLOWS_FILE)).unwrap();
+    let sent = |key: &str| (stored.flows.iter().flat_map(|f| &f.hops)).any(|h| h.delivery == key);
+    assert!(!sent("k-person"), "an unsent hand-off leaves nothing");
+    // The boundary holds in a conversation too, under the reason its card shows.
+    let refused = ext_to_owner("k-ext-3", &RunId::new("run-person-ext"), false).unwrap_err();
+    assert_eq!(refused.code(), "external_boundary");
     host.shutdown().await;
 }
 
@@ -539,11 +548,14 @@ fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
         input: Some(InputId::new(format!("in_{id}"))),
         taken: false,
         carried: false,
+        from_run: None,
+        taken_by: None,
     };
     let flow = |id: &str, visibility: Visibility, at: u32| Flow {
         id: format!("flow_{id}"),
         origin: bot("a"),
         visibility,
+        continues: None,
         external: false,
         halted: false,
         hops: vec![hop(id, at)],
@@ -560,4 +572,54 @@ fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
     let at = at.unwrap();
     assert_eq!((at.flow.as_str(), at.hop), ("flow_board", 3));
     assert_eq!(at.parent.as_deref(), Some("board"));
+}
+
+/// A bot in a visible conversation posts on a board: that work stays hidden, and it goes on with the conversation's
+/// count, so a board is no way around the limit.
+#[test]
+fn board_work_from_a_conversation_is_internal_and_goes_on_counting() {
+    let mut w = World::new();
+    let mut hand_off = |at: Option<&Cursor>, key: &str, visibility: Visibility| {
+        w.ledger.admit(&HopRequest {
+            cursor: at,
+            from: &bot("a"),
+            to: &bot("b"),
+            to_thread: &thread("b"),
+            delivery: key,
+            visibility,
+            from_run: None,
+            from_external: false,
+            to_external: false,
+            now_ms: 1_000,
+        })
+    };
+    let chat = hand_off(None, "chat", Visibility::Conversation).unwrap();
+    let at = |hop: u32| Cursor {
+        flow: chat.flow.clone(),
+        hop,
+        parent: None,
+    };
+    let board = hand_off(Some(&at(2)), "board", Visibility::Internal).unwrap();
+    let past = hand_off(Some(&at(4)), "past", Visibility::Internal);
+    assert_eq!(board.hop, 3, "the count goes on");
+    assert_ne!(
+        board.flow, chat.flow,
+        "a conversation never holds board work"
+    );
+    assert!(w.ledger.is_internal(&board.flow));
+    assert!(!w.ledger.is_internal(&chat.flow));
+    let continues = |id: &str| {
+        w.ledger
+            .flows
+            .iter()
+            .find(|f| f.id == id)
+            .unwrap()
+            .continues
+            .clone()
+    };
+    assert_eq!(continues(&board.flow), Some(chat.flow.clone()));
+    assert_eq!(
+        past.unwrap_err(),
+        Refusal::HopLimitExceeded { hop: 5, max: 4 }
+    );
 }

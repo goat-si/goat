@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use goat2_board::limits::MAX_AUTO_HOPS;
-use goat2_contracts::{BotId, InputId, ThreadId};
+use goat2_contracts::{BotId, InputId, RunId, ThreadId};
 use serde::{Deserialize, Serialize};
 
 /// The file the host keeps flows in.
@@ -59,6 +59,12 @@ pub struct Hop {
     /// that takes it stands where the starting run stood (same hop, same parent).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carried: bool,
+    /// The run that sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_run: Option<RunId>,
+    /// The run of the target that took it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_by: Option<RunId>,
 }
 
 /// One collaboration between bots.
@@ -70,6 +76,9 @@ pub struct Flow {
     pub origin: BotId,
     #[serde(default, skip_serializing_if = "Visibility::is_internal")]
     pub visibility: Visibility,
+    /// The conversation whose count this board flow goes on with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<String>,
     /// A bot of an external boundary took part.
     #[serde(default)]
     pub external: bool,
@@ -148,6 +157,8 @@ pub enum Refusal {
     OwnConversation,
     /// The flow or the internal mark could not be stored: nothing was sent.
     Unavailable(String),
+    /// The same refusal for bots that talk in their own chats, under the reasons their card shows.
+    InConversation(Box<Refusal>),
 }
 
 impl Refusal {
@@ -161,6 +172,16 @@ impl Refusal {
             Self::FlowUnknown => "board_flow_unknown",
             Self::OwnConversation => "board_own_conversation",
             Self::Unavailable(_) => "board_state_unavailable",
+            Self::InConversation(refusal) => match refusal.as_ref() {
+                Self::HopLimitExceeded { .. } => "hop_limit",
+                Self::RingDetected { .. } => "ring",
+                Self::Crossed { .. } => "crossed",
+                Self::ExternalBoundary => "external_boundary",
+                Self::FlowUnknown => "exchange_unknown",
+                Self::OwnConversation => "own_conversation",
+                Self::Unavailable(_) => "exchange_unavailable",
+                Self::InConversation(inner) => inner.code(),
+            },
         }
     }
 
@@ -180,6 +201,7 @@ impl Refusal {
                     .to_owned()
             }
             Self::Unavailable(why) => format!("Nothing was sent: {why}"),
+            Self::InConversation(refusal) => refusal.message(),
             Self::FlowUnknown => "This internal run belongs to no bot-to-bot exchange GOAT still knows, so it cannot hand work on; finish it and answer on the board.".to_owned(),
             Self::OwnConversation => "Internal board work cannot message another conversation of this bot; answer on the board.".to_owned(),
         }
@@ -195,8 +217,9 @@ pub struct HopRequest<'a> {
     pub to: &'a BotId,
     pub to_thread: &'a ThreadId,
     pub delivery: &'a str,
-    /// Of the flow this hand-off starts when it stands in none.
+    /// Internal for board work. It also decides the flow this hand-off starts when it stands in none.
     pub visibility: Visibility,
+    pub from_run: Option<&'a RunId>,
     pub from_external: bool,
     pub to_external: bool,
     pub now_ms: i64,
@@ -235,6 +258,13 @@ impl Ledger {
             )),
             None => None,
         };
+        // Board work that starts in a conversation gets a hidden flow of its own that goes on with the count.
+        let linked = found.as_ref().is_some_and(|(index, _)| {
+            r.visibility.is_internal() && !self.flows[*index].visibility.is_internal()
+        });
+        if linked && let Some((index, c)) = found {
+            return self.admit_linked(index, c, r);
+        }
         let (index, hop, parent) = match found {
             Some((index, c)) => (index, c.hop.saturating_add(1), c.parent.clone()),
             None => {
@@ -242,6 +272,7 @@ impl Ledger {
                     id: format!("flow_{}", r.delivery),
                     origin: r.from.clone(),
                     visibility: r.visibility,
+                    continues: None,
                     external: false,
                     halted: false,
                     hops: Vec::new(),
@@ -258,6 +289,70 @@ impl Ledger {
             self.prune(r.now_ms);
         }
         result
+    }
+
+    /// Board work from the conversation at `index`, whose sending run stands at `c`.
+    fn admit_linked(
+        &mut self,
+        index: usize,
+        c: &Cursor,
+        r: &HopRequest<'_>,
+    ) -> Result<Admitted, Refusal> {
+        let id = format!("flow_{}", r.delivery);
+        if let Some(done) = (self.flows.iter().find(|f| f.id == id)).and_then(|f| f.hop(r.delivery))
+        {
+            return Ok(Admitted {
+                flow: id,
+                hop: done.hop,
+            });
+        }
+        let hop = c.hop.saturating_add(1);
+        let from = &mut self.flows[index];
+        if from.halted || hop > MAX_AUTO_HOPS {
+            from.halted = true;
+            from.updated_at_ms = r.now_ms;
+            return Err(Refusal::HopLimitExceeded {
+                hop,
+                max: MAX_AUTO_HOPS,
+            });
+        }
+        let mut flow = Flow {
+            id,
+            origin: r.from.clone(),
+            visibility: Visibility::Internal,
+            continues: Some(from.id.clone()),
+            external: from.external,
+            halted: false,
+            hops: Vec::new(),
+            updated_at_ms: r.now_ms,
+        };
+        let admitted = Self::admit_in(&mut flow, r, hop, None)?;
+        self.flows.push(flow);
+        self.prune(r.now_ms);
+        Ok(admitted)
+    }
+
+    /// The highest hop among the hand-offs `run` sent that `settled` says are answered.
+    pub fn reached_by(&self, run: &RunId, settled: impl Fn(&Hop) -> bool) -> u32 {
+        (self.flows.iter().flat_map(|f| &f.hops))
+            .filter(|h| h.from_run.as_ref() == Some(run) && settled(h))
+            .map(|h| h.hop)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// `run` is the one that took `inputs`.
+    pub fn taken_by(&mut self, inputs: &[InputId], run: &RunId) -> bool {
+        let mut changed = false;
+        for hop in self.flows.iter_mut().flat_map(|f| f.hops.iter_mut()) {
+            if hop.input.as_ref().is_some_and(|i| inputs.contains(i))
+                && hop.taken_by.as_ref() != Some(run)
+            {
+                hop.taken_by = Some(run.clone());
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// A board delivery starts a flow at `to` (hop 0): the run that takes it is the flow's root.
@@ -277,6 +372,7 @@ impl Ledger {
                 id: id.clone(),
                 origin: to.clone(),
                 visibility: Visibility::Internal,
+                continues: None,
                 external,
                 halted: false,
                 hops: vec![Hop {
@@ -289,6 +385,8 @@ impl Ledger {
                     input: None,
                     taken: false,
                     carried: false,
+                    from_run: None,
+                    taken_by: None,
                 }],
                 updated_at_ms: now_ms,
             });
@@ -348,6 +446,8 @@ impl Ledger {
             input: None,
             taken: false,
             carried: false,
+            from_run: r.from_run.cloned(),
+            taken_by: None,
         });
         Ok(Admitted {
             flow: flow.id.clone(),
@@ -482,6 +582,8 @@ impl Ledger {
             input: Some(input.clone()),
             taken: false,
             carried: true,
+            from_run: None,
+            taken_by: None,
         });
         true
     }
