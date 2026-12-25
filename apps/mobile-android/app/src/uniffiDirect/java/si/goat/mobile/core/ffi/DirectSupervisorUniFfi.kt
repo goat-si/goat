@@ -49,7 +49,7 @@ internal object DirectSupervisorUniFfi {
                 circuitCooldownMs = config.circuitCooldownMs.coerceAtLeast(1L).toULong(),
                 rngSeed = config.rngSeed.toULong(),
             )
-            DirectNativeSupervisorFleetBinding(SupervisorHandle.withConfig(nativeConfig))
+            SupervisorHandle.withConfig(nativeConfig).let { DirectLinkHealthUniFfi.attach(it, DirectNativeSupervisorFleetBinding(it)) }
         } catch (_: LinkageError) {
             MobileCoreStandInSeam.createSupervisor(config)
         }

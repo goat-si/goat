@@ -36,7 +36,11 @@ internal class KeepaliveMonitors(
         if (!tracked.monitor.isSameSocketConnected()) return unregister(envId)
         // Without the link rules this class ends the wait, not the supervisor with its fixed ten seconds.
         if (!link.ownsKeepaliveDeadline) supervisor.onSocketActivity(envId, nowMs)
-        if (tracked.awaitingPongDeadlineMs != null) return
+        if (tracked.awaitingPongDeadlineMs != null) {
+            if (!link.ownsKeepaliveDeadline) return
+            // Rust asks again when the network changed during a check: the answer to the first question says nothing about the new way.
+            tracked.activeProbeSubId?.let(tracked.monitor.onPongReceived)
+        }
         val probeSubId = tracked.monitor.onSendKeepalivePing()
         if (probeSubId == null) {
             unregister(envId)

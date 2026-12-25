@@ -10,10 +10,12 @@ import expo.modules.goatpenrs.core.penRetireStaleTunnels as nativePenRetireStale
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.transport.LinkHealth
 import si.goat.mobile.core.transport.LinkPhase
+import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.SocketLinkHealth
 import si.goat.mobile.core.transport.SupervisorFleetBinding
 import si.goat.mobile.core.transport.SupervisorHostState
 import si.goat.mobile.core.transport.SupervisorLinkBinding
+import java.util.concurrent.ConcurrentHashMap
 
 /** The link rules of Rust `SupervisorHandle` and the `client-ping/1` calls of `PenTransportManager` (zero reflection, R8-safe). */
 internal object DirectLinkHealthUniFfi {
@@ -77,6 +79,23 @@ private class NativeLinkSupervisor(
     override val link: SupervisorLinkBinding get() = this
     override val ownsKeepaliveDeadline = true
 
+    /**
+     * Until when the relay refuses more (4430). Rust hears that only for sockets it asked for, and [inner] only for the one in use, so
+     * the pause of a second socket is kept here. Neither a manual retry nor a socket that is still open ends it.
+     */
+    private val overCapUntilMs = ConcurrentHashMap<String, Long>()
+
+    override fun noteOverCap(environmentId: String, nowMs: Long) {
+        overCapUntilMs.merge(environmentId, nowMs + LiveGoatCoreClientReconnect.OVER_CAP_FLOOR_MS, ::maxOf)
+    }
+
+    private fun overCapUntil(environmentId: String, nowMs: Long): Long? {
+        val until = overCapUntilMs[environmentId] ?: return null
+        if (until > nowMs) return until
+        overCapUntilMs.remove(environmentId, until)
+        return null
+    }
+
     private fun socketInUse(environmentId: String): String? = (inner.hostState(environmentId) as? SupervisorHostState.Connected)?.socketId
 
     override fun onSocketActivity(environmentId: String, nowMs: Long): Boolean {
@@ -120,7 +139,11 @@ private class NativeLinkSupervisor(
         call("setHostSyncing") { handle.setHostSyncing(environmentId, syncing, nowMs.u()) }
     }
 
-    override fun linkHealth(environmentId: String, nowMs: Long): LinkHealth? = call("linkHealth") { handle.linkHealth(environmentId, nowMs.u()).toDomain() }
+    override fun linkHealth(environmentId: String, nowMs: Long): LinkHealth? {
+        val until = overCapUntil(environmentId, nowMs)
+        val health = call("linkHealth") { handle.linkHealth(environmentId, nowMs.u()).toDomain() } ?: return null
+        return if (until == null) health else health.copy(dialBlockedUntilMs = maxOf(until, health.dialBlockedUntilMs ?: until))
+    }
     override fun nextDeadlineMs(nowMs: Long): Long? = call("nextDeadlineMs") { handle.nextDeadlineMs(nowMs.u())?.toLong() }
 
     private fun Long.u(): ULong = coerceAtLeast(0L).toULong()

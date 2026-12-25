@@ -333,7 +333,8 @@ internal class LiveGoatCoreClientReconnect(
         userDisconnectedEnvs.remove(environmentId)
         revokedEnvs.remove(environmentId)
         cancelPendingTimer(environmentId)
-        supervisor.clearHostForManualRetry(environmentId)
+        // An open socket stays in use beside the new dial, so the supervisor has to go on watching it.
+        if (!isConnected(environmentId)) supervisor.clearHostForManualRetry(environmentId)
         syncCatalog()
     }
 
@@ -375,13 +376,18 @@ internal class LiveGoatCoreClientReconnect(
         return DialSlotDecision(dialed || supervisor.hostState(environmentId) is SupervisorHostState.Connected, evicted)
     }
 
-    fun onConnected(environmentId: String, nowMs: Long = nowMs(), managedByDial: Boolean = true) {
+    /**
+     * [replacesUnannounced]: this socket takes the place of an open one, and the app dialled it by itself. The supervisor starts over
+     * with it, or a check of the older socket would end this one.
+     */
+    fun onConnected(environmentId: String, nowMs: Long = nowMs(), managedByDial: Boolean = true, replacesUnannounced: Boolean = false) {
         userDisconnectedEnvs.remove(environmentId)
         revokedEnvs.remove(environmentId)
         cancelPendingTimer(environmentId)
         consecutiveTestWatchdogPasses = 0
         stopOfflineWatchdog()
         syncCatalog()
+        if (replacesUnannounced && link.ownsKeepaliveDeadline) supervisor.requestDisconnect(environmentId)
         val actions = supervisor.onSocketConnected(environmentId, nowMs)
         if (managedByDial) dispatchSupervisorActions(actions, nowMs)
     }

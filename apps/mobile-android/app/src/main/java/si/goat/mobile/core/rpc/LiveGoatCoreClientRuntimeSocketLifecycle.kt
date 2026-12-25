@@ -187,7 +187,10 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         rt.pendingSockets.remove(envId, socketId)
         rt.pendingSocketOpenedAtMs.remove(envId)
         rt.lastRefusalReasonByEnv.remove(envId)
-        rt.reconnect.onConnected(envId, nowMs, managedByDial = rt.managedHosts.contains(envId))
+        rt.reconnect.onConnected(
+            envId, nowMs, managedByDial = rt.managedHosts.contains(envId),
+            replacesUnannounced = existing != null && existing.socketId != socketId && !rt.linkHealth.isSecondAnnounced(envId),
+        )
 
         val attached = LiveGoatCoreClientRuntime.AttachedSocket(envId, socketId, resolvedEpoch)
         // Before anything can ask over the new socket.
