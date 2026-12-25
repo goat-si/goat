@@ -2,6 +2,8 @@ package si.goat.mobile.features.bots.chat
 
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.features.quotes.LocalQuoteHighlight
+import si.goat.mobile.features.quotes.QuoteOriginalSheet
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -213,6 +215,8 @@ private fun GoatBotChatScreenContent(
     val customize = if (headerVis.showEditBot) ({ editingBot = true }) else onCustomize
     val selectedMatchEntryId = state.focusedFindMatch?.entryId ?: state.findMatchEntryIds.getOrNull(state.findSelectedIndex)
     val searchedMessageId = rememberGoatBotMessageJump(viewModel, snapshot?.activeThreadId)
+    val quotes = rememberGoatBotQuotes(viewModel, botName, snapshot?.botId)
+    QuoteOriginalSheet(quotes.originals)
     val conversationKey = "${snapshot?.environmentId.orEmpty()}:${snapshot?.activeChatTabId ?: snapshot?.activeThreadId ?: "main"}"
 
     // S1-01: Suppress foreground pushes & unread badges while this bot chat is foreground & uncovered.
@@ -385,12 +389,12 @@ private fun GoatBotChatScreenContent(
                     )
                 }
             } else {
-                key(conversationKey) {
+                CompositionLocalProvider(LocalQuoteHighlight provides quotes.originals.highlight) { key(conversationKey) {
                     GoatBotTranscript(
                         transcript = transcript,
                         streamingFlow = viewModel.streamingEntry,
                         botName = botName,
-                        focusedEntryId = selectedMatchEntryId ?: searchedMessageId,
+                        focusedEntryId = quotes.targetEntryId ?: selectedMatchEntryId ?: searchedMessageId,
                         onLoadOlderHistory = viewModel::loadOlderHistory,
                         loadAvatarImage = avatarLoader,
                         onOpenArtifact = onOpenArtifact,
@@ -401,7 +405,7 @@ private fun GoatBotChatScreenContent(
                         onRetryMessage = viewModel::retryMessage,
                         onEditMessage = viewModel::editFailedMessage,
                         onDiscardMessage = viewModel::discardMessage,
-                        onQuoteMessage = viewModel::quoteMessage,
+                        quotes = quotes.actions,
                         onCopyFeedback = viewModel::showStatusFeedback,
                         onActionError = viewModel::showActionError,
                         onRecordVisit = viewModel::recordConversationVisit,
@@ -413,7 +417,7 @@ private fun GoatBotChatScreenContent(
                         onRefresh = viewModel::pullRefresh,
                         focusedFindMatch = state.focusedFindMatch,
                     )
-                }
+                } }
             }
         }
         state.actionErrorMessage?.let { message ->

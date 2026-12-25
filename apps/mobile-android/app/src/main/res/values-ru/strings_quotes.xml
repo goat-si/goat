@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quote_title">Цитируемое сообщение</string>
+    <string name="quote_spoken">Цитируемое сообщение: %1$s</string>
+    <string name="quote_spoken_from">Цитируемое сообщение от %1$s: %2$s</string>
+    <string name="quote_show_original">Показать оригинал</string>
+    <string name="quote_remove">Убрать цитату</string>
+    <string name="quote_original_away">Исходное сообщение здесь не показано.</string>
+    <string name="quote_author_you">Вы</string>
+    <string name="quote_author_assistant">Ассистент</string>
+</resources>

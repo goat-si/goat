@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadHtmlRenderRetainedCard
 import si.goat.mobile.features.bots.work.LocalBotChatRequests
@@ -22,13 +23,14 @@ internal fun GoatBotEntryBody(
     onRetryMessage: ((String) -> Unit)? = null,
     onEditMessage: ((String) -> Unit)? = null,
     onDiscardMessage: ((String) -> Unit)? = null,
-    onQuoteMessage: ((String) -> Unit)? = null,
+    quotes: GoatBotQuoteActions? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     replyFold: GoatBotReplyFold? = null,
     /** Find stands on this entry, so what it folds away opens. */
     isFound: Boolean = false,
 ) {
+    val onQuote: (() -> Unit)? = remember(quotes, entry) { quotes?.let { { it.onQuote(entry) } } }
     when (entry) {
         is GoatBotEntry.User -> GoatBotUserBubble(
             entry = entry,
@@ -39,7 +41,8 @@ internal fun GoatBotEntryBody(
             onEdit = onEditMessage?.takeIf { entry.canReturnToComposer }?.let { cb -> { cb(entry.id) } },
             onDiscard = onDiscardMessage?.let { cb -> { cb(entry.id) } },
             canQuote = canAnswer,
-            onQuote = onQuoteMessage,
+            onQuote = onQuote,
+            onOpenQuote = quotes?.onOpen,
             onCopyFeedback = onCopyFeedback,
             onActionError = onActionError,
         )
@@ -66,7 +69,7 @@ internal fun GoatBotEntryBody(
                     entryId = entry.id,
                     fold = replyFold,
                     canQuote = canAnswer,
-                    onQuote = onQuoteMessage,
+                    onQuote = onQuote,
                     onCopyFeedback = onCopyFeedback,
                     onActionError = onActionError,
                 )

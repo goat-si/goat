@@ -1,5 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.core.ffi.QuotedMessage
+import si.goat.mobile.core.rpc.quoteContext
 import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -34,6 +36,7 @@ class GoatBotFullViewModel(
     private val zone: ZoneId = ZoneId.systemDefault(),
     private val locale: Locale = Locale.getDefault(),
     private val queueCalls: GoatBotQueueCalls? = null,
+    private val quoteDrafts: GoatBotQuoteDrafts? = null,
 ) : ViewModel() {
     private val writeMutex = Mutex()
     private val loadGeneration = AtomicLong(0L)
@@ -61,7 +64,7 @@ class GoatBotFullViewModel(
     private val filesController = GoatBotFilesController(service, viewModelScope, { _uiState.value }, ::edit)
     private val homeTasksController = GoatBotHomeTaskController(service, viewModelScope, { _uiState.value }, ::edit)
     private val waitingMessages = GoatBotWaitingMessages(
-        service, viewModelScope, writeMutex, queueCalls, discardedEntryIds, { _uiState.value }, ::edit, { applySnapshot(it) }, ::pullRefresh,
+        service, viewModelScope, writeMutex, queueCalls, discardedEntryIds, { _uiState.value }, ::edit, { applySnapshot(it) }, ::pullRefresh, ::setQuote,
     )
     private val historyRefreshController = GoatBotHistoryRefreshController(
         service, viewModelScope, loadGeneration, snapshotEpoch, { _uiState.value }, ::edit,
@@ -211,10 +214,11 @@ class GoatBotFullViewModel(
         val text = state.composerText
         val staged = state.attachments
         val isRouted = context?.isRouted == true
+        val quote = state.composerQuote
         val clearing = !isRouted && staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
         val outgoing = ComposerContextWireCodec.expandCapabilityMentionsForSend(text.trim())
         edit { it.copy(isSending = true, actionErrorMessage = null) }
-        viewModelScope.launch {
+        viewModelScope.launch(quoteContext(quote)) {
             try {
                 writeMutex.withLock {
                     if (!isRouted) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)
@@ -240,7 +244,7 @@ class GoatBotFullViewModel(
                                 submittedText = text,
                                 submittedAttachmentIds = staged.mapTo(HashSet()) { it.id },
                             )
-                            edit { it.copy(sendGeneration = it.sendGeneration + 1, composerTarget = it.composerTarget.takeIf { now -> now != state.composerTarget }) }
+                            edit { it.copy(sendGeneration = it.sendGeneration + 1, composerTarget = it.composerTarget.takeIf { now -> now != state.composerTarget }).withoutSentQuote(state.quoteChat, quote, quoteDrafts) }
                         }
                     }
                 }
@@ -562,11 +566,8 @@ class GoatBotFullViewModel(
 
     fun discardMessage(entryId: String) = waitingMessages.discard(entryId)
 
-    /** Quotes a message into the composer as a Markdown blockquote without clobbering typed text (`B18-BOT-03`). */
-    fun quoteMessage(text: String) {
-        val merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(_uiState.value.composerText, text)
-        if (merged != _uiState.value.composerText) edit { it.copy(composerText = merged, actionErrorMessage = null) }
-    }
+    /** Puts a quote on the message that is being written, or takes it off. */
+    fun setQuote(quote: QuotedMessage?) = edit { it.withQuote(quote, quoteDrafts) }
 
     fun showStatusFeedback(message: String) { if (message.isNotBlank()) edit { it.copy(statusBannerMessage = message) } }
 
@@ -756,7 +757,7 @@ class GoatBotFullViewModel(
     }
 
     private fun render(changed: GoatBotFullUiState): GoatBotFullUiState {
-        val state = changed.withoutEditOfAnotherChat()
+        val state = changed.withoutEditOfAnotherChat().withQuoteOfOpenChat(quoteDrafts)
         val now = clock()
         val rawEntries = state.snapshot?.entries
         val filteredState = if (rawEntries != null && discardedEntryIds.isNotEmpty()) {

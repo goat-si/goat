@@ -1,5 +1,9 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.core.ffi.QuotedMessage
+import si.goat.mobile.features.quotes.GoatQuoteBlock
+import si.goat.mobile.features.quotes.GoatQuoteStyle
+import si.goat.mobile.features.quotes.quoteHighlight
 import si.goat.mobile.features.threads.composer.ComposerReviewComments
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -131,6 +135,7 @@ internal fun ThreadUserMessageRow(
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
     onOpenActions: (() -> Unit)? = null,
+    onOpenQuote: ((QuotedMessage) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val haptic = LocalHapticFeedback.current
@@ -143,7 +148,7 @@ internal fun ThreadUserMessageRow(
     var showPromptLinkMenu by remember(item.id) { mutableStateOf(false) }
     val actionsLabel = stringResource(R.string.b23t_message_actions)
 
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+    Column(Modifier.fillMaxWidth().quoteHighlight(item.id), horizontalAlignment = Alignment.End) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             Column(
                 modifier = Modifier
@@ -175,6 +180,12 @@ internal fun ThreadUserMessageRow(
             ) {
                 splitInstructions.block?.let { block ->
                     StandingInstructionsRow(block = block)
+                }
+                item.quote?.let { quote ->
+                    GoatQuoteBlock(
+                        quote.authorLabel, quote.excerpt, GoatQuoteStyle.SENT,
+                        onClick = onOpenQuote?.let { open -> { open(quote) } }, onLongClick = onOpenActions,
+                    )
                 }
                 if (review.body.isNotBlank()) {
                     CollapsibleUserMessageBody(
@@ -297,6 +308,7 @@ internal fun ThreadAssistantMessageRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .quoteHighlight(item.id)
             .then(
                 if (onOpenActions != null) {
                     Modifier

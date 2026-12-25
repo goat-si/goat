@@ -233,8 +233,10 @@ internal class LiveGoatCoreClientActions(
             text = text.trim(),
             trackedRecords = currentCoroutineContext()[ComposerContextWireContext]?.records.orEmpty(),
         )
+        val quote = currentQuote()
         val payload = JSONObject().apply {
             put("threadId", scoped.threadId); put("text", preparedWire.text); put("mode", inputMode)
+            QuotedReplies.outgoing(quote, preparedWire.text)?.let { put(QuotedReplies.FIELD, it) }
             if (encodedAttachments != null) put("attachments", encodedAttachments)
             if (preparedWire.contextRecords.isNotEmpty()) put("contextRecords", ComposerContextWireCodec.toJsonArray(preparedWire.contextRecords))
             remoteMachine?.let { (nodeId, name) -> put("machine", JSONObject().put("nodeId", nodeId).put("name", name)) }

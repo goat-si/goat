@@ -2,6 +2,7 @@ package si.goat.mobile.features.bots
 
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.features.bots.chat.GoatBotActiveWorkItem
 import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
@@ -72,6 +73,7 @@ internal data class OptimisticBotMessage(
     val text: String,
     val createdAtMs: Long,
     val attachments: List<GoatBotUserAttachment> = emptyList(),
+    val quote: QuotedMessage? = null,
 )
 
 /**
@@ -255,6 +257,8 @@ internal object LiveGoatBotFullSupport {
                                 delivery = if (readAtMs != null) GoatBotDelivery.READ else GoatBotDelivery.SENT,
                                 readTimeLabel = readAtMs?.let { formatBotMessageClock(it) }?.takeIf { it.isNotBlank() },
                                 attachments = userAtts,
+                                quote = item.quote,
+                                hostMessageId = item.hostMessageId,
                             ),
                         )
                     }
@@ -265,7 +269,7 @@ internal object LiveGoatBotFullSupport {
                         projected.add(GoatBotEntry.WorkResult(item.id, ts, listOf(result)))
                     } else {
                         GoatBotReplyText.shown(item.body)?.let { shown ->
-                            projected.add(GoatBotEntry.Bot(item.id, shown, ts, tone = GoatBotBotTone.REPLY, proactive = item.source == "proactive"))
+                            projected.add(GoatBotEntry.Bot(item.id, shown, ts, tone = GoatBotBotTone.REPLY, proactive = item.source == "proactive", hostMessageId = item.hostMessageId))
                         }
                     }
                     for (art in item.artifacts) {
@@ -713,6 +717,8 @@ internal object LiveGoatBotFullSupport {
                             createdAtMillis = opt.createdAtMs,
                             delivery = GoatBotDelivery.SENT,
                             attachments = opt.attachments,
+                            quote = opt.quote,
+                            hostMessageId = opt.serverInputId ?: opt.clientRequestId,
                         ),
                     )
                 }

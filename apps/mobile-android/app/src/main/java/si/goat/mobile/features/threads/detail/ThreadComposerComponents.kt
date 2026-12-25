@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.designsystem.components.ComposerTextFieldSynchronizer
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.derivedStateOf
@@ -54,6 +55,7 @@ import si.goat.mobile.R
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.ComposerPromptSuggestion
 import si.goat.mobile.core.rpc.PromptSuggestionFrameStore
+import si.goat.mobile.features.quotes.ComposerQuote
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
@@ -125,6 +127,7 @@ internal data class ThreadComposerRenderSlice(
     val snapshotCapturedAtMs: Long? = null,
     val liveReconnectStartedAtMs: Long? = null,
     val enterBehavior: SettingsReturnKeyBehavior = SettingsReturnKeyBehavior.SEND_MESSAGE,
+    val quote: QuotedMessage? = null,
 )
 
 internal fun buildThreadComposerRenderSlice(
@@ -161,6 +164,7 @@ internal fun buildThreadComposerRenderSlice(
     snapshotCapturedAtMs = state.snapshotCapturedAtMs,
     liveReconnectStartedAtMs = state.liveReconnectStartedAtMs,
     enterBehavior = state.enterBehavior,
+    quote = state.quote,
 )
 
 /**
@@ -228,6 +232,7 @@ internal fun ThreadComposerBar(
     onSelectionChange: ((Int) -> Unit)? = null,
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
     onAlternateSend: (() -> Unit)? = null,
+    onRemoveQuote: () -> Unit = {},
 ) {
     val slice = buildThreadComposerRenderSlice(
         state = state,
@@ -253,6 +258,7 @@ internal fun ThreadComposerBar(
         onSelectionChange = onSelectionChange,
         onPasteImageUris = onPasteImageUris,
         onAlternateSend = onAlternateSend,
+        onRemoveQuote = onRemoveQuote,
     )
 }
 
@@ -276,6 +282,7 @@ private fun ThreadComposerBarContent(
     onSelectionChange: ((Int) -> Unit)? = null,
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
     onAlternateSend: (() -> Unit)? = null,
+    onRemoveQuote: () -> Unit = {},
 ) {
     onThreadComposerBarComposeForTests?.invoke()
     val colors = GoatTheme.colors
@@ -312,7 +319,7 @@ private fun ThreadComposerBarContent(
     }
     // Also while dictation stands in for the field.
     SideEffect { sync.commitExternal(mentions.body, fieldRevision) }
-    val expanded = slice.attachments.isNotEmpty() || mentions.hasChips || hasSeveralLines
+    val expanded = slice.attachments.isNotEmpty() || mentions.hasChips || slice.quote != null || hasSeveralLines
     val selectedModel = remember(slice.availableModels, slice.composerSelection) {
         ComposerModelOption.resolve(
             models = slice.availableModels,
@@ -399,11 +406,12 @@ private fun ThreadComposerBarContent(
                         else -> Spacer(Modifier.width(14.dp))
                     }
                 },
-                accessory = if (slice.attachments.isEmpty() && !mentions.hasChips) {
+                accessory = if (slice.attachments.isEmpty() && !mentions.hasChips && slice.quote == null) {
                     null
                 } else {
                     {
                         Column {
+                            slice.quote?.let { ComposerQuote(it, onRemove = onRemoveQuote.takeUnless { slice.isSending }) }
                             if (mentions.hasChips) {
                                 ThreadMentionChipRow(mentions, enabled = !slice.isSending, onChange = onDraftChange)
                             }

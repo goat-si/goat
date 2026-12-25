@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quote_title">Mensaje citado</string>
+    <string name="quote_spoken">Mensaje citado: %1$s</string>
+    <string name="quote_spoken_from">Mensaje citado de %1$s: %2$s</string>
+    <string name="quote_show_original">Ver original</string>
+    <string name="quote_remove">Quitar cita</string>
+    <string name="quote_original_away">El mensaje original no se muestra aquí.</string>
+    <string name="quote_author_you">Tú</string>
+    <string name="quote_author_assistant">Asistente</string>
+</resources>

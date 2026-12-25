@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.core.auth.CoreActionResult
@@ -98,6 +99,7 @@ internal class PreviewThreadStore(
         selection: ComposerSelection,
         attachments: List<ComposerAttachment>,
         updateActiveSelection: Boolean = true,
+        quote: QuotedMessage? = null,
     ): CoreActionResult {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) {
@@ -139,6 +141,7 @@ internal class PreviewThreadStore(
             body = trimmed,
             timestampLabel = "now",
             attachments = attachments,
+            quote = quote,
         )
         val assistantItem = ThreadFeedItem(
             id = "a-${sequence.incrementAndGet()}",

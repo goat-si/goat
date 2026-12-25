@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.core.rpc.withLoggedQuote
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
@@ -34,7 +35,7 @@ internal fun ThreadDetailSnapshot.withHistory(
     val endedRuns = runs.filter { it.finishedAtEpochMs != null }.mapTo(HashSet()) { it.runId }
     return copy(
         items = newestFirstBySeq(rows).map { row ->
-            val item = row.withDelivery(known.deliveries)
+            val item = row.withDelivery(known.deliveries).withLoggedQuote()
             when {
                 item.kind == ThreadMessageKind.USER && item.readAtEpochMs == null ->
                     known.readAtMsByInputId[item.id]?.let { item.copy(readAtEpochMs = it) } ?: item

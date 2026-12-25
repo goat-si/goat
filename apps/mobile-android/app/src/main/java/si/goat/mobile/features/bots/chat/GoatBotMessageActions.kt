@@ -81,7 +81,6 @@ object GoatBotMessageActionsCopy {
     const val SHARE_FAILED = "Could not share. Try again."
     const val SELECT_TEXT_TITLE = "Select text"
     const val DONE = "Done"
-    const val MAX_QUOTE_CHARS = 400
 }
 
 object GoatBotMessageActionsResolver {
@@ -135,29 +134,6 @@ object GoatBotMessageActionsResolver {
                 add(GoatBotMessageActionKind.DISCARD_FAILED)
             }
         }
-    }
-
-    /** Formats a message excerpt as a clean Markdown blockquote prefix for the composer. */
-    fun formatQuotedReply(text: String): String {
-        val normalized = text.trim()
-        if (normalized.isEmpty()) return ""
-        val excerpt = if (normalized.length > GoatBotMessageActionsCopy.MAX_QUOTE_CHARS) {
-            normalized.take(GoatBotMessageActionsCopy.MAX_QUOTE_CHARS).trimEnd() + "…"
-        } else {
-            normalized
-        }
-        return excerpt.lines().joinToString("\n") { line ->
-            if (line.isBlank()) ">" else "> $line"
-        } + "\n\n"
-    }
-
-    /** Prepends a formatted quote into the composer without clobbering existing typed text. */
-    fun mergeQuotedReplyIntoDraft(existingDraft: String, messageText: String): String {
-        val quote = formatQuotedReply(messageText)
-        if (quote.isEmpty()) return existingDraft
-        if (existingDraft.isBlank()) return quote
-        if (existingDraft.startsWith(quote)) return existingDraft
-        return quote + existingDraft
     }
 }
 

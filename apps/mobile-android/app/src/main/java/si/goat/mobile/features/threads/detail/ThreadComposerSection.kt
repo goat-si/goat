@@ -306,6 +306,7 @@ internal fun ThreadComposerSection(
             onPasteImageUris = pasteController::paste,
             onSelectionChange = viewModel::updateComposerCursor,
             onStop = viewModel::stopRun, onOpenModelPicker = viewModel::openModelPicker, onRemoveAttachment = viewModel::removeAttachment,
+            onRemoveQuote = { viewModel.setQuote(null) },
             attachButton = {
                 ComposerAttachmentMenuButton(
                     threadId = threadId,

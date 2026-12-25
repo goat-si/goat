@@ -153,6 +153,8 @@ internal object LiveGoatBotOutbox {
                     delivery = delivery,
                     attachments = item.attachments.map(LiveGoatBotParityCalls::userAttachment),
                     routedTo = routedTo,
+                    quote = item.quote,
+                    hostMessageId = item.hostMessageId,
                 )
             }
         }

@@ -23,6 +23,7 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.FakeNativeClientBridge
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
@@ -501,15 +502,6 @@ class Beta17BotsHubActionsTest {
 
     @Test
     fun b18Bot03_quoteReplyFormattingAndViewModelMessageActionFlows() = runTest {
-        assertEquals(
-            "> Line one\n> Line two\n\n",
-            GoatBotMessageActionsResolver.formatQuotedReply("Line one\nLine two"),
-        )
-        val longText = "a".repeat(GoatBotMessageActionsCopy.MAX_QUOTE_CHARS + 50)
-        val quotedLong = GoatBotMessageActionsResolver.formatQuotedReply(longText)
-        assertTrue(quotedLong.startsWith("> "))
-        assertTrue(quotedLong.endsWith("…\n\n"))
-
         val failedEntry = GoatBotEntry.User("u-failed", "Failed message", 1_000L, GoatBotDelivery.FAILED)
         val queuedEntry = GoatBotEntry.User("u-queued", "Queued message", 2_000L, GoatBotDelivery.QUEUED)
         val initial = GoatBotFullFixtures.snapshot(nowMillis = 5_000L).copy(
@@ -519,12 +511,13 @@ class Beta17BotsHubActionsTest {
         vm.load()
         advanceUntilIdle()
 
-        // Quote reply into empty composer, then quote again without clobbering typed draft
-        vm.quoteMessage("Ship it today.")
-        assertEquals("> Ship it today.\n\n", vm.uiState.value.composerText)
+        // Quote reply into empty composer, then quote again: the last quote counts, and the typed draft stays as it is
+        vm.setQuote(QuotedMessage("Ship it today."))
+        assertEquals("", vm.uiState.value.composerText)
         vm.updateComposer("My follow-up")
-        vm.quoteMessage("Bot reply")
-        assertEquals("> Bot reply\n\nMy follow-up", vm.uiState.value.composerText)
+        vm.setQuote(QuotedMessage("Bot reply"))
+        assertEquals("My follow-up", vm.uiState.value.composerText)
+        assertEquals("Bot reply", vm.uiState.value.composerQuote?.excerpt)
         vm.updateComposer("")
 
         // Copy feedback & error banners

@@ -413,6 +413,7 @@ internal object LiveGoatCoreClientFeedParser {
                         ThreadFeedItem(
                             itemId, ThreadMessageKind.ASSISTANT, "Assistant", text, timestampLabel, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
                             isNotificationAck = notifyKind == "ack", source = source, work = obj.optJSONObject("work")?.let(::notifiedWork),
+                            hostMessageId = if (seq > 0L) "notify:$seq" else null,
                         )
                     }
                 }

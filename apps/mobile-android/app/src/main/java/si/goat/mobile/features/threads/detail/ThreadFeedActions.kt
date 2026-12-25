@@ -3,9 +3,11 @@ package si.goat.mobile.features.threads.detail
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
+import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 
 /** Everything the feed can do; null actions are hidden (lane rule: unregistered destinations stay hidden). */
@@ -47,7 +49,10 @@ data class ThreadFeedActions(
     val resolveDeliverySource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
     val onRetryFileChangeDiff: ((rowId: String) -> Unit)? = null,
     val onRetryTurnItemDetail: ((rowId: String) -> Unit)? = null,
-    val onQuoteReply: ((text: String) -> Unit)? = null,
+    /** Quotes a message with the words its row shows. */
+    val onQuoteReply: ((item: ThreadFeedItem, words: String) -> Unit)? = null,
+    /** Goes from a quote to its original. */
+    val onOpenQuote: ((QuotedMessage) -> Unit)? = null,
     val onEditAndResend: ((targetRunId: String, newText: String) -> Unit)? = null,
     val onSwitchBranch: ((targetRunId: String) -> Unit)? = null,
     val onPreCompactFork: (() -> Unit)? = null,

@@ -6,6 +6,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.features.bots.face.BotFaceInput
 import si.goat.mobile.features.bots.GoatBotHostLink
 import si.goat.mobile.features.threads.detail.CrossThreadBot
@@ -105,6 +106,10 @@ sealed interface GoatBotEntry {
         val attachments: List<GoatBotUserAttachment> = emptyList(),
         /** The other bot a waiting message is written to. */
         val routedTo: GoatBotComposerTarget? = null,
+        /** What the message quotes. [text] is only what the person wrote. */
+        val quote: QuotedMessage? = null,
+        /** What the computer calls the message, or the request that sent it while it has no name there yet. */
+        val hostMessageId: String? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.USER
     }
@@ -132,6 +137,8 @@ sealed interface GoatBotEntry {
         val questionId: String? = null,
         val answeredText: String? = null,
         val failure: GoatBotFailure? = null,
+        /** What the computer calls the message in its log. */
+        val hostMessageId: String? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.BOT
         val isQuestionOpen: Boolean

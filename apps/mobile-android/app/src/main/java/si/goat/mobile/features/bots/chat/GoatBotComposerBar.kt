@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
 import si.goat.mobile.designsystem.l10n.threadCopy
+import si.goat.mobile.features.quotes.ComposerQuote
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.net.Uri
@@ -288,7 +289,7 @@ private fun GoatBotComposerBarContent(
 
     val lineFit = rememberComposerLineFit()
     val mentionLabels = rememberMentionLabels()
-    val expanded = slice.attachments.isNotEmpty() || lineFit.needsSeveralLines(slice.composerText, mentionLabels)
+    val expanded = slice.attachments.isNotEmpty() || slice.quote != null || lineFit.needsSeveralLines(slice.composerText, mentionLabels)
     val selectedModel = slice.selectedModel
     val availableModels = slice.availableModels
     val hasModelPicker = selectedModel != null && availableModels.isNotEmpty()
@@ -397,14 +398,16 @@ private fun GoatBotComposerBarContent(
                     Spacer(Modifier.width(14.dp))
                 }
             },
-            accessory = if (slice.attachments.isEmpty()) {
+            accessory = if (slice.attachments.isEmpty() && slice.quote == null) {
                 null
             } else {
                 {
-                    GoatBotAttachmentStrip(
-                        attachments = slice.attachments,
-                        onRemove = viewModel::removeAttachment,
-                    )
+                    Column {
+                        slice.quote?.let { quote ->
+                            ComposerQuote(quote, onRemove = if (slice.isSending || slice.editsQueued) null else ({ viewModel.setQuote(null) }))
+                        }
+                        if (slice.attachments.isNotEmpty()) GoatBotAttachmentStrip(attachments = slice.attachments, onRemove = viewModel::removeAttachment)
+                    }
                 }
             },
             field = {

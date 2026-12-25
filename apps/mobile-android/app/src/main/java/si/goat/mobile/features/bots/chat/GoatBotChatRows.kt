@@ -2,6 +2,7 @@ package si.goat.mobile.features.bots.chat
 
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.core.ffi.QuotedMessage
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -136,7 +137,7 @@ internal fun GoatBotProseRow(
     entryId: String? = null,
     fold: GoatBotReplyFold? = null,
     canQuote: Boolean = false,
-    onQuote: ((String) -> Unit)? = null,
+    onQuote: (() -> Unit)? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     failureDetail: String? = null,
@@ -170,7 +171,7 @@ internal fun GoatBotProseRow(
                     onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
                 }
             }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(InlineMarkScanner.strip(text))
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke()
             GoatBotMessageActionKind.REPORT -> isReporting = true
             else -> Unit
         }
@@ -329,7 +330,8 @@ internal fun GoatBotUserBubble(
     onEdit: (() -> Unit)? = null,
     onDiscard: (() -> Unit)? = null,
     canQuote: Boolean = false,
-    onQuote: ((String) -> Unit)? = null,
+    onQuote: (() -> Unit)? = null,
+    onOpenQuote: ((QuotedMessage) -> Unit)? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
 ) {
@@ -365,7 +367,7 @@ internal fun GoatBotUserBubble(
                     onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
                 }
             }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(shownText)
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke()
             GoatBotMessageActionKind.RETRY -> onRetry?.invoke()
             GoatBotMessageActionKind.EDIT -> onEdit?.invoke()
             GoatBotMessageActionKind.CANCEL_QUEUED,
@@ -398,26 +400,25 @@ internal fun GoatBotUserBubble(
             if (entry.attachments.isNotEmpty()) {
                 GoatBotUserAttachments(entry.attachments, Modifier.widthIn(max = bubbleMaxWidth))
             }
-            if (shownText.isNotBlank()) {
-                GoatBotUserBubbleText(
+            val bubble = Modifier.widthIn(max = bubbleMaxWidth).clip(RoundedCornerShape(18.dp)).background(colors.groupedCard, RoundedCornerShape(18.dp))
+            val openActions: (() -> Unit)? = if (messageActions.isEmpty()) null else {
+                {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    actionSheetOpen = true
+                }
+            }
+            if (shownText.isNotBlank() || entry.quote != null) GoatBotQuotedBubble(entry.quote, bubble, onOpenQuote, openActions) { textModifier ->
+                if (shownText.isNotBlank()) GoatBotUserBubbleText(
                     text = entry.text,
                     plainText = shownText,
-                    modifier = Modifier
-                        .widthIn(max = bubbleMaxWidth)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(colors.groupedCard, RoundedCornerShape(18.dp)),
+                    modifier = textModifier,
                     menuActions = messageActions.map { act ->
                         CustomAccessibilityAction(act.label) {
                             performAction(act)
                             true
                         }
                     },
-                    onLongPress = if (messageActions.isEmpty()) null else {
-                        {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            actionSheetOpen = true
-                        }
-                    },
+                    onLongPress = openActions,
                 )
             }
             if (showReceipt && entry.delivery != GoatBotDelivery.FAILED) {

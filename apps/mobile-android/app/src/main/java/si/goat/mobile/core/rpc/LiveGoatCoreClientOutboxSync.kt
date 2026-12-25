@@ -59,6 +59,7 @@ internal class LiveGoatCoreClientOutboxSync(
 
     internal val notices = LiveGoatCoreClientOutboxNotices()
     internal val uploads = OutboxUploads(bridge, clockMs)
+    internal val quoteForms = QuoteSendForms(frames::readsQuotedReply)
     private val answerRetry = SavedAnswerRetry()
     /** Requests that were sent and not confirmed. A Resend clears their error, so the outbox alone does not tell. */
     internal val triedRequestIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -632,11 +633,13 @@ internal class LiveGoatCoreClientOutboxSync(
         val wasSent = sync !is CoreValueResult.Failure
         if (wasSent) uploads.leaves(entry.entryId)
         val result = if (sync is CoreValueResult.Failure) sync
-        else performCanonicalRpc(attached.environmentId, method, (prepared as? CoreValueResult.Success)?.value ?: params, entry.clientRequestId)
+        else quoteForms.send(entry.clientRequestId, attached.environmentId, (prepared as? CoreValueResult.Success)?.value ?: params) {
+            performCanonicalRpc(attached.environmentId, method, it, entry.clientRequestId)
+        }
         return when (result) {
             is CoreValueResult.Success -> {
                 bridge.ackOutboxDelivered(entry.clientRequestId, clockMs())
-                triedRequestIds -= entry.clientRequestId
+                triedRequestIds -= entry.clientRequestId; quoteForms.forget(entry.clientRequestId)
                 CoreActionResult.Accepted
             }
             is CoreValueResult.Failure -> {
@@ -662,6 +665,7 @@ internal class LiveGoatCoreClientOutboxSync(
         val listed = bridge.listOutboxEntries(null)
         val entries = if (uploads.requeueUnsent(listed)) bridge.listOutboxEntries(null) else listed
         notices.settle(entries)
+        quoteForms.prune { entries.mapTo(HashSet()) { it.clientRequestId } }
         val activeEnv = activeEnvironmentIdProvider().orEmpty()
         val nodeIds = frames.localNodeIdToEnvironmentIdSnapshot()
         for ((scopedId, flow) in threadFlows) {

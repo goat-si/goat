@@ -351,6 +351,7 @@ class LiveGoatCoreClient private constructor(
         applicationContext?.applicationContext?.let { ctx ->
             runtime.outboxSync.appStorageDirsProvider = { listOfNotNull(ctx.filesDir, ctx.cacheDir) }
             runtime.outboxSync.uploads.attach(ctx)
+            runtime.outboxSync.quoteForms.attach(ctx)
         }
         runtime.frames.onArtifactFrame = { envId, frame -> richContent.handleArtifactUpdatedFrame(envId, frame) }
         runtime.frames.onRecordAttachmentThread = { envId, tid, attId ->

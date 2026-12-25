@@ -3,6 +3,7 @@ package si.goat.mobile.features.bots.chat
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.find.ConversationFindMatch
@@ -427,6 +428,11 @@ data class GoatBotFullUiState(
     val composerText: String = "",
     /** The other bot the text is written to. It lives beside the text, so the two never part. */
     val composerTarget: GoatBotComposerTarget? = null,
+    /** What the text quotes. It belongs to [composerQuoteChat], because the original is in that chat. */
+    val composerQuote: QuotedMessage? = null,
+    val composerQuoteChat: String? = null,
+    /** What the held message being edited quotes. The computer keeps it, so it cannot be taken off here. */
+    val editingQueuedQuote: QuotedMessage? = null,
     val isSending: Boolean = false,
     val answeringMessageIds: Set<String> = emptySet(),
     val respondingApprovalId: String? = null,

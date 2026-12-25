@@ -197,7 +197,7 @@ internal fun mergePendingEditDraft(
     }
     val attachments = item.attachments.filterNot { it in current.attachments }
     if (current.attachments.size + attachments.size > maxAttachments) return null
-    return current.appendDraftFiles(attachments).copy(draftText = text)
+    return current.appendDraftFiles(attachments).copy(draftText = text, quote = item.quote ?: current.quote)
 }
 
 internal fun actionResultFeedback(result: CoreActionResult): String? = when (result) {

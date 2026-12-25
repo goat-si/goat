@@ -44,6 +44,8 @@ import si.goat.mobile.designsystem.components.GoatSwitchRow
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
+import si.goat.mobile.features.quotes.GoatQuoteBlock
+import si.goat.mobile.features.quotes.GoatQuoteStyle
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
 
 private val FieldRadius = 12.dp
@@ -89,6 +91,9 @@ internal fun ThreadBranchEditContent(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp).testTag("thread-branch-edit"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        edit.quote?.let {
+            GoatQuoteBlock(it.authorLabel, it.excerpt, GoatQuoteStyle.SENT, Modifier.padding(horizontal = GoatLayout.ScreenHorizontalPadding))
+        }
         BranchDraftField(edit.draft, enabled = !isSending, onDraft = onDraft)
         Box(Modifier.padding(horizontal = GoatLayout.ScreenHorizontalPadding)) { si.goat.mobile.features.secrets.SentSecretChips(edit.secretNames) }
         // Stays while it is on, so losing the computer never turns a file restore into a plain send.

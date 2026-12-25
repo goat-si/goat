@@ -301,7 +301,7 @@ private fun ThreadFeedRowView(
             item = plainUserRow.item,
             footer = if (waitingLabel == null) plainUserRow.footer else plainUserRow.footer.copy(pendingLabel = waitingLabel),
             onCopy = { onCopy(row.key, it) },
-            onOpenThreadLink = actions.onOpenThread,
+            onOpenThreadLink = actions.onOpenThread, onOpenQuote = actions.onOpenQuote,
             onOpenActions = if (!plainUserRow.footer.pending) {
                 {
                     onOpenMessageActions(
@@ -428,7 +428,7 @@ private fun ThreadFeedRowView(
                         onCopyPromptLink = { link -> onCopy(row.key, link) },
                     ),
                     onCopy = { onCopy(row.key, it) },
-                    onOpenThreadLink = actions.onOpenThread,
+                    onOpenThreadLink = actions.onOpenThread, onOpenQuote = actions.onOpenQuote,
                     onOpenActions = {
                         onOpenMessageActions(
                             userMessageActionTarget(row.key, item, row.message.runId ?: item.runId),
@@ -533,7 +533,7 @@ private fun ThreadFeedRowView(
                     authorLabel = "",
                     body = row.item.text,
                     timestampLabel = row.item.createdRelativeLabel,
-                    attachments = row.item.attachments,
+                    attachments = row.item.attachments, quote = row.item.quote, hostMessageId = row.item.hostMessageId,
                 ),
                 footer = ThreadUserMessageFooter(
                     intentBadge = steerIntentBadge(row.item.intent, true),
@@ -560,7 +560,7 @@ private fun ThreadFeedRowView(
                     onCopyPromptLink = { link -> onCopy(row.key, link) },
                 ),
                 onCopy = { onCopy(row.key, it) },
-                onOpenThreadLink = actions.onOpenThread,
+                onOpenThreadLink = actions.onOpenThread, onOpenQuote = actions.onOpenQuote,
             )
         }
         is ThreadFeedRow.RunFold -> {

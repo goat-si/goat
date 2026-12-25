@@ -267,6 +267,15 @@ internal class LiveGoatCoreClientFrames(
     fun memoryStatusFor(environmentId: String): MemoryStatus? = memoryStatusByEnv[environmentId]
     fun hostSettingsFor(environmentId: String): JSONObject? = hostSettingsByEnv[environmentId]
     fun hostSupportsCapability(environmentId: String, capability: String): Boolean = hostCapabilitiesByEnv[environmentId]?.contains(capability) == true
+
+    /** Null while the computer has not said so on this connection. A hello without a list leaves it to the status, which [isLast] no longer waits for. */
+    fun readsQuotedReply(environmentId: String, isLast: Boolean = false): Boolean? {
+        val capabilities = hostCapabilitiesByEnv[environmentId]
+        val status = fleetState.hostStatus(environmentId)?.quotedReply
+        if (status == true || capabilities?.contains(QuoteSendForms.CAPABILITY) == true) return true
+        val hasSaid = status != null || if (isLast) capabilities != null else !capabilities.isNullOrEmpty()
+        return if (hasSaid) false else null
+    }
     fun pushTargetFor(environmentId: String): PhonePushTargetRecord? = pushTargetsByEnv[environmentId]
     fun phoneIdFor(environmentId: String): String? = phoneIdsByEnv[environmentId]
     fun inboxResolutionMeta(itemId: String): InboxResolutionMeta? = (inbox.listing(itemId) ?: inbox.find(InboxRef(itemId = itemId)))?.meta
