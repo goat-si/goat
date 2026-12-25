@@ -236,8 +236,12 @@ NOT RUN: a follow-up turn against a real Codex account from an imported thread.
 - Web unit: all but 11 tests in `AccountMeshJoinPanel.recovery.test.tsx`, a file this change does not touch. It passes alone.
   Its first test loads for 2.7 s of a 5 s limit, so a full run on a busy Mac times out and the next ten follow.
 - Entry bundle, threads with a terminal drawer: 2,951,528 B of 2,960,000 B. No cap was changed.
+- Links, over the real MCP endpoint: both link forms read what the thread id reads. A caller without the history capability gets
+  the same refusal for a link as for the id, whether or not the thread exists.
+- Web browser suite with the installed Chrome: 1,654 passed, 7 failed. Five fail the same way on `goat2` (`1636d966ec`) with that
+  Chrome, and two passed when run again.
 
-NOT RUN: full Web browser and Playwright suites on the final commit, native iOS and Android builds, Windows, the packaged
+NOT RUN: the full Playwright suite on the final commit, native iOS and Android builds, Windows, the packaged
 desktop app, and a real linked machine.
 
 ### Known failures on goat2, not from this change
