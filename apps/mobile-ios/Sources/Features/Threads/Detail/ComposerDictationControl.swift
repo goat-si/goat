@@ -8,6 +8,8 @@ import UIKit
 struct ComposerDictationControl: View {
     @Environment(\.goatPalette) private var palette
     let voice: VoiceInputViewModel
+    /// False in Demo Mode: dictation may download the system's speech model, and the demo uses no network.
+    var isOffered = true
     let onStart: () -> Void
     let onConfirm: () -> Void
     let onCancel: () -> Void
@@ -39,7 +41,7 @@ struct ComposerDictationControl: View {
                         ? "Finish dictation"
                         : (presentation.statusLabel ?? "Preparing voice input")
                 )
-            } else if voice.isAvailable {
+            } else if isOffered, voice.isAvailable {
                 let opensSettings = ComposerDictationButtons.opensSettings(voice.state)
                 iconButton("mic", label: opensSettings ? "Open microphone settings" : "Start dictation") {
                     if opensSettings {

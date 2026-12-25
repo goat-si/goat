@@ -78,13 +78,17 @@ public enum SettingsExternalURL {
 public final class SettingsAboutViewModel {
     public let build: SettingsAboutBuildInfo
 
+    @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
 
+    /// Rows whose page `canOpen` refuses are left out.
     public init(
         build: SettingsAboutBuildInfo,
+        canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
         self.build = build
+        self.canOpen = canOpen
         self.onOpen = onOpen
     }
 
@@ -124,17 +128,16 @@ public final class SettingsAboutViewModel {
         return [SettingsDeviceSection(
             id: "app",
             title: SettingsL10n.pair(en: "App", ko: "앱", locale: effectiveLocale),
-            rows: rows
+            rows: rows.filter { row in Self.pages[row.id].map(canOpen) ?? true }
         )]
     }
 
     public func perform(_ id: String) {
-        switch id {
-        case "storage": onOpen(SettingsRouteRequest(.settingsClientStorage))
-        case "diagnostics": onOpen(SettingsRouteRequest(.settingsDiagnostics))
-        case "licenses": onOpen(SettingsRouteRequest(.settingsOpenSourceLicenses))
-        case "legal": onOpen(SettingsRouteRequest(.settingsLegal))
-        default: break
-        }
+        if let page = Self.pages[id] { onOpen(SettingsRouteRequest(page)) }
     }
+
+    private static let pages: [String: SettingsRouteName] = [
+        "storage": .settingsClientStorage, "diagnostics": .settingsDiagnostics,
+        "licenses": .settingsOpenSourceLicenses, "legal": .settingsLegal,
+    ]
 }

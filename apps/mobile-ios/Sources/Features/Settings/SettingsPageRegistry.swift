@@ -116,6 +116,7 @@ extension SettingsPageDestinations {
                     bundleIdentifier: context.identity.bundleIdentifier,
                     penChannel: context.identity.penChannel
                 ),
+                canOpen: { !context.hostedByNavigator || context.canOpenExternal($0) },
                 onOpen: open
             )) { SettingsAboutPage(model: $0) }) },
             .settingsDiagnostics: { _, _ in AnyView(SettingsStatefulPage(SettingsDiagnosticsViewModel(
@@ -270,7 +271,7 @@ extension SettingsPageDestinations {
                 let onlineEnvs = context.machines()
                     .filter(\.isOnline)
                     .map { SettingsVoiceEnvironmentOption(id: $0.id, label: $0.label) }
-                let byokModel = SettingsLiveVoiceByokModel(
+                let byokModel = context.isDemoMode ? nil : SettingsLiveVoiceByokModel(
                     environments: onlineEnvs,
                     service: LiveSettingsLiveVoiceByokService(client: context.client)
                 )

@@ -7,6 +7,10 @@ extension WorkspaceViewModel {
     func openPairingAfterDemo() { presentPairing(route: AddEnvironmentRoute(intent: .hub)) }
 }
 
+extension SettingsPageContext {
+    var isDemoMode: Bool { (client as? PreviewGoatCoreClient)?.demoMode != nil }
+}
+
 extension ThreadDetailViewModel {
     /// Live voice and private keys go to a computer and a provider, so the demo does not offer them.
     var isDemoMode: Bool { (client as? PreviewGoatCoreClient)?.demoMode != nil }

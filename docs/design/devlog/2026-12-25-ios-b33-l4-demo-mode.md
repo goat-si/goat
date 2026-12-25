@@ -22,7 +22,8 @@ Status: written, walked through on the Simulator and reviewed twice. The results
 - **Same shell, other client.** The demo is `GoatAppRootView` over `PreviewGoatCoreClient` with samples of its own
   (`DemoModeFixtures`). The preview for tests and design renders is unchanged, because `demoMode` is nil there.
 - **Honest.** A bar on top always says that this is a demo. Each message gets one finished reply that calls itself a sample.
-  What would claim more is not offered: voice calls, private keys, the setup checklist with its "Done" marks, new tasks and new bots.
+  What would claim more is not offered: voice calls, dictation, private keys, the setup
+  checklist with its "Done" marks, new tasks, new bots, running a routine and the bots' model picker.
 - **A list of allowed pages** (`DemoModePages`). The preview client also fills pull requests, terminals, files, boards and side chats, with internal
   names. Pages that are not on the list are unregistered, and buttons ask the navigator before they show.
 - **The way out has a step of its own.** Screens save drafts while they close. So the demo's shell goes first, then the shared stores
@@ -50,7 +51,10 @@ Status: written, walked through on the Simulator and reviewed twice. The results
 
 ## Verification Proofs
 
-Reviews, both read-only (Opus 5.6, high): round 1 on e40d2d4442 found 2 P1, 5 P2 and 3 P3. Round 2 on d0f33e5139 found 1 P1, 1 P2 and 5 P3.
+Reviews, all read-only (Opus 5.6, high): round 1 on e40d2d4442 found 2 P1, 5 P2 and 3 P3. Round 2 on d0f33e5139 found 1 P1, 1 P2 and 5 P3.
+The last round on b5c498670a passed (0 P0, 0 P1) with 4 P2 and 1 P3, controls inside allowed pages that failed, did nothing or opened empty. They are fixed
+after it: the Live Voice keys on the Microphone page, Run now on a routine, the model picker in bot chat, two rows of About, and dictation.
+One P3 stays: a session left open by a build of e40d2d4442 cannot be restored. Only test devices ran that build.
 
 Simulator (GOAT Dev iPhone, iOS 26.0, Debug build, Light, English), started with `-goat-preview-unpaired`, which gives the real shell a preview client without
 computers:

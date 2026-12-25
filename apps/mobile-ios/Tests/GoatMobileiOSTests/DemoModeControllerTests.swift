@@ -279,8 +279,31 @@ final class DemoModeControllerTests: XCTestCase {
         let model = GoatBotFullViewModel(service: GoatBotRouteScreen.service(for: client))
         await model.start()
         XCTAssertNotNil(model.liveVoiceTarget, "the chat is open, so only the demo hides the call")
-        model.offersLiveVoice = false
+        XCTAssertTrue(model.canOpenModelPicker)
+        model.isDemo = true
         XCTAssertNil(model.liveVoiceTarget)
+        XCTAssertFalse(model.canOpenModelPicker, "the picker would open without models")
+    }
+
+    /// The allowed pages have rows of their own. A row for a page the demo does not open would do nothing.
+    func testAllowedPagesOfferNothingThatCannotWork() async throws {
+        let client = DemoModeFixtures.makeClient()
+        func aboutRows(_ client: PreviewGoatCoreClient) -> [String] {
+            let navigator = GoatAppRootView.makeWorkspaceViewModel(client: client, identity: .preview).navigator
+            let about = SettingsAboutViewModel(
+                build: SettingsAboutBuildInfo(version: "1", build: nil, bundleIdentifier: "si.goat.goat2.native", penChannel: .release),
+                canOpen: { name in GoatRouteName(rawValue: name.rawValue).map(navigator.canOpen) ?? false }, onOpen: { _ in }
+            )
+            return about.sections.flatMap(\.rows).map(\.id)
+        }
+        XCTAssertEqual(aboutRows(PreviewGoatCoreClient()), ["storage", "diagnostics", "licenses", "legal", "version"])
+        XCTAssertEqual(aboutRows(client), ["licenses", "legal", "version"])
+        XCTAssertTrue(SettingsPageContext(client: client, preferences: .app, identity: .preview, machines: { [] }).isDemoMode)
+        let service = GoatBotRouteScreen.service(for: client)
+        for bot in try await service.listBots() {
+            let routines = try await service.loadHome(botID: bot.id).routines
+            XCTAssertFalse(routines.contains(where: \.canRunNow), "no computer runs it")
+        }
     }
 
     /// Nothing from the design fixtures or from a real setup is in what a reviewer reads.

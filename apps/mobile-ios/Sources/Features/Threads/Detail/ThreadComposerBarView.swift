@@ -468,6 +468,7 @@ public struct ThreadComposerBarView: View {
                 HStack(spacing: 0) {
                     ComposerDictationControl(
                         voice: voice,
+                        isOffered: !viewModel.isDemoMode,
                         onStart: startDictation,
                         onConfirm: finishDictation,
                         onCancel: { Task { await dictationStore.cancel() } }

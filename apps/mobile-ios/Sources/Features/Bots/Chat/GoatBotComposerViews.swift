@@ -195,7 +195,7 @@ struct GoatBotComposerBar: View {
                 ) {
                     attachSlot
                     field
-                    modelPillButton(isExpanded: isExpanded)
+                    if !viewModel.isDemo { modelPillButton(isExpanded: isExpanded) }
                     HStack(spacing: 0) {
                         dictationControl
                         trailingAction
@@ -469,6 +469,7 @@ struct GoatBotComposerBar: View {
                 || dictationStore.isBusy(outside: viewModel.dictationOwnerKey)
             ComposerDictationControl(
                 voice: voice,
+                isOffered: !viewModel.isDemo,
                 onStart: startDictation,
                 onConfirm: finishDictation,
                 onCancel: { Task { await dictationStore.cancel() } }

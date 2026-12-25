@@ -88,7 +88,7 @@ extension GoatBotFullViewModel {
     }
 
     public var canOpenModelPicker: Bool {
-        guard chatCanSend else { return false }
+        guard chatCanSend, !isDemo else { return false }
         if let state = activeModelState ?? bot?.modelState {
             return state.canChange
         }
