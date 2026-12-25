@@ -150,6 +150,27 @@ the Android number.
   `visit_content_map` alone take 2.4 MB. Making the wire types cheaper to decode is the way to a large cut. It changes how messages are read, so it needs its own
   issue and tests and is not part of this work.
 
+### Library size
+
+arm64-v8a, NDK 27.1.12297006, `release-mobile`, 16 KB pages, `llvm-strip --strip-unneeded`, one machine and one command. "Before" is the Rust code of 4d128836e0,
+the same as 35f7f0c3a7.
+
+| Build | Stripped bytes | gzip -9 | Build seconds | Kept |
+|---|---|---|---|---|
+| Before | 37,034,672 | 13,756,854 | 298 | |
+| 202 exports removed | 36,205,248 | 13,456,458 | 680 | yes |
+| and `--icf=safe` | 36,205,240 | 13,456,470 | 536 | no, 8 bytes |
+| and fat LTO | 31,780,432 | 14,047,834 | 913 | no |
+
+- Kept: 829,424 bytes less, 2.2%. The compressed library is 300,396 bytes smaller. The new Unicode tables are part of the new number.
+- Fat LTO takes 4.4 MB more off the installed library, but the compressed one grows by 0.6 MB and the build takes longer. The rule for this work was a clear gain
+  for both install and download without a slower build, so it stays off. It is one line in `Cargo.toml` if the installed size matters more.
+- The build seconds come from a shared machine with other work on it. Use them only as a rough guide.
+- `opt-level = "z"`, macOS arm64 only: 23.8 MB where the kept code has 35.9 MB. Thread page projection, message frames, markdown and scoring took 1.5 to 1.9 times as
+  long, with the same output. Not used. Fat LTO in the same test was equal to 5% faster.
+- `z` for the three GOAT crates alone gave 25.4 MB, but that library did not load on macOS (misaligned symbol strings), so its speed is not measured. Not used.
+- Packed relocations are not built: all relocations together take 0.77 MB.
+
 ### Exports removed on 2026-12-25
 
 202 of 1,416 functions and methods of `crates/goat2-client-ffi/src` lost `#[uniffi::export]`. Their Rust code and tests stay. No Swift, Kotlin, Gradle,
