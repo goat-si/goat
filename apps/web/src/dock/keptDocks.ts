@@ -37,10 +37,10 @@ export const keptDocks = new Map<string, KeptDock>();
 /** What the draft store held or got from this page, by draft key. */
 const storedHere = new Map<string, string>();
 
-/** This page's kept dock, else the one the draft store holds under `draftKey` (null: nothing outlives the page). */
-export function keptDock(key: string, draftKey: string | null): KeptDock | undefined {
+/** This page's kept dock, else the one the draft store holds under `draftKey` (none: nothing outlives the page). */
+export function keptDock(key: string, draftKey?: string | null): KeptDock | undefined {
   const here = keptDocks.get(key);
-  if (here || draftKey === null) return here;
+  if (here || !draftKey) return here;
   const text = getComposerDraft(draftKey).text;
   storedHere.set(draftKey, text);
   try {
@@ -55,10 +55,10 @@ export function keptDock(key: string, draftKey: string | null): KeptDock | undef
  * `open`: the requests still open, null while the host has not said. An answer to a closed one is not stored. Only what
  * this page changed is written, so a window that merely shows the thread never replaces what another one typed.
  */
-export function keepDock(key: string, dock: KeptDock, draftKey: string | null, open: ReadonlySet<string> | null): void {
+export function keepDock(key: string, dock: KeptDock, draftKey: string | null | undefined, open: ReadonlyArray<{ readonly requestId: string }> | null): void {
   keptDocks.set(key, dock);
-  if (draftKey === null) return;
-  const text = stored(dock, open);
+  if (!draftKey) return;
+  const text = stored(dock, open && new Set(open.map((request) => request.requestId)));
   if (text === (storedHere.get(draftKey) ?? "")) return;
   storedHere.set(draftKey, text);
   setComposerDraftText(draftKey, text);

@@ -171,15 +171,13 @@ export interface V1RequestDock {
 
 type Drafts = DockDrafts;
 
-
 const NO_HOST_SUBSCRIBE = () => () => {};
 
 export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const imeForm = useImeSafeFormProps();
   const { threadId, resolve, draft, setDraft } = input;
   const keepKey = input.draftScope ?? threadId;
-  const keptDraftKey = input.keptDraftKey ?? null;
-  const [kept] = useState(() => (keepKey === null ? undefined : keptDock(keepKey, keptDraftKey)));
+  const [kept] = useState(() => (keepKey === null ? undefined : keptDock(keepKey, input.keptDraftKey)));
   const loadedKey = useRef(keepKey);
   const hostClient = useOptionalHostClient();
   const navigate = useNavigate();
@@ -200,7 +198,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     draftsRef.current = drafts;
     if (loadedKey.current === keepKey) return null;
     loadedKey.current = keepKey;
-    const next = keepKey === null ? undefined : keptDock(keepKey, keptDraftKey);
+    const next = keepKey === null ? undefined : keptDock(keepKey, input.keptDraftKey);
     draftsRef.current = next?.drafts ?? {};
     return { drafts: draftsRef.current, indexes: next?.indexes ?? {} };
   });
@@ -345,12 +343,8 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     swapComposerText();
     // After every commit: what this dock holds now is what a remount finds (#3474).
     if (keepKey !== null) {
-      keepDock(
-        keepKey,
-        { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals, restore: setDraft },
-        keptDraftKey,
-        input.disabled === true ? null : new Set(input.openRequests.map((request) => request.requestId)),
-      );
+      const now = { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals, restore: setDraft };
+      keepDock(keepKey, now, input.keptDraftKey, input.disabled === true ? null : input.openRequests);
     }
   });
   // ratchet-allow react-effect-hooks -- clears request-scoped submission error when the active request changes
