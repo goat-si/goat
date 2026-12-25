@@ -12,10 +12,8 @@ import { HintButton } from "../../media-gen/HintButton.tsx";
 import {
   ChoiceChips,
   COUNT_OPTIONS,
-  describeSwitchNotice,
   focusPopover,
   MediaProviderMark,
-  ModelOptions,
   ModePicker,
   modeLabelKey,
   QualityOptions,
@@ -25,6 +23,7 @@ import {
   sizeResultText,
   usePopoverDismiss,
 } from "./MediaStudioOptions.tsx";
+import { AddMenu, ModelOptions, SwitchNotice } from "./deferredMediaStudioParts.ts";
 import { formatMediaRatioLabel, mediaQualityLabel, useMediaStudioFocusNonce } from "../../media-gen/studio.ts";
 import type { MediaStudioController } from "./useMediaStudioController.ts";
 
@@ -178,18 +177,11 @@ export function MediaPromptBar({
     ) : menu === "quality" ? (
       <QualityOptions studio={studio} onPick={(_q, keyboard) => picked(keyboard)} />
     ) : menu === "add" ? (
-      <div className="ms-list">
-        <button type="button" className="ms-row" onClick={() => { closeMenu(false); onAddFile(); }} data-media-add-upload="">
-          <span className="ms-row-label">{t("mediaGen.studio.upload")}</span>
-        </button>
-        <button type="button" className="ms-row" onClick={() => { closeMenu(false); onPickFromLibrary(); }} data-media-add-library="">
-          <span className="ms-row-label">{t("mediaGen.studio.fromLibrary")}</span>
-        </button>
-      </div>
+      <AddMenu onUpload={() => { closeMenu(false); onAddFile(); }} onLibrary={() => { closeMenu(false); onPickFromLibrary(); }} />
     ) : null;
 
   // The notice floats above the bar (it never changes the bar's height) and steps aside while a menu is open there.
-  const notice = !issueKey && !menu && studio.notice ? describeSwitchNotice(studio.notice, t) : null;
+  const notice = !issueKey && !menu && studio.notice ? studio.notice : null;
   /** What Generate still needs, said on hover, on focus and to screen readers while it is dimmed. */
   const blocked = studio.needsKey
     ? t("mediaGen.studio.blockedKey")
@@ -255,7 +247,7 @@ export function MediaPromptBar({
           />
         </div>
         {issueKey ? <div className="ms-hint" role="alert" data-goat-view-enter="">{t(issueKey)}</div> : null}
-        {notice ? <div className="ms-hint" role="status" data-media-switch-notice="" data-goat-view-enter="">{notice}</div> : null}
+        {notice ? <SwitchNotice notice={notice} /> : null}
         <div className="ms-capsule-foot">
           {/* Options stays pinned before the scrolling chip row: at narrow widths it is the only way to the filters and More. */}
           {onOpenOptions ? (
