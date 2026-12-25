@@ -214,6 +214,7 @@
   "settings.memory.index.needsRefresh": "Нужно обновить",
   "settings.memory.index.ready": "Готово",
   "settings.memory.loading": "Загрузка памяти…",
+  "settings.memory.notSaved": "Файл {path} не сохранён. Ваши изменения на месте. Откройте файл, чтобы узнать причину.",
   "settings.memory.openFolder": "Открыть папку",
   "settings.memory.pathCopied": "Путь к папке скопирован",
   "settings.memory.peer.allSynced": "Все изменения синхронизированы",

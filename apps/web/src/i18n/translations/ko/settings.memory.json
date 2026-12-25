@@ -214,6 +214,7 @@
   "settings.memory.index.needsRefresh": "새로고침 필요",
   "settings.memory.index.ready": "준비됨",
   "settings.memory.loading": "메모리를 불러오는 중…",
+  "settings.memory.notSaved": "{path} 파일을 저장하지 못했어요. 바꾼 내용은 그대로 있어요. 파일을 열면 이유를 볼 수 있어요.",
   "settings.memory.openFolder": "폴더 열기",
   "settings.memory.pathCopied": "폴더 경로를 복사했어요",
   "settings.memory.peer.allSynced": "모든 변경 동기화됨",

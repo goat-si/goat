@@ -214,6 +214,7 @@
   "settings.memory.index.needsRefresh": "Aktualisierung nötig",
   "settings.memory.index.ready": "Bereit",
   "settings.memory.loading": "Gedächtnis wird geladen…",
+  "settings.memory.notSaved": "{path} wurde nicht gespeichert. Deine Änderungen sind noch da. Öffne die Datei, um den Grund zu sehen.",
   "settings.memory.openFolder": "Ordner öffnen",
   "settings.memory.pathCopied": "Ordnerpfad kopiert",
   "settings.memory.peer.allSynced": "Alle Änderungen synchronisiert",

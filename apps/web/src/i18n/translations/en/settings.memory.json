@@ -214,6 +214,7 @@
   "settings.memory.index.needsRefresh": "Needs refresh",
   "settings.memory.index.ready": "Ready",
   "settings.memory.loading": "Loading memory…",
+  "settings.memory.notSaved": "{path} was not saved. Your changes are still there. Open the file to see why.",
   "settings.memory.openFolder": "Open Folder",
   "settings.memory.pathCopied": "Folder path copied",
   "settings.memory.peer.allSynced": "All changes synced",

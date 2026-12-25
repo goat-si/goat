@@ -214,6 +214,7 @@
   "settings.memory.index.needsRefresh": "À actualiser",
   "settings.memory.index.ready": "Prêt",
   "settings.memory.loading": "Chargement de la mémoire…",
+  "settings.memory.notSaved": "{path} n’a pas été enregistré. Vos modifications sont toujours là. Ouvrez le fichier pour en voir la raison.",
   "settings.memory.openFolder": "Ouvrir le dossier",
   "settings.memory.pathCopied": "Chemin du dossier copié",
   "settings.memory.peer.allSynced": "Toutes les modifications sont synchronisées",

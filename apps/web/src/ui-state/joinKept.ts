@@ -1,14 +1,16 @@
 // One place can hold two texts: what the person typed before a host restart, and what they typed while their account was
 // not confirmed yet. Neither is lost: the earlier text comes first. Only written text is joined. A time, a choice or the
 // version an edit began from is one value, and the earlier one stays.
+import { issueRepositoryKey } from "../forge/issueCreateGuard.ts";
 import { joinTyped } from "../host/ownerHandover.ts";
 
 /**
  * What a place holds: one text, one choice (the later one counts), or a form whose written fields are named by path
  * ("*" is any key). `later`: the later one of its choices counts too, as in the request dock (dock/keptDocks.ts).
- * `target`: the field that says where the text goes. Two texts for different targets leave it null, and the person chooses.
+ * `target`: the field that says where the text goes, and what makes two of them the same. Two texts for different targets
+ * leave it null, and the person chooses.
  */
-type KeptRule = "text" | "choice" | { readonly written: readonly string[]; readonly later?: true; readonly target?: string };
+type KeptRule = "text" | "choice" | { readonly written: readonly string[]; readonly later?: true; readonly target?: { readonly field: string; readonly key: (target: never) => string } };
 const EDIT: KeptRule = { written: ["text"] };
 
 /** Every form that keeps text (the first part of keptPlace). */
@@ -29,9 +31,10 @@ const RULES = {
   "issue-edit": { written: ["title", "body"] },
   "memory-edited-file": "choice",
   "memory-file": EDIT,
+  "memory-not-saved": "choice",
   "message-edit": "text",
   "new-bot": { written: ["name", "purpose"] },
-  "new-issue": { written: ["title", "body"], target: "repository" },
+  "new-issue": { written: ["title", "body"], target: { field: "repository", key: issueRepositoryKey } },
   "new-routine": { written: ["title", "prompt", "gateScript"] },
   "new-secret": { written: ["name", "description"] },
   "new-team-routine": { written: ["name", "steps.*.prompt"] },
@@ -72,19 +75,46 @@ function joinFields(earlier: unknown, typed: unknown, written: readonly (readonl
   return later ? typed ?? earlier : earlier;
 }
 
+const ruleOf = (place: string): KeptRule => RULES[(JSON.parse(place) as [KeptFormName])[0]];
+
+function sameTarget(rule: KeptRule, earlier: unknown, typed: unknown): boolean {
+  if (typeof rule === "string" || rule.target === undefined || !isGroup(earlier) || !isGroup(typed)) return true;
+  const { field, key } = rule.target;
+  const keyOf = (form: Readonly<Record<string, unknown>>) => (form[field] ? key(form[field] as never) : null);
+  return keyOf(earlier) === keyOf(typed);
+}
+
 /** `place` comes from keptPlace. */
 export function joinKept(place: string, earlier: unknown, typed: unknown): unknown {
-  const [form] = JSON.parse(place) as [KeptFormName];
-  const rule: KeptRule = RULES[form];
+  const rule = ruleOf(place);
   if (rule === "choice") return typed;
   if (rule === "text") return joinFields(earlier, typed, [[]], false, "");
   if (rule.target !== undefined && isGroup(earlier) && isGroup(typed)) {
     const empty = (form: Readonly<Record<string, unknown>>) => rule.written.every((field) => String(form[field] ?? "").trim() === "");
     if (empty(typed)) return earlier;
     if (empty(earlier)) return typed;
-    if (JSON.stringify(earlier[rule.target]) !== JSON.stringify(typed[rule.target])) {
-      earlier = { ...earlier, [rule.target]: null };
-    }
+    if (!sameTarget(rule, earlier, typed)) earlier = { ...earlier, [rule.target.field]: null };
   }
   return joinFields(earlier, typed, rule.written.map((path) => path.split(".")), rule.later === true, "");
+}
+
+/** The written text in `value`, each with where it stands. */
+function textsIn(value: unknown, written: readonly (readonly string[])[], at = ""): string[] {
+  if (typeof value === "string") return value.trim() !== "" && written.some((path) => path.length === 0) ? [at + "=" + value.trim()] : [];
+  if (!isGroup(value)) return [];
+  return Object.entries(value).flatMap(([key, item]) =>
+    textsIn(item, written.filter(([head]) => head === "*" || head === key).map((path) => path.slice(1)), at + "/" + key));
+}
+
+/**
+ * What stays of the `earlier` text once `sent`, which it was joined to, went out: nothing when all of it was in there, so
+ * that it is not sent a second time.
+ */
+export function leftOfKept(place: string, earlier: unknown, sent: unknown): unknown {
+  const rule = ruleOf(place);
+  if (rule === "choice") return JSON.stringify(earlier) === JSON.stringify(sent) ? undefined : earlier;
+  const written = rule === "text" ? [[]] : rule.written.map((path) => path.split("."));
+  if (textsIn(earlier, written).length === 0 || !sameTarget(rule, earlier, sent)) return earlier;
+  const all = (value: unknown) => JSON.stringify(textsIn(value, written).sort());
+  return all(joinKept(place, earlier, sent)) === all(sent) ? undefined : earlier;
 }

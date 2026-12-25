@@ -30,6 +30,10 @@ it("leaves the repository of a new issue open when the two texts were for differ
   const draft = (name: string, body: string) => ({ title: "", body, repository: { title: name, cwd: "/" + name, host: "github.com", repository: "acme/" + name } });
   expect(joinKept(place, draft("open", "one"), draft("private", "two"))).toEqual({ ...draft("open", "one\n\ntwo"), repository: null });
   expect(joinKept(place, draft("private", "one"), draft("private", "two"))).toEqual(draft("private", "one\n\ntwo"));
+  // Host and name in any letters are the same repository, whatever its project is called. The folder counts exactly.
+  const as = (body: string, repository: object) => ({ ...draft("private", body), repository: { ...draft("private", "").repository, ...repository } });
+  expect(joinKept(place, draft("private", "one"), as("two", { title: "Renamed", host: "GitHub.com", repository: "Acme/Private" }))).toEqual(draft("private", "one\n\ntwo"));
+  expect(joinKept(place, draft("private", "one"), as("two", { cwd: "/Private" }))).toEqual({ ...draft("private", "one\n\ntwo"), repository: null });
   expect(joinKept(place, draft("open", ""), draft("private", "two"))).toEqual(draft("private", "two"));
   expect(joinKept(place, draft("private", "one"), draft("open", " "))).toEqual(draft("private", "one"));
 });

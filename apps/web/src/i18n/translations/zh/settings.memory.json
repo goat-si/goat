@@ -214,6 +214,7 @@
   "settings.memory.index.needsRefresh": "需要刷新",
   "settings.memory.index.ready": "就绪",
   "settings.memory.loading": "正在加载记忆…",
+  "settings.memory.notSaved": "{path} 未保存。你的更改仍在。打开该文件即可查看原因。",
   "settings.memory.openFolder": "打开文件夹",
   "settings.memory.pathCopied": "已复制文件夹路径",
   "settings.memory.peer.allSynced": "所有更改已同步",

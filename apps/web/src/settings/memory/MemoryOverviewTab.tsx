@@ -14,6 +14,7 @@ import { Button, text } from "../../providers/ui.tsx";
 import type { MemoryEditConflict } from "./MemoryEditor.tsx";
 import { MemoryFileTree } from "./MemoryFileTree.tsx";
 import { MemoryFileView } from "./MemoryFileView.tsx";
+import { MemoryNotSavedNotice } from "./MemoryNotSavedNotice.tsx";
 import { MemorySearchPanel, type MemorySearchBotOption } from "./MemorySearchPanel.tsx";
 import { type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
 import { deferredSurface } from "../../deferredSurface.ts";
@@ -64,6 +65,8 @@ export interface MemoryOverviewTabProps {
   readonly savingEdit: boolean;
   readonly editError: string | null;
   readonly editConflict: MemoryEditConflict | null;
+  /** Files whose save failed. The open one shows that itself. */
+  readonly notSaved: readonly string[];
   readonly requireShrinkConfirm: boolean;
   /** What the editor holds now: the base content, or the unsaved edit of it. */
   readonly editText: string;
@@ -123,6 +126,7 @@ export function MemoryOverviewTab({
   savingEdit,
   editError,
   editConflict,
+  notSaved,
   requireShrinkConfirm,
   editText,
   nowMs,
@@ -217,6 +221,8 @@ export function MemoryOverviewTab({
           </Button>
         </div>
       ) : null}
+
+      <MemoryNotSavedNotice files={notSaved.filter((path) => path !== selectedPath)} onOpen={openFile} />
 
       <MemorySearchPanel
         query={searchQuery}

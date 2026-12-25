@@ -214,6 +214,7 @@
   "settings.memory.index.needsRefresh": "更新が必要",
   "settings.memory.index.ready": "準備完了",
   "settings.memory.loading": "メモリを読み込み中…",
+  "settings.memory.notSaved": "{path} は保存されませんでした。変更内容は残っています。ファイルを開くと理由を確認できます。",
   "settings.memory.openFolder": "フォルダーを開く",
   "settings.memory.pathCopied": "フォルダーのパスをコピーしました",
   "settings.memory.peer.allSynced": "すべての変更を同期済み",

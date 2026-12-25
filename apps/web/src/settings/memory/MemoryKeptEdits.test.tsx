@@ -69,6 +69,8 @@ const holdFrames = (fake: { send(frame: never): void }, type: string) => {
   return async () => { holding = false; await act(async () => { for (const go of held.splice(0)) go(); }); };
 };
 const openFile = async (container: HTMLElement, name: string) => { await act(async () => { findButtonContaining(container, name)?.click(); }); };
+/** The files the page says were not saved. */
+const notSaved = (container: HTMLElement) => [...container.querySelectorAll("[data-memory-not-saved]")].map((item) => item.getAttribute("data-memory-not-saved"));
 const twoEdits = async () => {
   const page = await renderMemoryPage("memory");
   const { container } = page;
@@ -93,11 +95,57 @@ it("shows a late conflict only on the file it is about", async () => {
   await waitForCondition(() => expect(findButton(container, "Done")).toBeTruthy());
   expect(container.querySelector("[data-memory-conflict-banner]")).toBeNull();
   expect(getEditorMarkdown(container)).toContain("Mine for MEMORY");
+  expect(notSaved(container)).toEqual(["USER.md"]);
   // The other file still has its edit, and says there what happened.
+  await act(async () => { findButton(container, "Open file")?.click(); });
+  await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for USER"));
+  expect(container.querySelector("[data-memory-conflict-banner]")).not.toBeNull();
+  expect(notSaved(container)).toEqual([]);
+  await act(async () => { findButton(container, "Keep mine")?.click(); });
+  await waitForCondition(() => expect(container.querySelector("[data-memory-editor]")).toBeNull());
+  await openFile(container, "MEMORY.md");
+  await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for MEMORY"));
+  expect(notSaved(container)).toEqual([]);
+});
+
+it("names a file whose save failed while another one was open, and gives the reason there", async () => {
+  const { container, root, fake, client, memory } = await twoEdits();
+  const handle = memory!.handleCommand.bind(memory);
+  let full = true;
+  vi.spyOn(memory!, "handleCommand").mockImplementation((frame) => full && frame.type === "memory_write_file"
+    ? { type: "command_result", ok: false, error: { code: "internal", reason: "disk_full", message: "The disk is full.", retryable: false } } as never
+    : handle(frame));
+  const answer = holdFrames(fake as never, "memory_write_file");
+  await act(async () => { findButton(container, "Done")?.click(); });
+  await openFile(container, "MEMORY.md");
+  await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for MEMORY"));
+  await answer();
+  await waitForCondition(() => expect(findButton(container, "Done")).toBeTruthy());
+  expect(container.textContent).not.toContain("The disk is full.");
+  expect(getEditorMarkdown(container)).toContain("Mine for MEMORY");
+  expect(notSaved(container)).toEqual(["USER.md"]);
+
   await openFile(container, "USER.md");
   await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for USER"));
+  expect(container.textContent).toContain("The disk is full.");
+  expect(notSaved(container)).toEqual([]);
+  // Writing on does not hide the reason, and it is still there after another page.
+  await act(async () => { setEditorMarkdown(container, getEditorMarkdown(container) + "\n- And more\n"); });
+  const page = (node: ReactNode) => act(async () => {
+    root.render(createElement(HostProvider, { value: { client, rawTransport: fake, now: () => new Date(), desktop: false, build: null }, children: node }));
+  });
+  await page(createElement("p", null, "Usage"));
+  await page(createElement(MemorySettingsMain));
+  await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("And more"));
+  expect(container.textContent).toContain("The disk is full.");
+
+  full = false;
   await act(async () => { findButton(container, "Done")?.click(); });
-  await waitForCondition(() => expect(container.querySelector("[data-memory-conflict-banner]")).not.toBeNull());
+  await waitForCondition(() => expect(container.querySelector("[data-memory-editor]")).toBeNull());
+  await openFile(container, "MEMORY.md");
+  await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for MEMORY"));
+  expect(notSaved(container)).toEqual([]);
+  expect(container.textContent).not.toContain("The disk is full.");
 });
 
 it("never takes the text of one file into the edit of another one that is still being read", async () => {
