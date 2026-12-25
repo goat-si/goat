@@ -3,12 +3,20 @@ use super::{
     Binding, Code, ConversationTextRole, Id, LivePermission, LiveResult, LiveV2Observation,
     LiveV2Offer, LiveV2Start, Port, Role, ThreadRealtimeInitialItem, Transport,
 };
-use crate::speech::{live_action::LiveContextItem, realtime};
+use crate::speech::{
+    live_action::LiveContextItem,
+    realtime::{self, page_text},
+};
 
 pub(super) fn transport(req: &LiveV2Start) -> LiveResult<Transport> {
+    let verified = |offer: &goat2_contracts::LiveV2Sdp, kind| {
+        realtime::sdp::verify_dtls_fingerprint(offer.as_str())
+            .map(|()| kind)
+            .map_err(|_| Code::InvalidFrame)
+    };
     match &req.media {
-        LiveV2Offer::CodexWebrtc { .. } => Ok(Transport::CodexWebrtc),
-        LiveV2Offer::OpenaiWebrtc { .. } => Ok(Transport::OpenaiWebrtc),
+        LiveV2Offer::CodexWebrtc { offer } => verified(offer, Transport::CodexWebrtc),
+        LiveV2Offer::OpenaiWebrtc { offer } => verified(offer, Transport::OpenaiWebrtc),
         LiveV2Offer::GeminiPcm { sample_rate_hz, .. } if sample_rate_hz.get() == 16000 => {
             Ok(Transport::GeminiPcm)
         }
@@ -26,6 +34,12 @@ pub(super) fn transport(req: &LiveV2Start) -> LiveResult<Transport> {
     }
 }
 
+/// A provider's answer that names no usable certificate is a provider failure, never handed to the page.
+pub(super) fn answer(sdp: String) -> LiveResult<goat2_contracts::LiveV2Sdp> {
+    realtime::sdp::verify_dtls_fingerprint(&sdp).map_err(|_| Code::ProviderError)?;
+    goat2_contracts::LiveV2Sdp::new(sdp).ok_or(Code::ProviderError)
+}
+
 pub(super) async fn history(
     kind: Transport,
     port: Option<&Port>,
@@ -39,6 +53,7 @@ pub(super) async fn history(
             .features
             .observations
             .contains(&LiveV2Observation::Thread)
+        && port.may_send_to_vendor(binding.scope.selected.as_str(), vendor(kind))
         && let Some(subscription) = &mut binding.subscription
     {
         port.authorize(&binding.scope, LivePermission::Read).await?;
@@ -46,6 +61,37 @@ pub(super) async fn history(
         port.authorize(&binding.scope, LivePermission::Read).await?;
     }
     Ok(items)
+}
+
+/// Turns true when a call whose page talks to the vendor itself has to end. Also whether that page may
+/// quote chats of linked machines, which only a page on this machine (`tell`) hears.
+pub(super) fn page_call(
+    kind: Transport,
+    port: Option<&Port>,
+    tell: bool,
+) -> LiveResult<(super::Cancel, bool)> {
+    match port {
+        Some(port) if kind == Transport::OpenaiWebrtc => {
+            page_text::PageCall::admit(port.clone(), page_text::OPENAI, tell)
+                .map(|call| {
+                    let linked = call.linked_chats_allowed();
+                    (Some(call.watch()), linked)
+                })
+                .ok_or(Code::NotAllowed)
+        }
+        _ => Ok((None, false)),
+    }
+}
+
+/// Who hears a call on this transport.
+fn vendor(kind: Transport) -> &'static str {
+    match kind {
+        Transport::CodexWebrtc => "codex",
+        Transport::OpenaiWebrtc => page_text::OPENAI,
+        Transport::GeminiPcm => "live-voice:gemini",
+        Transport::XaiPcm => "live-voice:xai",
+        Transport::LocalStt => "local",
+    }
 }
 
 pub(super) fn text(value: &Option<Id>) -> Option<String> {

@@ -232,13 +232,12 @@
     <string name="b23_conn_scope_header">BOT CONNECTOR SCOPE</string>
     <string name="b23_conn_pending_header">PENDING OWNER APPROVALS</string>
     <string name="b23_conn_installed_header">INSTALLED CONNECTORS (%1$s)</string>
-    <string name="b23_conn_none_installed">No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop.</string>
+    <string name="b23_conn_none_installed">No connectors installed on this computer yet. Add official MCP connectors from GOAT Desktop.</string>
     <string name="b23_conn_builtin_header">BUILT-IN INTEGRATIONS</string>
     <string name="b23_conn_manual_oauth">Manual OAuth callback fallback</string>
     <string name="b23_conn_oauth_state">OAuth state</string>
     <string name="b23_conn_auth_code">Authorization code</string>
     <string name="b23_conn_complete_sign_in">Complete sign-in</string>
-    <string name="b23_conn_cta_source_control">Open Source Control</string>
     <string name="b23_conn_cta_channels">Open Channels</string>
     <string name="b23_conn_built_in">Built-in</string>
     <string name="b23_conn_not_connected">Not connected</string>
@@ -346,7 +345,6 @@
     <string name="b23_mach_secondary">Secondary machine</string>
     <string name="b23_mach_always_on">Always-on primary machine that coordinates your fleet, mobile sync, and bots.</string>
     <string name="b23_mach_update_goat_machine">Update GOAT on this machine.</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · Coming soon. Connect with Tailscale for now.</string>
     <string name="b23_mach_connect_to_manage">Connect this environment to manage it.</string>
     <string name="b23_mach_no_manage_permission">This connection does not have permission to manage the environment.</string>
     <string name="b23_mach_keep_recent">Keep most recent worktrees</string>
@@ -498,8 +496,6 @@
     <string name="b23_acct_waitlist">Early Access waitlist</string>
     <string name="b23_acct_relay_active">Managed E2EE relay active</string>
     <string name="b23_acct_local_direct">Local &amp; Tailscale direct</string>
-    <string name="b23_acct_billing_paid">Subscription, payment methods, and invoices are managed in GOAT Cloud settings on desktop or web.</string>
-    <string name="b23_acct_billing_free">Local and paired machine usage is free. Plan upgrades and billing are managed on GOAT Desktop or web.</string>
     <string name="b23_acct_billing_waitlist">Cloud relay access is queued on the waitlist. Local and Tailscale pairing remain available immediately.</string>
     <string name="b23_acct_runs_paired">%1$s active agent run(s) on paired machine</string>
     <string name="b23_acct_relay_hold">Cloud relay is paused under a deletion hold until you sign in again.</string>
@@ -1012,7 +1008,7 @@
     <string name="b23_set_fleet_value">%1$s · %2$s in fleet</string>
     <string name="b23_set_unknown_device">Unknown device</string>
     <string name="b23_set_memory_on_device">Memory · %1$s</string>
-    <string name="b23_set_goat_connect_unavailable">GOAT Connect · Unavailable</string>
+    <string name="b23_set_goat_connect_unavailable">Remote connection unavailable</string>
     <string name="b23_set_connect_tailscale_for_now">Connect with Tailscale for now.</string>
     <string name="b23_set_no_results">No results</string>
     <string name="b23_set_no_settings_match">No settings match “%1$s”.</string>

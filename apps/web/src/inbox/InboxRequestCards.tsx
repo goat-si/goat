@@ -27,10 +27,11 @@ import { markdownProseDirection, textDirection } from "../textDirection";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { CodeCellApprovalContext } from "../requests/CodeCellApprovalContext.tsx";
+import { McpApprovalSummaryLine } from "../requests/McpApprovalSummaryLine.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { hasBlockingShortcutOverlay } from "../keybindingsStore";
-import { HandoffCard, type HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
-import { SecretRequestCard } from "../components/chat/SecretRequestCard.tsx";
+import type { HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
+import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
 import {
   ComputerUseApprovalDock,
   ComputerUsePermissionDock,
@@ -38,7 +39,8 @@ import {
   type ComputerUseApprovalDecision,
 } from "../cua/ComputerUseApprovalDock.tsx";
 import { DockSigninDrawer, openDefaultComputerUseSettings } from "../dock/DockQueueChrome.tsx";
-import { extractSafeHttpsUrl, toDockHandoff, toDockSecretItem, toSecretHostFacts } from "../dock/dockItems.ts";
+import { extractSafeHttpsUrl, toDockSecretItem, toSecretHostFacts } from "../dock/dockItems.ts";
+import { DockHandoffCard } from "../dock/DockHandoffCard.tsx";
 import {
   HANDOFF_QUESTION_ID,
   KNOWN_APPROVAL_DECISIONS,
@@ -228,8 +230,10 @@ export function ApprovalCardBody({
         </time>
       </div>
 
+      <McpApprovalSummaryLine kind={liveApproval.requestKind} detail={liveApproval.detail} reason={liveApproval.reason} appName={liveApproval.appName} />
+      {!canRespond && !detailsPending ? <p className="m-0 text-xs text-muted-foreground">{t("inbox.approval.notResumable")}</p> : null}
       <pre data-inbox-approval-detail="" className="goat2-inbox-code-well">
-        {!canRespond && !detailsPending ? t("inbox.approval.notResumable") : liveApproval.detail || kindTitle}
+        {liveApproval.detail || kindTitle}
       </pre>
 
       {detailsPending ? (
@@ -239,7 +243,7 @@ export function ApprovalCardBody({
       ) : null}
 
       {liveApproval.reason ? (
-        <p className="m-0 text-xs leading-relaxed text-muted-foreground">{humanizeInboxReason(liveApproval.reason)}</p>
+        <p className="m-0 text-xs leading-relaxed text-muted-foreground">{liveApproval.requestKind === "permission" || liveApproval.requestKind === "mcp-elicitation" ? liveApproval.reason : humanizeInboxReason(liveApproval.reason)}</p>
       ) : null}
 
       {codeCellMeta ? (
@@ -309,14 +313,12 @@ export function HandoffCardBody({
     const machinePatch = machine ? { machine } : {};
     return (
       <section data-inbox-question-card={requestId} className="goat2-inbox-card">
-        <HandoffCard
+        <DockHandoffCard
           key={requestId}
-          environmentId={GOAT2_ENVIRONMENT_ID}
-          handoff={toDockHandoff(threadId, handoffEntry, t("dock.handoff.header"))}
-          inherited={false}
-          layout="dock"
-          offline={disabled || submitting}
-          location={handoffEntry.handoff.location}
+          threadId={threadId}
+          entry={handoffEntry}
+          machine={machine}
+          disabled={disabled || submitting}
           {...(hostClient
             ? {
                 onTakeOver: async () => {

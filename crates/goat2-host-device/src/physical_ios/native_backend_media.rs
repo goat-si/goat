@@ -144,6 +144,7 @@ impl NativeRustIosBackend {
         } else {
             self.cached_device_id(udid)
         };
+        self.adapter().record_operator_pause(&dev_id);
         self.adapter()
             .privacy_curtain()
             .set_device_curtain(&dev_id, true);
@@ -174,22 +175,22 @@ impl NativeRustIosBackend {
             Some(super::native_backend::DaemonLink::Supervised(d)) if d.is_shared()
         );
         if shared {
-            if alive {
-                match self.adapter().sidecar_transport().resume(&dev_id).await {
-                    Ok(_) | Err(PhoneError::DeviceNotFound(_)) => {}
-                    Err(err) => return Err(map_phone_error(err)),
-                }
-            }
-            let curtain = self.adapter().privacy_curtain();
-            curtain.set_device_curtain(&dev_id, false);
+            self.adapter()
+                .resume_shared_device(&dev_id, alive)
+                .await
+                .map_err(map_phone_error)?;
             if dev_id != udid {
+                let curtain = self.adapter().privacy_curtain();
                 curtain.set_device_curtain(udid, false);
             }
             return Ok(());
         }
         if !alive {
+            self.adapter()
+                .resume_shared_device(&dev_id, alive)
+                .await
+                .map_err(map_phone_error)?;
             let curtain = self.adapter().privacy_curtain();
-            curtain.set_device_curtain(&dev_id, false);
             if dev_id != udid {
                 curtain.set_device_curtain(udid, false);
             }
@@ -249,6 +250,7 @@ impl NativeRustIosBackend {
             url: ep.stream_url(&dev_id),
             bearer_token: ep.token,
             wifi_host: None,
+            tailnet_port: None,
         })
     }
 

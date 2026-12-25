@@ -45,6 +45,10 @@ const MAX_NOTIFY_WIRE_TOTAL_BYTES: usize = 64 * 1024;
 const PRELUDE: &str = include_str!("prelude.js");
 const GOAT_PRELUDE: &str = include_str!("goat_prelude.js");
 const NOTES: &str = include_str!("notes.js");
+const APP_BATCH: &str = include_str!("app_batch.js");
+/// The most calls one admitted group holds: an app.batch of 25 steps. A plain Promise.all group is cut
+/// at 16 by the prelude.
+const GROUP_MAX: usize = 25;
 /// v1 ScreenCellScope.ts (cells run as async function bodies, top-level bindings kept), trusted
 /// context only.
 const CELL_SCOPE: &str = include_str!("cell_scope.js");
@@ -373,10 +377,19 @@ pub fn run() -> io::Result<()> {
     }
 }
 
-/// Runs built-in sandbox hardening checks (256 KiB stack overflow rejection, 60ms synchronous CPU
-/// slice interrupt, and absence of `WebAssembly`/`Atomics`/`SharedArrayBuffer` across both realms).
+/// Isolates this process like a real cell, which includes the probes of [isolation::apply], then runs the
+/// built-in hardening checks inside (256 KiB stack overflow rejection, 60ms synchronous CPU slice
+/// interrupt, and absence of `WebAssembly`/`Atomics`/`SharedArrayBuffer` across both realms).
+///
+/// On Windows only the host can build the sandbox, so the report says "host_only" there.
 pub fn selftest() -> io::Result<()> {
     let mut engine = Engine::new(0).map_err(io::Error::other)?;
+    let isolated = if cfg!(windows) {
+        "host_only"
+    } else {
+        isolation::apply()?;
+        "pass"
+    };
     let mut input = Input::empty();
     let limits = Limits::parse(&json!({}), CellMode::Screen).map_err(io::Error::other)?;
     if limits.stack != STACK_BYTES {
@@ -493,6 +506,7 @@ pub fn selftest() -> io::Result<()> {
         "stackBytes": STACK_BYTES,
         "syncCpuSliceMs": SYNC_CPU_SLICE.as_millis() as u64,
         "checks": {
+            "isolation": isolated,
             "stackOverflow": "pass",
             "cpuSliceInterrupt": "pass",
             "dangerousGlobalsRemoved": "pass",

@@ -188,6 +188,7 @@ impl DeviceService {
             agent_access_enabled: config.enable_agent_device_access,
             block_sensitive_apps: config.block_sensitive_apps,
             phone_secure_screen_curtain: config.phone_secure_screen_curtain,
+            protected_apps: service_phone_guards::shown(&config.protected_apps),
             project_agent_access: (!config.project_agent_access.is_empty())
                 .then(|| config.project_agent_access.clone()),
             hub_base_path: DEVICE_HUB_ROUTE_PREFIX.to_owned(),
@@ -196,10 +197,8 @@ impl DeviceService {
         let (events_tx, _) = broadcast::channel(128);
         let (media_stop_tx, _) = watch::channel(false);
         let (media_revocations, _) = watch::channel(0u64);
-        let phone_guards = service_phone_guards::PhoneGuardState::new(
-            config.block_sensitive_apps,
-            config.phone_secure_screen_curtain,
-        );
+        let phone_guards =
+            service_phone_guards::PhoneGuardState::new(service_phone_guards::choice_of(&config));
         let inner = Arc::new(StdMutex::new(DeviceServiceInner {
             config,
             state,
@@ -215,7 +214,10 @@ impl DeviceService {
             replaced_emulator_sessions: Vec::new(),
             android_control_generation: 0,
             pending_android_revokes: Vec::new(),
+            #[cfg(feature = "native-rust-ios")]
+            android_bridge_rows: Vec::new(),
             missing_devices: HashMap::new(),
+            left_android_phones: HashMap::new(),
             shutting_down: false,
         }));
         let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
@@ -226,6 +228,8 @@ impl DeviceService {
             shared_phone_daemon: shared_phone_daemon.clone(),
             allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool::new(false),
             phone_guards,
+            #[cfg(feature = "native-rust-ios")]
+            android_bridges: service_android_bridge::AndroidBridges::new(&data_dir),
             host,
             data_dir,
             local_host_base_url: StdMutex::new(None),
@@ -279,6 +283,7 @@ impl DeviceService {
                 let probe: PresenceProbe = Arc::new(|| Box::pin(probe_device_presence()));
                 probe
             }),
+            reconnect_pause: StdMutex::new(Arc::new(|pause| Box::pin(tokio::time::sleep(pause)))),
             phone_bridge: StdRwLock::new(None),
             human_input_sink: StdRwLock::new(None),
             simulator_probe: StdMutex::new({
@@ -299,6 +304,10 @@ impl DeviceService {
         {
             service.follow_phone_guards(toggles);
         }
+        #[cfg(feature = "native-rust-ios")]
+        service.follow_phone_guards(service.android_bridges.toggles());
+        #[cfg(feature = "native-rust-ios")]
+        service.android_bridges.set_service(&service);
         service.start_idle_sweeper();
         service.start_presence_watch();
         service

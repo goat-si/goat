@@ -102,6 +102,7 @@ fn add_card(
         engine: card.engine,
         follow_up_mode: goat2_contracts::FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     store
         .create(&goat2_contracts::ThreadId::new(id), created)

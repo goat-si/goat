@@ -1,13 +1,13 @@
 //! Live v2 has one recorder per call, including the interval between HTTP and WS.
 //! The recorder never waits on a provider, a port operation or a socket write.
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(super) use super::http::Registry;
 use super::http::{Attachment, Entry, cancelled, inactive, target_kind};
 pub use super::http::{Owner, capabilities, start_http, upgrade};
-use super::ws::{Wire, client};
 use axum::extract::ws::Message;
 use goat2_contracts::{
     LiveV2ClientFrame as Control, LiveV2Code as Code, LiveV2Features, LiveV2Id as Id, LiveV2Input,
@@ -15,10 +15,10 @@ use goat2_contracts::{
     LiveV2Role as Role, LiveV2Start, LiveV2Started, LiveV2Transport as Transport, LiveV2Work,
 };
 use goat2_engine_codex::realtime::{
-    ConversationTextRole, RealtimeNotification, ThreadRealtimeInitialItem,
+    ConversationTextRole, RealtimeNotification, ThreadRealtimeInitialItem, is_sideband_unavailable,
 };
 use sha2::{Digest, Sha256};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -29,18 +29,22 @@ use super::{events::Recorder, gemini, ws::LocalEvent};
 #[cfg(test)]
 use crate::speech::SpeechSessionConfig;
 use crate::speech::live_action::{
-    LiveActionPort, LivePermission, LivePrincipal, LiveResult, LiveScope, LiveSubscription,
-    LiveUpdate,
+    LiveActionPort, LiveDecision, LivePermission, LivePrincipal, LiveResult, LiveScope,
+    LiveSubscription, LiveUpdate,
 };
 use crate::speech::{AudioCaptureKind, AudioCaptureLock, AudioLockOwner, SpeechService};
 
 mod media;
 mod startup;
+mod wire;
 use media::Media;
 use startup::transport;
+pub use wire::{DetachPolicy, SocketCaps};
+use wire::{Input, Wire, client};
 
 pub const CAPABILITIES_PATH: &str = "/api/speech/live/v2/capabilities";
 pub const SESSIONS_PATH: &str = "/api/speech/live/v2/sessions";
+pub const STOP_PATH: &str = "/api/speech/live/v2/sessions/{session_id}/stop";
 pub const WS_PATH: &str = "/ws/speech/live/v2/{session_id}";
 
 pub(super) type Cancel = Option<watch::Receiver<bool>>;
@@ -120,6 +124,11 @@ impl Drop for Lease {
     }
 }
 
+/// WebRTC media runs beside the event socket. PCM runs through it and ends with it.
+fn outlives_socket(kind: Transport) -> bool {
+    matches!(kind, Transport::CodexWebrtc | Transport::OpenaiWebrtc)
+}
+
 type Rx<T> = Option<mpsc::Receiver<T>>;
 async fn receive<T>(rx: &mut Rx<T>) -> Option<T> {
     match rx {
@@ -140,6 +149,7 @@ pub(super) async fn start(
         return Err(Code::TransportUnavailable);
     }
     let manager = service.live_voice().clone();
+    manager.v2.end_detached(&owner).await;
     let permit = manager
         .slots
         .clone()
@@ -169,6 +179,8 @@ pub(super) async fn start(
         Some(port) => Some(resolve(port, &principal, 1, &req.target_ref, kind).await?),
         None => None,
     };
+    let (page, linked_chats_allowed) =
+        startup::page_call(kind, lease.port.as_ref(), !owner.remote())?;
     let items = startup::history(kind, lease.port.as_ref(), binding.as_mut()).await?;
     let mut features = binding
         .as_ref()
@@ -188,7 +200,7 @@ pub(super) async fn start(
     if kind == Transport::CodexWebrtc && media.bridge.is_none() {
         features.can_type = false;
     }
-    let (attach, rx) = oneshot::channel();
+    let (attach, rx) = mpsc::channel(1);
     let window = *lock(&manager.attach_timeout);
     let expires = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -201,12 +213,14 @@ pub(super) async fn start(
         accepted_features: features.clone(),
         media: answer,
         expires_at: expires.as_millis() as u64,
+        linked_chats_allowed,
     };
     let recorder = Arc::new(Mutex::new(Recorder::new(
         session.clone(),
         principal.epoch.clone(),
     )));
     let mut call = Call {
+        target: Arc::new(Mutex::new(req.target_ref.as_str().to_owned())),
         recorder,
         principal,
         kind,
@@ -221,6 +235,11 @@ pub(super) async fn start(
         pending: HashMap::new(),
         switching: false,
         wire: None,
+        end: Arc::default(),
+        detached: Arc::default(),
+        policy: *lock(&manager.detach),
+        resumable: false,
+        degraded: false,
     };
     {
         let mut entries = lock(&manager.v2.entries);
@@ -231,13 +250,19 @@ pub(super) async fn start(
             session.as_str().to_owned(),
             Entry {
                 owner,
-                attach: Some(attach),
+                target: call.target.clone(),
+                attach,
+                outlives_socket: outlives_socket(kind),
+                claimed: false,
+                resumable: false,
+                detached: call.detached.clone(),
+                end: call.end.clone(),
                 stop: stop.clone(),
             },
         );
     }
     tokio::spawn(async move {
-        let reason = call.drive(rx, window, cancel, Some(stop_rx.clone())).await;
+        let reason = (call.drive(rx, window, cancel, Some(stop_rx.clone()), page)).await;
         lock(&manager.v2.entries).remove(session.as_str());
         stop.send_replace(true);
         // Invalidate queued output before waiting for any task to unwind.
@@ -275,6 +300,8 @@ struct Completion {
     result: LiveResult<Action>,
 }
 struct Call {
+    /// The chat the call is on now, shared with its [Entry].
+    target: Arc<Mutex<String>>,
     recorder: Timeline,
     principal: LivePrincipal,
     kind: Transport,
@@ -289,6 +316,14 @@ struct Call {
     pending: HashMap<Id, tokio::task::AbortHandle>,
     switching: bool,
     wire: Option<Wire>,
+    /// The person ended the call without its socket.
+    end: Arc<Notify>,
+    detached: Arc<AtomicBool>,
+    policy: DetachPolicy,
+    /// The attached page comes back after a loss, and the media does not need its socket.
+    resumable: bool,
+    /// The provider's event side is gone while the media goes on.
+    degraded: bool,
 }
 
 async fn observation(binding: &mut Option<Binding>) -> Option<LiveUpdate> {
@@ -301,14 +336,16 @@ async fn observation(binding: &mut Option<Binding>) -> Option<LiveUpdate> {
 impl Call {
     async fn drive(
         &mut self,
-        mut attach: oneshot::Receiver<Attachment>,
+        mut attach: mpsc::Receiver<Attachment>,
         window: Duration,
         mut revoke: Cancel,
         mut shutdown: Cancel,
+        mut page: Cancel,
     ) -> Code {
         let deadline = tokio::time::sleep(window);
         tokio::pin!(deadline);
         let mut ws_revoke = None;
+        let end = self.end.clone();
         loop {
             // Rotate media, actions and controls fairly, while revocation always wins.
             if [&revoke, &ws_revoke]
@@ -322,12 +359,22 @@ impl Call {
                 _ = cancelled(&mut revoke) => return Code::Revoked,
                 _ = cancelled(&mut ws_revoke) => return Code::Revoked,
                 _ = cancelled(&mut shutdown) => return Code::HostOffline,
-                Ok(a) = &mut attach, if self.wire.is_none() => {
+                _ = cancelled(&mut page) => return Code::NotAllowed,
+                () = end.notified() => return Code::UserEnd,
+                // The registry admits a second socket only for a page that comes back.
+                Some(a) = attach.recv() => {
                     ws_revoke = a.cancel;
                     if ws_revoke.as_ref().is_some_and(|v| *v.borrow() || v.has_changed().is_err()) {
                         return Code::Revoked;
                     }
-                    self.wire = Some(Wire::attach(a.socket, self.recorder.clone()));
+                    self.detached.store(false, Ordering::Release);
+                    self.resumable = a.caps.reattach && outlives_socket(self.kind);
+                    self.wire = Some(Wire::attach(
+                        a.socket,
+                        self.recorder.clone(),
+                        a.caps,
+                        self.policy,
+                    ));
                     Ok(())
                 }
                 _ = &mut deadline, if self.wire.is_none() => return Code::Disconnected,
@@ -340,7 +387,23 @@ impl Call {
                     }
                     Ok(())
                 }
-                msg = client(&mut self.wire) => {
+                input = client(&mut self.wire) => {
+                    let msg = match input {
+                        Input::Message(msg) => Some(msg),
+                        Input::Lost if self.resumable => {
+                            // The media goes on without the socket. Its grant watch goes with it, and the
+                            // one of the start request stays. The microphone stays claimed too, because
+                            // the page may still be capturing.
+                            self.wire = None;
+                            ws_revoke = None;
+                            self.detached.store(true, Ordering::Release);
+                            deadline
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + self.policy.hold);
+                            continue;
+                        }
+                        Input::Closed | Input::Lost | Input::Broken => None,
+                    };
                     // Never splice PCM around a dropped chunk. It could contain
                     // the only silence boundary separating two utterances.
                     let pcm = matches!(msg, Some(Message::Binary(_)));
@@ -383,15 +446,19 @@ impl Call {
                 }
             };
             if let Err(code) = outcome {
-                if matches!(
-                    code,
-                    Code::UserEnd
-                        | Code::Revoked
-                        | Code::Disconnected
-                        | Code::HostOffline
-                        | Code::ProviderError
-                        | Code::Limit
-                ) {
+                // Typing needs the provider's event side. Without it the call still talks.
+                let survives = self.degraded && code == Code::ProviderError;
+                if !survives
+                    && matches!(
+                        code,
+                        Code::UserEnd
+                            | Code::Revoked
+                            | Code::Disconnected
+                            | Code::HostOffline
+                            | Code::ProviderError
+                            | Code::Limit
+                    )
+                {
                     return code;
                 }
                 lock(&self.recorder).error(code);
@@ -418,11 +485,21 @@ impl Call {
             ),
             // After SDP negotiation a sideband failure can leave media flowing.
             // Record it even before attachment. Closed or stream loss ends the call.
-            Some(N::Error { .. }) => {
-                tracing::warn!("Live v2 received a realtime provider warning");
+            Some(N::Error { message, .. }) => {
+                self.degraded |= is_sideband_unavailable(&message);
+                tracing::warn!(
+                    degraded = self.degraded,
+                    "Live v2 received a realtime provider warning"
+                );
                 lock(&self.recorder).error(Code::ProviderError);
                 return Ok(());
             }
+            // The end of a sideband that never connected says nothing about the media. The stream itself
+            // still ends with the provider process, and that ends the call.
+            Some(N::Closed {
+                reason: Some(reason),
+                ..
+            }) if self.degraded && reason != "requested" => return Ok(()),
             None | Some(N::Closed { .. }) => return Err(Code::Disconnected),
             Some(N::Started { .. } | N::Sdp { .. } | N::OutputAudioDelta { .. }) => return Ok(()),
         };
@@ -575,7 +652,14 @@ impl Call {
             } => self.action(
                 client_event_id,
                 None,
-                Request::Decide(args.request_id, args.approve),
+                Request::Decide(
+                    args.request_id,
+                    if args.approve {
+                        LiveDecision::Approve(args.approval_digest)
+                    } else {
+                        LiveDecision::Decline
+                    },
+                ),
             ),
             Control::CancelJob {
                 args,
@@ -740,8 +824,8 @@ impl Call {
                     Request::Propose(_, goal) => {
                         port.propose(&scope, &event, &goal).await.map(Action::Work)
                     }
-                    Request::Decide(req, yes) => port
-                        .decide(&scope, &event, &req, yes)
+                    Request::Decide(req, decision) => port
+                        .decide(&scope, &event, &req, decision)
                         .await
                         .map(Action::Work),
                     Request::Cancel(job) => {
@@ -778,6 +862,7 @@ impl Call {
             if binding.features != self.features {
                 return Err(Code::Revoked);
             }
+            *lock(&self.target) = binding.scope.selected.as_str().to_owned();
             self.binding = Some(binding);
             self.revision = done.revision;
             self.switching = false;
@@ -841,7 +926,7 @@ impl Call {
 }
 enum Request {
     Propose(Id, LiveV2Input),
-    Decide(Id, bool),
+    Decide(Id, LiveDecision),
     Cancel(Id),
     Save(Id, LiveV2Input),
     Type(LiveV2Input),

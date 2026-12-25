@@ -190,7 +190,8 @@ internal class LivePullRequestCoreCalls(
     private suspend fun unitRpc(environmentId: String, method: String, params: JSONObject): CoreValueResult<Unit> =
         rpc(environmentId, method, params) { Unit }
 
-    private fun resolveEffectivePrRef(ref: PullRequestRef): PullRequestRef {
+    /** [ref], or the same pull request through another computer when its own cannot answer and both may share it. */
+    private fun resolveEffectivePrRef(ref: PullRequestRef, isWrite: Boolean): PullRequestRef {
         val online = runtime.isConnected(ref.environmentId)
         val hasCwd = projectCwdOrNull(ref.environmentId, ref.projectId) != null
         if (online && hasCwd) return ref
@@ -198,6 +199,7 @@ internal class LivePullRequestCoreCalls(
         return PullRequestEnvironmentFallbackResolver.resolveFallbackRef(
             ref = ref,
             catalog = runtime.newTaskCatalogFlow.value,
+            mayAnswer = { runtime.pullRequestRouting.allows(ref.environmentId, it, isWrite) },
             prEnvironments = prEnvs,
             treatRequestedAsFailed = !online || !hasCwd,
         )?.takeIf { projectCwdOrNull(it.environmentId, it.projectId) != null } ?: ref
@@ -207,9 +209,10 @@ internal class LivePullRequestCoreCalls(
         ref: PullRequestRef,
         method: String,
         extra: JSONObject.() -> Unit = {},
+        isWrite: Boolean = false,
         parse: (JSONObject) -> T,
     ): CoreValueResult<T> {
-        val effectiveRef = resolveEffectivePrRef(ref)
+        val effectiveRef = resolveEffectivePrRef(ref, isWrite)
         val cwd = projectCwdOrNull(effectiveRef.environmentId, effectiveRef.projectId)
             ?: return CoreValueResult.Failure("Project workspace root is unavailable.", isUnavailable = false)
         val params = JSONObject().put("cwd", cwd).put("pullRequest", refJson(effectiveRef)).apply(extra)
@@ -218,13 +221,16 @@ internal class LivePullRequestCoreCalls(
 
     /** A pull request write. Every one needs source-control:write, so a read-only pairing is refused before it is sent. */
     private suspend fun prUnitRpc(ref: PullRequestRef, method: String, input: JSONObject): CoreValueResult<Unit> {
-        val environmentId = resolveEffectivePrRef(ref).environmentId
+        val environmentId = resolveEffectivePrRef(ref, isWrite = true).environmentId
         hostState.awaitPermissions(listOf(environmentId))
         if (!hostState.grants(environmentId, PullRequestPairingScopes.SOURCE_CONTROL_WRITE)) {
             return CoreValueResult.Failure(PullRequestPairingScopes.READ_ONLY_MESSAGE, isUnavailable = false)
         }
-        return prRpc(ref, method, { put("input", input) }) { Unit }
+        return prRpc(ref, method, { put("input", input) }, isWrite = true) { Unit }
     }
+
+    override fun mayMovePullRequest(fromEnvironmentId: String, toEnvironmentId: String): Boolean =
+        runtime.pullRequestRouting.allows(fromEnvironmentId, toEnvironmentId, isWrite = true)
 
     override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> {
         hostState.awaitPermissions(runtime.workspaceFlow.value.hosts.map { it.id })
@@ -372,7 +378,7 @@ internal class LivePullRequestCoreCalls(
     }
 
     override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> {
-        val effectiveRef = resolveEffectivePrRef(ref)
+        val effectiveRef = resolveEffectivePrRef(ref, isWrite = false)
         val detailRes = prRpc(effectiveRef, "pull_request_get", { put("includeDetail", true) }) { parseDetail(it, effectiveRef) }
         if (detailRes !is CoreValueResult.Success) return detailRes
         val capsRes = prRpc(effectiveRef, "pull_request_capabilities") { it.optJSONObject("pullRequestCapabilities") ?: it }
@@ -640,7 +646,7 @@ internal class LivePullRequestCoreCalls(
 
     /** A read whose answer LivePullRequestWorkflowCalls.kt understands. */
     internal suspend fun <T> readPullRequest(ref: PullRequestRef, method: String, extra: JSONObject, parse: (JSONObject) -> T): CoreValueResult<T> =
-        prRpc(ref, method, { extra.keys().forEach { put(it, extra.get(it)) } }, parse)
+        prRpc(ref, method, { extra.keys().forEach { put(it, extra.get(it)) } }, parse = parse)
 
     internal suspend fun loadPullRequestCheckLog(ref: PullRequestRef, checkUrl: String): CoreValueResult<PullRequestCheckLogResult> =
         prRpc(ref, "pull_request_check_log", { put("checkUrl", checkUrl) }) { root ->

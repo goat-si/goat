@@ -8,6 +8,8 @@ import {
   formatRelativeMemoryTime,
   type MemoryPeerDisplay,
 } from "./memoryViewModel.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
+import { DANGER_TEXT } from "../projects/styles.tsx";
 
 export interface MemorySyncPanelProps {
   readonly status: MemoryStatusSnapshot;
@@ -52,11 +54,7 @@ function PeerStatusBadge({ peer }: { readonly peer: MemoryPeerDisplay }) {
         display: "inline-flex",
         alignItems: "center",
         gap: 6,
-        backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 999,
-        padding: "2px 9px",
-        ...text(12, INK, 600),
+        ...text(12, peer.tone === "danger" ? DANGER_TEXT : MUTED),
         whiteSpace: "nowrap",
       }}
     >
@@ -113,9 +111,7 @@ export function MemorySyncPanel({
       aria-label={webT("settings.memory.sync.title")}
       data-memory-sync-card=""
       style={{
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         padding: "16px 18px",
         display: "flex",
         flexDirection: "column",
@@ -151,7 +147,7 @@ export function MemorySyncPanel({
             flexWrap: "wrap",
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             padding: "10px 12px",
           }}
         >
@@ -222,7 +218,7 @@ export function MemorySyncPanel({
               gap: 8,
             }}
           >
-            <div style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
+            <div style={text(12, FAINT, 600)}>
               {webT("settings.memory.sync.pairedDevices")}
             </div>
 
@@ -238,7 +234,7 @@ export function MemorySyncPanel({
                 <thead>
                   <tr>
                     <th style={{ textAlign: "left", padding: "6px 8px 6px 0", borderBottom: `1px solid ${LINE}`, ...text(12, FAINT, 600) }}>
-                      {webT("settings.memory.sync.columnDevice")}
+                      {webT("common.memorySyncColumnDevice")}
                     </th>
                     <th style={{ textAlign: "left", padding: "6px 8px", borderBottom: `1px solid ${LINE}`, ...text(12, FAINT, 600) }}>
                       {webT("settings.memory.sync.columnStatus")}
@@ -387,9 +383,8 @@ export function MemorySyncPanel({
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: 8,
-                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                border: "1px solid var(--goat2-border, #ECECEC)",
-                borderRadius: 8,
+                backgroundColor: "var(--surface-code-well)",
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 padding: "8px 10px",
               }}
             >
@@ -406,7 +401,7 @@ export function MemorySyncPanel({
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 border: "1px solid var(--goat2-danger, #D83A3A)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 padding: "8px 10px",
                 ...text(12, "var(--goat2-danger, #D83A3A)", 500),
               }}

@@ -20,7 +20,7 @@ const STATES: [&str; 8] = [
     "finished",
     "sleeping",
 ];
-const MOVES: [&str; 12] = [
+const MOVES: [&str; 13] = [
     "inspect",
     "spin",
     "flip",
@@ -30,15 +30,17 @@ const MOVES: [&str; 12] = [
     "shake",
     "flick",
     "wake",
+    "bump",
     "shiver",
     "wakeShiver",
     "wakeLids",
 ];
 /// What GOAT and the member shapes share.
-const FACE: [&str; 6] = [
+const FACE: [&str; 7] = [
     "eyes",
     "roundScale",
     "ball",
+    "mouthLift",
     "rollCentre",
     "groundY",
     "centre",
@@ -74,17 +76,22 @@ impl Tables {
             object("Gesture", gesture, &[("cues", cues)])
         });
         let parts = list(items(&goat["parts"]), |part| {
-            let points = self.numbers(&part["points"], 2);
-            let balls = self.numbers(&part["balls"], 4);
-            object("Part", part, &[("points", points), ("balls", balls)])
+            let balls = self.numbers(&part["balls"], 5);
+            object("Part", part, &[("balls", balls)])
         });
         let members = list(shapes.values(), |shape| {
             let outline = self.numbers(&shape["outline"], 1);
-            object(
-                "Member",
-                &without(shape, &FACE),
-                &[("face", face(shape)), ("outline", outline)],
-            )
+            let none = Value::Object(Map::new());
+            let rises = named(or(&shape["rise"], &none), &STATES);
+            let rise = list(STATES, |state| {
+                literal(or(&rises[state], &Value::from(0.0)))
+            });
+            let own = [
+                ("face", face(shape)),
+                ("outline", outline),
+                ("rise", rise.text),
+            ];
+            object("Member", &without(shape, &FACE), &own)
         });
         let sizes = list(items(&rig["sizes"]), |size| {
             let own = [
@@ -101,7 +108,7 @@ impl Tables {
                 let own = [
                     ("face", face(goat)),
                     ("body_points", goat["bodyPoints"].to_string()),
-                    ("ball_points", goat["ballPoints"].to_string()),
+                    ("fill", goat["fill"].to_string()),
                 ];
                 object("Goat", &without(&without(goat, &FACE), &["parts"]), &own)
             }),
@@ -214,6 +221,10 @@ impl Tables {
                 ("round", maybe(&cue["round"], literal)),
                 ("home", literal(or(&cue["home"], &Value::Bool(false)))),
                 ("play", maybe(&cue["play"], |play| move_name(name(play)))),
+                (
+                    "after_big",
+                    maybe(&cue["afterBig"], |play| move_name(name(play))),
+                ),
             ];
             object("Cue", cue, &own)
         };
@@ -245,6 +256,7 @@ impl Tables {
         own.push(("gaze", self.cues(or_none(&data["gaze"]))));
         own.push(("blink", self.numbers(or_none(&data["blink"]), 1)));
         own.push(("ear_kick", maybe(&data["earKick"], literal)));
+        own.push(("big", literal(or(&data["big"], &Value::Bool(false)))));
         object("Move", data, &own)
     }
 
@@ -259,6 +271,8 @@ impl Tables {
             format!("BagEntry::Gesture({gesture})")
         };
         let bag = items(&state["bag"]).iter().map(entry).collect();
+        let enter = list(items(&state["enter"]), |cues| self.cues(cues));
+        let enter = format!("&{}", enter.text);
         let own = [
             ("pose", object("Pose", &state["pose"], &[])),
             ("bob", maybe(&state["bob"], |bob| object("Bob", bob, &[]))),
@@ -266,7 +280,7 @@ impl Tables {
                 "breath",
                 maybe(&state["breath"], |breath| object("Breath", breath, &[])),
             ),
-            ("enter", self.cues(&state["enter"])),
+            ("enter", enter),
             ("bag", format!("Bag({})", span(&mut self.bag, bag))),
             ("order", format!("Order::{}", pascal(name(&state["order"])))),
         ];
@@ -343,8 +357,14 @@ fn face(value: &Value) -> String {
     let shared = shared
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    let ball = object("Ball", &value["ball"], &[]);
-    object("Face", &Value::Object(shared), &[("ball", ball)])
+    let own = [
+        ("ball", object("Ball", &value["ball"], &[])),
+        (
+            "mouth_lift",
+            literal(or(&value["mouthLift"], &Value::from(0.0))),
+        ),
+    ];
+    object("Face", &Value::Object(shared), &own)
 }
 
 /// For each move the one that takes its place, which is mostly itself.

@@ -135,6 +135,11 @@ impl Host {
         let _ = self.inner.mcp.mcp_url().set(url);
     }
 
+    /// Set once, before any session starts.
+    pub fn set_agent_mcp_url(&self, url: String) {
+        self.inner.mcp.set_agent_mcp_url(url);
+    }
+
     pub fn forge(&self) -> Arc<crate::forge::host::ForgeHost> {
         self.inner.forge.host().clone()
     }
@@ -313,6 +318,10 @@ impl Host {
             .secret_requests()
             .get_or_init(|| {
                 let secrets_dir = self.inner.opts.data_dir.join("secrets");
+                let clock = self.inner.secrets.secret_clock();
+                let allowed = crate::bot::capabilities::saved_items_policy(self);
+                let items =
+                    crate::secrets::SavedItems::new(secrets_dir.clone(), clock.clone(), allowed);
                 let ledger = Arc::new(secret_ledger::HostSecretLedger::new(
                     Arc::downgrade(&self.inner),
                     self.inner.secrets.secret_clock().clone(),
@@ -326,7 +335,7 @@ impl Host {
                             self.inner.secrets.secret_clock().clone(),
                         )
                     })
-                    .map(Arc::new)
+                    .map(|requests| Arc::new(requests.with_saved_items(items)))
                     .map_err(|e| {
                         tracing::warn!(kind = e.kind(), "secret requests store is not available");
                         e.to_string()
@@ -334,19 +343,6 @@ impl Host {
             })
             .as_ref()
             .ok()
-    }
-
-    /// Intake of sealed answers. None until [Self::set_secret_intake], and on a host whose record did not open.
-    pub fn secret_intake(&self) -> Option<&Arc<goat2_host_mesh::secret_intake::SecretIntake>> {
-        self.inner.secrets.secret_intake().get()
-    }
-
-    /// Installs the intake once. False: it was already installed.
-    pub fn set_secret_intake(
-        &self,
-        intake: Arc<goat2_host_mesh::secret_intake::SecretIntake>,
-    ) -> bool {
-        self.inner.secrets.secret_intake().set(intake).is_ok()
     }
 
     /// Password-manager reference reader wired into this host.

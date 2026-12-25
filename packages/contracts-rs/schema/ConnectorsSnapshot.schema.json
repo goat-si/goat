@@ -786,27 +786,32 @@
       "type": "object"
     },
     "ConnectorTopic": {
-      "description": "What a catalog entry is for, in the person's terms. Clients build their filter chips from the\ntopics present in the catalog and never show an empty one.",
-      "enum": [
-        "productivity",
-        "communication",
-        "developer",
-        "design",
-        "device"
-      ],
-      "type": "string"
-    },
-    "ConnectorUnavailableReason": {
-      "description": "Why nobody can connect a catalog entry yet. Clients show the entry as unavailable with this\nreason and offer no connect action.",
-      "oneOf": [
+      "anyOf": [
         {
-          "const": "needs_provider_approval",
-          "description": "The service only lets in apps it has approved, and GOAT is not approved yet.",
+          "enum": [
+            "productivity",
+            "communication",
+            "developer",
+            "design",
+            "device"
+          ],
           "type": "string"
         },
         {
-          "const": "not_released",
-          "description": "The companion program this entry runs is not published yet.",
+          "type": "string"
+        }
+      ]
+    },
+    "ConnectorUnavailableReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "needs_provider_approval",
+            "not_released"
+          ],
+          "type": "string"
+        },
+        {
           "type": "string"
         }
       ]
@@ -844,6 +849,101 @@
           "type": "string"
         }
       ]
+    },
+    "GoogleAiTransferPolicy": {
+      "description": "How the host treats one provider sign-in for Google Workspace data.",
+      "enum": [
+        "personal_plan_confirm",
+        "free_gemini_blocked",
+        "commercial_or_api_confirm",
+        "local_only"
+      ],
+      "type": "string"
+    },
+    "GoogleAiTransferPolicyState": {
+      "description": "The policy of one provider sign-in, as shown to a person.",
+      "properties": {
+        "accountId": {
+          "description": "Opaque digest of the account; never an email or a key.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "canAttestPaidGeminiKey": {
+          "description": "True when the host can read the exact Gemini key, so a person can attest it is paid.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fingerprint": {
+          "description": "Digest a consent or attestation is bound to. Absent when the sign-in cannot be identified.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paidGeminiKeyAttested": {
+          "description": "True when a paid attestation of the current key is stored.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "planTier": {
+          "description": "Normalised plan or sign-in kind.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "policy": {
+          "$ref": "#/$defs/GoogleAiTransferPolicy"
+        },
+        "providerId": {
+          "description": "Provider type, for example antigravity or codex.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "providerInstanceId": {
+          "description": "Exact provider instance, or a reserved id for a voice or media key.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "One of [google_ai_transfer_reason], when there is something to explain.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "policy"
+      ],
+      "type": "object"
+    },
+    "GoogleDataPendingPurge": {
+      "description": "A Google Workspace connector that was signed out or removed without the confirmed disconnect. Nothing\nwas deleted, and what its data reached may still be there until a confirmed disconnect runs.",
+      "properties": {
+        "connectorId": {
+          "type": "string"
+        },
+        "signedOutAt": {
+          "description": "The first time, RFC 3339.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "connectorId",
+        "signedOutAt"
+      ],
+      "type": "object"
     },
     "RequestId": {
       "description": "A human-in-the-loop request (approval, question, sign-in).",
@@ -1131,11 +1231,63 @@
       ],
       "description": "The tier a write tool without its own tier gets. Absent keeps the D5 defaults (external\nsends and high-risk actions ask, other writes run)."
     },
+    "googleAiTransfer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GoogleAiTransferPolicyState"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Google Workspace AI-transfer policy of the default provider sign-in."
+    },
+    "googleAiTransferPerBot": {
+      "additionalProperties": {
+        "$ref": "#/$defs/GoogleAiTransferPolicyState"
+      },
+      "description": "The same per bot, keyed by bot id.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "googleAiTransferPerProvider": {
+      "additionalProperties": {
+        "$ref": "#/$defs/GoogleAiTransferPolicyState"
+      },
+      "description": "The same per receiver, keyed by provider instance id or reserved voice and media id.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "googleDataPendingPurge": {
+      "default": [],
+      "description": "Connectors whose data stayed after an ordinary sign-out or removal. Never say that it was\ndeleted: offer the disconnect preview, which works without the connector.",
+      "items": {
+        "$ref": "#/$defs/GoogleDataPendingPurge"
+      },
+      "type": "array"
+    },
+    "googleDisconnectPurgeSupported": {
+      "default": false,
+      "description": "Whether the client that asked may offer new Google Workspace connections: this host removes the\ndata at a disconnect, it enforces the person's choice about AI transfer, and the client said that\nit shows the disconnect preview ([GOOGLE_DISCONNECT_PREVIEW_CAPABILITY]). False or absent means\nthat new connections stay closed.",
+      "type": "boolean"
+    },
     "isLocal": {
       "type": "boolean"
     },
     "machineId": {
       "type": "string"
+    },
+    "needsReauthOrDisconnectPurge": {
+      "default": [],
+      "description": "Google Workspace connectors whose sign-in Google refused to renew. That answer does not say\nwhether the person revoked access, so nothing was deleted. Ask: sign in again, or disconnect\nand delete the data.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "ownClientIds": {
       "description": "Catalog ids with `requiresAppRegistration` whose OAuth client is already saved on this host,\nso sign-in can start without the setup form.",
@@ -1158,14 +1310,24 @@
       },
       "type": "array"
     },
-    "reviewTools": {
+    "reviewToolDetails": {
       "additionalProperties": {
         "items": {
           "$ref": "#/$defs/ConnectorToolSummary"
         },
         "type": "array"
       },
-      "description": "What each connector in `needs_reconsent` asks to use, so the person sees it before allowing\nit. Keyed by connector id. An id is missing when the host has not read the list since it\nstarted.",
+      "description": "The same tools with the host's own classification of each.",
+      "type": "object"
+    },
+    "reviewTools": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "description": "The names of the tools each connector in `needs_reconsent` asks to use, so the person sees them\nbefore allowing it. Keyed by connector id. An id is missing when the host has not read the list\nsince it started.",
       "type": "object"
     },
     "standingGrants": {

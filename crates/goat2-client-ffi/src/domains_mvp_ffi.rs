@@ -13,6 +13,7 @@ mod files;
 mod prs;
 mod prs_types;
 mod terminal;
+mod terminal_ergonomics;
 mod terminal_types;
 #[cfg(test)]
 mod tests;
@@ -43,6 +44,7 @@ pub use prs_types::{
     FfiPrSummary,
 };
 pub use terminal::TerminalStoreHandle;
+pub use terminal_ergonomics::{FfiTerminalBarKey, terminal_key_bar, terminal_pinch_font_size};
 pub use terminal_types::{
     FfiTerminalChange, FfiTerminalChangeBatch, FfiTerminalCursor, FfiTerminalDimensions,
     FfiTerminalMetadata, FfiTerminalMetadataPatch, FfiTerminalResizeCommit,
@@ -55,7 +57,6 @@ pub use wake::{
 };
 
 /// Default pull-drain batch budget (`64 KiB`) for all `M1-H1` domain store handles.
-#[uniffi::export]
 pub fn mvp_default_drain_batch_bytes() -> u64 {
     DEFAULT_MVP_DRAIN_BATCH_BYTES
 }

@@ -4,6 +4,7 @@
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { tarOwnerProblems } from "./linux-tar-owner.ts";
 import * as rt from "./release-types.ts";
 import type {
   AssetDigest, CommandRunner, CrossArch, CrossPlatform, HostReleaseFeed, HostReleaseFeedArchive,
@@ -24,7 +25,7 @@ import { removeTempTree } from "./temp-cleanup.ts";
 import { resolveMldsa65Signing, writeMldsa65SumsSignature } from "./mldsa65.ts";
 import { writeReleaseChecksums } from "./release-checksums.ts";
 import { writeReleaseDeltas } from "./release-deltas.ts";
-import { desktopFeedExpiresAt, desktopFeedSerial, signDesktopFeed, validateDesktopFeedMinOs, type SignableDesktopFeedManifest } from "./desktop-feed.ts";
+import { desktopFeedExpiresAt, desktopFeedRollout, desktopFeedSerial, signDesktopFeed, validateDesktopFeedMinOs, type SignableDesktopFeedManifest } from "./desktop-feed.ts";
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
 import { type SignedCtx, findAppleDoubleEntries, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyNestedEntitlements, verifyTeamCodeSign } from "./verify-mac-signing.ts";
 import { type AuthenticodeExpectation, checkAuthenticodeScope, parseAuthenticodeScopes, parseTrust } from "./windows-signing.ts";
@@ -477,6 +478,7 @@ export async function verifyPlatformArtifacts(
       } else {
         const entries = listRes.stdout.split(/\r?\n/u).filter((l) => l.length > 0);
         safeDesktopExtract = validateLinuxDesktopTarEntries(entries, desktopName, desktopStem, problems);
+        problems.push(...(await tarOwnerProblems(desktopPath, desktopName, runner)));
       }
       if (safeDesktopExtract) {
         const tempDesktop = await mkdtemp(join(tmpdir(), "goat2-verify-linux-app-"));
@@ -558,7 +560,7 @@ export async function verifyPlatformArtifacts(
     let validatedByNodeZip = false;
     if (platform === "linux") {
       const structure = await rt.verifyTarArchiveStructure(cliPath, cliName, cliStem, runner);
-      problems.push(...structure.problems);
+      problems.push(...structure.problems, ...(await tarOwnerProblems(cliPath, cliName, runner)));
       safeToExtract = structure.ok;
       if (structure.ok) checks.push(`${cliName}: tar entry types and paths`);
     } else {
@@ -832,7 +834,7 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
   const feedChannel = options.channel === "stable" && options.stage === "rc" ? "rc" : rt.feedChannelForReleaseChannel(options.channel);
   const unsignedFeed: SignableDesktopFeedManifest = {
     version, releaseDate: builtAt, releaseName, releaseNotes: `${releaseName} (${options.tag})`, platforms,
-    channel: feedChannel, serial: desktopFeedSerial(builtAt), expiresAt: desktopFeedExpiresAt(builtAt),
+    channel: feedChannel, serial: desktopFeedSerial(builtAt), expiresAt: desktopFeedExpiresAt(builtAt), ...desktopFeedRollout(builtAt, env["GOAT2_DESKTOP_ROLLOUT_HOURS"]),
   };
   // Packaged Desktop builds take only a signed feed (issue #4762): every field is signed, expiry and channel included.
   const feed = hasPrivateKey && derivedPubPem !== undefined

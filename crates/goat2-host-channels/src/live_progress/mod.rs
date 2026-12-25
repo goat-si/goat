@@ -17,6 +17,7 @@ mod render;
 pub(crate) mod slack;
 mod status;
 pub(crate) mod telegram;
+pub(crate) mod telegram_draft;
 mod transport;
 
 use std::collections::{HashMap, HashSet};
@@ -38,6 +39,8 @@ use machine::{Action, Machine, Step};
 use projector::{Phase, Projector, Signal, TurnView};
 use render::Closing;
 use transport::Breaker;
+
+use crate::unified_runtime::AcceptedInbound;
 
 pub(crate) use machine::ReplyState;
 pub(crate) use render::{Detail, Lang};
@@ -178,6 +181,17 @@ impl LiveProgress {
             },
         );
         true
+    }
+
+    /// Whether an accepted message gets its own progress. A redelivered one only while its thread
+    /// works with nothing shown for it (a restart): else the progress is there, or the turn is over.
+    pub(crate) fn wanted(&self, accepted: AcceptedInbound<'_>) -> bool {
+        !accepted.repeated || (accepted.running && self.current(accepted.thread).is_none())
+    }
+
+    /// What a run does is shown while it works ([SWITCH_ENV]).
+    pub(crate) fn details(&self) -> bool {
+        self.details
     }
 
     /// The followed conversation of a thread.

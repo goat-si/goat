@@ -19,6 +19,18 @@ impl FleetBackend for LiveFleetBackend {
         matches!(config, Ok((true, stdout, _)) if ssh_has_route(host, &stdout))
     }
 
+    fn close_installs(&self) -> bool {
+        let running = self
+            .running_updates
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if running.is_empty() {
+            self.installs_closed
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        running.is_empty()
+    }
+
     async fn discover_targets(&self, hosts_filter: Option<&[String]>) -> Vec<FleetTarget> {
         let mut targets = vec![FleetTarget {
             id: "local".to_string(),
@@ -508,14 +520,20 @@ impl FleetBackend for LiveFleetBackend {
             )?;
             // npm: the machine's npm lock first, held until the installer ends (#4769). It waits as
             // long as another installer may still be waited for.
-            let hold: Option<Box<dyn std::any::Any + Send>> = if uses_npm(&install.kind) {
-                let lock_wait = budget.installer_wait(self.update_wait)?;
-                Some(Box::new(self.local_npm_lock(lock_wait).await.map_err(
-                    |e| format!("{} on {} {e}", native.label, where_label(target)),
-                )?))
-            } else {
-                None
-            };
+            let program = locked_program(&install);
+            let hold: Option<Box<dyn std::any::Any + Send>> =
+                if uses_npm(&install.kind) || program.is_some() {
+                    let lock_wait = budget.installer_wait(self.update_wait)?;
+                    let held = match program {
+                        Some(program) => self.local_cli_lock(program, lock_wait).await,
+                        None => self.local_npm_lock(lock_wait).await,
+                    };
+                    Some(Box::new(held.map_err(|e| {
+                        format!("{} on {} {e}", native.label, where_label(target))
+                    })?))
+                } else {
+                    None
+                };
             let wait = budget.installer_wait(self.update_wait)?;
             let out = self
                 .run_update_child(target, &entry.runtime, Ok(native.command()), wait, hold)
@@ -535,6 +553,8 @@ impl FleetBackend for LiveFleetBackend {
             // is reported as still running and stays marked as updating until it ends.
             let script = if uses_npm(&install.kind) {
                 under_npm_lock(&command.script, wait)
+            } else if let Some(program) = locked_program(&install) {
+                under_cli_lock(&command.script, program, wait)
             } else {
                 command.script.clone()
             };

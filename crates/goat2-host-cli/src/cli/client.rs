@@ -833,7 +833,11 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::Usage { window, refresh } => execute_usage(data_dir, *window, *refresh).await,
         CliCommand::ServiceInstall { .. }
         | CliCommand::ServiceUninstall { .. }
+        | CliCommand::Uninstall(_)
         | CliCommand::ServiceStatus { .. } => super::service_cmd::execute(data_dir, command).await,
+        CliCommand::HostRestart { force } => {
+            super::host_cmd::execute_restart(data_dir, *force).await
+        }
         CliCommand::UpdateCheck { .. } | CliCommand::UpdateApply { .. } => {
             super::update_cmd::execute(data_dir, command).await
         }
@@ -846,8 +850,13 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::Schedule(cmd) => super::domains::schedule_cmd::execute(data_dir, cmd).await,
         CliCommand::Ssh(cmd) => super::domains::ssh_cmd::execute(data_dir, cmd).await,
         CliCommand::Channel(cmd) => super::domains::channel_cmd::execute(data_dir, cmd).await,
+        CliCommand::Cloud(_) => CliOutcome::error(
+            "unsupported_dispatch",
+            "cloud commands must be executed via cli::domains::cloud_cmd::execute_output",
+        ),
         CliCommand::Doctor(cmd) => super::domains::history_cmd::execute_doctor(data_dir, cmd).await,
         CliCommand::Storage(cmd) => super::domains::storage_cmd::execute(data_dir, cmd).await,
+        CliCommand::Dispatch(cmd) => super::domains::dispatch_cmd::execute(data_dir, cmd).await,
         CliCommand::Import(cmd) => super::domains::history_cmd::execute_import(data_dir, cmd).await,
         CliCommand::Auth(_) => CliOutcome::error(
             "unsupported_dispatch",
@@ -860,6 +869,10 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::ThreadWait(_) => CliOutcome::error(
             "unsupported_dispatch",
             "wait commands must be executed via cli::domains::wait_cmd::execute_output",
+        ),
+        CliCommand::ThreadDeleteFinished(_) => CliOutcome::error(
+            "unsupported_dispatch",
+            "delete-finished must be executed via cli::domains::thread_cleanup_cmd::execute_output",
         ),
         CliCommand::Board(_) => CliOutcome::error(
             "unsupported_dispatch",

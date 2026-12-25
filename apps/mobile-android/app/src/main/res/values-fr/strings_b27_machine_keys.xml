@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_pair_keys_changed">Les clés de cet ordinateur ont changé. Scannez le code affiché sur son écran pour le confirmer à nouveau.</string>
+    <string name="b27_pair_new_keys_title">Remplacer les clés de %1$s ?</string>
+    <string name="b27_pair_new_keys_body">Vous aviez déjà confirmé cet ordinateur sur ce téléphone, et il répond maintenant avec d’autres clés. C’est normal si GOAT y a été réinstallé. Sinon, un autre ordinateur utilise peut-être son nom.</string>
+    <string name="b27_pair_new_keys_keep">Garder les clés enregistrées</string>
+    <string name="b27_pair_new_keys_replace">Remplacer</string>
+</resources>

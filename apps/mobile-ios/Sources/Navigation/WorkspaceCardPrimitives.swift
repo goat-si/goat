@@ -72,6 +72,12 @@ enum WorkspaceChipMetrics {
     static let spacing: CGFloat = 8
     static let labelSize: CGFloat = 14
     static let iconSize: CGFloat = 14
+
+    /// How much of a chip shows, its words and its pill alike.
+    static func opacity(isEnabled: Bool, isPressed: Bool) -> Double {
+        guard isEnabled else { return 0.45 }
+        return isPressed ? 0.72 : 1
+    }
 }
 
 /// The space a chip's words get inside the 34 pt pill.
@@ -125,24 +131,24 @@ private struct WorkspaceChipBody<Label: View>: View {
         label
             .modifier(WorkspaceChipPadding())
             .modifier(WorkspaceChipSurface(isSelected: isSelected, isGlass: isGlass))
-            .opacity(isEnabled ? (isPressed ? 0.72 : 1) : 0.45)
+            .opacity(WorkspaceChipMetrics.opacity(isEnabled: isEnabled, isPressed: isPressed))
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             .contentShape(Rectangle())
     }
 }
 
-/// The words of a menu chip and its touch area, without the pill.
+/// The words of a menu chip and its touch area, without the pill. It reports the press, because the pill dims with the words.
 private struct WorkspaceChipMenuStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
     @Binding var pillHeight: CGFloat
+    @Binding var isPressed: Bool
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .modifier(WorkspaceChipPadding())
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pillHeight = $0 }
-            .opacity(isEnabled ? (configuration.isPressed ? 0.72 : 1) : 0.45)
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             .contentShape(Rectangle())
+            .onChange(of: configuration.isPressed, initial: true) { _, pressed in isPressed = pressed }
     }
 }
 
@@ -153,19 +159,20 @@ private struct WorkspaceChipMenuModifier: ViewModifier {
     let isSelected: Bool
     let isGlass: Bool
     @State private var pillHeight = WorkspaceChipMetrics.height
+    @State private var isPressed = false
 
     func body(content: Content) -> some View {
         content
             .menuStyle(.button)
-            .buttonStyle(WorkspaceChipMenuStyle(pillHeight: $pillHeight))
+            .buttonStyle(WorkspaceChipMenuStyle(pillHeight: $pillHeight, isPressed: $isPressed))
             .menuIndicator(.hidden)
             .background {
                 Color.clear
                     .frame(height: pillHeight)
                     .modifier(WorkspaceChipSurface(isSelected: isSelected, isGlass: isGlass))
-                    .opacity(isEnabled ? 1 : 0.45)
                     .accessibilityHidden(true)
             }
+            .opacity(WorkspaceChipMetrics.opacity(isEnabled: isEnabled, isPressed: isPressed))
     }
 }
 
@@ -173,6 +180,12 @@ extension View {
     /// Draws a Menu as a chip.
     func workspaceChipMenu(isSelected: Bool = false, isGlass: Bool = false) -> some View {
         modifier(WorkspaceChipMenuModifier(isSelected: isSelected, isGlass: isGlass))
+    }
+
+    /// Lets the shadows of a horizontal chip strip fade out. The scroll view would cut them at its edges, and a list below
+    /// it would paint over them: both leave a gray band with a hard lower edge.
+    func workspaceChipStripShadows() -> some View {
+        scrollClipDisabled().zIndex(1)
     }
 }
 

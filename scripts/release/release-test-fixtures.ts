@@ -1,7 +1,7 @@
 // Shared fixtures for the scripts/release tests: a cross-platform packaging repo (package-mac-release.test.ts,
 // cua-artifacts.test.ts) and the extracted server archive pieces (verify-release-artifacts.test.ts).
 import { generateKeyPairSync } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SERVER_HELPERS, legacyUpdateCompatEntries, releaseServerArchiveEntries, serverSandboxRelPaths,
@@ -49,10 +49,12 @@ export async function seedCrossPlatformRepo(
 
   await writeFile(join(repoRoot, "LICENSE"), "MIT\n");
   await writeFile(join(repoRoot, "NOTICE"), "Notice\n");
+  await writeFile(join(repoRoot, "build", "THIRD-PARTY-NOTICES.txt"), "notices\n");
   await writeFile(join(repoRoot, "apps", "desktop", "dist", "main.js"), "console.log('ok');\n");
   await writeFile(join(repoRoot, "apps", "desktop", "scripts", "pack-app-asar.ts"), "// stub\n");
   await writeFile(join(repoRoot, "apps", "web", "dist", "index.html"), "<html></html>\n");
   await writeFile(join(repoRoot, "assets", "goat2", "goat2-512.png"), "png");
+  await copyFile(new URL("../../assets/goat2/goat2-windows.ico", import.meta.url), join(repoRoot, "assets", "goat2", "goat2-windows.ico"));
   await mkdir(join(repoRoot, "crates", "goat2-host"), { recursive: true });
   await writeFile(join(repoRoot, "crates", "goat2-host", "Cargo.toml"), '[package]\nname = "goat2-host"\nversion = "0.0.0"\n');
   await writeFile(join(electronDist, "resources", "default_app.asar"), "default");

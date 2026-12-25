@@ -46,6 +46,10 @@ impl Refused {
         }
     }
 
+    /// See [Refusal::nothing_written].
+    pub(super) fn nothing_written(&self) -> bool {
+        self.passing && self.error.reason != Reason::RestartRequired.as_str()
+    }
     /// The same refusal, replayed by the dedupe.
     pub(super) fn cached(self) -> Self {
         Self {
@@ -267,7 +271,6 @@ pub(super) struct FinishInFlight<'a> {
     pub(super) host: &'a Host,
     pub(super) key: &'a str,
     pub(super) answered: Option<tokio::sync::watch::Sender<Option<CommandReply>>>,
-    pub(super) issue_write: bool,
     pub(super) persist_unknown_on_drop: bool,
     pub(super) unknown_on_drop: bool,
 }
@@ -291,26 +294,12 @@ impl Drop for FinishInFlight<'_> {
         if self.persist_unknown_on_drop && self.answered.is_some() {
             // Keep the in-flight entry until a command-lock turn has passed: a concurrent retry
             // may already have read the cache and still needs to find this reservation.
-            let cleaning = self
-                .host
-                .inner
-                .in_flight
-                .lock()
-                .expect("in flight")
+            let args = (self.host.inner.in_flight.lock().expect("in flight"))
                 .get(self.key)
-                .is_some_and(|e| {
-                    e.args.get("type").and_then(Value::as_str)
-                        == Some("clean_worktree_build_artifacts")
-                });
+                .map_or(Value::Null, |e| e.args.clone());
             let mut error = command_error(
                 Reason::UnknownOutcome,
-                if cleaning {
-                    "Build output may have been removed. Refresh the worktree list before trying again."
-                } else if self.issue_write {
-                    "The change may have been applied. Check the issue before trying again."
-                } else {
-                    "The change may have been applied. Check the pull request before trying again."
-                },
+                crate::core::command_receipts::unknown_write_message(&args),
             );
             error.retryable = false;
             {
@@ -355,92 +344,4 @@ pub(super) fn thread_value(id: &ThreadId) -> CommandValue {
         thread_id: Some(id.clone()),
         ..Default::default()
     }
-}
-
-/// A command that runs without the command lock: it waits on work outside this host (a peer, git,
-/// a download, a person) or serializes itself, so other commands proceed meanwhile.
-pub(super) fn runs_off_the_command_lock(frame: &Command) -> bool {
-    matches!(
-        frame,
-        Command::FleetUpdateCheck { .. }
-        // The thread actor serializes pause/resume. A native interrupt may wait on the engine.
-        | Command::PersistenceControl { .. }
-        | Command::IdentityRead { .. }
-        | Command::IdentitySet { .. }
-        // Commits through the Pool record's leader (a quorum round trip): never under the command lock.
-        | Command::PoolPrimarySet { .. }
-        // Reads Tailscale, Pen (up to 5 s) and probes devices (1.5 s each): never under the command lock.
-        | Command::TailnetPeersList { .. }
-        // A code join waits on another machine and its person (up to 10 minutes): never under the command lock.
-        | Command::CodeJoinStart { .. }
-        | Command::CodeJoinFinish { .. }
-        | Command::CodeJoinAnswer { .. }
-        | Command::AccountJoinAnswer { .. }
-        | Command::MachineJoinInvite { .. }
-        // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
-        // lan_lease changes the in-memory switch only (docs/design/pen-lan-off.md rule 4 B).
-        | Command::LanLease { .. }
-        | Command::OpencodexSync { .. }
-        | Command::SearchAcpRegistry { .. }
-        | Command::PrepareAcpRegistryAgent { .. }
-        // Starts the agent and waits up to 25 s for its session/list: never under the command lock.
-        | Command::ListAcpRegistrySessions { .. }
-        | Command::RescanGlobalSkills { .. }
-        | Command::TerminalOpenTui { .. }
-        | Command::WorkspaceWriteFile { .. }
-        | Command::WorkspaceCreateDirectory { .. }
-        | Command::CreateDirectory { .. }
-        | Command::GetTurnItem { .. }
-        | Command::CreateAssetUrl { .. }
-        // Waits up to stop_agents_wait for runs to end: never under the command lock.
-        | Command::StopAgents { .. }
-        // git, a snapshot and a folder move (P5-W): never under the command lock.
-        | Command::RemoveWorktree { .. }
-        | Command::CleanWorktreeBuildArtifacts { .. }
-        | Command::RestoreThreadWorkspace { .. }
-        | Command::HandoffWorktree { .. }
-        | Command::ChangeThreadWorkspace { .. }
-        | Command::RevertCheckpoint { .. }
-        // A provider fork and a file restore; the thread's actor serializes them per thread.
-        | Command::RewindBranch { .. }
-        | Command::SwitchBranch { .. }
-        // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
-        | Command::GitRunAction { .. }
-        | Command::GitPull { .. }
-        | Command::IssueWrite { .. }
-        | Command::PullRequestRunAction { .. }
-        | Command::PullRequestUpdate { .. }
-        | Command::PullRequestComment { .. }
-        | Command::PullRequestUpdateComment { .. }
-        | Command::PullRequestSubmitReview { .. }
-        | Command::PullRequestReplyThread { .. }
-        | Command::PullRequestSetThreadResolution { .. }
-        | Command::PullRequestSetReaction { .. }
-        | Command::PullRequestSetFileViewed { .. }
-        | Command::PullRequestRequestReviewers { .. }
-        | Command::PullRequestSetLabels { .. }
-        | Command::PullRequestSetMilestone { .. }
-        | Command::PullRequestSetAssignees { .. }
-        | Command::GitCreateBranch { .. }
-        | Command::GitCheckoutBranch { .. }
-        | Command::GitPreparePullRequestThread { .. }
-        | Command::GitInit { .. }
-        | Command::GitApplyPatch { .. }
-        | Command::PublishRepository { .. }
-        | Command::GitDeleteBranch { .. }
-        | Command::LinkThreadPullRequest { .. }
-        | Command::UnlinkThreadPullRequest { .. }
-        | Command::WatchThreadPullRequest { .. }
-        | Command::RunStorageCleanup { .. }
-        | Command::RespondWorktreeCleanupPreview { .. }
-        // Downloads and verifies the pinned driver (up to minutes on a slow link); the install
-        // runs one at a time on its own lock, never under the command lock.
-        | Command::ComputerUseInstallDriver { .. }
-        // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
-        | Command::OpenMachine { .. }
-        | Command::RetryMachine { .. }
-        | Command::SetMachineInterest { .. }
-        | Command::SetMachineEnabled { .. }
-        | Command::StartThread { machine: Some(_), .. }
-    )
 }

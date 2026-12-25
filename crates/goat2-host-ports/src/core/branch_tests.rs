@@ -43,6 +43,7 @@ fn created_line(seq: u64) -> LogLine {
                 interaction_mode: None,
             },
             follow_up_mode: FollowUpMode::Steer,
+            google_workspace_connectors: None,
         })),
     )
 }
@@ -149,6 +150,7 @@ fn append_turn(
             },
             engine_locator: None,
             blob: None,
+            full_item: None,
         })),
     ));
     seq += 1;

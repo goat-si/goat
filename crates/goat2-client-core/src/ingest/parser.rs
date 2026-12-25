@@ -14,6 +14,16 @@ fn sat_u32(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
+/// The contract reads a missing `tabsComplete` as false. This tells the two apart.
+fn stated_tabs_complete(raw_json: &str) -> Option<bool> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Marker {
+        tabs_complete: Option<bool>,
+    }
+    serde_json::from_str::<Marker>(raw_json).ok()?.tabs_complete
+}
+
 /// Decode a raw UTF-8 JSON frame into [`goat2_contracts::subscribe::HostFrame`] and route it
 /// through the exhaustive 87-variant matcher.
 pub fn parse_and_route_host_frame(
@@ -63,6 +73,12 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
                 .with_sub_id(sub_id);
             out.count = Some(sat_u32(groups.len()));
             out.ok = *has_more;
+            out
+        }
+        HostFrame::ExternalJobs { sub_id, active, .. } => {
+            let mut out = NormalizedHostFrame::base(HostFrameRouteKind::ExternalJobs, raw_json)
+                .with_sub_id(sub_id);
+            out.count = Some(sat_u32(active.len()));
             out
         }
         HostFrame::Providers {
@@ -126,6 +142,7 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             sub_id,
             pages,
             node_id,
+            ..
         } => {
             let mut out = NormalizedHostFrame::base(HostFrameRouteKind::CardPage, raw_json)
                 .with_sub_id(sub_id);
@@ -299,13 +316,18 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             sub_id,
             thread_id,
             owner_epoch,
-            ..
+            tabs_complete,
         } => {
             let mut out =
                 NormalizedHostFrame::base(HostFrameRouteKind::BrowserTabOwnersCaughtUp, raw_json)
                     .with_sub_id(sub_id);
             out.thread_id = Some(thread_id.as_str().to_owned());
             out.epoch = owner_epoch.clone();
+            out.tabs_complete = if *tabs_complete {
+                Some(true)
+            } else {
+                stated_tabs_complete(raw_json)
+            };
             out
         }
         HostFrame::AgentCursor {
@@ -509,6 +531,14 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
         }
         HostFrame::PhoneInviteEnded { sub_id, .. } => {
             NormalizedHostFrame::base(HostFrameRouteKind::PhoneInviteEnded, raw_json)
+                .with_sub_id(sub_id)
+        }
+        HostFrame::MachineCheckCode { sub_id, .. } => {
+            NormalizedHostFrame::base(HostFrameRouteKind::MachineCheckCode, raw_json)
+                .with_sub_id(sub_id)
+        }
+        HostFrame::MachineCheckEnded { sub_id, .. } => {
+            NormalizedHostFrame::base(HostFrameRouteKind::MachineCheckEnded, raw_json)
                 .with_sub_id(sub_id)
         }
         HostFrame::NotificationDismissed {

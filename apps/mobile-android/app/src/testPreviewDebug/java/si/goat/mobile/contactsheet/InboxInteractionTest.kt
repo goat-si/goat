@@ -364,15 +364,22 @@ class InboxInteractionTest {
     }
 
     private fun focusExplainsWhenApprovalIsNoLongerLive() {
-        val (ui, client) = start()
-        val snapshot = client.inboxQueue.value
-        client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
-            if (it.id == "approval") it.copy(responseCapability = InboxResponseCapability.OTHER) else it
-        }))
-        ui.settle()
-        ui.click("Focus")
-        ui.assertShows("The provider process for this request is no longer available.")
-        assertDisabled(ui, "Allow once")
+        // Only a request whose process ended needs a restart. Any other one can still be answered in its thread.
+        for ((capability, reason) in listOf(
+            InboxResponseCapability.NOT_RESUMABLE to "The provider process for this request is no longer available.",
+            InboxResponseCapability.OTHER to "This request can't be answered here. Open its thread to continue.",
+        )) {
+            val (ui, client) = start()
+            val snapshot = client.inboxQueue.value
+            client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
+                if (it.id == "approval") it.copy(responseCapability = capability) else it
+            }))
+            ui.settle()
+            ui.click("Focus")
+            ui.assertShows(reason)
+            assertDisabled(ui, "Allow once")
+            closeActivity()
+        }
     }
 
     private fun focusShowsProviderApprovalWarning() {

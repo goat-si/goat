@@ -1,6 +1,7 @@
 //! GOAT 2 host kit: small leaf modules moved out of goat2-host (PART_HOT Wave 0a,
 //! `docs/structure/41_host_crates.md`). goat2-host re-exports each module at its old path.
 
+pub mod agent_listener;
 pub mod alias;
 // The appearance CSS and theme color sanitizer (Wave B, out of goat2-host-core).
 pub mod appearance_sanitizer;
@@ -25,9 +26,12 @@ pub mod durable_fs;
 pub mod exec_concurrency;
 pub mod fleet_routing;
 pub mod genui_sanitize;
+// Proof receipts, repeated-call and markup guards, terminal usage failures, the restart note.
+pub mod harness;
 pub mod heap;
 pub mod http_guard;
 pub mod idle_reclaim;
+pub mod inline_marks;
 pub mod keep_awake;
 pub mod keychain_write;
 #[cfg(test)]
@@ -68,6 +72,8 @@ pub mod scan_loop;
 pub mod settings;
 pub mod shell_environment;
 pub mod sleep_monitor;
+// Which SQLite journal a store may use where its file lives.
+pub mod sqlite_journal;
 pub mod staging;
 pub mod stall;
 pub mod startup;
@@ -75,6 +81,7 @@ pub mod stranded_queue;
 pub mod stream_retry_recovery;
 #[cfg(test)]
 mod stream_retry_recovery_tests;
+pub mod streamed_file;
 pub mod swap_exchange;
 pub mod thermal;
 pub mod title_messages;

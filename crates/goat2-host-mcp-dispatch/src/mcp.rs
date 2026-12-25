@@ -7,6 +7,7 @@ pub mod control_extended;
 pub mod device_dispatch;
 pub(crate) mod docs;
 pub(crate) mod environment;
+pub(crate) mod external_jobs;
 pub mod extra_dispatch;
 pub mod host_status;
 pub(crate) mod host_status_labels;
@@ -15,6 +16,7 @@ pub mod part5_ops;
 pub(crate) mod project_secrets;
 pub(crate) mod provider_lifecycle;
 pub(crate) mod ssh_connect;
+pub(crate) mod thread_cleanup;
 pub(crate) mod thread_groups;
 
 pub mod remote_dispatch;

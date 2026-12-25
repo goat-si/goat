@@ -25,7 +25,7 @@ struct SettingsChecklistSection: View {
                         Button {
                             model.resetChecklistRecovery()
                         } label: {
-                            Text("Reset progress")
+                            Text(GoatL10n.sourceText("Reset progress", locale: effectiveLocale))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(palette.foreground.color)
                                 .padding(.horizontal, 12)
@@ -41,7 +41,7 @@ struct SettingsChecklistSection: View {
                         .buttonStyle(.settingsRowAction)
                     }
                     .padding(.vertical, 4)
-                    .listRowBackground(palette.card.color)
+                    .listRowBackground(SettingsRowSurface())
                 }
                 ForEach(checklist.items) { item in
                     Group {
@@ -53,9 +53,9 @@ struct SettingsChecklistSection: View {
                             stepRow(item, opens: false)
                         }
                     }
-                        .listRowBackground(palette.card.color)
+                        .listRowBackground(SettingsRowSurface())
                         .accessibilityLabel("\(item.localizedTitle(locale: effectiveLocale)), \(item.localizedStatusLabel(locale: effectiveLocale))")
-                        .accessibilityHint(item.description)
+                        .accessibilityHint(item.localizedDescription(locale: effectiveLocale))
                 }
                 if let errored = model.erroredMachine, let errorText = errored.connectionError, !errorText.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -94,7 +94,7 @@ struct SettingsChecklistSection: View {
                         }
                     }
                     .padding(.vertical, 4)
-                    .listRowBackground(palette.card.color)
+                    .listRowBackground(SettingsRowSurface())
                 }
             }
         } header: {
@@ -164,7 +164,7 @@ struct SettingsChecklistSection: View {
                 Text(item.localizedTitle(locale: effectiveLocale))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
-                Text(item.description)
+                Text(item.localizedDescription(locale: effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)

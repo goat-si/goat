@@ -219,6 +219,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::RevokeComputerUseApp { .. }
             | ClientFrame::ComputerUseInstallDriver { .. }
             | ClientFrame::DeviceSettings { .. }
+            | ClientFrame::CloudAgent { .. }
             | ClientFrame::FleetRouting { .. }
             | ClientFrame::SubscribeMemory { .. }
             | ClientFrame::MemoryListFiles { .. }
@@ -246,6 +247,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::CreateSecret { .. }
             | ClientFrame::RotateSecret { .. }
             | ClientFrame::RevokeSecret { .. }
+            | ClientFrame::SecretProviders { .. }
             | ClientFrame::ListBots { .. }
             | ClientFrame::CreateBot { .. }
             | ClientFrame::UpdateBot { .. }
@@ -597,6 +599,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::RevokeComputerUseApp { req_id, .. }
                 | ClientFrame::ComputerUseInstallDriver { req_id, .. }
                 | ClientFrame::DeviceSettings { req_id, .. }
+                | ClientFrame::CloudAgent { req_id, .. }
                 | ClientFrame::FleetRouting { req_id, .. }
                 | ClientFrame::MemoryListFiles { req_id, .. }
                 | ClientFrame::MemoryReadFile { req_id, .. }
@@ -631,6 +634,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::CreateSecret { req_id, .. }
                 | ClientFrame::RotateSecret { req_id, .. }
                 | ClientFrame::RevokeSecret { req_id, .. }
+                | ClientFrame::SecretProviders { req_id, .. }
                 | ClientFrame::RemoveMcpServer { req_id, .. }
                 | ClientFrame::CodexHooks { req_id, .. } => req_id.clone(),
                 _ => return Some(other),

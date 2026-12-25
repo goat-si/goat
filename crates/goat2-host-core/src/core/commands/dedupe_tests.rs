@@ -1054,6 +1054,7 @@ async fn local_thread_guard_blocks_git_and_preserves_local_and_project_operation
                 engine,
                 follow_up_mode: FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -2095,6 +2096,7 @@ fn rebuilt_dedupe_entry_matches_original_send_and_rejects_mismatched_args() {
         req_id: "r3".into(),
         client_request_id: "c1".into(),
         thread_id: thread_id.clone(),
+        expected_run_id: None,
     };
     let dummy = serde_json::Value::Null;
     assert!(entry.matches(&same_send, &dummy));

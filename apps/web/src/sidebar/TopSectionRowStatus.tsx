@@ -18,14 +18,15 @@ export function topSectionRowStatus(thread: EnvironmentThreadShell, card: Goat2S
   return hasUnseenCompletion({ ...thread, lastVisitedAt }) ? "done" : null;
 }
 
+// The ink of the same state in SidebarThreadRow.tsx. Blue is unread alone (DESIGN.md §2.2).
 const tone: Record<TopSectionRowStatusKind, string> = {
   working: "text-muted-foreground",
   waiting: "text-muted-foreground",
   approval: "text-(--fg-primary)",
-  input: "text-info-foreground",
-  request: "text-guest-foreground",
-  failed: "text-error-foreground",
-  done: "text-success-foreground",
+  input: "text-(--fg-primary)",
+  request: "text-(--fg-primary)",
+  failed: "text-muted-foreground",
+  done: "text-muted-foreground",
 };
 const label = {
   working: "sidebar.sections.status.working",
@@ -37,12 +38,14 @@ const label = {
   done: "sidebar.sections.status.done",
 } as const;
 
+const UnreadDot = () => <span aria-hidden data-top-unread-dot="" className="size-1.5 shrink-0 rounded-full bg-(--signal-unread)" />;
+
 /** The status mark at the end of a top section row: the same icons and colours as the project rows (#6109). */
 export function TopSectionRowStatus({ thread, card, threadKey, childAttention }: { thread: EnvironmentThreadShell; card: Goat2SidebarCard; threadKey: string; childAttention?: SidebarChildAttention | undefined }) {
   const t = useWebT();
   const localVisitedAt = useUiStateStore(state => state.threadLastVisitedAtById[threadKey]);
   const kind = topSectionRowStatus(thread, card, resolveThreadLastVisitedAt(thread.lastVisitedAt, localVisitedAt), childAttention);
-  if (kind === null) return null;
+  if (kind === null) return card.unread ? <UnreadDot /> : null;
   return (
     <span data-top-status={kind} className={"inline-flex shrink-0 items-center " + tone[kind]}>
       {kind === "working" ? (
@@ -51,7 +54,7 @@ export function TopSectionRowStatus({ thread, card, threadKey, childAttention }:
           <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="2" opacity="0.25" />
           <path d="M8 2a6 6 0 0 1 6 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
         </svg>
-      ) : kind === "done" ? <span aria-hidden className="size-2 shrink-0 rounded-full bg-info" />
+      ) : kind === "done" ? <UnreadDot />
         : kind === "input" ? <MessageCircleQuestionIcon aria-hidden className="size-4 shrink-0" />
         : kind === "request" ? <UserRoundIcon aria-hidden className="size-4 shrink-0" />
         : kind === "approval" ? <ShieldQuestionIcon aria-hidden className="size-3.5 shrink-0" />

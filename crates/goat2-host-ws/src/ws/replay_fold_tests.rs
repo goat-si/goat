@@ -29,6 +29,7 @@ fn item(run: &str, id: &str, body: Value) -> LogEvent {
         item,
         engine_locator: None,
         blob: None,
+        full_item: None,
     }))
 }
 

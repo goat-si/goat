@@ -13,6 +13,7 @@ pub mod history;
 pub mod lease;
 pub mod osc7501;
 pub mod paths;
+mod ports;
 pub mod pty_handoff;
 pub mod service;
 pub mod ssh_master;
@@ -22,6 +23,8 @@ pub mod tui;
 pub mod fake_core;
 #[cfg(test)]
 mod lease_tests;
+#[cfg(test)]
+mod osc7501_parity_tests;
 #[cfg(test)]
 mod osc7501_tests;
 #[cfg(all(test, unix))]
@@ -43,11 +46,13 @@ pub use lease::{
 pub use osc7501::{
     BlockedKind, EffectiveProgramState, NativeAgentStatus, Osc7501Event, Osc7501Parser,
     OscParseRejectReason, ProgramStateKind, ProgramStateRecord, ProgramStateSource,
-    ProgramStateStore,
+    ProgramStateStore, ResumeReport,
 };
 pub use service::{
-    GridChange, HcDaemonDiagnostics, LABEL_AGENT_OWNER, LABEL_DATA, LABEL_THREAD, OpenTerminals,
-    TerminalConfig, TerminalError, TerminalEvent, TerminalInfo, TerminalService,
+    CheckedPaste, CheckedWrite, GridChange, HcDaemonDiagnostics, LABEL_AGENT_OWNER, LABEL_DATA,
+    LABEL_THREAD, OpenTerminals, PendingEnter, ScreenRead, ScreenRevision, StableScreen,
+    StaleInput, TerminalActivity, TerminalConfig, TerminalError, TerminalEvent, TerminalForeground,
+    TerminalInfo, TerminalService,
 };
 
 /// The herdr-core release GOAT 2 is built and tested against (lane G bundles this version).

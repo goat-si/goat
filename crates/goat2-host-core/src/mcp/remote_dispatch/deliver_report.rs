@@ -245,23 +245,10 @@ pub async fn handle_deliver_origin_report(
         source,
     );
     let wake = NewInput {
-        context_records: Vec::new(),
-        caller_run: None,
         from: InputSource::Child {
             thread_id: remote_thread_id,
         },
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        text: framed,
-        attachments: Vec::new(),
-        mode: None,
-        client_request_id: req_key,
-        model_override: None,
+        ..NewInput::system(framed, req_key)
     };
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
@@ -309,9 +296,8 @@ pub async fn handle_deliver_origin_report(
     // actor's answer is awaited after it, so an unwatch never waits on a busy launcher actor. A
     // run end GOAT observed carries no files; one that does keeps the lock through its delivery.
     let delivered = if admitted.is_some() && files.attachments.is_empty() {
-        let sent = crate::core::commands::ask_send(host, &dispatched.origin_thread_id, |tx| {
-            Msg::Wake(wake, tx)
-        });
+        let origin = &dispatched.origin_thread_id;
+        let sent = crate::core::commands::ask_send(host, origin, |tx| Msg::Wake(wake, tx), |_| {});
         drop(admitted);
         match sent {
             Ok(reply) => reply.await,

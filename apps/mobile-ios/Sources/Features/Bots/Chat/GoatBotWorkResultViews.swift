@@ -129,6 +129,10 @@ struct GoatBotWorkResultsView: View {
                     parsedDocument: GoatBotReplyDocument.document(work.report, isStreaming: false), insideBorderedSurface: true,
                     onOpenThreadReference: { viewModel.navigation.openThread($0) }
                 )
+                .environment(\.messageSelectionQuote, !viewModel.chatCanSend ? nil : MessageSelectionQuote(
+                    title: GoatBotBubbleAction.quoteReply.title(locale: copyLocale), message: work.plainText,
+                    chat: ObjectIdentifier(viewModel), perform: viewModel.quoteReply(text:limit:)
+                ))
             }
             if work.source == .routine {
                 link(BotL10n.chatWorkOpenRoutines(copyLocale)) { viewModel.navigation.openScheduledTasks() }
@@ -163,13 +167,19 @@ extension GoatBotFullViewModel {
         chatListIndexByRowID[rowID].flatMap { chatListItems.indices.contains($0) ? chatListItems[$0].id : nil } ?? rowID
     }
 
-    /// Opens a folded result, so the words Find found in it can be read.
-    func openWorkResult(rowID: String) {
-        guard let place = chatListIndexByRowID[rowID], chatListItems.indices.contains(place),
-              case .workResults(let rows, _) = chatListItems[place] else { return }
-        if rows.count > 1, !isWorkGroupOpen(rows) { toggleWorkGroup(rows) }
-        let key = GoatBotWorkResultsView.disclosureKey(rowID)
-        if !isActivityLineOpen(key) { toggleActivityLine(key) }
+    /// Opens a folded result or a folded message of another bot, so the words Find found in it can be read.
+    func openFoldedRow(rowID: String) {
+        guard let place = chatListIndexByRowID[rowID], chatListItems.indices.contains(place) else { return }
+        switch chatListItems[place] {
+        case .workResults(let rows, _):
+            if rows.count > 1, !isWorkGroupOpen(rows) { toggleWorkGroup(rows) }
+            let key = GoatBotWorkResultsView.disclosureKey(rowID)
+            if !isActivityLineOpen(key) { toggleActivityLine(key) }
+        case .row(let row, _):
+            if case .peer(let update) = row.kind, !isPeerUpdateOpen(update) { togglePeerUpdate(update) }
+        case .dayStamp, .unreadDivider:
+            break
+        }
     }
 
     /// A group is open under any of its rows, because an older page can put a new row first. It is also open while a report in it

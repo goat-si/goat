@@ -30,8 +30,32 @@
         }
       ]
     },
+    "sessionId": {
+      "description": "The Live Voice session this is spoken in. Its barge-in stops the synthesis.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "text": {
       "type": "string"
+    },
+    "threadId": {
+      "description": "The chat whose answer is read out, so the host can check whether its Google Workspace data\nmay go to the voice provider.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "turnId": {
+      "description": "The turn the text answers. Text of a turn that is over is not spoken.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "voice": {
       "type": [

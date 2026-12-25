@@ -9,6 +9,8 @@ public struct HostMemoryBrowserView<Footer: View>: View {
     let connected: Bool
     let supported: Bool
     let searchQuery: String
+    /// The memory folder this computer reported before, for a screen that opens while it is away.
+    let knownRoot: String?
     let onBrowseFiles: () -> Void
     private let footer: () -> Footer
 
@@ -17,6 +19,7 @@ public struct HostMemoryBrowserView<Footer: View>: View {
         connected: Bool,
         supported: Bool,
         searchQuery: String,
+        knownRoot: String? = nil,
         onBrowseFiles: @escaping () -> Void,
         @ViewBuilder footer: @escaping () -> Footer
     ) {
@@ -24,6 +27,7 @@ public struct HostMemoryBrowserView<Footer: View>: View {
         self.connected = connected
         self.supported = supported
         self.searchQuery = searchQuery
+        self.knownRoot = knownRoot
         self.onBrowseFiles = onBrowseFiles
         self.footer = footer
     }
@@ -49,15 +53,15 @@ public struct HostMemoryBrowserView<Footer: View>: View {
         if !connected {
             scroll {
                 LibraryMessageCard(
-                    title: "Connect to \(model.machineLabel) to browse memory",
-                    message: "Memory files in ~/.goat2/memory become available once this machine reconnects.",
+                    title: GoatL10n.sourceText("Connect to \(model.machineLabel) to browse memory"),
+                    message: HostMemoryCopy.offline(root: model.rootPath ?? knownRoot),
                     spacing: 8
                 )
             }
         } else if !supported || isUnavailable {
             scroll { unavailableCard }
         } else if case .loading = model.listState {
-            scroll { LibraryLoadingCard(label: "Loading host memory...") }
+            scroll { LibraryLoadingCard(label: GoatL10n.sourceText("Loading host memory...")) }
         } else if case .error(let message) = model.listState {
             scroll { errorCard(message) }
         } else if model.reader != .idle {
@@ -89,15 +93,15 @@ public struct HostMemoryBrowserView<Footer: View>: View {
     /// switch memory off.
     private var unavailableCard: some View {
         LibraryMessageCard(
-            title: "Memory is managed on \(model.machineLabel)",
-            message: "Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders."
+            title: GoatL10n.sourceText("Memory is managed on \(model.machineLabel)"),
+            message: GoatL10n.sourceText("Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders.")
         ) {
             HStack(spacing: 8) {
-                LibraryCapsuleButton("Browse files", action: onBrowseFiles)
+                LibraryCapsuleButton(GoatL10n.sourceText("Browse files"), action: onBrowseFiles)
                 if supported {
                     LibraryCapsuleButton(
                         GoatL10n.string(.actionRetry, locale: effectiveLocale),
-                        accessibilityLabel: "Retry loading memory"
+                        accessibilityLabel: GoatL10n.sourceText("Retry loading memory")
                     ) {
                         Task { await model.load() }
                     }
@@ -108,16 +112,16 @@ public struct HostMemoryBrowserView<Footer: View>: View {
     }
 
     private func errorCard(_ message: String) -> some View {
-        LibraryMessageCard(title: "Could not load memory", message: message) {
+        LibraryMessageCard(title: GoatL10n.sourceText("Could not load memory"), message: message) {
             HStack(spacing: 8) {
                 LibraryCapsuleButton(
                     GoatL10n.string(.actionRetry, locale: effectiveLocale),
-                    accessibilityLabel: "Retry loading memory",
+                    accessibilityLabel: GoatL10n.sourceText("Retry loading memory"),
                     isPrimary: true
                 ) {
                     Task { await model.load() }
                 }
-                LibraryCapsuleButton("Browse files", action: onBrowseFiles)
+                LibraryCapsuleButton(GoatL10n.sourceText("Browse files"), action: onBrowseFiles)
             }
         }
     }
@@ -128,8 +132,8 @@ public struct HostMemoryBrowserView<Footer: View>: View {
         VStack(spacing: 0) {
             if model.canGoBackToFolderList(searchQuery: searchQuery), let folder = model.activeFolder {
                 LibraryPinnedBackHeader(
-                    label: "All memory · \(folder)",
-                    accessibilityLabel: "Back to all memory folders",
+                    label: GoatL10n.sourceText("All memory · \(folder)"),
+                    accessibilityLabel: GoatL10n.sourceText("Back to all memory folders"),
                     action: { model.activeFolder = nil }
                 )
             }
@@ -143,8 +147,8 @@ public struct HostMemoryBrowserView<Footer: View>: View {
                         }
                     } else if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         LibraryMessageCard(
-                            title: "No matching memory files",
-                            message: "No memory entries match \"\(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))\".",
+                            title: GoatL10n.sourceText("No matching memory files"),
+                            message: GoatL10n.sourceText("No memory entries match \"\(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))\"."),
                             spacing: 4
                         )
                     } else {
@@ -175,7 +179,7 @@ public struct HostMemoryBrowserView<Footer: View>: View {
                     .foregroundStyle(palette.foreground.color)
                     .monospacedDigit()
                 if status?.syncEnabled == true {
-                    Text("Sync on")
+                    Text(GoatL10n.sourceText("Sync on"))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -224,7 +228,7 @@ public struct HostMemoryBrowserView<Footer: View>: View {
             .buttonStyle(.plain)
             .accessibilityLabel(name)
         case .file(let entry, let displayName, let secondaryLabel):
-            let size = HostMemoryListing.formatBytes(entry.bytes) + (entry.hasConflict ? " · Conflict" : "")
+            let size = HostMemoryListing.formatBytes(entry.bytes) + (entry.hasConflict ? " · " + GoatL10n.sourceText("Conflict") : "")
             Button {
                 Task { await model.openFile(path: entry.path, title: secondaryLabel == nil ? nil : displayName) }
             } label: {
@@ -241,8 +245,8 @@ public struct HostMemoryBrowserView<Footer: View>: View {
 
     private var emptyCard: some View {
         LibraryMessageCard(
-            title: "No memory files yet",
-            message: "Memories saved on \(model.machineLabel) in ~/.goat2/memory will appear here."
+            title: GoatL10n.sourceText("No memory files yet"),
+            message: HostMemoryCopy.empty(machine: model.machineLabel, root: model.rootPath ?? knownRoot)
         ) {
             HStack(spacing: 8) {
                 LibraryCapsuleButton(
@@ -251,7 +255,7 @@ public struct HostMemoryBrowserView<Footer: View>: View {
                 ) {
                     Task { await model.load() }
                 }
-                LibraryCapsuleButton("Browse files", action: onBrowseFiles)
+                LibraryCapsuleButton(GoatL10n.sourceText("Browse files"), action: onBrowseFiles)
             }
         }
         .accessibilityIdentifier("host-memory-empty")

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Reporting what an AI wrote (Google Play, AI-Generated Content). -->
+<resources>
+    <string name="b28_report_action">Report AI output</string>
+</resources>

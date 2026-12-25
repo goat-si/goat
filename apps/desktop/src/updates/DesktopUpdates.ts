@@ -11,15 +11,15 @@ import { normalizeDesktopUpdateReleaseNotes, releaseNotesOfOfferedVersion } from
 import { isDesktopVersionTransitionAllowed, isNightlyDesktopVersion, resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
 import {
   buildBlockedInstallationDownloadPatch, buildBundleSwapResetPatch, buildDownloadReadyPatch,
-  buildDownloadStartPatch, buildRestartSnapshot, buildUnlinkedBundlePatch,
-  isDownloadBlockedNoticeId, isRetryableUpdateErrorStatus, parseDownloadProgress, parseUpdateInfo, refreshRunningWork,
+  buildDownloadStartPatch, buildRefreshFailedPatch, buildRestartSnapshot, buildSwappingPatch, buildUnlinkedBundlePatch,
+  isDownloadBlockedNoticeId, isRetryableUpdateErrorStatus, isSameHostCore, parseDownloadProgress, parseUpdateInfo, refreshRunningWork,
   relocalizeUpdateMessage, renderInstallationNotice, resolveInstallationNoticeId,
   type DesktopUpdateInstallPolicy, type DesktopUpdatesOptions, type InstallChoice,
   type InstallationNoticeId, type RunningWorkPort, type UpdateActionResult,
 } from "./desktopUpdatesHelpers.ts";
 import {
   available, checkFailure, checkStart, downloadFailure, initialState, isReadyUpdateStatus, noUpdate,
-  type AppliedDesktopUpdateInfo, type DesktopUpdateInstallRequest, type DesktopUpdateState, type StagingSubPhase,
+  type AppliedDesktopUpdateInfo, type DesktopHostCoreState, type DesktopUpdateInstallRequest, type DesktopUpdateState, type StagingSubPhase,
 } from "./updateMachine.ts";
 import type { UpdateHostIdentity, UpdateInfo, UpdaterEvent, UpdaterListener } from "./UpdaterPort.ts";
 import { isPersonAway } from "./updatePresence.ts";
@@ -53,6 +53,7 @@ export class DesktopUpdates {
   private readonly options: DesktopUpdatesOptions;
   private readonly stopLocale: (() => void) | undefined;
   private readonly installationNoticeId: InstallationNoticeId | undefined;
+  private hostCore: DesktopHostCoreState | null = null;
   private retainedDiagnostic: { value: string; render: () => string } | null = null;
 
   constructor(options: DesktopUpdatesOptions) {
@@ -89,7 +90,7 @@ export class DesktopUpdates {
     if (this.retainedDiagnostic && state.message !== this.retainedDiagnostic.value) this.retainedDiagnostic = null;
     if (state.installationNotice === undefined && this.state.installationNotice !== undefined) state = { ...state, installationNotice: this.state.installationNotice };
     this.seq += 1;
-    const stamped: DesktopUpdateState = { ...state, epoch: this.epoch, seq: this.seq };
+    const stamped: DesktopUpdateState = { ...state, hostCore: this.hostCore, epoch: this.epoch, seq: this.seq };
     this.state = stamped;
     for (const listener of this.listeners) listener(stamped);
   }
@@ -127,6 +128,13 @@ export class DesktopUpdates {
   noteAppliedUpdate(applied: AppliedDesktopUpdateInfo): void {
     if (this.disposed) return;
     this.set({ ...this.state, lastAppliedUpdate: applied });
+  }
+
+  /** The attached goat2-host is older than the one this app ships (hostCoreStatus.ts); null once it is not. */
+  setHostCore(hostCore: DesktopHostCoreState | null): void {
+    if (this.disposed || isSameHostCore(this.hostCore, hostCore)) return;
+    this.hostCore = hostCore;
+    this.set(this.state);
   }
 
   dismissPostUpdate(): DesktopUpdateState {
@@ -217,23 +225,18 @@ export class DesktopUpdates {
     return this.state;
   }
 
-  async installOnQuit(): Promise<boolean> {
+  /** The downloaded version a quit installs, or null. */
+  installOnQuitVersion(): string | null {
     const version = this.readyVersion();
-    if (
-      this.disposed ||
-      !this.configured ||
-      this.action ||
-      this.state.channel === "dev" ||
-      this.state.installPolicy !== "install-on-quit" ||
-      !isReadyUpdateStatus(this.state.status) ||
-      !version ||
-      !this.downloadedFile ||
-      this.isFailedInstallVersion(version)
-    ) {
-      return false;
-    }
+    const blocked = this.disposed || !this.configured || this.action !== null || this.state.channel === "dev" ||
+      this.state.installPolicy !== "install-on-quit" || !isReadyUpdateStatus(this.state.status) || !this.downloadedFile || this.isFailedInstallVersion(version);
+    return version && !blocked && this.isVersionTransitionAllowed(version) ? version : null;
+  }
+
+  async installOnQuit(): Promise<boolean> {
+    const version = this.installOnQuitVersion();
     const downloadedFile = this.downloadedFile;
-    if (!this.isVersionTransitionAllowed(version)) return false;
+    if (!version || !downloadedFile) return false;
     this.action = "install";
     try {
       if (!(await this.options.storage.downloadedFileExists(downloadedFile))) return false;
@@ -410,7 +413,9 @@ export class DesktopUpdates {
   async check(reason: "startup" | "poll" | "manual/ipc" = "manual/ipc"): Promise<{ checked: boolean; state: DesktopUpdateState }> {
     try { await this.ready; } catch { if (!(await this.retryRestore())) return { checked: false, state: this.state }; }
     if (this.action === "check" && this.checkInFlight) return this.checkInFlight;
-    if (!this.configured || this.disposed || this.state.channel === "dev" || this.action || this.state.status === "unlinked_bundle_restart_required") {
+    // An answered or open question about running work outranks a check, which would close it.
+    const restarting = this.state.status === "relaunching" || (this.state.status.startsWith("restarting_") && this.options.hasLiveWindow?.() !== false);
+    if (!this.configured || this.disposed || this.state.channel === "dev" || this.action || restarting || this.state.status === "unlinked_bundle_restart_required") {
       return { checked: false, state: this.state };
     }
     this.action = "check";
@@ -629,6 +634,7 @@ export class DesktopUpdates {
         this.clearRestartStallTimer();
         await this.options.cancelHandOff?.().catch(() => undefined);
         this.set({ ...this.state, status: this.readyStatusName(), restart: null });
+        this.scheduleRestartWhenIdle();
         return this.result(true, true);
       }
       return this.result(false);
@@ -638,8 +644,10 @@ export class DesktopUpdates {
       if (this.state.status === "restarting_confirm_active" || isReadyUpdateStatus(this.state.status)) {
         this.clearRestartStallTimer();
         this.set({ ...this.state, status: this.readyStatusName(), restart: null });
-        if (this.options.runningWork.count() > 0) {
-          this.deferInstall("explicit");
+        // An answer still being checked is taken back.
+        if (this.action === "install") this.restartCancelled = true;
+        if (this.action !== null || this.options.runningWork.count() > 0) {
+          this.waitForWork();
           return this.result(true, false);
         }
         return this.performInstall({ interactive: false, deferOrigin: "explicit" });
@@ -647,31 +655,64 @@ export class DesktopUpdates {
       return this.result(false);
     }
 
-    return this.performInstall({
-      interactive: true,
-      deferOrigin: "explicit",
-      force: mode === "force", bypassReadiness: mode === "force",
-    });
+    const force = mode === "force", uiOnly = mode === "ui-only";
+    // Both answer the open question; without one there is nothing to answer.
+    if ((force || uiOnly) && this.state.status !== "restarting_confirm_active") return this.result(false);
+    return this.performInstall({ interactive: true, deferOrigin: "explicit", force, bypassReadiness: force || uiOnly, uiOnly });
+  }
+
+  /** The running host when the staged app proves it can use it. A failed proof only removes the app-only choice. */
+  private async retainableHost(version: string): Promise<UpdateHostIdentity | null> {
+    if (!this.downloadedFile) return null;
+    try {
+      return (await this.options.liveHostForUpdate?.(version, this.downloadedFile)) ?? null;
+    } catch (error) {
+      this.options.log?.("updates: the running host cannot be kept: " + describeUpdateErrorCause(error));
+      return null;
+    }
+  }
+
+  /** Asks what happens to running work: "confirm" leaves the question open in the app's own dialog. */
+  private async askAboutRunningWork(
+    activeWorkCount: number | null, uiOnlyAvailable: boolean, preStaged: boolean, attemptId: string = randomUUID(),
+  ): Promise<InstallChoice | "confirm"> {
+    if (this.options.hasLiveWindow?.() !== true) return this.options.askInstall({ uiOnlyAvailable });
+    this.clearRestartStallTimer();
+    const stallMs = this.options.restartStallTimeoutMs ?? DEFAULT_RESTART_STALL_TIMEOUT_MS;
+    const restart = buildRestartSnapshot({ attemptId, startedAtMs: this.nowMs(), stallMs, activeWorkCount, preStaged, uiOnlyAvailable });
+    this.set({ ...this.state, status: "restarting_confirm_active", pendingRestartReason: null, restart });
+    return "confirm";
+  }
+
+  private installsByItself(force: boolean): boolean { return this.state.installPolicy === "restart-when-idle" || (force && this.state.installPolicy !== "paused"); }
+
+  /** The person's update window is open: installs without waiting for running work. True once that was tried, also when it failed. */
+  async installInWindow(): Promise<boolean> {
+    if (this.deferredVersion && this.deferredOrigin === "explicit") return false;
+    await this.performInstall({ interactive: false, deferOrigin: "policy", force: true });
+    return this.state.status === "relaunching" || this.state.errorContext === "install";
   }
 
   private async performInstall({
     interactive,
     deferOrigin,
-    force = false, bypassReadiness = false,
+    force = false, bypassReadiness = false, uiOnly = false,
   }: {
     interactive: boolean;
     deferOrigin: "policy" | "explicit";
     force?: boolean;
     bypassReadiness?: boolean;
+    /** The person chose to keep the running host; proven again before anything restarts. */
+    uiOnly?: boolean;
   }): Promise<UpdateActionResult> {
     try { await this.ready; } catch { return this.result(false); }
-    const fromConfirm = force && this.state.status === "restarting_confirm_active";
+    const fromConfirm = (force || uiOnly) && this.state.status === "restarting_confirm_active";
     const fromRetryableError = interactive && isRetryableUpdateErrorStatus(this.state.status) && this.state.canRetry;
     const version = this.readyVersion() ?? (fromRetryableError ? this.state.availableVersion : null);
     if (!this.configured || this.disposed || this.action || (!isReadyUpdateStatus(this.state.status) && !fromConfirm && !fromRetryableError) || !version) {
       return this.result(false);
     }
-    if (!interactive && deferOrigin === "policy" && this.state.installPolicy !== "restart-when-idle") return this.result(false);
+    if (!interactive && deferOrigin === "policy" && !this.installsByItself(force)) return this.result(false);
     const automatic = !interactive && deferOrigin === "policy";
     if (automatic && this.isFailedInstallVersion(version)) {
       this.options.log?.("updates: not restarting on its own for " + version + ": its last install failed");
@@ -697,63 +738,51 @@ export class DesktopUpdates {
     this.restartCancelled = false;
     this.action = "install";
     let deferCountAtRefresh = 0;
+    let answered: "now" | "ui-only" | null = null;
     const preStaged = this.state.preStaged || this.state.stagedVersion === version;
 
     try {
-      const preserveHost = interactive && !force && this.downloadedFile && this.options.liveHostForUpdate
-        ? await this.options.liveHostForUpdate(version, this.downloadedFile)
-        : null;
       const initialWorkRaw = await this.refreshRunningWorkCount();
-      const initialWork = initialWorkRaw ?? Math.max(1, this.options.runningWork.count());
       const initiallyIdle = initialWorkRaw === 0;
+      // Set only by the person's answer while work runs: an idle update always replaces the host with the app.
+      let retained: UpdateHostIdentity | null = null;
+      let approvedWorkCount = 0;
+      let stopWork = force;
 
-      if (!initiallyIdle && !force && !preserveHost && (!interactive || this.options.liveHostForUpdate)) {
-        deferCountAtRefresh = this.options.runningWork.count();
-        this.deferInstall(deferOrigin);
-        return this.result(true);
-      }
-
-      if (!initiallyIdle && !force && !preserveHost) {
-        if (this.options.hasLiveWindow?.() === true) {
-          this.set({
-            ...this.state,
-            status: "restarting_confirm_active",
-            pendingRestartReason: null,
-            restart: buildRestartSnapshot({
-              attemptId: randomUUID(),
-              startedAtMs: this.nowMs(),
-              stallMs: this.options.restartStallTimeoutMs ?? DEFAULT_RESTART_STALL_TIMEOUT_MS,
-              activeWorkCount: initialWorkRaw,
-              preStaged,
-            }),
-          });
-          return this.result(true, false);
-        }
-        const choice = await this.options.askInstall();
-        if (choice === "later") return this.result(true);
-        if (choice === "when-work-finishes" && ((await this.refreshRunningWorkCount()) ?? 1) > 0) {
+      if (!initiallyIdle && !force) {
+        if (!interactive) {
           deferCountAtRefresh = this.options.runningWork.count();
           this.deferInstall(deferOrigin);
           return this.result(true);
         }
+        const host = await this.retainableHost(version);
+        if (this.restartCancelled) return this.result(true, false);
+        const choice = uiOnly && host ? "ui-only" : await this.askAboutRunningWork(initialWorkRaw, host !== null, preStaged);
+        if (choice === "now") {
+          stopWork = true;
+          approvedWorkCount = initialWorkRaw ?? Math.max(1, this.options.runningWork.count());
+        } else if (choice === "ui-only" && host) {
+          retained = host;
+        } else if (choice !== "when-work-finishes") {
+          if (choice === "later") this.scheduleRestartWhenIdle();
+          return this.result(true, false);
+        } else if (((await this.refreshRunningWorkCount()) ?? 1) > 0) {
+          deferCountAtRefresh = this.options.runningWork.count();
+          this.deferInstall(deferOrigin);
+          return this.result(true);
+        } else interactive = false;
       }
 
+      if (this.restartCancelled) return this.result(true, false);
       const attemptId = this.state.restart?.attemptId ?? randomUUID();
       const stallMs = this.options.restartStallTimeoutMs ?? DEFAULT_RESTART_STALL_TIMEOUT_MS;
       this.set({
         ...this.state,
         status: "restarting_stopping_work",
-        pendingRestartReason: null,
-        message: null,
-        errorContext: null,
-        errorDetail: null,
+        pendingRestartReason: null, message: null, errorContext: null, errorDetail: null,
         restart: buildRestartSnapshot({
-          attemptId,
-          startedAtMs: this.nowMs(),
-          stallMs,
-          activeWorkCount: initialWorkRaw,
-          stoppingStep: preserveHost ? "flushing_threads" : "pausing_runs",
-          preStaged,
+          attemptId, startedAtMs: this.nowMs(), stallMs, activeWorkCount: initialWorkRaw, preStaged,
+          stoppingStep: retained ? "flushing_threads" : "pausing_runs",
         }),
       });
       this.clearRestartStallTimer();
@@ -770,34 +799,30 @@ export class DesktopUpdates {
       }, stallMs);
       this.restartStallTimer.unref?.();
 
-      let approvedWorkCount = initiallyIdle ? 0 : initialWork;
       let target = version;
 
       // Skip slow checkFeed() network RTT when we already have a verified pre-staged handle!
       if (!preStaged) {
-        const retained = this.state;
+        const before = this.state;
         try { await this.checkFeed(); }
         catch (error) {
+          if (this.restartCancelled) return this.result(true, false);
           if (error instanceof UpdateCheckTimeout) {
             this.clearRestartStallTimer();
             this.set({
-              ...retained,
-              status: this.readyStatusName(),
-              restart: null,
-              installPolicy: this.state.installPolicy,
-              message: this.failureMessage(error, () => desktopText("updateRefreshFailed", { error: describeUpdateErrorCause(error) })),
-              errorContext: "install",
-              canRetry: true,
+              ...before, status: this.readyStatusName(), installPolicy: this.state.installPolicy,
+              ...buildRefreshFailedPatch(this.failureMessage(error, () => desktopText("updateRefreshFailed", { error: describeUpdateErrorCause(error) }))),
             });
             return this.result(true);
           }
-          this.set({ ...retained, installPolicy: this.state.installPolicy });
+          this.set({ ...before, installPolicy: this.state.installPolicy });
         }
+        if (this.restartCancelled) return this.result(true, false);
         const feedTarget = this.state.availableVersion;
         if (feedTarget && compareSemverVersions(feedTarget, version) > 0) {
           target = feedTarget;
         } else {
-          this.set({ ...retained, installPolicy: this.state.installPolicy });
+          this.set({ ...before, installPolicy: this.state.installPolicy });
         }
       }
 
@@ -810,6 +835,8 @@ export class DesktopUpdates {
         const downloaded = await this.downloadReserved(target, false);
         if (!downloaded.completed) return downloaded;
         this.action = "install";
+        // A new download has a different compatibility proof. Never reuse the old target's.
+        retained = null;
       }
       if (!this.downloadedFile || !(await this.options.storage.downloadedFileExists(this.downloadedFile))) {
         this.clearRestartStallTimer();
@@ -822,52 +849,37 @@ export class DesktopUpdates {
       }
       if (this.restartCancelled) return this.result(true, false);
 
-      const handleWorkIncrease = async (
-        workRaw: number | null,
-      ): Promise<"proceed" | "confirm" | "deferred" | "later"> => {
+      // Reads the work again before each step that cannot be taken back. False: this install does not go on.
+      const recheckWork = async (beforeAsking?: () => Promise<void>): Promise<boolean> => {
+        const workRaw = await this.refreshRunningWorkCount();
+        if (this.restartCancelled) return false;
+        if (workRaw === 0) retained = null;
+        const running = workRaw ?? Math.max(1, this.options.runningWork.count());
+        if (force || retained || running <= approvedWorkCount) return true;
         const countAtRefresh = this.options.runningWork.count();
-        if (!interactive || this.options.liveHostForUpdate) {
-          this.clearRestartStallTimer();
-          this.set({ ...this.state, status: this.readyStatusName(), restart: null });
+        await beforeAsking?.();
+        let choice: InstallChoice | "confirm" = "when-work-finishes";
+        if (interactive) {
+          const host = await this.retainableHost(target);
+          if (this.restartCancelled) return false;
+          choice = await this.askAboutRunningWork(workRaw, host !== null, preStaged, attemptId);
+          if (choice === "confirm") return false;
+          if (choice === "ui-only") retained = host;
+          if (choice === "now") { stopWork = true; approvedWorkCount = running; }
+          if (choice === "now" || retained) return !this.restartCancelled;
+        }
+        this.clearRestartStallTimer();
+        this.set({ ...this.state, status: this.readyStatusName(), restart: null });
+        if (choice === "when-work-finishes") {
           deferCountAtRefresh = countAtRefresh;
           this.deferInstall(deferOrigin);
-          return "deferred";
         }
-        if (this.options.hasLiveWindow?.() === true) {
-          this.clearRestartStallTimer();
-          this.set({
-            ...this.state,
-            status: "restarting_confirm_active",
-            restart: buildRestartSnapshot({ attemptId, startedAtMs: this.nowMs(), stallMs, activeWorkCount: workRaw, preStaged }),
-          });
-          return "confirm";
-        }
-        const next = await this.options.askInstall();
-        if (next !== "now") {
-          this.clearRestartStallTimer();
-          this.set({ ...this.state, status: this.readyStatusName(), restart: null });
-          if (next === "when-work-finishes") {
-            deferCountAtRefresh = countAtRefresh;
-            this.deferInstall(deferOrigin);
-          }
-          return "later";
-        }
-        return "proceed";
+        return false;
       };
 
-      // Terra P1 #3: Always refresh final running work & automatic presence right before committing swap.
-      const finalWorkRaw = await this.refreshRunningWorkCount();
-      if (this.restartCancelled) return this.result(true, false);
-      const finalWork = finalWorkRaw ?? Math.max(1, this.options.runningWork.count());
-      // A new download has a different compatibility proof. Never reuse the old target's grant.
-      const retained = target === version && !missing ? preserveHost : null;
-      if (!force && !retained && finalWork > (this.options.liveHostForUpdate ? 0 : approvedWorkCount)) {
-        const decision = await handleWorkIncrease(finalWorkRaw);
-        if (decision !== "proceed" || this.restartCancelled) return this.result(true, false);
-        approvedWorkCount = finalWork;
-      }
+      if (!(await recheckWork())) return this.result(true, false);
 
-      if (this.disposed || this.restartCancelled || (!interactive && deferOrigin === "policy" && this.state.installPolicy !== "restart-when-idle")) {
+      if (this.disposed || this.restartCancelled || (automatic && !this.installsByItself(force))) {
         this.clearRestartStallTimer();
         if (!this.restartCancelled) this.set({ ...this.state, status: this.readyStatusName(), restart: null });
         return this.result(true, false);
@@ -894,40 +906,30 @@ export class DesktopUpdates {
 
       // Re-verify running work right after persisting the install record (before quitting)
       // so work starting during disk I/O cleanly removes the record and re-defers/confirms.
-      const preQuitWorkRaw = await this.refreshRunningWorkCount();
-      if (this.restartCancelled) {
-        await this.options.storage.removeInstallRecord().catch(() => undefined);
+      let recorded = true;
+      const unrecord = async () => { recorded = false; await this.options.storage.removeInstallRecord(); };
+      if (!(await recheckWork(unrecord))) {
+        if (recorded) await unrecord().catch(() => undefined);
         return this.result(true, false);
       }
-      const preQuitWork = preQuitWorkRaw ?? Math.max(1, this.options.runningWork.count());
-      if (!force && !retained && preQuitWork > (this.options.liveHostForUpdate ? 0 : approvedWorkCount)) {
-        await this.options.storage.removeInstallRecord();
-        const decision = await handleWorkIncrease(preQuitWorkRaw);
-        if (decision !== "proceed" || this.restartCancelled) return this.result(true, false);
-        await this.options.storage.writeInstallRecord(target, this.state.releaseNotes);
-      }
+      if (!recorded) await this.options.storage.writeInstallRecord(target, this.state.releaseNotes);
 
-      this.set({
-        ...this.state,
-        status: "restarting_swapping",
-        // A stall of the stop is no license to interrupt a swap an installer helper owns.
-        restart: this.state.restart ? { ...this.state.restart, stoppingStep: "swapping", ...(this.options.swapEscapeHatch === true ? {} : { stalled: false }) } : null,
-      });
+      this.set({ ...this.state, ...buildSwappingPatch(this.state.restart, this.options.swapEscapeHatch === true) });
 
       const outcome = await this.options.updater.quitAndInstall(
-        retained ? { preserveHost: retained } : automatic ? { automatic: true } : force ? { force: true } : undefined,
+        retained ? { preserveHost: retained } : automatic ? { automatic: true, ...(force ? { force } : {}) } : stopWork ? { force: true } : interactive ? undefined : { waited: true },
       );
-      if (this.restartCancelled && outcome !== "deferred") return this.result(true);
-      if (outcome === "deferred") {
+      if (this.restartCancelled && outcome === undefined) return this.result(true);
+      if (outcome !== undefined) {
         this.clearRestartStallTimer();
         await this.options.storage.removeInstallRecord();
         this.set({ ...this.state, status: this.readyStatusName(), restart: null });
-        if (deferOrigin === "explicit" && (await this.refreshRunningWorkCount()) !== 0) {
-          deferCountAtRefresh = this.options.runningWork.count();
-          this.deferInstall("explicit");
-        } else {
-          this.scheduleRestartWhenIdle(this.awayRecheckDelay());
-        }
+        const choice = interactive && outcome !== "deferred"
+          ? await this.askAboutRunningWork(outcome.busy, (await this.retainableHost(target)) !== null, false)
+          : "when-work-finishes";
+        if (choice === "now" || choice === "ui-only") answered = choice;
+        else if (choice === "when-work-finishes" && deferOrigin === "explicit") this.waitForWork();
+        else if (choice !== "confirm") this.scheduleRestartWhenIdle(this.awayRecheckDelay());
         return this.result(true);
       }
       this.clearRestartStallTimer();
@@ -952,10 +954,18 @@ export class DesktopUpdates {
       return this.result(true);
     } finally {
       this.action = null;
+      if (answered) void this.performInstall({ interactive: true, deferOrigin, force: answered === "now", bypassReadiness: true, uiOnly: answered === "ui-only" });
       if (this.deferredVersion && deferCountAtRefresh > 0 && this.options.runningWork.count() === 0) {
         void this.installWhenIdle();
       }
     }
+  }
+
+  /** The person chose to wait. The host can refuse while no thread is counted, and then nothing announces idle: look again. */
+  private waitForWork(): void {
+    this.deferInstall("explicit");
+    const look = () => void (this.deferredVersion && this.action ? lookLater() : this.installWhenIdle());
+    const lookLater = () => this.timers.push(setTimeout(look, this.awayRecheckDelay())); lookLater();
   }
 
   private deferInstall(origin: "policy" | "explicit"): void {

@@ -1,0 +1,15 @@
+{
+  "providers.policy.autoSwitch": "Cambiar a la siguiente cuenta al llegar al límite",
+  "providers.policy.autoSwitchTerms": "Al llegar a un límite, las tareas que inician los agentes usan la siguiente cuenta disponible. Tus hilos también continúan allí si «Hilos ya en curso» está configurado para moverlos. Activado de forma predeterminada. Es posible que los términos de un proveedor no permitan usar varias cuentas para superar sus límites. Consúltalos y desactiva esta opción si no lo permiten.",
+  "providers.policy.excludeApiKeys": "Excluir cuentas con clave de API",
+  "providers.policy.excludeApiKeysNote": "GOAT nunca cambia a una cuenta que se cobra por uso.",
+  "providers.policy.extraCredits": "Permitir créditos adicionales de Codex",
+  "providers.policy.extraCreditsNote": "Si está desactivado, GOAT no elige una cuenta que superó el límite de su plan. Un hilo que ya usa esa cuenta puede seguir gastando créditos.",
+  "providers.policy.movePrompt": "¿Mover los hilos a la cuenta nueva?\nEn curso o detenidos por un límite: {count}. Continúan allí donde lo dejaron.",
+  "providers.policy.running": "Hilos ya en curso",
+  "providers.policy.runningAsk": "Preguntarme",
+  "providers.policy.runningKeep": "Seguir en su cuenta",
+  "providers.policy.runningNote": "Para los hilos en curso o detenidos por un límite, cuando cambias la cuenta predeterminada o su cuenta llega al límite. De forma predeterminada se mueven y continúan allí.",
+  "providers.policy.runningRestart": "Pasar a la cuenta nueva",
+  "providers.policy.title": "Reglas de cuentas"
+}

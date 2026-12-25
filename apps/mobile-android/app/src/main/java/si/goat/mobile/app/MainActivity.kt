@@ -82,6 +82,8 @@ import si.goat.mobile.designsystem.theme.GoatThemePalettes
 import si.goat.mobile.navigation.GoatWorkspaceApp
 import si.goat.mobile.navigation.phoneOrientation
 import si.goat.mobile.DemoLaunch
+import si.goat.mobile.features.demo.DemoModeHost
+import si.goat.mobile.features.demo.DemoModeSession
 import si.goat.mobile.R
 
 class MainActivity : FragmentActivity() {
@@ -104,6 +106,9 @@ class MainActivity : FragmentActivity() {
 
     /** Holds the debug demo client above activity recreation; always empty in release (no demo launch). */
     private val demoClients: DemoClientHolder by viewModels()
+
+    /** The sample world for someone without a computer. It is in memory only and never touches [activeCoreClient]. */
+    internal val demoMode: DemoModeSession by viewModels()
 
     private var legacyLocalePrefs: SharedPreferences? = null
     private val legacyLocaleListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -178,7 +183,7 @@ class MainActivity : FragmentActivity() {
             SideEffect { applySystemBarAppearance(darkTheme) }
 
             val workspaceContent: @Composable () -> Unit = {
-                ComputerThemedApp(client, preferences, darkTheme) {
+                DemoModeHost(demoMode) { ComputerThemedApp(client, preferences, darkTheme) {
                     Box {
                         GoatWorkspaceApp(
                             coreClient = client,
@@ -195,7 +200,7 @@ class MainActivity : FragmentActivity() {
                         // One live call for the whole app, above the navigation host, so leaving a thread keeps it.
                         LiveVoiceCallHost(onOpenThread = ::openThreadFromCall)
                     }
-                }
+                } }
             }
             val resolvedPaletteId = GoatThemePalettes.resolve(preferences.activeThemeId(darkTheme)).id
             ProvideGoatHaptics {
@@ -330,6 +335,8 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // A link or a share is about the real app. Only opening the app again keeps the demo.
+        if (intent.action != Intent.ACTION_MAIN || intent.data != null || intent.extras != null) demoMode.exit()
         deliverLink(intent)
     }
 

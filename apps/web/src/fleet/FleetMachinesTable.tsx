@@ -1,3 +1,4 @@
+import "../i18n/groups/settings.ts";
 import { HostMachineConnection, MachineConnectionStatus } from "./MachineConnection.tsx";
 import { useState, type CSSProperties } from "react";
 import type { MachineDecommissionRecord, MachineStatus } from "@goat2/contracts-rs";
@@ -25,10 +26,11 @@ import { formatGoatVersion, type FleetMachineVersions } from "./fleetVersions";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { fleetText as text } from "./fleetType.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
-const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
+const UPDATE_INFO = "var(--goat2-status-info)";
 
 /** A machine's decommission progress on its row (#4437): waiting on runs, running, stopped, done or aborted. */
 function DecommissionPillTag({ record }: { readonly record: MachineDecommissionRecord | undefined }) {
@@ -49,15 +51,12 @@ function DecommissionPillTag({ record }: { readonly record: MachineDecommissionR
             role="status"
             data-decommission-pill={record?.state}
             style={{
-              ...text(12, 16, pill.key === "fleet.decommission.pill.failed" ? "var(--signal-danger, var(--goat2-danger, #D83A3A))" : MUTED, 500),
-              borderRadius: 6,
-              boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+              ...text(12, 16, pill.key === "fleet.decommission.pill.failed" ? "var(--signal-danger, var(--goat2-danger, #D83A3A))" : MUTED),
               // Shrinks before the machine's name does; the tooltip shows the whole line.
               flexShrink: 4,
               maxWidth: 96,
               minWidth: 0,
               overflow: "hidden",
-              paddingInline: 6,
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
             }}
@@ -202,7 +201,7 @@ function VersionCell({ versions }: { readonly versions: FleetMachineVersions | u
     <div role="cell" data-fleet-version="" style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", minWidth: 0 }}>
       <div style={{ ...text(12, 16, INK), ...line }}>{currentLabel}</div>
       {latestLabel !== null ? (
-        <div style={{ ...text(12, 16, NEEDS_YOU), ...line }}>{latestLabel}</div>
+        <div style={{ ...text(12, 16, UPDATE_INFO), ...line }}>{latestLabel}</div>
       ) : versions?.goatState === "current" ? (
         <div style={{ ...text(12, 16, FAINT), ...line }}>{webT("fleet.table.upToDate")}</div>
       ) : null}
@@ -228,7 +227,7 @@ function ProvidersCell({ versions }: { readonly versions: FleetMachineVersions |
       <div style={{ ...text(12, 16, INK), ...line }}>
         {summary}
       </div>
-      <div style={{ ...text(12, 16, behind > 0 ? NEEDS_YOU : FAINT), ...line }}>
+      <div style={{ ...text(12, 16, behind > 0 ? UPDATE_INFO : FAINT), ...line }}>
         {behind > 0
           ? webT(behind === 1 ? "fleet.table.providerUpdates.one" : "fleet.table.providerUpdates.other", { count: behind })
           : webT("fleet.table.upToDate")}
@@ -433,7 +432,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             style={{
               all: "unset",
               alignItems: "center",
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
               boxSizing: "border-box",
               cursor: "pointer",
@@ -494,7 +493,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
                   style={{
                     background: "none",
                     border: "none",
-                    borderRadius: 4,
+                    borderRadius: "max(0px, calc(var(--radius-mark) - 2px))",
                     cursor: "pointer",
                     paddingBlock: 1,
                     paddingInline: 2,
@@ -529,9 +528,8 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           aria-live={props.statusNoticeIsError ? undefined : "polite"}
           data-fleet-action-feedback=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            borderRadius: 8,
-            boxShadow: `${props.statusNoticeIsError ? "var(--goat2-danger-border, #F2C9C9)" : "var(--goat2-border, #ECECEC)"} 0px 0px 0px 1px inset`,
+            ...CARD_SURFACE,
+            ...(props.statusNoticeIsError ? { boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset" } : {}),
             paddingBlock: 6,
             paddingInline: 10,
             ...text(12, 16, props.statusNoticeIsError ? "var(--goat2-danger-text, #b42318)" : MUTED),
@@ -546,13 +544,12 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
         role="table"
         data-fleet-machines-table=""
         style={{
-          backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          borderRadius: 12,
-          boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+          ...CARD_SURFACE,
           boxSizing: "border-box",
           display: "flex",
           flexDirection: "column",
           minHeight: 0,
+          overflow: "clip",
           minWidth: filteredMachines.length > FLEET_VIRTUALIZE_THRESHOLD ? 1020 : 1000,
           width: "100%",
         }}
@@ -562,7 +559,6 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             role="row"
             className="fleet-machines-grid"
             style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
               borderBottom: "1px solid var(--goat2-line, #F0F0F0)",
               paddingBlock: 8,
             }}

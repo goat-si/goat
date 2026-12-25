@@ -8,7 +8,7 @@ export {
   installProviderPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, isConfirmDialogActive,
   isDefaultKeybindingCommand, isGoat2RailCustomized, KeyboardShortcutsDialog, loadDeferredSurfaces, mountAppearanceGuard,
   moveWorkspaceFocus, openArtifactInThreadPanel, openCommandPalette, openExternalUrl, openPaletteProject,
-  openPathInFavoriteEditor, openShortcutsHelp, preloadDeferredSurfaces, ProviderUpdatesAction, RailAccountMenu,
+  openPathInFavoriteEditor, openShortcutsHelp, preloadDeferredSurfaces, ProviderUpdatesSidebarAction, RailAccountMenu,
   RailDestinationTooltip, RailHostPressureWarning, RailMorePopover, RemoteViewerIndicator, remoteReadToast,
   reopenClosedRightPanelView, requestThreadRename, resolveGoat2RailDestinations, resolveHostThreadSearcher,
   resolveKeybindingCommand, RestartActiveWorkDialog, RestartProgressOverlay, setGoat2InboxSource, setHostProjectClones,
@@ -24,7 +24,6 @@ export {
 } from "./surfaces.shell.ts";
 import { createElement, lazy, Suspense } from "react";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
-import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 // The surfaces barrel: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there), whose
 // declared types GOAT 2 code imports from here (the export type * below; this file's own exports win over it).
 import type * as Api from "./surfaces.types.ts";
@@ -41,21 +40,6 @@ import { projectGroupTitleNeedsUpdate } from "./components/settings/ProjectSetti
 export const projectTitleNeedsUpdate: typeof Api.projectTitleNeedsUpdate = (title, custom, next, edited) => projectGroupTitleNeedsUpdate([{ title, hasCustomTitle: custom }], next, edited);
 export const projectSettingsToast: typeof Api.projectSettingsToast = (type, title, description) => { toastManager.add({ type, title, ...(description ? { description } : {}) }); };
 export { forkOperation } from "./forkOperation.ts";
-import {
-  DEFAULT_GENERAL_CLIENT_SETTINGS as GENERAL_CLIENT_DEFAULTS,
-  isValidBrowserSearchUrlTemplate as isValidBrowserSearchUrlTemplateFn,
-  scrollToSettingsTarget as scrollToSettingsTargetFn,
-  updateGeneralClientSettings as updateGeneralClientSettingsFn,
-  useGeneralClientSettings as useGeneralClientSettingsFn,
-  useV1DiffHideTestFiles as useV1DiffHideTestFilesFn,
-  V1SettingResetButton as SettingsResetButtonComp,
-  V1SettingsButton as SettingsButtonComp,
-  V1SettingsInput as SettingsInputComp,
-  V1SettingsRow as SettingsRowComp,
-  V1SettingsSection as SettingsSectionComp,
-  V1SettingsSelect as SettingsSelectComp,
-  V1SettingsSwitch as SettingsSwitchComp,
-} from "./generalSettingsBridge.tsx";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
 export {
   closeThreadFindForSurface,
@@ -84,7 +68,6 @@ import type { ReviewCommentContext } from "./reviewCommentContext";
 import { joinPreviewAnnotations, messageWithPreviewAnnotations, PreviewAnnotationChips, previewAnnotationsSummary, removeThreadPreviewAnnotations, splitPreviewAnnotations, useThreadPreviewAnnotations } from "./browser/threadPreviewAnnotations.tsx";
 import type { PreviewAnnotationPayload } from "@goat2/contracts";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
-import { QRCodeSvg } from "./components/ui/qr-code";
 import { V1ProviderSubagentRow as ProviderSubagentRow } from "./agents/V1ProviderSubagentRow.tsx";
 import { V1AgentProviderIcon as AgentProviderIcon } from "./agents/V1AgentInlineRow.tsx";
 import { V1AgentTimeLabel as AgentTimeLabel } from "./agents/V1AgentTimeLabel.tsx";
@@ -162,28 +145,10 @@ export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen =
 export const AboutSettingsScreen: typeof Api.AboutSettingsScreen = lazy(() => import("./AboutSettingsScreen.tsx").then((m) => ({ default: m.AboutSettingsScreen })));
 export const V1UsageScreen: typeof Api.V1UsageScreen = lazy(() => import("./usage/V1UsageScreen.tsx").then((m) => ({ default: m.V1UsageScreen })));
 export const V1PullRequestsScreen: typeof Api.V1PullRequestsScreen = lazy(() => import("./forge/V1PullRequestsScreen.tsx").then((m) => ({ default: m.V1PullRequestsScreen })));
-export const V1QRCodeSvg: typeof Api.V1QRCodeSvg = QRCodeSvg;
 
 export const AppearanceSettingsScreen: typeof Api.AppearanceSettingsScreen = lazy(() => import("./AppearanceSettingsScreen").then((m) => ({ default: m.AppearanceSettingsScreen })));
 export const DeveloperSettingsScreen: typeof Api.DeveloperSettingsScreen = lazy(() => import("./DeveloperSettingsScreen").then((m) => ({ default: m.DeveloperSettingsScreen })));
 export const ShortcutsSettingsScreen: typeof Api.ShortcutsSettingsScreen = lazy(() => import("./ShortcutsSettingsScreen").then((m) => ({ default: m.ShortcutsSettingsScreen })));
-export const DEFAULT_GENERAL_CLIENT_SETTINGS: typeof Api.DEFAULT_GENERAL_CLIENT_SETTINGS = { ...GENERAL_CLIENT_DEFAULTS, projectsSidebarEnabled: DEFAULT_CLIENT_SETTINGS.projectsSidebarEnabled };
-export const useGeneralClientSettings: typeof Api.useGeneralClientSettings = () => {
-  const settings = useGeneralClientSettingsFn();
-  const projectsSidebarEnabled = useClientSettings((value) => value.projectsSidebarEnabled);
-  return { ...settings, projectsSidebarEnabled };
-};
-export const updateGeneralClientSettings: typeof Api.updateGeneralClientSettings = updateGeneralClientSettingsFn;
-export const useV1DiffHideTestFiles: typeof Api.useV1DiffHideTestFiles = useV1DiffHideTestFilesFn;
-export const isValidBrowserSearchUrlTemplate: typeof Api.isValidBrowserSearchUrlTemplate = isValidBrowserSearchUrlTemplateFn;
-export const scrollToSettingsTarget: typeof Api.scrollToSettingsTarget = scrollToSettingsTargetFn;
-export const V1SettingsSection: typeof Api.V1SettingsSection = SettingsSectionComp;
-export const V1SettingsRow: typeof Api.V1SettingsRow = SettingsRowComp;
-export const V1SettingResetButton: typeof Api.V1SettingResetButton = SettingsResetButtonComp;
-export const V1SettingsSwitch: typeof Api.V1SettingsSwitch = SettingsSwitchComp;
-export const V1SettingsSelect: typeof Api.V1SettingsSelect = SettingsSelectComp;
-export const V1SettingsInput: typeof Api.V1SettingsInput = SettingsInputComp;
-export const V1SettingsButton: typeof Api.V1SettingsButton = SettingsButtonComp;
 export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = lazy(() => import("./SkillsMcpSettingsScreen").then((m) => ({ default: m.SkillsMcpSettingsScreen })));
 export const DeviceSettingsScreen: typeof Api.DeviceSettingsScreen = lazy(() => import("./device/DeviceSettingsScreen").then((m) => ({ default: m.DeviceSettingsScreen })));
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
@@ -196,7 +161,6 @@ export const useV1RequestDock: typeof Api.useV1RequestDock = useRequestDock as t
 
 // v1 WorktreeCleanupNotice and WorktreeCleanupPreviewPanel @ 916b5ccc1b2.
 export { WorkspaceRestoreBanner } from "./WorkspaceRestoreBanner";
-export { Goat2WorktreeCleanupPreviewPanel as V1WorktreeCleanupPreviewPanel } from "./worktreeCleanup.tsx";
 
 
 // P3-G / S12: Forge GitActionsControl, Thread PR chip, and Pull Requests panel tabs.
@@ -209,7 +173,7 @@ export { generalElapsed, generalStepName, generalWorkCopy, projectGeneralWork, t
 import {
   ThreadComputerUseStrip as ThreadComputerUseStripComp,
   hasActiveComputerUseStrip as hasActiveComputerUseStripFn,
-} from "./cua/index.ts";
+} from "./cua/ThreadComputerUseStrip.tsx";
 export const ThreadComputerUseStrip: typeof Api.ThreadComputerUseStrip = ThreadComputerUseStripComp;
 export const hasActiveComputerUseStrip: typeof Api.hasActiveComputerUseStrip = hasActiveComputerUseStripFn;
 

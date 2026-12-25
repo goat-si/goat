@@ -190,6 +190,7 @@ fn ctx(binding: Option<PhoneBinding>) -> PhoneCallCtx {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     }
 }
 
@@ -859,6 +860,59 @@ async fn no_fence_no_service_and_a_read_lowered_midway_is_dropped() {
     );
 }
 
+/// A log and a setting that is only read need control, but they are still data of the phone.
+#[tokio::test]
+async fn a_log_read_while_access_ends_is_dropped() {
+    for (method, args, wanted) in [
+        (
+            RemotePhoneMethod::Syslog,
+            json!({"bundleId": "com.example.app"}),
+            "live_access_view_only",
+        ),
+        (RemotePhoneMethod::Dnd, json!({}), "live_access_view_only"),
+        (
+            RemotePhoneMethod::Voiceover,
+            json!({}),
+            "live_access_view_only",
+        ),
+        // This one has happened, so its answer is the truth about the phone.
+        (RemotePhoneMethod::Dnd, json!({"enabled": true}), "ok"),
+    ] {
+        let live = fence(LiveAccessMode::Control);
+        let lower = live.clone();
+        let engine = FakeEngine::default();
+        *engine.lease.lock().unwrap() = Some(PhoneControlLease {
+            owner: Some("screen-cell:peer:node-a:thr_caller".into()),
+            control_epoch: 3,
+        });
+        *engine.during.lock().unwrap() = Some(Box::new(move || {
+            lower.set(RemoteLiveAccess {
+                devices: LiveAccessMode::View,
+                ..Default::default()
+            });
+        }));
+        let request = req(method, Some("sim-1"), args.clone());
+        let reply =
+            serve_remote_phone_call(&engine, &owner(), Some(&live), &caller(), request).await;
+        assert_eq!(code(&reply), wanted, "{method:?} {args}");
+    }
+}
+
+#[tokio::test]
+async fn a_setting_changes_only_under_the_callers_own_lease() {
+    for method in [RemotePhoneMethod::Dnd, RemotePhoneMethod::Voiceover] {
+        let engine = FakeEngine::default();
+        *engine.lease.lock().unwrap() = Some(PhoneControlLease {
+            owner: Some("screen-cell:somebody".into()),
+            control_epoch: 3,
+        });
+        let request = req(method, Some("sim-1"), json!({"enabled": true}));
+        let reply = serve(&engine, Some(LiveAccessMode::Control), request).await;
+        assert_ne!(code(&reply), "ok", "{method:?}");
+        assert!(engine.calls.lock().unwrap().is_empty(), "{method:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_lowering_during_the_checks_refuses_input_before_the_engine() {
     let live = fence(LiveAccessMode::Control);
@@ -1067,4 +1121,92 @@ async fn input_needs_the_callers_own_lease_and_answers_never_leak_anothers() {
         calls.last().unwrap().2.as_ref().unwrap().control_epoch,
         Some(7)
     );
+}
+
+/// An owner from before skipUnchanged refuses the call for naming it: the wish is dropped and the
+/// call sent once more. Any other refusal is final.
+#[tokio::test]
+async fn an_older_owner_is_asked_again_without_skip_unchanged() {
+    let refuse = |code: &str| RemotePhoneOutcome::Refused {
+        code: code.into(),
+        message: "no".into(),
+        next_step: None,
+        effect: RemotePhoneEffect::NotSent,
+        raw_code: None,
+        detail: None,
+        recovery_action: None,
+        retry_after_ms: None,
+    };
+    let old = ["includeMedia", "screenshot", "maxElements"];
+    let transport = FakeTransport::answering(move |req| {
+        if req.args.keys().any(|key| !old.contains(&key.as_str())) {
+            return Ok(refuse("remote_phone_unknown_arg"));
+        }
+        Ok(RemotePhoneOutcome::Ok {
+            value: json!({"ok": true, "imageRef": "img-9"}),
+            effect: RemotePhoneEffect::NotSent,
+            image: Some(RemotePhoneImage {
+                image_ref: "img-9".into(),
+                mime_type: "image/png".into(),
+                data: "AQID".into(),
+            }),
+        })
+    });
+    let engine = router(None, Some(transport.clone()));
+    let asked =
+        json!({"screenshot": true, "skipUnchanged": true, "unchangedFromImageRef": "img-1"});
+    let reply = engine
+        .call(
+            ctx(Some(remote_binding())),
+            PhoneMethod::PhoneObserve,
+            asked.clone(),
+        )
+        .await
+        .expect("a picture");
+    assert!(reply.image.is_some());
+    {
+        let sent = transport.sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(Value::Object(sent[0].2.args.clone()), asked);
+        assert_eq!(
+            Value::Object(sent[1].2.args.clone()),
+            json!({"screenshot": true})
+        );
+    }
+    // A batch names the wish inside its step.
+    let old_batch = FakeTransport::answering(move |req| {
+        if req.args["steps"][0]["args"].get("skipUnchanged").is_some() {
+            return Ok(refuse("remote_phone_unknown_arg"));
+        }
+        Ok(RemotePhoneOutcome::Ok {
+            value: json!({"ok": true}),
+            effect: RemotePhoneEffect::NotSent,
+            image: None,
+        })
+    });
+    router(None, Some(old_batch.clone()))
+        .call(
+            ctx(Some(remote_binding())),
+            PhoneMethod::PhoneBatch,
+            json!({"steps": [{"method": "observe", "args": asked.clone()}]}),
+        )
+        .await
+        .expect("a batch");
+    assert_eq!(
+        Value::Object(old_batch.sent.lock().unwrap()[1].2.args.clone()),
+        json!({"steps": [{"method": "observe", "args": {"screenshot": true}}]})
+    );
+
+    let transport = FakeTransport::answering(move |_| Ok(refuse("live_access_off")));
+    let engine = router(None, Some(transport.clone()));
+    let error = engine
+        .call(
+            ctx(Some(remote_binding())),
+            PhoneMethod::PhoneObserve,
+            asked,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "live_access_off");
+    assert_eq!(transport.sent.lock().unwrap().len(), 1);
 }

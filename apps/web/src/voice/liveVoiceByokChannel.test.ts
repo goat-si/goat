@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveV2ProviderEvent } from "@goat2/contracts-rs";
 import { createLiveTimeline, reduceLiveTimeline, type LiveTimeline, type LiveTimelineEvent } from "@goat2/client/live-transcript";
-import { createLiveToolApprovals, createLiveWebRtcOffer, wireByokDataChannel, type ByokDataChannelCallbacks } from "./liveVoiceByokChannel.ts";
+import { createLiveToolApprovals, createLiveWebRtcOffer, type ByokDataChannelCallbacks } from "./liveVoiceByokChannel.ts";
+import { wireByokDataChannel } from "./liveVoiceByokEvents.ts";
 import { getLiveActivity, getLiveTimelineItems, resetLiveTimeline, rolloverLiveTimeline, upsertLiveActivity } from "./liveVoiceTimeline.ts";
 import type { LiveVoiceToolCard } from "./liveVoiceContext.ts";
 import { resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
@@ -65,7 +66,7 @@ function harness(options: { readonly forward?: boolean | "held" | "unbound"; rea
         }
       : {}),
   };
-  const handle = wireByokDataChannel(channel, "thread_live", options.items ?? [], callbacks);
+  const handle = wireByokDataChannel(channel, "thread_live", () => options.items ?? [], callbacks);
   const fire = (payload: unknown) => onMessage?.({ data: typeof payload === "string" ? payload : JSON.stringify(payload) } as MessageEvent);
   const rows = () => timeline.items.filter((item) => item.kind === "utterance").map((item) => [item.role, item.text, item.state]);
   return { handle, fire, rows, sent, cancelled, started, cards, forwarded, held };
@@ -366,8 +367,10 @@ describe("microphone at the start of a WebRTC call", () => {
       const stream = { getAudioTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream;
       const offer = createLiveWebRtcOffer({
         isMuted: () => muted,
+        providerEvents: false,
         openMicrophone: () => new Promise((resolve) => (open = () => resolve(stream))),
         onRemoteStream: () => {},
+        onFailed: () => {},
       });
       muted = true;
       open();
@@ -617,6 +620,19 @@ describe("a v2 OpenAI call before the host's event socket is open (a browser tha
       const outputs = sentDc.filter((raw) => raw.includes("call-long") && raw.includes("function_call_output"));
       expect(outputs).toHaveLength(1);
       expect(outputs[0]).toContain("request_too_long");
+    } finally {
+      unregister();
+    }
+  });
+
+  it("answers a request with hidden characters at once, because the host would refuse it", async () => {
+    try {
+      const { starting, socket } = await startUntilSocket();
+      socket.open();
+      await starting;
+      fireDc({ type: "response.function_call_arguments.done", call_id: "call-hidden", name: "steer_current_thread", arguments: JSON.stringify({ text: "run \u202egnp.exe" }) });
+      expect(socket.controls().some((control) => control.kind === "provider_event" && control.args["type"] === "tool_proposal")).toBe(false);
+      expect(sentDc.some((raw) => raw.includes("call-hidden") && raw.includes("request_too_long"))).toBe(true);
     } finally {
       unregister();
     }

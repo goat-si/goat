@@ -2,6 +2,7 @@
 // (a remote member's card comes over the existing Pen 2 card subscription; the board subscribes to nothing). Per machine:
 // each member's status, tokens, the reason it needs you and its open pull requests, with Open and Force stop (this
 // machine: thread.force_stop's hard teardown) or Stop (another machine: the ordinary stop, relayed to it).
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { SummaryPreview } from "../CardPreview.tsx";
 import { useState, useSyncExternalStore } from "react";
 import type { ThreadCard, ThreadGroup } from "@goat2/contracts-rs";
@@ -11,7 +12,7 @@ import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import "../i18n/groups/orchestration.ts";
 import { useWebT } from "../i18n/index.ts";
-import { boardView, closeOrchestrationBoard, forceStopRequest, formatCost, statusKey, stoppable, useThreadGroups, type BoardClient, type BoardMember } from "../features/orchestration/index.ts";
+import { boardView, closeOrchestrationBoard, forceStopRequest, formatCost, missingMembers, statusKey, stoppable, useThreadGroups, type BoardClient, type BoardMember } from "../features/orchestration/index.ts";
 import { sectionTitle } from "./sectionMenu.ts";
 import { ContinueOnMachineDialog, type HandoffPeerMachine } from "./ContinueOnMachineDialog.tsx";
 
@@ -24,10 +25,23 @@ export interface OpenOrchestrationBoardProps {
 
 export function OpenOrchestrationBoard({ groupId, client, onOpenThread, onError }: OpenOrchestrationBoardProps) {
   const feed = useThreadGroups(client);
-  const snapshot = useSyncExternalStore(client.subscribe, client.getSnapshot, client.getSnapshot);
   const group = feed.groups.find((g) => g.groupId === groupId) ?? null;
+  // Tokens, cost and pull requests add up every member, finished ones the host held back included.
+  const subscribe = (changed: () => void) => {
+    let asked = "";
+    const restore = () => {
+      const missing = group && client.projectPages?.partial ? missingMembers(group, client.getSnapshot().state.cards) : [];
+      if (missing.join("\n") === asked) return;
+      asked = missing.join("\n");
+      if (missing.length > 0) void client.lookupProjectCards?.(missing);
+    };
+    restore();
+    return cardsSubscribeOf(client)(() => { restore(); changed(); });
+  };
+  const readCards = () => client.getSnapshot().state.cards;
+  const cards = useSyncExternalStore(subscribe, readCards, readCards);
   const peerMachines = group
-    ? boardView(group, snapshot.state.cards)
+    ? boardView(group, cards)
         .machines.filter((m) => !m.local)
         .map((m) => ({ nodeId: m.machineId, name: m.name, online: true }))
     : [];
@@ -47,7 +61,7 @@ export function OpenOrchestrationBoard({ groupId, client, onOpenThread, onError 
   return (
     <OrchestrationBoard
       group={group}
-      cards={snapshot.state.cards}
+      cards={cards}
       client={client}
       peerMachines={peerMachines}
       onContinueOnMachine={peerMachines.length > 0 ? handleContinueOnMachine : undefined}

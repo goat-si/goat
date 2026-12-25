@@ -27,7 +27,12 @@ data class HostConnectionSummary(
     val runningCount: Int = 0,
     /** RN fleetModel.ts:75-95; null derives presence from isOnline. */
     val fleetStatus: FleetStatus? = null,
-)
+    /** The other ids computers know this one by, such as its Pen node id. [id] is the one this phone uses. */
+    val nodeIds: Set<String> = emptySet(),
+) {
+    /** Whether [machine] is an id of this computer. */
+    fun isMachine(machine: String): Boolean = machine == id || machine in nodeIds
+}
 
 sealed interface PairingState {
     data class Unbound(val reason: String) : PairingState
@@ -210,5 +215,10 @@ sealed interface CoreActionResult {
     data class Unavailable(val reason: String) : CoreActionResult
 
     /** [reason] carries the host's machine-readable refusal code when it sends one (e.g. "request_not_found"). */
-    data class Rejected(val message: String, val reason: String? = null) : CoreActionResult
+    data class Rejected(
+        val message: String,
+        val reason: String? = null,
+        /** The threads of a many-thread action that failed; null when all of them did. */
+        val failedThreadIds: Set<String>? = null,
+    ) : CoreActionResult
 }

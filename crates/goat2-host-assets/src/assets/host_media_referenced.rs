@@ -294,6 +294,7 @@ mod tests {
                     engine,
                     follow_up_mode: FollowUpMode::Followup,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -376,6 +377,7 @@ mod tests {
                 },
                 engine_locator: None,
                 blob: None,
+                full_item: None,
             }))
         };
         store

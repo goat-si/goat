@@ -32,8 +32,16 @@ execution slice is additionally bounded to 60 ms of thread CPU time by the
 QuickJS interrupt handler (while asynchronous host-call waits remain bounded by
 the cell deadline), and `WebAssembly`, `Atomics`, and `SharedArrayBuffer` are
 deleted from both the guest and trusted `globalThis` before any guest code runs.
-Running `goat2-screen-cell --selftest` exercises those sandbox invariants and
-exits 0 with a JSON report on stdout.
+Running `goat2-screen-cell --selftest` isolates the process like a real cell,
+exercises those sandbox invariants inside and exits 0 with a JSON report on
+stdout. On Windows only the host can build the sandbox, so "checks.isolation" is
+"host_only" there.
+
+Before `ready` every cell also proves its isolation: no descriptor beyond the
+standard streams (numbers 3 to 1023), no socket or connection, and no shared
+memory. Only the refusal the sandbox itself gives counts. On Windows the cell
+reads back its token, job, mitigations, environment and inheritable handles.
+A gap is a `fatal` frame that names the step "self-check".
 
 While a cell runs, the child writes `{"t":"call","runId":"...","turnId":"...",
 "cellId":"...","callId":1,"method":"...","args":[],"deadlineMs":123}`;

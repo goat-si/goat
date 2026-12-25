@@ -217,11 +217,14 @@ public struct PenPairingOpenedRecord: Sendable, Equatable {
     public let handleID: String
     public let sasCode: String
     public let peerAddress: String?
+    /// The 32 bytes behind the six digits. The proof of the approval key is made over them.
+    public let sasB64: String?
 
-    public init(handleID: String, sasCode: String, peerAddress: String? = nil) {
+    public init(handleID: String, sasCode: String, peerAddress: String? = nil, sasB64: String? = nil) {
         self.handleID = handleID
         self.sasCode = sasCode
         self.peerAddress = peerAddress
+        self.sasB64 = sasB64
     }
 }
 
@@ -250,13 +253,14 @@ public struct NativeShellCardRecord: Sendable, Equatable {
     public let unreadCount: Int
     public let updatedAtMs: Int64
     public let botSession: Bool?
+    public let botID: String?
     public let botWorkKind: String?
-    public let launchedBy: String?
-    public let launchedByVia: String?
-    public let launchedByEnvironmentID: String?
+    public let launchedBy: String?, launchedByVia: String?, launchedByEnvironmentID: String?
     public let lineageParentThreadID: String?
     public let lineageRelationship: String?
     public let sideChatOfThreadID: String?
+    /// Who started the thread and what it started, with machines named as the host names them.
+    var fold: LiveThreadCardFoldMetadata?, externalJobID: String?
 
     public init(
         environmentID: String,
@@ -273,6 +277,7 @@ public struct NativeShellCardRecord: Sendable, Equatable {
         unreadCount: Int,
         updatedAtMs: Int64,
         botSession: Bool? = nil,
+        botID: String? = nil,
         botWorkKind: String? = nil,
         launchedBy: String? = nil,
         launchedByVia: String? = nil,
@@ -295,6 +300,7 @@ public struct NativeShellCardRecord: Sendable, Equatable {
         self.unreadCount = unreadCount
         self.updatedAtMs = updatedAtMs
         self.botSession = botSession
+        self.botID = botID
         self.botWorkKind = botWorkKind
         self.launchedBy = launchedBy
         self.launchedByVia = launchedByVia

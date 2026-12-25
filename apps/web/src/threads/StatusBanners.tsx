@@ -13,7 +13,7 @@ import {
 } from "../composer/usageThreshold.ts";
 import { requestToggleModelPicker } from "../ui-state/v1ShortcutsDispatch.ts";
 import { getWebLocale, t as webT, useWebT, type WebLocale } from "../i18n/index.ts";
-import { useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import type { HostStatus } from "../host/hostStatus.ts";
 
 export {
@@ -266,7 +266,7 @@ export function deriveStatusBanners(input: {
 const RECOVERY_BUTTON_STYLE = {
   backgroundColor: "var(--goat2-bg, #FFFFFF)",
   border: "1px solid var(--goat2-card-border, #E2E2E2)",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   color: "var(--goat2-ink, #111113)",
   cursor: "pointer",
   fontSize: 12,
@@ -297,9 +297,9 @@ function openModelPickerForTrigger(
 
 export function StatusBanners(props: {
   readonly items: ReadonlyArray<StatusBannerItem>;
-  readonly maxWidth?: number;
-  readonly paddingInline?: number | string;
   readonly workspace?: ReactNode;
+  /** Draws a rate-limit banner with its recovery choices in place of the plain one. */
+  readonly renderRateLimit?: ((item: StatusBannerItem, openPicker: (event: MouseEvent<HTMLButtonElement>) => void) => ReactNode) | undefined;
   readonly onSwitchModel?: (() => void) | undefined;
   readonly onRetry?: (() => void) | undefined;
   readonly onReconnect?: (() => void) | undefined;
@@ -312,18 +312,11 @@ export function StatusBanners(props: {
   return (
     <div
       data-status-banners=""
-      style={{
-        boxSizing: "border-box",
-        display: "flex",
-        flexDirection: "column",
-        gap: 6,
-        margin: "0 auto 6px",
-        maxWidth: props.maxWidth ?? 672,
-        paddingInline: props.paddingInline ?? 24,
-        width: "100%",
-      }}
+      data-composer-lane=""
+      style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 6 }}
     >
       {props.items.map((item) => {
+        if (item.kind === "rate-limit" && props.renderRateLimit) return <Fragment key={item.id}>{props.renderRateLimit(item, handleSwitchModel)}</Fragment>;
         const showRateLimitRecovery =
           item.kind === "rate-limit" ||
           item.recovery === "switch-model" ||
@@ -340,7 +333,7 @@ export function StatusBanners(props: {
               alignItems: "flex-start",
               backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
               border: "1px solid var(--goat2-border, #ECECEE)",
-              borderRadius: 8,
+              borderRadius: "var(--radius-card)",
               boxSizing: "border-box",
               color: "var(--goat2-ink, #111113)",
               display: "flex",
@@ -348,7 +341,7 @@ export function StatusBanners(props: {
               fontSize: 12,
               gap: 8,
               lineHeight: "17px",
-              padding: "7px 10px",
+              padding: "8px 14px",
             }}
           >
             <span
@@ -362,7 +355,7 @@ export function StatusBanners(props: {
                 width: 6,
               }}
             />
-            <span style={{ minWidth: 0, flex: 1 }}>
+            <span className="[&:lang(ko)]:break-keep" style={{ minWidth: 0, flex: 1 }}>
               <strong style={{ fontWeight: 600, marginRight: 6 }}>{item.label}</strong>
               <span style={{ color: "var(--goat2-muted, #5E5E64)" }}>{item.detail}</span>
             </span>

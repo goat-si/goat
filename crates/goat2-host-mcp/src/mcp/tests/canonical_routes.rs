@@ -97,6 +97,16 @@ async fn every_canonical_example_reaches_a_handler() {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
                 }
+                // One read for a thread, one for each of several.
+                "thread.status" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    let named = example["args"]["threadIds"].as_array().map(Vec::len);
+                    match named {
+                        None => assert_eq!(result["value"], json!({}), "{path}: {result}"),
+                        Some(n) => assert_eq!(result["value"]["returned"], n, "{path}: {result}"),
+                    }
+                    assert_eq!(&recorded[before..], vec![path; named.unwrap_or(1)]);
+                }
                 "thread.start" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(
@@ -142,7 +152,6 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "thread.turn_diff"
                 | "thread.launch"
                 | "task.create"
-                | "thread.status"
                 | "origin.report"
                 | "artifact.pull"
                 | "artifact.push"
@@ -227,6 +236,15 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "pull_request.create"
                 | "review_findings.record"
                 | "review_findings.export"
+                | "cloud.capabilities"
+                | "cloud.preflight"
+                | "cloud.status"
+                | "cloud.start"
+                | "cloud.sleep"
+                | "cloud.wake"
+                | "cloud.keep_awake"
+                | "cloud.raise_budget"
+                | "cloud.stop"
                 | "computer_use.request"
                 | "computer_use.update"
                 | "queue.list"
@@ -264,6 +282,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "skill.set_enabled"
                 | "secret.list"
                 | "secret.fetch"
+                | "secret.locate_peer_vault"
                 | "channel.list"
                 | "channel.status"
                 | "device.list"
@@ -281,6 +300,10 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "process.read"
                 | "process.list"
                 | "process.stop"
+                | "job.create"
+                | "job.list"
+                | "job.read"
+                | "job.stop_running"
                 | "thread_group.create"
                 | "thread_group.list"
                 | "thread_group.read"
@@ -350,6 +373,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "project.clone"
                 | "project.delete"
                 | "thread.delete"
+                | "thread.delete_finished"
                 | "thread.diff"
                 | "thread.set_model"
                 | "queue.promote_to_steer" => {

@@ -266,9 +266,7 @@ internal object LiveGoatCoreClientProjections {
         val fromObj = obj.optJSONObject("from")
         val dockObj = obj.optJSONObject("dock")
         val pendingObj = obj.optJSONObject("pending")
-        val hasLiveTarget = pendingObj != null || dockObj != null
         val rawThreadId = pendingObj?.trimmed("threadId") ?: dockObj?.trimmed("threadId") ?: fromObj?.trimmed("threadId").orEmpty()
-        val requestId = if (hasLiveTarget) pendingObj?.trimmed("requestId") ?: dockObj?.trimmed("requestId") ?: itemId else ""
 
         val questionsArr = pendingObj?.optJSONArray("questions")
         val parsedQuestions = parseInboxQuestions(questionsArr)
@@ -319,7 +317,6 @@ internal object LiveGoatCoreClientProjections {
         }
         val secretPendingHandoff = rawKind == "secret" &&
             (handoffObj?.trimmed("state").orEmpty().lowercase() == "pending" || secretObj?.trimmed("status").orEmpty().lowercase() == "pending")
-        val responseCapability = if (!hasLiveTarget || obj.optBoolean("truncated", false)) InboxResponseCapability.OTHER else InboxResponseCapability.LIVE
         val fromThreadTitle = fromObj?.trimmed("threadTitle")
         val title = obj.trimmed("title") ?: fromThreadTitle ?: "Attention needed"
         val summary = obj.trimmed("context") ?: approvalObj?.trimmed("prompt") ?: firstQuestion?.trimmed("question")
@@ -332,18 +329,17 @@ internal object LiveGoatCoreClientProjections {
             environmentName = remoteMachineName ?: envName, kind = kind, createdRelativeLabel = formatRelativeTime(tsMs, nowMs),
             requiresAction = true, bucket = InboxBucket.NEEDS_YOU, isRead = false,
         ) to InboxResolutionMeta(
-            itemId = itemId, environmentId = environmentId, threadId = rawThreadId, requestId = requestId,
+            itemId = itemId, environmentId = environmentId, threadId = rawThreadId,
             source = source, rawKind = rawKind, threadTitle = fromThreadTitle,
             firstQuestionId = parsedQuestions.firstOrNull()?.id ?: firstQuestion?.trimmed("id"),
             options = options, optionConsequences = optionConsequences, recommended = obj.trimmed("recommended"),
-            questions = parsedQuestions, responseCapability = responseCapability, approvalOptions = approvalOptions,
+            questions = parsedQuestions, approvalOptions = approvalOptions,
             approvalRequestKind = approvalRequestKind, approvalReason = approvalObj?.trimmed("prompt"),
             routing = InboxRouting(fromObj?.trimmed("parentThreadTitle"), escalationObj?.trimmed("by"), escalationObj?.trimmed("reason")),
-            routedToAgent = obj.trimmed("routedTo").equals("parent", ignoreCase = true),
             handoffKind = handoffKind, handoffLocation = handoffObj?.trimmed("location"),
             secretKind = secretKind, secretPlaceholder = secretObj?.trimmed("placeholder"),
             secretPendingHandoff = secretPendingHandoff, remoteMachineNodeId = remoteMachineNodeId,
-            remoteMachineName = remoteMachineName, wireRemoteMachineNodeId = if (remoteMachineNodeId != null) rawRemoteNodeId else null,
+            remoteMachineName = remoteMachineName,
         )
     }
 

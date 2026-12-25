@@ -11,7 +11,8 @@ internal const val OWNER_STREAM_LAGGED = "owner_stream_lagged"
 /**
  * The browser tabs of one thread as its host lists them. The host names every open tab in "browser_tab_owner" frames, ends
  * the list with "browser_tab_owners_caught_up", and then reports each change. It lists all of them again when this phone
- * subscribes, and after it had to drop frames. What such a list does not name was closed in the meantime.
+ * subscribes, after it had to drop frames, and when a desktop app comes back. What a list does not name was closed in the
+ * meantime, but only when its end says "tabsComplete": until a desktop app has named its tabs, a list can be short.
  */
 internal class LiveBrowserTabs {
     /** [named] holds every tab the host has told about on this connection, also closed ones. */
@@ -34,7 +35,10 @@ internal class LiveBrowserTabs {
         when (frame.optString("type")) {
             "browser_tab_owners_caught_up" -> if (subId.isNotEmpty()) {
                 follow(subId)
-                _state.value = _state.value.let { it.copy(open = it.open.filter { tab -> tab.tabId in namedInList }) }
+                if (frame.opt("tabsComplete") == true) {
+                    _state.value = _state.value.let { it.copy(open = it.open.filter { tab -> tab.tabId in namedInList }) }
+                }
+                namedInList.clear() // The next list can come under the same subscription.
             }
             else -> {
                 val tabId = frame.optString("tabId", "").trim().ifEmpty { return@synchronized }

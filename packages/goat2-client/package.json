@@ -76,6 +76,10 @@
       "types": "./src/appState/poolBrain.ts",
       "import": "./src/appState/poolBrain.ts"
     },
+    "./bot-roster": {
+      "types": "./src/botRoster.ts",
+      "import": "./src/botRoster.ts"
+    },
     "./bot-channels": {
       "types": "./src/appState/botChannels.ts",
       "import": "./src/appState/botChannels.ts"
@@ -88,9 +92,25 @@
       "types": "./src/shared/remoteReports.ts",
       "import": "./src/shared/remoteReports.ts"
     },
+    "./inbox-requests": {
+      "types": "./src/inboxRequests.ts",
+      "import": "./src/inboxRequests.ts"
+    },
     "./user-input-draft": {
       "types": "./src/shared/userInputDraft.ts",
       "import": "./src/shared/userInputDraft.ts"
+    },
+    "./bot-address": {
+      "types": "./src/shared/botAddress.ts",
+      "import": "./src/shared/botAddress.ts"
+    },
+    "./secret-text": {
+      "types": "./src/shared/secretText.ts",
+      "import": "./src/shared/secretText.ts"
+    },
+    "./thread-identity": {
+      "types": "./src/threadIdentity.ts",
+      "import": "./src/threadIdentity.ts"
     },
     "./thread-link-paste": {
       "types": "./src/shared/threadLinkPaste.ts",
@@ -300,6 +320,10 @@
       "types": "./src/shared/keybindingShortcut.ts",
       "import": "./src/shared/keybindingShortcut.ts"
     },
+    "./read-marks": {
+      "types": "./src/readMarks.ts",
+      "import": "./src/readMarks.ts"
+    },
     "./thread-list-section": {
       "types": "./src/shared/threadListSection.ts",
       "import": "./src/shared/threadListSection.ts"
@@ -307,6 +331,10 @@
     "./html-render": {
       "types": "./src/shared/htmlRender.ts",
       "import": "./src/shared/htmlRender.ts"
+    },
+    "./sandbox-lockdown": {
+      "types": "./src/sandboxLockdown.ts",
+      "import": "./src/sandboxLockdown.ts"
     },
     "./doc-viewer-sandbox": {
       "types": "./src/docViewerSandbox.ts",
@@ -359,6 +387,14 @@
     "./provider-meta": {
       "types": "./src/provider-meta/index.ts",
       "import": "./src/provider-meta/index.ts"
+    },
+    "./inline-mark-text": {
+      "types": "./src/shared/inlineMarkText.ts",
+      "import": "./src/shared/inlineMarkText.ts"
+    },
+    "./leaf-directives": {
+      "types": "./src/leafDirectives.ts",
+      "import": "./src/leafDirectives.ts"
     },
     "./goat-bot-preview-text": {
       "types": "./src/shared/goatBotPreviewText.ts",
@@ -587,6 +623,10 @@
     "./secret-pending-keys": {
       "types": "./src/secrets/secretPendingKeys.ts",
       "import": "./src/secrets/secretPendingKeys.ts"
+    },
+    "./remote-vault": {
+      "types": "./src/secrets/remoteVault.ts",
+      "import": "./src/secrets/remoteVault.ts"
     },
     "./secret-request-drafts": {
       "types": "./src/secrets/secretRequestDrafts.ts",

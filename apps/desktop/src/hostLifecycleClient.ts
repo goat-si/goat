@@ -45,6 +45,37 @@ export async function stopForReplacement(record: HostRecord, bundled: string): P
   }
 }
 
+/** The explicit stop, accepted in every state, also with work running and after a release for an update. The caller
+ * has proven the host is this app's and the person agreed to stop its work. Unattended, a host that installs something
+ * refuses with 409. The status, 0 without an answer. */
+export async function stopNow(record: HostRecord, unattended = false): Promise<number> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${record.port}/lifecycle/stop`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${record.token}`, ...(unattended ? { "x-goat-unattended": "1" } : {}) },
+      signal: AbortSignal.timeout(3_000),
+    });
+    await response.body?.cancel().catch(() => undefined);
+    return response.status;
+  } catch {
+    return 0;
+  }
+}
+
+/** Whether the host has accepted a stop; null without an answer. */
+export async function readStopping(record: HostRecord): Promise<boolean | null> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${record.port}/lifecycle`, {
+      headers: { authorization: `Bearer ${record.token}` },
+      signal: AbortSignal.timeout(1_000),
+    });
+    const body = await response.json() as { stopping?: unknown };
+    return response.status === 200 ? body.stopping === true : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Asks the host this app spawned to stop if it is still app-owned, at the port and with the
  * token of the record it published; the host decides against a detach under one lock

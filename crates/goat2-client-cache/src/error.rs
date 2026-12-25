@@ -41,7 +41,7 @@ pub enum CacheError {
     InvalidInput(String),
     #[error("unsupported cache schema version {0}")]
     UnsupportedSchema(i64),
-    #[error("journal mode is {0}, expected wal")]
+    #[error("journal mode is {0}, not the one this folder needs")]
     NotWal(String),
     #[error("locking mode is {0}, expected normal")]
     NotNormalLocking(String),

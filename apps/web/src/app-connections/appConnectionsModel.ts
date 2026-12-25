@@ -84,7 +84,7 @@ export function connectorState(
   // The host remembers a declined sign-in. That was the person's own choice, not a state of the app.
   const problem = reported === "access_denied" ? null : reported;
   if (record?.onboardingState === "pending_approval") return { state: "approval", problem: null };
-  if (record && !record.enabled) return { state: "off", problem: null };
+  if (record && !record.enabled) return { state: "off", problem: flow?.kind === "failed" ? problem : null };
   if (record?.onboardingState === "needs_reconsent") return { state: "review", problem: null };
   if (record?.onboardingState === "connected" && record.health === "healthy" && !sessionExpired(record, connection)) {
     return { state: "connected", problem: flow?.kind === "failed" ? problem : null };
@@ -99,6 +99,9 @@ export function connectorState(
 
 /** Where a connector the person added connects to. */
 export const recordUrl = (record: ConnectorManifestRecord): string | null => (record.spec.tierKind === "mcp" ? record.spec.url ?? null : null);
+
+/** The Google app this is, which decides what is sent and what the host keeps the agreement under, whatever name the server was saved under. */
+export const googleAppId = (entry: Pick<AppEntry, "record" | "presetId">): string => googleAppOf("", entry.record && recordUrl(entry.record)) ?? entry.presetId;
 
 export function appEntries(
   snapshot: ConnectorsSnapshot | null,

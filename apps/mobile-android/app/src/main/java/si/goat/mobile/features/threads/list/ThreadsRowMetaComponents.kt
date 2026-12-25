@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
 import si.goat.mobile.core.models.PullRequestBadgeState
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.threads.ThreadChildKindBadge
 import si.goat.mobile.features.threads.ThreadHistoryArchive
 import si.goat.mobile.features.threads.ThreadListStatus
@@ -65,6 +67,7 @@ import si.goat.mobile.designsystem.components.GoatSwipeActionSpec
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 @Composable
 internal fun StatusWordBadge(
@@ -118,6 +121,42 @@ internal fun StatusWordBadge(
     }
 }
 
+/** Why the thread failed, what a search found in it, or where its history went. */
+@Composable
+internal fun RowScope.ThreadRowDetail(entry: ThreadListV2Entry.ThreadRow, colors: GoatColorTokens) {
+    when {
+        entry.lastError != null -> Text(
+            text = entry.lastError,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (entry.status == ThreadListStatus.LIMITED) colors.warning else colors.danger,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        entry.searchExcerpt != null -> Text(
+            text = InlineMarkScanner.strip(entry.searchExcerpt, excerpt = true),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.foregroundMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+    if (entry.lastError == null && entry.searchExcerpt == null && entry.historyArchive != null) {
+        Text(
+            text = stringResource(when (entry.historyArchive) {
+                ThreadHistoryArchive.ARCHIVED -> R.string.thread_history_archived
+                ThreadHistoryArchive.DELETED -> R.string.thread_history_deleted
+            }),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.foregroundTertiary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
 @Composable
 internal fun CardMetadataLine(
     entry: ThreadListV2Entry.ThreadRow,
@@ -158,37 +197,7 @@ internal fun CardMetadataLine(
                     modifier = if (hasDetail) Modifier.widthIn(max = 112.dp) else Modifier.weight(1f, fill = false),
                 )
             }
-            when {
-                entry.lastError != null -> Text(
-                    text = entry.lastError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (entry.status == ThreadListStatus.LIMITED) colors.warning else colors.danger,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                entry.searchExcerpt != null -> Text(
-                    text = entry.searchExcerpt,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (entry.lastError == null && entry.searchExcerpt == null && entry.historyArchive != null) {
-                Text(
-                    text = stringResource(when (entry.historyArchive) {
-                        ThreadHistoryArchive.ARCHIVED -> R.string.thread_history_archived
-                        ThreadHistoryArchive.DELETED -> R.string.thread_history_deleted
-                    }),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            ThreadRowDetail(entry, colors)
             if (entry.showWorktreeGlyph) {
                 Icon(
                     imageVector = Icons.Outlined.AccountTree,
@@ -234,16 +243,9 @@ internal fun CardMetadataLine(
     }
 }
 
-/**
- * Interactive pull-request control matching RN `thread-list-v2-items.tsx:1199-1238` and
- * `thread-pr-presentation.ts:37-137`. Only rendered when the navigator can open its destination.
- */
+/** What a tap on the pull request control does, in words. */
 @Composable
-internal fun ThreadPrControlButton(
-    pr: ThreadListV2PrControl,
-    colors: GoatColorTokens,
-    onClick: () -> Unit,
-) {
+internal fun threadPrActionLabel(pr: ThreadListV2PrControl): String {
     val stateLabel = stringResource(when {
         pr.isDraft -> R.string.thread_pr_draft
         pr.state == PullRequestBadgeState.OPEN -> R.string.thread_pr_open
@@ -256,10 +258,20 @@ internal fun ThreadPrControlButton(
         pr.opensList -> stringResource(R.string.thread_pr_linked, pr.linkedCount, stateLabel)
         else -> stringResource(R.string.thread_pr_single, pr.number, stateLabel)
     }
-    val actionDescription = stringResource(
-        if (pr.opensList) R.string.thread_pr_show else R.string.thread_pr_open_action,
-        description,
-    )
+    return stringResource(if (pr.opensList) R.string.thread_pr_show else R.string.thread_pr_open_action, description)
+}
+
+/**
+ * Interactive pull-request control matching RN `thread-list-v2-items.tsx:1199-1238` and
+ * `thread-pr-presentation.ts:37-137`. Only rendered when the navigator can open its destination.
+ */
+@Composable
+internal fun ThreadPrControlButton(
+    pr: ThreadListV2PrControl,
+    colors: GoatColorTokens,
+    onClick: () -> Unit,
+) {
+    val actionDescription = threadPrActionLabel(pr)
     val tint = when {
         pr.state == null || pr.isDraft -> colors.foregroundMuted
         pr.state == PullRequestBadgeState.OPEN -> colors.prOpen
@@ -311,10 +323,11 @@ internal fun ThreadListV2PendingRow(
     onSwipeRevealedChange: (Boolean) -> Unit = {},
     unsentCount: Int = 0,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val draft = entry.draft
     var menuExpanded by remember(entry.key) { mutableStateOf(false) }
-    val deleteLabel = if (draft.isDraft) "Discard" else "Delete"
+    val deleteLabel = if (draft.isDraft) tr("Discard") else tr("Delete")
     val deleteSwipe = remember(onDiscardDraft, deleteLabel, draft.title) {
         onDiscardDraft?.let { discard ->
             GoatSwipeActionSpec(
@@ -359,7 +372,7 @@ internal fun ThreadListV2PendingRow(
             .background(colors.screen),
     ) {
         if (entry.showPendingDivider) {
-            GoatListSectionHeader(label = if (unsentCount > 0) "Unsent ($unsentCount)" else "Unsent")
+            GoatListSectionHeader(label = if (unsentCount > 0) tr("Unsent ($unsentCount)") else tr("Unsent"))
         }
         GoatSwipeActionRow(
             enabled = deleteSwipe != null,
@@ -404,7 +417,7 @@ internal fun ThreadListV2PendingRow(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            text = if (draft.isDraft) "Draft" else "Queued",
+                            text = if (draft.isDraft) tr("Draft") else tr("Queued"),
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.foregroundMuted,
                             maxLines = 1,

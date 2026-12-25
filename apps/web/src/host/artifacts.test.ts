@@ -23,7 +23,8 @@ function harness(pages: Array<{ artifacts: ArtifactRecord[]; nextCursor?: string
     (f) => sent.push(f),
     (p) => p + "-" + ++n,
     { watch: (cb) => { statusCb = cb; return () => { statusCb = null; }; } },
-    (frame) => { lists.push(frame); return new Promise((resolve) => pending.push(resolve)); },
+    (frame) => { if (frame.type === "artifact_list") lists.push(frame); return new Promise((resolve) => pending.push(resolve)); },
+    { setTimeout: () => null, clearTimeout: () => {} },
   );
   let feed: ArtifactsFeed | null = null;
   controller.watch((f) => { feed = f; });

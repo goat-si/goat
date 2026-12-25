@@ -3,6 +3,7 @@
 // pure monochrome ink primaries, write-only Discord passive token handling).
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type {
+  ProactiveAction,
   ProactiveAuditEntry,
   ProactiveBotSettings,
   ProactiveLevel,
@@ -24,6 +25,7 @@ import {
   type ProactiveSettingsChange,
 } from "../../bot-home/proactiveClient.ts";
 import { isListedChannel, ProactiveChannelList } from "./ProactiveChannelList.tsx";
+import { ProactiveWatchList } from "./ProactiveWatchList.tsx";
 import { ProactiveStatusHeader } from "./ProactiveStatusHeader.tsx";
 import { BotCard, InlineError } from "./ui.tsx";
 
@@ -45,7 +47,7 @@ const rowDividerStyle = {
 const compactInputStyle = {
   backgroundColor: "var(--surface-well)",
   border: "1px solid var(--border-bevel-inner)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   boxSizing: "border-box",
   color: "var(--fg-primary)",
   fontFamily: "var(--font-sans)",
@@ -258,28 +260,29 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
     }
   };
 
-  const handleUnmute = async (kind: ProactiveSourceKind, sourceId: string) => {
-    if (!editable || saving) return;
+  /** Runs an action that changes one entry of a list. False when nothing was changed. */
+  const changeEntry = async (action: ProactiveAction): Promise<boolean> => {
+    if (!editable || saving) return false;
     setSaving(true);
     setError(null);
     try {
-      const res = await runProactiveAction(client, {
-        action: "mute_source",
-        kind,
-        sourceId,
-        muted: false,
-      });
+      const res = await runProactiveAction(client, action);
       setSaving(false);
       if (!res.ok) {
         setError(res.errorMessage ?? tr("settings.bot.commandFailed"));
-        return;
+        return false;
       }
       if (res.result?.status) setStatus(res.result.status);
+      return true;
     } catch (err: unknown) {
       setSaving(false);
       setError(err instanceof Error ? err.message : tr("settings.bot.commandFailed"));
+      return false;
     }
   };
+
+  const handleUnmute = (kind: ProactiveSourceKind, sourceId: string) =>
+    changeEntry({ action: "mute_source", kind, sourceId, muted: false });
 
   const loadAudit = async () => {
     if (connection !== "open") return;
@@ -402,7 +405,8 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
           role="radiogroup"
           aria-label={tr("settings.bot.proactive.levelTitle")}
           data-proactive-level-group=""
-          style={{ display: "flex", flexWrap: "wrap", gap: 6 }}
+          className="goat2-segmented"
+          style={{ alignSelf: "flex-start", flexWrap: "wrap" }}
         >
           {LEVELS.map((level) => {
             const active = settings.proactivityLevel === level;
@@ -415,23 +419,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
                 data-proactive-level={level}
                 disabled={disabled}
                 onClick={() => void commitSettings((latest) => ({ ...latest, proactivityLevel: level }))}
-                style={{
-                  appearance: "none",
-                  backgroundColor: active ? "var(--fg-primary)" : "var(--surface-well)",
-                  border: active
-                    ? "1px solid var(--fg-primary)"
-                    : "1px solid var(--border-bevel-inner)",
-                  borderRadius: 8,
-                  color: active ? "var(--fg-on-primary)" : "var(--fg-primary)",
-                  cursor: disabled ? "default" : "pointer",
-                  fontFamily: "var(--font-sans)",
-                  fontSize: 12,
-                  fontWeight: 500,
-                  lineHeight: "16px",
-                  minHeight: 28,
-                  opacity: disabled ? 0.5 : 1,
-                  padding: "4px 10px",
-                }}
+                className="goat2-segment"
               >
                 {levelLabel(level)}
               </button>
@@ -519,12 +507,12 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
                 onClick={() => toggleWeekday(day)}
                 style={{
                   appearance: "none",
-                  backgroundColor: active ? "var(--fg-primary)" : "var(--surface-well)",
+                  backgroundColor: active ? "var(--raised-row-selected)" : "transparent",
                   border: active
-                    ? "1px solid var(--fg-primary)"
+                    ? "1px solid transparent"
                     : "1px solid var(--border-bevel-inner)",
-                  borderRadius: 999,
-                  color: active ? "var(--fg-on-primary)" : "var(--fg-muted)",
+                  borderRadius: "var(--radius-control)",
+                  color: active ? "var(--fg-primary)" : "var(--fg-muted)",
                   cursor: disabled ? "default" : "pointer",
                   fontFamily: "var(--font-sans)",
                   fontSize: 12,
@@ -754,6 +742,10 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
         </div>
       </div>
 
+      <div style={rowDividerStyle}>
+        <ProactiveWatchList settings={settings} disabled={disabled} now={now()} inputStyle={inputStyle} onAction={changeEntry} />
+      </div>
+
       {/* Muted Sources */}
       <div style={rowDividerStyle}>
         <div style={{ color: "var(--fg-muted)", fontSize: 12, fontWeight: 500, lineHeight: "16px" }}>
@@ -773,7 +765,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
                   alignItems: "center",
                   backgroundColor: "var(--surface-code-well)",
                   border: "1px solid var(--border-subtle)",
-                  borderRadius: 999,
+                  borderRadius: "var(--radius-control)",
                   color: "var(--fg-primary)",
                   display: "inline-flex",
                   fontSize: 12,
@@ -833,8 +825,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             data-proactive-audit-log=""
             style={{
               backgroundColor: "var(--surface-code-well)",
-              border: "1px solid var(--border-subtle)",
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",

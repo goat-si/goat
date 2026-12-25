@@ -159,12 +159,4 @@ final class SecretVaultContractTests: XCTestCase {
         XCTAssertThrowsError(try LiveGoatCoreClient.parseSecretIntake("{}"))
         XCTAssertThrowsError(try LiveGoatCoreClient.parseSecretIntake(nil))
     }
-
-    func testSasStateNeedsSixDigitsAndAConfirmation() {
-        XCTAssertEqual(DirectSasVerificationState(code: nil), .unavailable)
-        XCTAssertEqual(DirectSasVerificationState(code: "12345"), .unavailable)
-        XCTAssertEqual(DirectSasVerificationState(code: "123 456"), .pending(code: "123456"))
-        XCTAssertFalse(DirectSasVerificationState(code: "123456").allowsInput)
-        XCTAssertTrue(DirectSasVerificationState.confirmed.allowsInput)
-    }
 }

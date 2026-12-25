@@ -73,19 +73,19 @@ pub(super) fn action_hash(tool: &str, args: &Value, policy_version: u64) -> Stri
 
 /// The recipient or target a standing grant is keyed on.
 pub(super) fn item_target(args: &Value) -> Option<&str> {
-    args.get("channel")
-        .or_else(|| args.get("channelId"))
-        .or_else(|| args.get("recipient"))
-        .or_else(|| args.get("to"))
-        .or_else(|| args.get("fileId"))
-        .or_else(|| args.get("calendarId"))
+    goat2_host_ports::connectors::policy::TARGET_ARGUMENT_NAMES
+        .iter()
+        .find_map(|name| args.get(*name))
         .and_then(Value::as_str)
 }
 
 fn refuse(code: &'static str, message: String) -> Response {
     let mut resp = (
         StatusCode::FORBIDDEN,
-        axum::Json(json!({"error": code, "code": code, "message": message})),
+        axum::Json(super::refusal_text::with_message(
+            json!({"error": code, "code": code}),
+            &message,
+        )),
     )
         .into_response();
     resp.headers_mut()
@@ -211,6 +211,7 @@ pub(super) async fn check(
             review = AutoReviewEvaluator::evaluate(
                 classifier.as_deref(),
                 AutoReviewRequest {
+                    thread_id: thread_id.to_owned(),
                     connector_id: server.to_owned(),
                     account_id: account_id.to_owned(),
                     tool_name: tool.to_owned(),
@@ -224,8 +225,13 @@ pub(super) async fn check(
                 &provenance,
             )
             .await;
-            if let AutoReviewOutcome::Escalate { reason } = &review {
-                tracing::info!(server, tool, reason = %reason, "auto review escalated a connector call");
+            if matches!(review, AutoReviewOutcome::Escalate { .. }) {
+                tracing::info!(
+                    server,
+                    tool,
+                    reason = review.log_code(),
+                    "auto review escalated a connector call"
+                );
             }
             ctx.auto_review = Some(&review);
         }

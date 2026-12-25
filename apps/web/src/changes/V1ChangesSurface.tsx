@@ -5,6 +5,7 @@
 // click-to-reveal file chips), live mid-turn mutation tracking so DiffPanel refreshes as edits land mid-turn, and
 // one-click checkpoint rollback + undo safety for ready turn checkpoints.
 import { ThreadId, type RunId } from "@goat2/contracts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { isTestChangedFile } from "./changedFileKind";
@@ -41,6 +42,7 @@ import {
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWorkspaceMutationRevision } from "../files/hostFiles";
 import { usePullRequestRefreshRevision } from "../state/pullRequests";
+import { DiffPanelChunkSkeleton } from "../components/DiffPanelShell.tsx";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { useRemoteCheckpointControls } from "../timeline/remoteCheckpointControls.ts";
 import {
@@ -273,7 +275,7 @@ export function ChangesFilterToolbar({
               onClick={() => resetFilter(threadId)}
               className="inline-flex h-6 items-center rounded-md px-1.5 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
             >
-              {t("settings.memory.search.clear")}
+              {t("common.memorySearchClear")}
             </button>
           </div>
         ) : null}
@@ -312,7 +314,7 @@ export function ChangesFilterToolbar({
                     type="button"
                     data-changes-file-jump={file.path}
                     onClick={() => onSelectFile(file.path)}
-                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded border border-border/60 bg-muted/30 px-1.5 py-0.5 font-mono text-xs text-foreground hover:border-border hover:bg-muted/70"
+                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm border border-border/60 bg-muted/30 px-1.5 py-0.5 font-mono text-xs text-foreground hover:border-border hover:bg-muted/70"
                   >
                     <span className={`font-semibold ${badge.className}`}>{badge.code}</span>
                     <span className="truncate">{file.path}</span>
@@ -330,7 +332,8 @@ export function ChangesFilterToolbar({
   );
 }
 
-export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string; cwd: string | null; visible: boolean }) {
+/** panelCwd: the folder of the thread whose panel shows these changes, when threadId is another thread (a side chat). */
+export function V1ChangesSurface({ threadId, cwd, panelCwd, visible }: { threadId: string; cwd: string | null; panelCwd?: string | null; visible: boolean }) {
   const tr = useWebT();
   const client = useClient();
   const [rollbackDialog, setRollbackDialog] = useState<CheckpointRollbackDialogRequest | null>(null);
@@ -343,7 +346,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
   const thread = useThread(threadId);
   const view = useThreadView(threadId);
   const card = useSyncExternalStore(
-    client.subscribe,
+    cardsSubscribeOf(client),
     () => findThreadCard(client.getSnapshot().state.cards, threadId),
   );
   const defaultSelection = resolveDefaultDiffSelection(card);
@@ -454,6 +457,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
 
   const canShowRestoreButton =
     remoteCheckpoints.rollback &&
+    !card?.sideChatOf && // A side chat shares its main thread's folder; its timeline offers no restore either.
     isTurnGitList &&
     hostList.state === "ready" &&
     hostList.turn !== undefined;
@@ -596,25 +600,8 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
         <TimelineThreadContext.Provider value={threadId}>
           <Suspense
             fallback={
-              <div
-                role="status"
-                aria-busy="true"
-                data-changes-loading-skeleton=""
-                className="flex flex-1 flex-col gap-3 p-3"
-              >
-                <span className="sr-only">{tr("changes.panel.loadingChanges")}</span>
-                <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="goat2-skeleton-bar h-6 w-40 rounded-md" />
-                    <span className="goat2-skeleton-bar h-6 w-24 rounded-md" />
-                  </div>
-                  <div className="flex flex-col gap-2 rounded-lg border border-border/60 p-3">
-                    <span className="goat2-skeleton-bar h-3.5 w-48" />
-                    <span className="goat2-skeleton-bar h-3 w-full" />
-                    <span className="goat2-skeleton-bar h-3 w-5/6" />
-                    <span className="goat2-skeleton-bar h-3 w-2/3" />
-                  </div>
-                </div>
+              <div data-changes-loading-skeleton="" className="flex min-h-0 flex-1 flex-col">
+                <DiffPanelChunkSkeleton label={tr("changes.panel.loadingChanges")} />
               </div>
             }
           >
@@ -633,6 +620,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
               workspaceMutationId={diffMutationRevision}
               visible={visible}
               threadRef={threadRef}
+              panelCwd={panelCwd}
               cwd={cwd}
               activeRunId={activeRunId}
               linkedPullRequestNumbers={linkedPullRequestNumbers}

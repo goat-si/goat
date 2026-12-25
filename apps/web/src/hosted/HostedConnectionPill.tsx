@@ -11,6 +11,7 @@ import {
   RefreshCwIcon,
 } from "../solarEntry.ts";
 import {
+  hostedTimeText,
   buildNativeAppDeepLink,
   retryHostedConnection,
   selectHostedNode,
@@ -58,7 +59,7 @@ const POPOVER_STYLE: CSSProperties = {
   maxWidth: "calc(100vw - 24px)",
   backgroundColor: SURFACE,
   border: `1px solid ${BORDER}`,
-  borderRadius: 12,
+  borderRadius: "var(--radius-row)",
   padding: 12,
   display: "flex",
   flexDirection: "column",
@@ -245,7 +246,7 @@ export function HostedConnectionPill({
             style={{
               backgroundColor: SURFACE_SUBTLE,
               border: `1px solid ${BORDER}`,
-              borderRadius: 8,
+              borderRadius: "calc(var(--radius-control) - 2px)",
               padding: "7px 10px",
               fontFamily: MONO,
               fontSize: 12,
@@ -281,7 +282,7 @@ export function HostedConnectionPill({
               gap: 6,
               minHeight: 32,
               padding: "5px 10px",
-              borderRadius: 8,
+              borderRadius: "calc(var(--radius-control) - 2px)",
               border: `1px solid ${INPUT_BORDER}`,
               backgroundColor: SURFACE,
               color: INK,
@@ -308,7 +309,7 @@ export function HostedConnectionPill({
                 justifyContent: "center",
                 minHeight: 30,
                 padding: "4px 10px",
-                borderRadius: 8,
+                borderRadius: "calc(var(--radius-control) - 2px)",
                 border: `1px solid ${BORDER}`,
                 backgroundColor: "transparent",
                 color: MUTED,
@@ -415,7 +416,7 @@ export function HostedHostSwitcher({
                     width: "100%",
                     minHeight: 36,
                     padding: "6px 8px",
-                    borderRadius: 8,
+                    borderRadius: "calc(var(--radius-control) - 2px)",
                     border: `1px solid ${isCurrent ? INPUT_BORDER : "transparent"}`,
                     backgroundColor: isCurrent ? SURFACE_SUBTLE : "transparent",
                     color: INK,
@@ -452,7 +453,7 @@ export function HostedHostSwitcher({
                     <span>
                       {host.online
                         ? tr("hosted.hostOnline")
-                        : tr("hosted.hostAsleepAgo", { time: host.lastSeenLabel })}
+                        : tr("hosted.hostAsleepAgo", { time: hostedTimeText(host.lastSeenLabel, tr) })}
                     </span>
                   </span>
                 </button>
@@ -517,7 +518,7 @@ export function PrimaryHubOfflineBanner({
               gap: 6,
               minHeight: 28,
               padding: "3px 10px",
-              borderRadius: 8,
+              borderRadius: "calc(var(--radius-control) - 2px)",
               border: `1px solid ${INPUT_BORDER}`,
               backgroundColor: SURFACE,
               color: INK,
@@ -543,7 +544,7 @@ export function PrimaryHubOfflineBanner({
           gap: 5,
           minHeight: 28,
           padding: "3px 10px",
-          borderRadius: 8,
+          borderRadius: "calc(var(--radius-control) - 2px)",
           border: `1px solid ${INPUT_BORDER}`,
           backgroundColor: SURFACE,
           color: INK,

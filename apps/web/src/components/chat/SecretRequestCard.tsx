@@ -4,7 +4,6 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
-  isOnePasswordReference,
   type EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2TurnItem,
@@ -30,6 +29,8 @@ import {
 import type { SecretRequestDraft } from "@goat2/client/secret-request-drafts";
 import { isValidPendingKeyName } from "@goat2/client/secret-pending-keys";
 import { openUrlInPreview } from "../../browser/openFileInPreview.ts";
+import { openEnvironmentUrlExternally } from "../../browser/openEnvironmentUrl.ts";
+import { usePanelThreadRef } from "../../rightPanel/panelThreadContext.ts";
 import { usePreviewAvailable } from "../../browser/previewRuntime.ts";
 import {
   secretRequestDraftKey,
@@ -48,10 +49,14 @@ import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
 import { cn } from "../../lib/utils";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import { LockIcon } from "../solar";
+import { QUIET_CARD_BUTTON } from "../../dock/requestCardStyles.ts";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
+import { OnePasswordReferenceHelp } from "../../secrets/OnePasswordReferenceHelp.tsx";
+import { readReference, useOnePassword } from "../../secrets/onePasswordStore.ts";
+import { RemoteVaultLocationBanner } from "../../secrets/RemoteVaultLocationBanner.tsx";
 import { SecretBrowserPreviewFrame } from "../../secrets/SecretBrowserPreviewFrame.tsx";
 import { SecretReceipt, secretReceiptText } from "../../secrets/SecretReceipt.tsx";
 import { EMPTY_CARD, SecretCardFields, SecretLoginFields, SecretValueField } from "../../secrets/SecretRequestFields.tsx";
@@ -201,6 +206,14 @@ function SecretRequestCardContent({
     },
   });
 
+  // The machine that asked reads the reference, so its accounts count.
+  const onePassword = useOnePassword(client, {
+    machine: hostFacts?.machine,
+    active: open && !disabled && (kind === "secret" || kind === "code"),
+  });
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const account = onePassword.accounts.find((item) => item.id === accountId) ?? onePassword.accounts[0];
+
   const formId = useId();
   const draft = useSecretRequestDraft({
     threadId,
@@ -224,6 +237,7 @@ function SecretRequestCardContent({
   const saveNameId = useId();
   const privacyId = useId();
   const errorId = useId();
+  const panelRef = usePanelThreadRef(scopeThreadRef(environmentId, item.threadId));
 
   // ratchet-allow react-effect-hooks -- Clears sensitive DOM input values on unmount so credentials never linger in detached nodes.
   useEffect(() => {
@@ -259,7 +273,7 @@ function SecretRequestCardContent({
         data-secret-request-card=""
         data-secret-request-status="pending-elsewhere"
         data-v2-item-type="secret_request"
-        className="flex min-w-0 items-center gap-2 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3 py-2 text-xs text-muted-foreground"
+        className="flex min-w-0 items-center gap-2 rounded-(--radius-control) border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3 py-2 text-xs text-muted-foreground"
       >
         <LockIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <bdi className="min-w-0 truncate font-medium text-foreground/90">{label}</bdi>
@@ -270,12 +284,16 @@ function SecretRequestCardContent({
   }
 
   const extras = hostFacts?.extras;
-  const vaultSkip = extras?.vaultSkip ?? null;
-  const choices = extras?.vaultChoices ?? [];
+  // The host sends saved items with its connection report. The request itself is only read when the report has none.
+  const reported = actions.vaultItems;
+  const items = reported && (reported.vaultSkip !== null || reported.vaultChoices.length > 0) ? reported : extras;
+  const vaultSkip = items?.vaultSkip ?? null;
+  const choices = items?.vaultChoices ?? [];
   const origin = actions.originConflict ? null : canonicalSecretOrigin(item.siteOrigin);
   const canInteract = !disabled && !submitting && Boolean(onSubmit || onDecline || client);
   const canEnter = canInteract && !actions.inputLocked;
-  const isReference = (kind === "secret" || kind === "code") && isOnePasswordReference(draft.secret.trim());
+  const reference = kind === "secret" || kind === "code" ? readReference(draft.secret, account) : null;
+  const isReference = reference !== null;
   // The timeline does not know the exact kind, so only a card with the host's own facts offers to save.
   const offersSave =
     hostFacts !== undefined &&
@@ -315,8 +333,8 @@ function SecretRequestCardContent({
         ...(setupKey ? { authenticatorSetupKey: setupKey } : {}),
       };
     }
-    if (isReference) {
-      return { type: "reference", reference: { provider: "1password", reference: draft.secret.trim() } };
+    if (reference !== null) {
+      return { type: "reference", reference: { provider: account?.id ?? "1password", reference } };
     }
     return { type: "save", secret: draft.secret };
   };
@@ -359,7 +377,15 @@ function SecretRequestCardContent({
 
   const takeOver = async () => {
     if (origin === null) return;
-    await openUrlInPreview({ threadRef: scopeThreadRef(environmentId, item.threadId), url: origin });
+    const opened = await openUrlInPreview({ threadRef: panelRef, url: origin });
+    if (opened._tag === "Failure") {
+      try {
+        await openEnvironmentUrlExternally(environmentId, origin);
+      } catch {
+        toastManager.add({ type: "error", title: t("pullRequestPanel.openLinkFailedTitle") });
+        return;
+      }
+    }
     setTakenOver(true);
   };
 
@@ -402,7 +428,7 @@ function SecretRequestCardContent({
         "min-w-0 space-y-3 text-foreground",
         layout === "dock"
           ? "w-full px-3 py-2.5"
-          : "rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3.5 py-3",
+          : "rounded-(--radius-card) border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3.5 py-3",
       )}
     >
       <SecretSystemHeader
@@ -441,6 +467,9 @@ function SecretRequestCardContent({
         <SecretBrowserPreviewFrame origin={origin} imageDataUrl={extras.previewImageDataUrl} />
       ) : null}
 
+      <RemoteVaultLocationBanner {...{ client, kind, delivery: item.delivery, siteOrigin: origin, disabled: !canInteract }}
+        threadId={item.threadId} requestId={item.id} machine={actions.machine} machineName={machineInText} />
+
       <SecretVaultChoices
         choices={choices}
         suggestedId={suggested?.id ?? null}
@@ -467,6 +496,15 @@ function SecretRequestCardContent({
           onChange={(value) => setDraftField("secret", value)}
         />
       )}
+
+      <OnePasswordReferenceHelp
+        accounts={onePassword.accounts}
+        account={account}
+        value={draft.secret}
+        disabled={!canEnter}
+        onAccount={setAccountId}
+        onValue={(value) => setDraftField("secret", value)}
+      />
 
       {vaultSkip !== null ? (
         <p data-secret-vault-skip={vaultSkip} className="text-xs text-muted-foreground">
@@ -561,7 +599,8 @@ function SecretRequestCardContent({
           <Button
             type="button"
             size="xs"
-            variant="ghost-muted"
+            variant="secondary"
+            className={QUIET_CARD_BUTTON}
             disabled={!canInteract}
             onClick={() => void send({ type: "decline" })}
           >
@@ -571,7 +610,8 @@ function SecretRequestCardContent({
             <Button
               type="button"
               size="xs"
-              variant="ghost"
+              variant="secondary"
+              className={QUIET_CARD_BUTTON}
               data-secret-take-over={takenOver ? "active" : "idle"}
               disabled={!canInteract}
               onClick={() => (takenOver ? setTakenOver(false) : void takeOver())}

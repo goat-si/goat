@@ -5,13 +5,12 @@
 //! dedupe cache, the command lock or a log.
 #![allow(clippy::result_large_err)] // reason: CommandError is the command router's wire error type
 
-use goat2_contracts::{
-    AgentSurfaceErrorCode, MachineRef, RequestOpened, RequestOutcome, SealedSecretEnvelope,
-};
+use goat2_contracts::{MachineRef, RequestOpened, RequestOutcome, SealedSecretEnvelope};
 use goat2_host_mesh::secret_intake::command::{
-    Sender, intake_error, intake_reply, read_answer, receipt_reply, refusal,
+    Sender, Submitted, intake_error, intake_reply, make_offer, receipt_reply, require_request_key,
+    take_answer, unavailable, with_saved_items,
 };
-use goat2_host_mesh::secret_intake::{IntakeError, IntakeRequest, SecretIntake, Submission};
+use goat2_host_mesh::secret_intake::{IntakeError, SecretIntake};
 use goat2_host_mesh::secret_route::{self, Viewer};
 use goat2_host_peer::rpc::EnvelopeDevice;
 
@@ -31,23 +30,53 @@ pub(super) async fn from_connection(
         .filter(|machine| {
             crate::mcp::remote_dispatch::resolve_target_machine(host, machine).is_some()
         });
-    let viewer = match &sender {
-        SealedSender::LocalWindow => Viewer::LocalWindow,
-        SealedSender::Browser => Viewer::Unknown,
-        SealedSender::WebSession | SealedSender::Phone { .. } => Viewer::OtherDevice,
+    let viewer = sender.viewer();
+    let offer_for = match &frame {
+        Command::OpenSecretIntake {
+            thread_id,
+            request_id,
+            ..
+        } if target.is_none() && sender.may_pick_saved_item() => {
+            Some((thread_id.clone(), request_id.clone()))
+        }
+        _ => None,
     };
-    match (sender, target) {
+    let reply = match (sender, target) {
         (SealedSender::Phone { id, noise_pub }, None) => {
             Box::pin(handle_here(host, Sender::Phone { id, noise_pub }, frame)).await
         }
         (SealedSender::Phone { id, noise_pub }, Some(machine)) => {
             let phones = host.inner.mesh.phones().get();
             match phones.and_then(|phones| phones.sign_pub_for(&id, &noise_pub)) {
-                Some(sign_pub) => forward(host, &machine, id, sign_pub, frame).await,
+                Some(sign_pub) => {
+                    // An older target cannot make an offer. The phone still has to learn how a plain answer travels.
+                    let opening =
+                        matches!(frame, Command::OpenSecretIntake { .. }).then(|| frame.clone());
+                    match (forward(host, &machine, id, sign_pub, frame).await, opening) {
+                        (Err(error), Some(frame)) if error.reason == "remote_outdated" => {
+                            without_offer(host, viewer, Some(&machine), &frame).await
+                        }
+                        (reply, _) => reply,
+                    }
+                }
                 None => without_offer(host, viewer, Some(&machine), &frame).await,
             }
         }
         (_, target) => without_offer(host, viewer, target.as_ref(), &frame).await,
+    }?;
+    match offer_for {
+        Some((thread_id, request_id)) => {
+            let opened = pending_request(host, &thread_id, &request_id)?;
+            let requests = host.secret_requests();
+            let items = requests.and_then(|requests| requests.saved_items());
+            let (Some(items), Some(secret)) = (items, &opened.secret) else {
+                return Ok(reply);
+            };
+            let site = secret.site_origin.as_deref();
+            let offer = items.offer(&thread_id, &secret.kind, site).await;
+            Ok(with_saved_items(reply, offer))
+        }
+        None => Ok(reply),
     }
 }
 
@@ -124,13 +153,10 @@ async fn forward(
 }
 
 async fn handle_here(host: &Host, sender: Sender, frame: Command) -> CommandReply {
-    let intake = host.secret_intake().cloned().ok_or_else(|| {
-        refusal(
-            AgentSurfaceErrorCode::Unavailable,
-            "not_available",
-            "sealed answers are not available on this machine",
-        )
-    })?;
+    let intake = host
+        .secret_intake()
+        .cloned()
+        .ok_or_else(|| unavailable("sealed answers are not available on this machine"))?;
     match frame {
         Command::OpenSecretIntake {
             thread_id,
@@ -171,37 +197,13 @@ async fn open(
     let trust = match &sender {
         Sender::Phone { .. } => secret_route::to_this_host(Viewer::OtherDevice, &me),
         Sender::Peer { node_id, .. } => {
-            let hub = host.inner.mesh.pen_links().and_then(|links| {
-                let members = links.bound_members();
-                let hub = members.into_iter().find(|(node, _, _)| node == node_id);
-                hub.map(|(_, _, name)| name)
-            });
+            let links = host.inner.mesh.pen_links();
+            let hub = links.and_then(|links| links.name_of_node(node_id));
             secret_route::sealed_through(hub, &me)
         }
     };
-    let own_phone = matches!(sender, Sender::Phone { .. });
-    let offer = tokio::task::spawn_blocking(move || {
-        let secret = opened.secret.as_ref().ok_or(IntakeError::NotOpen)?;
-        intake.open(
-            &IntakeRequest {
-                thread_id: &thread_id,
-                request_id: &request_id,
-                kind: &secret.kind,
-                delivery: secret.delivery.as_ref(),
-                canonical_origin: secret.site_origin.as_deref(),
-                expires_at: secret_ledger::remaining_until_expiry_ms(&opened, now_ms)
-                    .and_then(|left| now_ms.checked_add_unsigned(left)),
-            },
-            &sender.ingress(),
-            now_ms,
-        )
-    })
-    .await
-    .unwrap_or(Err(IntakeError::NotOpen));
-    let offer = match offer {
-        Err(IntakeError::UnknownDevice) if own_phone => None,
-        offer => Some(offer.map_err(intake_error)?),
-    };
+    let left_ms = secret_ledger::remaining_until_expiry_ms(&opened, now_ms);
+    let offer = make_offer(intake, sender, thread_id, opened, left_ms, now_ms).await?;
     Ok(intake_reply(offer, trust))
 }
 
@@ -218,42 +220,32 @@ async fn answer(
     // Everything that can refuse without the value comes before the burn.
     secrets::ready_for_answer(host, &thread_id)?;
     pending_request(host, &thread_id, &request_id)?;
-    let scope = secret_ledger::secret_scope(host, &thread_id).map_err(|error| {
-        refusal(
-            AgentSurfaceErrorCode::Unavailable,
-            "not_available",
-            &error.0,
-        )
-    })?;
-    let now_ms = host.secret_now_ms();
-    let from_peer = matches!(sender, Sender::Peer { .. });
-    let (thread, request) = (thread_id.clone(), request_id.clone());
-    let received = tokio::task::spawn_blocking(move || {
-        intake.receive(
-            &Submission {
-                thread_id: &thread,
-                request_id: &request,
-                scope: &scope,
-                envelope: &envelope,
-            },
-            &sender.ingress(),
-            now_ms,
-        )
-    })
-    .await
-    .unwrap_or(Err(IntakeError::Unreadable));
-
-    let stored = match received {
-        Err(error) if !error.used_up() => return Err(intake_error(error)),
-        Err(error) => Err(intake_error(error)),
-        Ok(value) => match read_answer(&value, from_peer) {
-            Err(error) => Err(error),
-            Ok(answer) => {
-                let (thread, request) = (thread_id.clone(), request_id.clone());
-                secrets::answer_secret_request(host, person, thread, request, answer).await
-            }
-        },
+    let other_vault = sender.is_machine_itself();
+    let scope = if other_vault {
+        super::remote_vault::may_use_vault(host, &thread_id)?;
+        secret_ledger::other_vault_scope(host, &thread_id)
+    } else {
+        secret_ledger::secret_scope(host, &thread_id)
     };
+    let scope = scope.map_err(|error| unavailable(&error.0))?;
+    let now_ms = host.secret_now_ms();
+    // From before the request is used up until its answer is stored, a revoke must not take the answer for gone.
+    let in_progress = host.begin_secret_answer(&thread_id, &request_id);
+    let (thread, request) = (thread_id.clone(), request_id.clone());
+    let submitted = Submitted {
+        thread_id: thread.clone(),
+        request_id: request.clone(),
+        scope,
+        envelope,
+    };
+    let stored = match take_answer(intake, sender, submitted, now_ms).await {
+        Err(refused) if !refused.used_up => return Err(refused.error),
+        Err(refused) => Err(refused.error),
+        Ok(answer) => {
+            secrets::store_answer(host, person, thread, request, answer, other_vault).await
+        }
+    };
+    drop(in_progress);
     match stored {
         Ok(_) => Ok(receipt_reply(request_id)),
         Err(error) => {
@@ -281,7 +273,7 @@ fn close_used_up(host: &Host, thread_id: &ThreadId, request_id: &RequestId) {
     }
 }
 
-fn pending_request(
+pub(super) fn pending_request(
     host: &Host,
     thread_id: &ThreadId,
     request_id: &RequestId,
@@ -298,14 +290,4 @@ fn pending_request(
         .filter(|open| !secret_ledger::is_expired_at(open, host.secret_now_ms()))
         .cloned()
         .ok_or_else(|| intake_error(IntakeError::NotOpen))
-}
-
-fn require_request_key(frame: &Command) -> Result<(), CommandError> {
-    if frame.client_request_id().is_none_or(str::is_empty) {
-        return Err(command_error(
-            Reason::InvalidRequest,
-            "clientRequestId is empty",
-        ));
-    }
-    Ok(())
 }

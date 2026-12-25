@@ -482,9 +482,12 @@ impl Store {
     }
 }
 
+/// The fields of an `item.completed` line that name a blob.
+const ITEM_BLOB_KEYS: [&str; 2] = ["blob", "fullItem"];
+
 /// Blob references found in a thread's lines, by file name inside `blobs/`.
 #[derive(Default)]
-struct BlobRefs {
+pub(super) struct BlobRefs {
     /// `item.completed` blobs and their recorded size (None when two lines disagree).
     items: BTreeMap<String, Option<u64>>,
     /// Names any other reference points at.
@@ -492,10 +495,18 @@ struct BlobRefs {
 }
 
 impl BlobRefs {
-    fn note(&mut self, raw: &[u8]) -> serde_json::Result<()> {
+    /// Every name found.
+    pub(super) fn names(&self) -> std::collections::BTreeSet<String> {
+        self.items.keys().chain(&self.other).cloned().collect()
+    }
+
+    pub(super) fn note(&mut self, raw: &[u8]) -> serde_json::Result<()> {
         let value: Value = serde_json::from_slice(raw)?;
         let item_line = value.get("type").and_then(Value::as_str) == Some("item.completed");
-        if item_line && let Some(blob) = value.get("blob") {
+        for blob in ITEM_BLOB_KEYS.iter().filter_map(|key| value.get(key)) {
+            if !item_line {
+                break;
+            }
             match blob_name(blob) {
                 Some(name) => {
                     let size = blob.get("sizeBytes").and_then(Value::as_u64);
@@ -510,7 +521,7 @@ impl BlobRefs {
         match &value {
             Value::Object(map) => {
                 for (key, v) in map {
-                    if !(item_line && key == "blob") {
+                    if !(item_line && ITEM_BLOB_KEYS.contains(&key.as_str())) {
                         self.walk(v);
                     }
                 }

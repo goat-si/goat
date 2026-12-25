@@ -383,7 +383,7 @@ func (d *Daemon) entitlementRefreshLoop(ctx context.Context) {
 		d.markEntitlementCountsTried(accountID)
 		rctx, cancel := context.WithTimeout(ctx, entitlementRefreshRequestTimeout)
 		cl := login.New(loginURL)
-		res, err := cl.RefreshEntitlement(rctx, d.id, accountID, d.now())
+		res, err := d.refreshAccountEntitlement(rctx, cl, accountID)
 		cancel()
 		if d.opt.OnEntitlementRefresh != nil {
 			d.opt.OnEntitlementRefresh(err)

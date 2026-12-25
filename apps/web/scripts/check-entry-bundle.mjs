@@ -11,7 +11,8 @@
 //     template head (P14-4b): the entry runs before any group registers, so such a key, also one a workspace package
 //     defines, would show untranslated;
 //   - each feature (apps/web/src/slot-features/<name>/, P15-10) is its own chunk outside the entry closure, within its manifest's
-//     budget.chunkGzipMax (the chunk whose facade is the manifest's load() target).
+//     budget.chunkGzipMax (the chunk whose facade is the manifest's load() target);
+//   - every emitted script, workers too, is pure ASCII (verifyAsciiBundle).
 // The pure helpers take a plain bundle description, so check-entry-bundle.test.mjs proves each rule without a build.
 //
 //   node apps/web/scripts/check-entry-bundle.mjs                 build, check, print sizes and the largest parts
@@ -46,10 +47,12 @@ export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_
  */
 export const ENTRY_BUDGET = Object.freeze({ raw: 4_877_000, gzip: 1_428_000 });
 export const FIRST_FRAME_BUDGETS = Object.freeze({
-  bots: Object.freeze({ raw: 8_450_000, gzip: 2_590_000 }),
+  // Raised by 3,000 B on 2026-12-24 (devlog 2026-12-24-pane-chrome-and-split-dividers, "Bundle ceiling").
+  bots: Object.freeze({ raw: 8_450_000, gzip: 2_593_000 }),
   "bots with a split thread": Object.freeze({ raw: 9_455_000, gzip: 2_919_000 }),
-  // Raised by 2,000 B on 2026-12-23 (devlog 2026-12-23-desktop-renderer-leak-idle-cpu-watchdog, "Bundle ceiling").
-  "bots with a worker panel": Object.freeze({ raw: 8_476_000, gzip: 2_601_000 }),
+  // Raised by 2,000 B on 2026-12-23 (devlog 2026-12-23-desktop-renderer-leak-idle-cpu-watchdog, "Bundle ceiling")
+  // and by 2,000 B on 2026-12-24 (devlog 2026-12-24-pane-chrome-and-split-dividers, "Bundle ceiling").
+  "bots with a worker panel": Object.freeze({ raw: 8_476_000, gzip: 2_603_000 }),
   threads: Object.freeze({ raw: 9_500_000, gzip: 2_934_000 }),
   "threads with a terminal drawer": Object.freeze({ raw: 9_636_000, gzip: 2_960_000 }),
 });
@@ -304,6 +307,29 @@ export function workerAssetProblems(files) {
   return problems;
 }
 
+/** Copied from their package as they are (pdfWorker?url), so the build's charset does not reach them. */
+const VERBATIM_SCRIPTS = /(?:^|\/)pdf\.worker\.min-[^/]+\.mjs$/;
+
+/**
+ * The first character outside ASCII of each emitted script. One such character makes V8 keep the whole script as two-byte
+ * text, twice the memory. The build asks for ASCII output, and a plugin that writes code later can undo it.
+ */
+export function verifyAsciiBundle(output) {
+  const problems = [];
+  for (const [fileName, item] of Object.entries(output)) {
+    if (!/\.m?js$/.test(fileName) || VERBATIM_SCRIPTS.test(fileName)) continue;
+    const source = item.type === "chunk" ? item.code : item.source;
+    const code = typeof source === "string" ? source : new TextDecoder().decode(source);
+    const at = code.search(/[^\x00-\x7f]/);
+    if (at === -1) continue;
+    const point = (code.codePointAt(at) ?? 0).toString(16).toUpperCase().padStart(4, "0");
+    const line = code.slice(0, at).split("\n").length;
+    const column = at - code.lastIndexOf("\n", at - 1);
+    problems.push(fileName + " holds U+" + point + " at " + line + ":" + column + ": emitted scripts must be ASCII (output.charset of build and worker in vite.config.ts)");
+  }
+  return problems;
+}
+
 async function buildAndCheck(argv) {
   const option = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : null);
   const reportAt = option("--report");
@@ -317,6 +343,7 @@ async function buildAndCheck(argv) {
   const entries = [];
   let written = false;
   let files = [];
+  let notAscii = [];
   const reporter = {
     name: "goat2-entry-bundle-report",
     apply: "build",
@@ -338,6 +365,7 @@ async function buildAndCheck(argv) {
     writeBundle(_options, output) {
       written = true;
       files = Object.keys(output);
+      notAscii = verifyAsciiBundle(output);
       for (const [fileName, chunk] of Object.entries(output)) {
         if (chunk.type === "chunk" && bundle?.[fileName]) bundle[fileName].code = chunk.code;
       }
@@ -359,7 +387,7 @@ async function buildAndCheck(argv) {
   console.log("entry closure: " + initial.join(", "));
   console.log("entry JS: " + line(size) + (written ? "" : " (pre-final code: the build stopped before writing)"));
   console.log("  baseline " + ENTRY_BASELINE.commit + ": " + line(ENTRY_BASELINE) + "; series target " + line(SERIES_TARGET));
-  if (written) problems.push(...workerAssetProblems(files));
+  if (written) problems.push(...workerAssetProblems(files), ...notAscii);
   problems.push(...budgetProblems("entry JS", size, ENTRY_BUDGET));
   const lazyInEntry = lazyKeyLiterals(initial.map((fileName) => bundle[fileName].code ?? "").join("\n"), readLazyEnglishNames());
   console.log("lazy English keys the entry names: " + lazyInEntry.length);

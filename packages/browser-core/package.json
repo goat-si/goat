@@ -12,6 +12,7 @@
     "./shared/pageSecrets": "./src/shared/pageSecrets.ts",
     "./shared/readOnlyEvaluate": "./src/shared/readOnlyEvaluate.ts",
     "./shared/clickTargetProbe": "./src/shared/clickTargetProbe.ts",
+    "./shared/domSettle": "./src/shared/domSettle.ts",
     "./shared/dragProbe": "./src/shared/dragProbe.ts"
   },
   "scripts": {

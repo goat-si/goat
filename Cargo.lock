@@ -1805,6 +1805,7 @@ dependencies = [
  "goat2-client-markdown",
  "goat2-contracts",
  "hmac 0.12.1",
+ "icu_normalizer",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1830,6 +1831,7 @@ dependencies = [
  "goat2-client-wire",
  "goat2-contracts",
  "goat2-mobile-transport",
+ "goat2-pen-proto",
  "hmac 0.12.1",
  "hyper",
  "libc",
@@ -1850,6 +1852,9 @@ dependencies = [
 [[package]]
 name = "goat2-client-markdown"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "goat2-client-rich"
@@ -1923,6 +1928,7 @@ dependencies = [
  "libc",
  "regex",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1962,6 +1968,7 @@ name = "goat2-engine-claude"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-secret-redaction",
@@ -2108,6 +2115,7 @@ dependencies = [
  "goat2-host-channels",
  "goat2-host-checkpoint",
  "goat2-host-cli",
+ "goat2-host-cloud",
  "goat2-host-control-runtime",
  "goat2-host-core",
  "goat2-host-cua",
@@ -2243,8 +2251,10 @@ dependencies = [
  "goat2-host-channels",
  "goat2-host-core",
  "goat2-host-forge",
+ "goat2-host-gateway",
  "goat2-host-kit",
  "goat2-host-memory",
+ "goat2-host-mesh",
  "goat2-host-peer",
  "goat2-host-ports",
  "goat2-host-projects",
@@ -2293,6 +2303,7 @@ dependencies = [
  "goat2-host-secrets",
  "goat2-secret-redaction",
  "hmac 0.12.1",
+ "libc",
  "rand 0.9.5",
  "regex",
  "reqwest",
@@ -2352,8 +2363,10 @@ dependencies = [
  "goat2-host-kit",
  "goat2-host-peer",
  "goat2-host-ports",
+ "goat2-host-screen",
  "goat2-host-secrets",
  "goat2-host-service",
+ "goat2-host-skills",
  "goat2-host-store",
  "goat2-mesh",
  "goat2-thread-store",
@@ -2365,6 +2378,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.28.0",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "url",
  "uuid",
@@ -2372,10 +2386,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-cloud"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-engine-acp",
+ "goat2-engine-api",
+ "goat2-engine-claude",
+ "goat2-engine-codex",
+ "goat2-host-engines",
+ "goat2-host-kit",
+ "goat2-host-ports",
+ "goat2-host-projects",
+ "goat2-host-secrets",
+ "goat2-host-testkit",
+ "goat2-secret-redaction",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "goat2-host-connectors"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "axum",
+ "base64 0.22.1",
  "chrono",
  "futures-util",
  "goat2-contracts",
@@ -2386,6 +2432,8 @@ dependencies = [
  "goat2-host-peer",
  "goat2-host-secrets",
  "goat2-secret-redaction",
+ "goat2-thread-store",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2395,6 +2443,8 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -2486,7 +2536,6 @@ dependencies = [
  "goat2-mesh",
  "goat2-secret-redaction",
  "goat2-thread-store",
- "hmac 0.12.1",
  "ignore",
  "jsonschema",
  "libc",
@@ -2546,6 +2595,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-general-category",
+ "unicode-normalization",
  "uuid",
  "windows-sys 0.61.2",
 ]
@@ -2560,6 +2610,7 @@ dependencies = [
  "futures-util",
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-fleet",
  "goat2-host-kit",
  "goat2-phone",
  "hmac 0.12.1",
@@ -2583,6 +2634,7 @@ dependencies = [
 name = "goat2-host-diagnostics"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "blake3",
  "chrono",
  "flate2",
@@ -2592,6 +2644,7 @@ dependencies = [
  "goat2-host-testkit",
  "goat2-secret-redaction",
  "libc",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2651,6 +2704,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-host-kit",
  "goat2-host-secrets",
+ "goat2-host-skills",
  "goat2-host-testkit",
  "goat2-host-worktree",
  "goat2-secret-redaction",
@@ -2688,8 +2742,10 @@ dependencies = [
  "base64 0.22.1",
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-host-assets",
  "goat2-host-kit",
  "goat2-host-secrets",
+ "goat2-host-store",
  "goat2-secret-redaction",
  "hmac 0.12.1",
  "rand 0.9.5",
@@ -2705,6 +2761,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2719,6 +2776,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-fleet",
+ "goat2-thread-store",
  "hmac 0.12.1",
  "jiff 1.1.1",
  "libc",
@@ -2726,6 +2784,7 @@ dependencies = [
  "regex",
  "reqwest",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2747,12 +2806,14 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures-util",
+ "goat2-acp-mcp-bridge",
  "goat2-contracts",
  "goat2-engine-acp",
  "goat2-engine-api",
  "goat2-engine-claude",
  "goat2-engine-sdk",
  "goat2-host-assets",
+ "goat2-host-connectors",
  "goat2-host-diagnostics",
  "goat2-host-engines",
  "goat2-host-gateway",
@@ -2764,6 +2825,7 @@ dependencies = [
  "goat2-host-screen",
  "goat2-host-search",
  "goat2-host-secrets",
+ "goat2-host-store",
  "goat2-host-testkit",
  "goat2-mesh",
  "goat2-sandbox",
@@ -3171,10 +3233,14 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "flate2",
  "futures-util",
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-host-engines",
+ "goat2-host-kit",
  "goat2-host-store",
+ "goat2-host-testkit",
  "goat2-repo-map",
  "goat2-thread-store",
  "libc",
@@ -3187,6 +3253,8 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -3237,6 +3305,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "chrono",
  "futures-util",
  "goat2-contracts",
  "goat2-engine-api",
@@ -3270,12 +3339,14 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "libc",
+ "notify",
  "rand 0.9.5",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "toml 1.2.3+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]
@@ -3319,10 +3390,12 @@ dependencies = [
  "goat2-host-testkit",
  "libc",
  "libloading",
+ "opus-pure",
  "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "symphonia",
  "tempfile",
  "thiserror",
  "tokio",
@@ -3350,6 +3423,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "uuid",
  "windows-sys 0.61.2",
  "zstd",
@@ -3359,6 +3433,7 @@ dependencies = [
 name = "goat2-host-terminal"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-host-engines",
@@ -3381,6 +3456,7 @@ dependencies = [
 name = "goat2-host-testkit"
 version = "0.0.0"
 dependencies = [
+ "goat2-engine-api",
  "tempfile",
  "tracing",
 ]
@@ -3458,6 +3534,7 @@ dependencies = [
  "goat2-host-checkpoint",
  "goat2-host-core",
  "goat2-host-cua",
+ "goat2-host-device",
  "goat2-host-diagnostics",
  "goat2-host-engines",
  "goat2-host-forge",
@@ -3479,9 +3556,11 @@ dependencies = [
  "goat2-host-worktree",
  "goat2-mesh",
  "goat2-mobile-transport",
+ "goat2-pen-proto",
  "goat2-secret-redaction",
  "goat2-thread-store",
  "libc",
+ "rand 0.9.5",
  "reqwest",
  "ring",
  "rusqlite",
@@ -3491,6 +3570,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.28.0",
+ "tower-service",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -3863,6 +3943,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-state-kernels"
+version = "0.0.0"
+
+[[package]]
 name = "goat2-thread-store"
 version = "0.0.0"
 dependencies = [
@@ -3872,6 +3956,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "time",
@@ -5289,6 +5374,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "opus-pure"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2da4787754eb8715b77c17af519b5de1e1c37d8fdb009c5aac8ae4c14da8fa79"
+
+[[package]]
 name = "ordered-stream"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5936,6 +6027,12 @@ dependencies = [
  "memchr",
  "regex-syntax",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "regex-syntax"
@@ -6842,6 +6939,81 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "symphonia"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7edef6a96b696d4e0cab5ee9ebb7ca155ed95f30a6b45bbb8b97d2727f02424"
+dependencies = [
+ "lazy_static",
+ "symphonia-codec-aac",
+ "symphonia-core",
+ "symphonia-format-isomp4",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-codec-aac"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5bf8e39552d34a3c4c98333370e62f48c92456d2e814f273b5c3ad7c4a5f45c"
+dependencies = [
+ "lazy_static",
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-common"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acc3fcc18ec9b8cdd48614e259c4cf0d27b71d41e5d9b120b42c5adab12d7c4"
+dependencies = [
+ "log",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-core"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01c412864d599d4750d0c3d684d7e093ec05e5309681ef5252cc1096a437f6e0"
+dependencies = [
+ "bitflags",
+ "bytemuck",
+ "lazy_static",
+ "log",
+ "num-complex",
+ "smallvec",
+]
+
+[[package]]
+name = "symphonia-format-isomp4"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e681a70e1870d34e02abf1dbc51e4267c3f1827801474e8870be8c689fc4dc3"
+dependencies = [
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-metadata"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83713a97705d77bdef7cdbc0768fd6e5a54e4cd7e48d60a806ae85639e2c87c6"
+dependencies = [
+ "lazy_static",
+ "log",
+ "regex-lite",
+ "smallvec",
+ "symphonia-core",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6896,9 +7068,9 @@ dependencies = [
 
 [[package]]
 name = "tar"
-version = "0.4.46"
+version = "0.4.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
 dependencies = [
  "filetime",
  "libc",
@@ -7278,9 +7450,9 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracing"
-version = "0.1.44"
+version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
 dependencies = [
  "log",
  "pin-project-lite",
@@ -7290,13 +7462,13 @@ dependencies = [
 
 [[package]]
 name = "tracing-attributes"
-version = "0.1.31"
+version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
+checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7322,9 +7494,9 @@ dependencies = [
 
 [[package]]
 name = "tracing-subscriber"
-version = "0.3.23"
+version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
 dependencies = [
  "matchers",
  "nu-ansi-term",
@@ -7340,13 +7512,12 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter"
-version = "0.27.2"
+version = "0.27.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37b2bed8f39a73439f3b0b7ed8f452be5d2911b5e9da69d352ef113bb7448fb8"
+checksum = "8221f172d73e6d0f86fda99359d832340b3d96fa9e7a16893dd3dba485621efc"
 dependencies = [
  "cc",
  "regex",
- "serde_json",
  "streaming-iterator",
  "tree-sitter-language",
 ]

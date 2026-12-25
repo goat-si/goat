@@ -47,6 +47,10 @@
 //   POST /lifecycle/stop-if-idle  as goat2-host: 409 when detached or busy, else 200 and exit
 //   FAKE_HOST_STOP_IDLE_BUSY  stop-if-idle answers 409 busy with this count (work started after the
 //                             app's proof saw none)
+//   POST /lifecycle/stop      as goat2-host: accepted in every state; FAKE_HOST_STOP_LOG appends a line per request
+//   FAKE_HOST_INSTALLING=1    /lifecycle/stop is refused when nobody watches (x-goat-unattended), as goat2-host while it installs
+//   FAKE_HOST_HEALTH_FAIL_AFTER_READY=1  the second /health request gets no answer (a loaded machine)
+//   FAKE_HOST_STOP_REPLY_LOST=1  /lifecycle/stop is accepted but its connection drops
 //   FAKE_HOST_IDENTITY        identity written to an app-owned host.json instead of the real one
 //   FAKE_HOST_STOP_IDLE_LOG   append a line for every stop-if-idle request
 //   FAKE_HOST_LIFECYCLE_LOG   append a line for every lifecycle status request
@@ -136,6 +140,8 @@ if (modes.has("grandchild")) {
 const startedAt = Date.now();
 let stopping = false;
 let releasedForUpdate = false;
+let announced = false;
+let healthyAnswers = 0;
 if (process.env.FAKE_HOST_EOF_STOPS === "1" && hostJson) {
   process.stdin.on("end", () => {
     let owner = "app";
@@ -164,7 +170,7 @@ const server = createServer((req, res) => {
       if (process.env.FAKE_HOST_LIFECYCLE_LOG) appendFileSync(process.env.FAKE_HOST_LIFECYCLE_LOG, "status\n");
       return void setTimeout(() => {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ busyThreads: busyNow(), detached: record.owner === "service" }));
+        res.end(JSON.stringify({ busyThreads: busyNow(), detached: record.owner === "service", stopping }));
       }, Number(process.env.FAKE_HOST_LIFECYCLE_DELAY_MS ?? 0));
     }
     if (req.method === "POST" && req.url === "/lifecycle/release-for-update") {
@@ -216,6 +222,29 @@ const server = createServer((req, res) => {
         process.exit(0);
       }, 50);
     }
+    if (req.method === "POST" && req.url === "/lifecycle/stop") {
+      // As goat2-host's explicit stop: accepted in every state, also with work running.
+      if (process.env.FAKE_HOST_INSTALLING === "1" && req.headers["x-goat-unattended"] === "1") {
+        res.writeHead(409, { "content-type": "application/json" });
+        return void res.end(JSON.stringify({ refused: "installing" }));
+      }
+      if (process.env.FAKE_HOST_STOP_LOG) appendFileSync(process.env.FAKE_HOST_STOP_LOG, "stop\n");
+      stopping = true;
+      releasedForUpdate = false;
+      if (process.env.FAKE_HOST_STOP_REPLY_LOST === "1") {
+        req.socket.destroy();
+        return void setTimeout(() => process.exit(0), 400);
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ stopping: true }));
+      return void setTimeout(() => {
+        endEngine();
+        try {
+          if (JSON.parse(readFileSync(hostJson, "utf8")).instance === instance) rmSync(hostJson);
+        } catch {}
+        process.exit(0);
+      }, 50);
+    }
     if (req.method === "POST" && req.url === "/lifecycle/stop-if-owned") {
       if (process.env.FAKE_HOST_STOP_DROPS === "1") return void req.socket.destroy();
       if (process.env.FAKE_HOST_STOP_DETACHES_SILENTLY === "1") {
@@ -223,7 +252,7 @@ const server = createServer((req, res) => {
         return void req.socket.destroy();
       }
       // As goat2-host: refused once detached; otherwise it shuts itself down.
-      if (record.owner === "service") {
+      if (record.owner === "service" || releasedForUpdate) {
         res.writeHead(409, { "content-type": "application/json" });
         return void res.end(JSON.stringify({ refused: "detached" }));
       }
@@ -243,6 +272,7 @@ const server = createServer((req, res) => {
   }
   if (req.url !== "/health") return void res.writeHead(404).end();
   if (modes.has("health-redirect")) return void res.writeHead(302, { location: "/ok" }).end();
+  if (process.env.FAKE_HOST_HEALTH_FAIL_AFTER_READY === "1" && announced && (healthyAnswers += 1) === 2) return void req.socket.destroy();
   const age = Date.now() - startedAt;
   const gated = process.env.FAKE_HOST_HEALTH_GATE !== undefined && !existsSync(process.env.FAKE_HOST_HEALTH_GATE);
   const status = gated || age < healthDelay || age >= healthUntil ? 503 : healthStatus;
@@ -306,6 +336,7 @@ server.listen(port, "127.0.0.1", () => {
     }
     writeFileSync(hostJson, JSON.stringify(record), { mode: 0o600 });
   }
+  announced = true;
   const announce = () => console.log(JSON.stringify({ wsUrl: `ws://127.0.0.1:${port}/ws`, mcpUrl: null, port, generation }));
   if (!modes.has("no-announce")) setTimeout(announce, Number(process.env.FAKE_HOST_ANNOUNCE_DELAY_MS ?? 0));
   const exitCode = modes.has("crash-on-request") ? 1 : modes.has("exit-clean-on-request") ? 0 : null;

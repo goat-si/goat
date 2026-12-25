@@ -33,6 +33,7 @@ use crate::provision::{
     provision_sidecar,
 };
 
+mod apps;
 mod control_rpc;
 mod envelope;
 #[cfg(all(test, unix))]
@@ -41,13 +42,16 @@ mod exit_tests;
 mod exit_warning;
 mod ios_handle;
 mod lifecycle;
+mod observe;
 mod secret_fill;
 pub(crate) mod uds;
 pub mod winpipe;
+pub(crate) use control_rpc::refused_by_stored_stop;
 pub use envelope::{UdsError, UdsRequest, UdsResponse};
 pub use ios_handle::PhysicalIosSidecarHandle;
 pub use lifecycle::{GRACEFUL_SHUTDOWN_GRACE, SIDECAR_STDERR_RING_BYTES, StderrRingBuffer};
 use lifecycle::{graceful_shutdown_child, kill_child_tree_now, spawn_stderr_drain};
+pub use observe::ObserveOptions;
 pub(crate) use secret_fill::scrub_receipt_secret;
 pub use secret_fill::{PrepareFillSecretResult, SidecarCapabilities};
 pub use winpipe::{
@@ -329,6 +333,11 @@ impl SidecarTransport {
 
     fn peer_state(&self) -> std::sync::MutexGuard<'_, PeerState> {
         self.peer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Advances whenever the daemon behind the socket stops, restarts or changes.
+    pub(crate) fn daemon_generation(&self) -> u64 {
+        self.daemon_generation.load(Ordering::SeqCst)
     }
 
     fn bump_daemon_generation(&self) {
@@ -878,29 +887,6 @@ impl SidecarTransport {
         let receipt = serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid observe receipt: {e}")))?;
         Ok((receipt, peer_id))
-    }
-
-    pub async fn observe_with_image(
-        &self,
-        target: &CommandTarget,
-        include_image: bool,
-    ) -> Result<CommandReceipt, PhoneError> {
-        let mut params = target_params(target);
-        if include_image && let Some(map) = params.as_object_mut() {
-            map.insert("includeImage".to_owned(), Value::Bool(true));
-            map.insert("includeScreenshot".to_owned(), Value::Bool(true));
-        }
-        let timeout = observe_request_timeout(self.config.request_timeout);
-        let (resp, _) = self
-            .call_raw_bound_with_timeout("observe", params, None, timeout)
-            .await?;
-        let val = if resp.ok {
-            resp.result.unwrap_or(Value::Null)
-        } else {
-            return Err(map_observe_uds_error(resp.error));
-        };
-        serde_json::from_value(val)
-            .map_err(|e| PhoneError::Transport(format!("invalid observe receipt: {e}")))
     }
 
     pub async fn act(

@@ -28,6 +28,7 @@ mod card_counts;
 mod cold;
 mod compact;
 mod compact_queue;
+mod connector_purge;
 mod create;
 mod file_identity;
 mod gate_delete;
@@ -38,6 +39,7 @@ mod read;
 mod read_after;
 #[cfg(test)]
 mod read_after_tests;
+mod recover_thread;
 mod recovery;
 mod recovery_append;
 mod rows;
@@ -46,7 +48,10 @@ mod write;
 
 pub use card_counts::CardStatusCounts;
 pub use cold::{ColdPolicy, ColdReport};
+pub use connector_purge::ConnectorPurgeReport;
 pub use file_identity::*;
+pub use recover_thread::RecoveredThread;
+use recover_thread::Settlement;
 use types::injected;
 pub use types::*;
 
@@ -113,6 +118,9 @@ struct Slot {
     /// reopened after eviction cannot silently append to a file swapped in outside the store.
     /// On Windows: volume serial number and file id of the open handle (see [file_id]).
     log_file_id: Option<FileId>,
+    /// This store swapped (or may have swapped) the hot file and could not finish: the recorded
+    /// identity may name the old one ([Store::recover_thread]).
+    swap_uncertain: bool,
     /// The index row's dirty mark is durably 1.
     durable_dirty: bool,
     /// card.json / index row lag the in-memory card.

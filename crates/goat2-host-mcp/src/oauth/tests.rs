@@ -27,10 +27,15 @@ use super::{GatewaySession, McpOAuthBroker, McpOAuthScope, NetGuard, gateway_rou
 
 mod challenge;
 mod connection_states;
+mod declarative;
+mod hardening;
 mod issuer;
 mod lifecycle;
+mod private_content;
 mod records;
+mod server_requests;
 mod tiers;
+mod transfer;
 
 const REDIRECT: &str = "http://127.0.0.1:4999/api/mcp/oauth/callback";
 
@@ -39,6 +44,8 @@ struct Fake {
     /// The MCP endpoint refuses every bearer, even a freshly refreshed one.
     mcp_always_unauthorized: AtomicBool,
     base: Mutex<String>,
+    /// The MCP endpoint's next answers: status, content type, body.
+    mcp_answer: Mutex<Option<(u16, &'static str, String)>>,
     pkce_s256: AtomicBool,
     dcr: AtomicBool,
     /// Overrides the token endpoint advertised in metadata (SSRF cases).
@@ -79,6 +86,29 @@ struct Fake {
     mcp_return_wrong_id: AtomicBool,
     /// Optional one-shot or persistent custom (status, WWW-Authenticate) challenge returned by `mcp`.
     mcp_challenge_override: Mutex<Option<(StatusCode, String)>>,
+    /// The authorization server says it takes client metadata documents (CIMD).
+    cimd: AtomicBool,
+    /// The last dynamic registration request.
+    last_registration: Mutex<Value>,
+    /// Answers every refresh with this (status, body) instead of tokens.
+    refresh_override: Mutex<Option<(u16, String)>>,
+    /// Optional custom (status, body) answer of the MCP endpoint.
+    mcp_body_override: Mutex<Option<(StatusCode, String)>>,
+    /// The last request body of the MCP endpoint.
+    last_mcp_body: Mutex<String>,
+    /// Answers requests with this event stream. true: the stream stays open after it.
+    mcp_events: Mutex<Option<(String, bool)>>,
+    /// Answers to the server's own requests, as the MCP endpoint got them: (session id, message).
+    mcp_answers: Mutex<Vec<(String, Value)>>,
+    mcp_answered: tokio::sync::Notify,
+    /// Content type of mcp_events and mcp_body_override, instead of the usual one.
+    mcp_content_type: Mutex<Option<String>>,
+    /// Session id in the head of the mcp_events answer.
+    mcp_session: Mutex<Option<String>>,
+    /// The mcp_events stream breaks off after its text.
+    mcp_breaks: AtomicBool,
+    /// An answer to the server's own request arrives, and the server never says so.
+    mcp_answers_hang: AtomicBool,
 }
 
 type S = Arc<Fake>;
@@ -103,8 +133,55 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
         .unwrap_or("")
         .to_owned();
     s.upstream_auth_seen.lock().unwrap().push(auth.clone());
+    *s.last_mcp_body.lock().unwrap() = body.clone();
     if let Some((status, challenge)) = s.mcp_challenge_override.lock().unwrap().clone() {
         return (status, [(header::WWW_AUTHENTICATE, challenge)]).into_response();
+    }
+    let message: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    if message.is_object() && message.get("method").is_none() {
+        let session = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
+        let session = session.unwrap_or("").to_owned();
+        s.mcp_answers.lock().unwrap().push((session, message));
+        s.mcp_answered.notify_one();
+        if s.mcp_answers_hang.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        return StatusCode::ACCEPTED.into_response();
+    }
+    let kind = |usual: &str| {
+        let other = s.mcp_content_type.lock().unwrap().clone();
+        other.unwrap_or_else(|| usual.to_owned())
+    };
+    if let Some((text, open)) = s.mcp_events.lock().unwrap().clone() {
+        use futures_util::StreamExt as _;
+        let first = futures_util::stream::iter([Ok::<_, std::io::Error>(text)]);
+        let rest = if s.mcp_breaks.load(Ordering::SeqCst) {
+            // Later than the text, which would be lost with the connection otherwise.
+            futures_util::stream::once(async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                Err(std::io::Error::other("broken"))
+            })
+            .boxed()
+        } else if open {
+            futures_util::stream::pending().boxed()
+        } else {
+            futures_util::stream::empty().boxed()
+        };
+        let body = axum::body::Body::from_stream(first.chain(rest));
+        let mut resp = ([(header::CONTENT_TYPE, kind("text/event-stream"))], body).into_response();
+        if let Some(id) = s.mcp_session.lock().unwrap().as_ref() {
+            resp.headers_mut()
+                .insert("mcp-session-id", id.parse().unwrap());
+        }
+        return resp;
+    }
+    if let Some((status, body)) = s.mcp_body_override.lock().unwrap().clone() {
+        return (
+            status,
+            [(header::CONTENT_TYPE, kind("application/json"))],
+            body,
+        )
+            .into_response();
     }
     let valid = format!("Bearer {}", s.valid_access.lock().unwrap());
     if auth != valid || valid == "Bearer " || s.mcp_always_unauthorized.load(Ordering::SeqCst) {
@@ -121,6 +198,10 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
             [(header::WWW_AUTHENTICATE, challenge)],
         )
             .into_response();
+    }
+    if let Some((status, kind, body)) = s.mcp_answer.lock().unwrap().clone() {
+        let status = StatusCode::from_u16(status).unwrap();
+        return (status, [(header::CONTENT_TYPE, kind)], body).into_response();
     }
     let req: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
@@ -223,6 +304,9 @@ async fn as_meta(State(s): State<S>) -> Response {
         "revocation_endpoint": format!("{b}/revoke"),
         "authorization_response_iss_parameter_supported": true,
     });
+    if s.cimd.load(Ordering::SeqCst) {
+        meta["client_id_metadata_document_supported"] = json!(true);
+    }
     if s.dcr.load(Ordering::SeqCst) {
         meta["registration_endpoint"] = json!(format!("{b}/register"));
     }
@@ -238,6 +322,7 @@ async fn register(State(s): State<S>, axum::Json(body): axum::Json<Value>) -> Re
     s.registrations.fetch_add(1, Ordering::SeqCst);
     assert_eq!(body["token_endpoint_auth_method"], "none");
     assert_eq!(body["redirect_uris"][0], REDIRECT);
+    *s.last_registration.lock().unwrap() = body;
     (
         StatusCode::CREATED,
         axum::Json(json!({"client_id": "dyn-client-1"})),
@@ -328,6 +413,9 @@ async fn token(State(s): State<S>, Form(f): Form<HashMap<String, String>>) -> Re
             s.refresh_entered.notify_one();
             // Slow enough that concurrent callers overlap.
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            if let Some((status, body)) = s.refresh_override.lock().unwrap().clone() {
+                return (StatusCode::from_u16(status).unwrap(), body).into_response();
+            }
             if s.refresh_refused.load(Ordering::SeqCst)
                 || f["refresh_token"] != *s.valid_refresh.lock().unwrap()
             {
@@ -841,8 +929,10 @@ async fn session(e: &Env, driver: &str, thread: &str) -> Option<Gateway> {
         .unwrap()
         .to_owned();
     assert!(token.starts_with("g2gw_"));
+    // The gateway token is random and may hold "at-" by chance, so this looks for the whole upstream token.
+    let upstream = e.fake.valid_access.lock().unwrap().clone();
     assert!(
-        !headers.values().any(|v| v.contains("at-")),
+        upstream.is_empty() || !headers.values().any(|v| v.contains(&upstream)),
         "no upstream token in the spec"
     );
     assert!(
@@ -1537,6 +1627,14 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
         fn bot_bindings(&self, _thread_id: &str) -> Option<BotConnectorBindings> {
             self.0.lock().unwrap().clone()
         }
+        fn workspace_transfer(
+            &self,
+            _thread_id: &str,
+            _connectors: &std::collections::BTreeSet<String>,
+            _record: bool,
+        ) -> Result<(), super::TransferDenial> {
+            Ok(())
+        }
     }
 
     let e = env().await;
@@ -1803,6 +1901,14 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         }
         fn bot_bindings(&self, _thread_id: &str) -> Option<BotConnectorBindings> {
             self.0.lock().unwrap().clone()
+        }
+        fn workspace_transfer(
+            &self,
+            _thread_id: &str,
+            _connectors: &std::collections::BTreeSet<String>,
+            _record: bool,
+        ) -> Result<(), super::TransferDenial> {
+            Ok(())
         }
     }
 
@@ -2483,6 +2589,7 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
             false,
             "https://evil.example.com/mcp",
             "draft-1",
+            None,
         )
         .await;
     assert!(mismatched.is_none());
@@ -2550,4 +2657,244 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
             .is_ok(),
         "untouched account `personal` must remain signed in after revoking `work`"
     );
+}
+
+/// A disconnect finds a thread through the entry the gateway writes, so the entry must exist before
+/// data can come back, and must not exist when nothing was sent.
+#[tokio::test]
+async fn a_google_request_is_recorded_before_it_is_sent_and_never_sent_unrecorded() {
+    use goat2_contracts::ConnectorPlacement;
+    use goat2_host_ports::connectors::ConnectorService;
+    use goat2_host_ports::connectors::registry::ToolSurfaceDescriptor;
+
+    struct AtLine41;
+    impl McpOAuthScope for AtLine41 {
+        fn workspace_transfer(
+            &self,
+            _: &str,
+            _: &std::collections::BTreeSet<String>,
+            _: bool,
+        ) -> Result<(), super::TransferDenial> {
+            Ok(())
+        }
+
+        fn allows(&self, _thread_id: &str, _server: &str) -> bool {
+            true
+        }
+        fn access_point(
+            &self,
+            _thread_id: &str,
+        ) -> goat2_host_ports::connectors::google_ledger::AccessPoint {
+            goat2_host_ports::connectors::google_ledger::AccessPoint {
+                last_seq: Some(41),
+                session_generation: Some(5),
+                run_id: Some(goat2_contracts::RunId::new("r1")),
+            }
+        }
+    }
+
+    let e = env().await;
+    let upstream = format!("{}/mcp", base(&e.fake));
+    e.settings
+        .update(|s| {
+            s.mcp_servers.insert(
+                "gmail".into(),
+                McpServerConfig::Http {
+                    enabled: true,
+                    url: upstream.clone(),
+                    headers: Default::default(),
+                },
+            );
+        })
+        .unwrap();
+    let started = e
+        .broker
+        .begin_login(login("gmail"), REDIRECT)
+        .await
+        .unwrap();
+    let cb = browser(&started.authorization_url).await;
+    e.broker.complete_login(cb).await.unwrap();
+
+    let svc = ConnectorService::open(e.dir.path()).unwrap();
+    svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+        .unwrap();
+    let tool = |name: &str, read_only: bool| ToolSurfaceDescriptor {
+        name: name.into(),
+        read_only_hint: Some(read_only),
+        destructive_hint: Some(false),
+        schema_digest: format!("sha256:{name}"),
+    };
+    svc.record_observed_tools_for_account(
+        "gmail",
+        None,
+        &[tool("list_messages", true), tool("send_message", false)],
+        &["127.0.0.1".into()],
+    )
+    .unwrap();
+    let hash = svc.registry.get("gmail").unwrap().surface_hash;
+    svc.registry.record_human_reconsent("gmail", &hash).unwrap();
+    svc.mark_cached_tools_consented("gmail", &hash);
+    e.broker.set_scope(Arc::new(AtLine41));
+    e.broker.set_connectors_service(svc.clone());
+
+    let addr = serve(gateway_router(e.broker.clone())).await;
+    let call = async |thread: &str, body: Value| {
+        let token = e
+            .broker
+            .mint_gateway_token(thread, "gmail", &upstream, &Default::default());
+        reqwest::Client::new()
+            .post(format!("http://{addr}/mcp/gateway/gmail"))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    let request = |method: &str, name: &str| {
+        json!({"jsonrpc": "2.0", "id": 1, "method": method,
+               "params": {"name": name, "arguments": {}}})
+    };
+    let sent = || e.fake.upstream_auth_seen.lock().unwrap().len();
+
+    assert!(call("t1", request("tools/list", "")).await.is_success());
+    assert_eq!(
+        call("t1", request("tools/call", "send_message")).await,
+        reqwest::StatusCode::FORBIDDEN
+    );
+    assert!(svc.google_access.threads("gmail").is_empty());
+
+    assert!(
+        call("t1", request("tools/call", "list_messages"))
+            .await
+            .is_success()
+    );
+    let threads = svc.google_access.threads("gmail");
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].thread_id.as_str(), "t1");
+    assert_eq!(threads[0].after_seq, Some(41));
+    assert_eq!(threads[0].session_generation, Some(5));
+
+    std::fs::remove_dir_all(e.dir.path().join("connector-access")).unwrap();
+    let before = sent();
+    assert_eq!(
+        call("t2", request("tools/call", "list_messages")).await,
+        reqwest::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(sent(), before, "an unrecorded request must not be sent");
+}
+
+use goat2_contracts::ConnectorPlacement;
+use goat2_host_ports::connectors::ConnectorService;
+
+/// Sign in to a synthetic `gmail` server and return its connector service.
+async fn gmail_signed_in(e: &Env) -> Arc<ConnectorService> {
+    let upstream = format!("{}/mcp", base(&e.fake));
+    e.settings
+        .update(|s| {
+            s.mcp_servers.insert(
+                "gmail".into(),
+                McpServerConfig::Http {
+                    enabled: true,
+                    url: upstream,
+                    headers: Default::default(),
+                },
+            );
+        })
+        .unwrap();
+    let svc = ConnectorService::open(e.dir.path()).unwrap();
+    svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+        .unwrap();
+    e.broker.set_connectors_service(svc.clone());
+    let started = e
+        .broker
+        .begin_login(login("gmail"), REDIRECT)
+        .await
+        .unwrap();
+    let cb = browser(&started.authorization_url).await;
+    e.broker.complete_login(cb).await.unwrap();
+    svc
+}
+
+#[tokio::test]
+async fn a_refused_renewal_asks_and_an_expired_token_does_not_and_neither_deletes() {
+    let e = env().await;
+    *e.fake.expires_in.lock().unwrap() = 1;
+    let svc = gmail_signed_in(&e).await;
+    let thread = goat2_contracts::ThreadId::from("t1");
+    svc.google_access
+        .record("gmail", &thread, Default::default(), "2026-12-23T10:00:00Z")
+        .unwrap();
+    // The access token ran out and is renewed: nothing to ask.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert!(!e.broker.needs_reauth_or_disconnect("gmail"));
+    e.broker.access_token("gmail").await.unwrap();
+    assert!(!e.broker.needs_reauth_or_disconnect("gmail"));
+
+    e.fake.refresh_refused.store(true, Ordering::SeqCst);
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    e.broker.access_token("gmail").await.unwrap_err();
+    assert!(e.broker.needs_reauth_or_disconnect("gmail"));
+    assert!(
+        !e.broker.needs_reauth_or_disconnect("fake"),
+        "not a Google connector"
+    );
+    assert_eq!(svc.google_access.threads("gmail").len(), 1);
+    assert!(svc.google_purges.all().is_empty());
+}
+
+#[tokio::test]
+async fn an_unfinished_disconnect_refuses_a_new_sign_in_and_every_request() {
+    use goat2_host_ports::connectors::google_purge::{PurgeJournal, PurgePhase};
+    use goat2_host_ports::mcp_oauth::McpOAuthApi;
+
+    /// The person agreed to everything.
+    struct Agreed;
+    impl McpOAuthScope for Agreed {
+        fn allows(&self, _: &str, _: &str) -> bool {
+            true
+        }
+        fn connect_refusal(
+            &self,
+            _: &std::collections::BTreeSet<String>,
+        ) -> Option<goat2_host_ports::core::google_ai_transfer::TransferRefusal> {
+            None
+        }
+    }
+
+    let e = env().await;
+    let svc = gmail_signed_in(&e).await;
+    e.broker.set_scope(Arc::new(Agreed));
+    let journal = PurgeJournal {
+        connector_id: "gmail".into(),
+        servers: vec!["gmail".into()],
+        confirmed_at: "2026-12-23T10:00:00Z".into(),
+        phase: PurgePhase::Confirmed,
+        threads: Default::default(),
+        deleted: Default::default(),
+        uncertain: Default::default(),
+    };
+    svc.google_purges.put(journal).unwrap();
+    let api: &dyn McpOAuthApi = e.broker.as_ref();
+    assert!(api.begin_login(login("gmail"), REDIRECT).await.is_err());
+    assert!(e.broker.record_google_access("gmail", "t1").is_err());
+    assert!(
+        svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+            .is_err()
+    );
+    api.begin_login(login("fake"), REDIRECT).await.unwrap();
+
+    svc.google_purges.finish("gmail").unwrap();
+    api.begin_login(login("gmail"), REDIRECT).await.unwrap();
+}
+
+/// A Google server under another name would write rows nobody recognises, so the gateway refuses it.
+#[test]
+fn a_renamed_google_server_is_known_by_its_address() {
+    let renamed = McpOAuthBroker::renamed_google_server;
+    let gmail = "https://gmailmcp.googleapis.com/mcp/v1";
+    assert_eq!(renamed("work-gmail", gmail), Some("gmail"));
+    assert_eq!(renamed("google-drive", gmail), Some("gmail"));
+    assert_eq!(renamed("gmail", gmail), None);
+    assert_eq!(renamed("work-gmail", "https://mail.example.org/mcp"), None);
 }

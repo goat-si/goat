@@ -16,8 +16,9 @@ use crate::ids::ThreadId;
 pub const ARTIFACTS_CAPABILITY: &str = "artifacts/1";
 
 /// Schema marker of the artifact store (`artifacts.sqlite` `user_version`). Forward-only.
-/// 1: P1-A tables; 2: `artifacts.origin` (P1-B); 3: `blobs.unreferenced_at_ms` (P1-C GC grace).
-pub const ARTIFACT_SCHEMA_VERSION: u32 = 4;
+/// 1: P1-A tables; 2: `artifacts.origin` (P1-B); 3: `blobs.unreferenced_at_ms` (P1-C GC grace);
+/// 4: `artifacts.starred`; 5: the library columns, indexes, totals and content search.
+pub const ARTIFACT_SCHEMA_VERSION: u32 = 5;
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -27,15 +28,31 @@ pub const ARTIFACT_MAX_TEXT_BYTES: u64 = MIB;
 /// Most uncompressed bytes a streaming zstd decode of one blob may produce.
 pub const ARTIFACT_MAX_DECODE_BYTES: u64 = 25 * MIB;
 /// Most artifacts one host keeps.
-pub const ARTIFACT_MAX_ARTIFACTS: u64 = 2_000;
+pub const ARTIFACT_MAX_ARTIFACTS: u64 = 100_000;
 /// Versions per artifact that are neither pinned nor held; older ones are pruned.
 pub const ARTIFACT_MAX_ROLLING_VERSIONS: u32 = 50;
 /// Pinned versions per artifact; the next pin is refused.
 pub const ARTIFACT_MAX_PINNED_VERSIONS: u32 = 25;
-/// Logical quota (compressed stored blob bytes, deduplicated, plus reservations): soft warning.
-pub const ARTIFACT_SOFT_STORED_BYTES: u64 = 500 * MIB;
-/// Logical quota hard cap: a write past it is refused.
-pub const ARTIFACT_HARD_STORED_BYTES: u64 = 2 * 1024 * MIB;
+/// Logical quota (compressed stored blob bytes, deduplicated, plus reservations), in GiB, unless a
+/// person sets another one ([crate::HostSettings::artifact_storage_limit_gib]).
+pub const ARTIFACT_DEFAULT_STORAGE_LIMIT_GIB: u32 = 10;
+/// Largest storage limit a person can set, in GiB.
+pub const ARTIFACT_MAX_STORAGE_LIMIT_GIB: u32 = 1024;
+/// The default quota in bytes: a write past it is refused.
+pub const ARTIFACT_HARD_STORED_BYTES: u64 =
+    artifact_limit_bytes(ARTIFACT_DEFAULT_STORAGE_LIMIT_GIB);
+/// The default soft warning.
+pub const ARTIFACT_SOFT_STORED_BYTES: u64 = artifact_soft_limit(ARTIFACT_HARD_STORED_BYTES);
+
+/// A storage limit in bytes.
+pub const fn artifact_limit_bytes(gib: u32) -> u64 {
+    gib as u64 * 1024 * MIB
+}
+
+/// Where the warning for a hard limit starts: 80% of it.
+pub const fn artifact_soft_limit(hard_bytes: u64) -> u64 {
+    hard_bytes / 5 * 4
+}
 /// Free bytes the data volume must keep before a write.
 pub const ARTIFACT_MIN_FREE_DISK_BYTES: u64 = 512 * MIB;
 /// Concurrent writes per host.
@@ -63,6 +80,14 @@ pub const ARTIFACT_KV_MAX_KEYS: u64 = 1_000;
 pub const ARTIFACT_KV_MAX_TOTAL_BYTES: u64 = 10 * MIB;
 /// Most writes (set, delete) per artifact per minute.
 pub const ARTIFACT_KV_MAX_WRITES_PER_MINUTE: u32 = 30;
+
+/// `artifact_query`: default and largest page.
+pub const ARTIFACT_LIBRARY_DEFAULT_LIMIT: u32 = 40;
+pub const ARTIFACT_LIBRARY_MAX_LIMIT: u32 = 60;
+/// Most versions one `artifact_previews` asks for.
+pub const ARTIFACT_PREVIEWS_MAX: usize = 40;
+/// Longest summary of one version, in UTF-8 bytes.
+pub const ARTIFACT_PREVIEW_MAX_BYTES: usize = 2 * 1024;
 
 macro_rules! artifact_id {
     ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
@@ -177,6 +202,67 @@ crate::open_enum! {
     }
 }
 
+crate::open_enum! {
+    /// What an artifact is for. A person's choice wins over an agent's, and an agent's over the rules.
+    pub enum ArtifactPurpose => ArtifactPurposeKnown {
+        Report => "report",
+        Plan => "plan",
+        Design => "design",
+        Guide => "guide",
+        App => "app",
+        Visual => "visual",
+        Code => "code",
+        Other => "other",
+    }
+}
+
+crate::open_enum! {
+    /// Who set the purpose.
+    pub enum ArtifactPurposeSource => ArtifactPurposeSourceKnown {
+        Person => "person",
+        Agent => "agent",
+        Rule => "rule",
+    }
+}
+
+crate::open_enum! {
+    /// What made the artifact: a thread, a bot, or a person outside any thread.
+    pub enum ArtifactSourceKind => ArtifactSourceKindKnown {
+        Thread => "thread",
+        Bot => "bot",
+        Person => "person",
+    }
+}
+
+crate::open_enum! {
+    /// A view of the library. Only `archived` shows archived artifacts.
+    pub enum ArtifactView => ArtifactViewKnown {
+        All => "all",
+        Opened => "opened",
+        Starred => "starred",
+        Archived => "archived",
+    }
+}
+
+crate::open_enum! {
+    /// Where a library search looks.
+    pub enum ArtifactSearchIn => ArtifactSearchInKnown {
+        Title => "title",
+        Content => "content",
+    }
+}
+
+crate::open_enum! {
+    /// The order of a library page. `updated` is the view's own recency, newest first: when an
+    /// artifact was last opened in `opened`, when it was archived in `archived`, and when it last
+    /// changed in the other views. `created` is newest first and `title` goes from A to Z.
+    pub enum ArtifactSort => ArtifactSortKnown {
+        Updated => "updated",
+        Created => "created",
+        Title => "title",
+    }
+}
+
 /// What an artifact may do when it runs. Every capability is off by default; P1-A never turns
 /// one on (the bridges they gate arrive in later phases).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -188,8 +274,7 @@ pub struct ArtifactCapabilities {
     pub storage: bool,
     #[serde(default)]
     pub offline_snapshot: bool,
-    /// A published copy of a pinned version exists (public publishing,
-    /// `docs/design/artifacts-publish.md`); always `false` until that design ships.
+    /// Kept for the wire; always `false`. The live links of an artifact come from `artifact_share`.
     #[serde(default)]
     pub share: bool,
 }
@@ -232,6 +317,29 @@ pub struct ArtifactRecord {
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     #[ts(as = "Option<u32>", optional)]
     pub pinned_count: u32,
+    /// What it is for (`artifact_set_purpose`). A host before the library omits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub purpose: Option<ArtifactPurpose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub purpose_source: Option<ArtifactPurposeSource>,
+    /// What made it; omitted when that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_kind: Option<ArtifactSourceKind>,
+    /// The thread or bot id of `sourceKind`; cleared when that thread is deleted for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_id: Option<String>,
+    /// When it was archived; omitted while it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub archived_at_ms: Option<u64>,
+    /// When a person last opened it (`artifact_mark_opened`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub last_opened_at_ms: Option<u64>,
     #[ts(type = "number")]
     pub created_at_ms: u64,
     #[ts(type = "number")]
@@ -278,6 +386,8 @@ pub struct ArtifactReference {
 pub const ARTIFACT_RENDER_ROUTE: &str = "/api/artifacts/render";
 /// Route prefix of the storage bridge (P1-C): `POST /api/artifacts/storage/{op}`.
 pub const ARTIFACT_STORAGE_ROUTE: &str = "/api/artifacts/storage";
+/// Route prefix of the AI bridge (P3): `POST /api/artifacts/ai/{op}`.
+pub const ARTIFACT_AI_ROUTE: &str = "/api/artifacts/ai";
 /// How long a render URL and its bridge handle live, in milliseconds.
 pub const ARTIFACT_RENDER_TTL_MS: u64 = 60 * 60 * 1000;
 
@@ -312,6 +422,12 @@ pub struct ArtifactRenderCapabilities {
     /// `window.goat.storage` (per-artifact key-value storage through the shell).
     #[serde(default)]
     pub storage: bool,
+    /// `window.goat.ai` (tool-free completions a person allowed, through the shell). Asked for only
+    /// when `host_status.artifactAi` is set, and omitted when false: older hosts and clients refuse
+    /// a field they do not know.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub ai: bool,
 }
 
 /// The answer to `artifact_render_open`: a frame URL for one version and, when a bridge was
@@ -334,7 +450,8 @@ pub struct ArtifactRender {
     pub frame_generation: u64,
     /// The bridges granted (the asked ones the artifact declared).
     pub capabilities: ArtifactRenderCapabilities,
-    /// Bearer credential for `/api/artifacts/storage/{op}`; present only when a bridge was granted.
+    /// Bearer credential for `/api/artifacts/storage/{op}` and `/api/artifacts/ai/{op}`; present only
+    /// when a bridge was granted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub bridge_handle: Option<String>,
@@ -369,6 +486,12 @@ mod tests {
             starred: false,
             version_count: Some(2),
             pinned_count: 0,
+            purpose: None,
+            purpose_source: None,
+            source_kind: None,
+            source_id: None,
+            archived_at_ms: None,
+            last_opened_at_ms: None,
             created_at_ms: 1,
             updated_at_ms: 2,
         };
@@ -411,6 +534,75 @@ pub struct ArtifactListValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub next_cursor: Option<String>,
+}
+
+/// The answer to `artifact_query`: one page of the library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactQueryValue {
+    pub items: Vec<ArtifactRecord>,
+    /// Opaque, at most 32 KiB; it works only with the same filters and sort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_cursor: Option<String>,
+    /// Moves with every change to the store, by one or more. Compare it for equality only.
+    #[ts(type = "number")]
+    pub revision: u64,
+    /// The content index is still being built, so a content search may miss artifacts.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub indexing: bool,
+}
+
+/// How many artifacts one value of a filter shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactFacetCount {
+    pub value: String,
+    #[ts(type = "number")]
+    pub count: u64,
+}
+
+/// The answer to `artifact_facets`. Each list leaves its own filter out, so a person can switch to
+/// another value; `total` applies every filter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactFacetsValue {
+    #[ts(type = "number")]
+    pub total: u64,
+    /// Always the four views, zero counts included.
+    pub by_view: Vec<ArtifactFacetCount>,
+    /// Largest count first; values without artifacts are left out.
+    pub by_kind: Vec<ArtifactFacetCount>,
+    pub by_purpose: Vec<ArtifactFacetCount>,
+    /// The 50 projects with the most artifacts, by project id.
+    pub by_project: Vec<ArtifactFacetCount>,
+    /// As in `ArtifactQueryValue`.
+    #[ts(type = "number")]
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub indexing: bool,
+}
+
+/// The readable beginning of one version, for a list row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactPreview {
+    pub artifact_id: ArtifactId,
+    pub version_id: ArtifactVersionId,
+    /// Plain text without markup or scripts, at most 2 KiB of UTF-8.
+    pub text: String,
+    /// More text follows in the version.
+    pub truncated: bool,
+}
+
+/// The answer to `artifact_previews`, in the asked order. A version that is gone or unreadable is
+/// left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactPreviewsValue {
+    pub previews: Vec<ArtifactPreview>,
 }
 
 /// Artifact metadata and retained versions, newest first.
@@ -466,8 +658,8 @@ pub struct ArtifactSavedValue {
 // ---------------------------------------------------------------------------------------------
 // Artifacts P2-P4 (published snapshots, isolated text completion, owner-device offline
 // snapshots): the records the host cores in `goat2-host-assets` (`artifact_snapshot`,
-// `artifact_ai`) produce. Design: `docs/design/artifacts-p2-p4.md`. None of them is on the UI
-// socket yet, so none is a codegen root.
+// `artifact_ai`) produce. Design: `docs/design/artifacts-p2-p4.md`. A window reads a published
+// snapshot as an `ArtifactShareLink` (artifact_share.rs), so these records are not codegen roots.
 // ---------------------------------------------------------------------------------------------
 
 /// Longest a published snapshot may live before it expires, in milliseconds (90 days).
@@ -526,6 +718,8 @@ crate::open_enum! {
         AiNotDeclared => "ai_not_declared",
         /// The provider cannot prove its text completion runs with no tools.
         ProviderNotIsolated => "provider_not_isolated",
+        /// The artifact's chat holds Google Workspace data the model's account may not receive.
+        GoogleAiTransferBlocked => "google_ai_transfer_blocked",
         /// A guest or offline viewer has no live channel to a model.
         NoLiveChannel => "no_live_channel",
         ProviderFailed => "provider_failed",

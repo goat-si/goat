@@ -17,6 +17,28 @@
       ],
       "type": "string"
     },
+    "AutomaticUpdateWindow": {
+      "description": "Minutes of the day in the machine's own local time. The end is not part of it, and one before\nthe start is on the next day.",
+      "properties": {
+        "endMinute": {
+          "format": "uint16",
+          "maximum": 1439,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startMinute": {
+          "format": "uint16",
+          "maximum": 1439,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "startMinute",
+        "endMinute"
+      ],
+      "type": "object"
+    },
     "CursorNameLabel": {
       "description": "When the bot name badge is shown beside the agent cursor.",
       "oneOf": [
@@ -135,6 +157,13 @@
           "maxItems": 128,
           "type": "array"
         },
+        "artifactStorageLimitGiB": {
+          "description": "How much compressed text this machine's artifacts may use, in GiB (1 to 1024); the search\nindex comes on top. A lower limit refuses new writes and deletes nothing. Left out of the JSON at its default of 10. A person's setting:\nonly the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
+        },
         "autoResumeLimitedThreads": {
           "default": false,
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
@@ -161,6 +190,10 @@
           "default": true,
           "description": "This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;\nv1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates\nitself. An OpenCodex Child follows its Home's switch.",
           "type": "boolean"
+        },
+        "automaticUpdateWindow": {
+          "$ref": "#/$defs/AutomaticUpdateWindow",
+          "description": "The daily time at which automatic updates stop waiting for running threads and stop them\n(#7237). None, the default, always waits. A person's setting."
         },
         "blockedBrowserHosts": {
           "default": [],
@@ -515,7 +548,7 @@
               "type": "null"
             }
           ],
-          "description": "What running sessions do when a person switches their driver's account; absent while not chosen."
+          "description": "What running sessions do when a person switches their driver's account; absent while not chosen, which\nmeans restart ([Self::effective_running_session_switch_policy])."
         },
         "showAgentCursor": {
           "default": true,
@@ -1115,8 +1148,73 @@
           "default": true,
           "description": "Harvest incremental thread completions, failures, and needs-you deltas per project.",
           "type": "boolean"
+        },
+        "watches": {
+          "description": "What to look out for in the listed channels and on the web.",
+          "items": {
+            "$ref": "#/$defs/ProactiveWatchRule"
+          },
+          "maxItems": 20,
+          "type": "array"
         }
       },
+      "type": "object"
+    },
+    "ProactiveWatchRule": {
+      "description": "One rule. With `url` it reads that page or feed, without it the watched Slack and Discord channels.\nRules change only through their own actions; saving settings never touches them.",
+      "properties": {
+        "addedAtMs": {
+          "default": 0,
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "channels": {
+          "description": "Only these watched channels (`slack:<id>`, `discord:<id>`). Empty means all of them.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "expiresAtMs": {
+          "description": "From this time on the rule finds nothing. It stays listed until someone removes it.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "muted": {
+          "default": false,
+          "type": "boolean"
+        },
+        "terms": {
+          "default": [],
+          "description": "Any of these words is a match. Empty only for a web rule: then everything new counts.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "url": {
+          "description": "The https address of a page or feed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
       "type": "object"
     },
     "ProactiveWatchedChannel": {
@@ -1292,7 +1390,7 @@
       "type": "object"
     },
     "RunningSessionSwitchPolicy": {
-      "description": "What happens to running sessions of a driver when a person switches its account.",
+      "description": "What happens to a driver's running and limit-stopped threads when a person switches its default account.",
       "oneOf": [
         {
           "const": "ask",
@@ -1301,12 +1399,12 @@
         },
         {
           "const": "restart",
-          "description": "Restart running sessions on the new account.",
+          "description": "Move them to the new account, where they go on. What an unset policy means.",
           "type": "string"
         },
         {
           "const": "keep",
-          "description": "Keep running sessions on the account they started with.",
+          "description": "Keep them on the account they started with.",
           "type": "string"
         }
       ]
@@ -1394,6 +1492,26 @@
           "format": "uint32",
           "maximum": 3650,
           "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeBuildOutputBudgetGib": {
+          "description": "GiB of such output idle worktrees may hold before the oldest goes sooner; null: no limit.\nAbsent on the wire while it has its default.",
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeBuildOutputHours": {
+          "description": "Hours a worktree is idle before the debug output a build tool made in it goes (never under 2;\nthe worktree and its files stay); null turns that cleanup off.\nAbsent on the wire while it has its default.",
+          "format": "uint32",
+          "maximum": 8760,
+          "minimum": 2,
           "type": [
             "integer",
             "null"

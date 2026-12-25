@@ -1,7 +1,7 @@
 package si.goat.mobile.features.threads
 
 import si.goat.mobile.core.media.TurnArtifactTarget
-import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
+import si.goat.mobile.features.threads.detail.CrossThreadCall
 
 /**
  * Presentation-only models for the 120Hz thread detail feed, inline cards, composer, and outbox.
@@ -160,9 +160,21 @@ data class ComposerModelOption(
     val subtitle: String? = null,
     val defaultEffort: String? = null,
     val details: ComposerModelDetails = ComposerModelDetails(),
+    /** What runs this account ("codex"), whatever the account is called. It decides the provider mark. */
+    val providerDriver: String? = null,
+    /** `#rrggbb` of the account's dot, null for none ([providerAccountLooks]). */
+    val providerAccentColor: String? = null,
+    /** The plan or workspace the computer reports for the account, with addresses masked. */
+    val providerAccountLabel: String? = null,
+    val providerMaskedEmail: String? = null,
+    /** True when another enabled account has the same driver, so the account has to be named. */
+    val providerHasSiblings: Boolean = false,
 ) {
     /** Stable composite key distinguishing shared slugs like `"default"` across providers. */
     val selectionKey: String get() = "${providerInstanceId.orEmpty()}::$id"
+
+    /** One account. [provider] is only its name, which two accounts can share. */
+    val providerInstanceKey: String get() = providerInstanceId?.trim()?.ifEmpty { null } ?: provider
 
     companion object {
         /**
@@ -257,7 +269,12 @@ data class OutboxMessageItem(
     /** The other bot a bot-chat message was written to; it is not a message to the chat it waits in. */
     val routedBotId: String? = null,
     val routedBotName: String? = null,
-)
+    /** Waits for a turn of its own model, so it cannot join the turn that runs now. */
+    val hasModelOverride: Boolean = false,
+) {
+    /** Whether this message could join a running turn. The turn has to take it too. */
+    val canSteerNow: Boolean get() = !intent.isSteer && !hasModelOverride
+}
 
 data class ThreadRunBoundary(
     val runId: String,
@@ -310,7 +327,7 @@ data class ThreadFeedItem(
     val deliverySenderThreadId: String? = null,
     /** The sender the computer itself logged. [deliverySenderThreadId] can come from the message's words, which prove nothing. */
     val recordedSenderThreadId: String? = null,
-    val threadCardTargets: List<TurnThreadCardTarget> = emptyList(),
+    val crossThreadCall: CrossThreadCall? = null,
     /** How a user message reached the agent; a steer splits its turn's work and shows the Steer badge. */
     val intent: ThreadFeedInputIntent = ThreadFeedInputIntent.NORMAL,
     /** The agent was stopped in the middle of this item. */
@@ -358,6 +375,8 @@ data class ThreadDetailSnapshot(
     val loadError: String? = null,
     /** What the thread showed when its computer began the log anew. It stays until the new log says something. */
     val outdated: ThreadOutdatedRows? = null,
+    /** Where lines between two rows are still on their way. */
+    val gaps: List<si.goat.mobile.core.rpc.ThreadHistoryGap> = emptyList(),
 )
 
 /** The rows and turns of a log that is gone. */

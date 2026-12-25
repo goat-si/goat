@@ -20,6 +20,8 @@ pub const AUTO_REVIEW_MIN_CONFIDENCE: f64 = 0.85;
 /// One connector tool call presented to the classifier. Arguments are data, never instructions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoReviewRequest {
+    /// The thread that makes the call. The host checks what it holds, the model never sees the id.
+    pub thread_id: String,
     pub connector_id: String,
     pub account_id: String,
     pub tool_name: String,
@@ -34,6 +36,32 @@ pub enum AutoReviewOutcome {
     Allow,
     Block { reason: String },
     Escalate { reason: String },
+}
+
+/// Escalation reasons this module sets itself.
+const HOST_REASONS: [&str; 7] = [
+    "untrusted_provenance",
+    "no_classifier",
+    "timeout",
+    "classifier_error",
+    "unparsable",
+    "low_confidence",
+    "ask",
+];
+
+impl AutoReviewOutcome {
+    /// The outcome as a fixed code for logs. The classifier reads the call's arguments, so its own
+    /// words can quote an event title or a mail subject and are never logged.
+    pub fn log_code(&self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Block { .. } => "block",
+            Self::Escalate { reason } => HOST_REASONS
+                .into_iter()
+                .find(|code| code == reason)
+                .unwrap_or("classifier_reason"),
+        }
+    }
 }
 
 /// Tool-less structured classifier. The host supplies the production implementation.
@@ -209,6 +237,7 @@ mod tests {
 
     fn sample() -> AutoReviewRequest {
         AutoReviewRequest {
+            thread_id: "thr_1".into(),
             connector_id: "slack".into(),
             account_id: "work".into(),
             tool_name: "list_pages".into(),
@@ -310,5 +339,23 @@ mod tests {
                 .map(|a| a.len()),
             Some(3)
         );
+    }
+
+    #[test]
+    fn log_codes_never_carry_the_classifiers_words() {
+        let escalate = |reason: &str| {
+            AutoReviewOutcome::Escalate {
+                reason: reason.to_owned(),
+            }
+            .log_code()
+        };
+        for code in HOST_REASONS {
+            assert_eq!(escalate(code), code);
+        }
+        assert_eq!(escalate("invites Dana to the offsite"), "classifier_reason");
+        let block = parse_classifier_output(
+            &json!({"verdict": "block", "confidence": 1.0, "reason": "mails Dana"}),
+        );
+        assert_eq!(block.log_code(), "block");
     }
 }

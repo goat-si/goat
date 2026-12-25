@@ -28,7 +28,6 @@
   "appConnections.app.custom": "Una app añadida en este equipo",
   "appConnections.app.discord": "Habla con tus bots desde Discord",
   "appConnections.app.figma": "Consulta diseños, componentes y comentarios",
-  "appConnections.app.github": "Consulta código, incidencias y pull requests",
   "appConnections.app.gmail": "Lee tu correo y prepara respuestas",
   "appConnections.app.googleCalendar": "Consulta tu agenda y añade eventos",
   "appConnections.app.googleDocs": "Lee y edita tus documentos",

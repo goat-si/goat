@@ -22,7 +22,9 @@ pub mod grok_realtime;
 pub mod http;
 pub mod modular_stt;
 pub mod modular_tts;
+mod page_text;
 mod playout;
+mod sdp;
 pub mod turn_gate;
 pub mod v2;
 pub mod ws;
@@ -48,6 +50,7 @@ use goat2_engine_codex::realtime::{
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 pub use self::http::{MAX_LIVE_CONTROL_BODY_BYTES, map_live_error};
+pub(crate) use self::page_text::live_targets;
 pub use self::ws::run_live_ws_with_cancel;
 
 use crate::speech::{AudioCaptureKind, AudioCaptureLock, AudioLockOwner, SpeechService};
@@ -242,6 +245,10 @@ pub enum LiveVoiceError {
     NotFound,
     #[error("consumer OAuth token proxying is forbidden: {0}")]
     AuthForbidden(String),
+    #[error(
+        "A chat here holds Google Workspace data that this voice provider may not receive. Allow it in Settings > Connectors, or use another voice provider."
+    )]
+    TransferBlocked,
     #[error("transport unavailable: {0}")]
     Unavailable(String),
     #[error("upstream live voice error: {0}")]
@@ -396,6 +403,7 @@ pub struct LiveVoiceManager {
     data_dir: PathBuf,
     sessions: Arc<Mutex<HashMap<String, Arc<LiveVoiceSession>>>>,
     attach_timeout: Mutex<Duration>,
+    detach: Mutex<v2::DetachPolicy>,
     slots: Arc<tokio::sync::Semaphore>,
     v2: v2::Registry,
     codex_starter: RwLock<Arc<dyn CodexRealtimeStarter>>,
@@ -414,6 +422,7 @@ impl LiveVoiceManager {
             )),
             v2: v2::Registry::default(),
             attach_timeout: Mutex::new(LIVE_VOICE_ATTACH_TIMEOUT),
+            detach: Mutex::new(v2::DetachPolicy::default()),
             codex_starter: RwLock::new(Arc::new(DefaultCodexRealtimeStarter)),
             byok_broker: RwLock::new(Arc::new(broker)),
         }
@@ -433,6 +442,11 @@ impl LiveVoiceManager {
             .attach_timeout
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = timeout;
+    }
+
+    /// Shortens the time a Live v2 call waits for its socket to return (tests only need milliseconds).
+    pub fn set_detach_policy(&self, policy: v2::DetachPolicy) {
+        *self.detach.lock().unwrap_or_else(|p| p.into_inner()) = policy;
     }
 
     /// Replaces the BYOK broker (used by tests to inject deterministic mock handshakes).
@@ -617,6 +631,7 @@ impl LiveVoiceManager {
             .collect();
         let mut codex_bridge: Option<CodexRealtimeBridge> = None;
         let mut codex_events: Option<mpsc::Receiver<RealtimeNotification>> = None;
+        let mut page_call = None;
 
         let auth_policy = match req.transport {
             LiveVoiceTransportKind::CodexWebrtcV3Byos => {
@@ -629,6 +644,8 @@ impl LiveVoiceManager {
                             "codex_webrtc_v3_byos requires a non-empty sdpOffer".into(),
                         )
                     })?;
+                sdp::verify_dtls_fingerprint(&sdp_offer)
+                    .map_err(|err| LiveVoiceError::InvalidRequest(err.to_string()))?;
                 let starter = self
                     .codex_starter
                     .read()
@@ -636,12 +653,15 @@ impl LiveVoiceManager {
                     .clone();
                 let mut remaining_bytes = MAX_INITIAL_ITEMS_TOTAL_BYTES;
                 let mut initial_items = Vec::new();
-                for item in req
-                    .initial_items
-                    .unwrap_or_default()
-                    .into_iter()
-                    .take(MAX_INITIAL_ITEMS_COUNT)
+                let quoted = req.initial_items.unwrap_or_default();
+                let quoted = if speech
+                    .may_send_page_context(req.thread_id.as_deref(), req.bot_id.as_deref())
                 {
+                    quoted
+                } else {
+                    Vec::new()
+                };
+                for item in quoted.into_iter().take(MAX_INITIAL_ITEMS_COUNT) {
                     if remaining_bytes == 0 {
                         break;
                     }
@@ -672,6 +692,8 @@ impl LiveVoiceManager {
                         CodexRealtimeError::Spawn(msg) => LiveVoiceError::Unavailable(msg),
                         other => LiveVoiceError::Upstream(other.to_string()),
                     })?;
+                sdp::verify_dtls_fingerprint(&started.sdp_answer)
+                    .map_err(|err| LiveVoiceError::Upstream(err.to_string()))?;
                 sdp_answer = Some(started.sdp_answer);
                 realtime_session_id = started.realtime_session_id;
                 if !started.voices.is_empty() {
@@ -683,6 +705,11 @@ impl LiveVoiceManager {
             }
             LiveVoiceTransportKind::ByokRealtime => {
                 let provider = req.byok_provider.unwrap_or(LiveVoiceByokProvider::Openai);
+                if let Some(offer) = &req.sdp_offer {
+                    sdp::verify_dtls_fingerprint(offer)
+                        .map_err(|err| LiveVoiceError::InvalidRequest(err.to_string()))?;
+                }
+                page_call = speech.admit_page_call()?;
                 let broker = self
                     .byok_broker
                     .read()
@@ -714,6 +741,8 @@ impl LiveVoiceManager {
                 let LiveVoiceByokHandshake::WebrtcSdp {
                     sdp_answer: ref answer,
                 } = handshake;
+                sdp::verify_dtls_fingerprint(answer)
+                    .map_err(|err| LiveVoiceError::Upstream(err.to_string()))?;
                 sdp_answer = Some(answer.clone());
                 byok_handshake = Some(handshake);
                 LiveVoiceAuthPolicy::ExplicitApiKeyOnly
@@ -856,6 +885,18 @@ impl LiveVoiceManager {
             return Err(LiveVoiceError::ShuttingDown);
         }
         self.spawn_attach_reaper(&session);
+        let linked_chats_allowed = match req.transport {
+            // The host checks each text the page writes for Codex again.
+            LiveVoiceTransportKind::CodexWebrtcV3Byos => {
+                (speech.live_action_port()).is_some_and(|port| port.may_quote_linked_chats("codex"))
+            }
+            _ => page_call
+                .as_ref()
+                .is_some_and(page_text::PageCall::linked_chats_allowed),
+        };
+        if let Some(call) = page_call {
+            self.end_when_refused(call, &session);
+        }
 
         Ok(LiveVoiceSessionStartResponse {
             session_id,
@@ -869,6 +910,7 @@ impl LiveVoiceManager {
             voices,
             auth_policy,
             consumer_oauth_proxying_allowed: CONSUMER_OAUTH_PROXYING_ALLOWED,
+            linked_chats_allowed,
         })
     }
 

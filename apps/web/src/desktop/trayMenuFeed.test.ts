@@ -705,6 +705,70 @@ describe('tray Needs you count (N-0)', () => {
     stop();
   });
 
+  it('keeps the Stop row while a running local thread is watched by nobody', () => {
+    vi.useFakeTimers();
+    let wakeCards = () => {};
+    let wakeClient = () => {};
+    let cards: Record<string, ThreadCard> = {};
+    let threads: Record<string, ThreadView> = {};
+    let emergencyStopped = false;
+    let catchesUp = true;
+    for (let i = 10; i < 18; i++) cards['t' + i] = card('t' + i, { activeRunId: 'r', status: 'running', updatedAt: '2026-12-01T12:00:' + i + 'Z' });
+    const live = (id: string, subId: string | null) => ({ ...viewWithRunning(id, {}), subId, caughtUp: true }) as ThreadView;
+    const client = {
+      getSnapshot: () => ({ connection: 'open', computerUseState: { emergencyStopped }, state: { cardsCaughtUp: true, cards, bots: {}, threads } }),
+      watchCards: (fn: () => void) => { wakeCards = fn; return () => {}; },
+      subscribe: (fn: () => void) => { wakeClient = fn; return () => {}; },
+      watchThread: (id: string) => { threads = { ...threads, [id]: { ...live(id, 's-' + id), caughtUp: catchesUp } }; return () => { threads = { ...threads, [id]: live(id, null) }; }; },
+    } as unknown as HostClient;
+    const ui = { set: vi.fn(), get: () => ({ pinned: [], railBots: [] }), subscribe: () => () => {} } as unknown as UiStore;
+    const setTrayMenu = vi.fn();
+    const bridge = { platform: 'darwin', setTrayMenu, onTrayAction: () => () => {} } as unknown as Goat2DesktopBridge;
+    vi.stubGlobal('window', { goat2Desktop: bridge });
+    const stop = startTrayMenuFeed(client, ui, bridge);
+    const shown = () => setTrayMenu.mock.calls.at(-1)?.[0].computerUse;
+    const settle = () => vi.advanceTimersByTime(3000);
+    settle();
+    // Eight run and all are watched: ordinary work shows no row.
+    expect(shown()).toBeUndefined();
+    cards = { ...cards, old: card('old', { activeRunId: 'r', status: 'running', updatedAt: '2026-12-01T11:00:00Z' }) };
+    wakeCards();
+    settle();
+    expect(shown()).toEqual({ threadCount: 1 });
+    // Its own timeline opens, then closes and leaves the view behind.
+    threads = { ...threads, old: live('old', 'timeline') };
+    wakeClient();
+    settle();
+    expect(shown()).toBeUndefined();
+    threads = { ...threads, old: live('old', null) };
+    wakeClient();
+    settle();
+    expect(shown()).toEqual({ threadCount: 1 });
+    emergencyStopped = true;
+    wakeClient();
+    settle();
+    expect(shown()).toBeUndefined();
+    emergencyStopped = false;
+    // Another run ends and gives its watch to this one, which has reported nothing yet: the row stays until it catches up.
+    catchesUp = false;
+    cards = { ...cards, t10: card('t10', { status: 'idle' }) };
+    wakeCards();
+    settle();
+    expect(threads.old).toMatchObject({ subId: 's-old', caughtUp: false });
+    expect(shown()).toEqual({ threadCount: 1 });
+    threads = { ...threads, old: live('old', 's-old') };
+    wakeClient();
+    settle();
+    expect(shown()).toBeUndefined();
+    // A remote thread is never this machine's to stop.
+    cards = { ...cards, t10: card('t10', { activeRunId: 'r', status: 'running' }) };
+    cards = { ...cards, old: { ...cards.old!, machine: { nodeId: 'peer', name: 'Peer' } } as ThreadCard };
+    wakeCards();
+    settle();
+    expect(shown()).toBeUndefined();
+    stop();
+  });
+
   it('never enumerates the cards for streamed text', () => {
     vi.useFakeTimers();
     let wakeClient = () => {};

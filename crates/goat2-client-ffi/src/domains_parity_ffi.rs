@@ -6,7 +6,9 @@
 //! Registered via `pub mod` in `lib.rs` (UniFFI exports items directly without root glob re-exports).
 
 pub mod artifacts;
+mod bot_roster;
 pub mod bot_session;
+mod cloud_agents;
 mod connectors;
 mod conversation_find;
 mod git_write;

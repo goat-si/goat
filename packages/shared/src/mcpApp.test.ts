@@ -22,6 +22,12 @@ describe("mcpAppContentSecurityPolicy", () => {
     expect(policy).not.toContain("'self'");
   });
 
+  it("says webrtc 'block' only while the app declares no network domain", () => {
+    expect(mcpAppContentSecurityPolicy(undefined)).toContain("; webrtc 'block'");
+    expect(mcpAppContentSecurityPolicy({ connectDomains: [] })).toContain("; webrtc 'block'");
+    expect(mcpAppContentSecurityPolicy({ connectDomains: ["https://api.weather.test"] })).not.toContain("webrtc");
+  });
+
   it("allows exactly the declared origins", () => {
     const policy = mcpAppContentSecurityPolicy({
       connectDomains: ["https://api.weather.test"],

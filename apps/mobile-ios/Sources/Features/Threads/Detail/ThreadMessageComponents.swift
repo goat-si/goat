@@ -88,13 +88,15 @@ public struct StreamingMessageTailView: View {
                 ? streamingTail.isInsideOpenFence
                 : ThreadRichFenceRoute.endsInsideOpenFence(sanitized)
             if !sanitized.isEmpty {
-                ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
+                let shown = isStreaming ? blocks.holdingBackMarks(in: sanitized) : blocks
+                ThreadMarkdownRendererView(blocks: shown, trailingFenceOpen: isStreaming && open)
+                    .environment(\.threadMarkdownIsTransient, isStreaming)
             }
         }
     }
 }
 
-/// Actions exposed by the long-press `.contextMenu` on normal thread message bubbles (W5-P1-6).
+/// Actions in the ellipsis menu under a thread message (W5-P1-6). A long press on the words selects them.
 public enum ThreadMessageContextAction: String, Sendable, Equatable, Hashable, CaseIterable {
     case copy
     case selectText
@@ -112,7 +114,7 @@ public enum ThreadMessageContextAction: String, Sendable, Equatable, Hashable, C
     case cancelQueued
 }
 
-/// Pure policy resolving which long-press actions apply to a thread message bubble.
+/// Pure policy resolving which menu actions apply to a thread message.
 public enum ThreadMessageContextMenuSpec {
     public static func actions(
         role: ThreadMessageRole,
@@ -178,7 +180,7 @@ public struct ThreadMessageCardView: View, Equatable {
     @Environment(\.threadMessageMoveQueuedDownAction) private var moveQueuedDownAction
     @Environment(\.threadMessageBranchHost) private var branchHost
     @State private var selectedTextForSheet: String?
-    @State private var isReadingFromContextMenu = false
+    @State private var isReadingFromMenu = false
     public let message: ThreadMessageItem
     public let streamingTail: ThreadStreamingTailStore?
     @Binding public var askDraftText: String
@@ -196,6 +198,8 @@ public struct ThreadMessageCardView: View, Equatable {
     public let onToggleFoldedRow: (() -> Void)?
     /// Optional scheduled task title override; nil falls back to `RustSettingsSuiteStore` cache and 1st prompt line.
     public let scheduledTaskTitle: String?
+    /// The bot that wrote an agent's message, when the host recorded it.
+    let senderBot: CrossThreadBot?
     private let hasRetryQueued: Bool
     private let hasToggleFoldedRow: Bool
 
@@ -212,6 +216,7 @@ public struct ThreadMessageCardView: View, Equatable {
             && lhs.isFoldedRowExpanded == rhs.isFoldedRowExpanded
             && lhs.hasToggleFoldedRow == rhs.hasToggleFoldedRow
             && lhs.scheduledTaskTitle == rhs.scheduledTaskTitle
+            && lhs.senderBot == rhs.senderBot
     }
 
     public init(
@@ -226,7 +231,8 @@ public struct ThreadMessageCardView: View, Equatable {
         onRetryQueued: ((String) -> Void)? = nil,
         isFoldedRowExpanded: Bool = false,
         onToggleFoldedRow: (() -> Void)? = nil,
-        scheduledTaskTitle: String? = nil
+        scheduledTaskTitle: String? = nil,
+        senderBot: CrossThreadBot? = nil
     ) {
         self.message = message
         self.streamingTail = streamingTail
@@ -240,6 +246,7 @@ public struct ThreadMessageCardView: View, Equatable {
         self.isFoldedRowExpanded = isFoldedRowExpanded
         self.onToggleFoldedRow = onToggleFoldedRow
         self.scheduledTaskTitle = scheduledTaskTitle
+        self.senderBot = senderBot
         self.hasRetryQueued = (onRetryQueued != nil)
         self.hasToggleFoldedRow = (onToggleFoldedRow != nil)
     }
@@ -270,7 +277,8 @@ public struct ThreadMessageCardView: View, Equatable {
         switch ThreadMessageClassificationCache.shared.classify(
             message: message,
             locale: effectiveLocale,
-            taskTitle: resolvedScheduledTaskTitle
+            taskTitle: resolvedScheduledTaskTitle,
+            senderBot: senderBot
         ) {
         case .remoteReports(let remoteReports):
             ThreadRemoteReportsCardView(parsed: remoteReports)
@@ -319,6 +327,7 @@ public struct ThreadMessageCardView: View, Equatable {
             ) {
                 VStack(alignment: .leading, spacing: 0) {
                     messageBodyContent(displayBody: displayBody, isMutedProse: false, insideBorderedSurface: true)
+                        .environment(\.messageSelectionQuote, selectionQuote(of: messageText))
                     SentSecretChipsView(message: message)
                 }
                     .threadMessageAttachments(
@@ -336,15 +345,12 @@ public struct ThreadMessageCardView: View, Equatable {
                             style: .continuous
                         )
                     )
-                    .contextMenu {
-                        messageContextMenuItems(role: .user, actionText: messageText)
-                    }
-                    .accessibilityAction(named: "Copy") {
+                    .accessibilityAction(named: Text(localized("Copy"))) {
                         copyMessageText(messageText)
                     }
-                    .accessibilityAction(named: "Select text") {
+                    .accessibilityAction(named: Text(localized("Select text"))) {
                         let trimmed = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty { selectedTextForSheet = messageText }
+                        if !trimmed.isEmpty { selectedTextForSheet = InlineMarkScanner.strip(messageText) }
                     }
             }
             .sheet(isPresented: Binding(get: { selectedTextForSheet != nil }, set: { if !$0 { selectedTextForSheet = nil } })) {
@@ -360,6 +366,7 @@ public struct ThreadMessageCardView: View, Equatable {
                 )
                 ThreadMessageForkButton(message: message)
                 ThreadMessageEditButton(messageID: message.id, text: message.body)
+                moreMenu(role: .user, actionText: messageText)
             }
             ThreadMessageBranchSwitcher(messageID: message.id)
             if case .queued(let entry) = message.localTime {
@@ -369,34 +376,32 @@ public struct ThreadMessageCardView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
+    private static var partSpacing: CGFloat { 10 }
+
     private func flatCanvasBody(sanitizedBody: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Self.partSpacing) {
             messageBodyContent(
                 displayBody: sanitizedBody,
                 isMutedProse: message.role == .system,
                 insideBorderedSurface: false
             )
+            .environment(\.messageSelectionQuote, message.isStreaming ? nil : selectionQuote(of: sanitizedBody))
             .threadMessageAttachments(
                 message.attachments,
                 threadRef: activeThreadRef,
                 inlineAttachmentIDs: message.inlineAttachmentIDs
             )
-            .contextMenu {
-                if !message.isStreaming {
-                    messageContextMenuItems(role: message.role, actionText: sanitizedBody)
-                }
-            }
-            .accessibilityAction(named: "Copy") {
+            .accessibilityAction(named: Text(localized("Copy"))) {
                 if !message.isStreaming { copyMessageText(sanitizedBody) }
             }
-            .accessibilityAction(named: "Select text") {
+            .accessibilityAction(named: Text(localized("Select text"))) {
                 let trimmed = sanitizedBody.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !message.isStreaming, !trimmed.isEmpty { selectedTextForSheet = sanitizedBody }
+                if !message.isStreaming, !trimmed.isEmpty { selectedTextForSheet = InlineMarkScanner.strip(sanitizedBody) }
             }
             .sheet(isPresented: Binding(get: { selectedTextForSheet != nil }, set: { if !$0 { selectedTextForSheet = nil } })) {
                 GoatBotSelectTextSheet(text: selectedTextForSheet ?? "") { selectedTextForSheet = nil }
             }
-            .threadResponseReader(isPresented: $isReadingFromContextMenu, text: sanitizedBody)
+            .threadResponseReader(isPresented: $isReadingFromMenu, text: sanitizedBody)
 
             ThreadReadAloudStatus(messageID: message.id)
 
@@ -409,53 +414,92 @@ public struct ThreadMessageCardView: View, Equatable {
                     alignment: .leading,
                     copyText: sanitizedBody,
                     timestampLabel: ThreadMessageTimestamp.label(for: message),
-                    readText: canReadResponse ? sanitizedBody : nil
+                    readText: canReadResponse ? sanitizedBody : nil,
+                    more: menuActions(role: message.role, actionText: sanitizedBody).isEmpty
+                        ? nil : AnyView(moreMenu(role: message.role, actionText: sanitizedBody))
                 )
+            } else if !message.isStreaming {
+                // A reply in the middle of a turn and a system message have no other footer.
+                moreMenu(role: message.role, actionText: sanitizedBody, isBelowWords: true)
+                    .padding(.top, -Self.partSpacing)
             }
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder
-    private func messageContextMenuItems(role: ThreadMessageRole, actionText: String) -> some View {
-        let editRunID = role == .user && branchHost?.canUseBranchControls == true
-            ? branchHost?.branchEditRunID(forMessageID: message.id) : nil
-        let actions = ThreadMessageContextMenuSpec.actions(
+    private func localized(_ english: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(english, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
+
+    private var canQuote: Bool { branchHost != nil && editQueuedAction == nil && cancelQueuedAction == nil }
+
+    private var quoteTitle: String {
+        GoatBotBubbleAction.quoteReply.title(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
+
+    /// Quote reply in the edit menu of selected words, where the message's own menu has it too.
+    private func selectionQuote(of text: String) -> MessageSelectionQuote? {
+        guard canQuote, let branchHost, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return MessageSelectionQuote(
+            title: quoteTitle, message: InlineMarkScanner.strip(text), chat: ObjectIdentifier(branchHost)
+        ) { [weak branchHost, haptics] words, limit in
+            haptics?.selectionTick()
+            branchHost?.quoteReply(words, limit: limit)
+        }
+    }
+
+    private func menuEditRunID(_ role: ThreadMessageRole) -> String? {
+        role == .user && branchHost?.canUseBranchControls == true ? branchHost?.branchEditRunID(forMessageID: message.id) : nil
+    }
+
+    private func menuActions(role: ThreadMessageRole, actionText: String) -> [ThreadMessageContextAction] {
+        ThreadMessageContextMenuSpec.actions(
             role: role,
             text: actionText,
             hasFork: forkAction != nil,
             canRead: canReadResponse,
-            canQuote: branchHost != nil && editQueuedAction == nil && cancelQueuedAction == nil,
+            canQuote: canQuote,
             canReadAloud: true,
-            hasEditMessage: editRunID != nil,
+            hasEditMessage: menuEditRunID(role) != nil,
             hasEditQueued: editQueuedAction != nil,
             hasPromoteQueued: promoteQueuedAction != nil,
             hasMoveQueuedUp: moveQueuedUpAction != nil,
             hasMoveQueuedDown: moveQueuedDownAction != nil,
             hasCancelQueued: cancelQueuedAction != nil
         )
+    }
+
+    @ViewBuilder
+    private func moreMenu(role: ThreadMessageRole, actionText: String, isBelowWords: Bool = false) -> some View {
+        let actions = menuActions(role: role, actionText: actionText)
+        if !actions.isEmpty {
+            MessageMoreMenu(isBelowWords: isBelowWords) { menuItems(actions, role: role, actionText: actionText) }
+        }
+    }
+
+    @ViewBuilder
+    private func menuItems(_ actions: [ThreadMessageContextAction], role: ThreadMessageRole, actionText source: String) -> some View {
+        let actionText = InlineMarkScanner.strip(source)
+        let editRunID = menuEditRunID(role)
         ForEach(actions, id: \.self) { action in
             switch action {
             case .copy:
-                Button("Copy", systemImage: "doc.on.doc") { copyMessageText(actionText) }
+                Button(localized("Copy"), systemImage: "doc.on.doc") { copyMessageText(actionText) }
             case .selectText:
-                Button("Select text", systemImage: "character.cursor.ibeam") { selectedTextForSheet = actionText }
+                Button(localized("Select text"), systemImage: "character.cursor.ibeam") { selectedTextForSheet = actionText }
             case .share:
-                ShareLink("Share", item: actionText)
+                ShareLink(localized("Share"), item: actionText)
             case .quoteReply:
-                Button(
-                    GoatBotBubbleAction.quoteReply.title(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
-                    systemImage: "quote.bubble"
-                ) {
+                Button(quoteTitle, systemImage: "quote.bubble") {
                     haptics?.selectionTick()
                     branchHost?.quoteReply(actionText)
                 }
             case .readAloud:
                 ThreadReadAloudMenuButton(messageID: message.id, threadID: branchHost?.threadID, text: actionText)
             case .copyPromptLink:
-                if let link = ThreadPromptLink.link(forMessage: actionText) {
-                    Button("Copy prompt link", systemImage: "link") { copyMessageText(link) }
+                if let link = ThreadPromptLink.link(forMessage: source) {
+                    Button(localized("Copy prompt link"), systemImage: "link") { copyMessageText(link) }
                 }
             case .editMessage:
                 if let editRunID {
@@ -466,45 +510,45 @@ public struct ThreadMessageCardView: View, Equatable {
                 }
             case .fork:
                 if let forkAction {
-                    Button("Fork from this response", systemImage: "arrow.triangle.branch") {
+                    Button(localized("Fork from this response"), systemImage: "arrow.triangle.branch") {
                         haptics?.selectionTick()
                         forkAction()
                     }
                     .disabled(isForkBusy)
                 }
             case .read:
-                Button("Read", systemImage: "book") { isReadingFromContextMenu = true }
+                Button(localized("Read"), systemImage: "book") { isReadingFromMenu = true }
             case .editQueued:
                 if let editQueuedAction {
-                    Button("Edit pending message", systemImage: "pencil") {
+                    Button(localized("Edit pending message"), systemImage: "pencil") {
                         haptics?.selectionTick()
                         editQueuedAction()
                     }
                 }
             case .promoteQueued:
                 if let promoteQueuedAction {
-                    Button("Steer now", systemImage: "arrow.turn.left.up") {
+                    Button(localized("Steer now"), systemImage: "arrow.turn.left.up") {
                         haptics?.selectionTick()
                         promoteQueuedAction()
                     }
                 }
             case .moveQueuedUp:
                 if let moveQueuedUpAction {
-                    Button("Move up", systemImage: "chevron.up") {
+                    Button(localized("Move up"), systemImage: "chevron.up") {
                         haptics?.selectionTick()
                         moveQueuedUpAction()
                     }
                 }
             case .moveQueuedDown:
                 if let moveQueuedDownAction {
-                    Button("Move down", systemImage: "chevron.down") {
+                    Button(localized("Move down"), systemImage: "chevron.down") {
                         haptics?.selectionTick()
                         moveQueuedDownAction()
                     }
                 }
             case .cancelQueued:
                 if let cancelQueuedAction {
-                    Button("Cancel queued message", systemImage: "trash", role: .destructive) {
+                    Button(localized("Cancel queued message"), systemImage: "trash", role: .destructive) {
                         haptics?.selectionTick()
                         cancelQueuedAction()
                     }
@@ -540,7 +584,7 @@ public struct ThreadMessageCardView: View, Equatable {
                     isStreaming: message.isStreaming
                 )
             } else if message.isStreaming, message.role == .assistant {
-                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(displayBody),
+                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(InlineMarkScanner.live(displayBody)),
                                            trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(displayBody))
             } else if !displayBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ThreadMarkdownRendererView(

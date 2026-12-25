@@ -29,12 +29,15 @@ import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.settings.findComponentActivity
 import si.goat.mobile.features.threads.detail.CrossThreadBot
+import si.goat.mobile.navigation.BotChatTarget
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
 
@@ -68,6 +71,7 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
         }
         val viewModel = rememberGoatBotViewModel(coreClient, bot.botId, bot.rosterEnvironmentId)
         val snapshot = viewModel.uiState.collectAsStateWithLifecycle().value.snapshot
+        GoatBotOpenRequestEffect(navigator, bot, viewModel, snapshot)
         val environmentId = snapshot?.environmentId
         val liveVoiceEntry = rememberGoatBotLiveVoiceEntry(
             coreClient = coreClient,
@@ -140,10 +144,17 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
     }
 }
 
-/** Opens a bot's own chat over the screen that names it, so Back returns there. Null when this app has no bot chat. */
+/** Opens a bot's own chat, or its conversation elsewhere, over the screen that names it, so Back returns there. Null when this app has no bot chat. */
 internal fun botChatOpener(navigator: GoatNavigator): ((CrossThreadBot) -> Unit)? =
     if (navigator.canOpen(GoatRouteName.GoatBot)) {
-        { bot -> navigator.push(GoatRoute.GoatBot(bot.botId, bot.environmentId)) }
+        { bot ->
+            val thread = bot.chatThreadId?.takeIf { !bot.opensInBotChat }
+            if (thread != null && bot.environmentId != null) {
+                navigator.push(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(bot.environmentId, thread))))
+            } else {
+                navigator.openBotChat(BotChatTarget(bot.botId, bot.environmentId, bot.chatThreadId, bot.entry.isMain))
+            }
+        }
     } else {
         null
     }
@@ -287,6 +298,7 @@ class GoatBotViewModelHolder : ViewModel() {
                     service = coreClient.goatBotFull(botId, rosterEnvironmentId),
                     biometricAuthorizer = delegatingAuthorizer,
                     queueCalls = goatBotQueueCalls(coreClient),
+                    draftStore = GoatBotDrafts.storeFor(coreClient),
                 ) as T
         }
         return ViewModelProvider(store, factory)[GoatBotFullViewModel::class.java]

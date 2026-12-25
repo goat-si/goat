@@ -4,6 +4,7 @@ import type { ScopedThreadRef } from "@goat2/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useOptionalHostClient } from "../host/HostProvider";
 import type { HostClient } from "../host/client.ts";
 import { findThreadCard } from "../host/threadIdentity.ts";
@@ -32,7 +33,7 @@ export function useRemoteBrowserThread(threadRef: ScopedThreadRef): RemoteBrowse
   const client = useOptionalHostClient();
   const panelThread = threadRef.environmentId === GOAT2_ENVIRONMENT_ID ? threadRef.threadId : null;
   const card = useSyncExternalStore(
-    client && panelThread ? client.subscribe : noopSubscribe,
+    client && panelThread ? cardsSubscribeOf(client) : noopSubscribe,
     () => (client && panelThread ? findThreadCard(client.getSnapshot().state.cards ?? NO_CARDS, panelThread) : null),
     () => null,
   );
@@ -52,7 +53,7 @@ export function useHostBrowserThread(threadRef: ScopedThreadRef): BrowserLiveThr
   const panelThread =
     readGoat2PreviewBridge() === null && threadRef.environmentId === GOAT2_ENVIRONMENT_ID ? threadRef.threadId : null;
   const threadId = useSyncExternalStore(
-    client && panelThread ? client.subscribe : noopSubscribe,
+    client && panelThread ? cardsSubscribeOf(client) : noopSubscribe,
     () => {
       if (!client || !panelThread) return null;
       const card = findThreadCard(client.getSnapshot().state.cards ?? NO_CARDS, panelThread);

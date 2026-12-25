@@ -68,7 +68,7 @@
         },
         {
           "const": "denied",
-          "description": "Request denied; the joining machine's signing key is blocked for 24 hours.",
+          "description": "Request denied; the joining machine's signing key is blocked for 15 minutes, then 2 hours and then 24 hours for\nfurther denials within a day.",
           "type": "string"
         },
         {
@@ -1070,6 +1070,16 @@
             }
           ]
         },
+        "sidebarRowSlots": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidebarRowSlots"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "sidebarStyle": {
           "anyOf": [
             {
@@ -1412,7 +1422,7 @@
         },
         "share": {
           "default": false,
-          "description": "A published copy of a pinned version exists (public publishing,\n`docs/design/artifacts-publish.md`); always `false` until that design ships.",
+          "description": "Kept for the wire; always `false`. The live links of an artifact come from `artifact_share`.",
           "type": "boolean"
         },
         "storage": {
@@ -1471,6 +1481,82 @@
       "required": [
         "artifact",
         "versions"
+      ],
+      "type": "object"
+    },
+    "ArtifactFacetCount": {
+      "description": "How many artifacts one value of a filter shows.",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "count"
+      ],
+      "type": "object"
+    },
+    "ArtifactFacetsValue": {
+      "description": "The answer to `artifact_facets`. Each list leaves its own filter out, so a person can switch to\nanother value; `total` applies every filter.",
+      "properties": {
+        "byKind": {
+          "description": "Largest count first; values without artifacts are left out.",
+          "items": {
+            "$ref": "#/$defs/ArtifactFacetCount"
+          },
+          "type": "array"
+        },
+        "byProject": {
+          "description": "The 50 projects with the most artifacts, by project id.",
+          "items": {
+            "$ref": "#/$defs/ArtifactFacetCount"
+          },
+          "type": "array"
+        },
+        "byPurpose": {
+          "items": {
+            "$ref": "#/$defs/ArtifactFacetCount"
+          },
+          "type": "array"
+        },
+        "byView": {
+          "description": "Always the four views, zero counts included.",
+          "items": {
+            "$ref": "#/$defs/ArtifactFacetCount"
+          },
+          "type": "array"
+        },
+        "indexing": {
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "As in `ArtifactQueryValue`.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "byView",
+        "byKind",
+        "byPurpose",
+        "byProject",
+        "revision"
       ],
       "type": "object"
     },
@@ -1537,9 +1623,129 @@
         }
       ]
     },
+    "ArtifactPreview": {
+      "description": "The readable beginning of one version, for a list row.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "text": {
+          "description": "Plain text without markup or scripts, at most 2 KiB of UTF-8.",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "More text follows in the version.",
+          "type": "boolean"
+        },
+        "versionId": {
+          "$ref": "#/$defs/ArtifactVersionId"
+        }
+      },
+      "required": [
+        "artifactId",
+        "versionId",
+        "text",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "ArtifactPreviewsValue": {
+      "description": "The answer to `artifact_previews`, in the asked order. A version that is gone or unreadable is\nleft out.",
+      "properties": {
+        "previews": {
+          "items": {
+            "$ref": "#/$defs/ArtifactPreview"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "previews"
+      ],
+      "type": "object"
+    },
+    "ArtifactPurpose": {
+      "anyOf": [
+        {
+          "enum": [
+            "report",
+            "plan",
+            "design",
+            "guide",
+            "app",
+            "visual",
+            "code",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactPurposeSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "person",
+            "agent",
+            "rule"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactQueryValue": {
+      "description": "The answer to `artifact_query`: one page of the library.",
+      "properties": {
+        "indexing": {
+          "description": "The content index is still being built, so a content search may miss artifacts.",
+          "type": "boolean"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRecord"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "description": "Opaque, at most 32 KiB; it works only with the same filters and sort.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "description": "Moves with every change to the store, by one or more. Compare it for equality only.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "revision"
+      ],
+      "type": "object"
+    },
     "ArtifactRecord": {
       "description": "A durable artifact: identity and metadata. Its text lives in its versions.",
       "properties": {
+        "archivedAtMs": {
+          "description": "When it was archived; omitted while it is not.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "artifactId": {
           "$ref": "#/$defs/ArtifactId"
         },
@@ -1560,6 +1766,16 @@
         },
         "kind": {
           "$ref": "#/$defs/ArtifactKind"
+        },
+        "lastOpenedAtMs": {
+          "description": "When a person last opened it (`artifact_mark_opened`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "latestVersion": {
           "format": "uint32",
@@ -1588,6 +1804,45 @@
             "string",
             "null"
           ]
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactPurpose"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it is for (`artifact_set_purpose`). A host before the library omits it."
+        },
+        "purposeSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactPurposeSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceId": {
+          "description": "The thread or bot id of `sourceKind`; cleared when that thread is deleted for good.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSourceKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What made it; omitted when that is not known."
         },
         "starred": {
           "description": "The person's bookmark on the whole artifact (`artifact_set_starred`), apart from a version's\nretention pin. Omitted when false; a host before it never sends it.",
@@ -1646,7 +1901,7 @@
           "$ref": "#/$defs/ArtifactId"
         },
         "bridgeHandle": {
-          "description": "Bearer credential for `/api/artifacts/storage/{op}`; present only when a bridge was granted.",
+          "description": "Bearer credential for `/api/artifacts/storage/{op}` and `/api/artifacts/ai/{op}`; present only\nwhen a bridge was granted.",
           "type": [
             "string",
             "null"
@@ -1704,6 +1959,10 @@
       "additionalProperties": false,
       "description": "The bridges a shell asks for when it renders an artifact. A bridge is granted only when the\nartifact declared the capability too (`ArtifactCapabilities`).",
       "properties": {
+        "ai": {
+          "description": "`window.goat.ai` (tool-free completions a person allowed, through the shell). Asked for only\nwhen `host_status.artifactAi` is set, and omitted when false: older hosts and clients refuse\na field they do not know.",
+          "type": "boolean"
+        },
         "storage": {
           "default": false,
           "description": "`window.goat.storage` (per-artifact key-value storage through the shell).",
@@ -1748,6 +2007,243 @@
         "overwritten"
       ],
       "type": "object"
+    },
+    "ArtifactShareFinding": {
+      "description": "One line that changes in the shared copy. Line 0 is a secret that spans lines.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ArtifactShareFindingKind"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "line",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ArtifactShareFindingKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "secret",
+            "local_path"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactShareLink": {
+      "description": "One live link.",
+      "properties": {
+        "createdAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "redactions": {
+          "description": "How many findings were taken out of the copy.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/PublishedSnapshotId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "The whole link. Its secret part follows `#`, which a browser never sends to a server.",
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "version",
+        "title",
+        "redactions",
+        "createdAtMs",
+        "expiresAtMs",
+        "url"
+      ],
+      "type": "object"
+    },
+    "ArtifactShareReach": {
+      "anyOf": [
+        {
+          "enum": [
+            "this_machine",
+            "network",
+            "public"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactShareReview": {
+      "description": "What a link to one version would show.",
+      "properties": {
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSnapshotErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why this version cannot be shared; omitted when it can."
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/ArtifactShareFinding"
+          },
+          "type": "array"
+        },
+        "reviewSha256": {
+          "description": "Names this exact review: source, findings, title and text.",
+          "type": "string"
+        },
+        "sharedText": {
+          "description": "The text a guest would read; omitted when it is the version's own text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharedTitle": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "reviewSha256",
+        "findings",
+        "sharedTitle"
+      ],
+      "type": "object"
+    },
+    "ArtifactSharesValue": {
+      "description": "The answer to `artifact_share`.",
+      "properties": {
+        "created": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublishedSnapshotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The link `create` made."
+        },
+        "listening": {
+          "description": "The links' listener runs. False with live links means that another program holds its address\nand that they do not open now.",
+          "type": "boolean"
+        },
+        "reach": {
+          "$ref": "#/$defs/ArtifactShareReach"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactShareReview"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shares": {
+          "description": "The artifact's live links, newest first.",
+          "items": {
+            "$ref": "#/$defs/ArtifactShareLink"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "shares",
+        "reach",
+        "listening"
+      ],
+      "type": "object"
+    },
+    "ArtifactSnapshotErrorCode": {
+      "anyOf": [
+        {
+          "enum": [
+            "invalid_request",
+            "redaction_review_required",
+            "capability_not_publishable",
+            "publish_not_configured",
+            "not_found",
+            "already_exists",
+            "revoked",
+            "expired",
+            "revocation_unavailable",
+            "integrity_failed",
+            "wrong_key",
+            "ai_not_declared",
+            "provider_not_isolated",
+            "google_ai_transfer_blocked",
+            "no_live_channel",
+            "provider_failed",
+            "io_error"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactSourceKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "thread",
+            "bot",
+            "person"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ArtifactStatus": {
       "anyOf": [
@@ -2019,6 +2515,33 @@
         "denied"
       ],
       "type": "string"
+    },
+    "AutomaticUpdateWindow": {
+      "description": "Minutes of the day in the machine's own local time. The end is not part of it, and one before\nthe start is on the next day.",
+      "properties": {
+        "endMinute": {
+          "format": "uint16",
+          "maximum": 1439,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startMinute": {
+          "format": "uint16",
+          "maximum": 1439,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "startMinute",
+        "endMinute"
+      ],
+      "type": "object"
+    },
+    "BackgroundOpacity": {
+      "description": "`backgroundImage.opacity`: 0 to 1.",
+      "format": "double",
+      "type": "number"
     },
     "BackgroundProcessSummary": {
       "description": "Compact in-memory summary of a host-managed background process currently running for a thread.\nNever persisted to disk; overlaid on `ThreadCard` by the owning host while active.",
@@ -5358,6 +5881,92 @@
         }
       ]
     },
+    "BuildOutputCleanup": {
+      "additionalProperties": false,
+      "description": "One pass over the debug output build tools made in this host's idle worktrees.",
+      "properties": {
+        "bytesFreed": {
+          "description": "Bytes that freed, or would free: files a compiler cache or another folder also has do not count.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kept": {
+          "description": "Outputs that stayed.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "remaining": {
+          "description": "Outputs due that the pass had no time for.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed": {
+          "description": "Outputs the pass removed, or would remove in a dry run.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "description": "The largest first.",
+          "items": {
+            "$ref": "#/$defs/BuildOutputRow"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "There were more outputs than rows.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "removed",
+        "bytesFreed",
+        "kept",
+        "remaining",
+        "rows",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "BuildOutputRow": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "description": "Null when it was not measured in time.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "removed": {
+          "description": "Removed, or to be removed in a dry run.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "removed",
+        "bytes",
+        "reason"
+      ],
+      "type": "object"
+    },
     "CacheKeepWarmState": {
       "anyOf": [
         {
@@ -6863,6 +7472,777 @@
       ],
       "type": "object"
     },
+    "CloudAgentAccessBasis": {
+      "anyOf": [
+        {
+          "enum": [
+            "installation_selected",
+            "installation_all",
+            "public_repo",
+            "goat_forge_fallback"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentAccountAccess": {
+      "description": "One of this machine's accounts of a cloud provider.",
+      "properties": {
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this account can do, when that differs from its provider's entry."
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "health": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderAccountHealth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the account is closed or limited."
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "state": {
+          "$ref": "#/$defs/CloudAgentAccountState"
+        }
+      },
+      "required": [
+        "providerInstanceId",
+        "state"
+      ],
+      "type": "object"
+    },
+    "CloudAgentAccountState": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "closed",
+            "credential_missing"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentAlternative": {
+      "description": "Another account that can be used instead.",
+      "properties": {
+        "coversAll": {
+          "type": "boolean"
+        },
+        "missingRepos": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "providerId": {
+          "$ref": "#/$defs/CloudAgentProviderId"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        }
+      },
+      "required": [
+        "providerId",
+        "providerInstanceId",
+        "coversAll",
+        "missingRepos"
+      ],
+      "type": "object"
+    },
+    "CloudAgentCapabilities": {
+      "description": "What a provider's cloud agents can do.",
+      "properties": {
+        "githubAccess": {
+          "$ref": "#/$defs/CloudAgentGithubAccess"
+        },
+        "keepAwake": {
+          "type": "boolean"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/CloudAgentModel"
+          },
+          "type": "array"
+        },
+        "operatingSystems": {
+          "description": "For example `linux`, `macos` or `windows`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "resourceSamples": {
+          "type": "boolean"
+        },
+        "send": {
+          "description": "Whether a session takes messages from here. Absent: yes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sleep": {
+          "description": "The machine can sleep and wake.",
+          "type": "boolean"
+        },
+        "spendingLimit": {
+          "type": "boolean"
+        },
+        "steer": {
+          "description": "A person can send a message while the session works.",
+          "type": "boolean"
+        },
+        "stop": {
+          "description": "Whether a session can be stopped from here. Absent: yes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "vmPresets": {
+          "items": {
+            "$ref": "#/$defs/CloudAgentVmPreset"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "operatingSystems",
+        "vmPresets",
+        "models",
+        "githubAccess",
+        "steer",
+        "sleep",
+        "keepAwake",
+        "spendingLimit",
+        "resourceSamples"
+      ],
+      "type": "object"
+    },
+    "CloudAgentGithubAccess": {
+      "anyOf": [
+        {
+          "enum": [
+            "provider_app",
+            "goat_forge"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentLifecycle": {
+      "anyOf": [
+        {
+          "enum": [
+            "submitting",
+            "booting",
+            "running",
+            "waiting_input",
+            "budget_paused",
+            "pr_ready",
+            "sleeping",
+            "expired",
+            "failed",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentModel": {
+      "description": "A model the provider's cloud offers.",
+      "properties": {
+        "efforts": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "CloudAgentProviderId": {
+      "anyOf": [
+        {
+          "enum": [
+            "devinCloud",
+            "grokCloud",
+            "codexCloud",
+            "claudeCloud",
+            "antigravityCloud",
+            "cursorCloud"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentProviderOverview": {
+      "description": "One provider in the `overview` answer.",
+      "properties": {
+        "accounts": {
+          "description": "Empty: a person has to connect the provider first.",
+          "items": {
+            "$ref": "#/$defs/CloudAgentAccountAccess"
+          },
+          "type": "array"
+        },
+        "available": {
+          "description": "This GOAT version can start the provider's cloud agents.",
+          "type": "boolean"
+        },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "providerId": {
+          "$ref": "#/$defs/CloudAgentProviderId"
+        },
+        "selectedInstanceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The account a start that names none gets now."
+        }
+      },
+      "required": [
+        "providerId",
+        "available",
+        "accounts"
+      ],
+      "type": "object"
+    },
+    "CloudAgentRepoAccess": {
+      "anyOf": [
+        {
+          "enum": [
+            "accessible",
+            "reauth_or_install_needed",
+            "sso_authorization_required",
+            "org_mismatch_or_restricted",
+            "no_github_remote",
+            "branch_not_on_remote",
+            "scratch_only",
+            "unknown_unverified"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentRepoPreflight": {
+      "description": "The `preflight` answer.",
+      "properties": {
+        "accessBasis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentAccessBasis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when every repository is reachable for the same reason."
+        },
+        "cached": {
+          "description": "Every result was already known.",
+          "type": "boolean"
+        },
+        "checkedAt": {
+          "type": "string"
+        },
+        "holderHost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The machine that holds the account."
+        },
+        "providerId": {
+          "$ref": "#/$defs/CloudAgentProviderId"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "repoResults": {
+          "items": {
+            "$ref": "#/$defs/CloudAgentRepoResult"
+          },
+          "type": "array"
+        },
+        "repoVisibility": {
+          "$ref": "#/$defs/CloudAgentRepoVisibility"
+        },
+        "retryAt": {
+          "description": "The provider is not asked again before this time.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "suggestedAlternatives": {
+          "items": {
+            "$ref": "#/$defs/CloudAgentAlternative"
+          },
+          "type": "array"
+        },
+        "targetRemote": {
+          "description": "The first repository.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "providerId",
+        "providerInstanceId",
+        "repoVisibility",
+        "repoResults",
+        "suggestedAlternatives",
+        "checkedAt",
+        "cached"
+      ],
+      "type": "object"
+    },
+    "CloudAgentRepoResult": {
+      "description": "The answer for one repository, in the order they were asked.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/CloudAgentRepoAccess"
+        },
+        "accessBasis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentAccessBasis"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "actionUrl": {
+          "description": "The provider's or GitHub's page where a person can fix it. Always a checked https address.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repository": {
+          "description": "`github.com/owner/name`, without the address it came from. Absent without a GitHub remote.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visibility": {
+          "$ref": "#/$defs/CloudAgentRepoVisibility"
+        }
+      },
+      "required": [
+        "access",
+        "visibility"
+      ],
+      "type": "object"
+    },
+    "CloudAgentRepoVisibility": {
+      "anyOf": [
+        {
+          "enum": [
+            "private",
+            "public",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentResourceSample": {
+      "description": "What a session's machine used at one moment.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "cpuPercent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "diskPercent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memoryPercent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
+    "CloudAgentResult": {
+      "description": "The answer to [CloudAgentRequest].",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "overview",
+              "type": "string"
+            },
+            "providers": {
+              "items": {
+                "$ref": "#/$defs/CloudAgentProviderOverview"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "providers"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "preflight",
+              "type": "string"
+            },
+            "preflight": {
+              "$ref": "#/$defs/CloudAgentRepoPreflight"
+            }
+          },
+          "required": [
+            "kind",
+            "preflight"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The number of accounts whose answers were dropped.",
+          "properties": {
+            "accounts": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "preflightInvalidated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "accounts"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "sessions",
+              "type": "string"
+            },
+            "nextCursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sessions": {
+              "items": {
+                "$ref": "#/$defs/CloudAgentSessionState"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session`, `spawn` and `control`.",
+          "properties": {
+            "kind": {
+              "const": "session",
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/CloudAgentSessionState"
+            }
+          },
+          "required": [
+            "kind",
+            "session"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CloudAgentSessionState": {
+      "description": "One session.",
+      "properties": {
+        "activeRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present only while `lifecycle` is `booting` or `running`."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "id": {
+          "description": "GOAT's id of the session, set before the provider answers.",
+          "type": "string"
+        },
+        "keepAwake": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "lifecycle": {
+          "$ref": "#/$defs/CloudAgentLifecycle"
+        },
+        "maxCostCents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "What the provider says about the state.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "providerId": {
+          "$ref": "#/$defs/CloudAgentProviderId"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "pullRequestUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repository": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resources": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentResourceSample"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sessionId": {
+          "description": "The provider's id. Absent until it answered.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "spentCents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "description": "When this state was read from the provider.",
+          "type": "string"
+        },
+        "url": {
+          "description": "The session's page at the provider, or the provider's list of sessions while its id is not known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "providerId",
+        "providerInstanceId",
+        "lifecycle",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "CloudAgentVmPreset": {
+      "description": "A machine size the provider offers.",
+      "properties": {
+        "cpus": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "diskGb": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gpu": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "memoryGb": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
     "CloudSourceRestriction": {
       "description": "v1 `OrchestrationV2CloudSourceRestriction`.",
       "enum": [
@@ -7599,8 +8979,17 @@
         "artifactDetail": {
           "$ref": "#/$defs/ArtifactDetailValue"
         },
+        "artifactFacets": {
+          "$ref": "#/$defs/ArtifactFacetsValue"
+        },
         "artifactList": {
           "$ref": "#/$defs/ArtifactListValue"
+        },
+        "artifactPreviews": {
+          "$ref": "#/$defs/ArtifactPreviewsValue"
+        },
+        "artifactQuery": {
+          "$ref": "#/$defs/ArtifactQueryValue"
         },
         "artifactRender": {
           "anyOf": [
@@ -7616,6 +9005,10 @@
         "artifactSaved": {
           "$ref": "#/$defs/ArtifactSavedValue",
           "description": "`artifact_save_to_workspace`: the written file."
+        },
+        "artifactShares": {
+          "$ref": "#/$defs/ArtifactSharesValue",
+          "description": "`artifact_share`."
         },
         "artifactText": {
           "$ref": "#/$defs/ArtifactTextValue"
@@ -7762,6 +9155,10 @@
           "$ref": "#/$defs/CheckpointRevertResult",
           "description": "Result of revert_checkpoint."
         },
+        "cloudAgent": {
+          "$ref": "#/$defs/CloudAgentResult",
+          "description": "Result of `cloud_agent`."
+        },
         "codeJoinAnswer": {
           "$ref": "#/$defs/CodeJoinAnswer",
           "description": "Result of `code_join_answer`."
@@ -7834,6 +9231,18 @@
           "$ref": "#/$defs/DirectoryBrowseEntry",
           "description": "`create_directory`: the folder that was made, by name and full path."
         },
+        "externalJobAction": {
+          "$ref": "#/$defs/ExternalJobActionResult",
+          "description": "Result of `external_job_mark_read`, `external_job_stop_running` and `external_job_archive`."
+        },
+        "externalJobDetail": {
+          "$ref": "#/$defs/ExternalJobDetail",
+          "description": "Result of `external_job_detail`."
+        },
+        "externalJobList": {
+          "$ref": "#/$defs/ExternalJobListPage",
+          "description": "Result of `external_job_list`."
+        },
         "fleetRouting": {
           "description": "`fleet_routing`: that machine's Remote MCP Connect JSON for that step."
         },
@@ -7859,6 +9268,10 @@
             "$ref": "#/$defs/ForgeProviderStatus"
           },
           "type": "array"
+        },
+        "gateScriptTest": {
+          "$ref": "#/$defs/GateScriptTest",
+          "description": "Result of `test_gate_script`."
         },
         "gitAction": {
           "$ref": "#/$defs/GitActionResult",
@@ -7992,6 +9405,17 @@
           "$ref": "#/$defs/LiveViewRemoteState",
           "description": "Result of `live_view_remote_guard`: remote viewers' live-view control on this machine."
         },
+        "machineCheck": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineCheckReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `machine_check`."
+        },
         "machineInvite": {
           "$ref": "#/$defs/MachineInvite",
           "description": "Result of `machine_invite_create`."
@@ -8008,6 +9432,10 @@
             "boolean",
             "null"
           ]
+        },
+        "markReadMany": {
+          "$ref": "#/$defs/MarkReadManyResult",
+          "description": "Result of mark_read_many."
         },
         "mcpCallTool": {
           "anyOf": [
@@ -8284,6 +9712,16 @@
           "$ref": "#/$defs/OpenCodexSyncResult",
           "description": "Result of `opencodex_sync`."
         },
+        "pausedScheduledTaskIds": {
+          "description": "Result of `pause_thread_automations`: the routines it paused.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "phoneInvite": {
           "$ref": "#/$defs/PhoneInvite",
           "description": "Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only."
@@ -8469,6 +9907,17 @@
           ],
           "description": "Result of `uninstall_acp_registry_managed_binary`."
         },
+        "remoteVault": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RemoteVaultReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `remote_vault` with the action locate."
+        },
         "requestId": {
           "anyOf": [
             {
@@ -8547,6 +9996,17 @@
             }
           ],
           "description": "Result of `open_secret_intake`."
+        },
+        "secretProviders": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretProvidersReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `secret_providers`."
         },
         "secretReceipt": {
           "anyOf": [
@@ -8659,6 +10119,10 @@
             "array",
             "null"
           ]
+        },
+        "threadCleanup": {
+          "$ref": "#/$defs/ThreadCleanupResult",
+          "description": "Result of `delete_finished_threads`."
         },
         "threadGroup": {
           "$ref": "#/$defs/ThreadGroup",
@@ -10096,6 +11560,13 @@
             }
           ]
         },
+        "parentToolCallId": {
+          "description": "The tool call that started the agent whose call asks (a subagent's request), when named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "questions": {
           "items": {
             "$ref": "#/$defs/UserInputQuestion"
@@ -10107,6 +11578,13 @@
         },
         "threadId": {
           "$ref": "#/$defs/ThreadId"
+        },
+        "toolCallId": {
+          "description": "The engine's id of the tool call that asks, when the engine names one ([Self::new]). Absent for\nother requests and from hosts that predate the field.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -10834,6 +12312,20 @@
       ],
       "type": "object"
     },
+    "EngineBackend": {
+      "anyOf": [
+        {
+          "enum": [
+            "desktop",
+            "headless"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "EngineChoice": {
       "description": "GOAT 2: the engine picked for a cell and every attempt before it. Shown on the control pill\nand the work row; the host never switches engines without recording it here.",
       "properties": {
@@ -10842,6 +12334,17 @@
             "$ref": "#/$defs/EngineAttempt"
           },
           "type": "array"
+        },
+        "backend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EngineBackend"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which browser served it, for the `builtin` engine. Absent for other engines and on older rows."
         },
         "device": {
           "description": "The machine the engine runs on.",
@@ -10994,6 +12497,17 @@
         "appearance": {
           "type": "string"
         },
+        "backgroundImage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThemeBackgroundImage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The theme's picture on this host. The host owns it; clients may set only its opacity."
+        },
         "colors": {
           "additionalProperties": {
             "type": "string"
@@ -11012,6 +12526,17 @@
         },
         "label": {
           "type": "string"
+        },
+        "marks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarksThemeConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the theme paints inline marks. Without it a mark is plain text."
         },
         "updatedAt": {
           "type": "string"
@@ -11035,25 +12560,47 @@
       ],
       "type": "object"
     },
+    "EnvironmentThemeVariant": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "The colors of one appearance of a theme, and how it paints inline marks there. Reads as its color map.",
+      "properties": {
+        "marks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarksThemeConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Overrides the theme's own `marks`, field by field."
+        }
+      },
+      "type": "object"
+    },
     "EnvironmentThemeVariants": {
       "description": "Optional light/dark color role variants for an environment theme.",
       "properties": {
         "dark": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": [
-            "object",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariant"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "light": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": [
-            "object",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariant"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -11156,6 +12703,297 @@
           "type": "object"
         }
       ]
+    },
+    "ExternalJob": {
+      "description": "One external job with its counts at the time it was served.",
+      "properties": {
+        "active": {
+          "description": "`runningThreads > 0 || needsYouThreads > 0`: the job belongs with the active work.",
+          "type": "boolean"
+        },
+        "archivedAt": {
+          "description": "When the person archived the job. A new launch into it clears this. It never hides work: a job with a\nrunning or waiting thread is active whatever this says.",
+          "type": "string"
+        },
+        "artifactCount": {
+          "description": "Artifacts the job's threads made on this machine.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "createdAt": {
+          "description": "RFC 3339 UTC.",
+          "type": "string"
+        },
+        "doneThreads": {
+          "description": "Neither running nor waiting, and the last run did not fail.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failedThreads": {
+          "description": "Neither running nor waiting, and the last run failed.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grouping": {
+          "$ref": "#/$defs/ExternalJobGrouping"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        },
+        "jobKey": {
+          "description": "The key that joins launches into this job, unique for one client and [Self::grouping].",
+          "type": "string"
+        },
+        "needsYouThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient"
+        },
+        "prCount": {
+          "description": "Different pull requests linked to the job's threads.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "repo": {
+          "description": "The repository, as `owner/name` or `host/owner/name`.",
+          "type": "string"
+        },
+        "runningThreads": {
+          "description": "Threads with an active or queued run. One that also needs a person counts in both.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "description": "At most [EXTERNAL_JOB_TITLE_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "totalThreads": {
+          "description": "Every thread of the job, also [Self::unavailable_threads].",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unavailableThreads": {
+          "description": "Threads on another machine whose cards this host does not hold now. They are in `totalThreads` and in no\nother count, and a detail leaves them out. Omitted when 0.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updatedAt": {
+          "description": "RFC 3339 UTC: the last launch into the job or change to it, not its threads' activity.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId",
+        "jobKey",
+        "grouping",
+        "title",
+        "originClient",
+        "createdAt",
+        "updatedAt",
+        "active",
+        "totalThreads",
+        "runningThreads",
+        "needsYouThreads",
+        "doneThreads",
+        "failedThreads",
+        "unreadThreads",
+        "prCount",
+        "artifactCount"
+      ],
+      "type": "object"
+    },
+    "ExternalJobActionFailure": {
+      "description": "A thread a job action could not change.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "message": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ExternalJobActionResult": {
+      "description": "What `external_job_mark_read`, `external_job_stop_running` or `external_job_archive` did.",
+      "properties": {
+        "affected": {
+          "description": "Threads the action changed; for `external_job_archive`, 1 when the job changed and 0 when it already was so.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Threads it could not change. Omitted when there are none.",
+          "items": {
+            "$ref": "#/$defs/ExternalJobActionFailure"
+          },
+          "type": "array"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        }
+      },
+      "required": [
+        "jobId",
+        "affected"
+      ],
+      "type": "object"
+    },
+    "ExternalJobDetail": {
+      "description": "One job with what its dashboard shows. A request with `completedCursor` fills only `job`,\n`completedThreads` and `completedNextCursor`.",
+      "properties": {
+        "activeThreads": {
+          "description": "Threads that run or need a person, newest activity first, at most [EXTERNAL_JOB_ACTIVE_THREADS_MAX].",
+          "items": {
+            "$ref": "#/$defs/ThreadCard"
+          },
+          "type": "array"
+        },
+        "activeTruncated": {
+          "description": "True when more threads are active than `activeThreads` holds. Omitted when false.",
+          "type": "boolean"
+        },
+        "artifacts": {
+          "description": "Artifacts on this machine, newest first, at most [EXTERNAL_JOB_LINKS_MAX].",
+          "items": {
+            "$ref": "#/$defs/ArtifactRecord"
+          },
+          "type": "array"
+        },
+        "completedNextCursor": {
+          "type": "string"
+        },
+        "completedThreads": {
+          "description": "The other threads, newest activity first, [EXTERNAL_JOB_PAGE_DEFAULT] a page.",
+          "items": {
+            "$ref": "#/$defs/ThreadCard"
+          },
+          "type": "array"
+        },
+        "job": {
+          "$ref": "#/$defs/ExternalJob"
+        },
+        "pullRequests": {
+          "description": "One entry per pull request, at most [EXTERNAL_JOB_LINKS_MAX].",
+          "items": {
+            "$ref": "#/$defs/ExternalJobPullRequest"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "job",
+        "activeThreads",
+        "completedThreads",
+        "pullRequests",
+        "artifacts"
+      ],
+      "type": "object"
+    },
+    "ExternalJobGrouping": {
+      "anyOf": [
+        {
+          "enum": [
+            "explicit",
+            "session",
+            "branch",
+            "default"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ExternalJobId": {
+      "description": "An external job's id (`job_` and 32 hex digits), made by the host that keeps it.",
+      "type": "string"
+    },
+    "ExternalJobListPage": {
+      "description": "One page of `external_job_list`.",
+      "properties": {
+        "jobs": {
+          "items": {
+            "$ref": "#/$defs/ExternalJob"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "type": "string"
+        },
+        "total": {
+          "description": "Every job in the asked state, on all pages.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "jobs",
+        "total"
+      ],
+      "type": "object"
+    },
+    "ExternalJobPullRequest": {
+      "description": "A pull request linked to one of a job's threads.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The machine the thread runs on; absent for the host that keeps the job."
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/ThreadCardPullRequest"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "pullRequest"
+      ],
+      "type": "object"
     },
     "FallbackKind": {
       "anyOf": [
@@ -11351,6 +13189,10 @@
         },
         "machine": {
           "$ref": "#/$defs/MachineRef"
+        },
+        "settingsDeepLink": {
+          "description": "The settings page of the app where a person deals with it (`/settings/machines`). Absent-only.",
+          "type": "string"
         },
         "tone": {
           "$ref": "#/$defs/FleetAlertTone"
@@ -12570,6 +14412,16 @@
         "counters": {
           "$ref": "#/$defs/FoldCounters"
         },
+        "googleWorkspaceConnectors": {
+          "description": "Google Workspace connectors whose data this thread holds, sorted. Empty means none; absent\nmeans unknown (the thread is older than this field), so the host looks through its log.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "heldInputs": {
           "description": "Inputs whose delivery is ambiguous, held by a resend request (one hold per run).",
           "items": {
@@ -12587,6 +14439,10 @@
             }
           ],
           "description": "Outcome of the last finished run, for the `failed` status after later events."
+        },
+        "lastSettledTurnId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The run `lastRunOutcome` belongs to: the newest turn that finished, whatever its outcome,\nrestart settlement included. Absent-only; null is invalid; checkpoints and card files\nwritten before this field read as absent, which means unknown."
         },
         "nativeAgents": {
           "description": "Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):\nnative history, keyed by (driver, subagentId). Each item.completed, including late\nitems after run.finished, updates itemId, itemOrdinal, runId, status, title, task, model,\nchildThreadId and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's\nnon-terminal entries become interrupted.\nKeep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.\nThe history lives in the in-memory fold and card.json, not the startup card index; the store\nrestores it on first touch. A checkpoint line may carry it (stores up to lane A's\ncheckpoint change) or leave it out; readers take the history from the fold, card.json or\nthread_caught_up, never from a checkpoint line, and a store that resumes from a checkpoint\nwithout it (nativeAgents, nativeAgentsTruncated and nativeAgentsFrom all absent) tracks\nfrom the next folded line (nativeAgentsFrom = that seq). Old data reads empty with\nnativeAgentsFrom absent. Tracking starts at the applied seq when first folded by the\nimplementing store, or 1 for new threads. UI history is partial if nativeAgentsFrom is\nabsent or > 1, or nativeAgentsTruncated > 0.",
@@ -13055,6 +14911,59 @@
         "threadId",
         "seq",
         "runId"
+      ],
+      "type": "object"
+    },
+    "GateScriptOutcome": {
+      "description": "What a routine's gate script decided.",
+      "oneOf": [
+        {
+          "const": "proceed",
+          "description": "The routine would run.",
+          "type": "string"
+        },
+        {
+          "const": "skip",
+          "description": "Nothing to do: the routine would not run.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The script did not work: the routine would fail.",
+          "type": "string"
+        }
+      ]
+    },
+    "GateScriptTest": {
+      "description": "Result of `test_gate_script`. The routine did not run.",
+      "properties": {
+        "durationMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/GateScriptOutcome"
+        },
+        "output": {
+          "description": "What the script printed, without secrets, when the routine would run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why the routine would not run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "outcome",
+        "durationMs"
       ],
       "type": "object"
     },
@@ -14085,6 +15994,25 @@
         }
       ]
     },
+    "GoogleWorkspaceData": {
+      "description": "google_workspace.data: Google Workspace data of these connectors is about to enter the thread.\nWritten before the data arrives. The thread's set only grows; nothing removes from it.",
+      "properties": {
+        "connectors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "historyChecked": {
+          "description": "The host has looked through the whole earlier log, so the thread's set is complete with this\nline. Without it a thread of unknown content stays unknown.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "connectors"
+      ],
+      "type": "object"
+    },
     "HandoffPending": {
       "description": "[ThreadCard::handoff_pending]: the pending move's handoff id.",
       "properties": {
@@ -14234,6 +16162,48 @@
             "deviceId"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An external MCP server on this host that needs the person to sign in again. The host opens it when a call of the\nthread is refused, and closes it when that sign-in is done.",
+          "properties": {
+            "accountId": {
+              "description": "The connector account to sign in, absent for a server with one sign-in.",
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "mcp_sign_in",
+              "type": "string"
+            },
+            "moreAccess": {
+              "description": "The sign-in works, and the server asks for more permissions.",
+              "type": "boolean"
+            },
+            "server": {
+              "description": "The server's name in the host's settings.",
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "server"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -14247,7 +16217,8 @@
             "enum": [
               "browser",
               "desktop",
-              "phone"
+              "phone",
+              "mcp_sign_in"
             ]
           },
           "type": "string"
@@ -14777,6 +16748,13 @@
           "maxItems": 128,
           "type": "array"
         },
+        "artifactStorageLimitGiB": {
+          "description": "How much compressed text this machine's artifacts may use, in GiB (1 to 1024); the search\nindex comes on top. A lower limit refuses new writes and deletes nothing. Left out of the JSON at its default of 10. A person's setting:\nonly the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
+        },
         "autoResumeLimitedThreads": {
           "default": false,
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
@@ -14803,6 +16781,10 @@
           "default": true,
           "description": "This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;\nv1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates\nitself. An OpenCodex Child follows its Home's switch.",
           "type": "boolean"
+        },
+        "automaticUpdateWindow": {
+          "$ref": "#/$defs/AutomaticUpdateWindow",
+          "description": "The daily time at which automatic updates stop waiting for running threads and stop them\n(#7237). None, the default, always waits. A person's setting."
         },
         "blockedBrowserHosts": {
           "default": [],
@@ -15157,7 +17139,7 @@
               "type": "null"
             }
           ],
-          "description": "What running sessions do when a person switches their driver's account; absent while not chosen."
+          "description": "What running sessions do when a person switches their driver's account; absent while not chosen, which\nmeans restart ([Self::effective_running_session_switch_policy])."
         },
         "showAgentCursor": {
           "default": true,
@@ -15556,6 +17538,201 @@
         "incomplete"
       ],
       "type": "string"
+    },
+    "InlineMarkColor": {
+      "description": "A hex color.",
+      "pattern": "^#([0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+      "type": "string"
+    },
+    "InlineMarkIntensity": {
+      "description": "Which ranks are painted. The look of a rank never depends on it.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No rank.",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "Rank 1.",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "Ranks 1 and 2.",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "Every rank.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlineMarkRankColors": {
+      "description": "The color of a rank whose tone is neutral, by its number.",
+      "properties": {
+        "1": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "2": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "3": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InlineMarkShape": {
+      "description": "How a painted mark is drawn.",
+      "oneOf": [
+        {
+          "const": "highlighter",
+          "description": "A fill behind the words, square at the ends.",
+          "type": "string"
+        },
+        {
+          "const": "plate",
+          "description": "A fill with small rounded corners.",
+          "type": "string"
+        },
+        {
+          "const": "band",
+          "description": "A fill as high as the line. A client whose design allows it adds a bar in the margin.",
+          "type": "string"
+        },
+        {
+          "const": "underline",
+          "description": "A line under the words. The text keeps its color.",
+          "type": "string"
+        },
+        {
+          "const": "pill",
+          "description": "A fill with round ends and an outline.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Plain text, for every rank.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlineMarkToneColors": {
+      "description": "The color of each tone. `neutral` is the color of a rank that has none of its own.",
+      "properties": {
+        "danger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "good": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "neutral": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InlineMarksThemeConfig": {
+      "description": "How a theme paints inline marks (`marks` of a theme, or of one of its variants). Every field is optional: what a\ntheme leaves out comes from the built-in look.",
+      "properties": {
+        "intensity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkIntensity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent is `low`."
+        },
+        "ranks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkRankColors"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkShape"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The shape of rank 1. Ranks 2 and 3 are always underlined, so nothing outshines the conclusion. Absent is\n`highlighter`."
+        },
+        "tones": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkToneColors"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
     },
     "InputAccepted": {
       "description": "`input.accepted`: an input entered the thread's mailbox.",
@@ -16482,6 +18659,17 @@
               "type": "null"
             }
           ]
+        },
+        "fullItem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the item was too large for its line even without that text or output (#7241): the\nline then keeps the start and end of each long text around a marker with the bytes left\nout, and the first entries of each long list. This blob holds the whole item as JSON, with\nwhat `blob` holds left out of it as on the line."
         },
         "item": {
           "$ref": "#/$defs/TurnItem",
@@ -17450,6 +19638,19 @@
             "type"
           ],
           "type": "object"
+        },
+        {
+          "$ref": "#/$defs/GoogleWorkspaceData",
+          "properties": {
+            "type": {
+              "const": "google_workspace.data",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -17478,6 +19679,75 @@
         "at"
       ],
       "type": "object"
+    },
+    "MachineCheckReply": {
+      "oneOf": [
+        {
+          "properties": {
+            "commit": {
+              "type": "string"
+            },
+            "expiresAt": {
+              "description": "Unix milliseconds.",
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            "hostNoisePub": {
+              "type": "string"
+            },
+            "hostSignPub": {
+              "description": "The machine's Pen signing key. Its node id is derived from it.",
+              "type": "string"
+            },
+            "runId": {
+              "type": "string"
+            },
+            "step": {
+              "const": "opened",
+              "type": "string"
+            }
+          },
+          "required": [
+            "step",
+            "runId",
+            "hostSignPub",
+            "hostNoisePub",
+            "commit",
+            "expiresAt"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "nonce": {
+              "type": "string"
+            },
+            "step": {
+              "const": "revealed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "step",
+            "nonce"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "step": {
+              "const": "ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "step"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "MachineColorRecord": {
       "description": "Persisted accent color identity for this host machine.",
@@ -17868,6 +20138,10 @@
     "ManagedSecretEntry": {
       "description": "Metadata-only descriptor for a host-managed secret.\nStructurally omits raw secret bytes so values can never be serialized onto the wire.",
       "properties": {
+        "allowCrossMachineAutoTransfer": {
+          "description": "The person allowed this item to be sent to another machine without a tap, when both machines are protected.",
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string"
         },
@@ -17926,6 +20200,22 @@
         "scope",
         "source",
         "createdAt"
+      ],
+      "type": "object"
+    },
+    "MarkReadManyResult": {
+      "additionalProperties": false,
+      "description": "Result of mark_read_many: every thread of the batch absent from failed was marked.",
+      "properties": {
+        "failed": {
+          "items": {
+            "$ref": "#/$defs/ReadMarkFailure"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "failed"
       ],
       "type": "object"
     },
@@ -20886,6 +23176,30 @@
         }
       ]
     },
+    "OnePasswordAccount": {
+      "properties": {
+        "account": {
+          "description": "Sign-in address or account id for op.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Name of the entry. References carry it as their provider.",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "vault": {
+          "description": "Vault for references that name only an item and a field.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "account"
+      ],
+      "type": "object"
+    },
     "OpenCodexHostSyncDeferral": {
       "description": "A Child `opencodex_sync` did not sync this time.",
       "properties": {
@@ -21070,6 +23384,68 @@
           "enum": [
             "timed_out",
             "stream_lost"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "OriginClient": {
+      "description": "The outside client that started a thread. For display and grouping only: no field is a credential and none is\nread by an access check.",
+      "properties": {
+        "agentHint": {
+          "description": "What the client says it is: the `agent` argument, else its header, else MCP `clientInfo.name`.\nUnverified, at most [ORIGIN_AGENT_HINT_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Opaque id of the client token on the host that keeps the job (`oc_` and 32 hex digits). Compare it for\nequality only. It is not the token, its id or a hash either can be recovered from.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/OriginClientKind"
+        },
+        "label": {
+          "description": "The client token's name.",
+          "type": "string"
+        },
+        "transport": {
+          "$ref": "#/$defs/OriginClientTransport"
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "kind",
+        "transport"
+      ],
+      "type": "object"
+    },
+    "OriginClientKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "claude_code",
+            "codex",
+            "cursor",
+            "gemini",
+            "opencode",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "OriginClientTransport": {
+      "anyOf": [
+        {
+          "enum": [
+            "mcp",
+            "cli"
           ],
           "type": "string"
         },
@@ -22461,6 +24837,17 @@
         "urgency": {
           "$ref": "#/$defs/ProactiveUrgencyTier"
         },
+        "watch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProactiveItemWatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The watch rule that found it, when only a rule did."
+        },
         "whySurfaced": {
           "description": "Short explanation shown in the Provenance Drawer (\"Why this surfaced\").",
           "type": "string"
@@ -22668,6 +25055,29 @@
       ],
       "type": "string"
     },
+    "ProactiveItemWatch": {
+      "description": "The rule that found an item. A web item has the source kind `threads`, which every older reader knows, so\nthat a phone or a second machine without this field still reads the whole message.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProactiveWatchKind"
+        },
+        "ruleId": {
+          "type": "string"
+        },
+        "settingsDeepLink": {
+          "description": "The settings page of the app where a person changes the rule (`/settings/bots-channels#proactive-briefings`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ruleId",
+        "kind"
+      ],
+      "type": "object"
+    },
     "ProactiveLevel": {
       "description": "Overall proactivity dial controlling briefings and contextual nudges.",
       "oneOf": [
@@ -22819,6 +25229,14 @@
           "default": true,
           "description": "Harvest incremental thread completions, failures, and needs-you deltas per project.",
           "type": "boolean"
+        },
+        "watches": {
+          "description": "What to look out for in the listed channels and on the web.",
+          "items": {
+            "$ref": "#/$defs/ProactiveWatchRule"
+          },
+          "maxItems": 20,
+          "type": "array"
         }
       },
       "type": "object"
@@ -22936,6 +25354,71 @@
         "interrupt"
       ],
       "type": "string"
+    },
+    "ProactiveWatchKind": {
+      "description": "What kind of rule found an item.",
+      "enum": [
+        "keyword",
+        "web"
+      ],
+      "type": "string"
+    },
+    "ProactiveWatchRule": {
+      "description": "One rule. With `url` it reads that page or feed, without it the watched Slack and Discord channels.\nRules change only through their own actions; saving settings never touches them.",
+      "properties": {
+        "addedAtMs": {
+          "default": 0,
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "channels": {
+          "description": "Only these watched channels (`slack:<id>`, `discord:<id>`). Empty means all of them.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "expiresAtMs": {
+          "description": "From this time on the rule finds nothing. It stays listed until someone removes it.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "muted": {
+          "default": false,
+          "type": "boolean"
+        },
+        "terms": {
+          "default": [],
+          "description": "Any of these words is a match. Empty only for a web rule: then everything new counts.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "url": {
+          "description": "The https address of a page or feed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
     },
     "ProactiveWatchedChannel": {
       "description": "What is known about a listed channel. The lists of ids decide what is read. This only says\nthrough which connection, under which name and on whose choice.",
@@ -23110,8 +25593,12 @@
     },
     "ProjectCardPage": {
       "additionalProperties": false,
-      "description": "Coverage for ordinary project roots on one machine, or for the quiet threads one thread\nlaunched (`parentThreadId`). A null cursor marks the end.",
+      "description": "Coverage for ordinary project roots on one machine, or for the quiet threads one thread\nlaunched (`parentThreadId`), or for archived threads (`archived`). A null cursor marks the end,\nexcept on the archived count of a first answer, whose pages start without one.",
       "properties": {
+        "archived": {
+          "description": "This page counts archived threads ([ARCHIVED_PAGES_CAPABILITY]). Omitted when false.",
+          "type": "boolean"
+        },
         "before": {
           "type": [
             "string",
@@ -23149,7 +25636,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "subagents": {
+          "description": "This page counts the finished subagents of `parentThreadId`, not its launched threads\n([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.",
+          "type": "boolean"
+        },
         "totalCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadCount": {
+          "description": "Unread threads among the held ones of this launch page, including those held under another\nheld thread ([DESCENDANT_PAGES_CAPABILITY]). A held thread is never running, waiting on a\nperson or an unread failure, so those counts need only the cards a client has. Omitted when zero.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -23972,6 +26470,16 @@
     "ProviderAccounts": {
       "description": "The account settings of one driver right after a patch_provider_accounts edit.",
       "properties": {
+        "affectedThreads": {
+          "description": "How many running or limit-stopped threads use another account of the driver, after a set_default that\nchanged the default and after move_threads. With the policy restart they are moving, with ask they wait for\nthe person's answer. Absent when there are none, with keep, and for the other edits.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "defaultInstanceId": {
           "anyOf": [
             {
@@ -25752,6 +28260,10 @@
         "sshUrl"
       ],
       "type": "object"
+    },
+    "PublishedSnapshotId": {
+      "description": "A published snapshot (`pub_<32 hex>`, 128 random bits): the unguessable part of its link.",
+      "type": "string"
     },
     "PullRequestActionResult": {
       "additionalProperties": false,
@@ -27988,6 +30500,27 @@
       },
       "type": "object"
     },
+    "ReadMarkFailure": {
+      "additionalProperties": false,
+      "description": "A thread of the batch that was not marked, with the code and reason mark_read would refuse it with.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/AgentSurfaceErrorCode"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "code",
+        "reason"
+      ],
+      "type": "object"
+    },
     "RemoteCardCursor": {
       "additionalProperties": false,
       "description": "Where the client stands in one remote machine's cards (R-D). Opaque to the client: the host numbers each\nmachine's cards in its own projection, so `cardSeq` keeps rising when that machine's store changes epoch\n(the host sends that as card_changed / card_removed), and `epoch` changes only when the host's\nprojection of the machine starts over (a host restart), which makes an older cursor unservable. So\nafter a host restart every `includeRemote` subscription gets one machine-scoped `cards_reset` per machine\non its next resubscribe (unless the host keeps its projection on disk): expected, not an error.",
@@ -28058,6 +30591,85 @@
           "default": "control"
         }
       },
+      "type": "object"
+    },
+    "RemoteVaultItem": {
+      "additionalProperties": false,
+      "description": "A Vault item on another machine. Closed: a machine that sends any other field is refused, so a value, a user name or\nthe free-text description cannot travel with it.",
+      "properties": {
+        "allowCrossMachineAutoTransfer": {
+          "default": false,
+          "description": "The person allowed this item to be sent without a tap when both machines are protected. Off unless set.",
+          "type": "boolean"
+        },
+        "canonicalOrigin": {
+          "type": "string"
+        },
+        "hostId": {
+          "description": "Device id of the machine that holds it. The machine that asked fills this in from the connection.",
+          "type": "string"
+        },
+        "hostName": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/RemoteVaultItemKind"
+        },
+        "label": {
+          "description": "The name the person gave the item.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId",
+        "label",
+        "canonicalOrigin",
+        "kind",
+        "hostId",
+        "hostName",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "RemoteVaultItemKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "secret"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RemoteVaultReply": {
+      "description": "Result of a remote_vault command with the action locate.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/RemoteVaultItem"
+          },
+          "type": "array"
+        },
+        "notReached": {
+          "description": "Names of machines that did not answer. They may hold an item too.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
       "type": "object"
     },
     "ReplayGap": {
@@ -28940,7 +31552,7 @@
       "type": "object"
     },
     "RunningSessionSwitchPolicy": {
-      "description": "What happens to running sessions of a driver when a person switches its account.",
+      "description": "What happens to a driver's running and limit-stopped threads when a person switches its default account.",
       "oneOf": [
         {
           "const": "ask",
@@ -28949,12 +31561,12 @@
         },
         {
           "const": "restart",
-          "description": "Restart running sessions on the new account.",
+          "description": "Move them to the new account, where they go on. What an unset policy means.",
           "type": "string"
         },
         {
           "const": "keep",
-          "description": "Keep running sessions on the account they started with.",
+          "description": "Keep them on the account they started with.",
           "type": "string"
         }
       ]
@@ -29490,6 +32102,13 @@
         },
         "enabled": {
           "type": "boolean"
+        },
+        "expiresAt": {
+          "description": "When the routine ends (RFC 3339); absent without an end. It then turns itself off.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "freshSession": {
           "type": "boolean"
@@ -30228,6 +32847,27 @@
       ],
       "type": "string"
     },
+    "ScreenTabDomCeilingMs": {
+      "description": "dom_settle: how long a parsed page may keep changing before it counts as noisy, in milliseconds (50..=5000).",
+      "format": "uint32",
+      "maximum": 5000,
+      "minimum": 50,
+      "type": "integer"
+    },
+    "ScreenTabDomQuietMs": {
+      "description": "dom_settle: how long the DOM must stay unchanged, in milliseconds (20..=1000).",
+      "format": "uint32",
+      "maximum": 1000,
+      "minimum": 20,
+      "type": "integer"
+    },
+    "ScreenTabDomSettleMs": {
+      "description": "dom_settle: the longest wait in milliseconds (50..=10000).",
+      "format": "uint32",
+      "maximum": 10000,
+      "minimum": 50,
+      "type": "integer"
+    },
     "ScreenTabDownloadWaitMs": {
       "description": "waitFor download timeout in milliseconds (0..=120000).",
       "format": "uint32",
@@ -30649,8 +33289,12 @@
         },
         {
           "additionalProperties": false,
-          "description": "Close an agent tab (closeAgentTab).",
+          "description": "Close an agent tab (closeAgentTab). The desktop refuses an agent's close of a tab the person opened\n(`user_owned_tab`).",
           "properties": {
+            "byPerson": {
+              "description": "The person closes the tab from a live view. Set by the host only, never from an agent's call.",
+              "type": "boolean"
+            },
             "op": {
               "const": "close",
               "type": "string"
@@ -31802,6 +34446,33 @@
         },
         {
           "additionalProperties": false,
+          "description": "Wait until the page's DOM stops changing (read only, counts only). quietMs without a change settles it; a\nparsed page still changing after noisyCeilingMs answers noisy, and timeoutMs ends the wait.",
+          "properties": {
+            "noisyCeilingMs": {
+              "$ref": "#/$defs/ScreenTabDomCeilingMs"
+            },
+            "op": {
+              "const": "dom_settle",
+              "type": "string"
+            },
+            "quietMs": {
+              "$ref": "#/$defs/ScreenTabDomQuietMs"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "timeoutMs": {
+              "$ref": "#/$defs/ScreenTabDomSettleMs"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Wait for a download the tab started (each download answers one wait).",
           "properties": {
             "filename": {
@@ -31983,7 +34654,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Claim an existing user tab in-place in an external browser engine (e.g. `chrome`) with\noptional origin/URL staleness guards (`stale_tab_mention`).",
+          "description": "Claim an existing user tab in-place, in an external browser engine (e.g. `chrome`) or in the\nDesktop browser (`builtin`), with optional origin/URL staleness guards (`stale_tab_mention`).",
           "properties": {
             "engine": {
               "$ref": "#/$defs/BrowserEngine"
@@ -31993,6 +34664,10 @@
             },
             "expectedUrl": {
               "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "mentionId": {
+              "$ref": "#/$defs/ScreenRelayTabId",
+              "description": "The person's @tab mention this claim answers. The host sets it only after it matched the mention\nto one of the turn's own binding hints; an agent cannot."
             },
             "op": {
               "const": "claim_external_tab",
@@ -32009,6 +34684,24 @@
             "op",
             "engine",
             "tabId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Host-only: a run finished. The desktop gives back every tab of the thread it claimed for a request up\nto and including `through` (the last one numbered when the run finished), and closes none of them.\nIgnored when `through` belongs to another attachment.",
+          "properties": {
+            "op": {
+              "const": "release_claimed_tabs",
+              "type": "string"
+            },
+            "through": {
+              "$ref": "#/$defs/ScreenRelayRequestId"
+            }
+          },
+          "required": [
+            "op",
+            "through"
           ],
           "type": "object"
         },
@@ -32076,7 +34769,10 @@
               "export_har",
               "route",
               "unroute",
-              "clear_storage"
+              "clear_storage",
+              "claim_external_tab",
+              "release_claimed_tabs",
+              "dom_settle"
             ]
           },
           "type": "string"
@@ -32653,10 +35349,107 @@
         },
         "routeTrust": {
           "$ref": "#/$defs/SecretRouteTrust"
+        },
+        "vaultChoices": {
+          "description": "Saved items for the request's site that this person can pick. Only here and never on the request, because agents\ncan read a thread's log.",
+          "items": {
+            "$ref": "#/$defs/VaultChoiceSummary"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "vaultSkip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VaultSkipReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "routeTrust"
+      ],
+      "type": "object"
+    },
+    "SecretProviderTestResult": {
+      "anyOf": [
+        {
+          "enum": [
+            "ok",
+            "cli_missing",
+            "signed_out",
+            "vault_not_found",
+            "timed_out",
+            "busy",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretProviderUse": {
+      "description": "A place that reads from an account. It never names the item.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SecretProviderUseKind"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SecretProviderUseKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "project",
+            "mcp_server"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretProvidersReply": {
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/OnePasswordAccount"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "test": {
+          "$ref": "#/$defs/SecretProviderTestResult"
+        },
+        "uses": {
+          "description": "Answer to where_used, and to a remove that was refused because the account is in use.",
+          "items": {
+            "$ref": "#/$defs/SecretProviderUse"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "accounts"
       ],
       "type": "object"
     },
@@ -32897,6 +35690,20 @@
             "null"
           ]
         },
+        "usesGeminiApi": {
+          "description": "Whether an engine with several model providers can reach a Google model API. False only when\nits complete provider list has none; absent when unknown or not applicable.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "usesStoredGeminiKey": {
+          "description": "True when every Google model comes from the engine's built-in Google provider at Google's own\naddress and no config file holds its key, so the key is a stored or environment one.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "workspaceId": {
           "type": [
             "string",
@@ -32954,6 +35761,16 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "autoCompactWindow": {
+          "description": "The saved Claude `autoCompactWindow` in tokens (100,000 to 1,000,000), so a settings control can show which\none is set. Absent when none is saved (Claude's own default), for other drivers, and on an older host, which\nonly lists the key in `config`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
           ]
         },
         "capabilities": {
@@ -33455,6 +36272,30 @@
         }
       ]
     },
+    "SidebarRowItem": {
+      "description": "One item of a sidebar thread row, with an optional width after a colon.",
+      "enum": [
+        "projectIcon",
+        "projectName",
+        "title",
+        "title:truncate",
+        "title:wrap",
+        "environment",
+        "environment:wide",
+        "environment:compact",
+        "branch",
+        "branch:wide",
+        "branch:compact",
+        "terminals",
+        "subagents",
+        "pullRequest",
+        "issues",
+        "agents",
+        "time",
+        "spacer"
+      ],
+      "type": "string"
+    },
     "SidebarRowLayout": {
       "description": "`layout.sidebarRowLayout`: thread rows in the sidebar. `slim` one line, `compact` two lines for active and\npinned threads and one for settled ones, `card` two-line cards for every thread. The person's own sidebar row\nsetting wins over it when that setting is not its default.",
       "enum": [
@@ -33463,6 +36304,51 @@
         "card"
       ],
       "type": "string"
+    },
+    "SidebarRowLine": {
+      "description": "A line [SidebarRowSlots::keep] names.",
+      "enum": [
+        "middle",
+        "bottom"
+      ],
+      "type": "string"
+    },
+    "SidebarRowSlots": {
+      "additionalProperties": false,
+      "description": "`layout.sidebarRowSlots`: which items a sidebar thread row draws on its three lines, left to right.\nEach item appears at most once, except `spacer` (at most [MAX_SIDEBAR_ROW_SPACERS], never hidden). The title\ncan never be hidden. `keep` names lines that stay even when nothing on them has a value. Empty is the default row.",
+      "properties": {
+        "bottom": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "hidden": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "keep": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowLine"
+          },
+          "type": "array"
+        },
+        "middle": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "top": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     },
     "SidebarStyle": {
       "description": "`layout.sidebarStyle`: sidebar row spacing.",
@@ -35252,6 +38138,26 @@
             "null"
           ]
         },
+        "worktreeBuildOutputBudgetGib": {
+          "description": "GiB of such output idle worktrees may hold before the oldest goes sooner; null: no limit.\nAbsent on the wire while it has its default.",
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeBuildOutputHours": {
+          "description": "Hours a worktree is idle before the debug output a build tool made in it goes (never under 2;\nthe worktree and its files stay); null turns that cleanup off.\nAbsent on the wire while it has its default.",
+          "format": "uint32",
+          "maximum": 8760,
+          "minimum": 2,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "worktreeCleanupPreview": {
           "default": true,
           "type": "boolean"
@@ -35343,6 +38249,10 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "buildOutputs": {
+          "$ref": "#/$defs/BuildOutputCleanup",
+          "description": "Only for a request with \"buildOutputs\": what that pass did; the thread totals stay 0."
         },
         "candidates": {
           "description": "Idle threads when the pass started.",
@@ -36263,6 +39173,46 @@
       ],
       "type": "string"
     },
+    "ThemeBackgroundImage": {
+      "description": "A theme's background picture, kept on this host only. `url` is relative to the host and carries the random\nkey that opens it, so it works in CSS and in an image element without a header.",
+      "properties": {
+        "fileName": {
+          "description": "The host's own name for the file (`bg_<32 hex>.<ext>`), never the name of the uploaded one.",
+          "type": "string"
+        },
+        "mimeType": {
+          "$ref": "#/$defs/ThemeBackgroundMime"
+        },
+        "opacity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackgroundOpacity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "fileName",
+        "mimeType",
+        "url"
+      ],
+      "type": "object"
+    },
+    "ThemeBackgroundMime": {
+      "description": "Types a background picture may have, decided from its bytes.",
+      "enum": [
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+      ],
+      "type": "string"
+    },
     "ThreadCapabilities": {
       "description": "v1 `OrchestrationV2ThreadCapabilities`.",
       "properties": {
@@ -36448,6 +39398,10 @@
           "$ref": "#/$defs/ExecutionFence",
           "description": "B-08: how far this thread's runs may reach ([crate::bot_api::ExecutionFence]). Durable,\nwritten by the host with `thread.changed` when an external API call starts the thread, and\nsticky: the fold never lowers it. Absent = none."
         },
+        "externalJobId": {
+          "$ref": "#/$defs/ExternalJobId",
+          "description": "The external job ([crate::ExternalJob]) this thread belongs to, always a job of the host that serves this\ncard, also when `machine` names another machine. A client that knows `host_status.externalJobs` lists the\nthread under its job. Absent when it has none; the job may be gone, and then the thread stands alone."
+        },
         "fenced": {
           "$ref": "#/$defs/ThreadFence",
           "description": "Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the\nstore strips it). The host publishes it (lane E, goat2 49a5cb333fc): after a failed log\nwrite it republishes the card at the same `cardSeq` with `fenced` set, and every later\ncards snapshot (resume and overflow catch-up included) carries it until the host restarts.\n\nContract for the host: set it only when the thread actor trips its fence after a failed\nlog write. The fence lives in memory, so a host restart clears it. Tripping writes\nnothing, so cardSeq does not move: republish the card at the same cardSeq (like the\nread-state refresh, CardUpdate::Refreshed) and include fenced in every later snapshot\nuntil restart.\n\nContract for clients: replace a card that arrives at the same cardSeq; the cards resume\ncursor stays at the last written cardSeq. While fenced is present, show the thread as\nstopped and drop its live run, queue and starting rows. The card's other fields reflect\nthe last written state."
@@ -36594,6 +39548,10 @@
             "string",
             "null"
           ]
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient",
+          "description": "The outside MCP client that started this thread ([crate::OriginClient]). Display only, durable, written by\nthe host with `thread.changed`. Absent for every other thread and on a card from an older host."
         },
         "parent": {
           "anyOf": [
@@ -36917,6 +39875,10 @@
           ],
           "description": "B-08: fence the thread ([crate::bot_api::ExecutionFence]). Host-written only; the fold\nraises a card's fence and never lowers it."
         },
+        "externalJobId": {
+          "$ref": "#/$defs/ExternalJobId",
+          "description": "The external job the thread was put in; the fold copies it to `ThreadCard.externalJobId`. Host-written only."
+        },
         "followUpMode": {
           "anyOf": [
             {
@@ -36961,6 +39923,17 @@
         "lastTitleRegeneration": {
           "$ref": "#/$defs/LastTitleRegeneration"
         },
+        "launchedBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LaunchLineage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null cuts the thread off its launcher (a detach); absent keeps it."
+        },
         "modelSelection": {
           "anyOf": [
             {
@@ -36979,6 +39952,10 @@
             "string",
             "null"
           ]
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient",
+          "description": "The outside MCP client that started the thread; the fold copies it to `ThreadCard.originClient`.\nHost-written only."
         },
         "parent": {
           "anyOf": [
@@ -37108,6 +40085,162 @@
       },
       "type": "object"
     },
+    "ThreadCleanupFolder": {
+      "description": "A thread's own worktree folder and what exists only there.",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "changedFiles": {
+          "description": "Changed and new files.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ignoredFiles": {
+          "description": "Ignored files that are no build output, such as a local database.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "unpushedCommits": {
+          "description": "Commits on no remote and no other branch.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadable": {
+          "description": "The folder exists but could not be read, so it counts as unsaved.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "changedFiles",
+        "ignoredFiles",
+        "unpushedCommits"
+      ],
+      "type": "object"
+    },
+    "ThreadCleanupItem": {
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/ThreadCleanupFolder",
+          "description": "Present when the folder holds work that exists nowhere else."
+        },
+        "message": {
+          "description": "The host's own words for a failure.",
+          "type": "string"
+        },
+        "parentThreadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The thread it is directly below. A thread is deletable only once nothing is below it."
+        },
+        "reason": {
+          "$ref": "#/$defs/ThreadCleanupReason"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ThreadCleanupState"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "parentThreadId",
+        "title",
+        "seq",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ThreadCleanupReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "running",
+            "needs_you",
+            "queued",
+            "background_work",
+            "never_finished",
+            "pinned",
+            "bot",
+            "moved_elsewhere",
+            "has_kept_child",
+            "changed",
+            "not_below",
+            "unsaved",
+            "not_recoverable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadCleanupResult": {
+      "description": "The answer of `delete_finished_threads`, children before their parents.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ThreadCleanupItem"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "More rows follow: ask again with this cursor. Previews only."
+        },
+        "recoverable": {
+          "description": "Deleted threads can be restored for 7 days. False: they are gone for good.",
+          "type": "boolean"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "items",
+        "recoverable"
+      ],
+      "type": "object"
+    },
+    "ThreadCleanupState": {
+      "anyOf": [
+        {
+          "enum": [
+            "deletable",
+            "unsaved",
+            "kept",
+            "deleted",
+            "failed",
+            "not_reached"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ThreadCounters": {
       "description": "The host's authoritative thread counters (P1 of the 3-plane fleet sync, owner 2026-12-08): kept by the host\nthat runs the threads from every card change and removal, and rebuilt from its thread store at start, after a\nmissed card and periodically, so a UI never counts the cards it happens to hold. Only this host's own threads\ncount (a relayed remote card never does). Each thread is in at most one of `running` and `attention` (attention\nwins, as in [FleetMachineWork]); a fenced thread counts as stopped.\n\n- `completed`: not running, not needing the person, not queued, not archived, and its last run finished\n  (`latestRunOutcome` set, or status `failed`), whatever the outcome.\n- `completedUnread`: of `completed`, the ones with `unread`.\n- `failed`: of `completed`, the ones whose last run failed (outcome or status `failed`), read or not.\n- `total`: every thread the host's store holds (archived included, deleted excluded).\n\nEvery transition (a `running` -> `completed` move is one: `{running: -1, completed: +1}`) takes the next\n`counterSeq` within one `storeEpoch` (the host's card index epoch, new each time the store opens). A client\nreplaces its counters when `storeEpoch` differs from the one it holds, and within one epoch applies only a\nhigher `counterSeq` (never a max of the counts).",
       "properties": {
@@ -37207,6 +40340,16 @@
         },
         "forkedFrom": {
           "$ref": "#/$defs/ForkedFrom"
+        },
+        "googleWorkspaceConnectors": {
+          "description": "Google Workspace connectors whose data the thread starts with (a fork, a child). Empty for a\nnew thread; absent on lines written before this field, which means unknown.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "kind": {
           "$ref": "#/$defs/ThreadKind"
@@ -40539,6 +43682,63 @@
       ],
       "type": "object"
     },
+    "VaultChoiceSummary": {
+      "description": "A saved item the person can choose. It never holds the value.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "local_vault or 1password.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "VaultSkipReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "idp_blocked",
+            "origin_mismatch",
+            "insecure_origin",
+            "account_choice",
+            "vault_locked",
+            "other_machine",
+            "no_secret",
+            "field_kind",
+            "agent_script",
+            "sandbox_bypass"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "VcsListRefsResult": {
       "description": "v1 `VcsListRefsResult` (git.ts:295-303). A folder that is not in a Git repository (or does not\nexist) answers `isRepo: false` with no refs.",
       "properties": {
@@ -42499,11 +45699,27 @@
           "$ref": "#/$defs/HostAdmission"
         },
         "appearanceReview": {
-          "description": "This host knows appearance layout slots, theme history and the agent theme review\n(`layout`, `themeHistory`, `themeReview` on the appearance value, `themeAction` on\n`update_appearance`). On a phone connection it also means the phone may read the\nappearance (`orchestration:read`), receive `appearance_updated`, and answer a review\n(`settings:write`, `themeAction` only). Omitted when false, as an older host sends.",
+          "description": "This host knows layout slots, theme history and the agent theme review. On a phone connection the\nphone may also read the appearance (`orchestration:read`), receive `appearance_updated` and answer a\nreview (`settings:write`, `themeAction` only). Omitted when false.",
           "type": "boolean"
         },
         "appearanceSync": {
-          "description": "This host keeps this machine's appearance settings for its local windows\n(`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance\nsaves to `<dataDir>/settings/client.json`). Clients send those frames only when this is\ntrue. Sent to local UI connections only; omitted when false, as a host before this field\nsends.",
+          "description": "This host keeps this machine's appearance settings (`read_appearance`, `update_appearance`,\n`appearance_updated`). Sent to local UI connections only; omitted when false.",
+          "type": "boolean"
+        },
+        "archivedPages": {
+          "description": "[crate::ARCHIVED_PAGES_CAPABILITY]: `projectPage.archived`. Omitted when false.",
+          "type": "boolean"
+        },
+        "artifactAi": {
+          "description": "This host takes `ai` in the capabilities of `artifact_render_open`. Omitted when false.",
+          "type": "boolean"
+        },
+        "artifactLibrary": {
+          "description": "This host serves the artifact library: `artifact_query`, `artifact_facets`,\n`artifact_previews`, `artifact_set_archived`, `artifact_set_purpose` and\n`artifact_mark_opened`. Omitted when false, which is also what a host before it sends.",
+          "type": "boolean"
+        },
+        "artifactShares": {
+          "description": "This window may share artifacts of this machine by link (`artifact_share`). Omitted when\nfalse: a phone, the hosted web and a host before it.",
           "type": "boolean"
         },
         "artifacts": {
@@ -42574,6 +45790,10 @@
           "description": "This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in\n`vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
         },
+        "cloudAgents": {
+          "description": "This host answers `cloud_agent` for its own accounts and for those of another machine, and this\nbuild can start at least one provider's cloud agents. It says nothing about accounts. Omitted\nwhen false, as a host before this field sends.",
+          "type": "boolean"
+        },
         "codeJoin": {
           "description": "True when this host answers `code_join_start`, `code_join_finish` and `code_join_answer` (Pen v1.10\ncode join). Omitted when false, as a host before this field sends.",
           "type": "boolean"
@@ -42614,11 +45834,15 @@
           "type": "boolean"
         },
         "crossMachineLaunchPages": {
-          "description": "This host rolls up and pages quiet launched threads per launcher across local\nand linked remote machines (capability\n[crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:\n`projectPage.initial.crossMachineLaunchChildren`). Omitted when false.",
+          "description": "[crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]: `crossMachineLaunchChildren`. Omitted when false.",
           "type": "boolean"
         },
         "decisionFreeText": {
           "description": "This host takes a typed answer to a durable decision: `resolve_request` with outcome\n`answered`, `text` and no `optionId` on a `decision` request, and `decision.answer`\nwith `text`. Clients offer the answer box on a decision only when this is true (a host\nbefore it refuses that outcome). Omitted when false.",
+          "type": "boolean"
+        },
+        "descendantPages": {
+          "description": "[crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`. Omitted when false.",
           "type": "boolean"
         },
         "desktopApps": {
@@ -42636,8 +45860,12 @@
           "description": "This host stores `settings.defaultExecutionMachine` and `BotProfile.defaultWorkMachineId`\n(#6216): `update_settings` and `update_bot` apply those fields. Clients show those\ncontrols only for a host that says so; an older host ignores the fields.",
           "type": "boolean"
         },
+        "externalJobs": {
+          "description": "This host keeps external jobs and serves `subscribe_external_jobs` and the `external_job_*` frames\n(capability [crate::EXTERNAL_JOBS_CAPABILITY]). Omitted when false, which is also what a host\nbefore it sends.",
+          "type": "boolean"
+        },
         "fleetThreadPages": {
-          "description": "This host serves cursor-paged all-threads / per-machine listing across the fleet\n(capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.",
+          "description": "[crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.",
           "type": "boolean"
         },
         "fleetUsage": {
@@ -42669,7 +45897,7 @@
           "type": "boolean"
         },
         "keybindings": {
-          "description": "This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,\n`keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to\n`<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted\nwhen false, as a host before this field sends.",
+          "description": "This host keeps this machine's custom keyboard shortcuts (`keybindings_get`, `keybindings_save`,\n`keybindings_updated`; Settings > Shortcuts saves to `<dataDir>/keybindings.json`). Clients send\nthose frames only when this is true. Omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
         "lanConnections": {
@@ -42684,7 +45912,11 @@
           "description": "Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's\nswitch, as a host before this field sends; the UI shows the switch only when present."
         },
         "launchPages": {
-          "description": "This host pages quiet launched threads per launcher (capability\n[crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,\n`projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.",
+          "description": "[crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`. Omitted when false.",
+          "type": "boolean"
+        },
+        "machineCheck": {
+          "description": "This host takes `machine_check` from its paired phones and shows the digits in its window.",
           "type": "boolean"
         },
         "machineIdentity": {
@@ -42693,6 +45925,10 @@
         },
         "machineInvite": {
           "description": "True when this host answers `machine_invite_create` and `machine_join_invite` (Pen 2 desktop-to-desktop\ninvite token pairing). Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "markReadMany": {
+          "description": "This host takes mark_read_many, for its own threads and for another machine's. A client sends\nsingle mark_read to a host without this field. Omitted when false.",
           "type": "boolean"
         },
         "mobileRoutineCrud": {
@@ -42754,7 +45990,11 @@
           "type": "array"
         },
         "push": {
-          "description": "This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,\n`subscribe_cards.options`). Omitted when false.",
+          "description": "The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteArtifactLibrary": {
+          "description": "This host forwards those frames to the machine they name. Omitted when false.",
           "type": "boolean"
         },
         "remoteArtifacts": {
@@ -42766,7 +46006,7 @@
           "type": "boolean"
         },
         "remoteBoard": {
-          "description": "This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,\n`board_action`) with `machine` to the named Pen peer, so a thread on another machine shows\nits board here, and relays that peer's `board_update` frames with the same `machine`.\nClients send `machine` on them only when this is true. Omitted when false, which is also\nwhat a host before this field sends.",
+          "description": "This host also routes the board frames (`subscribe_board`, `unsubscribe_board`, `board_action`)\nwith `machine` to the named Pen peer, so a thread on another machine shows its board here, and\nrelays that peer's `board_update` frames with the same `machine`. Clients send `machine` on them\nonly when this is true. Omitted when false, which is also what a host before this field sends.",
           "type": "boolean"
         },
         "remoteBotRevision": {
@@ -42832,7 +46072,7 @@
           "type": "boolean"
         },
         "remoteProjects": {
-          "description": "This host reads another machine's project list, scripts included\n(`subscribe_projects` with `machine`, peer capability `ui_remote_panels.projects/1`), for the\nproject scripts of a thread on that machine. Clients send `machine` on it only when this is\ntrue: an older host refuses the unknown field as `bad_frame`, so the client says to update\nit instead. Omitted when false.",
+          "description": "This host reads another machine's project list, scripts included (`subscribe_projects` with\n`machine`, peer capability `ui_remote_panels.projects/1`), for the project scripts of a thread on\nthat machine. Clients send `machine` on it only when this is true: an older host refuses the\nunknown field as `bad_frame`, so the client says to update it instead. Omitted when false.",
           "type": "boolean"
         },
         "remoteProviderFlows": {
@@ -42848,7 +46088,7 @@
           "type": "boolean"
         },
         "remoteSecretAnswers": {
-          "description": "This host sends a person's answer to a secret request of a thread on another machine\n(`answer_secret_request` with `machine`) to that machine, over the direct peer link and\nnever into a cache or log. Clients send `machine` on it only when this is true. Omitted\nwhen false.",
+          "description": "This host sends a person's answer to a secret request of a thread on another machine\n(`answer_secret_request` with `machine`) to that machine, over the direct peer link and never into\na cache or log. Clients send `machine` on it only when this is true. Omitted when false.",
           "type": "boolean"
         },
         "remoteSecrets": {
@@ -42856,7 +46096,7 @@
           "type": "boolean"
         },
         "remoteSettings": {
-          "description": "This host routes machine-targeted settings and provider frames (`subscribe_settings`,\n`subscribe_providers`, `update_settings`, `set_provider_instance`,\n`delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when\nfalse (older hosts drop unknown `machine` fields and would apply writes locally).",
+          "description": "Routes `subscribe_settings`, `subscribe_providers`, `update_settings`, `set_provider_instance`,\n`delete_provider_instance` and `refresh_providers` with a `machine` to that Pen peer. Omitted when\nfalse (older hosts drop unknown `machine` fields and would apply writes locally).",
           "type": "boolean"
         },
         "remoteSideChatFork": {
@@ -42868,7 +46108,7 @@
           "type": "boolean"
         },
         "remoteSkillsMcp": {
-          "description": "This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`\nwithout `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to\nthe named Pen peer. Clients send those frames with `machine` only\nwhen this is true: an older host drops the unknown `machine` and would act on itself.\nOmitted when false.",
+          "description": "This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills` without\n`threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to the named Pen peer.\nClients send those frames with `machine` only when this is true: an older host drops the unknown\n`machine` and would act on itself. Omitted when false.",
           "type": "boolean"
         },
         "remoteSourceControl": {
@@ -42895,6 +46135,10 @@
           "description": "This host answers `query_usage` with `machine` (another Pen-linked machine's CLI token and\ncost ledger, read over Pen 2) or `fleet: true` (every reachable machine's ledger merged),\nwith `value.usageLedgerScope` naming the machines the answer covers. Clients send\n`machine` or `fleet` only when this is true: an older host drops both and would answer\nwith its own ledger. Omitted when false.",
           "type": "boolean"
         },
+        "remoteVault": {
+          "description": "This host takes `remote_vault`.",
+          "type": "boolean"
+        },
         "remoteWorktreeScripts": {
           "description": "This host forwards `approve_worktree_script` naming another machine to that machine\n(`ui_thread_control.worktree_scripts/1`), which approves the shown setup script or Git\nhook for an owner-trusted peer. Omitted when false; older hosts refuse the machine field.",
           "type": "boolean"
@@ -42919,6 +46163,10 @@
           "description": "This host takes `open_secret_intake` and `answer_secret_envelope`.",
           "type": "boolean"
         },
+        "secretProviders": {
+          "description": "This host takes `secret_providers`, also with `machine`.",
+          "type": "boolean"
+        },
         "secrets": {
           "description": "True when this host serves metadata-only managed secrets WS commands (`list_secrets`,\n`create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.",
           "type": "boolean"
@@ -42940,7 +46188,7 @@
           "type": "boolean"
         },
         "storageCleanupBackground": {
-          "description": "This host accepts `background` on `run_storage_cleanup` and\n`respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).\nOmitted when false; older hosts refuse the field.",
+          "description": "This host accepts `background` on `run_storage_cleanup` and `respond_worktree_cleanup_preview` and\nsends `storage_cleanup_run` frames (lane WC). Omitted when false; older hosts refuse the field.",
           "type": "boolean"
         },
         "storageCompact": {
@@ -42956,6 +46204,10 @@
         },
         "tailnetPeers": {
           "description": "True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted\nwhen false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "themeStudio": {
+          "description": "This host takes `update_appearance.layout` and serves `/api/appearance/themes/*`. Omitted when false.",
           "type": "boolean"
         },
         "threadFind": {
@@ -43120,6 +46372,64 @@
         "subId",
         "inviteId",
         "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A phone checks this machine: the digits that the person compares with the phone. Only in the feed of this\ncomputer's own window, never in one of a browser. There is no answer to it, the phone decides.",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "phoneName": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "machine_check_code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "runId",
+        "phoneName",
+        "code",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The check is over, or it took too long.",
+      "properties": {
+        "runId": {
+          "type": "string"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "machine_check_ended",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "runId"
       ],
       "type": "object"
     },
@@ -43366,6 +46676,63 @@
       "type": "object"
     },
     {
+      "description": "This host's external jobs, for `subscribe_external_jobs`: sent on subscribe and after a job's counts,\ntitle or state change (a burst sends one frame). Every frame replaces the one before it and holds no\nchild card.",
+      "properties": {
+        "active": {
+          "description": "Jobs with a running or waiting thread, latest launch first, at most\n[crate::EXTERNAL_JOBS_ACTIVE_MAX].",
+          "items": {
+            "$ref": "#/$defs/ExternalJob"
+          },
+          "type": "array"
+        },
+        "activeTotal": {
+          "description": "Every active job, also those `active` has no room for.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "archivedTotal": {
+          "description": "Archived jobs with nothing running or waiting (`external_job_list` with `archived`).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changedJobIds": {
+          "description": "Jobs that changed since this subscription's last frame, or were removed: ask again for an open\n`external_job_detail` or a loaded page that shows one. Empty on a subscription's first frame, which\nsays nothing about what changed before it: ask again for everything open then.",
+          "items": {
+            "$ref": "#/$defs/ExternalJobId"
+          },
+          "type": "array"
+        },
+        "pastTotal": {
+          "description": "Jobs with nothing running or waiting and not archived (`external_job_list` with `past`).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "external_jobs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "active",
+        "activeTotal",
+        "pastTotal",
+        "archivedTotal",
+        "changedJobIds"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",
@@ -43558,6 +46925,10 @@
         "type": {
           "const": "card_page",
           "type": "string"
+        },
+        "update": {
+          "description": "Merge `pages` into the ones held, each by its scope, and keep the others. A page with\nnothing remaining ends its scope. Sent at any time after a `foldDescendants`\nsubscription's first answer ([crate::DESCENDANT_PAGES_CAPABILITY]). Omitted when false.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -43929,6 +47300,10 @@
         },
         "inheritedHistory": {
           "$ref": "#/$defs/InheritedHistory"
+        },
+        "lastSettledTurnId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The newest turn that finished, exactly as of `cursor` like the native history\n([crate::Fold::last_settled_turn_id]): a client that resumed from kept lines, or\ngot a truncated replay, knows it without older lines. Absent when no turn has\nfinished, when unknown, and on older hosts."
         },
         "machine": {
           "$ref": "#/$defs/MachineRef",

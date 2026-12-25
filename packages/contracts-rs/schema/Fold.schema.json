@@ -1059,6 +1059,20 @@
       ],
       "type": "object"
     },
+    "EngineBackend": {
+      "anyOf": [
+        {
+          "enum": [
+            "desktop",
+            "headless"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "EngineChoice": {
       "description": "GOAT 2: the engine picked for a cell and every attempt before it. Shown on the control pill\nand the work row; the host never switches engines without recording it here.",
       "properties": {
@@ -1067,6 +1081,17 @@
             "$ref": "#/$defs/EngineAttempt"
           },
           "type": "array"
+        },
+        "backend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EngineBackend"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which browser served it, for the `builtin` engine. Absent for other engines and on older rows."
         },
         "device": {
           "description": "The machine the engine runs on.",
@@ -1344,6 +1369,48 @@
             "deviceId"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An external MCP server on this host that needs the person to sign in again. The host opens it when a call of the\nthread is refused, and closes it when that sign-in is done.",
+          "properties": {
+            "accountId": {
+              "description": "The connector account to sign in, absent for a server with one sign-in.",
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "mcp_sign_in",
+              "type": "string"
+            },
+            "moreAccess": {
+              "description": "The sign-in works, and the server asks for more permissions.",
+              "type": "boolean"
+            },
+            "server": {
+              "description": "The server's name in the host's settings.",
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "server"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1357,7 +1424,8 @@
             "enum": [
               "browser",
               "desktop",
-              "phone"
+              "phone",
+              "mcp_sign_in"
             ]
           },
           "type": "string"
@@ -4233,6 +4301,16 @@
     "counters": {
       "$ref": "#/$defs/FoldCounters"
     },
+    "googleWorkspaceConnectors": {
+      "description": "Google Workspace connectors whose data this thread holds, sorted. Empty means none; absent\nmeans unknown (the thread is older than this field), so the host looks through its log.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "heldInputs": {
       "description": "Inputs whose delivery is ambiguous, held by a resend request (one hold per run).",
       "items": {
@@ -4250,6 +4328,10 @@
         }
       ],
       "description": "Outcome of the last finished run, for the `failed` status after later events."
+    },
+    "lastSettledTurnId": {
+      "$ref": "#/$defs/RunId",
+      "description": "The run `lastRunOutcome` belongs to: the newest turn that finished, whatever its outcome,\nrestart settlement included. Absent-only; null is invalid; checkpoints and card files\nwritten before this field read as absent, which means unknown."
     },
     "nativeAgents": {
       "description": "Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):\nnative history, keyed by (driver, subagentId). Each item.completed, including late\nitems after run.finished, updates itemId, itemOrdinal, runId, status, title, task, model,\nchildThreadId and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's\nnon-terminal entries become interrupted.\nKeep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.\nThe history lives in the in-memory fold and card.json, not the startup card index; the store\nrestores it on first touch. A checkpoint line may carry it (stores up to lane A's\ncheckpoint change) or leave it out; readers take the history from the fold, card.json or\nthread_caught_up, never from a checkpoint line, and a store that resumes from a checkpoint\nwithout it (nativeAgents, nativeAgentsTruncated and nativeAgentsFrom all absent) tracks\nfrom the next folded line (nativeAgentsFrom = that seq). Old data reads empty with\nnativeAgentsFrom absent. Tracking starts at the applied seq when first folded by the\nimplementing store, or 1 for new threads. UI history is partial if nativeAgentsFrom is\nabsent or > 1, or nativeAgentsTruncated > 0.",

@@ -33,6 +33,8 @@ pub(super) struct MemorySendGate {
     /// Every policy the write's memory was gathered under (the turn's, the session's).
     pub(super) policies: Vec<MemoryPolicy>,
     pub(super) capability_policy: Option<(u64, goat2_contracts::bot::BotSessionCapabilities)>,
+    /// The model the turn goes to, when the thread holds Google Workspace data.
+    pub(super) transfer_to: Option<goat2_contracts::ModelSelection>,
 }
 
 #[async_trait::async_trait]
@@ -44,6 +46,10 @@ impl crate::engine::SendGate for MemorySendGate {
         let host = Host { inner };
         let fence = host.inner.secrets.memory().send_fence_read().await;
         if capability_policy_current(&host, &self.thread, self.capability_policy)
+            && self.transfer_to.as_ref().is_none_or(|selection| {
+                host.thread_transfer_refusal(&self.thread, selection)
+                    .is_none()
+            })
             && self.policies.iter().all(|&(generation, ceiling)| {
                 memory_send_allowed(&host, &self.thread, generation, ceiling)
             })
@@ -137,6 +143,10 @@ pub(super) fn is_terminal(status: goat2_contracts::TurnItemStatus) -> bool {
     )
 }
 
+pub(super) fn child_title(child: Option<ThreadCard>) -> String {
+    child.map(|card| card.title).unwrap_or_default()
+}
+
 /// The parent's wake input for a child result. The clientRequestId names (child, child run).
 pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput {
     let status = serde_json::to_value(&outcome.status)
@@ -147,31 +157,14 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
         "[child thread {} \"{}\" finished: {}]\n{}",
         outcome.child_thread_id, child_title, status, outcome.summary
     );
+    let run = outcome.child_run_id.as_ref();
+    let run = run.map_or("restart", |r| r.as_str());
+    let key = format!("child:{}:{run}", outcome.child_thread_id);
     NewInput {
-        caller_run: None,
         from: InputSource::Child {
             thread_id: outcome.child_thread_id.clone(),
         },
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        text,
-        attachments: Vec::new(),
-        context_records: Vec::new(),
-        mode: None,
-        client_request_id: format!(
-            "child:{}:{}",
-            outcome.child_thread_id,
-            outcome
-                .child_run_id
-                .as_ref()
-                .map_or("restart", |r| r.as_str())
-        ),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
+        ..NewInput::system(text, key)
     }
 }
 
@@ -208,25 +201,13 @@ pub(super) fn start_failed_hold(run_id: &RunId, context: Option<&str>) -> LogEve
         goat2_contracts::text::clamp_chars(c, goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS)
     });
     LogEvent::RequestOpened(RequestOpened {
-        response_mode: None,
-        restart_questions: None,
-        resumed_after_restart: None,
-        computer_use_app: None,
-        opened_at: None,
-        request_id: crate::store::resend_request_id(run_id),
-        run_id: Some(run_id.clone()),
-        item_id: None,
-        kind: RequestKind::Resend,
-        summary: START_FAILED_SUMMARY.to_owned(),
         context,
-        options: None,
-        recommended: None,
-        item: None,
-        origin: None,
-        expires_at: None,
-        secret: None,
-        handoff: None,
-        code_cell_approval: None,
+        ..RequestOpened::new(
+            crate::store::resend_request_id(run_id),
+            Some(run_id.clone()),
+            RequestKind::Resend,
+            START_FAILED_SUMMARY.to_owned(),
+        )
     })
 }
 

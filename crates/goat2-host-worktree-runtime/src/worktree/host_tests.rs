@@ -11,7 +11,7 @@ use super::git::Git;
 use super::prep_log::PreparationLog;
 use super::setup_script::ProjectScriptSpec;
 
-fn sh(cwd: &Path, args: &[&str]) -> String {
+pub(super) fn sh(cwd: &Path, args: &[&str]) -> String {
     let out = goat2_host_testkit::git()
         .args([
             "-c",
@@ -61,6 +61,7 @@ fn input(cwd: &Path, data: &Path, branch: &str) -> CreateWorktreeInput {
         gate_post_checkout_hook: false,
         reuse_existing_branch: false,
         adopt_existing_checkout: true,
+        link_project_directories: true,
         carry_snapshot: None,
         carry_snapshot_oid: None,
     }
@@ -370,6 +371,7 @@ async fn carried_checkout_retries_failed_setup_without_reusing_consumed_ref() {
             engine: fixture.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         },
         source_root: root.clone(),
         snapshot_oid: Some(oid),
@@ -549,6 +551,7 @@ async fn carried_checkout_recovers_stop_after_ref_deletion() {
                 engine: fixture.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -1093,7 +1096,7 @@ mod inventory_fix_tests {
     }
 }
 
-mod removal_tests {
+pub(super) mod removal_tests {
     use super::*;
 
     #[cfg(unix)]
@@ -1341,6 +1344,7 @@ mod removal_tests {
                         engine,
                         follow_up_mode: FollowUpMode::Steer,
                         bot_work_kind: None,
+                        google_workspace_connectors: None,
                     },
                 )
                 .unwrap();
@@ -1662,14 +1666,14 @@ mod removal_tests {
         assert!(!wt.exists());
     }
 
-    struct Fixture {
+    pub(in crate::worktree) struct Fixture {
         _dir: tempfile::TempDir,
-        root: PathBuf,
-        data: PathBuf,
+        pub(in crate::worktree) root: PathBuf,
+        pub(in crate::worktree) data: PathBuf,
         git: Git,
     }
 
-    async fn fixture() -> Fixture {
+    pub(in crate::worktree) async fn fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         let root = repo(dir.path(), "project");
@@ -1681,7 +1685,7 @@ mod removal_tests {
         }
     }
 
-    async fn worktree(f: &Fixture, branch: &str) -> PathBuf {
+    pub(in crate::worktree) async fn worktree(f: &Fixture, branch: &str) -> PathBuf {
         let (_l, sink) = collect();
         let c = create_worktree(&f.git, &input(&f.root, &f.data, branch), &sink)
             .await
@@ -1768,6 +1772,7 @@ mod removal_tests {
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -2045,6 +2050,7 @@ mod removal_tests {
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -2181,7 +2187,7 @@ mod removal_tests {
         host.shutdown().await;
     }
     /// A Host bound to one thread on a managed worktree of the fixture's project (no terminals).
-    async fn worktree_thread_host(
+    pub(in crate::worktree) async fn worktree_thread_host(
         f: &Fixture,
         wt: &Path,
         branch: &str,
@@ -2273,6 +2279,7 @@ mod removal_tests {
                     request_hash: None,
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -2410,6 +2417,61 @@ mod removal_tests {
             "the snapshot ref stays for manual recovery"
         );
         host.shutdown().await;
+    }
+
+    /// A snapshot workspace stays one through both restores: no `symlinkDirectories` link back into the
+    /// source, and still marked, so its next session is told to leave the source alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restored_snapshot_workspace_stays_apart_from_its_source() {
+        use crate::worktree::restore::restore_thread_workspace;
+        use goat2_contracts::{ThreadId, WorkspaceRestoreMode};
+        use goat2_host_worktree::prepare::{is_snapshot, snapshot_note};
+
+        for (branch, mode, snapshot) in [
+            ("r/snap-in-place", WorkspaceRestoreMode::Restore, true),
+            ("r/snap-fresh", WorkspaceRestoreMode::Fresh, true),
+            // The setting is live here: an ordinary worktree gets its link back.
+            ("r/plain-in-place", WorkspaceRestoreMode::Restore, false),
+        ] {
+            let f = fixture().await;
+            std::fs::write(f.root.join(".gitignore"), "node_modules\n").unwrap();
+            std::fs::write(
+                f.root.join("goat.json"),
+                r#"{"symlinkDirectories":["node_modules"]}"#,
+            )
+            .unwrap();
+            sh(&f.root, &["add", "."]);
+            sh(&f.root, &["commit", "-q", "-m", "links"]);
+            std::fs::create_dir(f.root.join("node_modules")).unwrap();
+            let wt = worktree(&f, branch).await;
+            let tid = ThreadId::from(format!("thr_{}", branch.replace(['/', '-'], "_")));
+            let host = worktree_thread_host(&f, &wt, branch, &tid).await;
+            if snapshot {
+                let mut workspace = host.store().card(&tid).unwrap().workspace.unwrap();
+                workspace.note = Some(snapshot_note(&f.root));
+                host.append(
+                    &tid,
+                    vec![goat2_host_worktree::stored_launch::workspace_changed(
+                        workspace,
+                    )],
+                )
+                .unwrap();
+            }
+            clean_up(&f, &host, &wt, branch, tid.as_str()).await;
+            let restored = restore_thread_workspace(&host, &tid, mode)
+                .await
+                .expect("restore");
+            let folder = PathBuf::from(restored.worktree_path.0);
+            assert_eq!(
+                folder.join("node_modules").is_symlink(),
+                !snapshot,
+                "{branch}"
+            );
+            let workspace = host.store().card(&tid).unwrap().workspace.unwrap();
+            assert_eq!(is_snapshot(&workspace), snapshot, "{branch}");
+            host.shutdown().await;
+        }
     }
 
     // #3666 R1 P1: the latest snapshot of the thread is one of an earlier worktree (the new one was
@@ -2737,7 +2799,7 @@ mod removal_tests {
     }
 
     /// [project_host] with its options changed first.
-    async fn project_host_with(
+    pub(in crate::worktree) async fn project_host_with(
         f: &Fixture,
         tweak: impl FnOnce(&mut crate::core::HostOptions),
     ) -> crate::core::Host {
@@ -3511,7 +3573,7 @@ mod removal_tests {
         host.shutdown().await;
     }
 
-    async fn eventually_true(what: &str, f: impl Fn() -> bool) {
+    pub(in crate::worktree) async fn eventually_true(what: &str, f: impl Fn() -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !f() {
             assert!(std::time::Instant::now() < deadline, "timed out: {what}");
@@ -3519,7 +3581,11 @@ mod removal_tests {
         }
     }
 
-    async fn send_to(host: &crate::core::Host, tid: &goat2_contracts::ThreadId, key: &str) {
+    pub(in crate::worktree) async fn send_to(
+        host: &crate::core::Host,
+        tid: &goat2_contracts::ThreadId,
+        key: &str,
+    ) {
         use crate::api::WsHost;
         host.command(goat2_contracts::ClientFrame::SendInput {
             machine: None,
@@ -4158,6 +4224,61 @@ mod removal_tests {
         host.shutdown().await;
     }
 
+    // #7237: a deleted thread can be restored for 7 days, and a removal's snapshot has no ignored files. Its
+    // folder stays while it holds local files. Restored, expired or without local files, it goes as before.
+    #[tokio::test]
+    async fn the_folder_of_a_restorable_thread_keeps_its_local_files() {
+        use crate::worktree::cleanup_run::plan;
+        use goat2_contracts::{StorageCleanupSettings, WorktreeCleanupRules};
+
+        let f = fixture().await;
+        std::fs::write(f.root.join(".gitignore"), ".env\n").unwrap();
+        sh(&f.root, &["add", ".gitignore"]);
+        sh(&f.root, &["commit", "-q", "-m", "ignore"]);
+        let env = worktree(&f, "r/env").await;
+        std::fs::write(env.join(".env"), "A=1").unwrap();
+        let clean = worktree(&f, "r/clean").await;
+        let host = project_host(&f).await;
+        let mut rules = WorktreeCleanupRules::from(&StorageCleanupSettings::default());
+        rules.worktree_on_delete = true;
+        let now = chrono::Utc::now();
+        let later = now.timestamp_millis() + 2 * 60 * 60 * 1000;
+        let receipts = f.data.join("thread-delete-receipts.json");
+        let write = |restored_at: Option<&str>, days: i64| {
+            let of = |id: &str, folder: &Path| {
+                serde_json::json!({
+                    "receiptId": id, "threadId": id, "worktreePath": folder,
+                    "deletedAt": now.to_rfc3339(), "snapshotDir": "x", "restoredAt": restored_at,
+                    "expiresAt": (now + chrono::Duration::days(days)).to_rfc3339(),
+                })
+            };
+            let file =
+                serde_json::json!({"version": 1, "receipts": [of("a", &env), of("b", &clean)]});
+            std::fs::write(&receipts, file.to_string()).unwrap();
+        };
+
+        write(None, 7);
+        let held = plan(&host, &rules, later).await.unwrap();
+        let kept = decision_for(&held, &env);
+        assert_eq!(kept.remove, None);
+        assert_eq!(
+            kept.keep,
+            "its deleted thread can still be restored and it has local files git ignores"
+        );
+        assert!(decision_for(&held, &clean).remove.is_some(), "{held:?}");
+
+        for (restored, days) in [(Some("2026-01-01T00:00:00Z"), 7), (None, -1)] {
+            write(restored, days);
+            let free = plan(&host, &rules, later).await.unwrap();
+            assert!(decision_for(&free, &env).remove.is_some(), "{free:?}");
+        }
+
+        std::fs::write(&receipts, "not json").unwrap();
+        let unknown = plan(&host, &rules, later).await.unwrap();
+        assert_eq!(decision_for(&unknown, &env).remove, None);
+        host.shutdown().await;
+    }
+
     // P5-07 real bytes: a cleanup that removes a worktree reports what it held on disk and frees it.
     #[tokio::test]
     async fn a_removed_worktree_reports_its_measured_bytes() {
@@ -4281,8 +4402,18 @@ mod removal_tests {
         std::fs::write(wt.join("wip.txt"), "unsaved-managed-work\n").unwrap();
 
         let tid = ThreadId::new("thr_managed_sched_cleanup");
-        crate::worktree::managed_record::insert(&data, &wt, &bare, tid.as_str()).unwrap();
+        // Age the folder before it is recorded: on macOS an mtime older than the folder's birth time
+        // moves the birth time back too, and a recorded folder with another birth time is not GOAT's.
+        // The check below catches the wrong order there; on Linux it holds in either order.
         age_worktree(&wt);
+        crate::worktree::managed_record::insert(&data, &wt, &bare, tid.as_str()).unwrap();
+        let records = crate::worktree::managed_record::load(&data).unwrap();
+        assert!(
+            records
+                .iter()
+                .any(|r| crate::worktree::managed_record::owns(r, &wt)),
+            "the aged worktree must still be the recorded one: {records:?}"
+        );
 
         // Open a Host with ZERO registered projects, and create an archived thread owning `wt`.
         let (store, _) = LaneAStore::open(&data).unwrap();
@@ -4320,6 +4451,7 @@ mod removal_tests {
             engine: card.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         };
         store.create(&tid, created).unwrap();
         let opts = HostOptions::new(
@@ -4824,6 +4956,7 @@ mod worktree_safety_tests {
                     engine: fixture.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();

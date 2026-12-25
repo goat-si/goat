@@ -2,13 +2,16 @@
 pub mod antigravity;
 pub mod antigravity_account;
 pub mod antigravity_auth;
+mod antigravity_disposable;
 pub mod antigravity_files;
+mod antigravity_fork_source;
 pub mod antigravity_goat1_sign_in;
 pub mod antigravity_goat_tools;
 pub mod antigravity_media;
 pub mod antigravity_prompt;
 pub mod antigravity_protocol;
 pub mod antigravity_recovery;
+mod antigravity_removal;
 pub mod antigravity_sign_in;
 pub mod antigravity_subagent;
 pub mod antigravity_transcript;

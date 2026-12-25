@@ -558,6 +558,7 @@ async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
             LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                 run_id: work_run.clone(),
                 blob: None,
+                full_item: None,
                 engine_locator: None,
                 item: goat2_contracts::TurnItem {
                     id: goat2_contracts::ItemId::new("it-ack"),
@@ -774,6 +775,7 @@ fn queued_guard(host: &Host, thread: &ThreadId, input: &InputId) -> Pending {
         accepted: Instant::now(),
         run: None,
         receipt: None,
+        covered: false,
         lang: ReceiptLang::En,
     };
     host.bot_services()

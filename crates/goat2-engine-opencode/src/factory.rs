@@ -136,6 +136,8 @@ pub(crate) fn error_probe(
             plan_tier: None,
             plan_required: None,
             expired: None,
+            uses_gemini_api: None,
+            uses_stored_gemini_key: None,
         },
         models: Vec::new(),
         slash_commands: None,
@@ -403,6 +405,9 @@ fn scrub_error(error: EngineError, redaction: &EngineRedaction) -> EngineError {
         EngineError::NotAllowed(m) => EngineError::NotAllowed(redaction.scrub_text(&m)),
         EngineError::Refused { reason, message } => EngineError::Refused {
             reason,
+            message: redaction.scrub_text(&message),
+        },
+        EngineError::SchemaEnforcement { message } => EngineError::SchemaEnforcement {
             message: redaction.scrub_text(&message),
         },
         other => other,

@@ -99,6 +99,8 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
     private var holders: [String: Set<UUID>] = [:]
     /// View copies that explicitly reported offscreen (`isVisible == false`).
     private var hiddenHolders: [String: Set<UUID>] = [:]
+    /// View copies that reported to be on screen. A row can be mounted far below the screen, and its visual appears there.
+    private var visibleHolders: [String: Set<UUID>] = [:]
     /// Pending 120 ms debounced re-acquire handles for paused holders that came back on screen.
     private var visibilityRestoreHandles: [HolderKey: any LiveHtmlWebViewPoolCancellable] = [:]
     /// Pending next-turn handle while staggering foreground WebView restores (1 slot per main run-loop turn).
@@ -124,7 +126,12 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
         cancelVisibilityRestores(for: slotID)
         onScreen.removeAll { $0 == slotID }
         onScreen.append(slotID)
+        // The ones nobody sees give way first.
+        keepSeenSlotsLongest()
+        let seen = policy.lruOrder.filter { $0 != slotID && isSeen($0) }
         _ = policy.touch(slotID)
+        // A visual nobody sees yet never takes the place of one that is seen. It gets its own when it comes on screen.
+        if !isSeen(slotID) { for slot in seen { policy.touch(slot) } }
         syncState()
         return activeSlotIDs.contains(slotID)
     }
@@ -143,6 +150,7 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
         guard holders[slotID]?.remove(holder) != nil else { return }
         cancelVisibilityRestore(slotID: slotID, holder: holder)
         clearHidden(slotID: slotID, holder: holder)
+        visibleHolders[slotID]?.remove(holder)
         guard holders[slotID]?.isEmpty == true else { return }
         holders[slotID] = nil
         release(slotID: slotID)
@@ -153,6 +161,7 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
         holders[slotID] = nil
         cancelVisibilityRestores(for: slotID)
         hiddenHolders[slotID] = nil
+        visibleHolders[slotID] = nil
         onScreen.removeAll { $0 == slotID }
         policy.remove(slotID)
         syncState()
@@ -164,6 +173,7 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
     public func reportVisibility(slotID: String, holder: UUID, isVisible: Bool) {
         if !isVisible {
             cancelVisibilityRestore(slotID: slotID, holder: holder)
+            visibleHolders[slotID]?.remove(holder)
             if holders[slotID]?.contains(holder) == true {
                 hiddenHolders[slotID, default: []].insert(holder)
             }
@@ -171,6 +181,7 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
         }
         clearHidden(slotID: slotID, holder: holder)
         guard holders[slotID]?.contains(holder) == true else { return }
+        visibleHolders[slotID, default: []].insert(holder)
         guard !inBackground else { return }
         if isActive(slotID: slotID) {
             cancelVisibilityRestore(slotID: slotID, holder: holder)
@@ -227,6 +238,7 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
         }
         let effective: GoatWebViewPoolState = inBackground ? .background : underMemoryWarning ? .memoryWarning : .normal
         let grew = effective.capacity > policy.capacity
+        keepSeenSlotsLongest()
         let evicted = policy.transition(to: effective)
         if grew {
             for slot in restorableOnScreenSlots() { policy.touch(slot) }
@@ -269,12 +281,21 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
         }
     }
 
+    private func isSeen(_ slotID: String) -> Bool { visibleHolders[slotID]?.isEmpty == false }
+
+    /// Moves the slots that are seen behind the others, each group in its order. The pool lets go of the first ones.
+    private func keepSeenSlotsLongest() {
+        for slot in policy.lruOrder.filter(isSeen) { policy.touch(slot) }
+    }
+
+    /// The ones that are seen come last, which is where a small pool takes them from.
     private func restorableOnScreenSlots() -> [String] {
-        onScreen.filter { slotID in
+        let restorable = onScreen.filter { slotID in
             guard let slotHolders = holders[slotID], !slotHolders.isEmpty else { return true }
             let hidden = hiddenHolders[slotID] ?? []
             return slotHolders.contains { !hidden.contains($0) }
         }
+        return restorable.filter { !isSeen($0) } + restorable.filter(isSeen)
     }
 
     private func clearHidden(slotID: String, holder: UUID) {

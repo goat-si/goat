@@ -117,8 +117,7 @@ pub(super) async fn forward(
     };
     // Where a dropped subscription picks up again: the cursor it subscribed with, moved on by what the owner relayed.
     let mut resume = Resume::new(&frame);
-    // Re-dials of a subscription since its stream last caught up (REDIAL_BACKOFF).
-    let mut redials = 0usize;
+    let mut redials = Redials::default();
     // A warm stream first (one round trip to the owner, warm_thread.rs). One that turns out dead before the owner
     // answered is replaced by a fresh stream.
     let mut spare = warm_thread::take(&dialer, &machine).await;
@@ -130,7 +129,7 @@ pub(super) async fn forward(
     };
     loop {
         let from_spare = spare.is_some();
-        let redialing = redials > 0;
+        let redialing = redials.failed > 0;
         let opened = match spare.take() {
             Some(opened) => opened,
             // One dial: the thread stream's own hello says whether the owner serves thread views.
@@ -156,17 +155,17 @@ pub(super) async fn forward(
                     );
                     return;
                 }
-                _ if redialing && redials < REDIAL_BACKOFF.len() => {
-                    tokio::time::sleep(REDIAL_BACKOFF[redials]).await;
-                    redials += 1;
-                    continue;
-                }
                 _ => {
-                    fail("remote_unreachable", offline());
-                    return;
+                    let Some(wait) = redialing.then(|| redials.next_wait()).flatten() else {
+                        fail("remote_unreachable", offline());
+                        return;
+                    };
+                    tokio::time::sleep(wait).await;
+                    continue;
                 }
             },
         };
+        let up = tokio::time::Instant::now();
         match relay(
             &tx,
             opened,
@@ -195,19 +194,18 @@ pub(super) async fn forward(
                 caught_up,
             } if sub.is_some() && (answered || redialing) => {
                 if caught_up {
-                    redials = 0;
+                    redials.caught_up(up.elapsed());
                 }
-                if redials >= REDIAL_BACKOFF.len() {
+                let Some(wait) = redials.next_wait() else {
                     fail("remote_unreachable", offline());
                     return;
-                }
+                };
                 let Ok(again) = serde_json::to_string(&resume.frame(&frame)) else {
                     fail("remote_unreachable", offline());
                     return;
                 };
                 encoded = again;
-                tokio::time::sleep(REDIAL_BACKOFF[redials]).await;
-                redials += 1;
+                tokio::time::sleep(wait).await;
             }
             Relayed::Lost { .. } => {
                 fail("remote_unreachable", offline());
@@ -224,6 +222,41 @@ pub(super) const REDIAL_BACKOFF: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(3),
 ];
+
+/// A stream that served this long worked: the short ones before it no longer slow the next re-dial.
+const STREAM_STABLE: Duration = Duration::from_secs(30);
+
+/// The re-dials of one subscription.
+#[derive(Default)]
+struct Redials {
+    /// Re-dials since a stream last caught up: past [REDIAL_BACKOFF] the machine is reported offline.
+    failed: usize,
+    /// Streams in a row that caught up and dropped before [STREAM_STABLE]. They set only the wait: a
+    /// machine that answers is never reported offline for them.
+    short: u32,
+}
+
+impl Redials {
+    /// A stream that caught up was lost after `lived`.
+    fn caught_up(&mut self, lived: Duration) {
+        self.failed = 0;
+        self.short = if lived >= STREAM_STABLE {
+            0
+        } else {
+            self.short.saturating_add(1)
+        };
+    }
+
+    /// The wait before the next re-dial, up to a quarter longer at random so views that dropped together do not
+    /// dial together; None when the re-dials are used up.
+    fn next_wait(&mut self) -> Option<Duration> {
+        let failed = *REDIAL_BACKOFF.get(self.failed)?;
+        self.failed += 1;
+        let doublings = self.short.saturating_sub(1).min(16);
+        let short = REDIAL_BACKOFF[2].min(REDIAL_BACKOFF[0] * 2u32.pow(doublings));
+        Some(failed.max(short).mul_f64(rand::random_range(1.0..=1.25)))
+    }
+}
 
 /// The position a relayed subscription resumes from on a fresh stream.
 struct Resume {
@@ -444,6 +477,7 @@ async fn deliver(
         || (kind == "thread_reset"
             && value.get("reason").and_then(|v| v.as_str()) == Some("thread_missing"));
     if kind != "error" {
+        super::external_jobs::strip_relayed(&mut value);
         value["machine"] = serde_json::to_value(machine).expect("machine serializes");
     }
     if let Some(view) = view {
@@ -750,9 +784,10 @@ async fn relay(
 
 #[cfg(test)]
 mod tests {
-    use super::{Resume, launched_machines};
+    use super::{Redials, Resume, STREAM_STABLE, launched_machines};
     use goat2_contracts::ClientFrame;
     use serde_json::json;
+    use std::time::Duration;
 
     fn subscribe(after: serde_json::Value) -> ClientFrame {
         serde_json::from_value(
@@ -763,6 +798,32 @@ mod tests {
 
     fn after(resume: &Resume, original: &ClientFrame) -> serde_json::Value {
         serde_json::to_value(resume.frame(original)).unwrap()["after"].clone()
+    }
+
+    #[test]
+    fn streams_that_drop_soon_after_catching_up_are_redialed_ever_more_slowly() {
+        let within = |wait: Option<Duration>, millis: u64| {
+            let (wait, base) = (wait.expect("a re-dial"), Duration::from_millis(millis));
+            assert!(
+                wait >= base && wait <= base.mul_f64(1.25),
+                "{wait:?} for {base:?}"
+            );
+        };
+        let mut redials = Redials::default();
+        for millis in [250, 500, 1_000, 2_000, 3_000, 3_000] {
+            redials.caught_up(Duration::from_millis(100));
+            within(redials.next_wait(), millis);
+        }
+        // The machine still has all its re-dials before it is reported offline.
+        within(redials.next_wait(), 3_000);
+        within(redials.next_wait(), 3_000);
+        assert_eq!(redials.next_wait(), None);
+        // A stream that served for a while starts over.
+        redials.caught_up(STREAM_STABLE);
+        for millis in [250, 1_000, 3_000] {
+            within(redials.next_wait(), millis);
+        }
+        assert_eq!(redials.next_wait(), None);
     }
 
     #[test]

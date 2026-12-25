@@ -1,6 +1,7 @@
 // Cloud Sign-In Gate — Recessed Precision / Layered Neutral (7d0d8098a72 + goat2_design_prd_20261206.md).
 // Single-layer tactile card (KEYCAP-DEPTH-01), borderless canonical GOAT 2 emblem (ICON-SYSTEM-01),
 // flat borderless quiet escape hatch (NO 4), and WCAG 2.2 AA contrast in OLED Dark + Pure Carbon Light.
+import "../i18n/groups/providers.ts";
 import { useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import "./recessedOnboarding.css";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
@@ -15,6 +16,8 @@ import { StatusPill } from "../settings/projects/styles.tsx";
 import { deferredSurface } from "../deferredSurface.ts";
 import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { ConnectProgressRail, MeshJoinReadyCard } from "./ConnectProgressRail.tsx";
+import { FleetResetDialog } from "./FleetResetDialog.tsx";
+import { FleetResetDisplacedBanner } from "./FleetResetDisplacedBanner.tsx";
 import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
 import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
 import { onlineFleetMachineForPenNode } from "../fleet/joinedMachine.ts";
@@ -79,13 +82,13 @@ export const prefetchAccountMeshJoinPanel = (): Promise<void> => AccountMeshJoin
 function unlockedTierLabelKey(tier: CloudEarlyAccessInfo["tier"] | string | null | undefined): WebTranslationKey {
   switch (tier) {
     case "ultra":
-      return "settings.account.earlyAccessTierUltra";
+      return "common.accountEarlyAccessTierUltra";
     case "pro":
-      return "settings.account.earlyAccessTierPro";
+      return "common.accountEarlyAccessTierPro";
     case "free":
-      return "settings.account.earlyAccessTierFree";
+      return "common.accountEarlyAccessTierFree";
     default:
-      return "settings.account.earlyAccessActiveBadge";
+      return "common.accountEarlyAccessActiveBadge";
   }
 }
 
@@ -166,7 +169,17 @@ function formatCountdown(expiresAtMs: number, nowMs: number): string {
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export function CloudAuthGate({
+/** The gate, and beside it the fleet reset, which goes on while the gate's own state changes or the gate closes. */
+export function CloudAuthGate(props: CloudAuthGateProps) {
+  return (
+    <>
+      <AuthGateSurface {...props} />
+      {props.hideLocalSkip ? null : <FleetResetDialog rank={2} />}
+    </>
+  );
+}
+
+function AuthGateSurface({
   forceVisible = false,
   hideLocalSkip = false,
   onHostedSignIn,
@@ -282,7 +295,7 @@ export function CloudAuthGate({
     event.preventDefault();
     const normalized = normalizeEarlyAccessCode(inviteCode);
     if (!isValidEarlyAccessCode(normalized)) {
-      setInviteError(tr("settings.account.earlyAccessInvalidFormat"));
+      setInviteError(tr("common.accountEarlyAccessInvalidFormat"));
       return;
     }
     setInviteError(null);
@@ -292,7 +305,7 @@ export function CloudAuthGate({
       setRedeemedTier(outcome.tier ?? null);
       setInviteSuccess(true);
     } catch (err) {
-      setInviteError(err instanceof Error ? err.message : tr("settings.account.earlyAccessRedeemErrorFallback"));
+      setInviteError(err instanceof Error ? err.message : tr("common.accountEarlyAccessRedeemErrorFallback"));
     }
   };
 
@@ -424,6 +437,8 @@ export function CloudAuthGate({
             </div>
           </header>
 
+          {data?.fleetResetDisplaced ? <FleetResetDisplacedBanner displaced={data.fleetResetDisplaced} /> : null}
+
           {/* State: Loading skeleton */}
           {snap.phase === "loading" && data === null ? (
             <div data-auth-gate-loading="" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -543,8 +558,8 @@ export function CloudAuthGate({
                         {copiedCode === pending.userCode ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
                         <span>
                           {copiedCode === pending.userCode
-                            ? tr("settings.account.copiedAction")
-                            : tr("settings.account.copyCodeAction")}
+                            ? tr("common.accountCopiedAction")
+                            : tr("common.accountCopyCodeAction")}
                         </span>
                       </button>
                     </div>
@@ -570,7 +585,7 @@ export function CloudAuthGate({
 
                 <div role="status" className="goat2-onb-copy" style={{ fontFamily: FONT, fontSize: 12, color: MUTED }}>
                   {copiedCode === pending.userCode
-                    ? tr("settings.account.copiedAction")
+                    ? tr("common.accountCopiedAction")
                     : snap.loginExpired
                       ? tr("authGate.codeExpiredHint")
                       : tr("authGate.pollingStatus")}
@@ -622,7 +637,7 @@ export function CloudAuthGate({
                 {onDesktop && !snap.loginExpired && safeLaunchUrl !== null ? (
                   <button type="button" className="goat2-onb-btn-secondary" data-auth-gate-copy-link="" onClick={() => void handleCopy(safeLaunchUrl)} style={SECONDARY_BTN}>
                     {copiedCode === safeLaunchUrl ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                    <span>{copiedCode === safeLaunchUrl ? tr("settings.account.copiedAction") : tr("providers.auth.copyLink")}</span>
+                    <span>{copiedCode === safeLaunchUrl ? tr("common.accountCopiedAction") : tr("providers.auth.copyLink")}</span>
                   </button>
                 ) : null}
 
@@ -639,7 +654,7 @@ export function CloudAuthGate({
                   }}
                   style={SECONDARY_BTN}
                 >
-                  {tr("settings.account.cancelSignInAction")}
+                  {tr("common.accountCancelSignInAction")}
                 </button>
 
                 {/* Reverse-paste fallback: paste handoffCode copied from browser INTO GOAT 2 */}
@@ -738,7 +753,7 @@ export function CloudAuthGate({
                     label={
                       inviteSuccess
                         ? tr(unlockedTierLabelKey(redeemedTier ?? data.earlyAccess?.tier))
-                        : tr("settings.account.earlyAccessWaitlistBadge")
+                        : tr("common.accountEarlyAccessWaitlistBadge")
                     }
                     tone={inviteSuccess ? "ready" : "warn"}
                     dot
@@ -751,13 +766,13 @@ export function CloudAuthGate({
                     onClick={() => {
                       void signOutCloudAccount().catch((err: unknown) => {
                         setInviteError(
-                          err instanceof Error ? err.message : tr("settings.account.earlyAccessRedeemErrorFallback"),
+                          err instanceof Error ? err.message : tr("common.accountEarlyAccessRedeemErrorFallback"),
                         );
                       });
                     }}
                     style={{ ...QUIET_BTN, fontSize: 12, padding: "4px 8px", minHeight: 32 }}
                   >
-                    {tr("settings.account.signOutAction")}
+                    {tr("common.accountSignOutAction")}
                   </button>
                 </div>
               </div>
@@ -795,7 +810,7 @@ export function CloudAuthGate({
                     autoComplete="off"
                     spellCheck={false}
                     disabled={snap.busyAction === "redeem"}
-                    placeholder={tr("settings.account.earlyAccessCodePlaceholder")}
+                    placeholder={tr("common.accountEarlyAccessCodePlaceholder")}
                     value={inviteCode}
                     onChange={(e) => {
                       setInviteCode(formatEarlyAccessInputChange(e.target.value));
@@ -812,7 +827,7 @@ export function CloudAuthGate({
                     style={PRIMARY_BTN}
                   >
                     {snap.busyAction === "redeem"
-                      ? tr("settings.account.earlyAccessRedeemingAction")
+                      ? tr("common.accountEarlyAccessRedeemingAction")
                       : tr("authGate.redeemCta")}
                   </button>
                 </form>

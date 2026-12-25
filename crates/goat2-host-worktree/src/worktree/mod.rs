@@ -28,6 +28,7 @@ pub mod default_branch;
 pub mod directory;
 pub mod disk_usage;
 pub mod folder_access;
+pub mod folder_work;
 /// Bounded folder probes; the gate lives in goat2-engine-api (layer 0) so every host crate shares
 /// one per-folder bound.
 pub use goat2_engine_api::fs_gate;
@@ -60,6 +61,7 @@ pub mod setup_script;
 pub mod snapshot;
 pub mod space;
 pub mod storage;
+pub mod stored_launch;
 pub mod symlinks;
 pub mod thread_cwd;
 pub mod work_tree_check;

@@ -159,13 +159,21 @@ const __flush = () => {
   __queued = [];
   for (let start = 0; start < queued.length;) {
     let end = start + 1;
-    while (end < queued.length && end - start < 16 && queued[end].bindingKey === queued[start].bindingKey) end++;
+    // The steps of one app.batch form a group of their own, never split and never joined by other calls.
+    const batch = queued[start].batch;
+    const most = batch === undefined ? 16 : __APP_BATCH_MAX;
+    while (end < queued.length && end - start < most && queued[end].bindingKey === queued[start].bindingKey && queued[end].batch === batch) end++;
     const group = queued.slice(start, end);
     start = end;
     let jsons;
     try {
+      const marker = (index) => ({
+        index,
+        size: group.length,
+        ...(batch === undefined ? {} : { steps: true, ...(batch.settle && index === group.length - 1 ? { settle: true } : {}) }),
+      });
       jsons = group.map((entry, index) =>
-        __safeStringify([group.length > 1 ? { ...entry.arg, batch: { index, size: group.length } } : entry.arg]));
+        __safeStringify([group.length > 1 || batch !== undefined ? { ...entry.arg, batch: marker(index) } : entry.arg]));
     } catch (raw) { for (const entry of group) entry.reject(__error(raw)); continue; }
     if (jsons.some((json) => json !== undefined && __jsonCarriesHandle(json))) {
       for (const entry of group) entry.reject(__handleRefusal());
@@ -225,14 +233,23 @@ const __reply = (method, args) => {
   if (__queued.length > 0) __flush();
   return __send(method, args, __referenceKeys.get(args[0]?.targetRef));
 };
-const __enqueue = (method, arg) => new Promise((resolve, reject) => {
+const __enqueue = (method, arg, batch) => new Promise((resolve, reject) => {
   __refuseHandles(arg);
   if (__queued.length === 0) Promise.resolve().then(() => { if (__queued.length > 0) __flush(); });
-  __queued.push({ method, arg, resolve, reject, bindingKey: __referenceKeys.get(arg.targetRef) });
+  __queued.push({ method, arg, batch, resolve, reject, bindingKey: __referenceKeys.get(arg.targetRef) });
 });
 const __LIST_TAB_SUMMARY_KEYS = ['title', 'owner', 'loading', 'canGoBack', 'canGoForward', 'controller', 'navPhase', 'surfaceGeneration', 'kept', 'keptReason', 'isPopup', 'openerTabId', 'adopted', 'hidden'];
+// What an entry of screen.listTabs() also says about its tab: which browser holds it, and who opened it. A query cannot
+// choose by these, so they are taken only beside the entry's tabId.
+const __LIST_TAB_PLACE_KEYS = ['engine', 'backend', 'profile', 'origin', 'openedBy', 'externalTabId', 'isActive', 'pinned', 'windowMinimized', 'agentOwned'];
 const __tabQuery = (query) => {
   if (typeof query === 'string') return /^[a-z][a-z0-9+.-]*:/i.test(query) ? { url: query } : { tabId: query };
+  const listed = query !== null && typeof query === 'object' && typeof query.tabId === 'string' && query.tabId.length > 0 &&
+    __LIST_TAB_PLACE_KEYS.some((key) => query[key] !== undefined);
+  if (listed) {
+    __only('tab query', query, ['tabId', 'url', ...__LIST_TAB_SUMMARY_KEYS, ...__LIST_TAB_PLACE_KEYS]);
+    return { tabId: query.tabId };
+  }
   const checked = __only('tab query', query, ['tabId', 'url', 'mentionId', 'identity', ...__LIST_TAB_SUMMARY_KEYS]);
   const hasSummaryKey = __LIST_TAB_SUMMARY_KEYS.some((key) => checked[key] !== undefined);
   if (hasSummaryKey) {
@@ -343,6 +360,27 @@ const __only = (what, given, allowed) => {
   }
   return given;
 };
+// An app input's waitForSettle as the host takes it: true, or the times to use. The host keeps them
+// in bounds; a time that is not a whole number of milliseconds is refused unsent.
+const __settleWait = (given) => {
+  if (given === undefined || given === false) return {};
+  if (given === true) return { waitForSettle: true };
+  const times = __only('waitForSettle', given, ['quietMs', 'noisyCeilingMs', 'timeoutMs']);
+  if (given === null || Object.values(times).some((ms) => !Number.isSafeInteger(ms) || ms < 1))
+    throw new ScreenError('invalid_argument', 'waitForSettle is true or { quietMs, noisyCeilingMs, timeoutMs } in whole milliseconds; nothing was sent.', true);
+  return { waitForSettle: { ...times } };
+};
+// How such a wait ended, as the agent reads it.
+const __settleShown = (wait) => ({
+  settled: wait.settled === true,
+  outcome: wait.outcome,
+  reason: wait.reason,
+  quietMs: wait.observed_quiet_ms,
+  // Without event listeners only the window list was compared, which misses its content.
+  watched: wait.settleMode === 'bounded_poll' ? 'window_list' : 'events',
+  ...(wait.pageLoading === true ? { pageLoading: true } : {}),
+  ...(typeof wait.nativeReason === 'string' ? { nativeReason: wait.nativeReason } : {}),
+});
 const __winPt = (arg) =>
   arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
   Array.isArray(arg.window) && arg.window.length === 2;
@@ -411,7 +449,15 @@ const __routeAction = (spec) => {
 };
 // An app secret fill types into an observed element the host resolves for the bound window;
 // points are refused because the host types secrets only into an element it can check.
+// Whether a target names text beside it to tell controls with the same label apart.
+const __isAnchored = (target) =>
+  target !== null && typeof target === 'object' && !__handles.has(target) && (target.rowAnchor !== undefined || target.nearLabel !== undefined);
+const __refuseAnchor = (what, target) => {
+  if (__isAnchored(target))
+    throw new ScreenError('invalid_argument', what + ' takes no rowAnchor or nearLabel; name the element by number, id or obs.ref(n). Nothing was sent.', true);
+};
 const __appFillTarget = (aim, target) => {
+  __refuseAnchor('A secret fill', target);
   if (Array.isArray(target) || __winPt(target))
     throw new ScreenError('invalid_argument', 'An app secret fill needs an observed element (number, name, role/id or obs.ref(n)), not a point; nothing was sent.', true);
   const aimed = aim(target);
@@ -1239,17 +1285,18 @@ const __dragPath = (path) => {
 
 // What a screenshot may ask for, checked before anything is sent. region is the older name of crop.
 const __shotKeys = ['crop', 'region', 'scale', 'detail', 'format', 'quality', 'dedupe'];
-const __shotOptions = (given, name = 'screenshot options') => {
-  const opts = __only(name, given, __shotKeys);
+const __shotOptions = (given, name = 'screenshot options', keys = __shotKeys) => {
+  const opts = __only(name, given, keys);
   for (const key of ['crop', 'region'])
     if (opts[key] !== undefined) __only('screenshot ' + key, opts[key], ['x', 'y', 'width', 'height']);
   return opts;
 };
 // observe({ screenshot: true }) or observe({ screenshot: { scale, crop, ... } }).
-const __observeShot = (given) => {
+// skipUnchanged is for apps (and phones); a tab has dedupe.
+const __observeShot = (given, app) => {
   if (given === undefined || given === false) return undefined;
   if (given === true) return {};
-  return __shotOptions(given, 'observe screenshot options');
+  return __shotOptions(given, 'observe screenshot options', app ? [...__shotKeys, 'skipUnchanged'] : __shotKeys);
 };
 
 const __target = (binding, note, owner, extraProps = {}) => {
@@ -1347,8 +1394,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return value;
     });
   };
+  // While app.batch builds its steps, inputs are gathered here instead of being sent.
+  let gathered;
   const act = async (name, method, given, verify = false, throwOnRefusal = false) => {
     const arg = pinShots(given);
+    if (gathered !== undefined) { gathered.push({ method, arg }); return undefined; }
     if (tab) {
       observationDirty = true;
       if (method !== 'click' && method !== 'right_click') retire();
@@ -1427,7 +1477,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(typeof value.helpText === 'string' && value.helpText.length > 0 ? { helpText: value.helpText } : {}),
         }
       : {};
-    return { ok: true, verdict, ...hover, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
+    // Only an input that asked to wait says how the wait ended.
+    const settle = !tab && isObj && arg.waitForSettle !== undefined && value.settle !== null && typeof value.settle === 'object'
+      ? { settle: __settleShown(value.settle) } : {};
+    return { ok: true, verdict, ...hover, ...settle, ...(note ? { note } : {}), ...(reply.w?.length ? { warnings: reply.w } : {}), ...(debug ? { result: { debug: { value, evidence: reply.e ?? [] } } } : {}) };
 
   };
   const checkEmptyTarget = (target) => {
@@ -1441,6 +1494,37 @@ const __target = (binding, note, owner, extraProps = {}) => {
           (Object.getPrototypeOf(target) === Object.prototype || Object.getPrototypeOf(target) === __guestObjectPrototype || Object.getPrototypeOf(target) === null) &&
           Reflect.ownKeys(target).length === 0))
       throw new ScreenError('invalid_argument', 'target is undefined: observe({diff:false}) for numbers', true);
+  };
+  const fitting = (observation, target) => {
+    if (typeof target === 'object' && target.id !== undefined) return observation.elements.filter((item) => item.id === String(target.id));
+    const name = typeof target === 'string' ? target : target.name;
+    const role = typeof target === 'string' ? undefined : target.role;
+    const fits = (item) => role === undefined || item.role.toLowerCase().includes(String(role).toLowerCase());
+    let found = observation.elements.filter((item) => fits(item) && (name === undefined || item.name === name));
+    if (found.length === 0 && name !== undefined)
+      found = observation.elements.filter((item) => fits(item) && item.name.toLowerCase().includes(String(name).toLowerCase()));
+    // An element with no name of its own, such as a cell or a generic box, is found by its text.
+    if (found.length === 0 && name !== undefined)
+      found = observation.elements.filter((item) => fits(item) && String(item.text ?? '').toLowerCase().includes(String(name).toLowerCase()));
+    return found;
+  };
+  // An app target tied to a label: the host picks among the elements that fit by where they sit. The
+  // reference has no id of its own, so a host that does not know anchors refuses it as stale.
+  const anchored = (target) => {
+    const observation = seen.observation;
+    if (!observation) throw new ScreenError('stale_reference', 'Observe before naming an element.', true);
+    const found = fitting(observation, target);
+    if (found.length === 0) throw new ScreenError('target_missing', 'Nothing matches ' + JSON.stringify(target) + '; use a number from observe.', true);
+    if (found.length > 64) throw new ScreenError('ambiguous_target', found.length + ' elements match ' + JSON.stringify(target) + '; name the control more closely.', true);
+    return {
+      ...found[0].ref,
+      id: '',
+      anchor: {
+        candidateIds: found.map((item) => item.ref.id),
+        ...(target.rowAnchor !== undefined ? { rowAnchor: target.rowAnchor } : {}),
+        ...(target.nearLabel !== undefined ? { nearLabel: target.nearLabel } : {}),
+      },
+    };
   };
   const element = (target) => {
     checkTarget(target);
@@ -1466,24 +1550,17 @@ const __target = (binding, note, owner, extraProps = {}) => {
     }
     // An accessibility id is exact and the same in every language.
     if (typeof target === 'object' && target !== null && target.id !== undefined) {
-      const byId = observation.elements.filter((item) => item.id === String(target.id));
+      const byId = fitting(observation, target);
       if (byId.length !== 1)
         throw new ScreenError(byId.length ? 'target_ambiguous' : 'target_missing',
           (byId.length ? byId.length + ' elements have ' : 'Nothing has ') + 'id ' + JSON.stringify(target.id) + '; use a number from observe.', true);
       return byId[0];
     }
-    const name = typeof target === 'string' ? target : target.name;
-    const role = typeof target === 'string' ? undefined : target.role;
-    const fits = (item) => role === undefined || item.role.toLowerCase().includes(String(role).toLowerCase());
-    let found = observation.elements.filter((item) => fits(item) && (name === undefined || item.name === name));
-    if (found.length === 0 && name !== undefined)
-      found = observation.elements.filter((item) => fits(item) && item.name.toLowerCase().includes(String(name).toLowerCase()));
-    // An element with no name of its own, such as a cell or a generic box, is found by its text.
-    if (found.length === 0 && name !== undefined)
-      found = observation.elements.filter((item) => fits(item) && String(item.text ?? '').toLowerCase().includes(String(name).toLowerCase()));
+    const found = fitting(observation, target);
     if (found.length !== 1)
       throw new ScreenError(found.length ? 'target_ambiguous' : 'target_missing',
-        (found.length ? found.length + ' elements match ' : 'Nothing matches ') + JSON.stringify(target) + '; use a number from observe.', true);
+        (found.length ? found.length + ' elements match ' : 'Nothing matches ') + JSON.stringify(target) + '; use a number from observe' +
+        (found.length && !tab ? ', or add rowAnchor or nearLabel with text beside the one you mean.' : '.'), true);
     return found[0];
   };
   const shot = () => {
@@ -1531,7 +1608,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
     if (Array.isArray(target) && target.length === 2 && target.every(Number.isFinite)) return;
     if (target === null || typeof target !== 'object' || Array.isArray(target))
       throw new ScreenError('invalid_argument', 'Use an element, selector, observed number or point; nothing was sent.', true);
-    __only('A target', target, __winPt(target) ? ['window'] : ['role', 'name', 'id']);
+    __only('A target', target, __winPt(target) ? ['window'] : tab ? ['role', 'name', 'id'] : ['role', 'name', 'id', 'rowAnchor', 'nearLabel']);
+    if (['rowAnchor', 'nearLabel'].some((key) => target[key] !== undefined && (typeof target[key] !== 'string' || target[key].trim().length === 0 || target[key].length > 256)))
+      throw new ScreenError('invalid_argument', 'rowAnchor and nearLabel are text of 1 to 256 characters shown beside the control; nothing was sent.', true);
     if (__winPt(target) && target.window.every(Number.isFinite)) return;
     if (!__winPt(target) && ['role', 'name', 'id'].some((key) => typeof target[key] === 'string' && target[key].length > 0) &&
         ['role', 'name', 'id'].every((key) => target[key] === undefined || (typeof target[key] === 'string' && target[key].length > 0))) return;
@@ -1543,6 +1622,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     // A tab's { x, y } is a CSS viewport point: it needs no screenshot.
     if (cssPt(target)) return { point: { ...__dragPoint(target, 'A viewport point'), coordinateSpace: 'css' } };
     if (tab && typeof target === 'string') return { selector: target };
+    if (__isAnchored(target)) return { elementRef: anchored(target) };
     const found = element(target);
     return tab ? { ref: found.ref } : { elementRef: found.ref };
   };
@@ -1750,7 +1830,62 @@ const __target = (binding, note, owner, extraProps = {}) => {
     if (resolved && resolved.image) holdShot(resolved.image);
     return resolved;
   };
+  const defineRef = (shown, observation) => Object.defineProperty(shown, 'ref', { value: (index) => {
+    const found = observation.elements.find((item) => item.index === index);
+    if (!found) throw new ScreenError('stale_reference', 'No [' + index + '] in this observation.', true);
+    const handle = Object.freeze({ elementHandle: observation.observationId + ':' + index });
+    __handles.set(handle, Object.freeze({ ...found.ref }));
+    return handle;
+  }});
+  // app.observe({ mode: 'diff', deltaOnly: true }): only what changed since the latest observation.
+  const observeDelta = async (arg, allowWindowReplace) => {
+    __only('observe({ deltaOnly }) options', arg, ['mode', 'deltaOnly']);
+    if (arg.deltaOnly !== true || (arg.mode !== undefined && arg.mode !== 'diff'))
+      throw new ScreenError('invalid_argument', "Pass observe({ mode: 'diff', deltaOnly: true }); nothing was sent.", true);
+    const base = seen.observation;
+    let value;
+    let callId;
+    let observation;
+    try {
+      const reply = await __reply('get_accessibility_tree', [{ mode: 'diff', deltaOnly: true, ...(base ? { baseObservationId: base.observationId } : {}), ...(allowWindowReplace ? {} : { noWindowReplace: true }), ...(__debug ? { debug: true } : {}), targetRef: ref }]);
+      callId = __replyCallIds.get(reply);
+      value = reply.v;
+      // Nothing was read: the latest observation, its numbers and its handles still stand.
+      observation = value.basis === 'notifications' && base && value.observationId === base.observationId ? base : remember(value);
+    }
+    catch (raw) { seen.observation = undefined; __sharedObservations.delete(observationKey); throw __error(raw); }
+    // A host without delta reads answers with an ordinary observation.
+    const known = typeof value.unchanged === 'boolean';
+    const lists = known ? value.nodeDelta : undefined;
+    const { added = [], changed = [], removed = [] } = lists ?? {};
+    const text = value.basis === 'notifications' ? 'No accessibility change reported since the tree read ' + value.treeAgeMs + ' ms ago.'
+      : value.unchanged === true ? 'No change since the last read.'
+      : lists ? added.length + ' added, ' + changed.length + ' changed, ' + removed.length + ' removed' + (value.otherChanges ? '\n' + value.otherChanges : '')
+      : value.indexedText;
+    const resetReason = value.resetReason ?? (known ? undefined : 'this host has no delta reads');
+    const shown = {
+      mode: lists ? 'diff' : value.mode, observationId: value.observationId,
+      ...(value.axRevision !== undefined ? { axRevision: value.axRevision } : {}),
+      unchanged: value.unchanged === true,
+      ...(value.basis !== undefined ? { basis: value.basis } : {}),
+      ...(value.treeAgeMs !== undefined ? { treeAgeMs: value.treeAgeMs } : {}),
+      added, changed, removed,
+      ...(value.renumbered ? { renumbered: true } : {}),
+      ...(!lists && resetReason !== undefined ? { resetReason } : {}),
+      ...(value.scope !== undefined ? { scope: value.scope } : {}),
+      ...(value.truncated ? { truncated: true, ...(value.omitted !== undefined ? { omitted: value.omitted } : {}) } : {}),
+      text,
+    };
+    for (const key of ['warnings', 'otherWindows', 'windowReplaced'])
+      if (value[key] !== undefined) shown[key] = value[key];
+    __doneCallIds.set(shown, callId);
+    defineRef(shown, observation);
+    __remember({ call: 'observe', mode: shown.mode, text: String(text).slice(0, 4000) });
+    return shown;
+  };
   const runObserve = async (arg = {}, allowWindowReplace = true) => {
+    if (!tab && arg !== null && typeof arg === 'object' && !Array.isArray(arg) && 'deltaOnly' in arg)
+      return observeDelta(arg, allowWindowReplace);
     const isTabModernObserve = tab && arg !== null && typeof arg === 'object' && !Array.isArray(arg) &&
       ('baseObservationId' in arg || 'selector' in arg) && !('mode' in arg) && !('ref' in arg) && !('elementRef' in arg) &&
       !('point' in arg) && !('x' in arg) && !('targetRef' in arg) &&
@@ -1798,7 +1933,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     const base = diff
       ? { mode: 'diff', baseObservationId: baseId, ...(canMergeDelta ? { deltaCapable: true } : {}), ...(tab && arg.diff === true ? { diff: true } : {}) }
       : (tab && arg.diff === true ? { diff: true } : {});
-    const wantedShot = __observeShot(arg.screenshot);
+    const wantedShot = __observeShot(arg.screenshot, !tab);
     const options = tab
       ? { ...base, ...(wantedShot ? { screenshot: true, ...(Object.keys(wantedShot).length > 0 ? { shot: wantedShot } : {}) } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}), ...(tabQuery !== undefined ? { query: tabQuery } : {}) }
       : arg.within !== undefined ? { within: arg.within, withinBase: seen.observation.observationId }
@@ -1846,13 +1981,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (key in shown) Object.defineProperty(shown, key, { value: shown[key], enumerable: false });
     // Cells written before text read indexedText; it is not enumerable, so results do not carry it twice.
     Object.defineProperty(shown, 'indexedText', { value: indexedText, enumerable: false });
-    Object.defineProperty(shown, 'ref', { value: (index) => {
-      const found = observation.elements.find((item) => item.index === index);
-      if (!found) throw new ScreenError('stale_reference', 'No [' + index + '] in this observation.', true);
-      const handle = Object.freeze({ elementHandle: observation.observationId + ':' + index });
-      __handles.set(handle, Object.freeze({ ...found.ref }));
-      return handle;
-    }});
+    defineRef(shown, observation);
     __remember({ call: 'observe', mode: shown.mode, text: String(indexedText).slice(0, 4000) });
     return shown;
   };
@@ -1909,7 +2038,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     ...(owner === undefined ? {} : { owner }),
     capabilities: tab
       ? ['observe', 'input', 'points', 'screenshot', 'selectors', 'read', 'fetch', 'navigate', 'claim', 'batch']
-      : ['observe', 'input', 'points', 'menu', 'launch', 'screenshot'],
+      : ['observe', 'input', 'points', 'menu', 'launch', 'screenshot', 'batch'],
     targetRef: ref,
     ...(note === undefined ? {} : { note }),
     observe,
@@ -1923,10 +2052,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (!tab && options !== null && typeof options === 'object' && !Array.isArray(options) && 'foreground' in options)
         throw new ScreenError(
           'invalid_argument',
-          'click options does not take foreground; call await app.bringToFront() first (after computer_use.request({ foreground: true })). It takes button, count, send, verify, modifiers, throwOnRefusal, action; nothing was sent.',
+          'click options does not take foreground; call await app.bringToFront() first (after computer_use.request({ foreground: true })). It takes button, count, send, verify, modifiers, throwOnRefusal, action, waitForSettle; nothing was sent.',
           true,
         );
-      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked'] : ['action'])]);
+      options = __only('click options', options, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', ...(tab ? ['timeoutMs', 'checked'] : ['action', 'waitForSettle'])]);
       if (['send', 'verify', 'checked', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, verify and checked must be booleans; nothing was sent.', true);
       if (options.button !== undefined && options.button !== 'left' && options.button !== 'right')
@@ -1935,6 +2064,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         throw new ScreenError('invalid_argument', 'A tab click count is 1, 2 or 3.', true);
       if (options.modifiers !== undefined && (!Array.isArray(options.modifiers) || !options.modifiers.every((m) => ['cmd', 'shift', 'alt', 'ctrl'].includes(m))))
         throw new ScreenError('invalid_argument', 'modifiers must contain only cmd, shift, alt or ctrl; nothing was sent.', true);
+      const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('click', options.button === 'right' ? 'right_click' : 'click', {
           ...aim(target),
@@ -1945,6 +2075,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(!tab && options.action !== undefined ? { action: options.action } : {}),
           ...(options.modifiers !== undefined ? { modifiers: options.modifiers } : {}),
           ...(!tab && options.verify === true ? { verify: true } : {}),
+          ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       if (needsImplicitObserve(target)) {
         preflight(options);
@@ -1972,11 +2103,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return run();
     },
     type: (text, target, options = {}) => {
-      options = __only('type options', options, tab ? ['send', 'verify', 'throwOnRefusal'] : ['send', 'replace', 'verify', 'throwOnRefusal']);
+      options = __only('type options', options, tab ? ['send', 'verify', 'throwOnRefusal'] : ['send', 'replace', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (typeof text !== 'string' || ['send', 'replace', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'type needs text and boolean options; nothing was sent.', true);
       if (Array.isArray(target) || __winPt(target) || cssPt(target))
         throw new ScreenError('invalid_argument', 'Click the point first, then type without a target.', true);
+      const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('type', 'type_text', {
           text,
@@ -1984,6 +2116,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(!tab && options && options.replace === true ? { replace: true } : {}),
           ...(!tab && options && options.send === true ? { send: true } : {}),
           ...(!tab && options && options.verify === true ? { verify: true } : {}),
+          ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       if (target !== undefined && needsImplicitObserve(target)) {
         preflight({ text, ...options });
@@ -1992,12 +2125,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
       return run();
     },
     press: async (key, target, options = {}) => {
+      const allowed = ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal', ...(tab ? [] : ['waitForSettle'])];
       // An object naming no element is the options, so a misspelt key is refused rather than aimed at.
       const targetIsSendOpts =
         target !== null && typeof target === 'object' && !Array.isArray(target) && !__winPt(target) &&
-        Object.keys(target).length > 0 && Object.keys(target).every((key) => ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal'].includes(key));
+        Object.keys(target).length > 0 && Object.keys(target).every((key) => allowed.includes(key));
       const actualTarget = targetIsSendOpts ? undefined : target;
-      const actualOpts = __only('press options', targetIsSendOpts ? target : options, ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal']);
+      const actualOpts = __only('press options', targetIsSendOpts ? target : options, allowed);
+      const settle = __settleWait(actualOpts.waitForSettle);
       const deliveryMode = actualOpts.delivery_mode ?? actualOpts.deliveryMode;
       if (actualOpts.delivery_mode !== undefined && actualOpts.deliveryMode !== undefined && actualOpts.delivery_mode !== actualOpts.deliveryMode)
         throw new ScreenError('invalid_argument', 'Pass either delivery_mode or deliveryMode, not conflicting values; nothing was sent.', true);
@@ -2026,6 +2161,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(!tab && actualOpts && actualOpts.verify === true ? { verify: true } : {}),
         ...(!tab && actualOpts.holdMs !== undefined ? { holdMs: actualOpts.holdMs } : {}),
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
+        ...settle,
       }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
       const run = () => tab && actualTarget !== undefined
         ? __afterInput(() => common.click(actualTarget), sendPress)
@@ -2098,11 +2234,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (typeof value !== 'string') throw new ScreenError('invalid_argument', 'value must be text; nothing was sent.', true);
       if (Array.isArray(target) || __winPt(target))
         throw new ScreenError('invalid_argument', 'Name the field by number, selector or role and name; a point cannot hold a value.', true);
-      const opts = __only('setValue options', options, ['throwOnRefusal']);
+      const opts = __only('setValue options', options, ['throwOnRefusal', ...(tab ? [] : ['waitForSettle'])]);
+      const settle = __settleWait(opts.waitForSettle);
       if (opts.throwOnRefusal !== undefined && typeof opts.throwOnRefusal !== 'boolean')
         throw new ScreenError('invalid_argument', 'throwOnRefusal must be a boolean; nothing was sent.', true);
       const run = () =>
-        act('setValue', 'set_value', tab ? { ...aim(target), text: value } : { ...aim(target), value }, false, opts.throwOnRefusal === true);
+        act('setValue', 'set_value', tab ? { ...aim(target), text: value } : { ...aim(target), value, ...settle }, false, opts.throwOnRefusal === true);
       if (needsImplicitObserve(target)) {
         preflight({ value });
         return ensureObserved().then(run);
@@ -2143,7 +2280,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         }
         return legacyInput('drag', from);
       }
-      options = __only('drag options', options, tab ? ['send', 'verify', 'throwOnRefusal', 'steps'] : ['send', 'verify', 'throwOnRefusal']);
+      options = __only('drag options', options, tab ? ['send', 'verify', 'throwOnRefusal', 'steps'] : ['send', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (['send', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send and verify must be booleans; nothing was sent.', true);
       const steps = tab ? __dragSteps(options.steps) : undefined;
@@ -2164,12 +2301,16 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       checkTarget(from);
       checkTarget(to);
+      __refuseAnchor('drag', from);
+      __refuseAnchor('drag', to);
+      const settle = __settleWait(options.waitForSettle);
       const run = () =>
         act('drag', 'drag', {
           fromEnd: aim(from),
           toEnd: aim(to),
           ...(options && options.send === true ? { send: true } : {}),
           ...(options && options.verify === true ? { verify: true } : {}),
+          ...settle,
         }, options.verify === true, options.throwOnRefusal === true);
       return needsImplicitObserve(from) || needsImplicitObserve(to)
         ? ensureObserved().then(run)
@@ -2587,6 +2728,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
         reload_tab: 'reload_tab',
         waitFor: 'wait_for',
         wait_for: 'wait_for',
+        domSettle: 'dom_settle',
+        dom_settle: 'dom_settle',
         verify: 'verify_state',
         verifyState: 'verify_state',
         verify_state: 'verify_state',
@@ -2667,16 +2810,47 @@ const __target = (binding, note, owner, extraProps = {}) => {
     ...common,
     ...__tabExtras(tab, call, aim, act, seen, preflight),
     ...extraProps,
+    // On macOS the item normally runs while the menus stay closed. A disabled item comes back as a RefusedResult with
+    // refusalCode 'menu_item_disabled': its nextStep keeps the app in the background, so nothing here retries.
     menu: (path, options = {}) => {
-      const opts = __only('menu options', options, ['send', 'verify', 'throwOnRefusal']);
+      const opts = __only('menu options', options, ['send', 'verify', 'throwOnRefusal', 'waitForSettle']);
       if (['send', 'verify', 'throwOnRefusal'].some((field) => opts[field] !== undefined && typeof opts[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'send, verify and throwOnRefusal must be booleans; nothing was sent.', true);
       return act('menu', 'invoke_menu', {
         path,
         ...(opts.send === true ? { send: true } : {}),
         ...(opts.verify === true ? { verify: true } : {}),
+        ...__settleWait(opts.waitForSettle),
       }, opts.verify === true, opts.throwOnRefusal === true);
     },
+    // Decided steps checked together and sent as one group: see app_batch.js.
+    batch: (steps, options = {}) => __appBatch(steps, options, {
+      ...common,
+      menu: (path, given) => act('menu', 'invoke_menu', { path, ...(given.send === true ? { send: true } : {}) }),
+      needsObserve: needsImplicitObserve,
+      ensureObserved,
+      done,
+      // Builds every step before any is sent. The builders run without a break, so no other call of the
+      // cell can fall in between, and one that throws leaves nothing behind.
+      collect: async (builders) => {
+        const steps = [];
+        const built = [];
+        gathered = steps;
+        try { for (const build of builders) built.push(build()); }
+        finally {
+          gathered = undefined;
+          Promise.allSettled(built);
+        }
+        await Promise.all(built);
+        if (steps.length !== builders.length) throw __batchRefusal('A step of app.batch could not be prepared');
+        return steps;
+      },
+      send: (steps, settle) => {
+        const batch = { settle };
+        return Promise.allSettled(steps.map(({ method, arg }) => __enqueue(method, { ...arg, targetRef: ref }, batch)));
+      },
+      observe: () => observe(),
+    }),
     // Chooses an option of a macOS drop-down without clicking its menu open.
     selectOption: (target, title, options = {}) => {
       if (Array.isArray(target) || __winPt(target))
@@ -2693,6 +2867,29 @@ const __target = (binding, note, owner, extraProps = {}) => {
         return ensureObserved().then(run);
       }
       return run();
+    },
+    // Where a text is in the window's pixels, read on that machine: no picture is taken for the model.
+    findText: async (query, options = {}) => {
+      if (typeof query !== 'string' || query.trim().length === 0 || query.length > 256)
+        throw new ScreenError('invalid_argument', 'findText takes a text of 1 to 256 characters; nothing was sent.', true);
+      const opts = __only('findText options', options, ['accuracy', 'languages', 'caseSensitive', 'timeoutMs']);
+      if (opts.accuracy !== undefined && opts.accuracy !== 'fast' && opts.accuracy !== 'accurate')
+        throw new ScreenError('invalid_argument', 'accuracy is "fast" or "accurate"; nothing was sent.', true);
+      if (opts.languages !== undefined && !(Array.isArray(opts.languages) && opts.languages.length >= 1 && opts.languages.length <= 8 &&
+          opts.languages.every((tag) => typeof tag === 'string' && /^[A-Za-z0-9-]{2,16}$/.test(tag))))
+        throw new ScreenError('invalid_argument', 'languages is a list of 1 to 8 tags such as "ko-KR"; nothing was sent.', true);
+      if (opts.caseSensitive !== undefined && typeof opts.caseSensitive !== 'boolean')
+        throw new ScreenError('invalid_argument', 'caseSensitive is a boolean; nothing was sent.', true);
+      if (opts.timeoutMs !== undefined && !(Number.isInteger(opts.timeoutMs) && opts.timeoutMs >= 200 && opts.timeoutMs <= 3000))
+        throw new ScreenError('invalid_argument', 'timeoutMs is a whole number from 200 to 3000; nothing was sent.', true);
+      const wire = { query, ...opts };
+      preflight(wire);
+      // The host masks password fields from the window's latest read, so there has to be one.
+      await ensureObserved();
+      const reply = await __checked('find_text', { ...wire, targetRef: ref });
+      if (reply.c === 'refused') return done(reply, wire);
+      __remember({ call: 'findText', total: reply.v.total, unique: reply.v.unique });
+      return { ok: true, ...reply.v };
     },
     launch: () => act('launch', 'launch_app', {}),
     getWindowState: async (arg = {}) => {
@@ -2839,6 +3036,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
       let checkedArgs = tab && key === 'batch' && args.length > 0
         ? [resolveTabBatchSteps(args[0]), ...args.slice(1)]
         : args;
+      let stepTargets;
+      if (!tab && key === 'batch' && args.length > 0) {
+        const lifted = __liftStepTargets(args[0]);
+        stepTargets = lifted.held;
+        checkedArgs = [lifted.steps, ...args.slice(1)];
+      }
       if (tab && key === 'scroll' && args.length === 1 && args[0] !== null && typeof args[0] === 'object' && !Array.isArray(args[0]) && !__handles.has(args[0])) {
         const proto = Object.getPrototypeOf(args[0]);
         const plainProto = proto === Object.prototype || proto === __guestObjectPrototype || proto === null;
@@ -2871,6 +3074,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       });
       __checkArgs(plain, slots);
       if (scrollTargetHandle !== undefined) plain[0].target = scrollTargetHandle;
+      if (stepTargets !== undefined) for (const [index, target] of stepTargets) plain[0][index].target = target;
       return __publicResult(method(...plain));
     };
   }
@@ -2960,10 +3164,15 @@ const __phoneRatio = (value) => Number.isFinite(value) && value > 0 && value <= 
 const __phonePositive = (value) => Number.isFinite(value) && value > 0;
 const __phoneText = (value) => typeof value === 'string' && value.trim().length > 0;
 const __phoneOneOf = (...names) => (value) => names.includes(value);
+const __phoneFlag = (value) => typeof value === 'boolean';
 const __phoneGesture = (name, options) => {
   __phoneOption(name, options, 'durationMs', __phoneWhole(1, 30000), 'an integer from 1 to 30000');
   __phoneOption(name, options, 'coordSpace', __phoneOneOf('logical', 'screenshot'), '"logical" or "screenshot"');
 };
+// Batch steps under the names of the phone methods; the wire keeps one spelling.
+const __phoneStepNames = Object.freeze({
+  __proto__: null, pressKey: 'press_key', openApp: 'open_app', waitFor: 'wait_for', waitGone: 'wait_gone', waitStable: 'wait_stable',
+});
 // Names other surfaces use, and the phone call that does the job.
 const __phoneHints = [
   ['status', 'phone.describe()', 'reads lock and control state, orientation and geometry'],
@@ -3060,51 +3269,61 @@ const __phone = (bound) => {
     }
     throw new ScreenError('invalid_argument', 'Phone target must be an @eN ref, { ref } / { refId } (el.elementRef), obs.ref(...) handle' + (allowPoint ? ', or { x, y }' : '') + '; nothing was sent.', true);
   };
+  // An observation as the cell sees it: the plain reply plus ref(n).
+  const shownObservation = (value) => {
+    if (value === null || typeof value !== 'object') return value;
+    const snapId = typeof value.snapshotId === 'string' ? value.snapshotId : currentSnapshotId;
+    const elements = Array.isArray(value.elements) ? value.elements : [];
+    const shown = { ...value };
+    if (!__debug && 'targetRef' in shown)
+      Object.defineProperty(shown, 'targetRef', { value: shown.targetRef, enumerable: false });
+    Object.defineProperty(shown, 'ref', {
+      value: (idOrIndex) => {
+        const wantedRef = Number.isInteger(idOrIndex) && idOrIndex >= 1
+          ? '@e' + idOrIndex
+          : (typeof idOrIndex === 'string' ? idOrIndex : undefined);
+        if (!wantedRef || !/^@e\d+$/.test(wantedRef))
+          throw new ScreenError('invalid_argument', 'obs.ref(id) requires a positive integer or @e<digits> ref; nothing was sent.', true);
+        const found = elements.find((item) =>
+          item && ((item.elementRef && item.elementRef.refId === wantedRef) || item.refId === wantedRef || item.ref === wantedRef));
+        if (!found && value.unchanged === true && !Array.isArray(value.elements))
+          throw new ScreenError('stale_reference', 'The screen is unchanged, so this reply lists no elements; use ref() of the observation you compared with.', true);
+        if (!found || !snapId)
+          throw new ScreenError('stale_reference', 'No ' + wantedRef + ' in this phone observation.', true);
+        const handle = Object.freeze({ elementHandle: snapId + ':' + wantedRef });
+        __handles.set(handle, Object.freeze({ targetId: ref.id, snapshotId: snapId, refId: wantedRef }));
+        return handle;
+      },
+    });
+    return shown;
+  };
   const surface = {
     kind: 'phone',
     identity: ref.id,
     ...(deviceId !== undefined ? { deviceId } : {}),
     environment: ref.environmentId,
-    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'openUrl', 'clipboard', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'batch', 'scrollUntilVisible', 'pinch', 'rotate']),
+    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'listApps', 'openApp', 'openUrl', 'clipboard', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'assert', 'batch', 'scrollUntilVisible', 'pinch', 'rotate', 'syslog', 'record', 'dnd', 'voiceover', 'files']),
     describe: (...extra) => {
       if (extra.length > 0 && extra[0] !== undefined)
         throw new ScreenError('invalid_argument', 'phone.describe() takes no arguments; nothing was sent.', true);
       return phoneCall('phone_describe', {});
     },
     observe: async (opts = {}) => {
-      const checked = __only('phone observe options', opts, ['includeMedia', 'screenshot', 'maxElements']);
+      const checked = __only('phone observe options', opts, ['includeMedia', 'screenshot', 'annotate', 'ifChangedSince', 'maxElements', 'skipUnchanged']);
       if (checked.includeMedia !== undefined && typeof checked.includeMedia !== 'boolean')
         throw new ScreenError('invalid_argument', 'includeMedia must be a boolean; nothing was sent.', true);
       if (checked.screenshot !== undefined && typeof checked.screenshot !== 'boolean')
         throw new ScreenError('invalid_argument', 'screenshot must be a boolean; nothing was sent.', true);
+      __phoneOption('phone.observe', checked, 'annotate', (value) => typeof value === 'boolean', 'a boolean');
+      __phoneOption('phone.observe', checked, 'ifChangedSince', (value) => __phoneText(value) && value.length <= 128, 'the snapshotId of an earlier observation');
+      if (checked.skipUnchanged !== undefined && typeof checked.skipUnchanged !== 'boolean')
+        throw new ScreenError('invalid_argument', 'skipUnchanged must be a boolean; nothing was sent.', true);
+      if (checked.skipUnchanged === true && checked.screenshot !== true && checked.includeMedia !== true)
+        throw new ScreenError('invalid_argument', 'skipUnchanged needs screenshot: true; nothing was sent.', true);
       if (checked.maxElements !== undefined && (!Number.isInteger(checked.maxElements) || checked.maxElements < 1 || checked.maxElements > 512))
         throw new ScreenError('invalid_argument', 'maxElements must be an integer from 1 to 512; nothing was sent.', true);
       const value = await phoneCall('phone_observe', checked);
-      if (value !== null && typeof value === 'object') {
-        const snapId = typeof value.snapshotId === 'string' ? value.snapshotId : currentSnapshotId;
-        const elements = Array.isArray(value.elements) ? value.elements : [];
-        const shown = { ...value };
-        if (!__debug && 'targetRef' in shown)
-          Object.defineProperty(shown, 'targetRef', { value: shown.targetRef, enumerable: false });
-        Object.defineProperty(shown, 'ref', {
-          value: (idOrIndex) => {
-            const wantedRef = Number.isInteger(idOrIndex) && idOrIndex >= 1
-              ? '@e' + idOrIndex
-              : (typeof idOrIndex === 'string' ? idOrIndex : undefined);
-            if (!wantedRef || !/^@e\d+$/.test(wantedRef))
-              throw new ScreenError('invalid_argument', 'obs.ref(id) requires a positive integer or @e<digits> ref; nothing was sent.', true);
-            const found = elements.find((item) =>
-              item && ((item.elementRef && item.elementRef.refId === wantedRef) || item.refId === wantedRef || item.ref === wantedRef));
-            if (!found || !snapId)
-              throw new ScreenError('stale_reference', 'No ' + wantedRef + ' in this phone observation.', true);
-            const handle = Object.freeze({ elementHandle: snapId + ':' + wantedRef });
-            __handles.set(handle, Object.freeze({ targetId: ref.id, snapshotId: snapId, refId: wantedRef }));
-            return handle;
-          },
-        });
-        return shown;
-      }
-      return value;
+      return shownObservation(value);
     },
     tap: (target, opts) => {
       const base = resolvePhoneTarget(target, true);
@@ -3202,20 +3421,70 @@ const __phone = (bound) => {
         throw new ScreenError('invalid_argument', 'phone.press(button) requires a nonempty button name; nothing was sent.', true);
       return phoneCall('phone_press', { button: button.trim() });
     },
-    openApp: (bundleId) => {
-      if (typeof bundleId !== 'string' || bundleId.trim().length === 0 || bundleId.trim().length > 256)
-        throw new ScreenError('invalid_argument', 'phone.openApp(bundleId) requires a nonempty bundleId; nothing was sent.', true);
-      return phoneCall('phone_open_app', { bundleId: bundleId.trim() });
+    listApps: (opts = {}) => {
+      const checked = __only('phone listApps options', opts, ['query', 'filter']);
+      __phoneOption('phone.listApps', checked, 'query', (value) => __phoneText(value) && value.length <= 256, 'a nonempty string of at most 256 characters');
+      __phoneOption('phone.listApps', checked, 'filter', __phoneOneOf('user', 'system', 'all'), '"user", "system" or "all"');
+      return phoneCall('phone_list_apps', checked);
+    },
+    // The host resolves a display name; an ID goes through as it is.
+    openApp: (app) => {
+      if (typeof app !== 'string' || app.trim().length === 0 || app.trim().length > 256)
+        throw new ScreenError('invalid_argument', 'phone.openApp(app) requires a bundle or package ID, or the display name of an installed app; nothing was sent.', true);
+      return phoneCall('phone_open_app', { bundleId: app.trim() });
+    },
+    assert: (conditions) => {
+      const checked = __only('phone assert conditions', conditions, ['text', 'gone', 'label', 'role', 'value', 'enabled', 'foregroundBundle']);
+      if (Object.keys(checked).length === 0)
+        throw new ScreenError('invalid_argument', 'phone.assert(conditions) needs at least one condition; nothing was sent.', true);
+      return phoneCall('phone_assert', checked);
+    },
+    syslog: (opts) => {
+      const checked = __only('phone syslog options', opts, ['bundleId', 'lines', 'sinceMs']);
+      if (!__phoneText(checked.bundleId))
+        throw new ScreenError('invalid_argument', 'phone.syslog({ bundleId, lines?, sinceMs? }) requires the bundleId of one app; nothing was sent.', true);
+      return phoneCall('phone_syslog', checked);
+    },
+    record: (opts) => {
+      const checked = __only('phone record options', opts, ['action', 'maxMs']);
+      if (checked.action !== 'start' && checked.action !== 'stop')
+        throw new ScreenError('invalid_argument', 'phone.record({ action, maxMs? }) requires action "start" or "stop"; nothing was sent.', true);
+      return phoneCall('phone_record', checked);
+    },
+    dnd: (opts = {}) => {
+      const checked = __only('phone dnd options', opts, ['enabled']);
+      __phoneOption('phone.dnd', checked, 'enabled', __phoneFlag, 'true or false');
+      return phoneCall('phone_dnd', checked);
+    },
+    voiceover: (opts = {}) => {
+      const checked = __only('phone voiceover options', opts, ['enabled']);
+      __phoneOption('phone.voiceover', checked, 'enabled', __phoneFlag, 'true or false');
+      return phoneCall('phone_voiceover', checked);
+    },
+    files: (opts) => {
+      const checked = __only('phone files options', opts, ['action', 'id', 'path']);
+      const needed = { list: undefined, pull: 'id', remove: 'id', push: 'path' };
+      if (typeof checked.action !== 'string' || !Object.hasOwn(needed, checked.action))
+        throw new ScreenError('invalid_argument', 'phone.files({ action, id?, path? }) requires action "list", "pull", "push" or "remove"; nothing was sent.', true);
+      for (const key of ['id', 'path'])
+        if ((checked[key] !== undefined) !== (needed[checked.action] === key) || (checked[key] !== undefined && !__phoneText(checked[key])))
+          throw new ScreenError('invalid_argument', 'phone.files: pull and remove take the id of a listed file, push takes an absolute path; nothing was sent.', true);
+      return phoneCall('phone_files', checked);
     },
     openUrl: (url, opts = {}) => {
       if (typeof url !== 'string' || url.length === 0 || url.length > 2048)
         throw new ScreenError('invalid_argument', 'phone.openUrl(url, opts?) requires a nonempty URL string; nothing was sent.', true);
-      const checked = __only('phone openUrl options', opts, ['targetBundleId']);
+      const checked = __only('phone openUrl options', opts, ['targetBundleId', 'waitPackage', 'timeoutMs']);
       if (checked.targetBundleId !== undefined && (typeof checked.targetBundleId !== 'string' || checked.targetBundleId.trim().length === 0 || checked.targetBundleId.trim().length > 256))
         throw new ScreenError('invalid_argument', 'phone.openUrl targetBundleId must be a nonempty string; nothing was sent.', true);
+      __phoneOption('phone.openUrl', checked, 'waitPackage', (value) => __phoneText(value) && value.length <= 256, 'a bundle or package ID');
+      if (checked.timeoutMs !== undefined && (checked.waitPackage === undefined || !Number.isInteger(checked.timeoutMs) || checked.timeoutMs < 1 || checked.timeoutMs > 60000))
+        throw new ScreenError('invalid_argument', 'phone.openUrl timeoutMs must be an integer from 1 to 60000 and needs waitPackage; nothing was sent.', true);
       return phoneCall('phone_open_url', {
         url,
         ...(checked.targetBundleId !== undefined ? { targetBundleId: checked.targetBundleId.trim() } : {}),
+        ...(checked.waitPackage !== undefined ? { waitPackage: checked.waitPackage.trim() } : {}),
+        ...(checked.timeoutMs !== undefined ? { timeoutMs: checked.timeoutMs } : {}),
       });
     },
     clipboard: (opts = {}) => {
@@ -3306,14 +3575,16 @@ const __phone = (bound) => {
     batch: (steps, opts = {}) => {
       if (!Array.isArray(steps) || steps.length < 1 || steps.length > 16)
         throw new ScreenError('invalid_argument', 'phone.batch(steps, opts?) requires an array of 1 to 16 steps; nothing was sent.', true);
-      const checkedOpts = __only('phone batch options', opts, ['expectedForegroundBundle']);
+      const checkedOpts = __only('phone batch options', opts, ['expectedForegroundBundle', 'finalObserve']);
       if (checkedOpts.expectedForegroundBundle !== undefined && (typeof checkedOpts.expectedForegroundBundle !== 'string' || checkedOpts.expectedForegroundBundle.trim().length === 0 || checkedOpts.expectedForegroundBundle.trim().length > 256))
         throw new ScreenError('invalid_argument', 'phone.batch expectedForegroundBundle must be a nonempty string; nothing was sent.', true);
-      const allowedMethods = new Set(['tap', 'type', 'swipe', 'press', 'press_key', 'open_app', 'wait_for', 'wait_gone', 'wait_stable', 'observe']);
+      if (checkedOpts.finalObserve !== undefined && typeof checkedOpts.finalObserve !== 'boolean')
+        __only('phone batch finalObserve', checkedOpts.finalObserve, ['includeMedia', 'screenshot', 'annotate', 'ifChangedSince', 'maxElements']);
+      const allowedMethods = new Set(['tap', 'type', 'swipe', 'press', 'press_key', 'open_app', 'wait_for', 'wait_gone', 'wait_stable', 'observe', 'assert', 'sleep']);
       const normalized = steps.map((step) => {
         if (!step || typeof step !== 'object' || Array.isArray(step))
           throw new ScreenError('invalid_argument', 'Every phone.batch step must be an object { method, args? }; nothing was sent.', true);
-        const method = step.method;
+        const method = __phoneStepNames[step.method] ?? step.method;
         if (typeof method !== 'string' || !allowedMethods.has(method))
           throw new ScreenError('invalid_argument', 'phone.batch step method is not allowed; nothing was sent.', true);
         const rawArgs = step.args !== undefined ? step.args : {};
@@ -3324,6 +3595,12 @@ const __phone = (bound) => {
       return phoneCall('phone_batch', {
         steps: normalized,
         ...(checkedOpts.expectedForegroundBundle !== undefined ? { expectedForegroundBundle: checkedOpts.expectedForegroundBundle.trim() } : {}),
+        ...(checkedOpts.finalObserve !== undefined ? { finalObserve: checkedOpts.finalObserve } : {}),
+      }).then((run) => {
+        const last = run !== null && typeof run === 'object' ? run.finalObservation : undefined;
+        if (last === null || typeof last !== 'object') return run;
+        if (typeof last.snapshotId === 'string' && last.snapshotId.length > 0) currentSnapshotId = last.snapshotId;
+        return { ...run, finalObservation: shownObservation(last) };
       });
     },
   };
@@ -3582,6 +3859,8 @@ const __extractImageRef = (shot) => {
     if (obj === null || typeof obj !== 'object') return undefined;
     if (typeof obj.imageRef === 'string') return obj.imageRef;
     if (typeof obj.image_ref === 'string') return obj.image_ref;
+    // skipUnchanged: the picture this one is the same as.
+    if (obj.unchanged === true && typeof obj.unchangedFromImageRef === 'string') return obj.unchangedFromImageRef;
     return undefined;
   };
   return pick(shot)
@@ -3664,12 +3943,15 @@ const __contactSheet = (captures, opts = {}) => {
     return { imageRef, ...(label === undefined ? {} : { label: String(label) }) };
   }) });
 };
-// A screenshot left out by dedupe reads as its one-line note; what its points need stays usable.
+// A screenshot left out by dedupe or skipUnchanged reads as a short note; what its points need stays
+// usable. skipUnchanged also names the picture it is the same as, which attaches it when it is this cell's.
 const __shownShot = (image) => {
-  if (image === null || typeof image !== 'object' || typeof image.unchanged !== 'string') return image;
+  if (image === null || typeof image !== 'object' || (typeof image.unchanged !== 'string' && image.unchanged !== true)) return image;
   const note = { unchanged: image.unchanged };
+  for (const key of ['unchangedFromImageRef', 'hint'])
+    if (image.unchanged === true && key in image) note[key] = image[key];
   for (const key of Object.keys(image))
-    if (key !== 'unchanged') Object.defineProperty(note, key, { value: image[key], enumerable: false });
+    if (!(key in note)) Object.defineProperty(note, key, { value: image[key], enumerable: false });
   return note;
 };
 const __screen = { values: __values, state: __guestState, cursor: __cursor,
@@ -3710,7 +3992,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'drag', 'scroll', 'type_text', 'press_key', 'set_value', 'bring_to_front', 'launch_app',
     'end_foreground', 'list_tabs', 'select_tab', 'open_tab', 'claim_tab', 'claim_external_tab', 'keep_tab',
     'navigate_tab', 'reload_tab', 'back_tab', 'forward_tab', 'close_tab', 'observe',
-    'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'select_option', 'fetch_tab',
+    'tab_status', 'read_page', 'select', 'select_text', 'wait_for', 'invoke_menu', 'select_option', 'find_text', 'fetch_tab',
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
     'tab_fill_card', 'tab_fill_one_time_code', 'tab_emulate', 'tab_network', 'tab_ws_frames',
     'tab_analyze', 'tab_wait_for_function', 'tab_pdf', 'tab_export_har', 'tab_route', 'tab_unroute',
@@ -3720,6 +4002,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',
     'phone_wait_gone', 'phone_wait_stable', 'phone_release_hid', 'phone_wait_auth', 'phone_batch',
     'phone_scroll_until_visible', 'phone_pinch', 'phone_rotate', 'phone_open_url', 'phone_clipboard',
+    'phone_list_apps', 'phone_assert', 'phone_syslog', 'phone_record', 'phone_dnd', 'phone_voiceover', 'phone_files',
   ].map(method => [method, async (...args) => {
     if (__lowTargetInputs.has(method)) {
       if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]))

@@ -224,7 +224,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       onClick: props.onAddFiles,
     },
     {
-      label: t("settings.general.jump.diff"),
+      label: t("common.generalJumpDiff"),
       kind: "diff",
       icon: FileDiff,
       shortcut: "D",
@@ -251,7 +251,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       onClick: props.onAddPullRequests,
     },
     {
-      label: t("settings.memory.sync.columnDevice"),
+      label: t("common.memorySyncColumnDevice"),
       kind: "device",
       icon: Smartphone,
       shortcut: "M",
@@ -324,7 +324,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       items.push({ id: "open-full-thread", label: t("sideChat.overflow.openFullThread") });
     }
     items.push(
-      { id: "close", label: t("settings.memory.prompt.close") },
+      { id: "close", label: t("common.memoryPromptClose") },
       {
         id: "close-others",
         label: t("rightPanel.closeOthers"),
@@ -621,8 +621,8 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                           <Button
                             aria-label={t("rightPanel.addSurface")}
                             aria-keyshortcuts={newSurfaceShortcut ?? undefined}
-                            className="shrink-0"
-                            size="icon"
+                            className="size-7 shrink-0 rounded-[var(--chrome-radius-btn)] focus-visible:ring-[var(--goat2-focus-ring)] sm:size-7"
+                            size="icon-sm"
                             variant="ghost-muted"
                           />
                         }

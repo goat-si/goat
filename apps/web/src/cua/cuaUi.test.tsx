@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, useState, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { item } from "../host/fakeHost.ts";
 import {
   useV1RequestDock,
@@ -24,6 +24,7 @@ import {
   type CuaLocale,
 } from "./index.ts";
 import { isDesktopComputerUseCursor } from "./ThreadComputerUseStrip.tsx";
+import { DOCK_PANELS } from "../dock/deferredDockPanels.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -48,6 +49,8 @@ async function render(element: ReactElement): Promise<{ container: HTMLDivElemen
   });
   return { container, root };
 }
+
+beforeAll(async () => { await Promise.all(DOCK_PANELS.map((panel) => panel.preload())); });
 
 describe("ComputerUseStatusPill", () => {
   const ALL_STATUSES: ReadonlyArray<ComputerUseSessionStatus> = [
@@ -91,11 +94,11 @@ describe("ComputerUseStatusPill", () => {
     expect(container.textContent).toContain("Permission needed");
     expect(container.textContent).toContain("Stopped");
 
-    // Waiting for you dot uses #0169CC accent blue token.
+    // Waiting for you dot uses the needs-you signal token.
     const waitingPill = container.querySelector('[data-cua-status-pill="waiting_for_you"]');
     const dot = waitingPill?.querySelector<HTMLElement>('[data-cua-status-dot=""]');
     expect(dot).not.toBeNull();
-    expect(dot?.style.backgroundColor).toContain("--goat2-accent-blue");
+    expect(dot?.style.backgroundColor).toContain("--signal-needs");
 
     // Stopped pill uses crisp SVG icon, never a raw Unicode stop glyph.
     const stoppedPill = container.querySelector('[data-cua-status-pill="stopped"]');

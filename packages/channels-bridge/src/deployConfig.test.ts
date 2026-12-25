@@ -20,7 +20,7 @@ async function openMemoryDb(): Promise<SqliteDb> {
   return new sqlite.DatabaseSync(":memory:");
 }
 
-const MIGRATIONS = ["0001_init.sql", "0002_live_schema_repair.sql"];
+const MIGRATIONS = ["0001_init.sql", "0002_live_schema_repair.sql", "0003_pending_delivery_account.sql"];
 
 async function schemaAfter(setupSql: readonly string[]): Promise<string[]> {
   const db = await openMemoryDb();
@@ -42,12 +42,12 @@ describe("deployed bridge configuration", () => {
     const fresh = await schemaAfter(MIGRATIONS.map(read));
     const live = await schemaAfter([
       fs.readFileSync(new URL("./testing/live-schema-pre-0002.sql", import.meta.url), "utf8"),
-      read("0002_live_schema_repair.sql"),
+      ...MIGRATIONS.slice(1).map(read),
     ]);
     expect(live).toEqual(fresh);
     expect(fresh.some((line) => line.startsWith("table active_host_sessions:") && line.includes("session_id TEXT PRIMARY KEY"))).toBe(true);
     expect(fresh.some((line) => line.startsWith("table telegram_bound_handoffs:"))).toBe(true);
-    expect(fresh.some((line) => line.startsWith("table pending_webhook_deliveries:"))).toBe(true);
+    expect(fresh.some((line) => line.startsWith("table pending_webhook_deliveries:") && line.includes("account_id TEXT NOT NULL"))).toBe(true);
   });
 
   it("verifies the audience goat-cloud mints host entitlements for", async () => {

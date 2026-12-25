@@ -38,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,6 +75,7 @@ import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.about.LegalDocumentUrl
 
 /**
  * Settings > Account screen matching RN SettingsAccount--default-anonymous.png,
@@ -123,6 +125,10 @@ internal fun SettingsAccountScreen(
                     onRetry = viewModel::refreshAccountStatus,
                 )
             }
+        }
+        // Whether there is an account is not known while its computer is away, and the page below needs that computer.
+        if (!account.statusLoaded && !account.statusLoading && SettingsAccountDeletion.needsWebsite(snapshot.environments)) {
+            item { AccountDeletionWebsiteCard(actions) }
         }
         items(webLoginAlerts, key = { "web-login-alert:" + it.sessionId }) { alert ->
             TemporaryWebLoginAlertCard(
@@ -294,6 +300,12 @@ private fun AccountUnpairedCard(actions: SettingsActions) {
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Text(stringResource(R.string.settings_suite_account_pair_machine))
+                }
+            }
+            val deletion = SettingsTarget.Url(LegalDocumentUrl.ACCOUNT_DELETION_URL)
+            if (actions.canOpen(deletion)) {
+                TextButton(onClick = { actions.open(deletion) }, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
+                    Text(stringResource(R.string.settings_suite_route_account_delete), color = colors.danger)
                 }
             }
         }

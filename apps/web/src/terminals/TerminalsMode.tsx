@@ -5,7 +5,7 @@
 // folder, and the same PTY is still reachable from that thread's drawer and the Threads sidebar's TERMINALS dock.
 import "../i18n/groups/terminals.ts";
 import { useState, type ReactNode } from "react";
-import { decideRemoteSpawn, effectiveWritableThreadCwd, isMissingFolderError, splitCwd, type TerminalHostReach } from "@goat2/client";
+import { decideRemoteSpawn, effectiveWritableThreadCwd, isMissingFolderError, splitCwd, type MuxPaneDirection, type TerminalHostReach } from "@goat2/client";
 import {
   closeMuxTerminal,
   confirmMuxTerminalClose,
@@ -30,6 +30,8 @@ import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
+import { focusInto } from "../split/focusInto.ts";
+import { matchPaneChord } from "../split/paneChords.ts";
 import { matchTerminalsChord, terminalsChordLabel } from "./terminalsKeys.ts";
 import { TerminalGlyph } from "../mux/muxIcons.tsx";
 import { buildTerminalItem, terminalItemKey, type TerminalItem, type TerminalMachine } from "./terminalItems.ts";
@@ -45,11 +47,14 @@ import {
   canOpenTerminal,
   canSplit,
   closeTab,
+  equalizeTab,
   focusPaneIn,
   locateTerminal,
+  movePaneFocusIn,
   newLauncherTab,
   openTerminal,
   paneOf,
+  panesOf,
   pruneWorkspace,
   refOfContent,
   removePane,
@@ -64,6 +69,7 @@ import {
   type TerminalRef,
   type TerminalsWorkspaceState,
 } from "./terminalsWorkspace.ts";
+import { EmptyState } from "../components/ui/empty.tsx";
 
 export interface TerminalsModeProps {
   readonly top: ReactNode;
@@ -101,12 +107,27 @@ function hostReach(connection: "connecting" | "open" | "closed", nodeId: string 
 
 const isRemoteConfinementError = (error: string | null | undefined) => /does not belong|outside|not allowed/i.test(error ?? "");
 
+type MovePane = (tabId: string, paneId: string, kind: "focus" | "swap", direction: MuxPaneDirection) => void;
+
 /** The workspace chords: Cmd/Ctrl+D and +Shift+D split, +Shift+Enter zooms, +W closes, +Option+T opens a tab. */
-function handleWorkspaceKey(event: KeyboardEvent, platform: string, state: TerminalsWorkspaceState, run: StageActions): void {
+function handleWorkspaceKey(event: KeyboardEvent, platform: string, state: TerminalsWorkspaceState, run: StageActions, movePane: MovePane): void {
   if (event.defaultPrevented) return;
+  const target = event.target instanceof Element ? event.target : null;
+  // The pane chords act on the tab's focused pane from the store, so they still work when a swap left the page's focus
+  // on the body for a moment.
+  const chord = matchPaneChord(event, platform);
+  if (chord !== null) {
+    const shown = activeTab(state);
+    // One pane has no neighbour and nothing to even out: its shell keeps the keys.
+    if (!shown || panesOf(shown.layout.root).length < 2 || (target !== document.body && target?.closest("[data-terminals-workspace]") == null)) return;
+    if (chord.kind === "equalize") run.equalize(shown.id);
+    else movePane(shown.id, shown.layout.focusedPaneId, chord.kind, chord.direction);
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
   const shortcut = matchTerminalsChord(event, platform);
   if (shortcut === null) return;
-  const target = event.target instanceof Element ? event.target : null;
   const inWorkspace = target?.closest("[data-terminals-workspace]") != null || target === document.body;
   if (!inWorkspace) return;
   const current = activeTab(state);
@@ -259,6 +280,7 @@ export function TerminalsMode(props: TerminalsModeProps) {
     renameTab: (tabId, title) => store.update((state) => renameTab(state, tabId, title)),
     focusPane: (tabId, paneId) => store.update((state) => focusPaneIn(state, tabId, paneId)),
     toggleZoom: (tabId, paneId) => store.update((state) => toggleZoom(state, tabId, paneId)),
+    equalize: (tabId) => store.update((state) => equalizeTab(state, tabId)),
     resize: (tabId, splitId, weights) => store.update((state) => resizeSplit(state, tabId, splitId, weights)),
     split: (tabId, paneId, direction) => {
       const target = latest.current.workspace.tabs.find((candidate) => candidate.id === tabId);
@@ -311,11 +333,21 @@ export function TerminalsMode(props: TerminalsModeProps) {
   // One subscription for the workspace's life, from its root's ref (no effect hook): the terminal host, and the window
   // keydown listener (capture phase, so a terminal never sees a chord the workspace handles).
   // The host client is fixed for a mounted workspace (HostProvider remounts the app for another host).
+  const movePane = useStableCallback((...[tabId, paneId, kind, direction]: Parameters<MovePane>): void => {
+    store.update((state) => movePaneFocusIn(state, tabId, paneId, kind, direction));
+    // One frame later the layout is drawn: a swapped pane has mounted again in its new place and can take the keyboard.
+    requestAnimationFrame(() => {
+      const shown = activeTab(latest.current.workspace);
+      const pane = shown ? paneOf(shown.layout, shown.layout.focusedPaneId) : null;
+      const ref = pane ? refOfContent(pane.content) : null;
+      if (pane) focusInto(() => document.querySelector("[data-terminals-pane=\"" + pane.id + "\"]"), () => { if (ref) focusMuxTerminal(ref.threadKey, ref.terminalId); });
+    });
+  });
   const attachWorkspace = useStableCallback((node: HTMLDivElement | null) => {
     if (!node) return;
     const stop = installTerminalHost(client);
     setHostReady(client);
-    const onKey = (event: KeyboardEvent) => handleWorkspaceKey(event, platformOf(), latest.current.workspace, actionsRef.current);
+    const onKey = (event: KeyboardEvent) => handleWorkspaceKey(event, platformOf(), latest.current.workspace, actionsRef.current, movePane);
     window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("keydown", onKey, true);
@@ -331,11 +363,7 @@ export function TerminalsMode(props: TerminalsModeProps) {
   );
   const empty = (
     <div className="goat-terminals-empty" data-terminals-empty="">
-      <div className="goat-terminals-empty-head">
-        <span className="goat-terminals-empty-icon"><TerminalGlyph size={20} /></span>
-        <p className="goat-terminals-empty-title">{t("terminals.empty.title")}</p>
-        <p className="goat-terminals-empty-body">{t("terminals.empty.body")}</p>
-      </div>
+      <EmptyState icon={<TerminalGlyph size={24} />} title={t("terminals.empty.title")} description={t("terminals.empty.body")} />
       {launcher(false)}
     </div>
   );

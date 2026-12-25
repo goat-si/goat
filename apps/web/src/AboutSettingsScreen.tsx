@@ -14,6 +14,7 @@
 //   so cut-off changes and releases are counted instead.
 // - Not carried: the mobile app and nightly beta rows (no GOAT 2 mobile release yet), the privacy policy row (no GOAT 2
 //   policy page yet) and Diagnostics (no GOAT 2 diagnostics page yet).
+import "./i18n/groups/settings.ts";
 import { useRef, useState, type KeyboardEvent } from "react";
 import { getWebLocale, useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "./i18n/index.ts";
 import { AboutVersionTitle } from "./components/settings/AboutVersionTitle";
@@ -236,7 +237,7 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
                   target="_blank"
                   rel="noreferrer noopener"
                 >
-                  {t("settings.about.manualDownload", { version: updateStatus.manualDownload.version })}
+                  {t("common.aboutManualDownload", { version: updateStatus.manualDownload.version })}
                 </a>
               ) : null}
               {updateStatus.onOpenUpdateLog ? (
@@ -267,12 +268,12 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
                 <div
                   role="radiogroup"
                   aria-label={t("settings.about.installPolicyTitle")}
-                  className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-muted/40 p-0.5"
+                  className="goat2-segmented flex-wrap"
                 >
                   {INSTALL_POLICY_OPTIONS.map((option, index) => {
                     const selected = updateStatus.installPolicy === option.value;
                     return (
-                      <Button
+                      <button
                         key={option.value}
                         ref={(node) => {
                           policyButtonRefs.current[index] = node;
@@ -282,8 +283,7 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
                         aria-checked={selected}
                         tabIndex={selected ? 0 : -1}
                         data-install-policy={option.value}
-                        size="xs"
-                        variant={selected ? "secondary" : "ghost"}
+                        className="goat2-segment"
                         disabled={
                           Boolean(updateStatus.installPolicyDisabled) ||
                           !updateStatus.onInstallPolicyChange
@@ -292,7 +292,7 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
                         onClick={() => updateStatus.onInstallPolicyChange?.(option.value)}
                       >
                         {t(option.labelKey)}
-                      </Button>
+                      </button>
                     );
                   })}
                 </div>

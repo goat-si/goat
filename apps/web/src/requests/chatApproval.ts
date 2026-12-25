@@ -1,5 +1,6 @@
 import type { ChatApprovalTargetBinding, RequestOpened } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
+import { webT } from "../i18n/index.ts";
 
 const ACCEPT_WORDS = new Set([
   "yes",
@@ -14,7 +15,6 @@ const ACCEPT_WORDS = new Set([
 ]);
 const DECLINE_WORDS = new Set(["no", "n", "deny", "reject", "거절", "취소"]);
 const CHAT_APPROVAL_WINDOW_MS = 10 * 60 * 1000;
-export const CHAT_APPROVAL_CARD_CHANGED = "Approval card changed; tap the card to review.";
 
 export function normalizeChatApprovalText(text: string): string {
   return text.trim().replace(/[.!]+$/, "").trimEnd().toLowerCase();
@@ -100,7 +100,7 @@ export async function answerFromChat(input: {
   const binding = await computeChatApprovalBinding(request).catch(() => null);
   if (!binding || !input.confirm()) {
     input.inFlight.current = false;
-    if (!binding) input.setError(CHAT_APPROVAL_CARD_CHANGED);
+    if (!binding) input.setError(webT("appError.approvalCardChanged"));
     return "refused";
   }
   const result = await input.client
@@ -109,6 +109,6 @@ export async function answerFromChat(input: {
   input.inFlight.current = false;
   if (result?.ok) return "sent";
   if (result?.error?.reason === "invalid_params") return "fallback";
-  input.setError(result?.error?.message ?? CHAT_APPROVAL_CARD_CHANGED);
+  input.setError(result?.error?.message ?? webT("appError.approvalCardChanged"));
   return "refused";
 }

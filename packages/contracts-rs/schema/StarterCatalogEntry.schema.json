@@ -33,27 +33,32 @@
       "type": "string"
     },
     "ConnectorTopic": {
-      "description": "What a catalog entry is for, in the person's terms. Clients build their filter chips from the\ntopics present in the catalog and never show an empty one.",
-      "enum": [
-        "productivity",
-        "communication",
-        "developer",
-        "design",
-        "device"
-      ],
-      "type": "string"
-    },
-    "ConnectorUnavailableReason": {
-      "description": "Why nobody can connect a catalog entry yet. Clients show the entry as unavailable with this\nreason and offer no connect action.",
-      "oneOf": [
+      "anyOf": [
         {
-          "const": "needs_provider_approval",
-          "description": "The service only lets in apps it has approved, and GOAT is not approved yet.",
+          "enum": [
+            "productivity",
+            "communication",
+            "developer",
+            "design",
+            "device"
+          ],
           "type": "string"
         },
         {
-          "const": "not_released",
-          "description": "The companion program this entry runs is not published yet.",
+          "type": "string"
+        }
+      ]
+    },
+    "ConnectorUnavailableReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "needs_provider_approval",
+            "not_released"
+          ],
+          "type": "string"
+        },
+        {
           "type": "string"
         }
       ]

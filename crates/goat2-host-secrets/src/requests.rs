@@ -32,6 +32,7 @@ use tracing::Instrument;
 use super::authenticator::{AuthenticatorSetup, parse_setup_key};
 use super::store::{SecretStore, StoreError};
 use files::{TurnFiles, write_value_file};
+use held::HeldStore;
 
 mod answer;
 #[cfg(test)]
@@ -40,6 +41,9 @@ mod files;
 #[cfg(test)]
 mod files_tests;
 mod fill;
+mod held;
+#[cfg(test)]
+mod held_tests;
 #[cfg(test)]
 mod origin_tests;
 
@@ -360,6 +364,10 @@ pub trait SecretRequestLedger: Send + Sync {
     ) -> Result<Option<LedgerRequest>, LedgerError>;
     /// The scope refs from this thread are bound to (v1 `thread.projectId`).
     async fn scope(&self, thread_id: &ThreadId) -> Result<String, LedgerError>;
+    /// The scope of a value that another machine sent from its Vault: this thread alone.
+    async fn other_vault_scope(&self, thread_id: &ThreadId) -> Result<String, LedgerError> {
+        Ok(other_vault_scope(thread_id))
+    }
     /// Records the request with its new `status` (v1 `secret_request.record`, :283-299). The
     /// request carries no value. Idempotent per request and status (v1 command id
     /// `secret-request:<id>:<status>`); a request no longer pending keeps its status.
@@ -368,6 +376,11 @@ pub trait SecretRequestLedger: Send + Sync {
         thread_id: &ThreadId,
         request: &SecretRequest,
     ) -> Result<(), LedgerError>;
+}
+
+/// See [SecretRequestLedger::other_vault_scope]. The intake records a sealed answer under the same text.
+pub fn other_vault_scope(thread_id: &ThreadId) -> String {
+    format!("other-vault:{}", thread_id.as_str())
 }
 
 /// Stage 2: reads a password manager reference (v1 `resolveSecret`, `secretResolver.ts:50-60`).
@@ -607,8 +620,12 @@ pub struct FillTarget<'a> {
 /// The `secrets` host module's request service (v1 `SecretRequests` service, :95-142).
 pub struct SecretRequests {
     store: Arc<dyn SecretStore>,
+    /// The same store, for the values it keeps in memory.
+    held: Arc<HeldStore>,
     ledger: Arc<dyn SecretRequestLedger>,
     reader: Option<Arc<dyn ReferenceReader>>,
+    /// The Vault items a person may pick ([SecretRequestAnswer::picks_saved_item]).
+    saved_items: Option<super::SavedItems>,
     /// Process-wide, as v1's module-level limits (`secretResolver.ts:11-14`).
     admission: Arc<ReadAdmission>,
     salt: String,
@@ -680,10 +697,13 @@ impl SecretRequests {
         let salt = salt.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let turn_files = store.directory().map(TurnFiles::for_store);
         let consume_lock = store.consume_lock();
+        let held = HeldStore::new(store);
         let service = Self {
-            store,
+            store: held.clone(),
+            held,
             ledger,
             reader,
+            saved_items: None,
             admission,
             salt,
             turn_files,
@@ -693,6 +713,17 @@ impl SecretRequests {
         service.sweep();
         service.schedule_existing_files();
         Ok(service)
+    }
+
+    /// Let people answer with a saved Vault item.
+    #[must_use]
+    pub fn with_saved_items(mut self, items: super::SavedItems) -> Self {
+        self.saved_items = Some(items);
+        self
+    }
+
+    pub fn saved_items(&self) -> Option<&super::SavedItems> {
+        self.saved_items.as_ref()
     }
 
     #[cfg(test)]
@@ -757,6 +788,14 @@ impl SecretRequests {
 
     /// v1 `answer` (:157-325): a person's answer to a pending request.
     pub async fn answer(&self, input: SecretRequestAnswerInput) -> Result<(), SecretRequestError> {
+        self.answer_as(input, false).await
+    }
+
+    async fn answer_as(
+        &self,
+        input: SecretRequestAnswerInput,
+        from_other_vault: bool,
+    ) -> Result<(), SecretRequestError> {
         let span = tracing::info_span!(
             "SecretRequests.answer",
             thread_id = %input.thread_id,
@@ -765,7 +804,9 @@ impl SecretRequests {
         // A handle, not the lock itself (answer_inner locks it later): from the start,
         // [Self::discard_answer] sees an answer that has not stored yet.
         let _in_progress = AnswerSlot::take(self.name_of(&input.thread_id, &input.request_id));
-        self.answer_inner(input).instrument(span).await
+        self.answer_inner(input, from_other_vault)
+            .instrument(span)
+            .await
     }
 }
 

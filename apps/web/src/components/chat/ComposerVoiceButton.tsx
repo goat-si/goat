@@ -391,7 +391,7 @@ export function ComposerVoiceButton(props: ComposerVoiceButtonProps) {
             maxWidth: 260,
             width: "max-content",
             padding: "6px 9px",
-            borderRadius: 8,
+            borderRadius: "calc(var(--radius-control) - 2px)",
             backgroundColor: "var(--goat2-ink, #1A1A1A)",
             color: "var(--goat2-surface, #FFFFFF)",
             fontSize: 12,

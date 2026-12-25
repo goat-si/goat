@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -23,9 +24,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Base64
-import java.io.ByteArrayOutputStream
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,6 +41,8 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLog
 import si.goat.mobile.contactsheet.ComposeWindowDriver
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.MachineKeys
+import si.goat.mobile.core.transport.MachinePinStore
 import si.goat.mobile.designsystem.components.GoatCard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.inbox.InboxQueueItem
@@ -46,21 +50,35 @@ import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretProvider
 import si.goat.mobile.features.inbox.InboxSecretReply
+import si.goat.mobile.features.library.projects.BindApprovalKeyRequest
 import si.goat.mobile.features.secrets.ComposerAddSecretSheet
 import si.goat.mobile.features.secrets.ComposerPasteRoute
 import si.goat.mobile.features.secrets.ComposerSecretChipDetails
 import si.goat.mobile.features.secrets.ComposerSecretChipStrip
 import si.goat.mobile.features.secrets.ComposerSecretReferences
 import si.goat.mobile.features.secrets.DirectHostSasPinSheet
-import si.goat.mobile.features.secrets.DirectSasVerificationState
+import si.goat.mobile.features.secrets.FakeKeystore
+import si.goat.mobile.features.secrets.FakeSeal
+import si.goat.mobile.features.secrets.FakeSigner
 import si.goat.mobile.features.secrets.InboxSecretRequest
+import si.goat.mobile.features.secrets.KeyBindAnswer
 import si.goat.mobile.features.secrets.LocalComposerSecretPaste
 import si.goat.mobile.features.secrets.LocalPendingSecretsStore
+import si.goat.mobile.features.secrets.MachineCheckAnswer
+import si.goat.mobile.features.secrets.MachineCheckCalls
+import si.goat.mobile.features.secrets.MachineCheckSession
+import si.goat.mobile.features.secrets.MachineChecks
 import si.goat.mobile.features.secrets.PendingComposerSecretsStore
-import si.goat.mobile.features.secrets.SasPinResult
+import si.goat.mobile.features.secrets.SealedSendResult
+import si.goat.mobile.features.secrets.SealingSetupCalls
+import si.goat.mobile.features.secrets.SealingState
 import si.goat.mobile.features.secrets.SecretAnswerPath
 import si.goat.mobile.features.secrets.SecretCardConnections
+import si.goat.mobile.features.secrets.SecretEnvelopeSender
+import si.goat.mobile.features.secrets.SecretHub
+import si.goat.mobile.features.secrets.SecretIntakeOffer
 import si.goat.mobile.features.secrets.SecretIntakeResult
+import si.goat.mobile.features.secrets.SecretOfferBinding
 import si.goat.mobile.features.secrets.SecretPairedHost
 import si.goat.mobile.features.secrets.SecretRouteTrust
 import si.goat.mobile.features.secrets.SecretRouteTrustTier
@@ -68,8 +86,18 @@ import si.goat.mobile.features.secrets.SecretSaveResult
 import si.goat.mobile.features.secrets.SecretVaultCalls
 import si.goat.mobile.features.secrets.SecretVaultContext
 import si.goat.mobile.features.secrets.SecretVaultSkipReason
+import si.goat.mobile.features.secrets.SessionKeys
 import si.goat.mobile.features.secrets.VaultChoiceItem
 import si.goat.mobile.features.secrets.rememberHeldSecretRequest
+import si.goat.mobile.features.settings.secretproviders.OnePasswordAccount
+import si.goat.mobile.features.settings.secretproviders.ProviderTestResult
+import si.goat.mobile.features.settings.secretproviders.ProviderUse
+import si.goat.mobile.features.settings.secretproviders.ProviderUseKind
+import si.goat.mobile.features.settings.secretproviders.ProvidersAnswer
+import si.goat.mobile.features.settings.secretproviders.SecretProvidersClient
+import si.goat.mobile.features.settings.secretproviders.SecretProvidersController
+import si.goat.mobile.features.settings.secretproviders.SecretProvidersPage
+import si.goat.mobile.features.settings.secretproviders.SecretProvidersReply
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -104,10 +132,10 @@ class SecretVaultGalleryTest {
     @After
     fun tearDown() = host.close()
 
-    private class Calls(val tier: SecretRouteTrustTier) : SecretVaultCalls {
+    private class Calls(val tier: SecretRouteTrustTier, val offer: SecretIntakeOffer? = null) : SecretVaultCalls {
         override suspend fun answer(path: SecretAnswerPath, requestId: String, reply: InboxSecretReply) = CoreActionResult.Accepted
         override suspend fun openIntake(path: SecretAnswerPath, requestId: String) =
-            SecretIntakeResult.Reported(SecretRouteTrust(tier, targetMachine = "Studio", hubName = "Mini"), phoneVaultCreate = true)
+            SecretIntakeResult.Reported(SecretRouteTrust(tier, targetMachine = "Studio", hubName = "Mini"), phoneVaultCreate = true, offer = offer)
         override suspend fun saveSecret(path: SecretAnswerPath, name: String, value: String, domain: String?, clientRequestId: String) = SecretSaveResult.Failed
     }
 
@@ -167,6 +195,8 @@ class SecretVaultGalleryTest {
             inboxRequest(dark)
             addSecretSheet(dark)
             safetyNumber(dark)
+            sealedRoute(dark)
+            onePasswordPage(dark)
         }
         aPastedKeyStaysOutOfTheField()
         aQueuedMessageIsEditedWithoutMarkup()
@@ -311,17 +341,120 @@ class SecretVaultGalleryTest {
     }
 
     private fun safetyNumber(dark: Boolean) {
-        val state = DirectSasVerificationState("host", "Studio", "123456", "key")
-        var open by mutableStateOf(true)
-        show(dark) { if (open) DirectHostSasPinSheet(state, onConfirm = { SasPinResult.KEY_CHANGED }, onDismiss = { open = false }) }
+        val key = "A".repeat(43)
+        val calls = object : MachineCheckCalls {
+            override suspend fun connect(environmentId: String) = SessionKeys("noise-studio", "phone")
+            override suspend fun send(environmentId: String, request: JSONObject): MachineCheckAnswer = MachineCheckAnswer.Reply(
+                when (request.getString("op")) {
+                    "start" -> JSONObject().put("step", "opened").put("runId", "run_1").put("hostSignPub", key).put("hostNoisePub", key).put("commit", key)
+                    "reveal" -> JSONObject().put("step", "revealed").put("nonce", key)
+                    else -> JSONObject().put("step", "ended")
+                },
+            )
+        }
+        fun newSession() = MachineCheckSession("Studio", MachineKeys("env", "node", "noise-studio"), calls, FakeSeal(), MachinePinStore(FakeKeystore()))
+        var session by mutableStateOf<MachineCheckSession?>(newSession())
+        show(dark) { session?.let { DirectHostSasPinSheet(it, onDismiss = { session = null }) } }
         ui.settle()
         assertAllSecure(windows = 2)
-        ui.click("The numbers match")
-        ui.assertShows("Input stays locked")
-        assertEquals(listOf(false), ui.clickableEnabledStates("The numbers match"))
+        ui.assertShows("482 910")
         capture("9-safety-number", dark)
         ui.click("The numbers differ")
+        ui.assertShows("it stays unconfirmed")
+        assertEquals(listOf(false), ui.clickableEnabledStates("The numbers match"))
+        capture("9b-safety-number-differs", dark)
+        ui.click("Close")
         assertEquals(listOf(false), secureWindows())
+        session = newSession()
+        ui.settle()
+        ui.click("The numbers match")
+        ui.click("Done")
+        assertEquals(listOf(false), secureWindows())
+    }
+
+    /** The states of a card behind a hub: what is missing, the setup step, and the sealed form without saved items. */
+    private fun sealedRoute(dark: Boolean) {
+        val choices = listOf(VaultChoiceItem("v1", "GitHub work", username = "jun"))
+        val context = SecretVaultContext(canonicalOrigin = "https://example.com", choices = choices)
+        val states = listOf(
+            "14-not-confirmed" to SealingState.NOT_CONFIRMED, "15-setup" to SealingState.NO_OFFER,
+            "16-pair-again" to SealingState.NO_KEY, "17-sealed" to SealingState.READY,
+        )
+        for ((name, state) in states) {
+            val id = "$name-$dark"
+            val sender = object : SecretEnvelopeSender {
+                override fun state(path: SecretAnswerPath, request: SecretOfferBinding?, offer: SecretIntakeOffer?) = state
+                override suspend fun send(
+                    path: SecretAnswerPath, request: SecretOfferBinding, offer: SecretIntakeOffer, reply: InboxSecretReply, reason: String, mayLeave: () -> Boolean,
+                ) = SealedSendResult.Sent
+            }
+            val setup = object : SealingSetupCalls {
+                override suspend fun phoneContext(hubEnvironmentId: String) = null
+                override suspend fun bind(hubEnvironmentId: String, request: BindApprovalKeyRequest) = KeyBindAnswer.Waits
+            }
+            val checks = object : MachineChecks {
+                override fun isOffered(path: SecretAnswerPath) = true
+                override fun isConfirmed(path: SecretAnswerPath) = false
+                override fun session(path: SecretAnswerPath): MachineCheckSession? = null
+            }
+            val offer = SecretIntakeOffer("node", "thr", id, "secret", null, "https://example.com", Long.MAX_VALUE, "{}")
+            val connections = SecretCardConnections(
+                context, Calls(SecretRouteTrustTier.HUB_FORWARDED_SEALED, offer),
+                binding = SecretOfferBinding("thr", id, "secret", null, "https://example.com"),
+                path = { SecretAnswerPath(SecretHub("mini", "Mini"), SecretPairedHost("node", "Studio"), "mini", "{}") },
+                envelopeSender = sender, machineChecks = checks, sealingSetup = setup, approvalSigner = FakeSigner(), onScanMachine = {},
+            )
+            show(dark) { ThreadSecretRequestCard(request(id), canOperateThread = true, responding = false, onSubmit = { reply, _ -> sent += reply }, onDecline = {}, connections = connections) }
+            ui.settle()
+            if (state == SealingState.READY) capture("17a-sealed-card", dark)
+            ui.click("Enter securely")
+            assertAllSecure(windows = 2)
+            capture(name, dark)
+            assertEquals(state == SealingState.READY, ui.textFieldEnabled())
+            if (state == SealingState.READY) for (hidden in listOf("GitHub work · jun", "Also save to the host vault", "Source")) ui.assertAbsent(hidden)
+            ui.dismissTopmost()
+        }
+        assertTrue(sent.isEmpty())
+    }
+
+    private fun onePasswordPage(dark: Boolean) {
+        val work = OnePasswordAccount("work", "Team", "team.1password.com", "Shared")
+        val home = OnePasswordAccount("home", account = "my.1password.com")
+        val uses = listOf(ProviderUse(ProviderUseKind.PROJECT, "Shop"), ProviderUse(ProviderUseKind.MCP_SERVER, "files"), ProviderUse(ProviderUseKind.OTHER, "Rover"))
+        var accounts = listOf(work, home)
+        val client = object : SecretProvidersClient {
+            private fun ok(uses: List<ProviderUse>? = null, test: ProviderTestResult? = null) = ProvidersAnswer.Ok(SecretProvidersReply("r", accounts, uses, test))
+            override suspend fun list() = ok()
+            override suspend fun set(account: OnePasswordAccount, revision: String) = ok()
+            override suspend fun remove(id: String, revision: String, inUseConfirmed: Boolean): ProvidersAnswer {
+                if (!inUseConfirmed) return ok(uses)
+                accounts = accounts.filter { it.id != id }
+                return ok()
+            }
+            override suspend fun test(id: String) = ok(test = ProviderTestResult.SIGNED_OUT)
+            override suspend fun whereUsed(id: String) = ok(uses)
+        }
+        val controller = SecretProvidersController(client)
+        host.show(dark) {
+            LaunchedEffect(Unit) { controller.load() }
+            SecretProvidersPage("Studio", controller, onBack = {})
+        }
+        ui.settle()
+        capture("18-accounts", dark)
+        ui.clickContaining("Team")
+        ui.settle()
+        ui.click("Test connection")
+        ui.assertShows("1Password is signed out")
+        ui.assertShows("Rover")
+        capture("19-account-editor", dark)
+        ui.click("Remove account")
+        ui.click("Remove account")
+        ui.assertShows("It is still used here")
+        assertEquals(listOf(work, home), accounts)
+        capture("20-account-in-use", dark)
+        ui.click("Remove anyway")
+        ui.settle()
+        assertEquals(listOf(home), controller.accounts)
     }
 
     private fun sentMessage(dark: Boolean) {

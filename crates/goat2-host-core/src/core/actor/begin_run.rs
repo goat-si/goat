@@ -114,7 +114,17 @@ impl Actor {
                 (PreviousRun::Unreadable, false)
             }
         };
-        if self.host.new_run_pressure_held() {
+        // An engine can take seconds to get here. A disconnect that put up its fence meanwhile did not see
+        // this start, and the run would read text that is about to go. Held until run.started is written.
+        let connectors = self.host.inner.mcp.connectors().cloned();
+        let starting = connectors.as_ref().map(|svc| {
+            svc.google_purges
+                .starts
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+        });
+        if self.host.new_run_pressure_held() || self.host.purge_fences(&self.id) {
+            drop(starting);
             self.requeue_overflow(permit);
             return;
         }
@@ -135,6 +145,7 @@ impl Actor {
         }
         self.host.runtime_update(&self.id, |rt| {
             rt.latest_run_background_wake = is_background_wake;
+            rt.run_has_person = batch.iter().any(|q| q.source.is_human());
         });
         // Send boundary: on disk before anything reaches the engine.
         // A failed write fences the thread (inside the fence like every actor write).
@@ -151,6 +162,7 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         }
+        drop(starting);
         self.carry_always_allows(&run_id, &carry.always_allows);
         if selected && let Some(reply) = self.start_reply.take() {
             let _ = reply.send(Ok(Some(run_id.clone())));
@@ -457,14 +469,22 @@ impl Actor {
         // is gated on its own policy).
         let session_capability_policy = self.session.as_ref().and_then(|s| s.capability_policy);
         let mut withdraw_session = self.session_memory_withdrawn()
+            || self.transfer_account_changed()
             || !capability_policy_current(&self.host, &self.id, session_capability_policy);
         let mut policies: Vec<MemoryPolicy> = Vec::new();
         if turn_memory_allowed && (recall_fence.is_some() || brief.is_some()) {
             policies.push((turn_memory_generation, turn_memory_ceiling));
         }
         policies.extend(session_policy);
+        let transfer_to = self
+            .host
+            .workspace_data_of(&self.id)
+            .map_or(true, |data| !data.is_empty())
+            .then(|| settings.model_selection.clone());
         if session.send_gate_support()
-            && (!policies.is_empty() || session_capability_policy.is_some())
+            && (!policies.is_empty()
+                || session_capability_policy.is_some()
+                || transfer_to.is_some())
             && !withdraw_session
         {
             memory_gate = Some(Arc::new(MemorySendGate {
@@ -472,9 +492,13 @@ impl Actor {
                 thread: self.id.clone(),
                 policies,
                 capability_policy: session_capability_policy,
+                transfer_to,
             }));
         }
         let (current, refusal) = self.turn_start_refusal(&card, &settings);
+        if refusal.is_none() {
+            self.record_transfer_receiver(&settings.model_selection);
+        }
         let result = if let Some(reason) = refusal {
             TurnStartResult::Declined { reason }
         } else if current.is_none() {
@@ -554,6 +578,19 @@ impl Actor {
                         {
                             withdraw_session = true;
                             TurnStartResult::Declined { reason }
+                        }
+                        // The AI-transfer policy changed at the last moment: never resend past it.
+                        TurnStartResult::Declined { reason }
+                            if memory_gate.is_some()
+                                && crate::engine::is_send_refused(&reason)
+                                && self
+                                    .host
+                                    .thread_transfer_refusal(&self.id, &settings.model_selection)
+                                    .is_some() =>
+                        {
+                            TurnStartResult::Declined {
+                                reason: crate::core::google_ai_transfer::REFUSED_AT_SEND.into(),
+                            }
                         }
                         // Only this turn's memory (recall, brief notes) was withdrawn: send the
                         // turn without it, as the check above would have.

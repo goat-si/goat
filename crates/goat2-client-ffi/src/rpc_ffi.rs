@@ -100,6 +100,8 @@ impl From<FfiRemoteCommandGateFlags> for RemoteCommandGateFlags {
             remote_secrets: v.remote_secrets,
             remote_memory: v.remote_memory,
             remote_fleet_routing: v.remote_fleet_routing,
+            // A phone reaches every machine itself, so it never sends cloud_agent for another one.
+            cloud_agents: false,
             remote_bots: v.remote_bots,
             remote_skills_mcp: v.remote_skills_mcp,
             remote_conversation_branching: v.remote_conversation_branching,
@@ -455,17 +457,6 @@ impl HostRpcClientHandle {
         self.with_mux(|mux| Ok(mux.cancel_request(&request_id).map(Into::into)))
     }
 
-    /// Fail all in-flight requests whose deadline is `<= now_ms`.
-    pub fn expire_deadlines(&self, now_ms: u64) -> Result<Vec<FfiRpcFailedRequest>, FfiRpcError> {
-        self.with_mux(|mux| {
-            Ok(mux
-                .expire_deadlines(now_ms)
-                .into_iter()
-                .map(Into::into)
-                .collect())
-        })
-    }
-
     /// Register a stream subscription on the active attachment and encode its subscribe frame.
     pub fn subscribe(
         &self,
@@ -525,21 +516,6 @@ impl HostRpcClientHandle {
         })
     }
 
-    /// Validate, epoch-fence, and route one raw inbound host WebSocket JSON frame.
-    pub fn handle_ingress_frame(
-        &self,
-        environment_id: String,
-        socket_id: String,
-        attachment_epoch: u64,
-        raw_json: String,
-    ) -> Result<FfiRpcInboundEvent, FfiRpcError> {
-        self.with_mux(|mux| {
-            mux.handle_ingress_frame(&environment_id, &socket_id, attachment_epoch, &raw_json)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
-    }
-
     /// Handle socket close or teardown. Never latches revocation: a close without the node's
     /// refusal reason cannot tell a removed device from a GOAT that restarts.
     pub fn on_socket_closed(
@@ -559,5 +535,34 @@ impl HostRpcClientHandle {
     /// Snapshot attached sockets, pending counts, and revoked environments.
     pub fn snapshot(&self) -> Result<FfiRpcSessionSnapshot, FfiRpcError> {
         self.with_mux(|mux| Ok(mux.snapshot().into()))
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl HostRpcClientHandle {
+    /// Fail all in-flight requests whose deadline is `<= now_ms`.
+    pub fn expire_deadlines(&self, now_ms: u64) -> Result<Vec<FfiRpcFailedRequest>, FfiRpcError> {
+        self.with_mux(|mux| {
+            Ok(mux
+                .expire_deadlines(now_ms)
+                .into_iter()
+                .map(Into::into)
+                .collect())
+        })
+    }
+
+    /// Validate, epoch-fence, and route one raw inbound host WebSocket JSON frame.
+    pub fn handle_ingress_frame(
+        &self,
+        environment_id: String,
+        socket_id: String,
+        attachment_epoch: u64,
+        raw_json: String,
+    ) -> Result<FfiRpcInboundEvent, FfiRpcError> {
+        self.with_mux(|mux| {
+            mux.handle_ingress_frame(&environment_id, &socket_id, attachment_epoch, &raw_json)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
     }
 }

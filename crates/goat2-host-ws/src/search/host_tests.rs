@@ -42,6 +42,7 @@ fn created(title: &str, project: Option<&str>) -> ThreadCreated {
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 
@@ -87,6 +88,7 @@ fn answer(thread: &ThreadId, run: &str, text: &str) -> LogEvent {
         item,
         engine_locator: None,
         blob: None,
+        full_item: None,
     }))
 }
 

@@ -46,6 +46,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
     this.received.push(redactFrame(frame));
+    if (this.externalJobs?.take(frame)) return;
     if (frame.type === "subscribe_board" || frame.type === "unsubscribe_board" || frame.type === "board_action") {
       const node = frame.machine?.nodeId;
       const boards = this.boards.get(node) ?? new FakeBoards(this.opts.now);
@@ -134,7 +135,9 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
           });
         }
         let max = 0;
-        for (const t of Object.values(this.world.threads)) { max = Math.max(max, t.card.cardSeq); this.emit({ type: "card_changed", subId: frame.subId, card: t.card }); }
+        for (const t of Object.values(this.world.threads)) { if (this.externalJobs?.hides(t.card, frame.projectPage)) continue; max = Math.max(max, t.card.cardSeq); this.emit({ type: "card_changed", subId: frame.subId, card: t.card }); }
+        // A host with external jobs answers card pages, so the client may ask for cards by id.
+        if (this.externalJobs) this.emit({ type: "card_page", subId: frame.subId, pages: this.externalJobs.heldPages(frame.projectPage) });
         this.emit({ type: "cards_caught_up", subId: frame.subId, cursor: { epoch: this.world.epoch, cardSeq: max } });
         return;
       }
@@ -382,6 +385,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.phoneSubs.add(frame.subId);
         this.emit({ type: "phones", subId: frame.subId, phones: [...this.phoneList] });
         for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
+        if (this.machineCheck !== null) this.emit({ type: "machine_check_code", subId: frame.subId, ...this.machineCheck });
         return;
       case "subscribe_pull_request":
       case "subscribe_pull_request_refreshes":
@@ -458,6 +462,12 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     if (frame.type === "terminal_list" || frame.type === "terminal_close" || frame.type === "terminal_clear"
       || frame.type === "list_refs") {
       this.emit({ ...this.run(frame), reqId: frame.reqId });
+      return;
+    }
+    const cloud = this.cloudAgents?.answer(frame);
+    if (cloud) {
+      const send = () => this.emit({ ...cloud, reqId: frame.reqId } as CommandResult);
+      if (!this.cloudAgents?.holds(frame.type, send)) send();
       return;
     }
     // Host files outside every workspace (scene "bot-file-links"): absolute paths read, list and download as the real
@@ -643,9 +653,10 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     }
     // Commands that carry secrets or paths are refused before the dedupe cache, so the cache never
     // keeps their arguments (and a reused request id gets the refusal, not a conflict). A set_provider_instance
-    // without config or environment carries only id, driver, name and agent: the provider scenes serve it.
+    // without config or environment carries only id, driver, name and agent, and Claude's auto-compact window is a
+    // plain number the real host lists too: the provider scenes serve both.
     const carriesValues = frame.type === "set_provider_instance"
-      && (Object.keys(frame.config ?? {}).length > 0 || (frame.environment ?? []).length > 0);
+      && (Object.keys(frame.config ?? {}).some((key) => key !== "autoCompactWindow") || (frame.environment ?? []).length > 0);
     if (frame.type === "provider_auth_respond" || frame.type === "answer_secret_request" || frame.type === "answer_secret_envelope" || carriesValues) {
       this.emit({ ...this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`), reqId: frame.reqId } as CommandResult);
       return;
@@ -670,8 +681,9 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     // arguments (another command reusing it conflicts) but every call is answered afresh. stop_agents
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
     // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S),
-    // locate_thread and workspace search (P3-F). offload_thread answers with the move's phase each time.
-    if (frame.type === "handoff_take_over" || frame.type === "offload_thread" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "native_app_icon_url" || frame.type === "surface_icon_url" || frame.type === "list_worktrees" || frame.type === "search_threads"
+    // locate_thread and workspace search (P3-F). offload_thread answers with the move's phase each time,
+    // delete_finished_threads with what became of each thread.
+    if (frame.type === "handoff_take_over" || frame.type === "offload_thread" || frame.type === "delete_finished_threads" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "native_app_icon_url" || frame.type === "surface_icon_url" || frame.type === "list_worktrees" || frame.type === "search_threads"
       || frame.type === "locate_thread" || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
@@ -799,6 +811,8 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       // As the host: a person's palette choice closes an open agent theme review.
       delete next.themeReview;
     }
+    const layout = (frame as { readonly layout?: ClientAppearanceSettings["layout"] }).layout;
+    if (layout) next.layout = { ...next.layout, ...layout };
     if (frame.themeAction) {
       const refused = applyFakeThemeAction(next, frame.themeAction, Date.parse(this.opts.now()));
       if (refused) {

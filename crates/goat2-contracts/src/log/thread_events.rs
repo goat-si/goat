@@ -141,6 +141,24 @@ pub struct ThreadCreated {
     pub request_hash: Option<String>,
     pub engine: EngineConfig,
     pub follow_up_mode: FollowUpMode,
+    /// Google Workspace connectors whose data the thread starts with (a fork, a child). Empty for a
+    /// new thread; absent on lines written before this field, which means unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub google_workspace_connectors: Option<Vec<String>>,
+}
+
+/// google_workspace.data: Google Workspace data of these connectors is about to enter the thread.
+/// Written before the data arrives. The thread's set only grows; nothing removes from it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleWorkspaceData {
+    pub connectors: Vec<String>,
+    /// The host has looked through the whole earlier log, so the thread's set is complete with this
+    /// line. Without it a thread of unknown content stays unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub history_checked: bool,
 }
 
 pub(super) fn present_request_hash<'de, D: serde::Deserializer<'de>>(
@@ -367,6 +385,15 @@ pub struct ThreadChanged {
     #[ts(optional)]
     #[schemars(with = "Option<crate::ParentRef>")]
     pub parent: Option<Option<crate::ParentRef>>,
+    /// Null cuts the thread off its launcher (a detach); absent keeps it.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<crate::LaunchLineage>")]
+    pub launched_by: Option<Option<crate::LaunchLineage>>,
     /// Updated thread kind (e.g., promoting a `worker` child thread to `user`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -381,4 +408,23 @@ pub struct ThreadChanged {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub bot_api_origin: Option<crate::bot_api::BotApiOriginStamp>,
+    /// The outside MCP client that started the thread; the fold copies it to `ThreadCard.originClient`.
+    /// Host-written only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::OriginClient")]
+    pub origin_client: Option<crate::OriginClient>,
+    /// The external job the thread was put in; the fold copies it to `ThreadCard.externalJobId`. Host-written only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ExternalJobId")]
+    pub external_job_id: Option<crate::ExternalJobId>,
 }

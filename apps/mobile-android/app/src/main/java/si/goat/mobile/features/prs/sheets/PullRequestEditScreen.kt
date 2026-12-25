@@ -26,6 +26,7 @@ import si.goat.mobile.features.prs.data.PullRequestEditField
 import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Edit sheet for change request title, description, or comment.
@@ -101,6 +102,7 @@ internal fun PullRequestEditSheetBody(
     onSelectMention: (PullRequestActor) -> TextFieldValue?,
     onSave: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     var fieldValue by remember { mutableStateOf(TextFieldValue(state.value, TextRange(state.value.length))) }
     LaunchedEffect(state.value) {
@@ -116,9 +118,10 @@ internal fun PullRequestEditSheetBody(
         subtitle = state.subtitle,
         onClose = onClose,
         busy = state.busy,
+        dirty = !state.unchanged,
         footer = {
             PullRequestPrimaryButton(
-                label = if (state.busy) "Saving…" else "Save",
+                label = if (state.busy) tr("Saving…") else tr("Save"),
                 enabled = state.canSave,
                 loading = state.busy,
                 onClick = onSave,
@@ -149,7 +152,7 @@ internal fun PullRequestEditSheetBody(
         )
         state.readOnlyReason?.let { reason ->
             Text(
-                text = reason,
+                text = tr.message(reason),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
@@ -158,7 +161,7 @@ internal fun PullRequestEditSheetBody(
         if (errorText != null) {
             SelectionContainer {
                 Text(
-                    text = errorText,
+                    text = tr.message(errorText),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.danger,
                 )

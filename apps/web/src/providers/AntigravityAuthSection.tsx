@@ -1,4 +1,5 @@
 // Antigravity authentication details and account-storage note for ProviderDetail.
+import "../i18n/groups/providers.ts";
 import type { CSSProperties, ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { Button, FAINT, Row, Toggle, text } from "./ui.tsx";

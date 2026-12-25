@@ -1,8 +1,8 @@
 // Work Peek: a worker thread in the bot home's right panel (UX-AGENT-ACTION-01, owner D3/D4 2026-12-04). The bot chat no
 // longer shows task cards, so this panel carries them: what the task is for (the brief the bot gave it), where it is (the
-// latest humanized step, a live elapsed time), a Stop that says what stays, the result first once it ends, and the
-// activity anchored to the bottom-most latest work with tool batches collapsed by default, plus "Open in Threads" for the
-// full log. Loading, out of reach, a missing task and a failed load each say so (UX-STATE-01).
+// latest humanized step, a live elapsed time), a Stop that says what stays, the answer controls while it waits on the
+// person (WorkerAnswerDock.tsx), the result first once it ends, and the activity anchored to the bottom-most latest work
+// with tool batches collapsed by default, plus "Open in Threads" for the full log. Loading, out of reach, a missing task and a failed load each say so (UX-STATE-01).
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
@@ -16,7 +16,8 @@ import { duration } from "../lib/format.ts";
 import { secondTick } from "../lib/clock.ts";
 import { generalWorkCopy, V1BotMarkdown } from "../surfaces.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { useWebLocale, webT } from "../i18n/index.ts";
+import { localizeDurationText } from "../durationText.ts";
+import { useWebLocale, webT, type WebLocale } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { taskListState } from "./taskListState.ts";
@@ -30,12 +31,12 @@ import {
 } from "./workerStepPresentation.ts";
 import "./botHome.css";
 import { GeneralWorkTimeline } from "./GeneralWorkTimeline.tsx";
+import { WorkerAnswerDock } from "./WorkerAnswerDock.tsx";
 
 type Outcome = { readonly label: string; readonly detail: string | null; readonly next: string | null };
 
 function outcomeOf(card: ThreadCard, ranBefore: boolean, copy: BotHomeCopy): Outcome | null {
   const excerpt = card.latestAnswerExcerpt || null;
-  if (card.status === "needs_you") return { label: copy.peekOutcomeNeedsYou, detail: card.needsYou?.summary ?? excerpt, next: null };
   if (card.status === "failed" || card.latestRunOutcome === "failed") return { label: copy.peekOutcomeFailed, detail: excerpt, next: copy.peekFailedNext };
   // goat2_p7_host_events S1: the bot's tools were narrowed; the host's run.finished reason says so (v1
   // channelBotToolRevocation.ts:31 "Stopped: <name>'s tools changed").
@@ -75,11 +76,12 @@ function latestStepText(
   entries: ReadonlyArray<TranscriptEntry>,
   rawByKey: ReadonlyMap<string, TurnItem>,
   runningTools: ReadonlyArray<TurnItem>,
+  locale: WebLocale,
 ): string | null {
   for (let i = runningTools.length - 1; i >= 0; i--) {
     const item = runningTools[i];
     if (!item) continue;
-    const presented = presentTurnItemStep(item, { active: true });
+    const presented = presentTurnItemStep(item, { active: true, locale });
     if (presented?.label) return presented.label;
   }
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -87,7 +89,7 @@ function latestStepText(
     if (e?.kind !== "work") continue;
     const last = e.steps.at(-1);
     if (last) {
-      const presented = presentWorkStep(last, rawByKey.get(last.key), { active: false });
+      const presented = presentWorkStep(last, rawByKey.get(last.key), { active: false, locale });
       if (presented.label) return presented.label;
     }
   }
@@ -145,11 +147,12 @@ function WorkerActivityFold({
 }) {
   // Default-collapsed so opening Activity shows a clean, scannable summary instead of dozens of raw tool rows.
   const [open, setOpen] = useState(false);
+  const locale = useWebLocale();
   const completedSteps = entry.steps.map((step) =>
-    presentWorkStep(step, rawByKey.get(step.key), { active: false }),
+    presentWorkStep(step, rawByKey.get(step.key), { active: false, locale }),
   );
   const isRunningBatch = entry.finishedAt === null;
-  const elapsed = duration(entry.startedAt, entry.finishedAt ?? nowIso);
+  const elapsed = localizeDurationText(duration(entry.startedAt, entry.finishedAt ?? nowIso), locale);
   const heading = isRunningBatch
     ? fillCopy(copy.workerWorkingFor, { elapsed })
     : entry.outcome === "interrupted"
@@ -248,22 +251,28 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
       : card?.status === "needs_you"
         ? copy.peekOutcomeNeedsYou
         : copy.peekOutcomeDone;
-  const took = activeStartedAt ? duration(activeStartedAt, nowIso) : run ? duration(run.startedAt, run.finishedAt ?? nowIso) : null;
+  const elapsed = activeStartedAt ? duration(activeStartedAt, nowIso) : run ? duration(run.startedAt, run.finishedAt ?? nowIso) : null;
+  const took = elapsed === null ? null : localizeDurationText(elapsed, locale);
   const meta = [state, took, card?.engine.modelSelection.model].filter(Boolean).join(" · ");
 
   // Index raw TurnItems (completed + currently running) so step humanization sees full tool input & live state.
   const { byKey: rawByKey, runningTools } = indexRawTurnItems(view?.lines, view?.running);
   const liveRunningSteps: PresentedWorkerStep[] = [];
   for (const item of runningTools) {
-    const presented = presentTurnItemStep(item, { active: true });
+    const presented = presentTurnItemStep(item, { active: true, locale });
     if (presented) liveRunningSteps.push(presented);
   }
 
   // The goal: the first brief the thread got, when its log starts at the beginning (a trimmed log may not hold it).
   const brief = t.hasOlder ? undefined : t.entries.find((e): e is Extract<TranscriptEntry, { kind: "user" }> => e.kind === "user" && e.source !== "system");
   const activity = brief ? t.entries.filter((e) => e.key !== brief.key) : t.entries;
-  const latestStep = isRunning ? (latestStepText(t.entries, rawByKey, runningTools) ?? copy.peekStarting) : null;
-  const outcome = card && !isRunning ? outcomeOf(card, run !== null, copy) : null;
+  const latestStep = isRunning ? (latestStepText(t.entries, rawByKey, runningTools, locale) ?? copy.peekStarting) : null;
+  // A request the log holds open shows even before the card says so. Once the log resolved the last one, a card still
+  // behind that line is old news: neither its question nor the way to the thread comes back for that moment (#7221).
+  const resolvedSeq = view?.lines.findLast((line) => line.type === "request.resolved")?.seq ?? 0;
+  const waiting = card?.status === "needs_you";
+  const asking = t.openRequests.some((request) => request.kind !== "usage_limit") || (waiting && card.appliedSeq >= resolvedSeq);
+  const outcome = card && !isRunning && !waiting ? outcomeOf(card, run !== null, copy) : null;
   const stopState = stops[threadId] ?? null;
 
   // Anchor the Activity scroll container to the bottom-most latest work on open and while pinned to bottom.
@@ -315,58 +324,32 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
 
   const header = (
     <div className="bh-worker-header">
-      <HintTooltip label={copy.peekBack}>
-        <button
-          type="button"
-          aria-label={copy.peekBack}
-          onClick={onBack}
-          className="bh-worker-icon-btn"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-            <path d="m12 19-7-7 7-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M19 12H5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <HintTooltip label={copy.peekBack} side="bottom">
+        <button type="button" aria-label={copy.peekBack} onClick={onBack} className="goat2-pane-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+            <path d="m12 19-7-7 7-7" />
+            <path d="M19 12H5" />
           </svg>
         </button>
       </HintTooltip>
-      <div className="bh-worker-header-actions">
-        {card ? (
-          <button
-            type="button"
-            data-worker-open-in-threads=""
-            data-variant="outline"
-            onClick={onOpen}
-            className="bh-button"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-              <path d="M15 3h6v6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="m21 3-7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="m3 21 7-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M9 21H3v-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            {general ? generalWorkCopy(locale).details : copy.peekOpenInThreads}
-          </button>
-        ) : null}
-        <HintTooltip label={copy.peekCloseThread}>
-          <button
-            type="button"
-            aria-label={copy.peekCloseThread}
-            onClick={onBack}
-            className="bh-worker-icon-btn"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-              <path d="M18 6 6 18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="m6 6 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-        </HintTooltip>
-      </div>
+      {card ? (
+        <button type="button" data-worker-open-in-threads="" onClick={onOpen} className="bh-worker-open">
+          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M15 3h6v6" />
+            <path d="m21 3-7 7" />
+            <path d="m3 21 7-7" />
+            <path d="M9 21H3v-6" />
+          </svg>
+          {general ? generalWorkCopy(locale).details : copy.peekOpenInThreads}
+        </button>
+      ) : null}
     </div>
   );
 
   const frame = (children: ReactNode) => (
     <div className="bh-worker-frame" data-worker-frame="" data-goat-view-enter="">
       {header}
-      {children}
+      <div className="bh-worker-content">{children}</div>
     </div>
   );
 
@@ -489,6 +472,12 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
     </div>
   );
 
+  const answer = asking ? (
+    <Section label={copy.peekOutcomeNeedsYou} data-worker-answer="">
+      <WorkerAnswerDock key={threadId} card={card} threadId={threadId} thread={t} loading={!t.caughtUp && load !== "offline" && !view?.subscriptionError} onOpen={onOpen} />
+    </Section>
+  ) : null;
+
   if (general) {
     const last = view?.lines.findLast(line => line.type === "run.finished");
     const finished = last && (!card.latestRunCompletedAt || Date.parse(last.at) === Date.parse(card.latestRunCompletedAt))
@@ -509,6 +498,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
         now={Date.parse(nowIso)}
         elapsed={took}
         notice={view?.subscriptionError ? activityBody : load === "offline" ? copy.peekOfflineActivity : null}
+        answer={answer}
         stop={isRunning ? stopControl : null}
         open={onOpen}
       />,
@@ -518,7 +508,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
   return frame(
     <>
       <div className="bh-worker-title-block">
-        <div data-panel-title="" className="bh-worker-title">
+        <div data-panel-title="" tabIndex={-1} className="bh-worker-title">
           {card.title}
         </div>
         <div data-worker-meta="" className="bh-worker-meta">
@@ -541,6 +531,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
           {stopControl}
         </div>
       ) : null}
+      {answer}
       {outcome ? (
         <Section label={copy.peekResult} data-worker-result="">
           <div data-worker-result-outcome="" className="bh-worker-body" style={{ fontVariationSettings: '"wght" 600', fontWeight: 600 }}>{outcome.label}</div>

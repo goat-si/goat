@@ -24,6 +24,7 @@ import si.goat.mobile.features.pairing.pairing.PenMachine
 import si.goat.mobile.features.pairing.pairing.PenPairingOutcome
 import si.goat.mobile.features.pairing.pairing.PenPairingRequest
 import si.goat.mobile.features.pairing.pairing.PenPairingView
+import si.goat.mobile.features.pairing.pairing.SavedEnvironment
 
 /** RN `readClipboardTextSafely` result (usePairingLifecycleGuards.ts). */
 sealed interface ClipboardRead {
@@ -60,6 +61,9 @@ class PairingRouteViewModel(
 
     private var params = params
     private var openedIntent: ConnectHubIntent? = null
+
+    /** The computer that "Change machine" replaces, chosen with [openedIntent]: once paired, the new computer is the one in use. */
+    private var replaceTarget: SavedEnvironment? = null
     private var connections = PairingConnectionsSnapshot(loaded = false)
     private var hubAttempt = 0
     private var submitting = false
@@ -68,6 +72,7 @@ class PairingRouteViewModel(
     private var dismissedPenLinkKey: String? = null
     private var autoConnectedIdentity: List<String?>? = null
     private var pendingRemoval: CompletableDeferred<Boolean>? = null
+    private var pendingNewKeys: CompletableDeferred<Boolean>? = null
     private var cleared = false
     private var knowsPenMachines = false
 
@@ -82,6 +87,7 @@ class PairingRouteViewModel(
         isCleared = { cleared },
         clearHubAttempt = ::clearAttempt,
         completeHubPairing = ::completeHubPairing,
+        confirmNewKeys = ::askAboutNewKeys,
     )
 
     private val routePairingUrl: String get() = if (allowDevPrefill) params.pairingUrl?.trim().orEmpty() else ""
@@ -104,6 +110,7 @@ class PairingRouteViewModel(
             penFlow.invalidate()
             submitting = false
             openedIntent = null
+            replaceTarget = null
             scope.launch { cancelRunningPen() }
             resetForRoute()
             onConnections(connections)
@@ -125,12 +132,15 @@ class PairingRouteViewModel(
         connections = snapshot
         val resolved = resolveConnectHubIntent(params.intent, params.routeFor, snapshot.environments.size)
         // Fixed once the saved environments are known (lines 96-104).
-        if (snapshot.loaded && openedIntent == null) openedIntent = resolved
+        if (snapshot.loaded && openedIntent == null) {
+            openedIntent = resolved
+            replaceTarget = if (resolved == ConnectHubIntent.CHANGE_HUB) replaceTargetIn(snapshot) else null
+        }
         val intent = openedIntent ?: resolved
         _state.update {
             it.copy(
                 intent = intent,
-                copy = pairingScreenCopy(intent),
+                copy = screenCopy(intent, it.isFirstConnection),
                 pairingReady = snapshot.loaded,
                 hostAttached = snapshot.attached,
                 hasAccount = snapshot.hasAccount,
@@ -143,15 +153,26 @@ class PairingRouteViewModel(
         maybeAutoConnect()
     }
 
+    /** The computer the page was opened for, else the one in use. An id that is not saved here names nothing to remove. */
+    private fun replaceTargetIn(snapshot: PairingConnectionsSnapshot): SavedEnvironment? {
+        val id = params.replaceEnvironmentId ?: selectHubEnvironmentId(snapshot.environments, snapshot.storedHubId)
+        return snapshot.environments.firstOrNull { it.environmentId == id }
+    }
+
     /** Once for the page: the face of a first connection stays while the machine it greets is being paired. */
     private fun decideFirstConnection() {
         if (_state.value.isFirstConnection != null || !connections.loaded || !knowsPenMachines) return
         _state.update {
-            it.copy(
-                isFirstConnection = params.routeFor == null && connections.environments.isEmpty() &&
-                    it.penMachines.isEmpty() && it.pendingPenNodeIds.isEmpty(),
-            )
+            val isFirst = params.routeFor == null && connections.environments.isEmpty() &&
+                it.penMachines.isEmpty() && it.pendingPenNodeIds.isEmpty()
+            it.copy(isFirstConnection = isFirst, copy = screenCopy(it.intent, isFirst))
         }
+    }
+
+    /** A link always comes to add a machine. Without one on this phone there is no other, also while the first is paired. */
+    private fun screenCopy(intent: ConnectHubIntent, isFirstConnection: Boolean?): PairingScreenCopy {
+        val hasNoMachine = isFirstConnection ?: (connections.loaded && connections.environments.isEmpty())
+        return pairingScreenCopy(if (hasNoMachine && intent == ConnectHubIntent.ADD_SERVER) ConnectHubIntent.HUB else intent)
     }
 
     private fun resetForRoute() {
@@ -313,7 +334,7 @@ class PairingRouteViewModel(
                     emit(PairingEffect.RevealTop)
                 } else {
                     _state.update { it.copy(penLinkInput = classified.payload) }
-                    startPenPairing(classified.payload, pastedText = raw.takeIf { source == InputSource.PASTE })
+                    startPenPairing(classified.payload, pastedText = raw.takeIf { source == InputSource.PASTE }, scanned = source == InputSource.QR)
                 }
                 true
             }
@@ -410,8 +431,7 @@ class PairingRouteViewModel(
     private suspend fun completeHubPairing(pairedId: String, isCurrent: () -> Boolean): Boolean {
         if (!isCurrent()) return false
         val intent = _state.value.intent
-        val replaceId = params.replaceEnvironmentId ?: selectHubEnvironmentId(connections.environments, connections.storedHubId)
-        val replacedLabel = connections.environments.firstOrNull { it.environmentId == replaceId }?.label ?: replaceId.orEmpty()
+        val replaced = replaceTarget
         // RN `remember` rejects when the hub could not be saved; nothing is replaced then (penHubPairing.ts:56-60).
         when (val saved = host.rememberHub(intent, pairedId)) {
             CoreActionResult.Accepted -> Unit
@@ -420,14 +440,16 @@ class PairingRouteViewModel(
             is CoreActionResult.QueuedOffline -> throw IllegalStateException(saved.message)
         }
         if (!isCurrent()) return false
-        if (intent != ConnectHubIntent.CHANGE_HUB || replaceId == null || replaceId == pairedId) return true
+        if (intent != ConnectHubIntent.CHANGE_HUB || replaced == null || replaced.environmentId == pairedId) return true
+        if (connections.environments.none { it.environmentId == replaced.environmentId }) return true
+        val replacedLabel = replaced.label.ifBlank { replaced.environmentId }
         val removalFailed = try {
-            val notice = host.hubDependentsNotice(replaceId, replacedLabel)
-            val confirmed = notice == null || askRemoval(replacedLabel, notice)
+            // Its drafts, unsent messages and tasks go with it, so only the person can decide, also when no other computer depends on it.
+            val confirmed = askRemoval(replacedLabel, host.hubDependentsNotice(replaced.environmentId, replacedLabel))
             if (!confirmed || !isCurrent()) {
                 false
             } else {
-                host.removeEnvironment(replaceId) !is CoreActionResult.Accepted
+                host.removeEnvironment(replaced.environmentId) !is CoreActionResult.Accepted
             }
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
@@ -440,7 +462,7 @@ class PairingRouteViewModel(
         return false
     }
 
-    private suspend fun askRemoval(label: String, notice: String): Boolean {
+    private suspend fun askRemoval(label: String, notice: String?): Boolean {
         val answer = CompletableDeferred<Boolean>()
         pendingRemoval = answer
         _state.update { it.copy(dialog = PairingDialog.RemoveOldHub(label, notice)) }
@@ -454,13 +476,32 @@ class PairingRouteViewModel(
     }
 
     fun onDialogDismiss() {
-        if (_state.value.dialog is PairingDialog.RemoveOldHub) onConfirmRemoveOldHub(false) else _state.update { it.copy(dialog = null) }
+        when (_state.value.dialog) {
+            is PairingDialog.RemoveOldHub -> onConfirmRemoveOldHub(false)
+            is PairingDialog.ConfirmedMachineChanged -> onConfirmNewKeys(false)
+            else -> _state.update { it.copy(dialog = null) }
+        }
+    }
+
+    /** Without a clear yes the saved computer keeps its keys. */
+    private suspend fun askAboutNewKeys(machine: String): Boolean {
+        val answer = CompletableDeferred<Boolean>()
+        pendingNewKeys?.complete(false)
+        pendingNewKeys = answer
+        _state.update { it.copy(dialog = PairingDialog.ConfirmedMachineChanged(machine)) }
+        return answer.await()
+    }
+
+    fun onConfirmNewKeys(replace: Boolean) {
+        _state.update { it.copy(dialog = null) }
+        pendingNewKeys?.complete(replace)
+        pendingNewKeys = null
     }
 
     // Pen pairing card
 
-    private fun startPenPairing(input: String, pastedText: String?, confirmedMachine: String? = null) =
-        penFlow.start(input, resumeNodeId = null, pastedText = pastedText, confirmedMachine = confirmedMachine)
+    private fun startPenPairing(input: String, pastedText: String?, confirmedMachine: String? = null, scanned: Boolean = false) =
+        penFlow.start(input, resumeNodeId = null, pastedText = pastedText, confirmedMachine = confirmedMachine, scanned = scanned)
 
     private suspend fun cancelRunningPen() = penFlow.cancelRunning()
 

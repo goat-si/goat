@@ -12,11 +12,15 @@ pub mod cards;
 pub mod live;
 pub mod ops;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::UserInputQuestion;
+use goat2_contracts::leaf_directives::strip_leaf_directives;
+use goat2_host_kit::inline_marks::{strip_inline_marks, strip_inline_marks_streaming};
+use goat2_host_kit::push::silence::is_no_reply_placeholder;
 use serde_json::Value;
 
 use crate::slack::conversations::{
@@ -331,14 +335,31 @@ pub fn plan(records: &[SlackStreamedText], lines: &[ReplyLine]) -> Vec<Option<(i
         .collect()
 }
 
-/// What the outbox still has to post: each line (by its index) without what a stream already shows, and the stream
-/// records that covered one.
+/// The line without the raw directives its engine leaked, as a stream shows it ([LiveText::settle]). Empty when nothing
+/// for a person is left.
+fn without_directives(line: &ReplyLine) -> ReplyLine {
+    let mut line = line.clone();
+    if let Cow::Owned(rest) = strip_leaf_directives(&line.text, false) {
+        line.text = match is_no_reply_placeholder(&rest) {
+            true => String::new(),
+            false => rest.trim_end().trim_start_matches(['\n', '\r']).to_owned(),
+        };
+    }
+    line
+}
+
+/// What the outbox still has to post: each line (by its index) without raw directives and without what a stream already
+/// shows, and the stream records that covered one.
 pub fn unshown(
     records: &[SlackStreamedText],
     lines: &[ReplyLine],
 ) -> (Vec<(usize, String)>, Vec<i64>) {
+    let lines: Vec<ReplyLine> = lines.iter().map(without_directives).collect();
     let (mut queue, mut consumed) = (Vec::new(), Vec::new());
-    for (index, (line, cover)) in lines.iter().zip(plan(records, lines)).enumerate() {
+    for (index, (line, cover)) in lines.iter().zip(plan(records, &lines)).enumerate() {
+        if line.text.trim().is_empty() {
+            continue;
+        }
         let left = match cover {
             Some((record, how)) => {
                 consumed.push(record);
@@ -583,6 +604,11 @@ pub struct LiveText {
     pub record: Option<i64>,
     /// UTF-16 units of the item received: the next delta's offset.
     pub units: u64,
+    /// The item as received, with its inline marks.
+    received: String,
+    /// The item ended: nothing of it is held back any more.
+    pub ended: bool,
+    /// What Slack may show of it ([Self::settle]).
     pub text: String,
     /// Bytes of `text` already in the Slack stream.
     pub sent: usize,
@@ -605,6 +631,8 @@ impl LiveText {
             run_id: None,
             record: None,
             units: offset,
+            received: String::new(),
+            ended: false,
             text: String::new(),
             sent: 0,
             ts: None,
@@ -624,11 +652,43 @@ impl LiveText {
             self.broken = true;
             return;
         }
-        self.text.push_str(text);
+        self.received.push_str(text);
         self.units += text.encode_utf16().count() as u64;
         if self.due.is_none() && !self.skip {
             self.due = Some(tokio::time::Instant::now() + COALESCE);
         }
+    }
+
+    /// Brings [Self::text] up to what was received, without raw directive lines and inline mark syntax. Slack only
+    /// appends, so a text that no longer starts with what was sent breaks the stream.
+    pub fn settle(&mut self) {
+        if self.broken {
+            return;
+        }
+        let shown = strip_leaf_directives(&self.received, !self.ended);
+        let text = if self.ended {
+            strip_inline_marks(&shown)
+        } else {
+            strip_inline_marks_streaming(without_open_directive(&shown))
+        };
+        if text.starts_with(&self.text[..self.sent]) {
+            self.text = text.into_owned();
+        } else {
+            self.broken = true;
+        }
+    }
+}
+
+/// `text` without a last line that is still open and may turn out to be a directive: one that has only spaces or one
+/// colon so far, or one that opens with `::`. A brace inside a value can make such a line look like prose until its last character, and
+/// Slack takes nothing back.
+fn without_open_directive(text: &str) -> &str {
+    let start = text.rfind('\n').map_or(0, |at| at + 1);
+    let line = text[start..].trim_start_matches(' ');
+    if matches!(line, "" | ":") || line.starts_with("::") {
+        &text[..start]
+    } else {
+        text
     }
 }
 
@@ -655,6 +715,169 @@ pub fn event_conversation_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_card_has_no_mark_syntax_and_an_approval_shows_its_command() {
+        let shown = |kind: &str| {
+            let request: goat2_contracts::RequestOpened =
+                serde_json::from_value(serde_json::json!({
+                    "requestId": "req_1", "runId": "run_1", "itemId": null, "kind": kind,
+                    "summary": "echo :mark[now]{rank=1}"
+                }))
+                .unwrap();
+            let text = cards::card_text(&request, "echo :mark[now]{rank=1}");
+            let (blocks, fallback) = cards::card_message(&request, &text, &[]);
+            format!("{text} {blocks} {fallback}")
+        };
+        assert!(!shown("question").contains(":mark"));
+        assert_eq!(shown("approval").matches(":mark[now]{rank=1}").count(), 3);
+    }
+
+    #[test]
+    fn a_streamed_answer_never_shows_mark_syntax() {
+        let answer = "결론: :mark[캐시 문제]{rank=1 tone=warn}입니다.\n\n`:mark[x]` stays. Result:";
+        let mut item = LiveText::new(goat2_contracts::ItemId::new("itm_1"), 1, 0);
+        let mut slack = String::new();
+        let mut offset = 0;
+        for c in answer.chars() {
+            item.push(offset, &c.to_string());
+            offset += c.len_utf16() as u64;
+            item.settle();
+            assert!(!item.broken);
+            slack.push_str(&item.text[item.sent..]);
+            item.sent = item.text.len();
+            assert!(!slack.replace("`:mark[x", "").contains(":m"), "{slack}");
+        }
+        assert!(slack.ends_with("Result"));
+        item.ended = true;
+        item.settle();
+        slack.push_str(&item.text[item.sent..]);
+        assert_eq!(slack, "결론: 캐시 문제입니다.\n\n`:mark[x]` stays. Result:");
+    }
+
+    #[test]
+    fn a_stream_whose_sent_text_would_change_is_left_to_the_outbox() {
+        let mut item = LiveText::new(goat2_contracts::ItemId::new("itm_1"), 1, 0);
+        item.push(0, "one :mark[two]{rank=1}");
+        item.settle();
+        assert_eq!((item.text.as_str(), item.broken), ("one two", false));
+        // Slack already shows something the answer no longer starts with.
+        item.text = "one 2".to_owned();
+        item.sent = item.text.len();
+        item.push(22, " three");
+        item.settle();
+        assert!(item.broken);
+        assert_eq!(item.text, "one 2");
+    }
+
+    /// Every way to cut the answer into appends: what Slack got is the answer without its raw directives.
+    #[test]
+    fn a_streamed_answer_never_shows_a_raw_directive() {
+        let leak = r#"::browser-complete{title="Checked browser availability only"}"#;
+        for (answer, shown) in [
+            (format!("Done.\n{leak}\nAll pass."), "Done.\nAll pass."),
+            (format!("{leak}\nAll pass."), "All pass."),
+            (format!("All pass.\n{leak}"), "All pass.\n"),
+            (
+                format!("All pass.\r\n  {leak}\r\nBye."),
+                "All pass.\r\nBye.",
+            ),
+            (format!("One.\n   {leak}  \n\n  Two."), "One.\n\n  Two."),
+            (leak.to_owned(), ""),
+            // A brace inside a value looks like the end of the directive for a while.
+            (
+                "Done.\n::code-comment{title=\"x\" body=\"Use {foo} and bar\"}\nAll pass."
+                    .to_owned(),
+                "Done.\nAll pass.",
+            ),
+            (
+                "::x{a={b}} is prose.\nBye.".to_owned(),
+                "::x{a={b}} is prose.\nBye.",
+            ),
+            (
+                "Use :mark[it]{rank=1}:\n```\n::x{}\n```\n::x y\nEnd ::".to_owned(),
+                "Use it:\n```\n::x{}\n```\n::x y\nEnd ::",
+            ),
+        ] {
+            for step in [1, 2, 3, 7, 1000] {
+                let mut item = LiveText::new(goat2_contracts::ItemId::new("itm_1"), 1, 0);
+                let mut slack = String::new();
+                let mut offset = 0;
+                let chars: Vec<char> = answer.chars().collect();
+                for part in chars.chunks(step) {
+                    let part: String = part.iter().collect();
+                    item.push(offset, &part);
+                    offset += part.encode_utf16().count() as u64;
+                    item.settle();
+                    assert!(!item.broken, "{answer:?} by {step} after {slack:?}");
+                    slack.push_str(&item.text[item.sent..]);
+                    item.sent = item.text.len();
+                    assert!(
+                        !slack.contains("::browser") && !slack.contains("::code"),
+                        "{slack:?}"
+                    );
+                }
+                item.ended = true;
+                item.settle();
+                assert!(!item.broken, "{answer:?} by {step} at its end");
+                slack.push_str(&item.text[item.sent..]);
+                assert_eq!(slack, shown, "by {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_outbox_posts_no_raw_directive_and_nothing_a_clean_stream_showed() {
+        let leak = r#"::browser-complete{title="x"}"#;
+        let line = |text: String| ReplyLine {
+            text,
+            is_result: true,
+            run_id: Some("run_1".into()),
+        };
+        let streamed = SlackStreamedText {
+            id: 1,
+            thread_id: "thr".into(),
+            run_id: "run_1".into(),
+            text: "Done.\nAll pass.".into(),
+            shown_len: 15,
+            created_at_ms: 0,
+        };
+        let answer = line(format!("Done.\n{leak}\nAll pass."));
+        assert_eq!(
+            unshown(
+                std::slice::from_ref(&streamed),
+                std::slice::from_ref(&answer)
+            ),
+            (vec![], vec![1]),
+            "the stream showed it"
+        );
+        let cut = SlackStreamedText {
+            shown_len: 5,
+            ..streamed
+        };
+        assert_eq!(
+            unshown(&[cut], std::slice::from_ref(&answer)),
+            (vec![(0, "All pass.".to_owned())], vec![1])
+        );
+        let lines = [
+            answer,
+            line(leak.to_owned()),
+            line("  Plain.\n".to_owned()),
+            line(format!("NO_REPLY\n{leak}")),
+            line(format!("{leak}\nNO_REPLY")),
+        ];
+        assert_eq!(
+            unshown(&[], &lines),
+            (
+                vec![
+                    (0, "Done.\nAll pass.".to_owned()),
+                    (2, "  Plain.\n".to_owned())
+                ],
+                vec![]
+            ),
+            "a line without words for a person is not posted"
+        );
+    }
 
     /// After a restart, a closed request's posted card that this host never claimed again comes
     /// back to be settled; one this host claimed (and so settles itself) does not.

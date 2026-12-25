@@ -12,6 +12,7 @@ use crate::peer::PeerIo;
 use crate::rpc::PeerBrainFence;
 
 mod handshake;
+mod outdated;
 mod round_trip;
 
 pub use handshake::open_peer_rpc;
@@ -19,8 +20,14 @@ pub use round_trip::{
     rpc_round_trip, rpc_round_trip_with_id, send_peer_rpc, send_peer_rpc_releasing,
 };
 
+/// Whether a thread of this machine may hold Google Workspace data.
+pub type HoldsWorkspaceData =
+    std::sync::Arc<dyn Fn(&goat2_contracts::ThreadId) -> bool + Send + Sync>;
+
 /// An authenticated, handshaked `/mesh/rpc` client socket bound to a single overall deadline.
 pub struct PeerRpcClient {
+    /// Unset: every thread counts as holding such data, so its text is not sent.
+    pub workspace_data: Option<HoldsWorkspaceData>,
     pub socket: WebSocketStream<PeerIo>,
     pub peer_node_id: String,
     pub peer_device_id: String,
@@ -53,6 +60,8 @@ pub struct PeerRpcClient {
     pub supports_remote_diagnostics: bool,
     /// Peer advertises [crate::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP].
     pub supports_remote_repo_bootstrap: bool,
+    /// Peer advertises [crate::peer::MESH_CAP_WORKSPACE_SNAPSHOT].
+    pub supports_workspace_snapshot: bool,
     /// Peer advertises [crate::peer::MESH_CAP_REMOTE_LIST_CLIENT_REQUEST_ID].
     pub supports_remote_list_client_request_id: bool,
     pub supports_ui_start: bool,
@@ -108,6 +117,8 @@ pub struct PeerRpcClient {
     pub supports_ui_remote_phone_relay: bool,
     /// Peer advertises [crate::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING].
     pub supports_ui_remote_fleet_routing: bool,
+    /// Peer advertises [crate::peer::MESH_CAP_CLOUD_AGENTS].
+    pub supports_cloud_agents: bool,
     /// Peer advertises [crate::peer::MESH_CAP_UI_REMOTE_MEMORY].
     pub supports_ui_remote_memory: bool,
     /// Peer advertises [crate::peer::MESH_CAP_UI_REMOTE_BOTS].

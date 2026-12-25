@@ -54,14 +54,18 @@ public struct PullRequestReviewersView: View {
 
     private var readOnlyReason: String? {
         guard let detail, !isAllowed else { return nil }
-        if !detail.isConnected { return "Reconnect to request reviewers." }
+        if !detail.isConnected { return GoatL10n.sourceText("Reconnect to request reviewers.") }
         if !detail.capabilities.canWrite || !detail.entry.canWrite {
-            return "This device isn't allowed to change source control on this environment."
+            return GoatL10n.sourceText("This device isn't allowed to change source control on this environment.")
         }
         if detail.entry.state != .open && detail.entry.state != .draft {
-            return "Reviewers can only be requested on open \(detail.entry.changeRequestSingular)s."
+            return switch detail.entry.changeRequestSingular {
+            case "pull request": GoatL10n.sourceText("Reviewers can only be requested on open pull requests.")
+            case "merge request": GoatL10n.sourceText("Reviewers can only be requested on open merge requests.")
+            default: "Reviewers can only be requested on open \(detail.entry.changeRequestSingular)s."
+            }
         }
-        return "This provider doesn't support requesting reviewers."
+        return GoatL10n.sourceText("This provider doesn't support requesting reviewers.")
     }
 
     /// Requested reviewers appear first, followed by remaining candidates in alphabetical order.
@@ -127,7 +131,7 @@ public struct PullRequestReviewersView: View {
             GoatLoadingSkeletonView(label: "Loading reviewers…", rowCount: 4)
         } else if let loadError, detail == nil {
             GoatErrorStateView(
-                title: "Couldn't load reviewers",
+                title: GoatL10n.sourceText("Couldn't load reviewers"),
                 message: loadError,
                 onRetry: { Task { await loadInitial() } }
             )
@@ -317,7 +321,7 @@ public struct PullRequestReviewersView: View {
                 isTruncated = result.truncated
             }
         } catch {
-            loadError = Self.formatError(error, fallback: "Couldn't load reviewers.")
+            loadError = Self.formatError(error, fallback: GoatL10n.sourceText("Couldn't load reviewers."))
         }
     }
 
@@ -338,7 +342,7 @@ public struct PullRequestReviewersView: View {
         } catch is CancellationError {
             return
         } catch {
-            feedbackMessage = Self.formatError(error, fallback: "Provider reviewer search failed.")
+            feedbackMessage = Self.formatError(error, fallback: GoatL10n.sourceText("Provider reviewer search failed."))
             feedbackIsError = true
         }
         isSearching = false
@@ -370,7 +374,7 @@ public struct PullRequestReviewersView: View {
             }
             coordinator.bumpRefresh(for: target)
         } catch {
-            feedbackMessage = Self.formatError(error, fallback: "Couldn't update review request.")
+            feedbackMessage = Self.formatError(error, fallback: GoatL10n.sourceText("Couldn't update review request."))
             feedbackIsError = true
         }
         pendingReviewerID = nil
@@ -394,7 +398,7 @@ public struct PullRequestReviewersView: View {
             feedbackIsError = false
             manualLogin = ""
         } catch {
-            feedbackMessage = Self.formatError(error, fallback: "Couldn't update review request.")
+            feedbackMessage = Self.formatError(error, fallback: GoatL10n.sourceText("Couldn't update review request."))
             feedbackIsError = true
         }
     }
@@ -408,9 +412,7 @@ public struct PullRequestReviewersView: View {
     }
 
     private static func formatError(_ error: any Error, fallback: String) -> String {
-        let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? fallback : raw
+        PullRequestErrorText.message(error, fallback: fallback)
     }
 }
 

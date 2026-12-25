@@ -9,19 +9,15 @@ import Foundation
 /// - Recovers checkpoint open approvals, projects artifacts & failure rows, and returns pagination metadata.
 enum GoatBotPageProjection {
     static func project(
-        pageJSON: String?,
+        pageJSON: String?, window: ThreadParsedPage? = nil,
         activeMarkdownOverride: String?,
         botID: String,
         chatID: String,
         canOperate: Bool, runningItems: [LiveRunningToolItem] = [], cardRun: GoatBotCardRun? = nil,
-        earlierLines: [[String: Any]] = []
+        peerBot: (String) -> CrossThreadBot? = { _ in nil }
     ) -> GoatBotChatSnapshot {
-        let prepared = preparePage(pageJSON: pageJSON)
-        let rawEntries = prepared.entries
-        let resolvedDates = prepared.dates
-        let hasMoreHistory = prepared.hasMoreHistory
-        let oldestSeq = prepared.oldestSeq
-        let fallbackNow = prepared.fallbackNow
+        let prepared = window.map(preparePage(window:)) ?? preparePage(pageJSON: pageJSON)
+        let (rawEntries, resolvedDates, fallbackNow) = (prepared.entries, prepared.dates, prepared.fallbackNow)
         let botMachineID = HostScopedThreadID.parse(botID)?.environmentID
 
         let (coveredInputIDs, suppressedInputIDs) = LiveGoatCoreClientProjections.collectCoveredAndSuppressedInputIDs(from: rawEntries)
@@ -39,8 +35,10 @@ enum GoatBotPageProjection {
         var finishedRunIDs: Set<String> = []
         var activeRunID: String?
         var sawRunLifecycle = false
+        var lastRunEnd: GoatBotRunEnd?
         var hiddenCompletedIndices: Set<Int> = []
         let approvalCardsByItemID = approvalCards(in: rawEntries)
+        let agentSenders = agentSenders(in: rawEntries)
 
         func isRunAnswered(_ runID: String?) -> Bool {
             guard let runID, knownRunIDs.contains(runID), let wm = runWatermarks[runID] else { return false }
@@ -131,6 +129,7 @@ enum GoatBotPageProjection {
                 }
             case "run.finished":
                 sawRunLifecycle = true
+                lastRunEnd = GoatBotRunEnd(outcome: nonEmpty(entry["outcome"]), at: resolvedDates[index])
                 if let rid = nonEmpty(entry["runId"]) {
                     finishedRunIDs.insert(rid)
                     if activeRunID == rid { activeRunID = nil }
@@ -171,7 +170,7 @@ enum GoatBotPageProjection {
                 if let nested = entry["item"] as? [String: Any],
                    ((nested["type"] as? String) ?? "").lowercased() == "assistant_message" {
                     let rid = nonEmpty(entry["runId"]) ?? nonEmpty(nested["runId"]) ?? activeRunID
-                    if isRunAnswered(rid) { hiddenCompletedIndices.insert(index) }
+                    if isRunAnswered(rid) || isWorkingNote(nested) { hiddenCompletedIndices.insert(index) }
                 }
             default:
                 break
@@ -229,7 +228,6 @@ enum GoatBotPageProjection {
         var activeWorkOrder: [String] = []
         var stepsBuilder = GoatBotActivityStretchBuilder()
         var workResults = GoatBotWorkResultFold(botMachineID: botMachineID)
-        workResults.recordEarlier(earlierLines, before: rawEntries)
 
         func recordOpenQuestion(_ obj: [String: Any], isCheckpoint: Bool = false) {
             guard let parsed = GoatBotQuestionProjection.parsePendingQuestion(obj, isCheckpoint: isCheckpoint, canOperate: canOperate) else { return }
@@ -260,8 +258,8 @@ enum GoatBotPageProjection {
 
         for (index, entry) in rawEntries.enumerated() {
             let tag = ((entry["type"] as? String) ?? (entry["role"] as? String) ?? "").lowercased()
-            let resolvedDate = resolvedDates[index]
-
+            let resolvedDate = resolvedDates[index], firstRow = rows.count
+            defer { note(entry, run: pass3RunID, in: &rows, from: firstRow) }
             switch tag {
             case "checkpoint":
                 if let fold = entry["fold"] as? [String: Any] {
@@ -317,6 +315,7 @@ enum GoatBotPageProjection {
                 }
             case "child.reported":
                 workResults.record(entry)
+                nonEmpty(entry["childThreadId"]).map { _ = activeWorkByID.removeValue(forKey: $0) }
             case "artifact.created", "artifact.updated":
                 if let ref = decodeArtifactRef(entry, defaultMachineID: botMachineID) {
                     let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
@@ -345,7 +344,12 @@ enum GoatBotPageProjection {
             case "input.accepted":
                 let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"])
                 if let inputID, coveredInputIDs.contains(inputID) || suppressedInputIDs.contains(inputID) || cancelledInputIDs.contains(inputID) { continue }
-                guard isPersonInput(entry) else { continue }
+                guard isPersonInput(entry) else {
+                    if let row = peerRow(entry, sender: inputID.flatMap { agentSenders[$0] }, peerBot: peerBot, edited: inputID.flatMap { editedTextByInputID[$0] }, id: {
+                        uniqueRowID(inputID ?? "in-\(index)", seq: LiveGoatCoreClientProjections.uint64Value(entry["seq"]), index: index)
+                    }, at: resolvedDate) { rows.append(row) }
+                    continue
+                }
                 let rawText = inputID.flatMap({ editedTextByInputID[$0] }) ?? (entry["text"] as? String) ?? ""
                 let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if isBotInternalNoticeText(text) { continue }
@@ -400,9 +404,11 @@ enum GoatBotPageProjection {
                 switch itemType {
                 case "user_message":
                     let msgID = nonEmpty(nested["messageId"]) ?? itemID
-                    if !isPersonInput(nested)
-                        || nonPersonInputIDs.contains(msgID) || nonPersonInputIDs.contains(itemID)
-                        || cancelledInputIDs.contains(msgID) || cancelledInputIDs.contains(itemID) {
+                    if cancelledInputIDs.contains(msgID) || cancelledInputIDs.contains(itemID) { continue }
+                    if !isPersonInput(nested) || nonPersonInputIDs.contains(msgID) || nonPersonInputIDs.contains(itemID) {
+                        if let row = peerRow(nested, sender: agentSenders[msgID] ?? agentSenders[itemID], peerBot: peerBot, edited: editedTextByInputID[msgID], id: {
+                            uniqueRowID(msgID, seq: seq, index: index)
+                        }, at: itemDate) { rows.append(row) }
                         continue
                     }
                     let rawText = editedTextByInputID[msgID] ?? editedTextByInputID[itemID] ?? (nested["text"] as? String) ?? ""
@@ -525,6 +531,7 @@ enum GoatBotPageProjection {
                 let baseID = nonEmpty(entry["id"]) ?? seq.map { "seq-\($0)" } ?? "msg-\(index)"
                 rows.append(GoatBotChatRow(id: uniqueRowID(baseID, seq: seq, index: index), kind: .user, text: displayText, createdAt: resolvedDate, delivery: .sent, attachments: attachments))
             case "assistant", "assistant_message":
+                if isWorkingNote(entry) { continue }
                 let rawText = (entry["text"] as? String) ?? (entry["body"] as? String) ?? ""
                 let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty, !isPlaceholder(trimmed) else { continue }
@@ -547,17 +554,7 @@ enum GoatBotPageProjection {
         let hasOpenRun = activeRunID != nil
         if let activeMarkdownOverride, let trimmed = trimmedStreamingOverride, !trimmed.isEmpty,
            !(sawRunLifecycle && !hasOpenRun), !isRunAnswered(activeRunID), !isPlaceholder(trimmed) {
-            let lastBotMatches = rows.last(where: { $0.kind == .bot })?.text
-                .trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
-            if let lastStreamingIdx = rows.lastIndex(where: { $0.kind == .bot && $0.isStreaming }) {
-                rows[lastStreamingIdx].text = activeMarkdownOverride
-            } else if !lastBotMatches {
-                let anchoredDate = rows.last?.createdAt ?? fallbackNow
-                rows.append(GoatBotChatRow(
-                    id: "streaming-tail", kind: .bot, text: activeMarkdownOverride,
-                    createdAt: anchoredDate, isStreaming: true
-                ))
-            }
+            appendStreamingTail(activeMarkdownOverride, trimmed: trimmed, now: fallbackNow, to: &rows)
         }
 
         appendSynthesizedQueuedRows(
@@ -588,9 +585,10 @@ enum GoatBotPageProjection {
             botID: botID, chatID: chatID, rows: rows, approvals: approvalOrder.compactMap { openApprovalsByID[$0] },
             questions: questionOrder.compactMap { openQuestionsByID[$0] }, canResolveProposals: canOperate,
             liveStatus: derivedLiveStatus, turnRunning: turnRunning,
-            hasMoreHistory: hasMoreHistory, oldestSeq: oldestSeq,
+            hasMoreHistory: prepared.hasMoreHistory, oldestSeq: prepared.oldestSeq,
             activeWork: activeWork, activityPlacement: activityPlacement, personRequests: personRequests.open,
-            hidesLiveReply: isRunAnswered(activeRunID), workReports: workResults.knownReports
+            hidesLiveReply: isRunAnswered(activeRunID), workReports: workResults.knownReports,
+            lastRunEnd: turnRunning ? nil : lastRunEnd
         )
     }
 }

@@ -80,6 +80,44 @@ pub struct ThreadDeleteArgs {
     pub client_request_id: String,
 }
 
+/// `thread.delete_finished` arguments. Without `threads` it only lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadDeleteFinishedArgs {
+    #[serde(default)]
+    pub threads: Option<Vec<goat2_contracts::ThreadCleanupTarget>>,
+    #[serde(default)]
+    pub confirm: Option<bool>,
+    #[serde(default)]
+    pub cursor: Option<ThreadId>,
+    pub client_request_id: String,
+}
+
+impl ThreadDeleteFinishedArgs {
+    /// # Errors
+    /// What is wrong with the call.
+    pub fn check(&self) -> Result<(), &'static str> {
+        let Some(threads) = &self.threads else {
+            return if self.confirm == Some(true) {
+                Err("confirm:true needs threads: list first, then name the threads to delete")
+            } else {
+                Ok(())
+            };
+        };
+        if self.confirm != Some(true) || self.cursor.is_some() {
+            return Err("deleting needs threads with confirm:true and no cursor");
+        }
+        let ids: std::collections::HashSet<_> = threads.iter().map(|t| &t.thread_id).collect();
+        if threads.is_empty()
+            || threads.len() > goat2_contracts::THREAD_CLEANUP_BATCH_MAX
+            || ids.len() < threads.len()
+        {
+            return Err("threads must name 1 to 50 different threads");
+        }
+        Ok(())
+    }
+}
+
 /// `thread.diff` arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

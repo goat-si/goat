@@ -38,7 +38,10 @@ data class ThreadPendingSecretRequest(
     val privacyNote: String = DEFAULT_SECRET_PRIVACY_NOTE,
     val responseCapability: RequestResponseCapability = RequestResponseCapability.LIVE,
     val inboxItem: InboxQueueItem? = null,
-)
+) {
+    /** False while only the summary of a hub is here. [requestId] is then the id of the Inbox card, which no computer takes as an answer. */
+    val isNamed: Boolean get() = inboxItem == null || !inboxItem.requestId.isNullOrBlank()
+}
 
 /** In-thread pending human handoff request (`B18-DTL-01` / `S2-13`, RN `HumanHandoffCard.tsx`). */
 data class ThreadPendingHandoffRequest(
@@ -59,7 +62,10 @@ data class ThreadPendingHandoffRequest(
     val allowsDecline: Boolean = false,
     val responseCapability: RequestResponseCapability = RequestResponseCapability.LIVE,
     val inboxItem: InboxQueueItem? = null,
-)
+) {
+    /** As [ThreadPendingSecretRequest.isNamed]. */
+    val isNamed: Boolean get() = inboxItem == null || !inboxItem.requestId.isNullOrBlank()
+}
 
 /** In-thread usage limit recovery model (`B18-DTL-01` / `S2-13`, RN `UsageLimitRecoveryCard.tsx`). */
 data class ThreadUsageLimitRecoveryModel(
@@ -87,6 +93,9 @@ internal data class ThreadUserAttribution(
     val displayText: String,
     val agentSenderLabel: String?,
 )
+
+/** Stands in for a usage limit that came without words. The card shows it in the phone's language. */
+internal const val USAGE_LIMIT_SUMMARY = "Usage limit reached."
 
 internal const val DEFAULT_SECRET_PRIVACY_NOTE =
     "Stored encrypted on your computer. Never sent to the model or logs."

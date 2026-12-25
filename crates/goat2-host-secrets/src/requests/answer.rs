@@ -6,6 +6,7 @@ impl SecretRequests {
     pub(super) async fn answer_inner(
         &self,
         input: SecretRequestAnswerInput,
+        from_other_vault: bool,
     ) -> Result<(), SecretRequestError> {
         let SecretRequestAnswerInput {
             thread_id,
@@ -26,6 +27,8 @@ impl SecretRequests {
             (_, SecretRequestAnswer::Decline) => true,
             (SecretRequestKind::Login, a) => matches!(a, SecretRequestAnswer::SaveLogin { .. }),
             (SecretRequestKind::Card, a) => matches!(a, SecretRequestAnswer::SaveCard { .. }),
+            // A saved item holds no codes.
+            (SecretRequestKind::Code, a) if a.picks_saved_item() => false,
             (SecretRequestKind::Code | SecretRequestKind::Secret, a) => matches!(
                 a,
                 SecretRequestAnswer::Save { .. } | SecretRequestAnswer::Reference { .. }
@@ -88,12 +91,16 @@ impl SecretRequests {
         }
         let reference_value = match &answer {
             SecretRequestAnswer::Reference { reference } => {
-                let reader = self.reader.as_deref().ok_or(Reason::ReferenceUnreadable)?;
-                let value = self
-                    .admission
-                    .read(reader, reference)
-                    .await
-                    .map_err(|()| Reason::ReferenceUnreadable)?;
+                let value = if answer.picks_saved_item() {
+                    let items = self.saved_items.as_ref();
+                    let items = items.ok_or(Reason::ReferenceUnreadable)?;
+                    let site = item.site_origin.as_deref();
+                    items.picked(&thread_id, &reference.reference, site).await
+                } else {
+                    let reader = self.reader.as_deref().ok_or(Reason::ReferenceUnreadable)?;
+                    self.admission.read(reader, reference).await
+                }
+                .map_err(|()| Reason::ReferenceUnreadable)?;
                 if value.expose().trim_matches(is_js_space).is_empty() {
                     return Err(Reason::ReferenceUnreadable.into());
                 }
@@ -107,6 +114,10 @@ impl SecretRequests {
             _ => None,
         };
         let name = self.name_of(&thread_id, &item.request_id);
+        // A value of another machine's Vault goes into a page and nowhere else.
+        if from_other_vault && (item.delivery.is_some() || item.site_origin.is_none()) {
+            return Err(Reason::AnswerMismatch.into());
+        }
         // One answer per request at a time from here to the recording and its cleanup (final
         // review 5), with the status checked again under the lock: a second answer then sees the
         // first one's status, so it can neither recreate a value already handed out nor delete a
@@ -126,6 +137,9 @@ impl SecretRequests {
             return Err(Reason::AgentStopped.into());
         }
         let declined = matches!(answer, SecretRequestAnswer::Decline);
+        // Before the guard below, so that a failed value goes first and its hold after it.
+        let mut hold =
+            from_other_vault.then(|| super::held::Answering::new(&self.held, &name, &thread_id));
         // Until this answer is recorded and confirmed, a stored value is removed on every way out,
         // including this future being dropped mid-await (final review 6): nothing is left behind
         // for a later decline or retry to find.
@@ -187,11 +201,7 @@ impl SecretRequests {
             let is_login = matches!(item.kind, SecretRequestKind::Login);
             let is_card = matches!(item.kind, SecretRequestKind::Card);
             let is_code = matches!(item.kind, SecretRequestKind::Code);
-            let scope = self
-                .ledger
-                .scope(&thread_id)
-                .await
-                .map_err(|_| Reason::LoadFailed)?;
+            let scope = self.scope_of(Some(&name), &thread_id).await?;
             let stored = StoredSecret {
                 scope,
                 value,
@@ -280,6 +290,9 @@ impl SecretRequests {
             _ => return Err(Reason::StoreFailed.into()),
         }
         unconfirmed.armed = false;
+        if let Some(hold) = &mut hold {
+            hold.stored = true;
+        }
         Ok(())
     }
 }

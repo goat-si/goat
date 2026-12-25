@@ -8,7 +8,8 @@ pub(crate) use goat2_host_ports::core::usage_limit::{
     exhausted_windows_reset_ms, is_retry_input_for, latest_failed_run,
     parse_usage_limit_request_id, parse_usage_limit_run_id, recorded_usage_limit_for,
     retry_guard_events, retry_input_id, usage_limit_due_ms, usage_limit_recheck_ms,
-    usage_limit_request_opened, usage_limit_reset_unknown, usage_limit_summary,
+    usage_limit_request_opened, usage_limit_reset_unknown, usage_limit_retry_pending_in,
+    usage_limit_summary,
 };
 
 /// Outcome of an auto-resume attempt triggered by `thread_actions::timers`.
@@ -35,25 +36,6 @@ pub(crate) fn usage_limit_request_id(run_id: Option<&RunId>, generation: u32) ->
     }
 }
 
-/// True when `fold` has an open run-scoped `RequestKind::UsageLimit` request AND at least one
-/// pending input belonging to that retry admission: holds `maybe_start()` until every input of the
-/// retried run is durably admitted and the usage-limit request is withdrawn.
-pub(super) fn usage_limit_retry_pending_in(fold: &goat2_contracts::Fold) -> bool {
-    let pending = pending_in(fold);
-    if pending.is_empty() {
-        return false;
-    }
-    fold.open_requests
-        .iter()
-        .filter(|r| r.kind == RequestKind::UsageLimit)
-        .filter_map(|r| parse_usage_limit_run_id(&r.request_id))
-        .any(|origin_run_id| {
-            pending
-                .iter()
-                .any(|q| is_retry_input_for(&q.input_id, &origin_run_id))
-        })
-}
-
 impl Actor {
     /// The first look at a usage limit with an unknown reset (`HostOptions::usage_limit_recheck`).
     fn recheck_base_ms(&self) -> i64 {
@@ -70,13 +52,17 @@ impl Actor {
     }
 
     /// True when a partial retry admission for an open `RequestKind::UsageLimit` is queued and
-    /// waiting for all original inputs to finish admitting before starting.
+    /// waiting for all original inputs to finish admitting before starting. Also while it is not decided whether
+    /// another account takes over: nothing starts on the one that reached its limit until then.
     pub(super) fn usage_limit_retry_pending(&self) -> bool {
-        self.host
-            .inner
-            .store
-            .fold(&self.id)
-            .is_some_and(|fold| usage_limit_retry_pending_in(&fold))
+        let failing_over = self.host.inner.providers.is_failing_over(&self.id);
+        failing_over
+            || self
+                .host
+                .inner
+                .store
+                .fold(&self.id)
+                .is_some_and(|fold| usage_limit_retry_pending_in(&fold))
     }
 
     /// The run id eligible for manual `RetryThread` due to an open run-scoped `UsageLimit`
@@ -422,6 +408,12 @@ impl Actor {
             .collect();
         if inputs.is_empty() {
             return Ok(false);
+        }
+        if !automatic {
+            let retries = inputs
+                .iter()
+                .map(|a| retry_input_id(&origin_run_id, &a.input_id));
+            self.asked.extend(retries);
         }
         let fold = self
             .host

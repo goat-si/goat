@@ -6,10 +6,13 @@ import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { HostFrame } from "@goat2/contracts-rs";
 import type { FeatureManifest, FeatureModule } from "@goat2/features";
 import type { TimelineRow } from "../components/chat/timelineRowContext.ts";
+import type { BotActivityBucket } from "../bot-home/botActivity.ts";
 import type { BotRowData } from "../host/store.ts";
 
 /** The bot inspector's tabs; the workspace keeps the open one per bot. */
 export type InspectorTab = "activity" | "library" | "settings";
+/** The open tab and the Activity filter of the bot they belong to (its machine-scoped key); another starts on Activity, unfiltered. */
+export interface InspectorView { readonly botId: string | null; readonly tab: InspectorTab; readonly bucket?: BotActivityBucket | null }
 
 /** Opens a task row's context menu where the pointer is (#5893: Open, Archive, Delete), by store key, told whether the
  * task runs (Archive and Delete wait for it). */
@@ -26,6 +29,9 @@ export interface ThreadSidePanelSlotProps {
   /** A task row's context menu; a list without it offers none. */
   readonly onTaskMenu?: TaskRowMenu | undefined;
   readonly onEdit: () => void;
+  readonly onRenameChat?: (() => void) | null | undefined;
+  /** Exports the chat on screen as Markdown; same bots as onRenameChat. */
+  readonly onExportChat?: (() => void) | null | undefined;
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;
   readonly onOpenRoutines: () => void;
@@ -33,6 +39,9 @@ export interface ThreadSidePanelSlotProps {
   readonly onOpenMediaStudio?: (() => void) | undefined;
   readonly activeTab?: InspectorTab | undefined;
   readonly onTabChange?: ((tab: InspectorTab) => void) | undefined;
+  /** The Activity count the lists are filtered to; the workspace keeps it while a task is open in this panel. */
+  readonly activeBucket?: BotActivityBucket | null | undefined;
+  readonly onBucketChange?: ((bucket: BotActivityBucket | null) => void) | undefined;
   readonly focusWorkNonce?: number | undefined;
   /** "Open Work" for this bot, waiting for its Tasks section to scroll into view (null when none is pending). */
   readonly focusWorkRequest?: number | null | undefined;

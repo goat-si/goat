@@ -40,6 +40,8 @@ public struct ThreadMarkdownRendererView: View {
     /// Set on assistant replies, sent messages and markdown artifacts: their GenUI fences render as cards.
     @Environment(\.genUiHost) private var genUiHost
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// Lays the reply out in steps while it is out of sight.
+    @Environment(\.threadFeedRowBuild) private var rowBuild
     public let markdown: String
     private let precomputedBlocks: [MarkdownBlock]?
     private let precomputedDocument: RustRichMarkdownParsedDocument?
@@ -141,12 +143,8 @@ public struct ThreadMarkdownRendererView: View {
         let genUiPlan = genUiHost == nil || !GenUiBlockPlan.mayHoldCards(blocks, foldBlocks: foldBlocks) ? nil
             : GenUiBlockPlan(blocks: blocks, lastBlockOpen: isStreamingFence, budget: genUiBudget, foldBlocks: foldBlocks)
         let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]] = rustDoc?.tableAlignmentsByBlockID ?? [:]
-        let segments = ThreadMarkdownRendererSegments.splittingStandaloneVideos(
-            ThreadMarkdownProseGroupBuilder.group(
-                blocks: blocks, inlineSpansByBlockID: rustDoc?.inlineSpansByBlockID ?? [:],
-                containerIDs: Set((rustDoc?.containerChildBlocksByBlockID ?? [:]).keys)
-            )
-        )
+        let segments = (precomputedBlocks == nil ? rowBuild : nil)?.shown(of: markdown) { ThreadMarkdownRendererSegments.segments(of: blocks, in: rustDoc) }
+            ?? ThreadMarkdownRendererSegments.segments(of: blocks, in: rustDoc)[...]
 
         VStack(alignment: .leading, spacing: 8) {
             ForEach(segments) { segment in
@@ -256,6 +254,8 @@ public struct ThreadMarkdownRendererView: View {
                 }
             }
         }
+        // The body of a fold belongs to one part.
+        .environment(\.threadFeedRowBuild, nil)
     }
 
     /// A block that belongs to a list item starts under the item's text.
@@ -269,6 +269,13 @@ public struct ThreadMarkdownRendererView: View {
 /// Splits standalone video-link paragraphs (`[label](clip.mp4)`, bare `https://.../clip.mp4`) out of
 /// contiguous prose groups so `ThreadMarkdownRendererView` renders them inline with `ThreadMarkdownVideoView`.
 enum ThreadMarkdownRendererSegments {
+    static func segments(of blocks: [MarkdownBlock], in document: RustRichMarkdownParsedDocument?) -> [ThreadMarkdownRenderSegment] {
+        splittingStandaloneVideos(ThreadMarkdownProseGroupBuilder.group(
+            blocks: blocks, inlineSpansByBlockID: document?.inlineSpansByBlockID ?? [:],
+            containerIDs: Set((document?.containerChildBlocksByBlockID ?? [:]).keys)
+        ))
+    }
+
     static func splittingStandaloneVideos(_ segments: [ThreadMarkdownRenderSegment]) -> [ThreadMarkdownRenderSegment] {
         var result: [ThreadMarkdownRenderSegment] = []
         result.reserveCapacity(segments.count)
@@ -725,7 +732,7 @@ private struct ThreadMarkdownTableView: View {
             || rows.count > MarkdownBlockParser.maxTableRows
             || totalCells > MarkdownBlockParser.maxTableTotalCells
         {
-            Text((["| " + headers.joined(separator: " | ") + " |"] + rows.map { "| " + $0.joined(separator: " | ") + " |" }).joined(separator: "\n"))
+            Text(InlineMarkScanner.strip((["| " + headers.joined(separator: " | ") + " |"] + rows.map { "| " + $0.joined(separator: " | ") + " |" }).joined(separator: "\n")))
                 .goatScaledFont(size: ThreadRNFeedStyle.codeDesignSize, design: .monospaced)
                 .foregroundStyle(palette.foreground.color)
                 .textSelection(.enabled)

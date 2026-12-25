@@ -24,6 +24,7 @@ import {
   MoonIcon,
   PlusIcon,
 } from "../components/solar/index.tsx";
+import { EmptyState } from "../components/ui/empty.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip.tsx";
 import type { SidebarSection } from "../components/Sidebar.logic.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
@@ -39,7 +40,6 @@ import { localCardGroupOf, remoteCardGroupOf, sortSettledSidebarThreads } from "
 import { setThreadSidebarScopeKeys } from "./ThreadSidebarHeader.tsx";
 import { copySidebarText } from "./threadMenu.ts";
 import { SidebarProjectArtifacts } from "./SidebarProjectArtifacts.tsx";
-import type { ArtifactsFeed } from "../host/artifacts.ts";
 import type { ThreadGroup } from "@goat2/contracts-rs";
 import { projectSections } from "../features/orchestration/index.ts";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -49,7 +49,7 @@ import type { ShortcutActions } from "./TopSectionList.tsx";
 import { DeferredTopSectionList, DeferredThreadGroupSections } from "../orchestration/lazy.ts";
 import type { SectionCommandPort } from "../orchestration/sectionMenu.ts";
 import {
-  bucketArtifacts,
+  bucketArtifactTargets,
   bucketCollapsed,
   cardGroupingResolutionOf,
   cardPhysicalPathsOf,
@@ -152,8 +152,7 @@ export interface ThreadSidebarProjectsViewProps {
   readonly onAddProject?: (() => void) | undefined;
   readonly onSetScopeKeys?: ((keys: ReadonlyArray<string>) => void) | undefined;
   readonly onError?: ((message: string) => void) | undefined;
-  /** GOAT Artifacts P1-D: the artifacts feed (null: the host has none) and the thread whose panel opens one. */
-  readonly artifactFeed?: ArtifactsFeed | null | undefined;
+  /** The thread whose panel opens an artifact. */
   readonly activeThreadId?: string | null | undefined;
   /** P15-6 (#5498): the host's thread groups, shown as named, collapsible sections inside a project; null: none kept. */
   readonly threadGroups?: ReadonlyArray<ThreadGroup> | null | undefined;
@@ -186,7 +185,6 @@ export function ThreadSidebarProjectsView({
   onAddProject,
   onSetScopeKeys,
   onError,
-  artifactFeed = null,
   activeThreadId = null,
   threadGroups = null,
   orchestration = null,
@@ -592,18 +590,17 @@ export function ThreadSidebarProjectsView({
         className="flex flex-1 flex-col items-center gap-3 text-center"
       >
         <ul className="w-full text-left">{topList}</ul>
-        <p role="status" className="mt-auto px-3 text-xs text-sidebar-muted-foreground">
-          {webT("sidebar.projects.empty")}
-        </p>
-        <button
-          type="button"
-          data-projects-empty-add=""
-          onClick={handleAddProject}
-          className="mb-auto inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
-        >
-          <FolderPlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span>{webT("sidebar.projects.addProject")}</span>
-        </button>
+        <EmptyState role="status" className="my-auto px-3" icon={<FolderPlusIcon aria-hidden="true" />} title={webT("sidebar.projects.empty")}>
+          <button
+            type="button"
+            data-projects-empty-add=""
+            onClick={handleAddProject}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+          >
+            <FolderPlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            <span>{webT("sidebar.projects.addProject")}</span>
+          </button>
+        </EmptyState>
       </div>
     );
   }
@@ -661,7 +658,7 @@ export function ThreadSidebarProjectsView({
     return { bucket, expanded, extra, urgentThreads, visibleThreads, hidden, sections, unseen, needed };
   });
   const unreadStyleCss = unreadRenderedKeys
-    .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
+    .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] { --sidebar-unread-dot: block; }')
     .join("\n");
 
   // Collapse all / Expand all acts on the projects listed now (the project filter applies); projects outside it keep
@@ -694,12 +691,12 @@ export function ThreadSidebarProjectsView({
       role="presentation"
       data-goat2-thread-list=""
       data-sidebar-view="projects"
-      className="relative flex flex-1 flex-col gap-px"
+      className="relative flex min-w-0 flex-1 flex-col gap-px px-1"
     >
       {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
       {effectivePinnedRows.length > 0 ? (
         <li key="pinned-header" data-sidebar-unparent-target="" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-          <span className="text-xs font-medium text-sidebar-foreground">{webT("sidebar.projects.pinned")}</span>
+          <span className="text-xs font-medium text-sidebar-muted-foreground">{webT("sidebar.projects.pinned")}</span>
         </li>
       ) : null}
       {effectivePinnedRows.map((thread) => renderRow(thread, "pinned"))}
@@ -712,7 +709,7 @@ export function ThreadSidebarProjectsView({
           data-testid="sidebar-projects-header"
           className="mx-0.5 flex h-8 list-none items-center gap-0.5 pr-1 pl-2"
         >
-          <span className="min-w-0 flex-1 truncate text-xs font-medium text-sidebar-foreground">
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-sidebar-muted-foreground">
             {webT("sidebar.projects.header")}
           </span>
           <Tooltip>
@@ -814,7 +811,7 @@ export function ThreadSidebarProjectsView({
                         style={{
                           backgroundColor:
                             needsYouCount > 0
-                              ? "var(--goat2-accent-blue, #0169CC)"
+                              ? "var(--signal-needs)"
                               : "var(--goat2-muted, #8C8C8C)",
                         }}
                       />
@@ -894,11 +891,11 @@ export function ThreadSidebarProjectsView({
                 {webT("sidebar.projects.noThreads")}
               </p>
             ) : null}
-            {expanded && artifactFeed !== null ? (
+            {expanded ? (
               <ul role="presentation" className="flex flex-col gap-px pl-2">
                 <SidebarProjectArtifacts
                   groupKey={bucket.key}
-                  entries={bucketArtifacts(artifactFeed, bucket, cardByKey, keyOf)}
+                  targets={bucketArtifactTargets(bucket, cardByKey, keyOf)}
                   activeThreadId={activeThreadId}
                 />
               </ul>

@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join, posix, resolve, sep } from "node:path";
+import { PRESERVED_EXTRA_CA_CERTS_ENV, resolvePreservedLinuxExtraCaCerts } from "../app/linuxSandboxProbe.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
 
 /** The longest a swap helper waits for the app to quit before it gives up and leaves the app unchanged. */
@@ -20,18 +21,30 @@ export function relaunchIdentityArgs(dataDir: string | undefined, hostPort: stri
 }
 
 /**
- * sh function: exports $RELAUNCH_DATA_DIR / $RELAUNCH_HOST_PORT as GOAT2_DATA_DIR / GOAT2_HOST_PORT when set.
+ * The corporate CA path the Linux launcher saved for this run, as one more helper argument (for the reasons above), or none.
+ * The relaunched launcher gets it as NODE_EXTRA_CA_CERTS and saves it again.
+ */
+export function relaunchCaArgs(env: Readonly<Record<string, string | undefined>>): readonly string[] {
+  const saved = resolvePreservedLinuxExtraCaCerts({ [PRESERVED_EXTRA_CA_CERTS_ENV]: env[PRESERVED_EXTRA_CA_CERTS_ENV] });
+  return saved === undefined ? [] : [saved];
+}
+
+/**
+ * sh function: exports $RELAUNCH_DATA_DIR / $RELAUNCH_HOST_PORT / $RELAUNCH_CA_CERTS as GOAT2_DATA_DIR / GOAT2_HOST_PORT /
+ * NODE_EXTRA_CA_CERTS when set. The saved name goes along for a fallback that starts the app without its launcher.
  * Called right before the app is started, so no other helper step sees them.
  */
 export const RELAUNCH_IDENTITY_SH = [
   "export_relaunch_identity() {",
   '  case "$RELAUNCH_DATA_DIR" in /*) GOAT2_DATA_DIR=$RELAUNCH_DATA_DIR; export GOAT2_DATA_DIR ;; esac',
   '  case "$RELAUNCH_HOST_PORT" in ""|*[!0-9]*) ;; *) GOAT2_HOST_PORT=$RELAUNCH_HOST_PORT; export GOAT2_HOST_PORT ;; esac',
+  '  case "$RELAUNCH_CA_CERTS" in /*) NODE_EXTRA_CA_CERTS=$RELAUNCH_CA_CERTS; export NODE_EXTRA_CA_CERTS',
+  `    ${PRESERVED_EXTRA_CA_CERTS_ENV}=$RELAUNCH_CA_CERTS; export ${PRESERVED_EXTRA_CA_CERTS_ENV} ;; esac`,
   "}",
 ].join("\n");
 
 /**
- * POSIX sh helper. Constant argv-only script: every path reaches it as a positional parameter ($1..$25),
+ * POSIX sh helper. Constant argv-only script: every path reaches it as a positional parameter ($1..$26),
  * so names such as "GOAT 2 (Nightly).app" or paths with shell metacharacters are never parsed as code.
  *   $1  pid
  *   $2  target
@@ -58,12 +71,13 @@ export const RELAUNCH_IDENTITY_SH = [
  *   $23 old install relaunch path (defaults to $9)
  *   $24 optional absolute data folder the relaunched app gets as GOAT2_DATA_DIR (relaunchIdentityArgs)
  *   $25 optional host port the relaunched app gets as GOAT2_HOST_PORT (relaunchIdentityArgs)
+ *   $26 optional CA file the relaunched app gets as NODE_EXTRA_CA_CERTS (relaunchCaArgs)
  */
 export const SWAP_HELPER_SCRIPT = [
   "set -u",
   'PID=$1; TARGET=$2; STAGED=$3; NEWTMP=$4; BACKUP=$5; STAGING=$6; LOG=$7; KIND=$8; RELAUNCH=$9; WAIT=${10}; KEEP=${11}; ACTIVATION=${12:-foreground}; CANCEL=${13:-}',
   'HOST_PID=${14:-}; SWAP_LOCK=${15:-}; SWAP_GEN=${16:-}; EXPECTED_MANIFEST=${17:-}; SWAP_BIN=${18:-}; USER_DATA=${19:-}; OLD_APPDIR=${20:-}; EXPECTED_DEVINO=${21:-}; OLD_TARGET_DEVINO=${22:-}',
-  'NEW_RELAUNCH=$RELAUNCH; RELAUNCH=${23:-$RELAUNCH}; RELAUNCH_DATA_DIR=${24:-}; RELAUNCH_HOST_PORT=${25:-}',
+  'NEW_RELAUNCH=$RELAUNCH; RELAUNCH=${23:-$RELAUNCH}; RELAUNCH_DATA_DIR=${24:-}; RELAUNCH_HOST_PORT=${25:-}; RELAUNCH_CA_CERTS=${26:-}',
   "log() { printf '%s goat2-update-helper: %s\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \"$1\" >>\"$LOG\" 2>/dev/null || true; }",
   // Compare-and-remove swap.lock strictly under the kernel-atomic swap.lock.mu mkdir mutex (C-Gate P1 #2).
   "release_lock() {",

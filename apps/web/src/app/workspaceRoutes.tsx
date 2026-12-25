@@ -5,10 +5,11 @@
 // takes. A chunk that does not load throws to the workspace's LazyRouteBoundary, as the other lazy modes' chunks do; the
 // boundary reloads the page once, and only the route rendering clears that guard (deferredSurface.ts reloadGuard).
 import type { ReactNode } from "react";
-import { BotPanelSkeleton, BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
+import { BotChatSkeleton, BotThreadPanelSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
+import { BotChatTabsRoute } from "../bot-home/useBotChatSelection.tsx";
 import type { SplitThreadPane } from "../bot-home/SplitThreadPane.tsx";
 import type { WorkerPanel } from "../bot-home/WorkerPanel.tsx";
-import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
+import { RouteSidebarPlaceholder, RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { deferredSurface, type DeferredSurface } from "../deferredSurface.ts";
 import * as P from "../paper/parts.tsx";
@@ -19,42 +20,51 @@ import type { BotChat } from "./BotChat.tsx";
 
 export const BotChatRoute = deferredSurface<Parameters<typeof BotChat>[0]>(
   () => import("./BotChat.tsx").then((m) => m.BotChat),
-  { pending: () => <BotTranscriptSkeleton />, reloadGuard: "bot-chat" },
+  { pending: () => <BotChatSkeleton />, reloadGuard: "bot-chat" },
 );
 
-/** A mode route's placeholder while its chunk loads: the rail with an empty well. */
-const railFramePending = ({ rail }: { readonly rail: ReactNode }) => <P.Frame top={null} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />;
+/** A mode route's placeholder while its chunk loads: the rail, the top bar's row and the sidebar's column stand where the
+ * loaded route draws them, around an empty well. */
+const framePending = (rail: ReactNode, top: ReactNode, sidebar: ReactNode) => <P.Frame top={top} rail={rail} sidebar={sidebar} main={<RouteSuspenseFallback />} />;
 
 export const ThreadModeRoute = deferredSurface<Parameters<typeof ThreadMode>[0]>(
   () => import("../threads/ThreadMode.tsx").then((m) => m.ThreadMode),
-  { pending: railFramePending, reloadGuard: "thread-mode" },
+  {
+    // The sidebar column is 1px narrower than the thread frame's, which draws its rim inside the column.
+    pending: ({ rail, sidebarOpen, sidebarOverlay, sidebarWidth }) => framePending(rail, <P.TopBar>{null}</P.TopBar>,
+      sidebarOpen && !sidebarOverlay && sidebarWidth ? <RouteSidebarPlaceholder width={sidebarWidth.width - 1 + "px"} /> : null),
+    reloadGuard: "thread-mode",
+  },
 );
 
 // Lane T2: the Terminals workspace, its own chunk; its rail frame holds the screen while the chunk loads.
 export const TerminalsRoute = deferredSurface<Parameters<typeof TerminalsMode>[0]>(
   () => import("../terminals/TerminalsMode.tsx").then((m) => m.TerminalsMode),
-  { pending: railFramePending, reloadGuard: "terminals-mode" },
+  {
+    pending: ({ rail, top, wrapSidebar }) => framePending(rail, top, wrapSidebar ? wrapSidebar(<RouteSidebarPlaceholder />) : null),
+    reloadGuard: "terminals-mode",
+  },
 );
 
 // A bot's split thread pane and worker panel sit in the bot panel slot, so they hold it with the panel's skeleton, and a
 // chunk that did not load says so in that slot with a retry instead of taking the bot screen down.
 export const SplitThreadPaneRoute = deferredSurface<Parameters<typeof SplitThreadPane>[0]>(
   () => import("../bot-home/SplitThreadPane.tsx").then((m) => m.SplitThreadPane),
-  { pending: () => <BotPanelSkeleton />, failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} /> },
+  { pending: () => <BotThreadPanelSkeleton />, failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} /> },
 );
 
 export const WorkerPanelRoute = deferredSurface<Parameters<typeof WorkerPanel>[0]>(
   () => import("../bot-home/WorkerPanel.tsx").then((m) => m.WorkerPanel),
-  { pending: () => <BotPanelSkeleton />, failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} /> },
+  { pending: () => <BotThreadPanelSkeleton />, failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} /> },
 );
 
-const ROUTES: ReadonlyArray<DeferredSurface> = [BotChatRoute, ThreadModeRoute, SplitThreadPaneRoute, WorkerPanelRoute];
+const ROUTES: ReadonlyArray<DeferredSurface> = [BotChatRoute, BotChatTabsRoute, ThreadModeRoute, SplitThreadPaneRoute, WorkerPanelRoute];
 
 /** Fetches the route chunks the workspace draws for `state` (each fetched once), or null when it draws none of them. */
 export function preloadWorkspaceRoute(state: Pick<UiState, "mode" | "splitThreadId" | "panelThreadId">): Promise<void> | null {
   const routes =
     state.mode === "threads" ? [ThreadModeRoute]
-    : state.mode === "bots" ? [BotChatRoute, ...(state.splitThreadId ? [SplitThreadPaneRoute] : state.panelThreadId ? [WorkerPanelRoute] : [])]
+    : state.mode === "bots" ? [BotChatRoute, BotChatTabsRoute, ...(state.splitThreadId ? [SplitThreadPaneRoute] : state.panelThreadId ? [WorkerPanelRoute] : [])]
     : [];
   return routes.length === 0 ? null : Promise.all(routes.map((route) => route.preload())).then(() => undefined);
 }

@@ -1,6 +1,8 @@
 //! report_result and the schedule writes: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
+use crate::core::scope_ceiling::{self, TaskReach};
+use crate::scheduled_tasks::scope::creator_folder;
 
 impl McpSurface {
     /// The [McpHost::report_result] effect.
@@ -260,15 +262,19 @@ impl McpSurface {
         caller: &Caller,
         mut args: crate::mcp::schedule::ScheduleCreateArgs,
     ) -> SurfaceResult {
-        if let Some(refused) = schedule_create_refusal(&args) {
+        if let Some(refused) = schedule_create_refusal(&args)
+            .or_else(|| event_routines::inline_secret_refusal(Some(&args.schedule)))
+        {
             return refused;
         }
+        let event_driven = args.schedule.kind.is_event_driven();
         let _fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
             self,
             caller,
             "schedule.create",
             None,
             true,
+            event_driven,
         )
         .await
         {
@@ -288,27 +294,15 @@ impl McpSurface {
             .map(str::to_owned)
             .unwrap_or_else(|| caller_project_id.clone());
 
-        if let Some(explicit_pid) = args.project_id.as_deref().map(str::trim)
-            && explicit_pid != caller_project_id
-            && let Ok(projects) = self.forge_state().projects()
-        {
-            let listed = projects.list(false);
-            if !listed.is_empty() && !listed.iter().any(|p| p.id.as_str() == explicit_pid) {
-                return err(
-                    ErrorCode::NotFound,
-                    "project_not_found",
-                    format!("project '{explicit_pid}' not found"),
-                );
-            }
-        }
-
         let same_project = target_project_id == caller_project_id;
+        // "default" is a thread without a project naming its own scope: there is no project folder.
+        let project_named =
+            args.project_id.is_some() && !(same_project && caller_project_id == "default");
+        if project_named && let Err(refused) = self.schedule_project(&target_project_id) {
+            return *refused;
+        }
         if !same_project && args.bind_to_current_thread == Some(true) {
-            return err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                "bindToCurrentThread cannot be true when targeting another project",
-            );
+            return bind_across_projects_refusal();
         }
         let bind = args.bind_to_current_thread.unwrap_or(same_project);
         let bound_thread_id = if bind {
@@ -316,18 +310,34 @@ impl McpSurface {
         } else {
             None
         };
+        if bound_thread_id.is_none()
+            && let Some(refused) = self.routine_text_refusal(&caller.thread_id)
+        {
+            return refused;
+        }
 
-        let creator = match card.as_ref() {
-            Some(c) => (
-                Some(c.engine.model_selection.clone()),
-                Some(normalize_runtime_mode(&c.engine.runtime_mode)),
-                Some(c.resolved_cwd().to_owned()),
+        if let Err(refused) = scope_ceiling::refuse_wider_task(
+            self,
+            caller,
+            TaskReach {
+                bound_thread: bound_thread_id.as_deref(),
+                prompt: &args.prompt,
+            },
+        ) {
+            return refused.into();
+        }
+
+        let thread_cwd = card.as_ref().map(|c| c.resolved_cwd().to_owned());
+        let creator = ScheduleCreator {
+            model_selection: card.as_ref().map(|c| c.engine.model_selection.clone()),
+            runtime_mode: Some(
+                card.as_ref()
+                    .map_or(goat2_contracts::RuntimeMode::ApprovalRequired, |c| {
+                        normalize_runtime_mode(&c.engine.runtime_mode)
+                    }),
             ),
-            None => (
-                None,
-                Some(goat2_contracts::RuntimeMode::ApprovalRequired),
-                None,
-            ),
+            cwd: creator_folder(project_named, bind, thread_cwd),
+            project_id: Some(caller_project_id),
         };
         if let Err(refused) = self
             .spend_schedule_secret_ref(caller, Some(&mut args.schedule))
@@ -335,12 +345,19 @@ impl McpSurface {
         {
             return refused;
         }
+        if let Some(refused) = event_routines::unknown_connection(self, Some(&args.schedule)) {
+            return refused;
+        }
+        // Again right before the write: a message can join the run while the secret is fetched.
+        if event_driven && let Err(refused) = event_routines::person_asked(self, caller) {
+            return *refused;
+        }
         match self.schedule_create_as(args, target_project_id, bound_thread_id, creator) {
             Ok(view) => {
                 if caller.kind == ThreadKind::Bot {
                     crate::bot::guards::schedule_created(self, &caller.run_id);
                 }
-                SurfaceResult::ok(view)
+                SurfaceResult::ok(event_routines::with_notice(view))
             }
             Err(e) => schedule_error_to_surface(e),
         }
@@ -352,9 +369,12 @@ impl McpSurface {
         caller: &Caller,
         mut args: crate::mcp::schedule::ScheduleUpdateArgs,
     ) -> SurfaceResult {
-        if let Some(refused) = schedule_update_refusal(&args) {
+        if let Some(refused) = schedule_update_refusal(&args)
+            .or_else(|| event_routines::inline_secret_refusal(args.schedule.as_ref()))
+        {
             return refused;
         }
+        let event_driven = (args.schedule.as_ref()).is_some_and(|t| t.kind.is_event_driven());
         let mutates_execution = args.mutates_execution();
         let _fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
             self,
@@ -362,6 +382,7 @@ impl McpSurface {
             "schedule.update",
             Some(&args.scheduled_task_id),
             mutates_execution,
+            event_driven,
         )
         .await
         {
@@ -381,17 +402,54 @@ impl McpSurface {
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
         let caller_mode = normalize_runtime_mode(&card.engine.runtime_mode);
+        // The gate checked the task as it is; this is the task as the write leaves it.
+        let bind = args.bind_to_current_thread;
+        let (task_id, new_prompt) = (args.scheduled_task_id.clone(), args.prompt.clone());
+        let within_limits = || {
+            let task = match self.scheduled_tasks().get_task(&task_id) {
+                Ok(Some(task)) => task,
+                Ok(None) => return Ok(()),
+                Err(_) => return scope_ceiling::refuse_unread_task(self, caller),
+            };
+            let stored = TaskReach::stored(&task);
+            let left = TaskReach {
+                bound_thread: match bind {
+                    Some(true) => Some(caller.thread_id.as_str()),
+                    Some(false) => None,
+                    None => stored.bound_thread,
+                },
+                prompt: new_prompt.as_deref().unwrap_or(stored.prompt),
+            };
+            scope_ceiling::refuse_wider_task(self, caller, left)
+        };
+        if let Err(refused) = within_limits() {
+            return refused.into();
+        }
         if let Err(refused) = self
             .spend_schedule_secret_ref(caller, args.schedule.as_mut())
             .await
         {
             return refused;
         }
+        if let Some(refused) = event_routines::unknown_connection(self, args.schedule.as_ref()) {
+            return refused;
+        }
+        // Again right before the write: a message can join the run while the secret is fetched.
+        let person_asked = event_routines::person_asked(self, caller);
+        let asked = person_asked.is_ok();
+        if event_driven && let Err(refused) = person_asked {
+            return *refused;
+        }
+        // The person may have changed the task while the secret was fetched.
+        if let Err(refused) = within_limits() {
+            return refused.into();
+        }
         self.schedule_update_as(
             args,
             Some(caller_project_id),
             caller_mode,
             Some(&caller.thread_id),
+            asked,
         )
     }
 
@@ -410,6 +468,7 @@ impl McpSurface {
             "schedule.delete",
             Some(&args.scheduled_task_id),
             true,
+            false,
         )
         .await
         {
@@ -423,8 +482,12 @@ impl McpSurface {
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
 
-        let deleted = (self.bot_state().scheduled_tasks())
-            .delete_task_with_wakes(&args.scheduled_task_id, Some(&caller_project_id));
+        let person_asked = event_routines::person_asked(self, caller).is_ok();
+        let deleted = (self.bot_state().scheduled_tasks()).delete_task_with_wakes(
+            &args.scheduled_task_id,
+            Some(&caller_project_id),
+            |task| allow_agent_delete(task, person_asked),
+        );
         // The fence goes first: a purge asks the bound thread's actor, which may be this caller.
         drop(fenced);
         self.schedule_deleted(&args.scheduled_task_id, deleted)
@@ -449,6 +512,7 @@ impl McpSurface {
             "schedule.run",
             Some(&args.task_id),
             true,
+            false,
         )
         .await
         {

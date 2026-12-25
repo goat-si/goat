@@ -2764,3 +2764,11 @@ fn slack_store_periodic_maintenance_prunes_expired_dedup_link_codes_and_old_term
         SlackOutboxStatus::InFlight
     );
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(dir.path(), "slack.sqlite", |dir| {
+        crate::slack::SlackConfigStore::open(dir.join("slack.sqlite")).unwrap();
+    });
+}

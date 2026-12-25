@@ -166,6 +166,11 @@ impl std::fmt::Debug for LiveVoiceKeySetRequest {
 #[serde(rename_all = "camelCase")]
 pub struct LiveVoiceTtsRequest {
     pub text: String,
+    /// The chat whose answer is read out, so the host can check whether its Google Workspace data
+    /// may go to the voice provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub provider: Option<LiveVoiceByokProvider>,
@@ -175,6 +180,19 @@ pub struct LiveVoiceTtsRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub model: Option<String>,
+    /// The Live Voice session this is spoken in. Its barge-in stops the synthesis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+    /// The turn the text answers. Text of a turn that is over is not spoken.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub turn_id: Option<u64>,
 }
 
 /// Non-negotiable authentication boundary enforced per transport.
@@ -274,6 +292,12 @@ pub struct LiveVoiceSessionStartResponse {
     pub auth_policy: LiveVoiceAuthPolicy,
     /// Structural invariant: always `false`. Consumer OAuth token proxying is forbidden.
     pub consumer_oauth_proxying_allowed: bool,
+    /// True when a person allowed every Google Workspace app for the voice vendor of this call, so the
+    /// page may quote chats of linked machines, whose contents this host cannot check. Left out
+    /// otherwise. The call ends when that is withdrawn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub linked_chats_allowed: bool,
 }
 
 /// Request payload for `POST /api/speech/live/sessions/{session_id}/barge-in`.

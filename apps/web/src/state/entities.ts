@@ -4,6 +4,7 @@
 // Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
 import { type EnvironmentId, OrchestrationProjectShell, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { findThreadCard, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { readLocalNodeId, useLocalNodeId } from "./fleetSnapshot.ts";
@@ -13,7 +14,7 @@ import { InNewThreadHero } from "../inNewThreadHero";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import { useContext, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
-import { getActiveHostClient, useHostSelector, useOptionalHostClient } from "../host/HostProvider.tsx";
+import { getActiveHostClient, useCardsSelector, useHostSelector, useOptionalHostClient } from "../host/HostProvider.tsx";
 import { cardProjectLabel, type ThreadCard } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { cardEnvironmentId, cardShell, projectFolderOf } from "../sidebar/cardShell";
@@ -22,6 +23,7 @@ import { currentPalettePort, usePalettePort } from "../palette/palettePort";
 import { InCommandPalette } from "../palette/inCommandPalette.ts";
 import { useForgeCapability } from "../forge/forgePort.ts";
 import { readThreadOpensVersion, subscribeThreadOpens } from "./threadOpens";
+import { useWebT } from "../i18n/index.ts";
 export { useTurnThreadCardPlace } from "./turnThreadCardPlace.ts";
 
 const EMPTY_KEYS: ReadonlyArray<string> = [];
@@ -36,7 +38,7 @@ function stringArrayEqual(a: ReadonlyArray<string>, b: ReadonlyArray<string>): b
 
 /** The card a scoped ref names: a remote environment's card sits under its machine-scoped key (L1 S2); this
  * environment's ref may name a local card or (through its bare id) a remote one. */
-function cardForRef(cards: Readonly<Record<string, ThreadCard>>, ref: Pick<ScopedThreadRef, "environmentId" | "threadId">): ThreadCard | undefined {
+export function cardForRef(cards: Readonly<Record<string, ThreadCard>>, ref: Pick<ScopedThreadRef, "environmentId" | "threadId">): ThreadCard | undefined {
   if (ref.environmentId === GOAT2_ENVIRONMENT_ID) return findThreadCard(cards, ref.threadId) ?? undefined;
   return cards[threadKey(ref.threadId, { nodeId: ref.environmentId })] ?? undefined;
 }
@@ -48,7 +50,7 @@ function matchesRefEnvironment(ref: ScopedThreadRef, card: ThreadCard): boolean 
 /** Checks only the given scoped thread keys against HostState.cards (`O(candidateKeys.length)` instead of scanning
  * all 500-1,000 cards on every card_changed). Returns a stable empty array when no candidates exist. */
 export function useExistingServerThreadKeys(candidateKeys: ReadonlyArray<string>): ReadonlyArray<string> {
-  return useHostSelector((snapshot) => {
+  return useCardsSelector((snapshot) => {
     if (candidateKeys.length === 0) return EMPTY_KEYS;
     const cards = snapshot.state.cards;
     const existing: string[] = [];
@@ -89,6 +91,7 @@ const SYNTHETIC_REMOTE_PROJECT_EPOCH = "1970-01-01T00:00:00.000Z";
  * Inside CommandPalette, also synthesizes archived project entries for remote thread cards so ThreadCommandSubtitle
  * shows `<folder> · <Machine>` without polluting pickable local new-thread project groups. */
 export function useProjects(): ReadonlyArray<EnvironmentProject> {
+  const t = useWebT();
   const localProjects = useListedProjects();
   const inNewThreadHero = useContext(InNewThreadHero);
   const activeDraftProjects = useSyncExternalStore(
@@ -120,7 +123,7 @@ export function useProjects(): ReadonlyArray<EnvironmentProject> {
     extra.push({
       ...decodePaletteProject({
         id,
-        title: cardProjectLabel(card) || "Thread",
+        title: cardProjectLabel(card) || t("composer.thread"),
         workspaceRoot: card.workspace?.root || effectiveThreadCwd(card) || "/",
         defaultModelSelection: null,
         scripts: [],
@@ -418,7 +421,7 @@ export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadSh
   const localNodeId = useLocalNodeId(activeRef !== null);
   // Only this thread's card, its parent chain, and its launcher card (for root / launcher env + title):
   // other cards' frames do not re-render the caller.
-  const lookup = useHostSelector((snapshot) => {
+  const lookup = useCardsSelector((snapshot) => {
     if (activeRef === null) return null;
     const card = cardForRef(snapshot.state.cards, activeRef);
     if (!card || !matchesRefEnvironment(activeRef, card)) return null;
@@ -446,7 +449,7 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
     readonly shell: EnvironmentThreadShell | null;
   } | null>(null);
 
-  const subscribe = client !== null && activeRef !== null ? client.subscribe : NO_SUBSCRIBE;
+  const subscribe = client !== null && activeRef !== null ? cardsSubscribeOf(client) : NO_SUBSCRIBE;
 
   const getSnapshot = (): EnvironmentThreadShell | null => {
     if (client === null || activeRef === null) {

@@ -181,6 +181,13 @@ impl EngineFactory for CodexEngineFactory {
         super::fork::fork_thread(self.options.clone(), spec).await
     }
 
+    async fn remove_session(
+        &self,
+        removal: goat2_engine_api::SessionRemoval,
+    ) -> Result<goat2_engine_api::SessionRemoved, EngineError> {
+        super::remove::remove_thread(self.options.clone(), removal).await
+    }
+
     /// P0-01.8: Codex sessions take the host's send gate. Memory never goes out at the start:
     /// thread/start and thread/resume carry no developer instructions, and GOAT's instructions
     /// (with any frozen <goat_memory>) stay in the session and go out as turn/start
@@ -232,7 +239,10 @@ impl EngineFactory for CodexEngineFactory {
             .as_ref()
             .map(HomeLayout::launch_args)
             .unwrap_or_default();
-        args.extend(config_overrides(&options.extra_args));
+        args.extend(config_overrides(&crate::launch_control::config_form(
+            &options.extra_args,
+            Path::new(&engine.cwd),
+        )));
         args.extend(crate::runtime::terminal_overrides(
             engine.runtime_mode.clone(),
         ));
@@ -502,7 +512,10 @@ pub(crate) fn base_launch(
     if let Some(layout) = layout {
         launch.args.extend(layout.launch_args());
     }
-    launch.args.extend(options.extra_args.iter().cloned());
+    launch.args.extend(crate::launch_control::config_form(
+        &options.extra_args,
+        &cwd,
+    ));
     launch.cwd = Some(cwd);
     launch.kill_grace = options.kill_grace;
     // v1 codexAppServerEnvironment: the originator first, the supplied environment may override.

@@ -2,6 +2,7 @@
 // dimmed models (owner 2026-12-22). For this machine the button starts the sign-in or install and opens Settings >
 // Providers, where the flow continues. For another machine it only opens that machine's Settings > Providers, so the person
 // sees which machine changes before anything starts. A machine that can't be opened gets the reason and no button.
+import "../i18n/groups/providers.ts";
 import { useState } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { localizeHostError } from "../i18n/hostErrors";
@@ -84,7 +85,7 @@ export function ModelPickerSetup({ entry, need, machine, remote, onOpen }: {
         </div>
         {blocked === null ? (
           <button type="button" data-needs-you-action="" disabled={busy} onClick={() => void start()}
-            style={{ all: "unset", alignItems: "center", backgroundColor: INK, borderRadius: 8, boxSizing: "border-box", cursor: busy ? "default" : "pointer", display: "flex", gap: 6, height: 28, maxWidth: "100%", opacity: busy ? 0.6 : 1, paddingInline: 12, ...text(12, "var(--goat2-primary-ink, #FFFFFF)", 600) }}>
+            style={{ all: "unset", alignItems: "center", backgroundColor: INK, borderRadius: "calc(var(--radius-control) - 2px)", boxSizing: "border-box", cursor: busy ? "default" : "pointer", display: "flex", gap: 6, height: 28, maxWidth: "100%", opacity: busy ? 0.6 : 1, paddingInline: 12, ...text(12, "var(--goat2-primary-ink, #FFFFFF)", 600) }}>
             <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{action}</span>
             <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
               <path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />

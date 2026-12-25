@@ -51,6 +51,13 @@ async fn issue_6793_real_wiring_pause_does_not_deadlock_and_preserves_sidecar_tr
                             json!({ "id": id, "ok": true, "result": { "capabilities": {} } })
                         }
                         "describe" => json!({ "id": id, "ok": true, "result": { "devices": [] } }),
+                        "refresh_devices" => {
+                            json!({ "id": id, "ok": true, "result": { "devices": [{
+                            "deviceId": EMU, "platform": "android_emulator", "name": "goat-dev",
+                            "osVersion": "15", "transport": "adb", "locked": false,
+                            "orientation": "portrait", "scaleFactor": 1.0, "hostId": "local"
+                        }] } })
+                        }
                         "control" => match params.get("action").and_then(Value::as_str) {
                             Some("status") => json!({
                                 "id": id,
@@ -155,6 +162,7 @@ async fn issue_6793_real_wiring_pause_does_not_deadlock_and_preserves_sidecar_tr
         deadline: tokio::time::Instant::now() + Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     // 1) Operator pauses an unpaused emulator: MUST NOT self-deadlock on `DeviceService::inner`

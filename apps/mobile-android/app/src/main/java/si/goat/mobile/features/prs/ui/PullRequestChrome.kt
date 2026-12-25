@@ -47,6 +47,7 @@ import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.GoatTabHeader
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Shared chrome for the pull request routes, drawn with lane A4's shared components: card headers on
@@ -72,11 +73,11 @@ data class PullRequestMenuItem(
 )
 
 /** The shared menu row for [item]; choosing it calls [onSelect] after the menu closes. */
-fun PullRequestMenuItem.toGoatMenuAction(onSelect: (PullRequestMenuItem) -> Unit): GoatMenuAction = GoatMenuAction(
+fun PullRequestMenuItem.toGoatMenuAction(copy: (String) -> String = { it }, onSelect: (PullRequestMenuItem) -> Unit): GoatMenuAction = GoatMenuAction(
     id = id,
-    title = title,
+    title = copy(title),
     onClick = { onSelect(this) },
-    subtitle = subtitle,
+    subtitle = subtitle?.let(copy),
     enabled = enabled,
     selected = checked == true,
     destructive = destructive,
@@ -92,6 +93,7 @@ fun PullRequestCardHeader(
     titleAlignedStart: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    val tr = appCopy()
     if (titleAlignedStart) {
         val colors = GoatTheme.colors
         Box(
@@ -121,7 +123,7 @@ fun PullRequestCardHeader(
                         .padding(start = if (onBack == null) 5.dp else 0.dp),
                 ) {
                     Text(
-                        text = title,
+                        text = tr.phrase(title),
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.foreground,
                         maxLines = 1,
@@ -130,7 +132,7 @@ fun PullRequestCardHeader(
                     )
                     if (subtitle != null) {
                         Text(
-                            text = subtitle,
+                            text = tr.phrase(subtitle),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                             maxLines = 1,
@@ -173,9 +175,10 @@ fun PullRequestSheetHeader(
     closeIsBack: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    val tr = appCopy()
     Column(modifier.fillMaxWidth()) {
         GoatSheetHeader(
-            title = title,
+            title = tr.phrase(title),
             onClose = onClose,
             closeContentDescription = stringResource(if (closeIsBack) R.string.action_back else R.string.action_close),
             trailing = { Row(verticalAlignment = Alignment.CenterVertically, content = actions) },
@@ -195,8 +198,9 @@ fun PullRequestSheetHeader(
 
 @Composable
 private fun PullRequestHeaderTitle(title: String, subtitle: String?, alignment: Alignment.Horizontal) {
+    val tr = appCopy()
     Column(horizontalAlignment = alignment) {
-        GoatHeaderTitle(text = title)
+        GoatHeaderTitle(text = tr.phrase(title))
         if (subtitle != null) {
             Text(
                 text = subtitle,
@@ -220,9 +224,10 @@ fun PullRequestCircleButton(
     selected: Boolean = false,
     destructive: Boolean = false,
 ) {
+    val tr = appCopy()
     GoatHeaderCircleButton(
         icon = icon,
-        contentDescription = contentDescription,
+        contentDescription = tr(contentDescription),
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
@@ -241,11 +246,12 @@ fun PullRequestMenuButton(
     icon: ImageVector = Icons.Rounded.MoreVert,
     title: String? = null,
 ) {
+    val tr = appCopy()
     if (items.isEmpty()) return
     GoatHeaderMenuButton(
         icon = icon,
-        contentDescription = contentDescription,
-        items = items.map { it.toGoatMenuAction(onSelect) },
+        contentDescription = tr(contentDescription),
+        items = items.map { it.toGoatMenuAction(tr::phrase, onSelect) },
         modifier = modifier,
         title = title,
     )
@@ -260,10 +266,11 @@ fun PullRequestMenu(
     onSelect: (PullRequestMenuItem) -> Unit,
     title: String? = null,
 ) {
+    val tr = appCopy()
     GoatMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        items = items.map { it.toGoatMenuAction(onSelect) },
+        items = items.map { it.toGoatMenuAction(tr::phrase, onSelect) },
         title = title,
     )
 }
@@ -277,13 +284,14 @@ fun PullRequestEmptyState(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
+    val tr = appCopy()
     Column(
         modifier.fillMaxWidth().padding(start = 32.dp, end = 32.dp, top = 72.dp, bottom = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            title,
+            tr(title),
             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
             color = GoatTheme.colors.foreground,
             textAlign = TextAlign.Center,
@@ -291,7 +299,7 @@ fun PullRequestEmptyState(
         )
         if (detail != null) {
             Text(
-                detail,
+                tr.phrase(detail),
                 style = MaterialTheme.typography.bodyLarge,
                 color = GoatTheme.colors.foregroundMuted,
                 textAlign = TextAlign.Center,
@@ -300,7 +308,7 @@ fun PullRequestEmptyState(
         }
         if (actionLabel != null && onAction != null) {
             TextButton(onClick = onAction) {
-                Text(actionLabel, style = MaterialTheme.typography.labelLarge, color = GoatTheme.colors.foreground)
+                Text(tr(actionLabel), style = MaterialTheme.typography.labelLarge, color = GoatTheme.colors.foreground)
             }
         }
     }
@@ -315,6 +323,7 @@ fun PullRequestCardGroup(modifier: Modifier = Modifier, content: @Composable Col
 /** Open, Draft, Merged or Closed pill with WCAG 2.2 AA (>= 4.5:1) PR state tokens. */
 @Composable
 fun PullRequestStatePill(state: PullRequestState, isDraft: Boolean, modifier: Modifier = Modifier) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val (label, tone) = when {
         state == PullRequestState.MERGED -> "Merged" to si.goat.mobile.features.prs.data.PullRequestStateTone.MERGED
@@ -324,7 +333,7 @@ fun PullRequestStatePill(state: PullRequestState, isDraft: Boolean, modifier: Mo
     }
     val badge = pullRequestStateBadgeColors(colors, tone)
     Text(
-        label,
+        tr.phrase(label),
         style = MaterialTheme.typography.labelMedium,
         color = badge.foreground,
         modifier = modifier

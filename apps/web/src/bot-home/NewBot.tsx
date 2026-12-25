@@ -13,6 +13,8 @@ import { readyPoolOwner, type HostStatus, type HostStatusEvent } from "../host/h
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { recordLastExecutionMachine } from "../lastExecutionMachine.ts";
 import { firstHealthyProviderSelection } from "../newThreadDraft.ts";
+import { modelLimited, type AccountView } from "../providers/accounts.ts";
+import { useDefaultAccounts } from "../providers/accountView.ts";
 import { RemoteProvidersScope } from "../providers/RemoteProvidersScope.tsx";
 import { V1BotFaceAt } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
@@ -21,6 +23,7 @@ import { useProviderEntries, useProvidersRefused } from "../providers/context.ts
 import { ModelChip, selectionToSend, startableSelection, type Selection } from "../providers/ModelChip.tsx";
 import { Chevron } from "../providers/ui.tsx";
 import { useWebT, webT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useWelcomeDefault } from "../onboarding/useWelcomeDefault.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { BotFacePicker } from "./BotFacePicker.tsx";
@@ -30,12 +33,12 @@ const FONT = '"Inter", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #111113)", MUTED = "var(--goat2-muted, #5E5E64)", BORDER = "var(--goat2-border, #ECECEE)";
 const input = { all: "unset", display: "block", width: "100%", color: INK, fontFamily: FONT, fontSize: 14, lineHeight: "20px" } as const;
 const label = { color: MUTED, fontFamily: FONT, fontSize: 12, fontWeight: 500, lineHeight: "16px" } as const;
-const box = { borderColor: BORDER, borderRadius: 8, borderStyle: "solid", borderWidth: 1, boxSizing: "border-box", paddingBlock: 10, paddingInline: 12 } as const;
+const box = { borderColor: BORDER, borderRadius: "calc(var(--radius-control) - 2px)", borderStyle: "solid", borderWidth: 1, boxSizing: "border-box", paddingBlock: 10, paddingInline: 12 } as const;
 const btn = (name: string, onClick: () => void): P.El => ({ role: "button", tabIndex: 0, "aria-label": name, onClick, onKeyDown: (e) => { if (!isImeComposingEvent(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onClick(); } } });
 
 function TextButton({ el, children, primary = false }: { el: P.El; children: ReactNode; primary?: boolean }) {
   return (
-    <div {...el} style={{ alignItems: "center", backgroundColor: primary ? INK : undefined, borderColor: primary ? INK : BORDER, borderRadius: 8, borderStyle: "solid", borderWidth: 1, boxSizing: "border-box", cursor: el["aria-disabled"] ? "default" : "pointer", opacity: el["aria-disabled"] ? 0.5 : 1, display: "flex", height: 36, paddingInline: 14 }}>
+    <div {...el} style={{ alignItems: "center", backgroundColor: primary ? INK : undefined, borderColor: primary ? INK : BORDER, borderRadius: "calc(var(--radius-control) - 2px)", borderStyle: "solid", borderWidth: 1, boxSizing: "border-box", cursor: el["aria-disabled"] ? "default" : "pointer", opacity: el["aria-disabled"] ? 0.5 : 1, display: "flex", height: 36, paddingInline: 14 }}>
       <span style={{ color: primary ? "var(--goat2-primary-ink, #FFFFFF)" : INK, fontFamily: FONT, fontSize: 14, fontWeight: primary ? 500 : 400, lineHeight: "18px" }}>{children}</span>
     </div>
   );
@@ -221,11 +224,11 @@ function NewBotDestination(props: NewBotProps & { draft: Draft }) {
 
 // client_settings_get reads only the connected host. Use the remote provider's marked
 // default, or its first model when the catalog does not mark one.
-function remoteBotDefault(entries: readonly ServerProviderEntry[] | null): Selection | null {
-  const first = firstHealthyProviderSelection(entries);
+function remoteBotDefault(entries: readonly ServerProviderEntry[] | null, view: AccountView): Selection | null {
+  const first = firstHealthyProviderSelection(entries, view);
   if (!first) return null;
   const provider = entries?.find(entry => entry.instanceId === first.instanceId);
-  const preferred = provider?.probe.models.find(model => model.isDefault);
+  const preferred = provider?.probe.models.find(model => model.isDefault && !modelLimited(provider, model.slug, 0));
   return preferred ? { ...first, model: preferred.slug } : first;
 }
 
@@ -250,7 +253,8 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
   };
   // Keep an explicit pick even if it disappears so submit explains why it cannot be used.
   const savedDefault = useWelcomeDefault(machine === null && !blocked);
-  const selection = pickedSelection ?? (machine ? remoteBotDefault(providerEntries) : savedDefault);
+  const accountView = useDefaultAccounts({ elsewhere: machine !== null, machine });
+  const selection = pickedSelection ?? (machine ? remoteBotDefault(providerEntries, accountView) : savedDefault);
   const modelName = selection
     ? providerEntries?.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model)?.name ?? selection.model
     : webT("welcome.defaults.chooseModel");
@@ -271,23 +275,23 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
       if (machine) onCreated(r.value.botId, machine, r.value.threadId);
       else onCreated(r.value.botId);
     } else {
-      setError(r.error?.message ?? t("newBot.createFailed"));
+      setError(r.error?.message ? localizeHostError(r.error.message) : t("newBot.createFailed"));
     }
   };
   return (
     <div style={{ position: "fixed", inset: 0, zIndex: 50 }} data-new-bot="" onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape") { if (document.querySelector("[data-model-chip-popup]")) return; dismissDialog(); } }}>
       <P.NewBotBackdrop root={{ "data-backdrop": "", onClick: (e) => { if (e.target === e.currentTarget) dismissDialog(); } }}>
-        <div role="dialog" aria-modal="true" aria-label={t("nav.newBot")} style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 16, boxShadow: "var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, maxHeight: "calc(100vh - 32px)", maxWidth: "calc(100vw - 32px)", overflow: "hidden", width: 640 }}>
+        <div role="dialog" aria-modal="true" aria-label={t("nav.newBot")} style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: "var(--radius-card)", boxShadow: "var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, maxHeight: "calc(100vh - 32px)", maxWidth: "calc(100vw - 32px)", overflow: "hidden", width: 640 }}>
           <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", paddingBottom: 4, paddingInline: 24, paddingTop: 20 }}>
             <div style={{ color: INK, fontFamily: FONT, fontSize: 16, fontWeight: 600, lineHeight: "20px" }}>{t("nav.newBot")}</div>
-            <div {...btn(t("settings.memory.prompt.close"), dismissDialog)} style={{ alignItems: "center", borderRadius: 8, cursor: "pointer", display: "flex", height: 28, justifyContent: "center", width: 28 }}>
+            <div {...btn(t("common.memoryPromptClose"), dismissDialog)} style={{ alignItems: "center", borderRadius: "calc(var(--radius-control) - 2px)", cursor: "pointer", display: "flex", height: 28, justifyContent: "center", width: 28 }}>
               <span aria-hidden="true" style={{ color: "var(--goat2-faint, #8A8A90)", fontFamily: FONT, fontSize: 18, lineHeight: "22px" }}>×</span>
             </div>
           </div>
           <div data-new-bot-body="" style={{ minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}>
             <div style={{ alignItems: "center", display: "flex", gap: 20, paddingBlock: 14, paddingInline: 24 }}>
-              <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", borderRadius: 16, display: "flex", flexShrink: 0, height: 84, justifyContent: "center", width: 84 }}>
-                <V1BotFaceAt shape={face.shape} color={face.color} imageUrl={face.imageUrl} imageCrop={face.imageCrop} main={false} size={64} place="header" state="idle" alwaysAnimate />
+              <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", borderRadius: "var(--radius-card)", display: "flex", flexShrink: 0, height: 84, justifyContent: "center", width: 84 }}>
+                <V1BotFaceAt shape={face.shape} color={face.color} imageUrl={face.imageUrl} imageCrop={face.imageCrop} main={false} size={64} place="header" state="idle" />
               </div>
               <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 6, minWidth: 0 }}>
                 <label htmlFor={ids + "name"} style={label}>{t("settings.skillsMcp.dialog.nameLabel")}</label>

@@ -1,0 +1,16 @@
+{
+  "providers.health.accountDeactivated": "프로바이더가 이 계정이나 구독을 종료했어요.",
+  "providers.health.appeal": "이의 제기",
+  "providers.health.atLimit": "한도 도달",
+  "providers.health.billingRefused": "결제 문제로 프로바이더가 요청을 거부했어요.",
+  "providers.health.creditsActive": "요금제 한도를 모두 써서 추가 크레딧을 쓰고 있어요.",
+  "providers.health.creditsProtected": "요금제 한도를 모두 썼어요. 허용하기 전에는 추가 크레딧을 쓰려고 이 계정을 고르지 않아요.",
+  "providers.health.duplicate": "{account}과(와) 같은 계정으로 로그인되어 있어요.",
+  "providers.health.modelLimit": "{model} 모델은 한도에 도달했어요. 다른 모델은 쓸 수 있어요.",
+  "providers.health.needsReauth": "프로바이더가 이 로그인을 더 이상 받지 않아요. 다시 로그인해 주세요.",
+  "providers.health.onCredits": "추가 크레딧",
+  "providers.health.orgDisabled": "프로바이더가 이 계정의 조직을 비활성화했어요.",
+  "providers.health.quotaExhausted": "이 계정의 한도를 모두 썼어요.",
+  "providers.health.rateLimited": "프로바이더가 이 계정의 요청을 제한하고 있어요.",
+  "providers.health.someModelsLimit": "일부 모델이 한도에 도달했어요. 다른 모델은 쓸 수 있어요."
+}

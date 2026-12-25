@@ -372,6 +372,7 @@ internal class LiveGoatCoreClientSurfaces :
     override suspend fun openMediaStream(environmentId: String, urlPath: String) = media.openMediaStream(environmentId, urlPath)
 
     // PullRequestCoreCalls
+    override fun mayMovePullRequest(fromEnvironmentId: String, toEnvironmentId: String) = pullRequests.mayMovePullRequest(fromEnvironmentId, toEnvironmentId)
     override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> = pullRequests.loadPullRequestEnvironments()
     override suspend fun listPullRequests(environmentId: String, input: PullRequestListInput): CoreValueResult<PullRequestListResult> = pullRequests.listPullRequests(environmentId, input)
     override suspend fun loadPullRequestListStats(environmentId: String, refs: List<PullRequestRef>): CoreValueResult<List<PullRequestDiffStat>> = pullRequests.loadPullRequestListStats(environmentId, refs)
@@ -409,6 +410,7 @@ internal class LiveGoatCoreClientSurfaces :
 
     // GoatRichContentHost
     override fun observeEnvironmentLink(environmentId: String) = richContent.observeEnvironmentLink(environmentId)
+    override fun observeConnection(environmentId: String) = richContent.observeConnection(environmentId)
     override suspend fun openArtifactCache(environmentId: String) = richContent.openArtifactCache(environmentId)
     override suspend fun listArtifacts(environmentId: String) = richContent.listArtifacts(environmentId)
     override suspend fun getArtifact(environmentId: String, artifactId: String) = richContent.getArtifact(environmentId, artifactId)
@@ -567,9 +569,8 @@ internal class LiveGoatCoreClientSurfaces :
             }
             return rustPendingDrafts
         }
+    override val launchedThreads get() = threadsAndFleet.launchedThreads
     override fun currentLaunchPageSources() = threadsAndFleet.currentLaunchPageSources()
-    override suspend fun loadLaunchChildrenPage(parentKey: String, limit: Int) =
-        threadsAndFleet.loadLaunchChildrenPage(parentKey, limit)
     override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = threadsAndFleet.loadThreadsIndexPage(request)
     override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = threadsAndFleet.markThreadsRead(threadIds, visitedAtEpochMs)
     override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = threadsAndFleet.acknowledgeThreadWoke(threadId, visitedAtEpochMs)

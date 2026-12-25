@@ -9,6 +9,7 @@
 import { memo, useEffect, useInsertionEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useWebT } from "../../i18n/index.ts";
+import { useWindowListener } from "../../hooks/useGlobalListener.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
   CheckIcon,
@@ -31,7 +32,7 @@ import { OpenMediaLink } from "../media/OpenMediaLink.tsx";
 import { downloadMedia, readMediaPng } from "../media/mediaContent.ts";
 import { isContextMenuOpen } from "../../contextMenuFallback.ts";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
-import { v1PortalRoot } from "../../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../../lib/base-ui/portalRoot.ts";
 import { sanitizeMediaUrl } from "../../timeline/assetUrl.ts";
 import { installTimelineThreadScope } from "../../timeline/hostItems.ts";
 import { useTimelineThreadId, useTimelineWorkspaceRoot } from "../../timeline/threadContext.ts";
@@ -185,56 +186,51 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     };
   }, [preview]);
 
-  useEffect(() => {
-    if (!preview || !item) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isImeComposingEvent(event) || isContextMenuOpen()) return;
-      if (event.key === "Escape") {
+  useWindowListener("keydown", (event) => {
+    if (!item || event.defaultPrevented || isImeComposingEvent(event) || isContextMenuOpen()) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      closeDialog();
+      return;
+    }
+    if (event.target instanceof HTMLVideoElement) return;
+    if (zoomableRef.current?.pan(event.key)) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (event.key === "ArrowLeft" && imageCount > 1) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      navigate(-1);
+    } else if (event.key === "ArrowRight" && imageCount > 1) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      navigate(1);
+    } else if (!event.ctrlKey && !event.metaKey && !event.altKey && item.type !== "video") {
+      if (event.key === "+" || event.key === "=") {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
-        closeDialog();
-        return;
+        zoomableRef.current?.zoomIn();
+      } else if (event.key === "-") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        zoomableRef.current?.zoomOut();
+      } else if (event.key === "0") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        zoomableRef.current?.resetZoom();
       }
-      if (event.target instanceof HTMLVideoElement) return;
-      if (zoomableRef.current?.pan(event.key)) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        return;
-      }
-      if (event.key === "ArrowLeft" && imageCount > 1) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        navigate(-1);
-      } else if (event.key === "ArrowRight" && imageCount > 1) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        navigate(1);
-      } else if (!event.ctrlKey && !event.metaKey && !event.altKey && item.type !== "video") {
-        if (event.key === "+" || event.key === "=") {
-          event.preventDefault();
-          event.stopPropagation();
-          event.stopImmediatePropagation();
-          zoomableRef.current?.zoomIn();
-        } else if (event.key === "-") {
-          event.preventDefault();
-          event.stopPropagation();
-          event.stopImmediatePropagation();
-          zoomableRef.current?.zoomOut();
-        } else if (event.key === "0") {
-          event.preventDefault();
-          event.stopPropagation();
-          event.stopImmediatePropagation();
-          zoomableRef.current?.resetZoom();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKey, { capture: true });
-    return () => window.removeEventListener("keydown", onKey, { capture: true });
-  }, [preview, item, imageCount]);
+    }
+  }, { capture: true, enabled: Boolean(preview && item) });
 
   const asset = item?.actionsSource?.asset;
   const assetState = useAssetUrlState(
@@ -473,7 +469,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         emptyAreaPressRef.current = false;
       }}
     >
-      <div className="flex max-h-[94vh] max-w-[96vw] sm:max-w-[92vw] flex-col overflow-hidden rounded-[14px] border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] text-foreground shadow-[var(--goat2-overlay-shadow-dialog)]">
+      <div className="flex max-h-[94vh] max-w-[96vw] sm:max-w-[92vw] flex-col overflow-hidden rounded-(--radius-menu) border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] text-foreground shadow-[var(--goat2-overlay-shadow-dialog)]">
         <div className="flex items-center justify-between gap-2 border-b border-[var(--goat2-overlay-divider)] px-3 py-2 sm:px-4 sm:py-2.5">
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="truncate text-sm font-medium text-foreground">

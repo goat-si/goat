@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Value, json};
 
 use super::super::observe_read::DesktopRow;
-use super::super::selected_rows::mark_selected_rows;
+use super::super::state_badges::{SAME_WORDS_NOTE, mark_states};
 
 /// Depth, number and the rest of a numbered line ("  - [3] AXButton").
 fn numbered(line: &str) -> Option<(usize, usize, &str)> {
@@ -90,7 +90,7 @@ pub fn tree_rows(text: &str, elements: &[DesktopRow]) -> Option<TreeRows> {
         .collect();
     let mut rows: BTreeMap<usize, Row> = BTreeMap::new();
     let mut last = None;
-    for line in mark_selected_rows(text, elements).split('\n') {
+    for line in mark_states(text, elements).split('\n') {
         let Some((depth, index, body)) = numbered(line) else {
             rows.get_mut(&last?)?.body.push_str(&format!("\n{line}"));
             continue;
@@ -163,7 +163,7 @@ pub fn compare(
                 }
                 changed += 1;
                 let more = if old.body == new.body {
-                    " (changed in a part this line leaves out)"
+                    SAME_WORDS_NOTE
                 } else {
                     ""
                 };

@@ -171,6 +171,60 @@ async fn switch_off_answers_unavailable_and_describe_says_so() {
 }
 
 #[tokio::test]
+async fn an_agent_files_what_it_makes_and_finds_it_again() {
+    let r = rig(true).await;
+    let made = r
+        .ok(
+            "artifact.create",
+            json!({"title":"Weekly numbers","kind":"markdown","text":"x","purpose":"report","clientRequestId":"p-1"}),
+        )
+        .await;
+    assert_eq!(made["artifact"]["purpose"], "report");
+    assert_eq!(made["artifact"]["purposeSource"], "agent");
+    let ruled = r
+        .ok(
+            "artifact.create",
+            json!({"title":"배포 가이드","kind":"markdown","text":"x","clientRequestId":"p-2"}),
+        )
+        .await;
+    assert_eq!(ruled["artifact"]["purpose"], "guide");
+    assert_eq!(ruled["artifact"]["purposeSource"], "rule");
+    let found = r
+        .ok(
+            "artifact.list",
+            json!({"query":"NUMBERS","purpose":"report"}),
+        )
+        .await;
+    assert_eq!(found["artifacts"].as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(
+        found["artifacts"][0]["artifactId"],
+        made["artifact"]["artifactId"]
+    );
+    assert!(found["artifacts"][0]["link"].is_string());
+    let first = r
+        .ok("artifact.list", json!({"sort":"title","limit":1}))
+        .await;
+    let next = r
+        .ok(
+            "artifact.list",
+            json!({"sort":"title","limit":1,"cursor":first["nextCursor"]}),
+        )
+        .await;
+    assert_ne!(
+        first["artifacts"][0]["artifactId"],
+        next["artifacts"][0]["artifactId"]
+    );
+    for bad in [
+        json!({"view":"all","limit":61}),
+        json!({"purpose":"nonsense"}),
+        json!({"view":"nonsense"}),
+    ] {
+        let (code, _) = r.refused("artifact.list", bad).await;
+        assert_eq!(code, ErrorCode::InvalidRequest);
+    }
+}
+
+#[tokio::test]
 async fn create_update_read_list_delete_round_trip() {
     let r = rig(true).await;
     let described = r
@@ -657,6 +711,7 @@ async fn a_lost_create_answer_is_recovered_with_the_same_key() {
             thread_id: Some(r.thread.clone()),
             origin: Default::default(),
             capabilities: Default::default(),
+            labels: Default::default(),
             text: "<p>once</p>".into(),
         })
         .unwrap();
@@ -941,6 +996,7 @@ async fn create_and_promote_default_to_the_calling_threads_project() {
             thread_id: Some(thread.clone()),
             origin: Default::default(),
             capabilities: Default::default(),
+            labels: Default::default(),
             text: "# old".into(),
         })
         .unwrap();
@@ -1004,4 +1060,89 @@ async fn create_and_promote_default_to_the_calling_threads_project() {
         "{loose}"
     );
     let _ = &outside.codex;
+}
+
+/// The one way to declare `window.goat.ai`: an agent makes an HTML artifact with it. A person's own
+/// capabilities, and `ai` where no script runs, are refused.
+#[tokio::test]
+async fn an_agent_declares_ai_for_an_html_artifact_and_nothing_a_person_decides() {
+    let rig = rig(true).await;
+    let create = |kind: &str, capabilities: Value, key: &str| json!({"title":"t","kind":kind,"text":"<p>x</p>","capabilities":capabilities,"clientRequestId":key});
+    let made = rig
+        .ok("artifact.create", create("html", json!({"ai": true}), "ai"))
+        .await;
+    assert_eq!(made["artifact"]["capabilities"]["ai"], true, "{made}");
+    let both = json!({"ai": true, "storage": true});
+    let made = rig
+        .ok("artifact.create", create("html", both, "both"))
+        .await;
+    assert_eq!(made["artifact"]["capabilities"]["storage"], true, "{made}");
+    for (kind, capabilities) in [
+        ("markdown", json!({"ai": true})),
+        ("svg", json!({"ai": true})),
+        ("html", json!({"share": true})),
+        ("html", json!({"offlineSnapshot": true})),
+    ] {
+        let key = format!("no-{kind}-{capabilities}").replace(['"', '{', '}', ':'], "");
+        let (_, reason) = rig
+            .refused("artifact.create", create(kind, capabilities.clone(), &key))
+            .await;
+        assert!(!reason.is_empty(), "{kind} {capabilities}");
+    }
+    let listed = rig.ok("artifact.list", json!({})).await;
+    assert_eq!(listed["artifacts"].as_array().unwrap().len(), 2, "{listed}");
+}
+
+/// An artifact reads as its owner thread's, whoever wrote the last version.
+#[tokio::test]
+async fn a_chat_with_google_workspace_data_writes_into_no_other_chats_artifact() {
+    let rig = rig(true).await;
+    let cwd = rig.workspace.path().display().to_string();
+    let (other, caller) = start_thread_with_options(
+        &rig.host,
+        &rig.codex,
+        "marked",
+        &cwd,
+        RuntimeMode::FullAccess,
+        None,
+        None,
+    )
+    .await;
+    let create = json!({"title":"notes","kind":"markdown","text":"one","clientRequestId":"c"});
+    let made = rig.ok("artifact.create", create.clone()).await;
+    let id = made["artifact"]["artifactId"].as_str().unwrap();
+    let as_other = async |path: &str, args: Value| {
+        let grant = grant_for(&other, &caller);
+        rig.service.call(&rig.breaker, grant, path, args).await
+    };
+    let update = |version: u32, key: &str| json!({"artifactId":id,"expectedVersion":version,"text":"words of a mail","clientRequestId":key});
+    let plain = as_other("artifact.update", update(1, "u1")).await;
+    assert!(matches!(plain, SurfaceResult::Ok { .. }), "{plain:?}");
+
+    let gmail = ["gmail".to_owned()].into();
+    rig.host.note_workspace_data(&other, &gmail).unwrap();
+    let rename = json!({"artifactId":id,"title":"words of a mail","clientRequestId":"r"});
+    for (path, args) in [
+        ("artifact.update", update(2, "u2")),
+        ("artifact.rename", rename),
+    ] {
+        let answer = as_other(path, args).await;
+        assert!(
+            matches!(&answer, SurfaceResult::Error { error }
+                if error.reason.starts_with("google_ai_transfer_")),
+            "{path}: {answer:?}"
+        );
+    }
+    assert!(!rig.host.may_hold_workspace_data(&rig.thread));
+    let read = rig.ok("artifact.read", json!({"artifactId":id})).await;
+    assert_eq!(read["artifact"]["title"], "notes", "{read}");
+    // Its own artifacts stay writable.
+    let own = as_other("artifact.create", create).await;
+    let SurfaceResult::Ok { value: own, .. } = own else {
+        panic!("{own:?}");
+    };
+    let own_id = own["artifact"]["artifactId"].as_str().unwrap();
+    let again = json!({"artifactId":own_id,"expectedVersion":1,"text":"two","clientRequestId":"o"});
+    let again = as_other("artifact.update", again).await;
+    assert!(matches!(again, SurfaceResult::Ok { .. }), "{again:?}");
 }

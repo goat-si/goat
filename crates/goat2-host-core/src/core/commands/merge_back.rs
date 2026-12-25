@@ -34,7 +34,6 @@ pub(super) fn box_merge_back_admission<'a>(
                             host: &owned_host,
                             key: &key,
                             answered: Some(answered),
-                            issue_write: false,
                             persist_unknown_on_drop: false,
                             unknown_on_drop: true,
                         };
@@ -141,7 +140,10 @@ pub(super) async fn handle_merge_back_pre_lock<'a>(
     // This path does not know the sender (commands/secret_intake.rs has its own way in).
     if matches!(
         frame,
-        Command::OpenSecretIntake { .. } | Command::AnswerSecretEnvelope { .. }
+        Command::OpenSecretIntake { .. }
+            | Command::AnswerSecretEnvelope { .. }
+            | Command::RemoteVault { .. }
+            | Command::MachineCheck { .. }
     ) {
         return Ok(Box::new(Err(command_error(
             Reason::NotAvailable,
@@ -616,7 +618,7 @@ pub(super) async fn merge_back(
                 ..Default::default()
             })
         }
-        Ok(Err(refusal)) if refusal.passing => {
+        Ok(Err(refusal)) if refusal.nothing_written() => {
             if receipt::release_admitting(&keys, admitting).await.is_err() {
                 return Err(unknown().into());
             }

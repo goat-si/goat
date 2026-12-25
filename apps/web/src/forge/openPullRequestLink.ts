@@ -7,9 +7,12 @@ import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import type { MouseEvent } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { useRightPanelStore } from "../rightPanelStore";
+import { canShowRightPanel } from "../rightPanel/panelHost";
+import { openPanelTab } from "../rightPanel/openPanelTab";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { usePanelThreadRef } from "../rightPanel/panelThreadContext";
 import { useOpenLink } from "../browser/useOpenLink";
 import { useForgeCapability } from "../forge/forgePort";
 import { timelineHostAtom } from "../timeline/hostItems";
@@ -52,12 +55,13 @@ export function useOpenChangeRequestLink(
   const openInApp = useClientSettings((settings) => settings.pullRequestLinksOpenInApp);
   const client = useOptionalHostClient() ?? appAtomRegistry.get(timelineHostAtom);
   const forgeEnabled = useForgeCapability(client);
+  const mountedPanelRef = usePanelThreadRef(threadRef);
 
   return (event, targetUrl, targetThreadRef, _targetEnvironmentId) => {
     if (!openInApp || !forgeEnabled || shouldOpenPullRequestExternally(event)) return false;
-    const resolvedThreadRef = targetThreadRef ?? threadRef;
-    const resolvedPanelRef = panelRef ?? resolvedThreadRef;
-    if (resolvedPanelRef === undefined) return false;
+    const resolvedPanelRef = panelRef ?? targetThreadRef ?? mountedPanelRef;
+    // Where the panel cannot be shown the link opens in the browser, as any other web link there.
+    if (resolvedPanelRef === undefined || !canShowRightPanel(resolvedPanelRef)) return false;
     const parsed = sourceControlClients.parseChangeRequestUrl(targetUrl)?.link;
     if (parsed === undefined) return false;
 
@@ -65,14 +69,16 @@ export function useOpenChangeRequestLink(
     const revealUrl = hasPullRequestAnchor(targetUrl) ? targetUrl : undefined;
     event.preventDefault();
     event.stopPropagation();
-    useRightPanelStore.getState().openPullRequest(resolvedPanelRef, {
-      projectId: "forge",
-      ...(host === undefined ? {} : { host }),
-      repository: parsed.repository,
-      number: parsed.number,
-      url: targetUrl,
-      ...(revealUrl === undefined ? {} : { revealUrl }),
-    });
+    openPanelTab(resolvedPanelRef, (store) =>
+      store.openPullRequest(resolvedPanelRef, {
+        projectId: "forge",
+        ...(host === undefined ? {} : { host }),
+        repository: parsed.repository,
+        number: parsed.number,
+        url: targetUrl,
+        ...(revealUrl === undefined ? {} : { revealUrl }),
+      }),
+    );
     return true;
   };
 }
@@ -99,7 +105,7 @@ export function useOpenPrLink(threadRef?: ScopedThreadRef) {
         stackedThreadToast({
           type: "error",
           title: t("pullRequestPanel.openLinkFailedTitle"),
-          description: error instanceof Error ? error.message : t("pullRequestPanel.genericError"),
+          description: error instanceof Error ? localizeHostError(error.message) : t("pullRequestPanel.genericError"),
         }),
       );
     });

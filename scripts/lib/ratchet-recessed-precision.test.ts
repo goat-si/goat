@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  RECESSED_PRECISION_PAPER_ALLOWLIST,
   RECESSED_PRECISION_RATCHET_ID,
   analyzeRecessedPrecisionFile,
   isPositiveOptInGlassPrelude,
@@ -25,11 +26,11 @@ test("recessed-precision discovery includes production CSS, lifted TSX, and pape
   assert.ok(discovered.has("apps/web/src/timeline/rowVisibility.css"), "rowVisibility.css must be scanned");
   assert.ok(discovered.has("apps/web/src/components/ui/button.tsx"), "lifted ui/button.tsx must be scanned");
   assert.ok(discovered.has("apps/web/src/components/settings/KeybindingsSettings.tsx"), "lifted KeybindingsSettings.tsx must be scanned");
-  assert.ok(discovered.has("apps/web/src/components/solar/index.tsx"), "lifted solar/index.tsx must be scanned");
+  assert.ok(discovered.has("apps/web/src/lib/solar/index.tsx"), "lifted solar/index.tsx must be scanned");
   assert.ok(discovered.has("apps/web/src/paper/parts/2R-1.tsx"), "runtime paper/parts/2R-1.tsx must be scanned");
 
   assert.equal(isRecessedPrecisionWebSource("apps/web/src/__tests__/recessedPrecisionGate.test.ts"), false);
-  assert.equal(isRecessedPrecisionWebSource("apps/web/src/components/solar/solar.generated.ts"), false);
+  assert.equal(isRecessedPrecisionWebSource("apps/web/src/lib/solar/solar.generated.ts"), false);
   assert.equal(isRecessedPrecisionWebSource("apps/web/src/types.d.ts"), false);
 });
 
@@ -100,6 +101,13 @@ test("recessed-precision ratchet rejects negated, false, comma-mixed, and :is/:w
   assert.equal(analyzeRecessedPrecisionFile("apps/web/src/other.css", otherCss).length, 1);
 });
 
+test("recessed-precision ratchet reads the text size of the rail and the bot rows, which have no allowance", () => {
+  const rail = "apps/web/src/paper/parts/2R-1.tsx";
+  assert.equal(RECESSED_PRECISION_PAPER_ALLOWLIST[rail], undefined);
+  assert.equal(analyzeRecessedPrecisionFile(rail, "const count = { fontSize: '8.5px', fontWeight: 500 };").length, 1);
+  assert.equal(analyzeRecessedPrecisionFile(rail, NodeFS.readFileSync(NodePath.join(repoRoot, rail), "utf8")).length, 0);
+});
+
 test("recessed-precision ratchet flags INV-07 <12px numeric, string, Tailwind, and embedded CSS literals while allowing fontSize: 0", () => {
   const tsx = [
     "const hidden = { fontSize: 0 };",
@@ -158,7 +166,7 @@ test("recessed-precision TS prefilter still flags comment-split tokens and keeps
     ["apps/web/src/a/A.tsx", "const a = { fontSize: '10px' };"],
     ["apps/web/src/a/A.tsx", "const a = { fontSize /* x */ : '10px' };"],
     ["apps/web/src/a/A.tsx", "const a = `.x { font-size: 9px }`;"],
-    ["apps/web/src/components/solar/index.tsx", 'import * as solar from "./solar.generated";\nexport const g = solar.ghost;'],
+    ["apps/web/src/lib/solar/index.tsx", 'import * as solar from "./solar.generated";\nexport const g = solar.ghost;'],
     ["apps/web/src/components/ui/button.tsx", 'const c = "will-change-transform";'],
     ["apps/web/src/components/ui/input.tsx", 'const c = "transition-shadow";'],
     ["apps/web/src/components/ui/input.tsx", 'const c = "transition-[box-shadow]";'],
@@ -195,7 +203,7 @@ test("recessed-precision ratchet flags INV-09 forbidden solar.* bindings (dot an
     "export const c = solar.stars;",
     "export const ok = solar.folder;",
   ].join("\n");
-  for (const file of ["apps/web/src/components/solar/index.tsx", "apps/web/src/components/solar/nodes.ts"]) {
+  for (const file of ["apps/web/src/lib/solar/index.tsx", "apps/web/src/lib/solar/nodes.ts"]) {
     const findings = analyzeRecessedPrecisionFile(file, source);
     assert.deepEqual(
       findings.map((f) => f.line),

@@ -121,7 +121,7 @@ public struct SettingsAppearancePage: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label + " appearance")
+        .accessibilityLabel(Self.spokenMode(label, effectiveLocale))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -138,8 +138,8 @@ public struct SettingsAppearancePage: View {
                     }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(option.label + " theme")
-            .accessibilityHint("Sets both light and dark appearances")
+            .accessibilityLabel(Self.spokenTheme(option.label, nil, effectiveLocale))
+            .accessibilityHint(GoatL10n.sourceText("Sets both light and dark appearances", locale: effectiveLocale))
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
@@ -207,9 +207,26 @@ public struct SettingsAppearancePage: View {
             .frame(width: 66, height: 66)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label + (appearance == .light ? " light theme" : " dark theme"))
-        .accessibilityHint(appearance == .light ? "Sets the light appearance only" : "Sets the dark appearance only")
+        .accessibilityLabel(Self.spokenTheme(label, appearance, effectiveLocale))
+        .accessibilityHint(
+            appearance == .light
+                ? GoatL10n.sourceText("Sets the light appearance only", locale: effectiveLocale)
+                : GoatL10n.sourceText("Sets the dark appearance only", locale: effectiveLocale)
+        )
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    nonisolated static func spokenMode(_ name: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText("\(name) appearance", locale: locale)
+    }
+
+    /// Without an appearance the card sets the theme for both.
+    nonisolated static func spokenTheme(_ name: String, _ appearance: SettingsThemeAppearance?, _ locale: Locale) -> String {
+        switch appearance {
+        case .light: GoatL10n.sourceText("\(name) light theme", locale: locale)
+        case .dark: GoatL10n.sourceText("\(name) dark theme", locale: locale)
+        case nil: GoatL10n.sourceText("\(name) theme", locale: locale)
+        }
     }
 
     private func optionLabel(_ id: GoatThemePaletteID) -> String {

@@ -50,7 +50,7 @@ export interface ShowBranchDeletedUndoToastInput {
 }
 
 /** Shows a toast with an Undo action that recreates the deleted branch at `deletedSha`. */
-export function showBranchDeletedUndoToast({
+function showBranchDeletedUndoToast({
   cwd,
   branch,
   deletedSha,
@@ -335,7 +335,7 @@ export function BranchPickerDeletableItem({
               stopEvent(event);
               dismissUnmergedConfirm();
             }}
-            className="cursor-pointer rounded px-1 py-0.5 font-medium text-foreground hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+            className="cursor-pointer rounded-sm px-1 py-0.5 font-medium text-foreground hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
           >
             {t("branchDelete.cancel")}
           </button>
@@ -350,7 +350,7 @@ export function BranchPickerDeletableItem({
               stopEvent(event);
               executeDelete(true);
             }}
-            className="cursor-pointer rounded px-1 py-0.5 font-medium text-destructive hover:bg-destructive/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+            className="cursor-pointer rounded-sm px-1 py-0.5 font-medium text-destructive hover:bg-destructive/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
           >
             {t("branchDelete.forceDelete")}
           </button>
@@ -378,7 +378,7 @@ export function BranchPickerDeletableItem({
         <div className="flex w-full min-w-0 items-center justify-between gap-2">
           <MiddleTruncate value={itemValue} className="flex-1" />
           {badge ? (
-            <span className="shrink-0 text-xs text-muted-foreground/60 dark:text-muted-foreground/75">
+            <span className="shrink-0 text-xs text-secondary-label">
               {badge}
             </span>
           ) : null}
@@ -411,7 +411,7 @@ export function BranchPickerDeletableItem({
             });
           }}
           className={cn(
-            "inline-flex size-5 cursor-pointer items-center justify-center rounded text-muted-foreground transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
+            "inline-flex size-5 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
             menuOpen
               ? "opacity-100 bg-accent text-foreground"
               : "opacity-0 group-hover/branch-row:opacity-100 group-focus-within/branch-row:opacity-100",

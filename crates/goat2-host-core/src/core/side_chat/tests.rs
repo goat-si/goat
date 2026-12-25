@@ -144,18 +144,18 @@ fn create_parent(store: &LaneAStore, parent: &ThreadId) {
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
 }
 
 fn answer(parent: &ThreadId, id: &str, text: &str) -> LogEvent {
-    LogEvent::ItemCompleted(Box::new(ItemCompleted {
-        run_id: RunId::new("run"),
-        item: assistant_item(parent, &ItemId::new(id), "turn", text),
-        engine_locator: None,
-        blob: None,
-    }))
+    LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+        RunId::new("run"),
+        assistant_item(parent, &ItemId::new(id), "turn", text),
+        None,
+    )))
 }
 
 #[test]

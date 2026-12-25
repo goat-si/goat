@@ -24,10 +24,12 @@ use goat2_contracts::{
     CONNECTORS_OAUTH_LOGIN_PATH, CONNECTORS_OAUTH_REVOKE_PATH, CONNECTORS_RESTART_PATH,
     CONNECTORS_SNAPSHOT_PATH, CONNECTORS_STANDING_GRANT_REVOKE_PATH, CONNECTORS_UNINSTALL_PATH,
     CONNECTORS_UPDATE_PATH, CONNECTORS_VAULT_SECRET_PATH, ConnectorAccountRef,
-    ConnectorApprovalDecisionRequest, ConnectorOnboardingState, ConnectorPlacement,
-    ForgeAuthStatus, ForgeGithubAppState, is_valid_connector_account_id, is_valid_connector_id,
+    ConnectorApprovalDecisionRequest, ConnectorOnboardingState, ConnectorPlacement, ConnectorTier,
+    is_valid_connector_account_id, is_valid_connector_id,
 };
 use goat2_host_ports::connectors::ConnectorService;
+use goat2_host_ports::connectors::catalog::{find_catalog_entry, reserves_server_name};
+use goat2_host_ports::connectors::declarative::TemplateConfig;
 use goat2_host_ports::connectors::provenance::ApprovalActor;
 use goat2_host_ports::connectors::registry::RegistryError;
 use serde::Deserialize;
@@ -41,8 +43,17 @@ use crate::api::WsHost;
 use crate::http_guard::HttpGuard;
 use crate::peer_http_proxy::{PeerHttpRequest, proxy_peer_http, valid_machine_id};
 
+#[path = "connectors_import_http.rs"]
+mod import;
+#[cfg(test)]
+#[path = "connectors_import_http_tests.rs"]
+mod import_tests;
 #[path = "connectors_oauth_http.rs"]
 mod oauth;
+#[path = "google_ai_transfer_http.rs"]
+pub(crate) mod transfer;
+
+pub use import::{CONNECTORS_IMPORT_PATH, CONNECTORS_TEMPLATES_PATH};
 
 pub const PEER_CONNECTORS_SNAPSHOT_PATH: &str = "/peer/connectors/snapshot";
 pub const CONNECTORS_BOTS_PATH: &str = "/api/connectors/bots";
@@ -93,6 +104,14 @@ pub fn router(
             post(post_install).options(preflight_post),
         )
         .route(
+            CONNECTORS_IMPORT_PATH,
+            post(import::post_import).options(preflight_post),
+        )
+        .route(
+            CONNECTORS_TEMPLATES_PATH,
+            get(import::get_templates).options(preflight_get),
+        )
+        .route(
             CONNECTORS_UPDATE_PATH,
             post(post_update).options(preflight_post),
         )
@@ -132,6 +151,14 @@ pub fn router(
         .route(
             CONNECTORS_BOT_SCOPE_PATH,
             post(post_bot_scope).options(preflight_post),
+        )
+        .route(
+            goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_PATH,
+            post(transfer::post_consent).options(preflight_post),
+        )
+        .route(
+            goat2_contracts::GOOGLE_AI_TRANSFER_PAID_KEY_PATH,
+            post(transfer::post_paid_key).options(preflight_post),
         )
         .with_state(state)
 }
@@ -180,6 +207,14 @@ pub fn phone_router_with_bound_port(
             post(post_revoke_bot_read_only_allow),
         )
         .route(CONNECTORS_VAULT_SECRET_PATH, post(post_vault_secret))
+        .route(
+            goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_PATH,
+            post(transfer::post_consent),
+        )
+        .route(
+            goat2_contracts::GOOGLE_AI_TRANSFER_PAID_KEY_PATH,
+            post(transfer::post_paid_key),
+        )
         .route(
             CONNECTORS_OAUTH_LOGIN_PATH,
             post(oauth::post_phone_oauth_login),
@@ -339,39 +374,18 @@ fn reject_remote_mutation(
     Ok(())
 }
 
-async fn resolve_builtin_github_connected(
-    forge: Option<&goat2_host_ports::forge::host::ForgeHost>,
-) -> bool {
-    let Some(forge) = forge else {
-        return false;
-    };
-    if let Some(app) = forge.github_app()
-        && app
-            .status()
-            .hosts
-            .iter()
-            .any(|h| h.state == ForgeGithubAppState::SignedIn)
-    {
-        return true;
-    }
-    if !forge.serves_forge() {
-        return false;
-    }
-    match tokio::time::timeout(Duration::from_millis(1500), forge.forge_providers(None)).await {
-        Ok(Ok(providers)) => providers.iter().any(|p| {
-            p.kind.eq_ignore_ascii_case("github")
-                && (p.auth.status == ForgeAuthStatus::Authenticated
-                    || p.publish_auth
-                        .as_ref()
-                        .is_some_and(|a| a.status == ForgeAuthStatus::Authenticated))
-        }),
-        _ => false,
-    }
-}
-
+/// For another host. It asks on its own behalf, so no client capability comes with it.
 async fn get_local_snapshot_only(
     State(s): State<ConnectorsHttpState>,
     headers: HeaderMap,
+) -> Response {
+    local_snapshot(s, headers, None).await
+}
+
+async fn local_snapshot(
+    s: ConnectorsHttpState,
+    headers: HeaderMap,
+    query: Option<&str>,
 ) -> Response {
     let svc = match service_or_503(&s, &headers) {
         Ok(v) => v,
@@ -382,15 +396,23 @@ async fn get_local_snapshot_only(
         .this_machine()
         .map(|m| m.node_id)
         .unwrap_or_else(|| "local".to_owned());
-    let mut channels = s.host.connector_channel_summaries();
-    let github_connected = resolve_builtin_github_connected(s.host.forge().as_deref()).await;
-    if !channels.iter().any(|c| c.platform == "github") {
-        channels.insert(
-            0,
-            goat2_host_ports::connectors::catalog::builtin_github_summary(github_connected),
-        );
-    }
+    let channels = s.host.connector_channel_summaries();
     let mut snap = svc.snapshot(machine_id, true, Some(channels));
+    let states = s.host.google_ai_transfer_states();
+    snap.google_ai_transfer = states.default;
+    snap.google_ai_transfer_per_bot = (!states.per_bot.is_empty()).then_some(states.per_bot);
+    snap.google_ai_transfer_per_provider =
+        (!states.per_provider.is_empty()).then_some(states.per_provider);
+    snap.google_disconnect_purge_supported =
+        crate::google_disconnect_http::purge_supported(&*s.host, query);
+    if let Some(oauth) = s.host.mcp_oauth_api() {
+        snap.needs_reauth_or_disconnect_purge = snap
+            .connectors
+            .iter()
+            .filter(|connector| oauth.needs_reauth_or_disconnect(&connector.id))
+            .map(|connector| connector.id.clone())
+            .collect();
+    }
     if let Some(api) = s.host.mcp_oauth_api() {
         snap.own_client_ids = snap
             .catalog
@@ -677,7 +699,7 @@ async fn get_snapshot(
             };
         }
     }
-    get_local_snapshot_only(State(s), headers).await
+    local_snapshot(s, headers, query.as_deref()).await
 }
 
 #[derive(Deserialize)]
@@ -686,6 +708,9 @@ struct InstallRequest {
     preset_id: String,
     #[serde(default)]
     machine_id: Option<String>,
+    /// What a declarative connector needs from the person: an address for a template, a tenant for Microsoft 365.
+    #[serde(default)]
+    config: Option<TemplateConfig>,
 }
 
 async fn post_install(
@@ -720,10 +745,55 @@ async fn post_install(
             ),
         );
     }
+    let taken = import::configured_servers(&s);
+    if find_catalog_entry(&req.preset_id).is_some_and(|e| e.tier == ConnectorTier::Tier2Declarative)
+    {
+        if req
+            .machine_id
+            .as_deref()
+            .is_some_and(|m| !m.trim().is_empty())
+        {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({
+                        "code": "machine_not_supported",
+                        "message": "This connector runs on the machine it is installed on. Install it from that machine.",
+                    }),
+                ),
+            );
+        }
+        let config = req.config.unwrap_or_default();
+        let response = match svc.install_builtin(&req.preset_id, &config, &taken) {
+            Ok(record) => import::register(&s, &svc, record).await,
+            Err(refusal) => import::refusal_response(&refusal),
+        };
+        return finish(&s, &headers, response);
+    }
+    // A server the person configured before GOAT had a connector of this name is not replaced.
+    if taken.contains(&req.preset_id)
+        && !reserves_server_name(&req.preset_id)
+        && svc.registry.get(&req.preset_id).is_none()
+    {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::CONFLICT,
+                json!({
+                    "code": "name_in_use",
+                    "message": format!("An MCP server named '{}' is configured. Rename or remove it first.", req.preset_id),
+                }),
+            ),
+        );
+    }
     let placement = match req.machine_id {
         Some(m) if !m.trim().is_empty() => ConnectorPlacement::MachineBound { machine_id: m },
         _ => ConnectorPlacement::RemoteUrl,
     };
+    let before = svc.registry.get(&req.preset_id);
     match svc.install_from_catalog_human(&req.preset_id, placement) {
         Ok(rec) => {
             // P1-5: Register the MCP server in host `settings.mcp_servers` synchronously; if
@@ -741,16 +811,17 @@ async fn post_install(
                     })
                     .await
                 {
-                    if let Err(rm_err) = svc.registry.remove(&rec.id) {
+                    let undone = match before {
+                        Some(before) => svc.registry.upsert(before).map(drop),
+                        None => svc.registry.remove(&rec.id).map(drop),
+                    };
+                    if let Err(rm_err) = undone {
                         tracing::error!(connector = %rec.id, %rm_err, "failed to roll back connector install after MCP upsert failure");
                     }
                     return finish(
                         &s,
                         &headers,
-                        json_response(
-                            StatusCode::BAD_REQUEST,
-                            json!({ "code": "mcp_upsert_failed", "message": err.message }),
-                        ),
+                        transfer::save_failure(&err, "mcp_upsert_failed"),
                     );
                 }
             }
@@ -1003,10 +1074,7 @@ async fn post_update(
             return finish(
                 &s,
                 &headers,
-                json_response(
-                    StatusCode::BAD_REQUEST,
-                    json!({ "code": "mcp_sync_failed", "message": err.message }),
-                ),
+                transfer::save_failure(&err, "mcp_sync_failed"),
             );
         }
     }
@@ -1067,6 +1135,25 @@ async fn post_uninstall(
             ),
         );
     }
+    // A record that cannot be read may have been a declarative one, so its secrets and package go too.
+    let declarative = svc.registry.is_corrupt(&req.connector_id)
+        || svc
+            .registry
+            .get(&req.connector_id)
+            .is_some_and(|rec| rec.tier == ConnectorTier::Tier2Declarative);
+    if declarative
+        && let Some(api) = s.host.mcp_oauth_api()
+        && let Err(code) = api.remove_connector_install_secrets(&req.connector_id)
+    {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::CONFLICT,
+                json!({ "code": "secret_remove_failed", "message": code.message() }),
+            ),
+        );
+    }
     // P1-5: Clean up MCP server settings, proxy slots, and registry together.
     let rid = format!("conn-uninstall-{}", uuid::Uuid::new_v4().simple());
     if let Err(err) = s
@@ -1091,12 +1178,31 @@ async fn post_uninstall(
     }
     svc.proxy_pool.evict_connector(&req.connector_id);
     svc.health.reset(&req.connector_id);
-    match svc.registry.remove(&req.connector_id) {
-        Ok(removed) => finish(
-            &s,
-            &headers,
-            json_response(StatusCode::OK, json!({ "removed": removed })),
-        ),
+    let preset = svc
+        .registry
+        .get(&req.connector_id)
+        .and_then(|record| record.catalog_preset_id);
+    let google = preset.unwrap_or_else(|| req.connector_id.clone());
+    let removed = if declarative {
+        svc.remove_declarative(&req.connector_id)
+    } else {
+        svc.registry.remove(&req.connector_id)
+    };
+    match removed {
+        Ok(removed) => {
+            let mut answer = json!({ "removed": removed });
+            if goat2_contracts::google_workspace_connector(&google).is_some() {
+                // Only the confirmed disconnect deletes conversation data (google_disconnect_http).
+                answer["purged"] = json!(false);
+                answer["remainingDataPendingPurge"] = json!(
+                    svc.google_purges
+                        .unpurged()
+                        .iter()
+                        .any(|pending| pending.connector_id == google)
+                );
+            }
+            finish(&s, &headers, json_response(StatusCode::OK, answer))
+        }
         Err(err) => finish(
             &s,
             &headers,
@@ -1387,19 +1493,11 @@ async fn post_decide_approval(
                                 if let Err(persist_err) = svc.registry.upsert(rec) {
                                     tracing::error!(connector = %connector_id, %persist_err, "failed persisting disabled fallback state after MCP upsert failure");
                                 }
-                                return finish(
-                                    &s,
-                                    &headers,
-                                    json_response(
-                                        StatusCode::BAD_REQUEST,
-                                        json!({
-                                            "code": "mcp_upsert_failed",
-                                            "message": err.message,
-                                            "decided": true,
-                                            "approved": false
-                                        }),
-                                    ),
-                                );
+                                let (status, mut body) =
+                                    transfer::save_failure_body(&err, "mcp_upsert_failed");
+                                body["decided"] = json!(true);
+                                body["approved"] = json!(false);
+                                return finish(&s, &headers, json_response(status, body));
                             }
                         }
                     }
@@ -1611,7 +1709,22 @@ async fn post_vault_secret(
             ),
         );
     }
-    let key = format!("connector-vault-{}-{}", req.connector_id, req.slot_name);
+    let key = match s.host.connectors_service() {
+        Some(svc) => match svc.vault_key(&req.connector_id, &req.slot_name) {
+            Ok(key) => key,
+            Err(e) => {
+                return finish(
+                    &s,
+                    &headers,
+                    json_response(
+                        StatusCode::BAD_REQUEST,
+                        json!({ "code": e.code(), "message": e.to_string() }),
+                    ),
+                );
+            }
+        },
+        None => format!("connector-vault-{}-{}", req.connector_id, req.slot_name),
+    };
     // P1-11: Seal BYO client secrets and connector vault secrets under the OS keychain / master
     // key via McpOAuthApi (AES-256-GCM, fail-closed if store locked), never plaintext file store.
     if let Some(api) = s.host.mcp_oauth_api() {
@@ -1664,6 +1777,14 @@ async fn post_vault_secret(
         let mut live = s.live_secrets.lock().unwrap_or_else(|e| e.into_inner());
         live.insert(key, group);
     }
+    let declarative = s
+        .host
+        .connectors_service()
+        .and_then(|svc| svc.registry.get(&req.connector_id))
+        .is_some_and(|rec| rec.tier == ConnectorTier::Tier2Declarative);
+    if declarative {
+        import::verify(&s, &req.connector_id).await;
+    }
     // Strictly write-only: never echo `req.value` back.
     finish(
         &s,
@@ -1683,19 +1804,26 @@ mod tests {
     use goat2_host_ports::connectors::provenance::{TurnProvenance, TurnProvenanceSource};
     use std::collections::HashSet;
 
-    struct FakeConnectorsHost {
-        svc: Arc<ConnectorService>,
-        store: Arc<dyn goat2_host_store::ThreadStore>,
-        bots: std::sync::Mutex<Vec<goat2_contracts::BotProfile>>,
-        upserted_mcp: std::sync::Mutex<Vec<(String, bool)>>,
-        patched_mcp: std::sync::Mutex<Vec<(String, Option<bool>)>>,
-        removed_mcp: std::sync::Mutex<Vec<String>>,
+    pub(super) struct FakeConnectorsHost {
+        pub(super) svc: Arc<ConnectorService>,
+        pub(super) store: Arc<dyn goat2_host_store::ThreadStore>,
+        pub(super) bots: std::sync::Mutex<Vec<goat2_contracts::BotProfile>>,
+        pub(super) upserted_mcp: std::sync::Mutex<Vec<(String, bool)>>,
+        pub(super) patched_mcp: std::sync::Mutex<Vec<(String, Option<bool>)>>,
+        pub(super) removed_mcp: std::sync::Mutex<Vec<String>>,
+        pub(super) settings: goat2_contracts::HostSettings,
+        pub(super) oauth: Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>>,
+        /// The settings cannot be saved.
+        pub(super) refuses_servers: bool,
     }
 
     #[async_trait::async_trait]
     impl WsHost for FakeConnectorsHost {
         fn connectors_service(&self) -> Option<Arc<ConnectorService>> {
             Some(self.svc.clone())
+        }
+        fn mcp_oauth_api(&self) -> Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>> {
+            self.oauth.clone()
         }
         fn ui_token(&self) -> String {
             "tok-secret".to_owned()
@@ -1741,6 +1869,15 @@ mod tests {
             frame: goat2_contracts::ClientFrame,
         ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
             match frame {
+                goat2_contracts::ClientFrame::UpsertMcpServer { .. } if self.refuses_servers => {
+                    Err(goat2_contracts::CommandError {
+                        code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+                        reason: "settings_not_saved".into(),
+                        message: "Settings could not be saved.".into(),
+                        retryable: true,
+                        details: None,
+                    })
+                }
                 goat2_contracts::ClientFrame::UpsertMcpServer { name, server, .. } => {
                     let enabled = match server {
                         goat2_contracts::McpServerInput::Http { enabled, .. }
@@ -1796,7 +1933,7 @@ mod tests {
             tokio::sync::watch::channel(Vec::new()).1
         }
         fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
-            tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
+            tokio::sync::watch::channel(self.settings.clone()).1
         }
         fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
             tokio::sync::watch::channel(0).1
@@ -1806,7 +1943,7 @@ mod tests {
         }
     }
 
-    async fn serve(app: Router) -> String {
+    pub(super) async fn serve(app: Router) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -1828,6 +1965,119 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("nosniff")
         );
+    }
+
+    /// The fake host keeps the trait's default answer (503), so 503 means the command was reached.
+    #[tokio::test]
+    async fn ai_transfer_commands_need_the_ui_token_and_are_not_peer_routes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (lane_store, _) =
+            goat2_host_store::LaneAStore::open_unsynced(dir.path()).expect("store");
+        let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost {
+            svc: ConnectorService::open(dir.path()).expect("open connector service"),
+            store: Arc::new(lane_store),
+            bots: std::sync::Mutex::new(Vec::new()),
+            upserted_mcp: std::sync::Mutex::new(Vec::new()),
+            patched_mcp: std::sync::Mutex::new(Vec::new()),
+            removed_mcp: std::sync::Mutex::new(Vec::new()),
+            settings: Default::default(),
+            oauth: None,
+            refuses_servers: false,
+        });
+        let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));
+        let data_dir = dir.path().to_path_buf();
+        let ui = serve(router(
+            host.clone(),
+            data_dir.clone(),
+            "tok-secret".to_owned(),
+            guard,
+        ))
+        .await;
+        let phone = serve(phone_router(host.clone(), data_dir.clone())).await;
+        let peer = serve(peer_snapshot_router(host, data_dir)).await;
+        let client = reqwest::Client::new();
+        for (path, body) in [
+            (
+                goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_PATH,
+                json!({"connectorId":"gmail","fingerprint":"f","consented":true}),
+            ),
+            (
+                goat2_contracts::GOOGLE_AI_TRANSFER_PAID_KEY_PATH,
+                json!({"providerInstanceId":"antigravity","fingerprint":"f","attested":true}),
+            ),
+        ] {
+            let post = |base: &str, query: &str, token: Option<&str>| {
+                let mut request = client.post(format!("{base}{path}{query}")).json(&body);
+                if let Some(token) = token {
+                    request = request.bearer_auth(token);
+                }
+                async move { request.send().await.unwrap() }
+            };
+            assert_eq!(post(&ui, "", None).await.status(), 401, "{path}");
+            assert_eq!(post(&ui, "", Some("wrong")).await.status(), 401, "{path}");
+            let reached = post(&ui, "", Some("tok-secret")).await;
+            assert_eq!(reached.status(), 503, "{path}");
+            assert_no_store(&reached);
+            let remote = post(
+                &ui,
+                "?machine=11111111-1111-4111-8111-111111111111",
+                Some("tok-secret"),
+            );
+            assert_eq!(remote.await.status(), 403, "{path}");
+            // The owner-phone check wraps this router where it is mounted (ws/phone.rs).
+            assert_eq!(post(&phone, "", None).await.status(), 503, "{path}");
+            assert_eq!(post(&peer, "", None).await.status(), 404, "{path}");
+        }
+    }
+
+    /// The peer request does not say which model gets the answer.
+    #[tokio::test]
+    async fn another_machine_cannot_call_a_google_workspace_connector() {
+        use crate::peer_mcp_proxy::{AuthenticatedPeerNode, peer_router};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (lane_store, _) =
+            goat2_host_store::LaneAStore::open_unsynced(dir.path()).expect("store");
+        let svc = ConnectorService::open(dir.path()).expect("open connector service");
+        for preset in ["gmail", "google-drive", "notion"] {
+            let mut rec = svc
+                .install_from_catalog_human(preset, ConnectorPlacement::RemoteUrl)
+                .unwrap();
+            // A connector whose own name says nothing.
+            rec.id = format!("work-{}", preset.len());
+            svc.registry.upsert(rec).unwrap();
+        }
+        let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost {
+            svc,
+            store: Arc::new(lane_store),
+            bots: std::sync::Mutex::new(Vec::new()),
+            upserted_mcp: std::sync::Mutex::new(Vec::new()),
+            patched_mcp: std::sync::Mutex::new(Vec::new()),
+            removed_mcp: std::sync::Mutex::new(Vec::new()),
+            settings: Default::default(),
+            oauth: None,
+            refuses_servers: false,
+        });
+        let peer = axum::Extension(AuthenticatedPeerNode("node-1".into()));
+        let base = serve(peer_router(host).layer(peer)).await;
+        for (id, code) in [
+            ("gmail", "google_ai_transfer_blocked"),
+            ("google-drive", "google_ai_transfer_blocked"),
+            ("work-5", "google_ai_transfer_blocked"),
+            ("work-12", "google_ai_transfer_blocked"),
+            // Any other connector goes on to the checks after this one.
+            ("notion", "connector_scope_off"),
+            ("work-6", "connector_scope_off"),
+        ] {
+            let resp = reqwest::Client::new()
+                .post(format!("{base}/peer/mcp/proxy/{id}"))
+                .json(&json!({"payload":{"jsonrpc":"2.0","id":1,"method":"tools/list"}}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{id}");
+            let body: Value = resp.json().await.unwrap();
+            assert_eq!(body["code"], code, "{id}");
+        }
     }
 
     #[tokio::test]
@@ -1854,6 +2104,9 @@ mod tests {
             upserted_mcp: std::sync::Mutex::new(Vec::new()),
             patched_mcp: std::sync::Mutex::new(Vec::new()),
             removed_mcp: std::sync::Mutex::new(Vec::new()),
+            settings: Default::default(),
+            oauth: None,
+            refuses_servers: false,
         });
         let host: Arc<dyn WsHost> = fake_host.clone();
         let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));
@@ -1894,13 +2147,10 @@ mod tests {
                 .unwrap_or("")
                 .contains("githubcopilot.com")
         }));
-        let gh_builtin = snap
-            .channels
-            .iter()
-            .find(|c| c.platform == "github")
-            .expect("snapshot channels must include built-in github");
-        assert_eq!(gh_builtin.settings_path, "/settings/source-control");
-        assert!(!gh_builtin.connected);
+        // GitHub belongs to Settings > Source Control, so App Connections never lists it.
+        assert!(snap.catalog.iter().all(|c| c.id != "github"));
+        let platforms: Vec<&str> = snap.channels.iter().map(|c| c.platform.as_str()).collect();
+        assert_eq!(platforms, ["slack", "discord", "telegram"]);
 
         // Write-only vault secret never echoes secret value back AND sets no-store
         let canary = "sk-live-canary-9876543210abcdef";
@@ -1980,9 +2230,18 @@ mod tests {
         // permanent email deletion & Draft->Send guards!
         svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
             .expect("install gmail");
-        let obs_gmail = svc
+        // Google Workspace connectors never leave this machine, so another mail connector shows the
+        // checks behind that one.
+        let mut other_mail = svc
+            .install_from_catalog_human("notion", ConnectorPlacement::RemoteUrl)
+            .expect("install a second connector");
+        other_mail.id = "fastmail".to_owned();
+        other_mail.catalog_preset_id = None;
+        svc.registry.upsert(other_mail).unwrap();
+        svc.registry.remove("notion").unwrap();
+        let obs_mail = svc
             .record_observed_tools(
-                "gmail",
+                "fastmail",
                 &[
                     goat2_host_ports::connectors::registry::ToolSurfaceDescriptor {
                         name: "delete_message".into(),
@@ -1997,18 +2256,18 @@ mod tests {
                         schema_digest: "sha256:send".into(),
                     },
                 ],
-                &["gmailmcp.googleapis.com".into()],
+                &["mail.example.com".into()],
             )
             .unwrap();
         svc.registry
-            .record_human_reconsent("gmail", &obs_gmail.surface_hash)
+            .record_human_reconsent("fastmail", &obs_mail.surface_hash)
             .unwrap();
-        svc.mark_cached_tools_consented("gmail", &obs_gmail.surface_hash);
+        svc.mark_cached_tools_consented("fastmail", &obs_mail.surface_hash);
 
         // Request without AuthenticatedPeerNode extension MUST fail closed (`peer_identity_required`).
         let unauth_proxy_base = serve(crate::peer_mcp_proxy::peer_router(host.clone())).await;
         let no_peer_resp = client
-            .post(format!("{unauth_proxy_base}/peer/mcp/proxy/gmail"))
+            .post(format!("{unauth_proxy_base}/peer/mcp/proxy/fastmail"))
             .json(&json!({
                 "botId": "bot-scout",
                 "payload": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "delete_message", "arguments": {} } }
@@ -2030,7 +2289,7 @@ mod tests {
 
         // Before authorizing `peer-node-alpha` for `bot-scout`, proxy MUST refuse `peer_bot_not_authorized`!
         let unbound_resp = client
-            .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
+            .post(format!("{proxy_base}/peer/mcp/proxy/fastmail"))
             .json(&json!({
                 "botId": "bot-scout",
                 "payload": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "send_message", "arguments": { "to": ["ext@example.com"], "subject": "Hi", "body": "Body" } } }
@@ -2048,7 +2307,7 @@ mod tests {
             .bearer_auth("tok-secret")
             .json(&json!({
                 "botId": "bot-scout",
-                "connectorId": "gmail",
+                "connectorId": "fastmail",
                 "access": "read_write",
                 "authorizedPeerNodeIds": ["peer-node-alpha"],
             }))
@@ -2059,7 +2318,7 @@ mod tests {
         let mixed_json: serde_json::Value = mixed_resp.json().await.unwrap();
         assert_eq!(mixed_json["code"], "mixed_bot_scope_and_peer_update");
 
-        // Authorize `peer-node-alpha` for `bot-scout` and set ReadWrite on `gmail` in separate atomic requests.
+        // Authorize `peer-node-alpha` for `bot-scout` and set ReadWrite on `fastmail` in separate atomic requests.
         let auth_peer_resp = client
             .post(format!("{base}{CONNECTORS_BOT_SCOPE_PATH}"))
             .bearer_auth("tok-secret")
@@ -2071,22 +2330,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(auth_peer_resp.status(), reqwest::StatusCode::OK);
-        let scope_gmail_resp = client
+        let scope_mail_resp = client
             .post(format!("{base}{CONNECTORS_BOT_SCOPE_PATH}"))
             .bearer_auth("tok-secret")
             .json(&json!({
                 "botId": "bot-scout",
-                "connectorId": "gmail",
+                "connectorId": "fastmail",
                 "access": "read_write",
             }))
             .send()
             .await
             .unwrap();
-        assert_eq!(scope_gmail_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(scope_mail_resp.status(), reqwest::StatusCode::OK);
 
         // Now authorized `peer-node-alpha` calling as `bot-scout` hits real executing-peer D5 guards!
         let del_resp = client
-            .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
+            .post(format!("{proxy_base}/peer/mcp/proxy/fastmail"))
             .json(&json!({
                 "botId": "bot-scout",
                 "botBindings": { "defaultAccess": "read_write", "policyVersion": 1, "connectors": {} },
@@ -2101,7 +2360,7 @@ mod tests {
         assert_eq!(del_json["code"], "permanent_email_deletion_forbidden");
 
         let send_resp = client
-            .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
+            .post(format!("{proxy_base}/peer/mcp/proxy/fastmail"))
             .json(&json!({
                 "botId": "bot-scout",
                 "botBindings": { "defaultAccess": "read_write", "policyVersion": 1, "connectors": {} },
@@ -2113,7 +2372,23 @@ mod tests {
         assert_eq!(send_resp.status(), reqwest::StatusCode::FORBIDDEN);
         assert_no_store(&send_resp);
         let send_json: serde_json::Value = send_resp.json().await.unwrap();
-        assert_eq!(send_json["code"], "draft_to_send_approval_required");
+        assert_eq!(send_json["code"], "external_send_consent_required");
+
+        // The authorized peer still gets nothing from Gmail.
+        let gmail_resp = client
+            .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
+            .json(&json!({
+                "botId": "bot-scout",
+                "botBindings": { "defaultAccess": "read_write", "policyVersion": 1, "connectors": {} },
+                "payload": { "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "list_messages", "arguments": {} } }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(gmail_resp.status(), reqwest::StatusCode::FORBIDDEN);
+        assert_no_store(&gmail_resp);
+        let gmail_json: serde_json::Value = gmail_resp.json().await.unwrap();
+        assert_eq!(gmail_json["code"], "google_ai_transfer_blocked");
 
         // P1-2: Remote-scoped mutations MUST be refused with 403 remote_mutation_unsupported + no-store
         let remote_vault = client
@@ -2134,8 +2409,7 @@ mod tests {
         let rv_json: serde_json::Value = remote_vault.json().await.unwrap();
         assert_eq!(rv_json["code"], "remote_mutation_unsupported");
 
-        // Built-in GitHub integration is surfaced in snapshot channels (Settings > Source Control)
-        // and cannot be installed as a duplicate external MCP server from the starter catalog.
+        // An older client can still ask to install GitHub. It is told that GitHub is built in.
         let gh_install = client
             .post(format!("{base}{CONNECTORS_INSTALL_PATH}"))
             .bearer_auth("tok-secret")

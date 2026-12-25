@@ -78,6 +78,7 @@ pub fn extract_embedded_policy_subcode(detail: &serde_json::Value) -> Option<&'s
         "recents_sensitive_preview" => Some("recents_sensitive_preview"),
         "sensitive_notification_shade" => Some("sensitive_notification_shade"),
         "surface_metadata_invalid" => Some("surface_metadata_invalid"),
+        "ddi_not_mounted" => Some("ddi_not_mounted"),
         "screen_not_readable" => Some("screen_not_readable"),
         "operator_only" => Some("operator_only"),
         "active_call_in_progress" => Some("active_call_in_progress"),
@@ -244,6 +245,7 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "input_injector_unavailable" => "input_injector_unavailable",
         "developer_mode_disabled" => "developer_mode_disabled",
         "developer_mode_required" => "developer_mode_required",
+        "ddi_not_mounted" => "ddi_not_mounted",
         "device_locked" => "device_locked",
         "device_lock_state_unknown" => "device_lock_state_unknown",
         "hid_unavailable" => "hid_unavailable",
@@ -296,6 +298,9 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         "developer_mode_disabled" | "developer_mode_required" => Some(
             "Enable Developer Mode on the iOS device: Settings -> Privacy & Security -> Developer Mode, restart the device and confirm, then retry phone.observe().",
         ),
+        "ddi_not_mounted" => Some(
+            "The iPhone's Developer Disk Image is not mounted, so its screen cannot be read. Ask the person to keep the phone unlocked and connected and let Xcode prepare it (Window > Devices and Simulators), then call phone.observe().",
+        ),
         "device_locked" | "device_lock_state_unknown" => Some(
             "The phone is locked or its lock state could not be verified; nothing was sent. Ask the person to unlock the device before retrying phone.observe().",
         ),
@@ -336,7 +341,13 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
             "A sensitive notification shade or secure overlay is active. Ask the person to dismiss it before calling phone.observe().",
         ),
         "surface_metadata_invalid" => Some(
-            "Surface metadata was missing attestation or malformed; nothing was sent. Call phone.observe() to re-verify the screen state.",
+            "GOAT already read the screen again where that was safe. Close any system dialog, wait briefly and call phone.observe(). If it repeats, close and reopen a simulator or emulator with device.close({ shutdown: true }) and device.open; on a physical phone ask the person to look at the screen.",
+        ),
+        "not_editable" => Some(
+            "This element takes no text. Type into a text field from phone.observe(). If a tap turns this element into a field, tap it, call phone.observe(), then type into the new field.",
+        ),
+        "tainted_session" => Some(
+            "Call phone.observe(): an accepted observation clears the taint. phone.releaseHid() lifts stuck touches meanwhile, but keeps the taint. If observing keeps failing, restart a simulator or emulator with device.close({ shutdown: true }) and device.open, or ask the person to unlock or reconnect a physical phone, then call phone.observe().",
         ),
         "coord_space_uncalibrated" => Some(
             "Screenshot coordinate scaling requires a recent screenshot observation. Call phone.observe({ screenshot: true }) first or pass logical coordinates.",

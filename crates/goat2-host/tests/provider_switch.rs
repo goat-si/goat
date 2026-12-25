@@ -535,6 +535,7 @@ async fn a_native_fork_without_input_switches() {
                 engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -1116,6 +1117,7 @@ async fn h2_failed_handoff_preparation_records_failed_item_and_lets_run_continue
                         path: blob_rel.into(),
                         size_bytes: "small blob payload".len() as u64,
                     }),
+                    full_item: None,
                     engine_locator: None,
                 },
             ))],

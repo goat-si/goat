@@ -66,7 +66,7 @@ export async function updateProjectOnHost(
   input: ProjectUpdateInput,
 ): Promise<AtomCommandResult<void, Error>> {
   if (client.getSnapshot().connection !== "open") {
-    return AsyncResult.failure(Cause.fail(new Error("Not connected to GOAT host.")));
+    return AsyncResult.failure(Cause.fail(new Error(webT("thread.action.notConnected"))));
   }
   const frame: Omit<UpdateProjectFrame, "reqId" | "clientRequestId"> = {
     type: "update_project",
@@ -84,7 +84,7 @@ export async function updateProjectOnHost(
     const result = await client.command(frame);
     if (!result.ok) {
       return AsyncResult.failure(
-        Cause.fail(new Error(result.error?.message ?? "Failed to update project.")),
+        Cause.fail(new Error(result.error?.message ?? webT("appError.projectUpdateFailed"))),
       );
     }
     const updated = result.value?.project;
@@ -131,9 +131,9 @@ export interface OptimisticProjectFile {
 }
 const optimisticFileFamily = Atom.family((_key: string) => Atom.make<OptimisticProjectFile | null>(null));
 
-const hostFilesNotYet = Atom.make(
+const hostFilesNotYet = Atom.make(() =>
   AsyncResult.failure<{ readonly kind: "file" | "directory" }, Error>(
-    Cause.fail(new Error("Files outside the workspace open in a later version.")),
+    Cause.fail(new Error(webT("appError.outsideFiles"))),
   ),
 );
 
@@ -168,15 +168,15 @@ export const projectEnvironment = {
       // Lane RP: the New chat's other machine adds the project on its own host.
       const machine = addProjectMachineFor(target.environmentId);
       if (target.environmentId !== GOAT2_ENVIRONMENT_ID && machine === null) {
-        return AsyncResult.failure(Cause.fail(new Error("Unknown environment.")));
+        return AsyncResult.failure(Cause.fail(new Error(webT("appError.environmentUnknown"))));
       }
       const port = currentPalettePort();
       if (!port) {
-        return AsyncResult.failure(Cause.fail(new Error("Host connection is not available.")));
+        return AsyncResult.failure(Cause.fail(new Error(webT("appError.hostUnavailable"))));
       }
       const unavailable = machine === null ? port.projectsUnavailable() : null;
       if (unavailable !== null) {
-        return AsyncResult.failure(Cause.fail(new Error(`Projects are unavailable: ${unavailable}`)));
+        return AsyncResult.failure(Cause.fail(new Error(webT("sidebar.header.projectsUnavailable", { reason: unavailable }))));
       }
       try {
         const options = target.input.createWorkspaceRootIfMissing ? { createIfMissing: true, title: target.input.title } : undefined;
@@ -234,11 +234,11 @@ export const projectEnvironment = {
     label: "project:update",
     run: async (_registry, target: Target<ProjectUpdateInput>) => {
       if (target.environmentId !== GOAT2_ENVIRONMENT_ID) {
-        return AsyncResult.failure(Cause.fail(new Error("Unknown environment.")));
+        return AsyncResult.failure(Cause.fail(new Error(webT("appError.environmentUnknown"))));
       }
       const client = appAtomRegistry.get(timelineHostAtom);
       if (client === null) {
-        return AsyncResult.failure(Cause.fail(new Error("Not connected to GOAT host.")));
+        return AsyncResult.failure(Cause.fail(new Error(webT("thread.action.notConnected"))));
       }
       return updateProjectOnHost(client, target.input);
     },

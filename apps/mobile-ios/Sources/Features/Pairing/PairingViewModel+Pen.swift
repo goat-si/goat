@@ -9,7 +9,8 @@ extension PairingViewModel {
 
     /// Starts one Pen attempt. A newer attempt, Scan again, Cancel or leaving the screen makes this one stale,
     /// and a stale attempt never changes what the screen shows.
-    func startPenPairing(_ input: PenInput, confirmedMachine machine: String? = nil) {
+    /// Only a scan with this page's camera counts as one. A link from the system camera or the clipboard may come from anywhere.
+    func startPenPairing(_ input: PenInput, confirmedMachine machine: String? = nil, source: InputSource = .paste) {
         let invite: String
         var input = input
         switch input {
@@ -50,9 +51,10 @@ extension PairingViewModel {
         // RN starts the cancel of the running attempt here, before the new attempt waits for it (:409-411), so a
         // queued older attempt can never cancel a newer one.
         cancelRunningPen(discardPending: !resumingPen)
+        answerReplacement(replace: false)
 
         activePenTask = Task { [weak self] in
-            await self?.runPenAttempt(input, attempt: current)
+            await self?.runPenAttempt(input, source: source, attempt: current)
         }
     }
 
@@ -66,20 +68,31 @@ extension PairingViewModel {
     private func routeRefusal(_ input: PenInput) async -> String? {
         guard let target = route.routeFor else { return nil }
         await refreshPairedMachines()
-        let nodeID: String
+        let nodeID: String, noisePub: String?
         switch input {
-        case .resume(let node): nodeID = node
+        // A saved attempt is listed by its row id. It dials the saved record, so there are no scanned keys to compare.
+        case .resume(let node):
+            let row = pairedMachines.first { $0.nodeId == node }
+            (nodeID, noisePub) = (row?.penNodeID ?? node, row?.noisePubB64.flatMap(MachineKeys.canonicalKey))
         case .payload(let payload):
+            noisePub = services.inviteNoisePub(payload)
             do { nodeID = try services.inviteNodeID(payload) } catch {
                 return PairingCopy.penError(error as? PenPairingFailure ?? .message((error as? any LocalizedError)?.errorDescription ?? PairingFailureReason.codeDamaged.message()))
             }
         }
         return PairingRouteCheck.refusal(
-            target: target, inviteNodeID: nodeID, paired: pairedMachines, label: pairedMachines.first { $0.environmentId == target }?.label
+            target: target, inviteNodeID: nodeID, inviteNoisePub: noisePub, paired: pairedMachines, label: pairedMachines.first { $0.environmentId == target }?.label
         )
     }
 
-    private func runPenAttempt(_ input: PenInput, attempt: UInt64) async {
+    private func pairingContext(_ source: InputSource, attempt: UInt64) -> PenPairingContext {
+        PenPairingContext(source: source == .qr ? .camera : .link) { [weak self] replacement in
+            guard let self, await self.isCurrentPen(attempt) else { return false }
+            return await self.askReplacement(replacement)
+        }
+    }
+
+    private func runPenAttempt(_ input: PenInput, source: InputSource, attempt: UInt64) async {
         let pen = services.pen
         await pendingPenCancel?.value
         guard isCurrentPen(attempt) else { return }
@@ -110,7 +123,7 @@ extension PairingViewModel {
         let finalView: PenPairingView?
         do {
             switch input {
-            case .payload(let payload): finalView = try await pen.pair(payload: payload, onView: onView)
+            case .payload(let payload): finalView = try await pen.pair(payload: payload, context: pairingContext(source, attempt: attempt), onView: onView)
             case .resume(let node): finalView = try await pen.resume(nodeId: node, onView: onView)
             }
         } catch {
@@ -119,7 +132,7 @@ extension PairingViewModel {
             guard isCurrentPen(attempt) else { return }
             penView = nil
             lastPairingCode = nil
-            penError = PairingCopy.penError(error as? PenPairingFailure ?? .message((error as? any LocalizedError)?.errorDescription ?? "Failed to pair with this machine."))
+            penError = PairingCopy.penError(error as? PenPairingFailure ?? .message((error as? any LocalizedError)?.errorDescription ?? GoatL10n.sourceText("Failed to pair with this machine.")))
             signal(.error)
             return
         }
@@ -218,6 +231,7 @@ extension PairingViewModel {
         }()
         approvalParked = false
         penAttempt &+= 1
+        answerReplacement(replace: false)
         penHeldInvite = nil
         penView = nil
         penError = nil
@@ -269,10 +283,10 @@ extension PairingViewModel {
             }
         }()
         return (
-            "Cancel pairing?",
+            GoatL10n.sourceText("Cancel pairing?"),
             inCode
-                ? "Leaving now will cancel this verification code. You will need a new QR code from GOAT Desktop to pair."
-                : "Leaving now will cancel this pairing attempt."
+                ? GoatL10n.sourceText("Leaving now will cancel this verification code. You will need a new QR code from GOAT Desktop to pair.")
+                : GoatL10n.sourceText("Leaving now will cancel this pairing attempt.")
         )
     }
 
@@ -290,7 +304,7 @@ extension PairingViewModel {
             pairedMachinesLoaded = true
             if changed { await onMachinesChanged?() }
         } catch {
-            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? "Could not load paired machines."
+            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? GoatL10n.sourceText("Could not load paired machines.")
         }
     }
 
@@ -303,22 +317,24 @@ extension PairingViewModel {
             try await services.pen.recoverMachineIdentities()
             await refreshPairedMachines()
         } catch {
-            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? "Could not finish machine setup."
+            pairedMachinesError = (error as? any LocalizedError)?.errorDescription ?? GoatL10n.sourceText("Could not finish machine setup.")
         }
     }
 
-    /// Inspects an OS-camera invite before anything dials (IncomingPenLinkCard.tsx:16-31).
+    /// Inspects an OS-camera invite before anything dials (IncomingPenLinkCard.tsx:16-31). The card is there since the page
+    /// opened, so the person may have cancelled it before or meanwhile.
     func inspectIncomingLink() async {
-        guard let link = route.penDeepLink else { return }
+        guard let link = route.penDeepLink, incomingLink == .loading else { return }
         incomingLinkProblem = nil
         guard let payload = incomingPenPayload(link) else {
             incomingLink = .invalid
             return
         }
-        incomingLink = .loading
         do {
-            incomingLink = .ready(machine: try await services.pen.inspectInvite(payload: payload))
+            let machine = try await services.pen.inspectInvite(payload: payload)
+            if incomingLink == .loading { incomingLink = .ready(machine: machine) }
         } catch {
+            guard incomingLink == .loading else { return }
             incomingLinkProblem = error as? PairingFailureReason
             incomingLink = .invalid
         }

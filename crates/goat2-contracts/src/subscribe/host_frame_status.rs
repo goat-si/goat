@@ -184,6 +184,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_mark_read: bool,
+                /// This host takes mark_read_many, for its own threads and for another machine's. A client sends
+                /// single mark_read to a host without this field. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                mark_read_many: bool,
                 /// This host forwards the thread commands that name another machine (change_thread, queue edits,
                 /// retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
                 /// to that machine. A host before this field ignores `machine` on the open frames and would act
@@ -253,9 +258,8 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_conversation_branching: bool,
-                /// This host accepts `background` on `run_storage_cleanup` and
-                /// `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
-                /// Omitted when false; older hosts refuse the field.
+                /// This host accepts `background` on `run_storage_cleanup` and `respond_worktree_cleanup_preview` and
+                /// sends `storage_cleanup_run` frames (lane WC). Omitted when false; older hosts refuse the field.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 storage_cleanup_background: bool,
@@ -274,9 +278,8 @@ macro_rules! host_frame_status {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 soft_delete_receipts: Option<bool>,
-                /// This host routes machine-targeted settings and provider frames (`subscribe_settings`,
-                /// `subscribe_providers`, `update_settings`, `set_provider_instance`,
-                /// `delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when
+                /// Routes `subscribe_settings`, `subscribe_providers`, `update_settings`, `set_provider_instance`,
+                /// `delete_provider_instance` and `refresh_providers` with a `machine` to that Pen peer. Omitted when
                 /// false (older hosts drop unknown `machine` fields and would apply writes locally).
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
@@ -301,6 +304,18 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 secret_intake: bool,
+                /// This host takes `remote_vault`.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_vault: bool,
+                /// This host takes `machine_check` from its paired phones and shows the digits in its window.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                machine_check: bool,
+                /// This host takes `secret_providers`, also with `machine`.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                secret_providers: bool,
                 /// This host also routes machine-targeted `subscribe_storage_cleanup` and
                 /// `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
                 /// Clients send those frames with `machine` only when this is true: an older host drops
@@ -363,11 +378,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_usage_ledger: bool,
-                /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
-                /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
-                /// the named Pen peer. Clients send those frames with `machine` only
-                /// when this is true: an older host drops the unknown `machine` and would act on itself.
-                /// Omitted when false.
+                /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills` without
+                /// `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to the named Pen peer.
+                /// Clients send those frames with `machine` only when this is true: an older host drops the unknown
+                /// `machine` and would act on itself. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_skills_mcp: bool,
@@ -378,29 +392,27 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_mcp_edit: bool,
-                /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
-                /// `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
-                /// `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted
-                /// when false, as a host before this field sends.
+                /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`, `keybindings_save`,
+                /// `keybindings_updated`; Settings > Shortcuts saves to `<dataDir>/keybindings.json`). Clients send
+                /// those frames only when this is true. Omitted when false, as a host before this field sends.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 keybindings: bool,
-                /// This host keeps this machine's appearance settings for its local windows
-                /// (`read_appearance`, `update_appearance`, `appearance_updated`; Settings > Appearance
-                /// saves to `<dataDir>/settings/client.json`). Clients send those frames only when this is
-                /// true. Sent to local UI connections only; omitted when false, as a host before this field
-                /// sends.
+                /// This host keeps this machine's appearance settings (`read_appearance`, `update_appearance`,
+                /// `appearance_updated`). Sent to local UI connections only; omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 appearance_sync: bool,
-                /// This host knows appearance layout slots, theme history and the agent theme review
-                /// (`layout`, `themeHistory`, `themeReview` on the appearance value, `themeAction` on
-                /// `update_appearance`). On a phone connection it also means the phone may read the
-                /// appearance (`orchestration:read`), receive `appearance_updated`, and answer a review
-                /// (`settings:write`, `themeAction` only). Omitted when false, as an older host sends.
+                /// This host knows layout slots, theme history and the agent theme review. On a phone connection the
+                /// phone may also read the appearance (`orchestration:read`), receive `appearance_updated` and answer a
+                /// review (`settings:write`, `themeAction` only). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 appearance_review: bool,
+                /// This host takes `update_appearance.layout` and serves `/api/appearance/themes/*`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                theme_studio: bool,
                 /// This host accepts `measure_storage`. Omitted on older hosts.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
@@ -411,9 +423,8 @@ macro_rules! host_frame_status {
                 #[ts(as = "Option<bool>", optional)]
                 storage_compact: bool,
                 /// This host sends a person's answer to a secret request of a thread on another machine
-                /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and
-                /// never into a cache or log. Clients send `machine` on it only when this is true. Omitted
-                /// when false.
+                /// (`answer_secret_request` with `machine`) to that machine, over the direct peer link and never into
+                /// a cache or log. Clients send `machine` on it only when this is true. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_secret_answers: bool,
@@ -424,29 +435,30 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 decision_free_text: bool,
-                /// This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
-                /// `subscribe_cards.options`). Omitted when false.
+                /// The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 push: bool,
-                /// This host pages quiet launched threads per launcher (capability
-                /// [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,
-                /// `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
+                /// [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 launch_pages: bool,
-                /// This host rolls up and pages quiet launched threads per launcher across local
-                /// and linked remote machines (capability
-                /// [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
-                /// `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
+                /// [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]: `crossMachineLaunchChildren`. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 cross_machine_launch_pages: bool,
-                /// This host serves cursor-paged all-threads / per-machine listing across the fleet
-                /// (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
+                /// [crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                descendant_pages: bool,
+                /// [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 fleet_thread_pages: bool,
+                /// [crate::ARCHIVED_PAGES_CAPABILITY]: `projectPage.archived`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                archived_pages: bool,
                 /// This host serves images, files and pages of a thread on another machine
                 /// (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
                 /// this host streams its bytes over the direct peer link. Clients send `machine` on them only
@@ -460,11 +472,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_skills: bool,
-                /// This host reads another machine's project list, scripts included
-                /// (`subscribe_projects` with `machine`, peer capability `ui_remote_panels.projects/1`), for the
-                /// project scripts of a thread on that machine. Clients send `machine` on it only when this is
-                /// true: an older host refuses the unknown field as `bad_frame`, so the client says to update
-                /// it instead. Omitted when false.
+                /// This host reads another machine's project list, scripts included (`subscribe_projects` with
+                /// `machine`, peer capability `ui_remote_panels.projects/1`), for the project scripts of a thread on
+                /// that machine. Clients send `machine` on it only when this is true: an older host refuses the
+                /// unknown field as `bad_frame`, so the client says to update it instead. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_projects: bool,
@@ -503,12 +514,37 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_artifacts: bool,
+                /// This host serves the artifact library: `artifact_query`, `artifact_facets`,
+                /// `artifact_previews`, `artifact_set_archived`, `artifact_set_purpose` and
+                /// `artifact_mark_opened`. Omitted when false, which is also what a host before it sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                artifact_library: bool,
+                /// This host forwards those frames to the machine they name. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_artifact_library: bool,
+                /// This window may share artifacts of this machine by link (`artifact_share`). Omitted when
+                /// false: a phone, the hosted web and a host before it.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                artifact_shares: bool,
+                /// This host takes `ai` in the capabilities of `artifact_render_open`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                artifact_ai: bool,
                 /// This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
                 /// `thread_group.*` and `thread.force_stop` agent tools (capability
                 /// [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 thread_groups: bool,
+                /// This host keeps external jobs and serves `subscribe_external_jobs` and the `external_job_*` frames
+                /// (capability [crate::EXTERNAL_JOBS_CAPABILITY]). Omitted when false, which is also what a host
+                /// before it sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                external_jobs: bool,
                 /// This host serves `codex_hooks` (`list` and `update`) for Codex hook approval and management.
                 /// Omitted when false, which is also what a host before this field sends.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -538,11 +574,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 board_resolve: bool,
-                /// This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,
-                /// `board_action`) with `machine` to the named Pen peer, so a thread on another machine shows
-                /// its board here, and relays that peer's `board_update` frames with the same `machine`.
-                /// Clients send `machine` on them only when this is true. Omitted when false, which is also
-                /// what a host before this field sends.
+                /// This host also routes the board frames (`subscribe_board`, `unsubscribe_board`, `board_action`)
+                /// with `machine` to the named Pen peer, so a thread on another machine shows its board here, and
+                /// relays that peer's `board_update` frames with the same `machine`. Clients send `machine` on them
+                /// only when this is true. Omitted when false, which is also what a host before this field sends.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_board: bool,
@@ -783,6 +818,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 multi_account_settings: bool,
+                /// This host answers `cloud_agent` for its own accounts and for those of another machine, and this
+                /// build can start at least one provider's cloud agents. It says nothing about accounts. Omitted
+                /// when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                cloud_agents: bool,
                 /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
                 /// importable state. Absent on Dev hosts or when no Dev data dir exists.
                 #[serde(
@@ -906,6 +947,20 @@ macro_rules! host_frame_status {
                 invite_id: String,
                 reason: crate::PhoneInviteEndReason,
             },
+            /// A phone checks this machine: the digits that the person compares with the phone. Only in the feed of this
+            /// computer's own window, never in one of a browser. There is no answer to it, the phone decides.
+            #[serde(rename_all = "camelCase")]
+            MachineCheckCode {
+                sub_id: String,
+                run_id: String,
+                phone_name: String,
+                code: String,
+                /// Unix milliseconds.
+                expires_at: i64,
+            },
+            /// The check is over, or it took too long.
+            #[serde(rename_all = "camelCase")]
+            MachineCheckEnded { sub_id: String, run_id: String },
             /// A notification became stale on every surface (N-2): a request resolved or a thread was read
             /// somewhere. Host-wide and unsolicited (no subId), sent only to connections that sent
             /// `set_client_presence`; older clients drop the unknown frame type. `requestId` is set for
@@ -929,46 +984,6 @@ macro_rules! host_frame_status {
             /// sessions themselves).
             TemporaryWebSessionAlert {
                 alert: crate::TemporaryWebSessionAlert,
-            },
-            /// An alert the host let through for the phone (capability `phone_alerts/1`): the same decision as
-            /// its push doorbell (output gate, bot alerts, finished-turn mode, quiet hours, desktop hold and
-            /// presence), sent the moment it is admitted, so a `notification_dismissed` for it always comes
-            /// after. Host-wide and unsolicited, sent only to paired phone connections that sent
-            /// `set_client_presence` and may read orchestration; older clients drop the unknown frame type.
-            /// `viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a
-            /// phone registered there can leave it to the push.
-            /// `preview` is the first line of the reply, answer or ask as plain text (at most 160 characters),
-            /// absent when there is none or the host predates it. It travels only on this end-to-end encrypted
-            /// socket: the push relay's doorbells never carry message text.
-            PhoneAlert {
-                event_id: String,
-                kind: crate::PhoneAlertKind,
-                thread_id: crate::ThreadId,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                bot_id: Option<String>,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                request_id: Option<crate::RequestId>,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                preview: Option<String>,
-                via_push: bool,
-            },
-            /// The answer to a paired phone's push_seal_key, on its own end-to-end encrypted socket only. confirmed
-            /// is true once the host seals with this key; pushSealKey (32 bytes, base64url) is there only while the
-            /// phone still has to confirm it. After a disable keyEpoch is 0 and kid is empty.
-            PushSealKey {
-                req_id: String,
-                environment_id: String,
-                account_id: String,
-                device_id: String,
-                key_epoch: u32,
-                kid: String,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                push_seal_key: Option<crate::PushSealKeyMaterial>,
-                confirmed: bool,
             },
         }
     };

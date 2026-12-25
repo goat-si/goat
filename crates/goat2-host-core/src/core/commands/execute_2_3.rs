@@ -427,6 +427,9 @@ pub(super) async fn execute_2(
                 ..CommandValue::default()
             })
         }
+        Command::CloudAgent { request, .. } => {
+            Ok(Box::pin(super::cloud_agent::run(host, &request)).await?)
+        }
         // Settings > Bots & Channels: this machine's bots (a reserved read; this arm only answers a
         // frame that reached the write path).
         Command::ListBots { .. } => Ok(list_bots_value(host)),
@@ -829,10 +832,16 @@ pub(super) async fn execute_3(
             )
             .await
         }
-        Command::StopThread { thread_id, .. } => {
+        Command::StopThread {
+            thread_id,
+            expected_run_id,
+            ..
+        } => {
             // Never deadlocks behind `begin_run -> session.start_turn` while holding
             // `command_lock`: a start in flight is stopped out of band (Host::stop_thread).
-            let run_id = host.stop_thread(&thread_id, true).await?;
+            let run_id = host
+                .stop_run(&thread_id, true, expected_run_id.as_ref())
+                .await?;
             Ok(CommandValue {
                 run_id,
                 ..thread_value(&thread_id)
@@ -890,14 +899,8 @@ pub(super) async fn execute_3(
             expected_queue_revision,
             ..
         } => {
-            if crate::bot::registry::bot_of_thread(host, &thread_id)
-                .is_some_and(|b| b.archived_at.is_some())
-            {
-                return Err(command_error(
-                    Reason::NotAllowed,
-                    "this bot is archived; restore it before resuming its queue",
-                )
-                .into());
+            if let Some(why) = queue_closed(host, &thread_id) {
+                return Err(command_error(Reason::NotAllowed, why).into());
             }
             ask(host, &thread_id, |reply| Msg::HoldQueue {
                 held: false,

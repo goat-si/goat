@@ -18,7 +18,7 @@
 
 pub mod agent_files;
 pub mod app_icons;
-mod dimensions;
+pub(crate) mod dimensions;
 mod host_media;
 mod host_media_referenced;
 mod html_list;
@@ -58,6 +58,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::mcp_app::{AssetUrl, ImageDimensions};
 use goat2_contracts::{BlobRef, ThreadId};
+use goat2_host_kit::streamed_file::StreamedFile;
 use serde::{Deserialize, Serialize};
 
 use crate::store::ThreadStore;
@@ -136,9 +137,9 @@ impl Drop for OwnedRemoteRead {
 const MAX_CLAIMS: usize = 4096;
 /// Strict opaque-origin CSP for served HTML widgets (Part 12 Visualize): zero external network
 /// egress, no `allow-same-origin`, no popups/downloads/frames/objects/workers.
-pub const HTML_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms";
+pub const HTML_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; webrtc 'block'; sandbox allow-scripts allow-forms";
 /// Sandboxed SVG documents may use inline styles and embedded data images only.
-pub const XML_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox";
+pub const XML_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; webrtc 'block'; sandbox";
 const INDEX_FILE: &str = "assets.json";
 
 /// Safe media MIME types that a thread blob may hold and serve inline (raster images, video,
@@ -604,6 +605,8 @@ fn thread_folder(threads_dir: &Path, thread_id: &ThreadId) -> Option<PathBuf> {
 /// parsed range, and whether its source is content-addressed ([AssetSource::is_content_addressed]).
 struct OpenedAsset {
     file: std::fs::File,
+    /// The file, or the thread folder it is in, when deleting a thread may have to close it.
+    within: Option<PathBuf>,
     content_type: String,
     etag: Option<String>,
     total: u64,
@@ -703,6 +706,7 @@ mod xml_csp_regression_tests {
             ("object-src", vec!["'none'"]),
             ("base-uri", vec!["'none'"]),
             ("form-action", vec!["'none'"]),
+            ("webrtc", vec!["'block'"]),
             ("sandbox", vec![]),
         ] {
             assert_eq!(

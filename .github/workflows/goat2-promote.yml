@@ -59,7 +59,7 @@ jobs:
       issues: read
     steps:
       - name: Checkout trusted promotion policy
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
@@ -69,7 +69,7 @@ jobs:
             crates/goat2-host-service/src/update
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -129,7 +129,7 @@ jobs:
       issues: read
     steps:
       - name: Checkout trusted promotion policy
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
@@ -139,7 +139,7 @@ jobs:
             crates/goat2-host-service/src/update
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -154,6 +154,8 @@ jobs:
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
           GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
           GOAT2_RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.GOAT2_RELEASE_ED25519_PRIVATE_KEY }}
+          # Hours until every desktop has been offered a stable promotion, from the promotion on; unset or 0 is all at once.
+          GOAT2_DESKTOP_ROLLOUT_HOURS: ${{ inputs.to_stage == 'stable' && vars.GOAT2_DESKTOP_ROLLOUT_HOURS || '' }}
         run: |
           set -euo pipefail
           mkdir -p promoted
@@ -182,7 +184,7 @@ jobs:
           node "${args[@]}"
 
       - name: Upload signed promotion feed bundle
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: goat2-promotion-bundle
           path: promoted/desktop-feed.json
@@ -210,7 +212,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout trusted promotion policy
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
@@ -220,7 +222,7 @@ jobs:
             crates/goat2-host-service/src/update
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -252,7 +254,7 @@ jobs:
 
       - name: Create goat2-releases App token
         id: app_token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.GOAT_RELEASES_APP_ID }}
           private-key: ${{ secrets.GOAT_RELEASES_APP_PRIVATE_KEY }}
@@ -294,3 +296,48 @@ jobs:
             args+=(--hotfix-override "$HOTFIX_OVERRIDE")
           fi
           node "${args[@]}"
+
+  mirror_public:
+    name: Sync promoted Stable release on goat-si/goat
+    needs: [publish_promotion]
+    if: >-
+      !cancelled() && needs.publish_promotion.result == 'success' &&
+      inputs.to_stage == 'stable'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: goat2-public-mirror
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted mirror script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Update public release mirror to promoted Stable
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+        run: |
+          set -euo pipefail
+          if ! node scripts/release/mirror-public-release.ts \
+            --source-repo goat-si/goat2-releases \
+            --target-repo goat-si/goat \
+            --tag "$SOURCE_TAG" \
+            --version "${SOURCE_TAG#goat2-v}" \
+            --channel stable; then
+            echo "::warning::Public release mirror sync to goat-si/goat failed for ${SOURCE_TAG}; canonical goat-si/goat2-releases promotion succeeded."
+            exit 1
+          fi

@@ -28,7 +28,6 @@
   "appConnections.app.custom": "在这台电脑上添加的应用",
   "appConnections.app.discord": "在 Discord 中与机器人对话",
   "appConnections.app.figma": "查看设计、组件和评论",
-  "appConnections.app.github": "查看代码、议题和拉取请求",
   "appConnections.app.gmail": "阅读邮件并起草回复",
   "appConnections.app.googleCalendar": "查看日程并添加活动",
   "appConnections.app.googleDocs": "阅读和编辑文档",

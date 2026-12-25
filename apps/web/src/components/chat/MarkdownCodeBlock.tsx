@@ -11,6 +11,7 @@ import {
   highlightCodeToHast,
 } from "../../lib/incrementalHighlighting";
 import { LRUCache } from "~/lib/highlightLruCache.ts";
+import { registerIdleReclaimer } from "../../lib/idleMemoryReclaim";
 import { getSyntaxHighlighterPromise, useSyntaxHighlighterLease } from "../../lib/syntaxHighlighting";
 import { cn } from "../../lib/utils";
 import {
@@ -27,6 +28,8 @@ import {
 } from "./MarkdownCodeBlock.logic";
 import { reportMarkdownActionFailure } from "./markdownActionFailure";
 import { PierreEntryIcon } from "./PierreEntryIcon";
+import "../../i18n/groups/threadView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 const MAX_HIGHLIGHT_CACHE_ENTRIES = 500;
 // GOAT 2 Perf #10: cap syntax-highlight LRU memory at 16 MB (down from v1's 50 MB).
@@ -36,6 +39,12 @@ const highlightedCodeCache = new LRUCache<string>(
   MAX_HIGHLIGHT_CACHE_ENTRIES,
   MAX_HIGHLIGHT_CACHE_MEMORY_BYTES,
 );
+
+// A block on screen keeps the HTML it shows (SuspenseShikiCodeBlock); the next mount highlights again.
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  highlightedCodeCache.clear();
+});
 
 const THREAD_FIND_IGNORE_PROPS = {
   "data-thread-find-ignore": "",
@@ -65,7 +74,7 @@ export function MarkdownCodeBlockFrame({
   return (
     <Wrapper
       dir="ltr"
-      className="chat-markdown-codeblock text-start group/codeblock my-[0.65rem] overflow-hidden rounded-[10px] border border-border/70 bg-[var(--surface-code-well,var(--code-background))] leading-snug"
+      className="chat-markdown-codeblock text-start group/codeblock my-[0.65rem] overflow-hidden rounded-lg border border-border/70 bg-[var(--surface-code-well,var(--code-background))] leading-snug"
       data-language={language}
       data-wrap={wrapped ? "true" : "false"}
     >
@@ -105,6 +114,7 @@ function MarkdownCodeBlockTitleContent({
   language: string;
   theme: "light" | "dark";
 }) {
+  const t = useWebT();
   if (fenceTitle) {
     return (
       <>
@@ -122,7 +132,7 @@ function MarkdownCodeBlockTitleContent({
     <Tooltip>
       <TooltipTrigger
         render={
-          <span className="inline-flex shrink-0 rounded-sm" aria-label={`Language: ${language}`} />
+          <span className="inline-flex shrink-0 rounded-sm" aria-label={t("threadView.codeLanguage", { language })} />
         }
       >
         <PierreEntryIcon pathValue={fileName} kind="file" theme={theme} className="size-3.5" />
@@ -155,6 +165,7 @@ export function MarkdownCodeBlock({
   diagram?: boolean;
   children: ReactNode;
 }) {
+  const t = useWebT();
   const { copyToClipboard, isCopied: copied } = useCopyToClipboard({
     timeout: 1200,
     onError: (cause) =>
@@ -169,8 +180,8 @@ export function MarkdownCodeBlock({
   });
   const defaultWrapped = useClientSettings((settings) => settings.wordWrap);
   const [wrapped, setWrapOverride] = useWordWrap(defaultWrapped);
-  const wrapLabel = wrapped ? "Disable line wrap" : "Wrap lines";
-  const copyLabel = copied ? "Copied" : "Copy code";
+  const wrapLabel = wrapped ? t("threadView.wrapOff") : t("threadView.wrapOn");
+  const copyLabel = copied ? t("chat.tableCopied") : t("threadView.copyCode");
   const command = code.trim();
   const canRun =
     onRunShellCommand !== undefined &&
@@ -235,7 +246,7 @@ export function MarkdownCodeBlock({
         <span
           className={cn("flex items-center gap-0.5", HOVER_REVEAL)}
           role="toolbar"
-          aria-label="Code block actions"
+          aria-label={t("threadView.codeActions")}
         >
           {canWrap ? (
             <Tooltip>
@@ -265,13 +276,13 @@ export function MarkdownCodeBlock({
                     variant="ghost-muted"
                     size="icon-xs"
                     onClick={() => onRunShellCommand(command)}
-                    aria-label="Run in terminal"
+                    aria-label={t("threadView.runInTerminal")}
                   />
                 }
               >
                 <PlayIcon className="size-3" />
               </TooltipTrigger>
-              <TooltipPopup side="top">Run in terminal</TooltipPopup>
+              <TooltipPopup side="top">{t("threadView.runInTerminal")}</TooltipPopup>
             </Tooltip>
           ) : null}
           {viewToggle}
@@ -303,8 +314,15 @@ export function SuspenseShikiCodeBlock({
   const cacheKey = createHighlightCacheKey(code, language, themeName);
   // Once lines are mounted individually, keep that renderer when streaming
   // finishes so switching to cached HTML cannot clear an existing selection.
+  // The HTML it shows is its own: with the cache cleared under it, a render would fall back to plain text while the
+  // highlighter loads, and drop a selection.
+  const [shown, setShown] = useState<{ readonly key: string; readonly html: string } | null>(null);
+  const ownHtml = shown?.key === cacheKey ? shown.html : null;
   const cachedHighlightedHtml =
-    !isStreaming && !hasStreamed ? highlightedCodeCache.get(cacheKey) : null;
+    !isStreaming && !hasStreamed ? (ownHtml ?? highlightedCodeCache.get(cacheKey)) : null;
+  if (cachedHighlightedHtml != null && ownHtml === null) {
+    setShown({ key: cacheKey, html: cachedHighlightedHtml });
+  }
 
   if (cachedHighlightedHtml != null) {
     return (

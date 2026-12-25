@@ -11,6 +11,8 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "~/lib/atomCommands.ts";
+import "../i18n/groups/providerSetup.ts";
+import { getWebLocale, webT } from "../i18n/index.ts";
 
 export type ProviderUpdateCandidate = ServerProvider & {
   readonly versionAdvisory: NonNullable<ServerProvider["versionAdvisory"]> & {
@@ -84,7 +86,7 @@ function getProviderUpdatedTitle(
 ): string {
   const providerName = PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver;
   const version = provider.installedVersion ?? provider.version;
-  return version ? `${providerName} updated: ${formatVersion(version)}` : `${providerName} updated`;
+  return version ? webT("providerSetup.updatedVersion", { provider: providerName, version: formatVersion(version) }) : webT("providerSetup.updated", { provider: providerName });
 }
 
 // Only OpenCode reports an installed CLI apart from a running external server.
@@ -101,8 +103,8 @@ export function getProviderRestartNotice(
 
 function getProviderUpdatedDescription(providerCount: number): string {
   return providerCount === 1
-    ? "New sessions will use the updated provider."
-    : "New sessions will use the updated providers.";
+    ? webT("providerSetup.newSessionsOne")
+    : webT("providerSetup.newSessionsOther");
 }
 
 function getProviderFailedUpdateTitle(
@@ -111,8 +113,8 @@ function getProviderFailedUpdateTitle(
   const providerName = PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver;
   const attemptedVersion = provider.versionAdvisory?.latestVersion;
   return attemptedVersion
-    ? `${providerName} ${formatVersion(attemptedVersion)} update failed`
-    : `${providerName} update failed`;
+    ? webT("providerSetup.updateFailedVersion", { provider: providerName, version: formatVersion(attemptedVersion) })
+    : webT("providerSetup.updateFailed", { provider: providerName });
 }
 
 export function isProviderUpdateCandidate(
@@ -194,10 +196,7 @@ function formatProviderList(providers: ReadonlyArray<Pick<ServerProvider, "drive
   const names = providers.map(
     (provider) => PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver,
   );
-  if (names.length <= 2) {
-    return names.join(" and ");
-  }
-  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
+  return new Intl.ListFormat(getWebLocale(), { type: "conjunction" }).format(names);
 }
 
 export interface ProviderUpdateRun {
@@ -223,7 +222,7 @@ export function getProviderUpdateRunOutcome(
     const error = squashAtomCommandFailure(run.result);
     return {
       status: "failed",
-      line: `${label}: ${error instanceof Error ? error.message : "Provider update failed."}`,
+      line: `${label}: ${error instanceof Error ? error.message : webT("providerSetup.runFailed")}`,
     };
   }
   const provider = run.result.value.providers.find(
@@ -235,7 +234,7 @@ export function getProviderUpdateRunOutcome(
     ? { status: "updated", message: restartNotice ? `${label}: ${restartNotice}` : null }
     : {
         status: "failed",
-        line: `${label}: ${updateState?.message ?? "Provider update did not finish."}`,
+        line: `${label}: ${updateState?.message ?? webT("providerSetup.runUnfinished")}`,
       };
 }
 
@@ -263,7 +262,7 @@ export function getProviderUpdateRunToastView(runs: ReadonlyArray<ProviderUpdate
   if (failureLines.length === 0) {
     return {
       type: "success",
-      title: settled.length === 1 ? "Provider updated" : `${settled.length} providers updated`,
+      title: settled.length === 1 ? webT("providerSetup.providersUpdatedOne") : webT("providerSetup.providersUpdatedOther", { count: settled.length }),
       description: successMessages.join("\n") || getProviderUpdatedDescription(settled.length),
     };
   }
@@ -271,10 +270,10 @@ export function getProviderUpdateRunToastView(runs: ReadonlyArray<ProviderUpdate
     type: "error",
     title:
       failureLines.length < settled.length
-        ? `${failureLines.length} of ${settled.length} provider updates failed`
+        ? webT("providerSetup.updatesFailedSome", { failed: failureLines.length, total: settled.length })
         : settled.length === 1
-          ? "Provider update failed"
-          : "Provider updates failed",
+          ? webT("providerSetup.updatesFailedOne")
+          : webT("providerSetup.updatesFailedOther"),
     description: [...failureLines, ...successMessages].join("\n"),
   };
 }
@@ -349,12 +348,12 @@ export function getProviderUpdateSidebarPillView(
       tone: "loading",
       title:
         activeProviders.length === 1
-          ? `Updating ${activeProviderName}`
-          : `Updating ${activeProviders.length} providers`,
+          ? webT("providerSetup.updatingOne", { provider: activeProviderName })
+          : webT("providerSetup.updatingOther", { count: activeProviders.length }),
       description:
         activeProviders.length === 1
-          ? `${formatProviderList(activeProviders)} update in progress.`
-          : `${formatProviderList(activeProviders)} updates are in progress.`,
+          ? webT("providerSetup.updateRunningOne", { providers: formatProviderList(activeProviders) })
+          : webT("providerSetup.updateRunningOther", { providers: formatProviderList(activeProviders) }),
     };
   }
 
@@ -374,7 +373,7 @@ export function getProviderUpdateSidebarPillView(
       title:
         failedProviders.length === 1
           ? getProviderFailedUpdateTitle(failedProvider)
-          : `${failedProviders.length} provider updates failed`,
+          : webT("providerSetup.updatesFailedCount", { count: failedProviders.length }),
       description: getFailedProviderUpdateDescription(failedProviders),
       dismissible: true,
     });
@@ -392,11 +391,12 @@ export function getProviderUpdateSidebarPillView(
       tone: "warning",
       title:
         unchangedProviders.length === 1
-          ? `${unchangedProviderName} still needs an update`
-          : `${unchangedProviders.length} providers still need updates`,
-      description: `${formatProviderList(unchangedProviders)} ${
-        unchangedProviders.length === 1 ? "still appears" : "still appear"
-      } outdated. Review provider settings for details.`,
+          ? webT("providerSetup.stillBehindOne", { provider: unchangedProviderName })
+          : webT("providerSetup.stillBehindOther", { count: unchangedProviders.length }),
+      description: webT(
+        unchangedProviders.length === 1 ? "providerSetup.outdatedOne" : "providerSetup.outdatedOther",
+        { providers: formatProviderList(unchangedProviders) },
+      ),
       dismissible: true,
     });
   }
@@ -412,7 +412,7 @@ export function getProviderUpdateSidebarPillView(
       title:
         succeededProviders.length === 1
           ? getProviderUpdatedTitle(succeededProvider)
-          : `${succeededProviders.length} providers updated`,
+          : webT("providerSetup.providersUpdatedOther", { count: succeededProviders.length }),
       description:
         [...new Set(succeededProviders.map(getProviderRestartNotice).filter(Boolean))].join("\n") ||
         getProviderUpdatedDescription(succeededProviders.length),
@@ -450,5 +450,5 @@ function getFailedProviderUpdateDescription(providers: ReadonlyArray<ServerProvi
       return provider.updateState.message;
     }
   }
-  return `${formatProviderList(providers)} failed to update. Check provider settings for details.`;
+  return webT("providerSetup.failedToUpdate", { providers: formatProviderList(providers) });
 }

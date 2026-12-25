@@ -1,6 +1,7 @@
 // Lifted from GOAT 1 `apps/web/src/components/GitActionButtonContent.tsx` (:1-151) @ 9a305e95e5b.
 import { useEffect, useState } from "react";
 
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { CheckIcon } from "../components/solar";
 import { Spinner } from "../components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
@@ -50,10 +51,7 @@ export function GitActionElapsedTime({
       return;
     }
 
-    const intervalId = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1_000);
-    return () => window.clearInterval(intervalId);
+    return visibleInterval(() => setNowMs(Date.now()), 1_000);
   }, [startedAtMs]);
   const elapsed = formatGitActionElapsed(startedAtMs, nowMs);
   if (!elapsed) {

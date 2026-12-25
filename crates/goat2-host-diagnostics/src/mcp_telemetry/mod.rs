@@ -26,6 +26,7 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -100,6 +101,19 @@ pub enum McpTransportKind {
     Builtin,
     Stdio,
     Http,
+}
+
+/// Tool calls this process counted, by [McpTransportKind]. Unlike a server's own count, these only rise.
+static TOOL_CALLS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// [TOOL_CALLS] with the transports' names.
+pub(crate) fn tool_calls_by_transport() -> [(&'static str, u64); 3] {
+    [
+        ("builtin", McpTransportKind::Builtin),
+        ("stdio", McpTransportKind::Stdio),
+        ("http", McpTransportKind::Http),
+    ]
+    .map(|(name, kind)| (name, TOOL_CALLS[kind as usize].load(Ordering::Relaxed)))
 }
 
 /// How a server's processes were found.
@@ -405,6 +419,7 @@ impl McpTelemetry {
             return false;
         };
         stats.calls += 1;
+        TOOL_CALLS[transport as usize].fetch_add(1, Ordering::Relaxed);
         stats.last_call_ms = Some(stats.last_call_ms.map_or(at_ms, |t| t.max(at_ms)));
         if !stats.threads.contains_key(thread_id)
             && stats.threads.len() >= MAX_THREADS_PER_SERVER

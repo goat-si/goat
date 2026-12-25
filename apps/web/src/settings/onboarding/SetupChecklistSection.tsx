@@ -8,7 +8,7 @@ import {
   type OnboardingChecklistItem,
   type OnboardingChecklistStepId,
 } from "@goat2/client";
-import { V1SettingsButton, V1SettingsRow, V1SettingsSection } from "../../surfaces.ts";
+import { V1SettingsButton, V1SettingsRow, V1SettingsSection } from "../../surfaces.settings.ts";
 import { type CloudAccountStoreSnapshot, useCloudAccountStore } from "../../auth/cloudAccountClient.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
@@ -42,6 +42,7 @@ const EMPTY_PHONES: PhonesFeed = {
   ended: [],
   endedInvites: [],
   connection: 0,
+  machineCheck: null,
   unavailable: null,
 };
 
@@ -454,7 +455,7 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
             style={{
               backgroundColor: "transparent",
               border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               color: "var(--fg-primary, var(--goat2-ink, #0F0F10))",
               cursor: "pointer",
               fontFamily: FONT,

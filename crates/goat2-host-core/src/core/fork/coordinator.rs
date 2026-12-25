@@ -66,6 +66,19 @@ async fn repair_parent(
     Ok(())
 }
 
+/// The Workspace data a thread made from these threads starts with, or the refusal to make it.
+pub(crate) fn inherited_or_refuse<'a>(
+    host: &Host,
+    sources: impl IntoIterator<Item = &'a ThreadId>,
+) -> Result<Vec<String>, Box<Refused>> {
+    host.inherited_workspace_data(sources).map_err(|_| {
+        Box::new(Refused::passing(
+            Reason::NotAvailable,
+            "GOAT could not check this thread for Google Workspace data. Try again.",
+        ))
+    })
+}
+
 pub(crate) struct ForkRequest {
     pub request_id: String,
     pub source_id: ThreadId,
@@ -86,6 +99,15 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
         worktree,
         requested,
     } = request;
+    // Held until the fork exists: a disconnect waits for it and then finds the new thread.
+    let _change = host.purge_changes().await;
+    if host.purge_fences(&source_id) {
+        return Err(command_error(
+            Reason::NotAllowed,
+            "This conversation is being cleared after a disconnect. Try again in a moment.",
+        )
+        .into());
+    }
     let target_id = ThreadId::new(format!("thr_fork_{}", &hash(request_id.as_bytes())[..24]));
     let mut arguments = serde_json::json!({
         "domain": "fork_thread",
@@ -211,6 +233,20 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
             .fork_admission
             .as_ref()
             .expect("validated saved admission");
+        // The source was cleared after a disconnect since: the saved fork still names what went.
+        let moved = admission
+            .created
+            .forked_from
+            .as_ref()
+            .and_then(|fork| fork.epoch.as_ref())
+            .is_some_and(|epoch| host.inner.store.thread_epoch(&source_id).as_ref() != Some(epoch));
+        if moved {
+            return Err(command_error(
+                Reason::NotAvailable,
+                "the source conversation changed; fork it again",
+            )
+            .into());
+        }
         let created = host
             .create(&target_id, admission.created.clone())
             .map_err(|_| command_error(Reason::Internal, "cannot restore fork card"))?;
@@ -446,6 +482,11 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
     if let Some(requested) = requested {
         capability_ceiling = capability_ceiling.intersect(requested);
     }
+    // Read just before creation: the source may have received data since the fork began.
+    let inherited = inherited_or_refuse(
+        host,
+        std::iter::once(&source_id).chain(child.as_ref().map(|(parent, _, _)| &parent.thread_id)),
+    )?;
     let thread_created = ThreadCreated {
         capability_ceiling: Some(capability_ceiling),
         kind: if child.is_some() {
@@ -469,6 +510,7 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
         engine: target_engine,
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: Some(inherited),
     };
     if let Some(strategy) = &fork_workspace {
         crate::worktree::wiring::save_launch(

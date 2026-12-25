@@ -16,11 +16,13 @@ import { remoteBotModelLock } from "../bot-home/remoteBotModel.ts";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { botChatCardsEqual } from "../bot-home/botChatCards.ts";
 import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
-import { couldBeSuppressedBotAssistantReplyPrefix, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
+import { couldBeSuppressedBotAssistantReplyPrefix, isBotWorkingNote, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
 import { useRemoteThreadCommands, useRemoteThreadCommandsFlag } from "../host/remoteThreadCommands.ts";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
+import { insertDroppedThreadContext } from "../composer/insertDroppedThreadContext.ts";
+import { useComposerPromptSuggestion } from "../composer/useComposerPromptSuggestion.ts";
 import { signalFace } from "../face/faceStage.ts";
 import { type BotRowData } from "../host/store.ts";
 import { useBotPendingTimeline } from "./useBotPendingTimeline.ts";
@@ -39,7 +41,7 @@ import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "../bot-home/BotEm
 import { BotLiveStatusFooter, hasActiveBotTool, hasStreamedBotAssistantText } from "../bot-home/BotLiveStatusFooter.tsx";
 import { useBotActiveWork } from "../bot-home/botActiveWork.ts";
 import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
-import { hasVisibleBotChatActivity } from "../bot-home/botChatText.ts";
+import { hasVisibleBotChatActivity, localizeAskAnswer } from "../bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "../surfaces.ts";
 import { Face } from "../bot-home/Face.tsx";
 import { executeReturnToBotAction, sendComputerUseControl } from "../threads/thread-mode/computerUse.ts";
@@ -68,26 +70,25 @@ import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderEntries } from "../providers/context.tsx";
-import { useMachineProviders } from "../providers/machineProviders.ts";
+import { useMachineProviders, type MachineProviders } from "../providers/machineProviders.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
-import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
+import { t as webTForLocale, useWebLocale, webT } from "../i18n/index.ts";
 import { useBotModelDock } from "../bot-home/BotModelDock.tsx";
 import { BotStallDock } from "../bot-home/BotStallDock.tsx";
 import { HostPoolFailoverBanner } from "../bot-home/PoolFailoverBanner.tsx";
 import { ProactiveBriefingCard } from "../bot-home/ProactiveBriefingCard.tsx";
 import { useDeferredMount } from "../bot-home/deferredMount.tsx";
-import { BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
+import { BotHistoryPlaceholder, BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import { btn } from "./rail.tsx";
 
-function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
+function BotModelPicker({ bot, running, openRequestNonce, welcome, machineProviders }: { machineProviders: MachineProviders; bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
   const client = useClient();
   const profileSelection = useHostSelector((s) => (bot.poolProfile ?? s.state.bots[bot.botId])?.defaultModelSelection, Object.is);
   // A bot on another machine (a synced Hub bot): that machine's catalog; every change names it (update_bot via remoteBots,
   // change_thread/stop_thread via remoteThreadCommands), then the Hub roster (bot.poolProfile) is read again. Locked with
   // the reason when this host cannot forward it or the machine cannot be reached.
   const machine = bot.card?.machine ?? null;
-  const machineProviders = useMachineProviders(machine);
   const remoteBots = useHostCapability(client, "remoteBots");
   const remoteThreadCommands = useRemoteThreadCommandsFlag();
   const lockedReason = remoteBotModelLock(
@@ -132,6 +133,10 @@ function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotR
 const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
 const BOT_NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 const BOT_NOOP_RESTORE = () => {};
+
+/** For the export dialog, which reads it from this chunk: its own copy of the timeline's imports would split them out of the first frame's chunks. */
+export { chatExportFile } from "../bot-home/botChatExport.ts";
+export { BotChatTabs } from "../bot-home/BotChatTabs.tsx";
 
 export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; rightPanelOpen?: boolean; onOpenTask: (id: string) => void; onOpenWork?: () => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
   const client = useClient();
@@ -264,6 +269,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     draft,
     setDraft,
     suspended: editing !== null,
+    pendingList: true,
     botName: bot.name,
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
   });
@@ -298,6 +304,8 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const explicitModelSelection = bot.card?.engine.modelSelection ?? profileSelection ?? null;
   const modelSelection = explicitModelSelection ?? DEFAULT_SELECTION;
   const engineProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId) ?? null;
+  const machineProviders = useMachineProviders(bot.card?.machine);
+  const contextProvider = bot.card?.machine ? machineProviders.entries?.find((p) => p.instanceId === modelSelection.instanceId) ?? null : engineProvider;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(modelSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(modelSelection, providerEntries);
   const activeProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId);
@@ -352,7 +360,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   useEffect(() => {
     if (triggers.open) composer.setStashMenuOpen(false);
   }, [triggers.open, composer.setStashMenuOpen]);
-  // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until GOAT restarts.
+  // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until its log is written again.
   // P0 "A running thread looks finished": the card's run counts while the loaded log has not caught up (cardActiveRun),
   // as in the bot's timeline, so Stop shows whenever the timeline says Working.
   const cardRun = fenced ? null : cardActiveRun(bot.card, view?.lines ?? []);
@@ -367,7 +375,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     activeRunId,
     running,
     fenced,
-    onStop: () => (bot.threadId ? runCommand({ type: "stop_thread", threadId: bot.threadId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }) : Promise.resolve({ ok: false })),
+    onStop: () => (bot.threadId ? runCommand({ type: "stop_thread", threadId: bot.threadId, ...(activeRunId ? { expectedRunId: activeRunId } : {}), ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }) : Promise.resolve({ ok: false })),
   });
   const handleStopBackgroundWork = async () => {
     if (!bot.card || stoppingBackgroundWork || running || fenced) return;
@@ -453,7 +461,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const runCommand = async (body: Parameters<typeof client.command>[0]) => {
     setError(null);
     const r = await client.command(body);
-    if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
+    if (!r.ok) setError(r.error?.message ?? webT("app.hostRefused"));
     return r;
   };
   const editCas = useQueueCasControl({ run: runCommand, threadId: bot.threadId, machine: bot.card?.machine, cardQueueRevision: bot.card?.queueRevision });
@@ -572,10 +580,10 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       if (e.kind === "user" && e.source === "system") continue;
       else if (e.kind === "user") items.push(<UserBubble key={e.key} text={e.text} />);
       // The thread and its folder let a file link open in the bot thread's panel, as the timeline's do.
-      else if (e.kind === "bot" && !(e.streaming ? couldBeSuppressedBotAssistantReplyPrefix(e.text) : isSuppressedBotAssistantReply(e.text))) items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={sanitizeBotAssistantText(e.text)} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} threadId={chatKey} cwd={effectiveThreadCwd(bot.card)} />} />);
+      else if (e.kind === "bot" && !isBotWorkingNote(e) && !(e.streaming ? couldBeSuppressedBotAssistantReplyPrefix(e.text) : isSuppressedBotAssistantReply(e.text))) items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={sanitizeBotAssistantText(e.text, e.streaming)} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} threadId={chatKey} cwd={effectiveThreadCwd(bot.card)} />} />);
       // Worker threads (child entries) are tasks: the right panel lists them, the chat never shows task cards (D3/D4).
       else if (e.kind === "ask") {
-        items.push(<P.AskedLine key={e.key} text={webTForLocale("botChat.askedPrefix", { summary: e.summary }, locale)} state={"· " + (e.answer ?? webTForLocale("botChat.waitingState", undefined, locale))} />);
+        items.push(<P.AskedLine key={e.key} text={webTForLocale("botChat.askedPrefix", { summary: e.summary }, locale)} state={"· " + (e.answer ? localizeAskAnswer(e.answer, locale) : webTForLocale("botChat.waitingState", undefined, locale))} />);
       }
     }
     for (const o of outbox) {
@@ -666,7 +674,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       <V1Boundary
         data-bot-timeline={chatKey}
         data-transcript=""
-        style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, width: "100%" }}
+        style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, position: "relative", width: "100%" }}
       >
         <V1ThreadTimeline
           threadId={chatKey}
@@ -709,6 +717,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
             />
           }
         />
+        <BotHistoryPlaceholder view={view} connected={snap.connection === "open"} sending={outbox.length > 0 || pending.length > 0 || startingTurn} />
       </V1Boundary>
       </BotChatTranscriptLayer>
     ) : emptyStateNode ?? (
@@ -754,25 +763,14 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     locale,
   });
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
-  const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => {
-    const cards = client.getSnapshot().state.cards;
-    const chips = refs
-      .filter((ref) => {
-        const id = ref.threadId.trim();
-        const host = ref.environmentId?.trim();
-        const isRemote = Boolean(host && host !== "goat2-local");
-        return id.length > 0 && (isRemote || id !== bot.threadId);
-      })
-      .map((ref) => {
-        const host = ref.environmentId?.trim();
-        const remoteHost = host && host !== "goat2-local" ? host : undefined;
-        const targetCard = remoteHost ? cards[threadKey(ref.threadId, { nodeId: remoteHost })] : cards[ref.threadId];
-        const title = ref.title?.trim() || targetCard?.title || ref.threadId;
-        const machine = remoteHost ? (targetCard?.machine ?? { nodeId: remoteHost, name: remoteHost }) : undefined;
-        return createV1ThreadChipInsertion(ref.threadId, title, machine);
-      });
-    if (chips.length > 0) inputRef.current?.insertChips(chips);
-  };
+  const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => insertDroppedThreadContext(client, bot.threadId ? { id: bot.threadId, machine: bot.card?.machine } : null, inputRef, refs);
+  // The host's next prompt (#7088) under the thread composer's rules; it follows this bot's run, so never while the draft goes to another bot.
+  const promptSuggestion = useComposerPromptSuggestion({
+    suggestion: bot.card ? view?.promptSuggestion : null,
+    idle: !running && !fenced && editing === null && shownTarget === null && dock.active === null && !dock.inputDisabled,
+    needsYou: (bot.card?.openAsks ?? 0) > 0,
+    planMode: bot.card?.engine.interactionMode === "plan",
+  });
   const [stoppingHeldTurn, setStoppingHeldTurn] = useState(false);
   const heldNativeTurnId =
     bot.card && !bot.card.machine && bot.card.startHold?.reason === "unowned_turn"
@@ -824,7 +822,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       hostRunStop?.state === "unresponsive" && bot.threadId
         ? () => {
             if (!bot.threadId) return;
-            void runCommand({ type: "stop_thread", threadId: bot.threadId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) });
+            void runCommand({ type: "stop_thread", threadId: bot.threadId, expectedRunId: hostRunStop.runId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) });
           }
         : stopState.requestStop,
   };
@@ -840,24 +838,25 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     <P.ChatColumn
       transcript={transcript}
       composer={<div style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", minWidth: 0, width: "100%" }}>
-        <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} onReconnect={() => client.reconnectNow()} onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
+        <StatusBanners items={statusBanners} onReconnect={() => client.reconnectNow()} onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
         {bot.threadId && <PressureHoldBanner threadId={bot.threadId} machine={bot.card?.machine} />}
         {/* W2-Pool Step 3: the Pool's failover notice (only with host_status.poolBrain.failover). */}
         {bot.role === "main" ? <HostPoolFailoverBanner /> : null}
         {bot.role === "main" && !bot.card?.machine ? <ProactiveBriefingCard onOpenThread={onOpenTask} /> : null}
         {modelDock.element}
         <BotStallDock botId={bot.botId} lines={view?.lines} onOpenTask={onOpenTask} />
-        {confirmModel && welcome.kind === "preference" && welcome.selected ? <div role="alert" style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 24px" }}>
+        {confirmModel && welcome.kind === "preference" && welcome.selected ? <div role="alert" data-composer-lane="" style={{ display: "flex", alignItems: "center", gap: 8, paddingBlock: 8 }}>
           <span>{webTForLocale("welcome.bot.confirmModel", { model: `${welcome.selected.instanceId} · ${welcome.selected.model}` }, locale)}</span>
           <ProviderButton onClick={() => { const selected = welcome.selected; if (!selected) return; void welcome.choose(selected).then((ok) => { if (ok) { setConfirmModel(null); if (confirmModel.sendAfter && latestDraftSignature() === confirmModel.draftSignature) void send({ ...(confirmModel.alternateModifier ? { alternateModifier: true } : {}), confirmedPreference: true }); } }); }}>{webTForLocale("welcome.bot.useModel", undefined, locale)}</ProviderButton>
           <ProviderButton onClick={() => setConfirmModel(null)}>{webTForLocale("welcome.bot.cancel", undefined, locale)}</ProviderButton>
         </div> : null}
-        {dock.error && <div role="alert" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>{dock.error}</div>}
+        {dock.error && <div role="alert" data-composer-lane="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, paddingBottom: 6 }}>{dock.error}</div>}
         {(error || editing) && (
-          <div role={error ? "alert" : undefined} style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px", maxWidth: 700, width: "100%", boxSizing: "border-box" }}>
+          <div role={error ? "alert" : undefined} data-composer-lane="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, paddingBottom: 6 }}>
             {error ?? <>{webTForLocale("thread.editingQueued", undefined, locale)} · <span {...(btn(webTForLocale("botChat.cancelEditing", undefined, locale), () => { setEditing(null); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>{webTForLocale("welcome.bot.cancel", undefined, locale)}</span></>}
           </div>
         )}
+        {dock.arrival}
         {editing === null ? <BotReplyChip polish={polish} /> : null}
         <V1ThreadComposer
           variant="bot"
@@ -960,6 +959,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
               ref={inputRef}
               value={activeDraft}
               placeholder={dock.placeholder ?? webTForLocale("agents.detail.messageAria", { name: bot.name }, locale)}
+              suggestion={promptSuggestion}
               ariaLabel={webTForLocale("agents.detail.messageAria", { name: bot.name }, locale)}
               disabled={dock.inputDisabled}
               isRunning={running && editing === null && dock.active !== "question"}
@@ -977,10 +977,10 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
             />
           }
           dropTargetKey={`bot:${bot.botId}`}
-          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={bot.card?.machine !== undefined} workspaceCwd={providerCwd}
+          editorRef={canDropThreadContext ? inputRef : undefined} pinnedSkills={triggers.pinnedSkills} folderDropRemote={bot.card?.machine !== undefined} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><BotModelPicker welcome={welcome} bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /></div>}
+          picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><BotModelPicker machineProviders={machineProviders} welcome={welcome} bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /><ContextUsageRing key={chatKey ?? bot.botId} provider={contextProvider} machine={bot.card?.machine} usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /></div>}
           voice={{ scopeKey: bot.threadId ?? `bot:${bot.botId}`, disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           send={dock.primary ?? stopAndSend}
         />

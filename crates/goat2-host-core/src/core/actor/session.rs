@@ -8,8 +8,8 @@ use std::time::Duration;
 
 impl Actor {
     /// After the fence tripped: stop the engine (its session sign-ins close with it) and settle
-    /// the run phase in memory. No `run.finished` is faked: the store settles the run at the
-    /// next start like any run cut off by a crash.
+    /// the run phase in memory. No `run.finished` is faked: the store settles the run when the
+    /// log is recovered ([Self::recover_fenced]) or at the next start.
     #[inline(never)]
     pub(super) fn settle_fenced(&mut self) -> BoxFuture<'_, ()> {
         Box::pin(self.settle_fenced_inner())
@@ -31,11 +31,9 @@ impl Actor {
             };
             // Dropping the permit (Running, Starting) or abandoning the wait releases the slot.
             self.phase = Phase::Idle;
+            self.forget_from_other_vaults();
             self.workspace_hold = None;
-            self.fail_pending_goal_control(
-                Reason::RestartRequired,
-                "this thread could not save its log; restart GOAT to continue",
-            );
+            self.fail_pending_goal_control(Reason::RestartRequired, FENCED);
             self.host.runtime_update(&self.id, |rt| {
                 rt.active_run = None;
                 rt.stopping = false;
@@ -43,8 +41,8 @@ impl Actor {
                 rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
             });
             if let Some(run_id) = run_id {
-                // The run gets no run.finished (the log takes no writes until restart), but a
-                // waiting parent must not wait for a restart: it is told now that the run
+                // The run gets no run.finished yet (the log takes no writes), but a waiting
+                // parent must not wait for that: it is told now that the run
                 // failed, its wait-mode children stop, and the wait mode is forgotten.
                 self.stop_wait_children(&run_id);
                 self.host.forget_wait_mode(&run_id);

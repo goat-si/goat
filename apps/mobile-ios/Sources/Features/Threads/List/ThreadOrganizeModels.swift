@@ -1,9 +1,9 @@
 import Foundation
 
-/// EN/KO copy of the organize actions (`apps/web/src/i18n/translations/{en,ko}/sidebar.json` `sidebar.move.*`).
+/// Copy of the organize actions (`apps/web/src/i18n/translations/{en,ko}/sidebar.json` `sidebar.move.*`).
 enum ThreadOrganizeCopy {
-    static func text(_ english: String, _ korean: String, _ locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? korean : english
+    static func text(_ english: GoatL10nSourceText, _ korean: String, _ locale: Locale = GoatL10n.activeLocale) -> String {
+        GoatL10n.sourceText(english, ko: korean, locale: locale)
     }
 
     static var tryAgain: String { text("Try again.", "다시 시도하세요.") }
@@ -14,7 +14,7 @@ enum ThreadOrganizeCopy {
     static func removeFromGroup(_ title: String, _ locale: Locale) -> String { text("Remove from \(title)", "\(title)에서 제거", locale) }
     static func newGroupWithThread(_ locale: Locale) -> String { text("New group…", "새 그룹…", locale) }
     static func arrange(_ locale: Locale) -> String { text("Arrange threads…", "스레드 정렬…", locale) }
-    static func newThreadOnBranch(_ locale: Locale) -> String { text("New thread on branch", "이 브랜치에서 새 스레드", locale) }
+    static func newThreadOnBranch(_ locale: Locale) -> String { text("New thread on branch", "이 브랜치에서 새 대화", locale) }
     static func branchFailed(_ locale: Locale) -> String {
         text("Could not start a thread on this branch", "이 브랜치에서 스레드를 시작할 수 없습니다", locale)
     }

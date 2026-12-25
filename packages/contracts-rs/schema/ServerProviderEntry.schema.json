@@ -1952,6 +1952,20 @@
             "null"
           ]
         },
+        "usesGeminiApi": {
+          "description": "Whether an engine with several model providers can reach a Google model API. False only when\nits complete provider list has none; absent when unknown or not applicable.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "usesStoredGeminiKey": {
+          "description": "True when every Google model comes from the engine's built-in Google provider at Google's own\naddress and no config file holds its key, so the key is a stored or environment one.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "workspaceId": {
           "type": [
             "string",
@@ -2552,6 +2566,16 @@
         {
           "type": "null"
         }
+      ]
+    },
+    "autoCompactWindow": {
+      "description": "The saved Claude `autoCompactWindow` in tokens (100,000 to 1,000,000), so a settings control can show which\none is set. Absent when none is saved (Claude's own default), for other drivers, and on an older host, which\nonly lists the key in `config`.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
       ]
     },
     "capabilities": {

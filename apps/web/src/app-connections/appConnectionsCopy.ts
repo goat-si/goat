@@ -7,7 +7,6 @@ import type { AppEntry, AppProblem, AppState } from "./appConnectionsModel.ts";
 type Translate = ReturnType<typeof useWebT>;
 
 const DESCRIPTION: Readonly<Record<string, WebTranslationKey>> = {
-  "github": "appConnections.app.github",
   "notion": "appConnections.app.notion",
   "linear": "appConnections.app.linear",
   "figma": "appConnections.app.figma",

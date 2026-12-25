@@ -681,3 +681,87 @@ fn failures_classify_by_status_name_type_and_text() {
         matches!(classify_call(&CallError::Failed, "fallback"), EngineError::Transport(m) if m == "fallback")
     );
 }
+
+#[tokio::test]
+async fn a_schema_failure_is_tried_again_at_most_three_times() {
+    let ended = |finish: Value| ("session.step.ended", finish);
+    for (failures, (kind, data)) in [
+        (
+            2,
+            (
+                "session.execution.failed",
+                json!({"error": {"type": "provider", "code": "schema_enforcement_failed", "message": "SECRET"}}),
+            ),
+        ),
+        (
+            4,
+            (
+                "session.execution.failed",
+                json!({"error": {"type": "provider", "code": "schema_enforcement_failed", "message": "SECRET"}}),
+            ),
+        ),
+        (
+            4,
+            ended(json!({"finish": "unknown", "rawFinish": "schema_enforcement_failed"})),
+        ),
+        // The execution then fails with an error that says nothing.
+        (
+            4,
+            ended(json!({"finish": "schema_enforcement_failed", "generic": true})),
+        ),
+    ] {
+        let fixture = Fixture::new().await;
+        fixture.mock.state.lock().unwrap().password = Some(PASSWORD.into());
+        let mut request = params("openai/gpt-5", Duration::from_secs(30));
+        request.external = Some(ExternalServer {
+            url: fixture.mock.url.clone(),
+            password: PASSWORD.into(),
+        });
+        let own = |mut data: Value| {
+            data["sessionID"] = json!("session-v2");
+            data
+        };
+        let drive = async {
+            for _ in 0..failures {
+                fixture.shared.prompted.notified().await;
+                fixture.emit(kind, own(data.clone()));
+                if data["generic"] == true {
+                    let error = json!({"error": {"type": "unknown", "message": "SECRET"}});
+                    fixture.emit("session.execution.failed", own(error));
+                } else if kind == "session.step.ended" {
+                    fixture.emit("session.execution.succeeded", own(json!({})));
+                }
+            }
+            if failures < 4 {
+                fixture.shared.prompted.notified().await;
+                fixture.emit("session.text.ended", own(json!({"text": "{\"ok\":true}"})));
+                fixture.emit("session.execution.succeeded", own(json!({})));
+            }
+            std::future::pending::<()>().await
+        };
+        let result = tokio::select! {
+            result = super::generate(request) => result,
+            () = drive => unreachable!(),
+        };
+        if failures < 4 {
+            assert_eq!(result.unwrap(), json!({"ok": true}));
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error, EngineError::SchemaEnforcement { .. }),
+                "{error:?}"
+            );
+            assert!(!error.to_string().contains("SECRET"));
+        }
+        let count = |method: &str, path: &str| {
+            let calls = fixture.calls();
+            calls
+                .iter()
+                .filter(|(m, p, _)| m == method && p == path)
+                .count()
+        };
+        let runs = if failures < 4 { failures + 1 } else { 4 };
+        assert_eq!(count("POST", "/api/session"), runs);
+        assert_eq!(count("DELETE", "/api/session/session-v2"), runs);
+    }
+}

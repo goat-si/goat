@@ -164,6 +164,8 @@ impl DeviceService {
             }
             let phone = is_phone(&guard, session);
             let complete = match (session.platform, phone) {
+                // A companion phone is in no listing: connected or not is known at once.
+                (DevicePlatform::Android, _) if is_companion_phone(&session.device_id) => true,
                 (DevicePlatform::Android, _) => listed.android,
                 (DevicePlatform::Ios, true) => listed.iphones,
                 (DevicePlatform::Ios, false) => listed.simulators,

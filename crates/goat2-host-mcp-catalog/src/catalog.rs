@@ -157,6 +157,10 @@ pub const SOURCES: &[Source] = &[
         json: include_str!("catalog/repo.json"),
     },
     Source {
+        name: "catalog/job.json",
+        json: include_str!("catalog/job.json"),
+    },
+    Source {
         name: "catalog/thread_group.json",
         json: include_str!("catalog/thread_group.json"),
     },
@@ -167,6 +171,10 @@ pub const SOURCES: &[Source] = &[
     Source {
         name: "catalog/board.json",
         json: include_str!("catalog/board.json"),
+    },
+    Source {
+        name: "catalog/cloud.json",
+        json: include_str!("catalog/cloud.json"),
     },
 ];
 

@@ -58,6 +58,17 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     expect(byId(threadMenuItems(woken, NOW).items, "unsnooze")).toBeUndefined();
   });
 
+  it("offers to delete the finished threads below in More, only on a thread that has some", () => {
+    expect(byId(threadMenuItems(card(), NOW).items, "delete-finished")).toBeUndefined();
+    const { items } = threadMenuItems(card(), NOW, { threadsBelow: true });
+    const more = byId(items, "more");
+    expect(more?.children?.at(-1)).toMatchObject({ id: "delete-finished", label: "Delete finished threads below…", destructive: true });
+    expect(items.length).toBe(threadMenuItems(card(), NOW).items.length);
+    const deleteFinished = vi.fn();
+    runThreadMenuPick("delete-finished", card(), [], NOW, { deleteFinished } as unknown as ThreadMenuActions);
+    expect(deleteFinished).toHaveBeenCalledOnce();
+  });
+
   it("groups v1's thread actions into GOAT 2's four groups (State, Work, Organise, Lifecycle) with Copy thread link at top level and More last in Organise", () => {
     const { items } = threadMenuItems(card(), NOW);
     // Without Fork or Pop out (Work empty): State (4) | Organise (Copy thread link, Copy, More) | Lifecycle (Archive, Delete).
@@ -91,6 +102,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       full = withSectionItem(full, { id: "thread-section:menu", label: "Move to section", icon: "folder", children: [{ id: "thread-section:new", label: "New section" }] });
       full = withSectionItem(full, { id: "move-under-thread", label: "Move under thread…", icon: "git-branch" });
       full = withSectionItem(full, { id: "move-to-top-level", label: "Move to top level", icon: "arrow-up-from-line" });
+      full = withSectionItem(full, { id: "detach-thread", label: "Detach from parent thread", icon: "unlink" });
 
       // State (4) | Work (Fork, Pop out) | Organise (Move, Copy thread link, Copy, More) | Lifecycle (Archive, Delete) = 12 rows.
       expect(full).toHaveLength(12);
@@ -104,10 +116,11 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       expect(byId(full, "copy-thread")?.separatorBefore).toBe(false);
       expect(byId(full, "copy")?.separatorBefore).toBe(false);
       expect(byId(full, THREAD_MENU_MOVE_ID)?.children?.map((item) => item.id)).toEqual([
-        "top-menu", "thread-section:menu", "move-under-thread", "move-to-top-level",
+        "top-menu", "thread-section:menu", "move-under-thread", "move-to-top-level", "detach-thread",
       ]);
       expect(byId(full, "move-under-thread")?.separatorBefore).toBe(true);
       expect(byId(full, "move-to-top-level")?.separatorBefore).toBe(false);
+      expect(byId(full, "detach-thread")?.separatorBefore).toBe(false);
 
       for (const item of full) {
         expect(item.icon, item.id).toBeDefined();

@@ -253,6 +253,10 @@ pub struct McpOAuthConnection {
 #[serde(rename_all = "camelCase")]
 pub struct McpOAuthStatusResponse {
     pub connections: Vec<McpOAuthConnection>,
+    /// Google Workspace connectors whose data stayed after a sign-out
+    /// ([crate::ConnectorsSnapshot::google_data_pending_purge]). This is also the answer to a sign-out.
+    #[serde(default)]
+    pub google_data_pending_purge: Vec<crate::GoogleDataPendingPurge>,
 }
 
 /// `POST /api/mcp/oauth/login`.

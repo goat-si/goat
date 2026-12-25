@@ -428,6 +428,7 @@ fn a_loss_that_cannot_be_written_down_is_found_at_the_next_start() {
     assert!(second.check_scope("project:q", real_now).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_ledger_that_is_lost_while_the_host_runs_blocks_everything() {
     let dir = tempfile::tempdir().unwrap();
@@ -440,6 +441,185 @@ fn a_ledger_that_is_lost_while_the_host_runs_blocks_everything() {
     std::fs::remove_file(&path).unwrap();
     assert!(blocked(&host));
     std::fs::write(&path, "").unwrap();
-    #[cfg(unix)]
     assert!(blocked(&host));
+}
+
+/// Windows does not delete or move a file SQLite holds open, so the ledger cannot be lost that way while the host runs.
+#[cfg(windows)]
+#[test]
+fn a_ledger_in_use_cannot_be_deleted_or_moved_away() {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let dir = tempfile::tempdir().unwrap();
+    let path = BurnLedger::path(dir.path());
+    let host = host(dir.path());
+    host.compare_phones(Some(&listed(&["phone"])), NOW);
+    host.compare_nodes(&listed(&[]), NOW);
+    burn(&host, "req_1", "phone", None);
+    for refused in [
+        std::fs::remove_file(&path),
+        std::fs::rename(&path, path.with_extension("moved")),
+    ] {
+        assert_eq!(
+            refused.unwrap_err().raw_os_error(),
+            Some(ERROR_SHARING_VIOLATION)
+        );
+    }
+    // The record goes on: this phone's values are known, and its removal still blocks them.
+    assert!(!blocked(&host));
+    host.compare_phones(Some(&listed(&[])), NOW);
+    assert!(blocked(&host));
+}
+
+/// Lets the paused clock run on.
+async fn pass(ms: u64) {
+    // discipline-allow: test-fixed-sleep start_paused virtual clock, no real child or wall time
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+}
+
+/// No phone list and no snapshot arrives after the failed attempt. Only time passes.
+#[tokio::test(start_paused = true)]
+async fn a_failed_removal_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let intake = Arc::new(host(dir.path()));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let calls = attempts.clone();
+    intake.set_remove_answer(Box::new(move |_| calls.fetch_add(1, Ordering::SeqCst) >= 3));
+    let worker = tokio::spawn(retry_removals(Arc::downgrade(&intake), || NOW));
+    burn(&intake, "req_1", "phone", None);
+    intake.compare_nodes(&listed(&[]), NOW);
+    let started = tokio::time::Instant::now();
+    intake.compare_phones(Some(&listed(&[])), NOW);
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "the first try is at once"
+    );
+    assert!(blocked(&intake));
+    while blocked(&intake) {
+        assert!(started.elapsed().as_secs() < 600, "it was not tried again");
+        pass(500).await;
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 4);
+    assert!(
+        started.elapsed().as_secs() >= 36,
+        "after 1, 5 and 30 seconds"
+    );
+    pass(3_600_000).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 4, "nothing is left to try");
+    drop(intake);
+    worker.await.unwrap();
+}
+
+/// The ledger could not take the revoke itself. No list and no snapshot arrives after that. Only time passes.
+#[tokio::test(start_paused = true)]
+async fn a_revoke_that_could_not_be_written_down_is_tried_again() {
+    for of_node in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let intake = Arc::new(host(dir.path()));
+        intake.set_remove_answer(Box::new(|_| true));
+        let worker = tokio::spawn(retry_removals(Arc::downgrade(&intake), || NOW));
+        burn(&intake, "req_1", "phone", of_node.then_some("node"));
+        intake.compare_phones(Some(&listed(&[])), NOW);
+        intake.compare_nodes(&listed(&["node"]), NOW);
+        burn(&intake, "req_2", "other", of_node.then_some("node"));
+        let pragma = |sql| intake.ledger().unwrap().lock().execute_batch(sql).unwrap();
+        pragma("PRAGMA query_only=ON");
+        if of_node {
+            intake.compare_nodes(&listed(&[]), NOW);
+        } else {
+            intake.compare_phones(Some(&listed(&[])), NOW);
+        }
+        assert!(blocked(&intake));
+        pass(120_000).await;
+        assert!(blocked(&intake));
+        pragma("PRAGMA query_only=OFF");
+        for _ in 0..700 {
+            pass(500).await;
+        }
+        assert!(!blocked(&intake), "of_node {of_node}");
+        drop(intake);
+        worker.await.unwrap();
+    }
+}
+
+/// The session with Pen ended after a failed comparison. Its old list says nothing any more.
+#[tokio::test(start_paused = true)]
+async fn an_outdated_machine_list_is_not_compared_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let intake = Arc::new(host(dir.path()));
+    intake.set_remove_answer(Box::new(|_| true));
+    let worker = tokio::spawn(retry_removals(Arc::downgrade(&intake), || NOW));
+    burn(&intake, "req_1", "phone", Some("node"));
+    intake.compare_phones(Some(&listed(&[])), NOW);
+    let pragma = |sql| intake.ledger().unwrap().lock().execute_batch(sql).unwrap();
+    pragma("PRAGMA query_only=ON");
+    intake.compare_nodes(&listed(&[]), NOW);
+    intake.forget_nodes();
+    pragma("PRAGMA query_only=OFF");
+    pass(900_000).await;
+    assert!(blocked(&intake));
+    drop(intake);
+    worker.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_retry_ends_with_the_intake_also_while_something_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let intake = Arc::new(host(dir.path()));
+    intake.set_remove_answer(Box::new(|_| false));
+    let worker = tokio::spawn(retry_removals(Arc::downgrade(&intake), || NOW));
+    burn(&intake, "req_1", "phone", None);
+    intake.compare_phones(Some(&listed(&[])), NOW);
+    pass(20_000).await;
+    assert!(blocked(&intake));
+    drop(intake);
+    worker.await.unwrap();
+}
+
+fn record(
+    host: &SecretIntake,
+    request: &str,
+    sender: &plain::PlainSender,
+) -> Result<(), IntakeError> {
+    host.record_plain((&"thr_1".into(), &request.into()), SCOPE, sender, NOW)
+}
+
+/// The removal was compared while the plain answer was on its way, and nothing would compare it again.
+#[test]
+fn a_plain_answer_that_comes_after_the_removal_of_its_sender_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = start(dir.path());
+    let phone = plain::PlainSender::Phone("phone".into());
+    let hub = plain::PlainSender::Node("hub".into());
+    assert_eq!(record(&host, "req_1", &phone), Ok(()));
+    let refused = Err(IntakeError::UnknownDevice);
+    assert_eq!(record(&host, "req_2", &hub), refused);
+    host.compare_phones(Some(&listed(&[])), NOW);
+    assert_eq!(record(&host, "req_3", &phone), refused);
+    assert!(blocked(&host), "the first answer is still there");
+}
+
+/// A plain answer uses no envelope up, and a second try does not free a value that waits for its removal.
+#[test]
+fn the_record_of_a_plain_answer_keeps_its_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = start(dir.path());
+    let phone = plain::PlainSender::Phone("phone".into());
+    record(&host, "req_1", &phone).unwrap();
+    assert_eq!(
+        host.ledger().unwrap().is_burned("req_1", "thr_1", "me"),
+        Ok(false)
+    );
+    assert!(!blocked(&host));
+
+    host.compare_phones(Some(&listed(&[])), NOW);
+    let ledger = host.ledger().unwrap();
+    let record_again = |ledger: &BurnLedger| {
+        ledger.record_plain((&"thr_1".into(), &"req_1".into()), SCOPE, &phone, NOW)
+    };
+    record_again(ledger).unwrap();
+    assert_eq!(ledger.awaiting_removal().unwrap().len(), 1);
+    ledger.mark_discarded("req_1", "thr_1", NOW).unwrap();
+    record_again(ledger).unwrap();
+    assert!(ledger.awaiting_removal().unwrap().is_empty());
 }

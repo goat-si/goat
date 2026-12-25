@@ -278,26 +278,60 @@ describe("GhosttyTerminalSurface visibility", () => {
     const preedit = surface.preedit;
     expect(preedit.hidden).toBe(true);
 
+    const drawn = () => harness.paint.mock.calls.filter(([kind]) => kind === "fillText").map(([, args]) => args[0]);
     compose(surface, "compositionstart", "");
     compose(surface, "compositionupdate", "ㅎ");
-    expect(preedit.hidden).toBe(false);
-    expect(preedit.textContent).toBe("ㅎ");
     compose(surface, "compositionupdate", "하");
+    harness.paint.mockClear();
     compose(surface, "compositionupdate", "한");
+    // The grid shows it at once. The element keeps the text and stays out of sight.
+    expect(drawn()).toContain("한");
+    expect(preedit.hidden).toBe(true);
     expect(preedit.textContent).toBe("한");
-    // The composition sits on the cursor cell in the terminal's own font and colors.
-    expect(preedit.style.left).toBe(surface.input.style.left);
-    expect(preedit.style.top).toBe(surface.input.style.top);
-    expect(preedit.style.font).toContain("px");
-    expect(preedit.style.color).toBe("rgb(255, 255, 255)");
-    expect(preedit.style.backgroundColor).toBe("rgb(0, 0, 0)");
     expect(harness.onData).not.toHaveBeenCalled();
 
     surface.input.value = "한";
+    harness.paint.mockClear();
     compose(surface, "compositionend", "한");
-    expect(preedit.hidden).toBe(true);
+    expect(drawn()).not.toContain("한");
     expect(preedit.textContent).toBe("");
     expect(harness.onData.mock.calls.map(([data]) => data)).toEqual(["한"]);
+  });
+
+  it("shows a composition during an open synchronized update without ending or sampling it", async () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    const surface = await harness.create();
+    surface.write("$ ");
+    harness.flushFrame();
+    surface.write("\x1b[?2026h\x1b[2Jhalf");
+    harness.snapshot.mockClear();
+    harness.paint.mockClear();
+    compose(surface, "compositionstart", "");
+    compose(surface, "compositionupdate", "한");
+    const drawn = harness.paint.mock.calls.filter(([kind]) => kind === "fillText").map(([, args]) => args[0]);
+    expect(drawn).toContain("한");
+    expect(drawn).not.toContain("half");
+    expect(harness.snapshot).not.toHaveBeenCalled();
+  });
+
+  it("shows a composition over the grid while the program hides its cursor", async () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    const surface = await harness.create();
+    surface.write("$ \x1b[?25l");
+    harness.flushFrame();
+    compose(surface, "compositionstart", "");
+    compose(surface, "compositionupdate", "한");
+    const { preedit } = surface;
+    expect(preedit.hidden).toBe(false);
+    expect(preedit.style.left).toBe(surface.input.style.left);
+    expect(preedit.style.font).toContain("px");
+    expect(preedit.style.color).toBe("rgb(255, 255, 255)");
+    expect(preedit.style.backgroundColor).toBe("rgb(0, 0, 0)");
+    surface.write("\x1b[?25h");
+    harness.flushFrame();
+    expect(preedit.hidden).toBe(true);
   });
 
   it("hides an abandoned composition when the input loses focus or the surface is disposed", async () => {
@@ -307,9 +341,9 @@ describe("GhosttyTerminalSurface visibility", () => {
     harness.flushFrame();
     compose(surface, "compositionstart", "");
     compose(surface, "compositionupdate", "に");
-    expect(surface.preedit.hidden).toBe(false);
+    expect(surface.preedit.textContent).toBe("に");
     surface.input.dispatchEvent(new Event("blur"));
-    expect(surface.preedit.hidden).toBe(true);
+    expect(surface.preedit.textContent).toBe("");
 
     compose(surface, "compositionstart", "");
     compose(surface, "compositionupdate", "に");
@@ -383,7 +417,7 @@ describe("GhosttyTerminalSurface visibility", () => {
     surface.input.dispatchEvent(
       Object.assign(new Event("input"), { data: "ㅎ", isComposing: true }),
     );
-    expect(surface.preedit.hidden).toBe(false);
+    expect(surface.preedit.textContent).toBe("ㅎ");
     expect(prediction.hidden).toBe(true);
     vi.advanceTimersByTime(150);
     surface.write("x");

@@ -56,6 +56,13 @@ pub enum RegistryError {
     NotNeedsReconsent(String),
     #[error("surface hash mismatch: expected {expected}, actual {actual}")]
     SurfaceHashMismatch { expected: String, actual: String },
+    #[error("this connector is still being disconnected; install it again once that is done")]
+    DisconnectUnfinished,
+    #[error("a connector with this ID is already installed: {0}")]
+    AlreadyInstalled(String),
+    /// A declarative definition did not pass one of its gates.
+    #[error("{0}")]
+    Refused(crate::declarative::Refusal),
     #[error("io error: {0}")]
     Io(String),
 }
@@ -137,6 +144,45 @@ impl ConnectorRegistry {
     pub fn get(&self, id: &str) -> Option<ConnectorManifestRecord> {
         let guard = self.records.lock().unwrap_or_else(|e| e.into_inner());
         guard.get(id).cloned()
+    }
+
+    /// Every ID with a manifest file, readable or not.
+    pub fn known_ids(&self) -> BTreeSet<String> {
+        let mut ids: BTreeSet<String> = self
+            .records
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        ids.extend(
+            self.corrupt_manifests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .cloned(),
+        );
+        ids
+    }
+
+    /// Inserts a record, refusing an ID that is already there. The record is never connected yet.
+    pub fn insert_new(
+        &self,
+        record: ConnectorManifestRecord,
+    ) -> Result<ConnectorManifestRecord, RegistryError> {
+        if !is_valid_connector_id(&record.id) {
+            return Err(RegistryError::InvalidId(record.id));
+        }
+        if record.onboarding_state == ConnectorOnboardingState::Connected {
+            return Err(RegistryError::VerifierRequired);
+        }
+        let mut guard = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.contains_key(&record.id) || self.is_corrupt(&record.id) {
+            return Err(RegistryError::AlreadyInstalled(record.id));
+        }
+        self.write_record(&record)?;
+        guard.insert(record.id.clone(), record.clone());
+        Ok(record)
     }
 
     /// Inserts or replaces a connector record (never allows non-verifier writes to claim `Connected`
@@ -298,7 +344,12 @@ impl ConnectorRegistry {
             fs::remove_file(&path).map_err(|e| RegistryError::Io(e.to_string()))?;
         }
         let existed = guard.remove(id).is_some();
-        Ok(existed)
+        let unreadable = self
+            .corrupt_manifests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        Ok(existed || unreadable)
     }
 
     fn record_path(&self, id: &str) -> PathBuf {

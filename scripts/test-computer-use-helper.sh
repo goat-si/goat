@@ -18,10 +18,13 @@ checks=(
   "OverlayOrder.swift:OverlayFollowTests.swift"
   "HelperSafety.swift:HelperSafetyTests.swift"
   "FrameScale.swift:FrameScaleTests.swift"
+  "FramePixelHash.swift:FramePixelHashTests.swift"
   "WindowAXWindowMatch.swift:WindowAXWindowMatchTests.swift"
   "PidOwnership.swift:PidOwnershipTests.swift"
   "DisplayLayoutGuard.swift:DisplayLayoutGuardTests.swift"
   "AXWatchdog.swift:AXWatchdogTests.swift"
+  "WindowTextFinder.swift:WindowTextFinderTests.swift"
+  "WindowPlacement.swift:WindowPlacementTests.swift"
 )
 failed=0
 for pair in "${checks[@]}"; do
@@ -61,6 +64,10 @@ run_multi_check "AXDropdownSelectorTests.swift" \
   "$SRC/AXWatchdog.swift" "$SRC/AXReliability.swift" "$SRC/WindowAXWindowMatch.swift" \
   "$SRC/AXDropdownSelector.swift" "$SRC/tests/AXDropdownSelectorTests.swift"
 
+run_multi_check "AXClosedMenuTests.swift" \
+  "$SRC/AXWatchdog.swift" "$SRC/AXReliability.swift" "$SRC/WindowAXWindowMatch.swift" \
+  "$SRC/AXDropdownSelector.swift" "$SRC/AXClosedMenu.swift" "$SRC/tests/AXClosedMenuTests.swift"
+
 run_multi_check "McpModeFlagsTests.swift" \
   "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" "$SRC/McpObject.swift" "$SRC/McpNativeToolContract.swift" \
   "$SRC/OverlayOrder.swift" "$SRC/tests/McpModeFlagsTests.swift"
@@ -69,6 +76,39 @@ run_multi_check "NativeRecordingTests.swift" \
   -target "$(uname -m)-apple-macos13.0" \
   "$SRC/HelperSafety.swift" "$SRC/HostIdentity.swift" "$SRC/PidOwnership.swift" \
   "$SRC/FrameScale.swift" "$SRC/NativeRecording.swift" "$SRC/tests/NativeRecordingTests.swift"
+
+# Settle fixtures: the state machine, the accessibility observer and the MCP session, each scenario as
+# its own run (a scenario traps or exits non-zero when it fails).
+run_fixture() {
+  local name="$1" scenarios="$2"; shift 2
+  local binary="$WORK/$name" passed=0 scenario
+  if ! xcrun swiftc -parse-as-library -o "$binary" "$@" "$SRC/fixtures/$name.swift" 2>"$binary.build.log"; then
+    echo "FAIL build $name"; cat "$binary.build.log"; failed=1; return
+  fi
+  xattr -d com.apple.quarantine "$binary" 2>/dev/null || true
+  for scenario in $scenarios; do
+    if "$binary" "$scenario" >"$binary.$scenario.log" 2>&1; then
+      passed=$((passed + 1))
+    else
+      echo "FAIL $name $scenario"; cat "$binary.$scenario.log"; failed=1
+    fi
+  done
+  [[ $passed -eq $(wc -w <<<"$scenarios") ]] && echo "ok   $name ($passed scenarios)"
+  return 0
+}
+
+run_fixture WindowSettleFixture \
+  "freshness dirty-final attribution deadline budget failures destruction cancellation invalidations noisy-ceiling resize page-load" \
+  "$SRC/WindowSettle.swift"
+run_fixture WindowAXFixture \
+  "manifest filter attribution destruction coverage privacy no-focus calculator resize page-load sample-gate admission lifetime revision-count revision-doubt revision-ends revision-runloop" \
+  "$SRC/WindowAXObserver.swift" "$SRC/NativeManifest.swift" "$SRC/WindowAXSystem.swift" "$SRC/AXRevision.swift" \
+  "$SRC/McpDeltaReads.swift" "$SRC/McpObject.swift" "$SRC/WindowAXWindowMatch.swift" "$SRC/AXReliability.swift" "$SRC/AXWatchdog.swift"
+run_fixture McpNativeFixture \
+  "fresh dirty-final attribution deadline deadline-recovery cancel-recovery cancellation session-bytes busy observer-checks delayed-check interrupts sample-errors unsupported admission arguments noisy-ceiling degraded-recovery collisions opaque numeric-identity discovery delta-fast delta-refusals delta-overlap delta-silent delta-windows delta-held delta-order delta-teardown delta-discovery" \
+  "$SRC/McpNativeSession.swift" "$SRC/McpDeltaReads.swift" "$SRC/McpNativeToolContract.swift" "$SRC/McpObject.swift" "$SRC/McpJsonSyntax.swift" \
+  "$SRC/McpWire.swift" "$SRC/McpFraming.swift" "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" \
+  "$SRC/AXReliability.swift" "$SRC/AXWatchdog.swift"
 
 # Full helper compile (macOS 13.0 deployment target) + nm -u ZERO private SPI audit.
 ALL_SOURCES=()

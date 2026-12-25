@@ -28,7 +28,6 @@
   "appConnections.app.custom": "このコンピューターに追加したアプリ",
   "appConnections.app.discord": "Discordからボットと話す",
   "appConnections.app.figma": "デザイン、コンポーネント、コメントを確認",
-  "appConnections.app.github": "コード、Issue、プルリクエストを確認",
   "appConnections.app.gmail": "メールを読み、返信の下書きを作成",
   "appConnections.app.googleCalendar": "予定を確認し、イベントを追加",
   "appConnections.app.googleDocs": "ドキュメントを読んで編集",

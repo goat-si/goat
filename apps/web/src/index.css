@@ -109,13 +109,14 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
   --appearance-contrast-boost: 0%;
   --appearance-contrast-border-boost: 0%;
   --appearance-contrast-target: black;
-  --app-scrollbar-thumb: rgb(217 217 217);
-  --app-scrollbar-thumb-hover: rgb(191 191 191);
+  /* A shown thumb has 3:1 on every surface, the chosen row and a lifted dark popover included. */
+  --app-scrollbar-thumb: color-mix(in srgb, var(--foreground) 50%, transparent);
+  --app-scrollbar-thumb-hover: color-mix(in srgb, var(--foreground) 62%, transparent);
   /*
    * Compact UI geometry. Keep these values semantic so sidebar, palette,
    * tooltip, and toolbar controls cannot quietly drift apart.
    */
-  --control-radius: 0.5rem;
+  --control-radius: var(--radius-control);
   --sidebar-content-inset: 0.5rem;
   --sidebar-control-gap: 0.5rem;
   --sidebar-icon-color: color-mix(
@@ -159,8 +160,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
   @variant dark {
     --appearance-contrast-target: white;
     /* The idle thumb stays above 3:1 on the built-in dark canvases. */
-    --app-scrollbar-thumb: rgb(255 255 255 / 36%);
-    --app-scrollbar-thumb-hover: rgb(255 255 255 / 45%);
+    --app-scrollbar-thumb: color-mix(in srgb, var(--foreground) calc(42% + var(--dark-lift, 0%) * 0.14), transparent);
+    --app-scrollbar-thumb-hover: color-mix(in srgb, var(--foreground) calc(54% + var(--dark-lift, 0%) * 0.14), transparent);
     --glass-blur: 16px;
     --glass-saturation: 1.08;
   }
@@ -365,12 +366,14 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
   --color-sidebar-row-selected: var(--sidebar-row-selected);
   --color-sidebar-border: var(--contrast-sidebar-border);
   --color-chrome-divider: var(--contrast-chrome-divider);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --radius-2xl: calc(var(--radius) + 8px);
-  --radius-3xl: calc(var(--radius) + 12px);
+  /* The corner scale of app.css (DESIGN.md section 2.3): md is a badge or a control up to 24px, lg a control, xl a
+     two-line row, 2xl a card, 3xl the composer. sm is for marks under 16px. */
+  --radius-sm: max(0px, calc(var(--radius-mark) - 2px));
+  --radius-md: var(--radius-mark);
+  --radius-lg: var(--radius-control);
+  --radius-xl: var(--radius-row);
+  --radius-2xl: var(--radius-card);
+  --radius-3xl: var(--radius-composer);
   @keyframes skeleton {
     /* The single loading-bar breath used by every skeleton: one opacity pulse
        per container, stepped so however many bars sit under it, the compositor
@@ -704,7 +707,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 
 @utility goat-person-pill {
   padding: 9px 16px;
-  border-radius: 20px;
+  border-radius: var(--radius-composer);
   /* A colored member sets the accent on its chat root; every other bot keeps the neutral pill. */
   background: var(--goat-bot-accent, var(--color-goat-person-message));
   color: var(--goat-bot-accent-foreground, var(--color-goat-person-message-foreground));
@@ -764,7 +767,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 /* A bot reply: a tailless gray card, the person's pill mirrored without its contrast. */
 @utility goat-bot-card {
   padding: 8px 14px;
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   background: var(--color-goat-bot-message);
 
   @media (forced-colors: active) {
@@ -780,7 +783,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
@@ -824,7 +827,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 }
 
 @utility goat-message-row {
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   /* Room for the inset focus ring without moving the text off the column edge. */
   margin-inline: -8px;
   padding: 4px 8px;
@@ -842,7 +845,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 
 @utility goat-composer-field {
   min-height: 48px;
-  border-radius: 24px;
+  border-radius: calc(var(--radius-composer) + 4px);
   background: var(--goat-composer-fill);
   box-shadow:
     inset 0 0 0 1px var(--goat-hairline),
@@ -1083,7 +1086,7 @@ html[data-glass-solid] {
   [data-settings-page-scroll] section.settings-search-target-pulse > div:first-child,
   [data-settings-page] .settings-search-target-pulse {
     animation: settings-search-target-pulse 650ms ease-in-out 2;
-    border-radius: 0.75rem;
+    border-radius: var(--radius-row);
   }
 
   /* The pulse is the destination indicator; without it (reduced motion), the
@@ -1295,7 +1298,7 @@ html[data-glass-solid] {
   /* Single-layer tactile composer surface on the Recessed Precision well (DESIGN.md §2.1-§2.2). */
   --goat-composer-fill: #fdfdfe;
   --goat-hairline: rgb(21 23 27 / 0.09);
-  --radius: 0.5rem;
+  --radius: var(--radius-control);
   /* Recessed Precision neutral ink palette (DESIGN.md §2.1-§2.2). Every blue in the default look
      (links, focus, info, updates, unread) is this one token. */
   --blue: #115ea6;
@@ -1366,7 +1369,7 @@ html[data-glass-solid] {
   --sidebar-muted-foreground: var(--muted-foreground);
   --sidebar-control-surface: #eff1f5;
   --sidebar-row-hover: #eaecf0;
-  --sidebar-row-active: #ffffff;
+  --sidebar-row-active: var(--sidebar-row-selected);
   --sidebar-row-selected: #e0e4eb;
   --sidebar-border: var(--border);
   --chrome-divider: transparent;
@@ -1429,7 +1432,7 @@ html[data-glass-solid] {
     --sidebar: #101013;
     --sidebar-control-surface: #24262c;
     --sidebar-row-hover: #1c1e23;
-    --sidebar-row-active: #2c3038;
+    --sidebar-row-active: var(--sidebar-row-selected);
     --sidebar-row-selected: #23262d;
     --chrome-divider: var(--sidebar-border);
     /* Recessed dark code well (#101114). */
@@ -1457,7 +1460,7 @@ html[data-glass-solid] {
   --sidebar-muted-foreground: var(--muted-foreground);
   --sidebar-control-surface: #eff1f5;
   --sidebar-row-hover: #eaecf0;
-  --sidebar-row-active: #ffffff;
+  --sidebar-row-active: var(--sidebar-row-selected);
   --sidebar-row-selected: #e0e4eb;
   --sidebar-border: var(--border);
   --chrome-divider: transparent;
@@ -1482,7 +1485,7 @@ html[data-glass-solid] {
     --sidebar-muted-foreground: var(--muted-foreground);
     --sidebar-control-surface: var(--muted);
     --sidebar-row-hover: #1c1e23;
-    --sidebar-row-active: #2c3038;
+    --sidebar-row-active: var(--sidebar-row-selected);
     --sidebar-row-selected: #23262d;
     --sidebar-border: var(--border);
     --chrome-divider: var(--sidebar-border);
@@ -1619,7 +1622,7 @@ html[data-theme-token-probe] *::after {
   overflow: hidden;
   padding: 0.2rem 0.45rem;
   border: 1px solid color-mix(in oklab, var(--ring) 48%, var(--contrast-border));
-  border-radius: 0.4rem;
+  border-radius: var(--radius-mark);
   background: var(--popover);
   box-shadow: 0 4px 16px rgb(0 0 0 / 24%);
   color: var(--contrast-popover-foreground);
@@ -2088,7 +2091,8 @@ code {
   margin: 1rem 0;
 }
 
-.chat-markdown > p[data-hangul] {
+.chat-markdown > p[data-hangul],
+.chat-markdown li[data-hangul] {
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
@@ -2319,7 +2323,7 @@ code {
 
 :is(.chat-markdown, .composer-tiptap) blockquote {
   border: var(--hairline-width, 1px) solid var(--border-subtle, var(--contrast-border));
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface-code-well, color-mix(in srgb, currentcolor 4%, transparent));
   padding: 0.65rem 0.9rem;
   color: inherit;
@@ -2373,7 +2377,7 @@ code {
   min-width: 1rem;
   align-items: center;
   justify-content: center;
-  border-radius: 0.25rem;
+  border-radius: var(--radius-mark);
   text-decoration: none;
   font-size: max(12px, 0.75rem);
   font-weight: 600;
@@ -2381,7 +2385,7 @@ code {
 
 .chat-markdown :not(pre) > code {
   border: none;
-  border-radius: 0.375rem;
+  border-radius: var(--radius-mark);
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
   /* Tinted from the text color so it stays quiet on every theme surface. */
@@ -2410,11 +2414,11 @@ code {
   max-width: 100%;
   overflow-x: auto;
   border: 1px solid var(--contrast-border);
-  border-radius: 0.5rem;
+  border-radius: var(--radius-control);
   background: var(--muted);
   padding: 0.8rem 0.9rem;
   scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--contrast-border) 78%, transparent) transparent;
+  scrollbar-color: var(--app-scrollbar-thumb) transparent;
 }
 
 .chat-markdown pre code {
@@ -2429,7 +2433,7 @@ code {
 
 .chat-markdown pre::-webkit-scrollbar-thumb {
   border-radius: 999px;
-  background: color-mix(in srgb, var(--contrast-border) 78%, transparent);
+  background: var(--app-scrollbar-thumb);
 }
 
 :is(.chat-markdown, .composer-tiptap) .chat-markdown-codeblock-header {
@@ -2571,7 +2575,8 @@ code {
   --diff-addition: var(--success);
   --diff-deletion: var(--destructive);
   --diff-addition-foreground: light-dark(var(--color-emerald-700), var(--color-emerald-400));
-  --diff-deletion-foreground: light-dark(var(--color-red-700), var(--color-red-400));
+  /* The danger red reads on an open menu and on the floating details card, where red-400 has 4.0:1. */
+  --diff-deletion-foreground: light-dark(var(--color-red-700), var(--error-foreground));
 }
 
 /* Chat width setting. Comfortable keeps the default --chat-content-max-width,
@@ -2750,7 +2755,7 @@ code {
   font-family: var(--font-mono);
   font-size: 0.92em;
   background: color-mix(in oklab, var(--muted-foreground) 12%, transparent);
-  border-radius: 0.3em;
+  border-radius: var(--radius-mark);
   padding: 0.05em 0.25em;
 }
 
@@ -2772,7 +2777,7 @@ code {
 .composer-tiptap .ProseMirror-selectednode {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
 }
 
 .composer-tiptap .composer-chip-range-selected {
@@ -2783,7 +2788,7 @@ code {
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   background: Highlight;
   opacity: 0.3;
   pointer-events: none;

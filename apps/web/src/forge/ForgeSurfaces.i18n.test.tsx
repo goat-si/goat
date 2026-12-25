@@ -6,7 +6,7 @@ import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat2/contracts";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index";
 import ko from "../i18n/translations/ko.ts";
-import { LinkPullRequestDialogHost, openLinkPullRequestDialog } from "../components/pullRequest/LinkPullRequestDialog";
+import { DeferredLinkPullRequestDialog, LinkPullRequestDialogHost, openLinkPullRequestDialog } from "./deferredLinkPullRequestDialog.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { V1Boundary } from "../V1Boundary";
 import { installForgePort } from "./forgePort";
@@ -49,6 +49,7 @@ describe("forge surfaces in Korean", () => {
     expect(view.querySelector("button")?.getAttribute("aria-label")).toBe(catalog["pullRequest.backToList"]);
   });
   it("translates the link pull request dialog", async () => {
+    await DeferredLinkPullRequestDialog.preload();
     await act(async () => { openLinkPullRequestDialog(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t1"))); });
     await mount(<LinkPullRequestDialogHost />);
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(catalog["pullRequest.linkTitle"]);

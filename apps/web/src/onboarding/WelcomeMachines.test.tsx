@@ -19,7 +19,8 @@ it("offers the real add action when supported and explains how to enable Tailsca
   const el = document.createElement("div"); document.body.append(el);
   const root = createRoot(el);
   act(() => root.render(<WelcomeMachines tailscale="stopped" onContinue={() => {}} />));
-  expect(el.textContent).toContain("Turn on Tailscale");
+  expect(el.textContent).toContain("You can connect other machines over your private network (Tailscale) later.");
+  expect(el.textContent).toContain("Turn on Tailscale when you're ready to add one.");
   act(() => [...el.querySelectorAll("button")].find((button) => button.textContent === "Add a machine")!.click());
   expect(add.open).toHaveBeenCalledOnce();
   act(() => root.unmount()); el.remove();
@@ -30,7 +31,9 @@ it("explains unavailable adding and allows continuing", () => {
   const next = vi.fn(); const el = document.createElement("div"); document.body.append(el);
   const root = createRoot(el);
   act(() => root.render(<WelcomeMachines tailscale="stopped" onContinue={next} />));
-  expect(el.textContent).toContain("when this host supports it");
+  expect(el.textContent).toContain("once this computer supports it");
+  expect(el.textContent).not.toMatch(/\bhost\b/);
+  expect(el.textContent).toContain("You can continue on this computer now.");
   expect(el.textContent).toContain("Turn on Tailscale");
   act(() => el.querySelector("button")!.click());
   expect(next).toHaveBeenCalledOnce();

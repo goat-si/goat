@@ -29,6 +29,7 @@ pub mod artifacts;
 pub use goat2_host_ports::mcp::cell_recover;
 pub mod circuit_breaker;
 pub use goat2_host_ports::mcp::code_mode;
+mod code_cell_images;
 pub(crate) mod code_run;
 pub mod control_extended;
 mod describe;
@@ -66,12 +67,14 @@ mod listing;
 mod outside_client;
 mod saved_output;
 mod server_handler;
+mod status_batch;
 mod tasks_protocol;
 pub(crate) use circuit_guard::circuit_key_for_call;
 #[cfg(test)]
 use circuit_guard::should_trip_circuit;
 use circuit_guard::{
-    CircuitGuardedService, circuit_open_result, run_guarded_call, settle_circuit_permit,
+    CircuitGuardedService, check_input_loop, circuit_open_result, run_guarded_call,
+    settle_circuit_permit,
 };
 use handlers::{PLAN_MODE_ASK_REPORT_PATHS, compact_signature, dispatch};
 pub use handlers::{brain_fenced_path, plan_mode_allows_path};
@@ -86,7 +89,7 @@ use listen_sessions::{
 #[cfg(test)]
 use listen_sessions::{MAX_LISTEN_SESSIONS_HOST, MAX_LISTEN_SESSIONS_PER_CALLER};
 #[cfg(test)]
-use listing::{CORE_SIGNATURE_PATHS, core_signatures};
+use listing::{CORE_SIGNATURE_PATHS, PINNED_OPTIONALS, core_signatures};
 use listing::{always_load_meta, listed_tools};
 #[cfg(test)]
 use outside_client::thread_wait_guard;
@@ -337,6 +340,8 @@ fn idempotency_mismatch() -> SurfaceResult {
 fn outcome_unknown(path: &str) -> SurfaceResult {
     let message = if path == "pull_request.create" {
         "Creation may have succeeded. Check pull_request.list with scope search, relation all and the base owner/name in repositories. Inspect the forge if unconfirmed. Do not resend with a new clientRequestId."
+    } else if path.starts_with("cloud.") {
+        "The step may have happened, and a started session costs money. Look with cloud.status before anything else, and do not send it again with a new clientRequestId before that."
     } else {
         "The original call did not complete"
     };
@@ -445,6 +450,24 @@ impl Service {
                 .start(kind, &principal, self.host.clone(), settled, scoped)
                 .await;
         }
+        let args = match status_batch::reads(path, args) {
+            status_batch::Reads::One(args) => args,
+            status_batch::Reads::Many(reads) => {
+                let caller = &caller;
+                let answer = status_batch::run(breaker, reads, |args| {
+                    dispatch(
+                        self,
+                        caller,
+                        screen_capable,
+                        code_mode_exposed,
+                        path,
+                        args,
+                        e,
+                    )
+                });
+                return (answer.await, None);
+            }
+        };
         let result = run_guarded_call(breaker, path, &args, || {
             dispatch(
                 self,
@@ -467,9 +490,21 @@ impl Service {
         args: Value,
     ) -> SurfaceResult {
         let outside_client = grant.client.clone();
+        let (reader, asked) = (grant.clone(), args.clone());
         let mut result = crate::auth::ACTIVE_OUTSIDE_CLIENT
             .scope(outside_client, self.call_inner(breaker, grant, path, args))
             .await;
+        // Every answer passes here, replays and code cells' own calls included. The two containers
+        // return what their inner calls already had screened.
+        let path = entry(path).and_then(|e| e["path"].as_str()).unwrap_or(path);
+        if let SurfaceResult::Ok { value, .. } = &mut result
+            && !matches!(path, "surface.call" | "code.run")
+        {
+            let whole = std::mem::take(value);
+            *value = (self.host)
+                .screen_tool_result(&reader, path, &asked, whole)
+                .await;
+        }
         redact_surface_result_client_tokens(&mut result);
         remote_mcp_policy::redact_surface_result_remote_tokens(&mut result);
         result

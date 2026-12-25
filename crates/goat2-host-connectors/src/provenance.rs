@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+pub mod private_output;
+
 /// Default TTL for pending human-only connector install / Draft->Send approvals (15 minutes).
 pub const APPROVAL_TTL_MS: i64 = 15 * 60 * 1000;
 
@@ -133,6 +135,8 @@ pub fn build_approval_origin(
 #[derive(Default)]
 pub struct RunProvenanceTracker {
     runs: Mutex<HashMap<(String, String), TurnProvenance>>,
+    /// Threads that hold content read through a Google Workspace connector.
+    pub(crate) private_output: private_output::PrivateOutputThreads,
 }
 
 impl RunProvenanceTracker {
@@ -409,6 +413,18 @@ impl HumanConnectorApprovalStore {
         let (id, entry) = pending_entry(preview.clone(), None);
         guard.insert(id, entry);
         Some(preview)
+    }
+
+    /// Drops every open approval and install receipt of one connector.
+    pub fn forget_connector(&self, connector_id: &str) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, entry| entry.connector_id != connector_id);
+        self.completed_install_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connector_id);
     }
 
     /// Lists non-expired pending approvals for UI / owner-phone display.

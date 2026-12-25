@@ -1,4 +1,5 @@
 // GOAT 2 seam (lane F, docs/PROVENANCE.md bridge table): v1 components/chat/ThreadAutomationsPanel.tsx @916b5ccc1b2.
+import "../../i18n/groups/automations.ts";
 import { useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
@@ -39,6 +40,8 @@ export interface ThreadAutomationsPanelProps {
 
 const EMPTY_AUTOMATIONS: ReadonlyArray<ThreadAutomationItem> = [];
 const EMPTY_LINES: ReadonlyArray<LogLine> = [];
+/** The busy mark of "Pause all", beside the ids of single routines. */
+const PAUSE_ALL = "pause-all";
 const NO_SUBSCRIBE = () => () => {};
 const automationsByThread = new Map<string, ReadonlyArray<ThreadAutomationItem>>();
 const listeners = new Set<() => void>();
@@ -355,6 +358,26 @@ function automationStatusTone(status: ThreadAutomationStatus): string | null {
   return status === "error" ? "text-destructive" : "text-muted-foreground";
 }
 
+/** The routines "Pause all" turned off, and how long the thread's log was then. */
+interface PausedAll {
+  readonly thread: string;
+  readonly ids: ReadonlySet<string>;
+  readonly lineCount: number;
+}
+
+/** Shows what "Pause all" did: the log does not tell. A schedule call after it does, and wins. */
+function withPausedAll(
+  items: ReadonlyArray<ThreadAutomationItem>,
+  paused: PausedAll | null,
+  thread: string | undefined,
+  lines: ReadonlyArray<LogLine>,
+): ReadonlyArray<ThreadAutomationItem> {
+  if (paused === null || paused.thread !== thread) return items;
+  const since = extractThreadAutomationsFromLines(lines.slice(paused.lineCount), thread);
+  const changed = new Set(since.map((item) => item.id));
+  return items.map((item) => (paused.ids.has(item.id) && !changed.has(item.id) ? { ...item, enabled: false } : item));
+}
+
 interface AutomationActionContext {
   readonly props: ThreadAutomationsPanelProps;
   readonly busyId: string | null;
@@ -415,7 +438,13 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
     props.automations === undefined && storedItems.length === 0
       ? extractThreadAutomationsFromLines(liveLines, threadKey)
       : EMPTY_AUTOMATIONS;
-  const items = props.automations ?? (storedItems.length > 0 ? storedItems : liveItems);
+  const [pausedAll, setPausedAll] = useState<PausedAll | null>(null);
+  const items = withPausedAll(
+    props.automations ?? (storedItems.length > 0 ? storedItems : liveItems),
+    pausedAll,
+    threadKey,
+    liveLines,
+  );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -433,6 +462,24 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
     return item.cadence;
   };
 
+  // The routines of a thread on another machine are that machine's.
+  const remote = canReadSnapshot && client.getSnapshot().state.cards[threadKey]?.machine !== undefined;
+  const canPauseAll = canReadSnapshot && !remote && items.some((item) => item.enabled);
+  const handlePauseAll = async () => {
+    if (!canPauseAll || busyId !== null) return;
+    setBusyId(PAUSE_ALL);
+    setActionError(null);
+    await client.command({ type: "pause_thread_automations", threadId: threadKey }).then(
+      (result) => {
+        const ids = result.ok ? result.value?.pausedScheduledTaskIds : undefined;
+        if (ids) setPausedAll({ thread: threadKey, ids: new Set(ids), lineCount: liveLines.length });
+        else setActionError(result.error?.message ?? t("automations.error.update"));
+      },
+      () => setActionError(t("automations.error.update")),
+    );
+    setBusyId(null);
+  };
+
   const handleToggle = (item: ThreadAutomationItem) => toggleAutomation({ props, busyId, t, setBusyId, setActionError }, item);
   const handleRunNow = (item: ThreadAutomationItem) => runAutomationNow({ props, busyId, t, setBusyId, setActionError }, item);
 
@@ -442,16 +489,32 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
       title={t("automations.title")}
       data-thread-automations-panel=""
       actions={
-        props.onManage ? (
-          <ThreadDetailsControl
-            size="icon-xs"
-            variant="ghost"
-            part="icon"
-            aria-label={t("automations.manageAria")}
-            onClick={props.onManage}
-          >
-            <Settings2Icon className="size-3.5" aria-hidden />
-          </ThreadDetailsControl>
+        canPauseAll || props.onManage ? (
+          <>
+            {canPauseAll ? (
+              <ThreadDetailsControl
+                size="xs"
+                variant="ghost"
+                part="meta"
+                data-thread-automations-pause-all=""
+                disabled={busyId !== null}
+                onClick={() => void handlePauseAll()}
+              >
+                {t("automations.action.pauseAll")}
+              </ThreadDetailsControl>
+            ) : null}
+            {props.onManage ? (
+              <ThreadDetailsControl
+                size="icon-xs"
+                variant="ghost"
+                part="icon"
+                aria-label={t("automations.manageAria")}
+                onClick={props.onManage}
+              >
+                <Settings2Icon className="size-3.5" aria-hidden />
+              </ThreadDetailsControl>
+            ) : null}
+          </>
         ) : undefined
       }
     >

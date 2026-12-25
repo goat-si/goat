@@ -97,7 +97,7 @@ const CODE_CHIP_STYLE: CSSProperties = {
   ...text(12, INK),
   backgroundColor: "var(--surface-well)",
   border: "var(--hairline-width, 1px) solid var(--border-subtle)",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   padding: "4px 8px",
   minWidth: 0,
   flex: "1 1 220px",
@@ -447,18 +447,7 @@ export function WebhookRoutinePanel({
       style={{ ...SUBTLE_BOX_STYLE, gap: 10 }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span
-          data-webhook-preset-badge={presetId}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            padding: "2px 8px",
-            borderRadius: 6,
-            backgroundColor: "var(--surface-well)",
-            border: "var(--hairline-width, 1px) solid var(--border-subtle)",
-            ...text(12, INK, 600),
-          }}
-        >
+        <span data-webhook-preset-badge={presetId} style={text(12, INK, 600)}>
           {presetLabel}
         </span>
         <StatusPill
@@ -565,9 +554,8 @@ export function WebhookRoutinePanel({
                 flexDirection: "column",
                 gap: 8,
                 padding: "8px 10px",
-                borderRadius: 8,
-                backgroundColor: "var(--surface-well)",
-                border: "var(--hairline-width, 1px) solid var(--border-subtle)",
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
+                backgroundColor: "var(--surface-code-well)",
               }}
             >
               <span style={{ ...text(12, INK), maxWidth: "65ch" }}>
@@ -719,9 +707,8 @@ export function WebhookRoutinePanel({
                 flexDirection: "column",
                 gap: 8,
                 padding: "8px 10px",
-                borderRadius: 8,
-                backgroundColor: "var(--surface-well)",
-                border: "var(--hairline-width, 1px) solid var(--border-subtle)",
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
+                backgroundColor: "var(--surface-code-well)",
               }}
             >
               <span style={{ ...text(12, INK), maxWidth: "65ch" }}>
@@ -792,9 +779,8 @@ export function WebhookRoutinePanel({
               flexDirection: "column",
               gap: 6,
               padding: "10px 12px",
-              borderRadius: 8,
-              backgroundColor: "var(--surface-well)",
-              border: "var(--hairline-width, 1px) solid var(--border-subtle)",
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
+              backgroundColor: "var(--surface-code-well)",
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -846,7 +832,7 @@ export function WebhookRoutinePanel({
                         ...MONO_TEXT,
                         ...text(12, MUTED, 500),
                         backgroundColor: "var(--surface-code-well)",
-                        borderRadius: 4,
+                        borderRadius: "max(1px, calc(var(--radius-mark) - 2px))",
                         padding: "1px 6px",
                       }}
                     >
@@ -866,7 +852,7 @@ export function WebhookRoutinePanel({
                   ...text(12, INK),
                   margin: 0,
                   padding: "8px 10px",
-                  borderRadius: 6,
+                  borderRadius: "var(--radius-mark)",
                   backgroundColor: "var(--surface-code-well)",
                   maxHeight: 180,
                   overflow: "auto",

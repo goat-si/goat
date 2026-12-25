@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 
 pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
@@ -24,6 +26,15 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
 fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     match &line.event {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
+        // Only grows. A thread of unknown content stays unknown until its history was checked.
+        LogEvent::GoogleWorkspaceData(e) => {
+            if e.history_checked || fold.google_workspace_connectors.is_some() {
+                let set = fold.google_workspace_connectors.get_or_insert_default();
+                set.extend(e.connectors.iter().cloned());
+                set.sort();
+                set.dedup();
+            }
+        }
         LogEvent::GoalUpdated(e) => card.goal = e.goal.clone(),
         LogEvent::SessionCleared(_) => {
             card.persistence_paused_run_id = None;
@@ -193,6 +204,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             if let Some(value) = &e.parent {
                 card.parent = value.clone();
             }
+            if let Some(value) = &e.launched_by {
+                card.launched_by = value.clone();
+            }
             if let Some(value) = &e.kind {
                 card.kind = value.clone();
             }
@@ -204,6 +218,12 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
             if let Some(stamp) = &e.bot_api_origin {
                 card.bot_api_origin = Some(stamp.clone());
+            }
+            if let Some(client) = &e.origin_client {
+                card.origin_client = Some(client.clone());
+            }
+            if let Some(job) = &e.external_job_id {
+                card.external_job_id = Some(job.clone());
             }
         }
         LogEvent::InputAccepted(e) => {
@@ -438,8 +458,10 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             // so it cannot replace a newer run's answer.
             if is_active(fold, &e.run_id) {
                 fold.active_run_reached_engine = true;
-                if let TurnItemBody::AssistantMessage { text, .. } = &e.item.body {
-                    card.latest_answer_excerpt = clamp_chars(text, CARD_EXCERPT_MAX_CHARS);
+                if let TurnItemBody::AssistantMessage { phase, text, .. } = &e.item.body
+                    && !(card.kind == ThreadKind::Bot && is_working_note(phase.as_ref()))
+                {
+                    note_excerpt(card, text);
                 }
             }
         }
@@ -568,6 +590,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 fold.active_run_started_at = None;
                 fold.active_run_reached_engine = false;
                 fold.last_run_outcome = Some(e.outcome.clone());
+                fold.last_settled_turn_id = Some(e.run_id.clone());
             }
         }
         LogEvent::ChildStarted(e) => {
@@ -593,10 +616,34 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 .retain(|r| r.child_thread_id != e.child_thread_id);
         }
         LogEvent::UserNotified(e) => {
-            card.latest_answer_excerpt = clamp_chars(&e.text, CARD_EXCERPT_MAX_CHARS);
+            note_excerpt(card, &e.text);
         }
     }
     card.applied_seq = line.seq;
-    card.updated_at = line.at.clone();
+    // Marking what a thread holds is bookkeeping: an old thread keeps its place in every list.
+    if !matches!(line.event, LogEvent::GoogleWorkspaceData(_)) {
+        card.updated_at = line.at.clone();
+    }
     refresh_status(card, fold);
+}
+
+/// A bot's words to itself between its work: a bot chat never shows them.
+fn is_working_note(phase: Option<&AssistantMessagePhase>) -> bool {
+    matches!(
+        phase,
+        Some(AssistantMessagePhase::Commentary | AssistantMessagePhase::PartialAnswer)
+    )
+}
+
+/// The card's excerpt of `text`, cut as plain text: no list could read a mark that was cut in half.
+/// A message that is only leaked engine directives says nothing, so the last answer stays.
+fn note_excerpt(card: &mut ThreadCard, text: &str) {
+    let shown = match goat2_contracts::leaf_directives::strip_leaf_directives(text, false) {
+        Cow::Owned(rest) if rest.trim().is_empty() => return,
+        // The line break before a directive goes with it.
+        Cow::Owned(rest) => Cow::Owned(rest.trim_end().to_owned()),
+        whole => whole,
+    };
+    let shown = goat2_contracts::inline_marks::strip_inline_marks(&shown);
+    card.latest_answer_excerpt = clamp_chars(&shown, CARD_EXCERPT_MAX_CHARS);
 }

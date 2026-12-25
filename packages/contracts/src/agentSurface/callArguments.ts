@@ -1,5 +1,4 @@
-import { resolveAgentSurfaceEntry } from "./resolve.ts";
-import { metaSurfaceEntries } from "./surfaceEntries.ts";
+import { resolveAgentSurfaceName } from "./names.ts";
 
 /**
  * The argument shapes agents send goat_describe and goat_call first, mapped onto path and args:
@@ -10,8 +9,9 @@ import { metaSurfaceEntries } from "./surfaceEntries.ts";
  */
 const PATH_KEYS = ["path", "name", "tool"] as const;
 const ARGS_KEYS = ["args", "arguments", "input"] as const;
-const CALL = metaSurfaceEntries.call.name;
-const DESCRIBE = metaSurfaceEntries.describe.name;
+// Written out so a client that reads a call's target does not load the registry (names.test.ts compares them).
+export const CALL_TOOL_NAME = "goat_call";
+export const DESCRIBE_TOOL_NAME = "goat_describe";
 
 export type SurfaceArguments =
   | { readonly ok: true; readonly payload: unknown }
@@ -34,7 +34,7 @@ const canonical = (value: unknown): string =>
 // A path and a tool name for the same entry agree; the prefix keeps "null" apart from null.
 const pathTarget = (value: unknown) =>
   typeof value === "string"
-    ? `path:${resolveAgentSurfaceEntry(value)?.path ?? value}`
+    ? `path:${resolveAgentSurfaceName(value)?.path ?? value}`
     : `value:${canonical(value)}`;
 
 /** The one value several keys carry, or the first two keys whose values differ. */
@@ -59,16 +59,16 @@ const pick = (
  * not know, a lone verb among them, are left for the undeclared-argument refusal.
  */
 export const surfaceArguments = (tool: string, payload: unknown): SurfaceArguments => {
-  if ((tool !== CALL && tool !== DESCRIBE) || !isRecord(payload)) return { ok: true, payload };
+  if ((tool !== CALL_TOOL_NAME && tool !== DESCRIBE_TOOL_NAME) || !isRecord(payload)) return { ok: true, payload };
   const { resource, verb, ...rest } = payload;
   // resource with a verb is a path; for goat_describe a resource alone is one too. A verb that is
   // not a string stays behind, so the undeclared-argument refusal names it.
   const parts =
     typeof resource === "string" &&
-    (typeof verb === "string" || (tool === DESCRIBE && verb === undefined))
+    (typeof verb === "string" || (tool === DESCRIBE_TOOL_NAME && verb === undefined))
       ? [["resource", typeof verb === "string" ? `${resource}.${verb}` : resource] as const]
       : [];
-  const argsKeys: ReadonlyArray<string> = tool === CALL ? ARGS_KEYS : [];
+  const argsKeys: ReadonlyArray<string> = tool === CALL_TOOL_NAME ? ARGS_KEYS : [];
   const present = (keys: ReadonlyArray<string>) =>
     keys.filter((key) => Object.hasOwn(rest, key)).map((key) => [key, rest[key]] as const);
   const path = pick([...present(PATH_KEYS), ...parts], pathTarget);
@@ -92,7 +92,7 @@ export const surfaceArguments = (tool: string, payload: unknown): SurfaceArgumen
 export const goatCallTarget = (
   input: unknown,
 ): { readonly path?: unknown; readonly args?: unknown } => {
-  const folded = surfaceArguments(CALL, input);
+  const folded = surfaceArguments(CALL_TOOL_NAME, input);
   return folded.ok && isRecord(folded.payload)
     ? { path: folded.payload.path, args: folded.payload.args }
     : {};

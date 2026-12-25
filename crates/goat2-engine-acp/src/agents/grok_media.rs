@@ -77,8 +77,8 @@ pub fn classify_grok_media_tool(tool: &ToolState) -> Option<GrokMediaToolKind> {
         }
     }
     let mut candidates: Vec<String> = Vec::new();
-    if let Some(t) = tool.title.as_deref() {
-        candidates.push(t.trim().to_ascii_lowercase());
+    for name in [&tool.name, &tool.title].into_iter().flatten() {
+        candidates.push(name.trim().to_ascii_lowercase());
     }
     if let Some(obj) = tool.raw_input.as_ref().and_then(Value::as_object) {
         for key in ["variant", "tool", "toolName", "name", "type"] {
@@ -99,6 +99,8 @@ pub fn classify_grok_media_tool(tool: &ToolState) -> Option<GrokMediaToolKind> {
             "generate_video_tool_call"
             | "generatevideotoolcall"
             | "generate_video"
+            | "generatevideo"
+            | "videogen"
             | "image_to_video"
             | "imagetovideo"
             | "reference_to_video"
@@ -127,6 +129,9 @@ pub fn normalize_grok_media_tool(tool: &mut ToolState) {
         None | Some("in_progress" | "pending")
     );
     tool.title = Some(kind.display_title(running).to_owned());
+    // The new title replaced the tool's name and the finished call's output replaces the metadata
+    // below, so the call itself remembers which tool it is.
+    tool.name.get_or_insert_with(|| kind.operation_str().into());
 
     let input = tool.raw_input.as_ref().and_then(Value::as_object);
     let output_obj = tool.raw_output.as_ref().and_then(Value::as_object);
@@ -369,6 +374,23 @@ mod tests {
         assert_eq!(vmg["durationMs"], 8000);
         assert_eq!(vmg["referenceCount"], 2);
         assert_eq!(vmg["keyframeCount"], 1);
+    }
+
+    /// GOAT's own row title is no evidence: another tool can carry the same words.
+    #[test]
+    fn a_tool_titled_like_a_media_row_is_not_media() {
+        for kind in [
+            "execute", "read", "edit", "search", "delete", "move", "fetch", "think",
+        ] {
+            let mut call = tool(
+                "Generating image",
+                "completed",
+                json!({"command": "make image"}),
+                json!({"path": "/tmp/out/a.png"}),
+            );
+            call.kind = Some(kind.into());
+            assert_eq!(classify_grok_media_tool(&call), None, "{kind}");
+        }
     }
 
     #[cfg(unix)]

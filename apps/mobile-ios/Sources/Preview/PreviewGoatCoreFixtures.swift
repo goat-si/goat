@@ -103,7 +103,7 @@ public enum PreviewGoatCoreFixtures {
                 activityState: .working,
                 needsYou: false,
                 unreadCount: 2,
-                activeThreadID: "thr-ios-scaffold",
+                activeThreadID: "thr-goat-chat",
                 isOwnedAgent: true,
                 workingStartedAt: Date().addingTimeInterval(-12 * 60)
             ),
@@ -133,7 +133,7 @@ public enum PreviewGoatCoreFixtures {
             // Rows below the pinned faces, one in each state the status line formats from host values.
             BotRosterItem(
                 id: "bot-builder",
-                name: "Builder",
+                name: "Site Builder",
                 roleSummary: "Keeps the nightly builds green",
                 machineID: "mac-studio",
                 activityState: .working,

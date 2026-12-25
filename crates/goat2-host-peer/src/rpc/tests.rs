@@ -2,6 +2,32 @@
 use super::*;
 use crate::rpc::body::envelope_device;
 
+/// An older machine refuses the whole frame for a field it does not know; any other refusal stays its own.
+#[test]
+fn only_a_bad_frame_reads_as_an_outdated_machine() {
+    let machine = |name: &str| goat2_contracts::MachineRef {
+        node_id: "node-b".into(),
+        name: name.into(),
+    };
+    let refused = |reason: &str| PeerRpcError {
+        code: ErrorCode::InvalidRequest,
+        reason: reason.into(),
+        message: "unknown field".into(),
+        retryable: false,
+    };
+    let named =
+        |name| outdated_if_bad_frame(&refused("bad_frame"), &machine(name), "detach its threads");
+    let error = named("box-b").unwrap();
+    assert_eq!(error.reason, "remote_outdated");
+    assert_eq!(
+        error.message,
+        "Update GOAT 2 on box-b to detach its threads"
+    );
+    assert!(named(" ").unwrap().message.contains("node-b"));
+    let other = refused("invalid_params");
+    assert!(outdated_if_bad_frame(&other, &machine("box-b"), "detach its threads").is_none());
+}
+
 /// C4: `brainFence` rides on the request envelope only when set (an older peer decodes it with
 /// `deny_unknown_fields`, so it is sent only to a peer advertising
 /// remote_dispatch.brain_fence/1); a fence missing its machine, fence or bot id is a bad frame;
@@ -455,6 +481,7 @@ fn ui_thread_commands_are_accepted_for_this_host_s_own_thread_only() {
         json!({"type":"pin_thread", "reqId":"r", "clientRequestId":"c", "threadId":"t"}),
         json!({"type":"set_thread_parent", "reqId":"r", "clientRequestId":"c", "threadId":"t", "parentThreadId":"p"}),
         json!({"type":"set_thread_parent", "reqId":"r", "clientRequestId":"c", "threadId":"t", "parentThreadId":null}),
+        json!({"type":"set_thread_parent", "reqId":"r", "clientRequestId":"c", "threadId":"t", "parentThreadId":null, "detach":true}),
         json!({"type":"get_turn_item", "reqId":"r", "clientRequestId":"c", "threadId":"t", "itemId":"it"}),
         json!({"type":"revert_checkpoint", "reqId":"r", "clientRequestId":"c", "threadId":"t", "turn": 1, "restoreFiles": true}),
         // ui_thread_control.more_commands/1.
@@ -935,4 +962,32 @@ fn a_sealed_frame_names_its_device_and_no_other_frame_does() {
             "{field}"
         );
     }
+}
+
+/// Which requests are held back when the sending chat holds Google Workspace data. A person's own
+/// request and one that only names things are not.
+#[test]
+fn only_requests_with_an_agents_words_name_the_chat_they_come_from() {
+    let body = |value: Value| serde_json::from_value::<PeerRpcBody>(value).unwrap();
+    let me = ThreadId::new("thr_a");
+    let send = body(json!({
+        "op": "send_thread", "callerThreadId": "thr_a", "threadId": "thr_b", "text": "words"
+    }));
+    assert_eq!(send.sends_text_of(), Some(&me));
+    let stop = json!({"op": "stop_thread", "callerThreadId": "thr_a", "threadId": "thr_b"});
+    assert_eq!(body(stop).sends_text_of(), None);
+    let read = json!({"op": "read_thread", "callerThreadId": "thr_a", "threadId": "thr_b"});
+    assert!(body(read).reads_thread_text());
+
+    let mut report = body(json!({
+        "op": "deliver_origin_report", "correlationId": "c", "remoteThreadId": "thr_a",
+        "status": "completed", "summary": "words of a mail", "source": "agent", "grant": "g"
+    }));
+    assert_eq!(report.sends_text_of(), Some(&me));
+    // A report still arrives, without its words and files. Nothing else can go without them.
+    assert!(report.withhold_report_text(WITHHELD));
+    let left = serde_json::to_string(&report).unwrap();
+    assert!(!left.contains("words of a mail") && !left.contains("grant"));
+    let mut send = send;
+    assert!(!send.withhold_report_text(WITHHELD));
 }

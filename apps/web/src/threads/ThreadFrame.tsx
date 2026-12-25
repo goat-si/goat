@@ -1,4 +1,5 @@
 import { useWebT } from "../i18n/index.ts";
+import { usePanelAnimationRow } from "../panelAnimations.ts";
 import { workspaceAreaProps } from "../surfaces.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 // Thread-mode frame (lane F). Was the generated part ThreadFrame (board 1NEM-1 path 0); the thread boards are now drawn
@@ -21,7 +22,7 @@ import { TITLEBAR_CONTROLS_LEFT } from "../shell/TopBar.tsx";
 // row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
 // G34: the chat column is v1's data-chat-column with its header (data-chat-header) inside (v1 ChatView.tsx:3361-3371), so
 // the terminal drawer's cap (terminalDrawerLayout.ts readDrawerLayout) subtracts the header from the column it measures.
-export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar, toggle, bottom, bottomHint, panel, panelHint, panelBadge, stamp, sidebarWidth, headerInset, collapsedInset, controlsLeft, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; headerActions?: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined; controlsLeft?: number | undefined;
+export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar, toggle, bottom, bottomHint, panel, panelHint, panelBadge, stamp, sidebarWidth, headerInset, collapsedInset, controlsLeft, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, navigationKey = "", sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; headerActions?: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined; controlsLeft?: number | undefined;
   /** Hover and focus hints of the terminal drawer and right panel toggles, shown with the app tooltip (HintTooltip). */
   bottomHint?: string;
   panelHint?: string;
@@ -40,6 +41,8 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
   chatAway?: boolean;
   /** The row the chat column and the panel share (v1 workspaceLayoutElement, caps the panel width). */
   rowRef?: (row: HTMLDivElement | null) => void;
+  /** The chat on screen. Its right panel slides when the person opens it, and stands still when they come to this chat. */
+  navigationKey?: string;
   /** G23 Item B: right-edge resize handle rendered inside the inline sidebar column. */
   sidebarResizeHandle?: ReactNode;
   /** G23 Item C: narrow-window (< 768px) overlay drawer mode with scrim. */
@@ -47,6 +50,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
   /** Dismisses the narrow-window overlay drawer on backdrop click. */
   onDismissOverlay?: (() => void) | undefined }) {
   const t = useWebT();
+  const panelAnimation = usePanelAnimationRow(navigationKey);
   const inlineOpen = sidebarWidth > 0 && !sidebarOverlay;
   const mainLeft = inlineOpen ? `calc(44px + var(--goat2-sidebar-width, ${sidebarWidth}px))` : '44px';
   const sidebarColWidth = sidebarOverlay || inlineOpen ? `var(--goat2-sidebar-width, ${sidebarWidth}px)` : '0px';
@@ -58,7 +62,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
         <div data-rail-col="" style={{ bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', position: 'absolute', top: '40px', width: '44px' }}>
           {rail}
         </div>
-        <div data-workspace-row="" ref={rowRef} style={{ bottom: '0px', boxSizing: 'border-box', display: 'flex', left: mainLeft, position: 'absolute', right: '0px', top: '0px' }}>
+        <div data-workspace-row="" {...panelAnimation.attributes} ref={rowRef} style={{ ...panelAnimation.style, bottom: '0px', boxSizing: 'border-box', display: 'flex', left: mainLeft, position: 'absolute', right: '0px', top: '0px' }}>
           <div {...workspaceAreaProps("conversation", 1, t("workspace.conversation"))} data-chat-column="" data-chat-column-maximized-away={chatAway ? 'true' : 'false'} inert={chatAway} style={{ backgroundColor: 'var(--surface-shell)', ...(inlineOpen ? { backgroundImage: 'linear-gradient(var(--surface-sidebar), var(--surface-sidebar))', backgroundPosition: 'left bottom', backgroundRepeat: 'no-repeat', backgroundSize: 'calc(var(--well-radius) + 2px) calc(var(--well-radius) + 2px)' } : {}), boxSizing: 'border-box', flex: chatAway ? 'none' : '1 1 0%', minWidth: 0, overflow: 'clip', position: 'relative', width: chatAway ? 0 : undefined }}>
             <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', overflow: 'clip', position: 'absolute', right: '0px', top: '40px' }}>
               {main}
@@ -73,17 +77,17 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
                   {headerActions}
                 </div>
               ) : null}
-              <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', flexShrink: 0, height: '40px', marginLeft: '8px' }}>
+              <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: 'var(--chrome-gap-topbar)', flexShrink: 0, height: '40px', marginLeft: '8px' }}>
                 {stamp}
                 {sideChat}
                 {threadPanel}
                 <HintTooltip label={bottomHint} describe>
-                <div {...bottom} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
-                  <PanelBottomIcon size={16} style={{ color: 'var(--fg-primary)', flexShrink: 0, opacity: 0.8 }} />
+                <div {...bottom} className="goat2-chrome-btn">
+                  <PanelBottomIcon size={16} />
                 </div>
                 </HintTooltip>
-                {!panelInline && <HintTooltip label={panelHint}><div {...panel} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', position: 'relative', width: '28px' }}>
-                  <PanelRightIcon size={16} style={{ color: 'var(--fg-primary)', flexShrink: 0, opacity: 0.8 }} />
+                {!panelInline && <HintTooltip label={panelHint}><div {...panel} className="goat2-chrome-btn">
+                  <PanelRightIcon size={16} />
                   {panelBadge}
                 </div></HintTooltip>}
               </div>

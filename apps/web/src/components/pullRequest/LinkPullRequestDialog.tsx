@@ -1,4 +1,5 @@
 import { useWebT } from "../../i18n/index";
+import { localizeHostError } from "../../i18n/hostErrors.ts";
 // Seam (G20) for v1 apps/web/src/components/pullRequest/LinkPullRequestDialog.tsx @916b5ccc1b2 (docs/PROVENANCE.md).
 // Same dialog, copy and validation as v1; GOAT 2 differences: a module store replaces v1's atom, the thread's
 // repository for a bare number comes from the host's pull_request_list for the thread's directory (GOAT 2 projects
@@ -6,11 +7,9 @@ import { useWebT } from "../../i18n/index";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { resolveLinkPullRequestInput } from "@goat2/client/runtime/pullRequestLinkInput";
 import { builtInSourceControlDefinitions } from "@goat2/client/forge-definitions";
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
-import { effectiveThreadCwd } from "../../host/threadCwd.ts";
-import { findThreadCard } from "../../host/threadIdentity.ts";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -23,28 +22,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { useForgePort } from "../../forge/forgePort.ts";
-import { usePalettePort } from "../../palette/palettePort.ts";
 import { usePullRequestLinking } from "../../hooks/usePullRequestLinking.ts";
-
-// Hosted next to the command palette so it survives palette dismissal (v1 hosts it in ChatView).
-let openThreadRef: ScopedThreadRef | null = null;
-const listeners = new Set<() => void>();
-
-function setOpenThreadRef(next: ScopedThreadRef | null): void {
-  openThreadRef = next;
-  for (const listener of Array.from(listeners)) listener();
-}
-
-function subscribeOpenThreadRef(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-export function openLinkPullRequestDialog(threadRef: ScopedThreadRef): void {
-  setOpenThreadRef(threadRef);
-}
 
 type ChangeRequestTerminology = NonNullable<ReturnType<typeof builtInSourceControlDefinitions.findByPublicHost>>["changeRequest"];
 
@@ -68,35 +46,14 @@ function linkProjectFor(host: string, repository: string): LinkProject | null {
   };
 }
 
-export function LinkPullRequestDialogHost() {
-  const threadRef = useSyncExternalStore(subscribeOpenThreadRef, () => openThreadRef, () => null);
-  const client = useOptionalHostClient();
-  const { enabled } = useForgePort(client);
-  const palettePort = usePalettePort();
-  if (threadRef === null || !enabled) return null;
-  const card =
-    palettePort?.cards()[threadRef.threadId] ??
-    (client ? findThreadCard(client.getSnapshot().state.cards, threadRef.threadId) : undefined);
-  return (
-    <LinkPullRequestDialog
-      open
-      threadRef={threadRef}
-      cwd={card ? effectiveThreadCwd(card) || null : null}
-      onOpenChange={(open) => {
-        if (!open) setOpenThreadRef(null);
-      }}
-    />
-  );
-}
-
-interface LinkPullRequestDialogProps {
+export interface LinkPullRequestDialogProps {
   open: boolean;
   threadRef: ScopedThreadRef;
   cwd: string | null;
   onOpenChange: (open: boolean) => void;
 }
 
-function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullRequestDialogProps) {
+export function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullRequestDialogProps) {
   const t = useWebT();
   const inputId = useId();
   const submittingRef = useRef(false);
@@ -146,7 +103,7 @@ function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullR
     try {
       linked = await linking.changeLink(threadRef, resolved.link.url, true);
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : t("pullRequest.linkError"));
+      setSubmitError(error instanceof Error ? localizeHostError(error.message) : t("pullRequest.linkError"));
     }
     submittingRef.current = false;
     setPending(false);

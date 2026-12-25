@@ -1,0 +1,160 @@
+/* Inline marks (:mark[...]). The shape, intensity and colors come from <html> (appearance/markTheme.ts), and theme CSS may
+   restyle [data-mark-rank], [data-mark-tone] and [data-has-mark-rank]. Rank 1 takes the theme's shape. Ranks 2 and 3 are
+   always underlines, so nothing outshines the conclusion. */
+.chat-markdown mark {
+  background: none;
+  color: inherit;
+}
+
+.chat-markdown mark[data-mark-rank] {
+  --mark-color: var(--mark-color-2);
+  --mark-ink: var(--mark-ink-2);
+  --mark-label: var(--mark-label-2);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.chat-markdown mark[data-mark-rank="1"] {
+  --mark-color: var(--mark-color-1);
+  --mark-ink: var(--mark-ink-1);
+  --mark-label: var(--mark-label-1);
+}
+
+.chat-markdown mark[data-mark-rank="3"] {
+  --mark-color: var(--mark-color-3);
+  --mark-label: var(--mark-label-3);
+}
+
+.chat-markdown mark[data-mark-rank][data-mark-tone="good"] {
+  --mark-color: var(--mark-color-good);
+  --mark-ink: var(--mark-ink-good);
+  --mark-label: var(--mark-label-good);
+}
+
+.chat-markdown mark[data-mark-rank][data-mark-tone="warn"] {
+  --mark-color: var(--mark-color-warn);
+  --mark-ink: var(--mark-ink-warn);
+  --mark-label: var(--mark-label-warn);
+}
+
+.chat-markdown mark[data-mark-rank][data-mark-tone="danger"] {
+  --mark-color: var(--mark-color-danger);
+  --mark-ink: var(--mark-ink-danger);
+  --mark-label: var(--mark-label-danger);
+}
+
+/* low shows rank 1, medium ranks 1 and 2, high every rank. Without the attribute a mark is plain text. */
+[data-mark-intensity] .chat-markdown mark[data-mark-rank="1"],
+[data-mark-intensity]:not([data-mark-intensity="low"]) .chat-markdown mark[data-mark-rank="2"],
+[data-mark-intensity="high"] .chat-markdown mark[data-mark-rank="3"] {
+  text-underline-offset: 0.2em;
+
+  /* The word joiner keeps the box that carries the label without adding a break or a width. */
+  &::before {
+    content: "\2060";
+    content: "\2060" / var(--mark-label, "");
+  }
+}
+
+[data-mark-intensity] .chat-markdown mark[data-mark-rank="1"],
+[data-mark-intensity]:not([data-mark-intensity="low"]) .chat-markdown mark[data-mark-rank="2"] {
+  font-weight: 600;
+}
+
+[data-mark-intensity]:not([data-mark-intensity="low"]) .chat-markdown mark[data-mark-rank="2"] {
+  text-decoration: underline 2px var(--mark-color);
+}
+
+[data-mark-intensity="high"] .chat-markdown mark[data-mark-rank="3"] {
+  text-decoration: underline 1px var(--mark-color);
+}
+
+[data-mark-intensity]:is([data-mark-shape="highlighter"], [data-mark-shape="plate"], [data-mark-shape="pill"])
+  .chat-markdown
+  mark[data-mark-rank="1"] {
+  background-color: var(--mark-color);
+  color: var(--mark-ink, inherit);
+
+  /* A link and a file name have the ink of the words around them. A file has its icon, a link gets a line. */
+  & :is(a:not([data-context-chip-appearance]), [data-context-chip-appearance="link"]) {
+    color: inherit;
+    outline-color: currentColor;
+  }
+
+  & a:not([data-context-chip-appearance], :has([data-slot="context-chip-label"])) {
+    text-decoration: underline 1px currentColor;
+  }
+
+  /* Code keeps its own ground, so it keeps its own ink. */
+  & code {
+    background-color: var(--surface-code-well);
+    color: var(--fg-primary);
+  }
+}
+
+/* Room for the fill, on both ends of every line. Padding above and below an inline box does not move the lines. */
+[data-mark-intensity][data-mark-shape="highlighter"] .chat-markdown mark[data-mark-rank="1"] {
+  padding-inline: 2px;
+}
+
+[data-mark-shape="plate"] .chat-markdown mark[data-mark-rank="1"] {
+  border-radius: var(--radius-mark);
+  padding: 2px 4px;
+}
+
+/* Full rounding is the person's own choice of shape here, so the corner scale does not apply. */
+[data-mark-shape="pill"] .chat-markdown mark[data-mark-rank="1"] {
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+[data-mark-shape="underline"] .chat-markdown mark[data-mark-rank="1"] {
+  text-decoration: underline 3px var(--mark-color);
+}
+
+/* A band tints the whole block that holds the conclusion, on every side alike. The shadow adds 4px to the corner. */
+[data-mark-intensity][data-mark-shape="band"] .chat-markdown [data-has-mark-rank="1"] {
+  border-radius: calc(var(--radius-control) - 4px);
+  background-color: color-mix(in srgb, var(--mark-color-1) 16%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--mark-color-1) 16%, transparent);
+}
+
+@media (forced-colors: active) {
+  /* The browser gives every mark element the ink of its own highlight, which is black on a black page. */
+  html .chat-markdown mark[data-mark-rank] {
+    forced-color-adjust: none;
+    background-color: transparent;
+    color: CanvasText;
+
+    & :is(a, [data-context-chip-appearance="link"]) {
+      color: LinkText;
+    }
+
+    & code {
+      background-color: Canvas;
+      color: CanvasText;
+    }
+
+    & [data-context-chip-appearance="pill"] {
+      forced-color-adjust: auto;
+    }
+  }
+
+  [data-mark-intensity] .chat-markdown mark[data-mark-rank][data-mark-tone] {
+    --mark-color: currentColor;
+  }
+
+  [data-mark-intensity][data-mark-shape] .chat-markdown mark[data-mark-rank="1"] {
+    background-color: Mark;
+    color: MarkText;
+
+    & :is(a, [data-context-chip-appearance="link"]) {
+      color: inherit;
+    }
+
+    & code {
+      background-color: Canvas;
+      color: CanvasText;
+    }
+  }
+}

@@ -122,6 +122,20 @@ impl Folder {
     fn plaintext(&self, name: &str) -> PathBuf {
         plaintext_path(&self.dir, name)
     }
+
+    fn index(&self) -> PathBuf {
+        self.dir.join("managed-secrets.json")
+    }
+
+    /// Every file with its bytes, and every key in the keyring.
+    fn snapshot(&self) -> impl PartialEq + use<> {
+        let files: std::collections::BTreeMap<_, _> = folder_names(&self.dir)
+            .unwrap()
+            .into_iter()
+            .map(|name| (name.clone(), std::fs::read(self.dir.join(name)).unwrap()))
+            .collect();
+        (files, self.keyring.keys.lock().unwrap().clone())
+    }
 }
 
 use crate::vault::records::VaultCore;
@@ -445,12 +459,77 @@ fn a_record_that_does_not_open_keeps_the_previous_key() {
 fn a_lost_index_never_costs_a_record_its_key() {
     let folder = Folder::old();
     let vault = folder.open().unwrap();
-    let index = folder.dir.join("managed-secrets.json");
-    let good = std::fs::read(&index).unwrap();
-    std::fs::remove_file(&index).unwrap();
-    vault.rotate_master_key().unwrap();
-    std::fs::write(&index, good).unwrap();
+    let good = std::fs::read(folder.index()).unwrap();
+    std::fs::remove_file(folder.index()).unwrap();
+    let before = folder.snapshot();
+    let rotated = vault.rotate_master_key();
+    assert!(folder.snapshot() == before, "a file or a key changed");
+    assert_eq!(rotated, Err(VaultError::UnlistedValues));
+    std::fs::write(folder.index(), good).unwrap();
     folder.has_every_value();
+}
+
+#[test]
+fn a_rotation_refuses_values_an_index_made_again_does_not_list() {
+    let folder = Folder::old();
+    let vault = folder.open().unwrap();
+    let good = std::fs::read(folder.index()).unwrap();
+    std::fs::remove_file(folder.index()).unwrap();
+    // The next secret makes the index again, without the three older ones.
+    vault
+        .create(CreateManagedSecretInput {
+            name: "NEW".into(),
+            scope: SecretScope::Global,
+            domain: None,
+            description: None,
+            value: SecretPlaintext::new("CANARY-new"),
+        })
+        .unwrap();
+    let before = folder.snapshot();
+    let rotated = vault.rotate_master_key();
+    assert!(folder.snapshot() == before, "a file or a key changed");
+    assert_eq!(rotated, Err(VaultError::UnlistedValues));
+    let new = vault.read_secret_value_by_name("NEW").unwrap().unwrap();
+    assert_eq!(new.as_str(), "CANARY-new");
+    std::fs::write(folder.index(), good).unwrap();
+    folder.has_every_value();
+}
+
+#[test]
+fn a_rotation_refuses_unlisted_values_before_it_finishes_an_earlier_one() {
+    let folder = Folder::old();
+    let vault = folder.open().unwrap();
+    stop_at("next-key-active", 0);
+    assert!(vault.rotate_master_key().is_err() && stopped());
+    let good = std::fs::read(folder.index()).unwrap();
+    std::fs::write(folder.index(), r#"{"entries":[]}"#).unwrap();
+    let before = folder.snapshot();
+    let rotated = vault.rotate_master_key();
+    assert!(folder.snapshot() == before, "a file or a key changed");
+    assert_eq!(rotated, Err(VaultError::UnlistedValues));
+    std::fs::write(folder.index(), good).unwrap();
+    folder.has_every_value();
+}
+
+#[test]
+fn finishing_an_interrupted_rotation_keeps_values_the_index_does_not_list() {
+    let folder = Folder::old();
+    let vault = folder.open().unwrap();
+    stop_at("next-key-active", 0);
+    assert!(vault.rotate_master_key().is_err() && stopped());
+    let good = std::fs::read(folder.index()).unwrap();
+    std::fs::write(folder.index(), r#"{"entries":[]}"#).unwrap();
+    // Opening the vault finishes the rotation without a call to rotate.
+    assert!(folder.open().unwrap().status().unwrap().rotating);
+    for (id, _) in VALUES {
+        let sealed = folder.dir.join(format!("{VALUE_KEY_PREFIX}{id}.vault"));
+        assert!(sealed.exists(), "{id} was deleted");
+    }
+    assert_eq!(folder.keyring.keys.lock().unwrap().len(), 2, "with its key");
+    // With the metadata back, the rotation ends.
+    std::fs::write(folder.index(), good).unwrap();
+    folder.has_every_value();
+    assert_eq!(folder.keyring.keys.lock().unwrap().len(), 1);
 }
 
 #[test]

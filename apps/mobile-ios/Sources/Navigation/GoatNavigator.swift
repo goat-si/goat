@@ -97,6 +97,8 @@ public final class GoatNavigator {
     @ObservationIgnored var closeLocalSheets: (@MainActor (_ then: @escaping @MainActor () -> Void) -> GoatLocalSheetsAnswer)?
     /// True when the window shows the workspace in columns (iPad split). Set by the shell from its layout rule.
     public var usesColumns = false
+    /// Tells a bot's own conversation from other threads. Every way to open a thread asks it first.
+    @ObservationIgnored weak var botThreads: (any BotThreadRouting)?
     /// The Settings page the Settings tab opens beside its list in columns when it has none remembered
     /// (RN `DEFAULT_SETTINGS_PAGE`, `workspace-tab-navigation.ts:18`).
     public let defaultSettingsPage: GoatRoute = .settingsPage(.settingsEnvironments, .none)
@@ -140,6 +142,11 @@ public final class GoatNavigator {
     /// through `onUnregisteredRoute`) when no screen draws the route.
     @discardableResult
     public func navigate(_ route: GoatRoute) -> Bool {
+        openBotChat(insteadOf: route, .linked) ?? push(route)
+    }
+
+    /// `navigate` for the route as it is.
+    func push(_ route: GoatRoute) -> Bool {
         guard ensureDrawable(route) else { return false }
         switch route.presentation {
         case .card:
@@ -174,6 +181,7 @@ public final class GoatNavigator {
     /// (phone: the one card above the tabs; iPad: the detail column) and selects the tab it belongs to.
     @discardableResult
     public func selectDetail(_ route: GoatRoute) -> Bool {
+        if let opened = openBotChat(insteadOf: route, .root) { return opened }
         guard ensureDrawable(route) else { return false }
         guard !removesGuardedRoute(path: [route], presentations: [], from: path, presentations) else { return false }
         let tab = Self.workspaceTab(of: route.name)
@@ -192,6 +200,8 @@ public final class GoatNavigator {
     /// of switching to the Threads tab. Falls back to `selectDetail` on iPad split columns and outside `.goatBot`.
     @discardableResult
     public func openThreadPreservingBotOrigin(_ route: GoatRoute) -> Bool {
+        let isInBotChat = !usesColumns && path.contains { $0.name == .goatBot }
+        if let opened = openBotChat(insteadOf: route, isInBotChat ? .linked : .root, closingSheets: true) { return opened }
         guard !usesColumns,
               route.name == .thread,
               path.contains(where: { $0.name == .goatBot }) else {
@@ -249,7 +259,7 @@ public final class GoatNavigator {
         isSettingsOpen = false
         selectedTab = tab
         mount(.tab(tab))
-        if usesColumns, tab == .threads, let remembered = rememberedThreadsDetail, registry.canDraw(remembered) {
+        if usesColumns, tab == .threads, let remembered = rememberedThreadsDetail, registry.canDraw(remembered), !isBotChat(remembered) {
             path = [remembered]
         } else {
             path = []
@@ -310,6 +320,16 @@ public final class GoatNavigator {
         if !presentations.isEmpty {
             presentations.removeLast()
         }
+    }
+
+    /// Leaves the page of a computer that was just removed for the Machines list: the one it was opened from, or a new one in
+    /// place of the stack, whose other pages can belong to that computer too (its Memory page opens this page).
+    /// False when the page is not on this stack.
+    func closeMachinePage(environmentID: String) -> Bool {
+        guard let page = path.firstIndex(of: .settingsEnvironmentDetail(environmentId: environmentID)) else { return false }
+        let list = path[..<page].lastIndex { $0.name == .settingsEnvironments }
+        path = list.map { Array(path[...$0]) } ?? [.settingsPage(.settingsEnvironments, .none)]
+        return true
     }
 
     public func popToWorkspace() {

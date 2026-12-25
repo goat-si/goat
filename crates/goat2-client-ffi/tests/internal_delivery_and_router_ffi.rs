@@ -21,11 +21,11 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
-fn ffi_router_exports_all_87_host_frames_and_routes_every_golden_fixture() {
+fn ffi_router_exports_all_90_host_frames_and_routes_every_golden_fixture() {
     let wire_types = known_host_frame_wire_types();
-    assert_eq!(wire_types.len(), 87);
+    assert_eq!(wire_types.len(), 90);
     let unique: BTreeSet<&str> = wire_types.iter().map(String::as_str).collect();
-    assert_eq!(unique.len(), 87);
+    assert_eq!(unique.len(), 90);
 
     let fixture_dir = workspace_root().join("crates/goat2-contracts/tests/fixtures/host_frame");
     let mut routed_count = 0usize;
@@ -41,7 +41,7 @@ fn ffi_router_exports_all_87_host_frames_and_routes_every_golden_fixture() {
         assert!(unique.contains(routed.wire_type.as_str()));
         routed_count += 1;
     }
-    assert!(routed_count >= 87);
+    assert!(routed_count >= 90);
 }
 
 #[test]
@@ -86,6 +86,25 @@ fn thread_session_handle_routes_host_frames_and_syncs_replay_gap_backfill() {
         .expect("state")
         .expect("tracked");
     assert!(state.replay_gap.is_some());
+
+    // A tab list marker says whether the list is complete, that it is not, or nothing.
+    assert_eq!(caught_up.tabs_complete, None);
+    for (field, expected) in [
+        (r#","tabsComplete":true"#, Some(true)),
+        (r#","tabsComplete":false"#, Some(false)),
+        ("", None),
+    ] {
+        let marker = handle
+            .route_host_frame_json(
+                "env-1".into(),
+                format!(
+                    r#"{{"type":"browser_tab_owners_caught_up","subId":"sub-thr-1","threadId":"thr-1"{field}}}"#
+                ),
+            )
+            .expect("browser_tab_owners_caught_up");
+        assert_eq!(marker.kind, FfiHostFrameRouteKind::BrowserTabOwnersCaughtUp);
+        assert_eq!(marker.tabs_complete, expected, "{field}");
+    }
 
     // Begin backfill and apply HistoryBackfill through route_host_frame_json.
     let cmd = handle

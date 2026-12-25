@@ -13,6 +13,7 @@ import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import { SIDECAR_SLOT_ID_RE, isLoopbackSidecarBaseUrl } from "./sidecarSlotRules.ts";
 import { SidecarSlotSummaryRow } from "./SidecarSlotSummaryRow.tsx";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 type Mode = ContractRuntimeMode;
 
@@ -33,12 +34,12 @@ interface Draft {
 type Editor = { mode: "closed" } | { mode: "new" } | { mode: "edit"; slotId: string };
 type PendingConfirm = { slotId: string; action: "stop" | "remove" } | null;
 
-const SECTION_CSS = "[data-channels-section='sidecars'] :is(button, input, select):focus-visible { outline: 2px solid var(--signal-needs); outline-offset: 2px; }";
+const SECTION_CSS = "[data-channels-section='sidecars'] :is(button, input, select):focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: 2px; }";
 
 const fieldStyle: CSSProperties = {
   background: "var(--surface-well)",
   border: "1px solid var(--border-strong)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   boxSizing: "border-box",
   color: "var(--fg-primary)",
   fontFamily: "inherit",
@@ -52,7 +53,7 @@ const fieldStyle: CSSProperties = {
 const secondaryBtn: CSSProperties = {
   background: "var(--surface-well)",
   border: "1px solid var(--border-strong)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   color: "var(--fg-primary)",
   cursor: "pointer",
   padding: "6px 12px",
@@ -62,7 +63,7 @@ const secondaryBtn: CSSProperties = {
 const primaryBtn: CSSProperties = {
   background: "var(--fg-primary)",
   border: "1px solid transparent",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   color: "var(--fg-on-primary)",
   cursor: "pointer",
   padding: "7px 14px",
@@ -348,7 +349,7 @@ export function SidecarSlotsSection({
         const slotId = slot.settings.slotId;
         const pending = confirm !== null && confirm.slotId === slotId ? confirm.action : null;
         return (
-          <article key={slotId} data-sidecar-slot={slotId} style={{ background: "var(--surface-well)", border: "1px solid var(--border-subtle)", borderRadius: 12, display: "flex", flexDirection: "column", gap: 10, padding: "14px 16px" }}>
+          <article key={slotId} data-sidecar-slot={slotId} style={{ ...CARD_SURFACE, display: "flex", flexDirection: "column", gap: 10, padding: "14px 16px" }}>
             <SidecarSlotSummaryRow slot={slot} />
             {pending === "stop" ? <p data-sidecar-confirm-copy="stop-restart" style={{ ...text(12, "var(--signal-warning)"), margin: 0 }}>{t("settings.channels.sidecars.stopRestartConfirm")}</p> : null}
             {pending === "remove" ? <p data-sidecar-confirm-copy="remove" style={{ ...text(12, "var(--signal-danger)"), margin: 0 }}>{t("settings.channels.sidecars.removeConfirm")}</p> : null}

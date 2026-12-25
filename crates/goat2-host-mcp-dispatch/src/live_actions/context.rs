@@ -1,8 +1,11 @@
 //! Live startup is a read of the bound thread, never an action or an observation job.
 use super::*;
+use goat2_contracts::leaf_directives::strip_leaf_directives;
 use goat2_contracts::{
-    Actor, DeliveryOutcome, LiveV2Role as Role, LogEvent, LogLine, TurnItemBody,
+    Actor, AssistantMessagePhase, DeliveryOutcome, LiveV2Role as Role, LogEvent, LogLine,
+    TurnItemBody,
 };
+use std::borrow::Cow;
 
 // Match the active-thread limits in apps/web/src/voice/liveVoiceContext.ts.
 const TURNS: usize = 8;
@@ -44,7 +47,9 @@ fn clean(text: &str, limit: usize) -> String {
         .collect()
 }
 
-fn recent(lines: &[LogLine]) -> Vec<(Role, &str)> {
+/// The latest messages for the voice model. An agent's working notes (commentary) and the raw
+/// directives its engine leaked are not for it, and they take no place in the history.
+fn recent(lines: &[LogLine]) -> Vec<(Role, Cow<'_, str>)> {
     let mut pending = HashMap::new();
     let mut turns = Vec::new();
     for line in lines {
@@ -68,7 +73,7 @@ fn recent(lines: &[LogLine]) -> Vec<(Role, &str)> {
             }
             LogEvent::InputDelivered(input) if input.outcome == DeliveryOutcome::Accepted => {
                 if let Some(text) = pending.remove(&input.input_id) {
-                    turns.push((Role::User, text));
+                    turns.push((Role::User, Cow::Borrowed(text)));
                 }
             }
             LogEvent::ItemCompleted(item) => match &item.item.body {
@@ -76,14 +81,17 @@ fn recent(lines: &[LogLine]) -> Vec<(Role, &str)> {
                     text,
                     created_by: Actor::User,
                     ..
-                } if turns.last() != Some(&(Role::User, text.as_str())) => {
-                    turns.push((Role::User, text.as_str()));
+                } if turns.last() != Some(&(Role::User, Cow::Borrowed(text.as_str()))) => {
+                    turns.push((Role::User, Cow::Borrowed(text.as_str())));
                 }
                 TurnItemBody::AssistantMessage {
+                    phase,
                     text,
                     streaming: false,
                     ..
-                } => turns.push((Role::Assistant, text.as_str())),
+                } if *phase != Some(AssistantMessagePhase::Commentary) => {
+                    turns.push((Role::Assistant, strip_leaf_directives(text, false)));
+                }
                 _ => {}
             },
             _ => {}
@@ -94,7 +102,7 @@ fn recent(lines: &[LogLine]) -> Vec<(Role, &str)> {
     turns
 }
 
-fn context(title: &str, turns: Vec<(Role, &str)>) -> Vec<LiveContextItem> {
+fn context(title: &str, turns: Vec<(Role, Cow<'_, str>)>) -> Vec<LiveContextItem> {
     if turns.is_empty() {
         return Vec::new();
     }
@@ -104,7 +112,7 @@ fn context(title: &str, turns: Vec<(Role, &str)>) -> Vec<LiveContextItem> {
     }];
     items.extend(turns.into_iter().map(|(role, text)| LiveContextItem {
         role,
-        text: clean(text, TURN_CHARS),
+        text: clean(&text, TURN_CHARS),
     }));
     items
 }
@@ -186,14 +194,15 @@ mod tests {
                         run_id: RunId::new("run"),
                         engine_locator: None,
                         blob: None,
+                        full_item: None,
                     })),
                 )
             })
             .collect();
         let turns = recent(&lines);
         assert_eq!(turns.len(), 8);
-        assert_eq!(turns[0], (Role::Assistant, "answer 5"));
-        assert_eq!(turns[7], (Role::Assistant, "answer 12"));
+        assert_eq!(turns[0], (Role::Assistant, "answer 5".into()));
+        assert_eq!(turns[7], (Role::Assistant, "answer 12".into()));
     }
 
     #[test]
@@ -227,6 +236,7 @@ mod tests {
                 run_id: run_id.clone(),
                 engine_locator: None,
                 blob: None,
+                full_item: None,
             })));
             push(LogEvent::BranchSwitched(Box::new(BranchSwitched {
                 active_head_run_id: None,
@@ -254,6 +264,59 @@ mod tests {
         assert!(local_context("thread", &lines[1..], true).is_empty());
     }
 
+    fn said(
+        seq: u64,
+        phase: Option<goat2_contracts::AssistantMessagePhase>,
+        text: &str,
+    ) -> LogLine {
+        use goat2_contracts::{ItemCompleted, ItemId, RunId};
+        let mut item = crate::engine::fake::assistant_item(
+            &ThreadId::new("test"),
+            &ItemId::new(seq.to_string()),
+            "turn",
+            text,
+        );
+        if let TurnItemBody::AssistantMessage { phase: named, .. } = &mut item.body {
+            *named = phase;
+        }
+        LogLine::new(
+            seq,
+            "2026-12-25T00:00:00Z",
+            LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                item,
+                run_id: RunId::new("run"),
+                engine_locator: None,
+                blob: None,
+                full_item: None,
+            })),
+        )
+    }
+
+    #[test]
+    fn working_notes_and_raw_directives_never_reach_the_voice_model() {
+        use goat2_contracts::AssistantMessagePhase::{Commentary, FinalAnswer};
+        let leak = r#"::browser-complete{title="Checked browser availability only"}"#;
+        let mut lines = vec![
+            said(1, None, "Older engines name no phase."),
+            said(2, Some(FinalAnswer), &format!("Done.\n{leak}\nAll pass.")),
+            said(3, Some(FinalAnswer), leak),
+        ];
+        // More notes than the history holds: they must not push the answers out.
+        lines.extend((4..20).map(|seq| said(seq, Some(Commentary), "Note to self: poll CI")));
+        let texts: Vec<_> = local_context("thread", &lines, false)
+            .into_iter()
+            .map(|item| item.text)
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Active thread: thread",
+                "Older engines name no phase.",
+                "Done. All pass."
+            ]
+        );
+    }
+
     #[test]
     fn secrets_are_removed_from_titles_and_turns_before_truncation() {
         for token in [
@@ -264,7 +327,7 @@ mod tests {
             "AIzaABCDEFGHIJKLMNOPQRSTUVWXYZ1234",
         ] {
             let text = format!("safe {token}");
-            let items = context(&text, vec![(Role::User, &text)]);
+            let items = context(&text, vec![(Role::User, text.as_str().into())]);
             for item in items {
                 assert!(item.text.contains("safe"));
                 assert!(!item.text.contains("ABC"));

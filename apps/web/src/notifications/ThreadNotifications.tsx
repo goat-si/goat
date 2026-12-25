@@ -4,11 +4,15 @@
 // 715-747), the badge (the inbox count while desktop notifications are on) and the announcer's region.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { v1Notifications } from "../surfaces.shell.ts";
+import { useDocumentListener } from "../hooks/useGlobalListener.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { botRows, type HostState } from "../host/store.ts";
 import { poolMainReaderFor, poolMainRows, type PoolSnapshot } from "../bot-home/poolMainBot.ts";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
+import { deferredDialog } from "../deferredDialog.ts";
+import { alertBursts } from "./alertBurst.ts";
+import type { AlertBurstBannerProps } from "./AlertBurstBanner.tsx";
 import { startThreadNotifications, type NotificationEnv } from "./coordinator.ts";
 import { startClientPresence } from "./clientPresence.ts";
 import { activeInboxThreadId } from "../inbox/inboxSelection.ts";
@@ -105,14 +109,33 @@ function domEnv(open: (threadId: string) => void): { readonly env: NotificationE
   return { env, dispose: () => stopClicks?.() };
 }
 
+const AlertBurstBanner = deferredDialog<AlertBurstBannerProps>(
+  () => import("./AlertBurstBanner.tsx").then((m) => m.AlertBurstBanner), (props) => props.burst !== null, (props) => alertBursts.dismiss(props.now()));
+
 const HIDDEN = { position: "absolute", width: 1, height: 1, margin: -1, padding: 0, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap", border: 0 } as const;
+
+/** The notification mode; in the desktop app a mode with sound unlocks the audio as soon as it is on. */
+function subscribeMode(changed: () => void): () => void {
+  let unlocked = false;
+  const unlock = () => {
+    const sound = v1Notifications.hasNotificationSound(v1Notifications.mode());
+    if (sound && !unlocked && window.goat2Desktop) v1Notifications.unlockAudio();
+    unlocked = sound;
+  };
+  unlock();
+  return v1Notifications.subscribe(() => {
+    unlock();
+    changed();
+  });
+}
 
 export function ThreadNotifications({ ui }: { ui: UiStore }) {
   const client = useClient();
   // One region for the component's lifetime (v1 useLiveRegion keeps it in state the same way).
   const [region] = useState(() => v1Notifications.createLiveRegion());
   const { attach: attachRegion } = region;
-  const mode = useSyncExternalStore(v1Notifications.subscribe, v1Notifications.mode, v1Notifications.mode);
+  const burst = useSyncExternalStore(alertBursts.subscribe, alertBursts.get, alertBursts.get);
+  const mode = useSyncExternalStore(subscribeMode, v1Notifications.mode, v1Notifications.mode);
 
   useEffect(() => notificationPrefs.attach(client), [client]);
 
@@ -166,30 +189,30 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
     };
   }, [client, ui, region]);
 
-  // v1 applyMode (:734-743): browsers need a gesture before audio plays later; Electron needs none.
-  useEffect(() => {
-    if (!v1Notifications.hasNotificationSound(mode)) return;
-    if (window.goat2Desktop) v1Notifications.unlockAudio();
-    document.addEventListener("pointerdown", v1Notifications.unlockAudio);
-    document.addEventListener("keydown", v1Notifications.unlockAudio);
-    return () => {
-      document.removeEventListener("pointerdown", v1Notifications.unlockAudio);
-      document.removeEventListener("keydown", v1Notifications.unlockAudio);
-    };
-  }, [mode]);
+  // v1 applyMode (:734-743): browsers need a gesture before audio plays later; Electron needs none (subscribeMode).
+  const sound = v1Notifications.hasNotificationSound(mode);
+  const unlockAudio = () => v1Notifications.unlockAudio();
+  useDocumentListener("pointerdown", unlockAudio, { enabled: sound });
+  useDocumentListener("keydown", unlockAudio, { enabled: sound });
 
   // The OS dock/taskbar badge (PRD part6/health.md 알림) tracks everything waiting on the person across all cards while
   // desktop notifications are enabled (v1 ties its dock badge to them, :725-733). Turning off desktop notifications
   // clears only the OS dock badge; the system tray menu (desktop/trayMenuFeed.ts) reads host card needs-you counts
-  // independently so "Needs you N" in the tray is never zeroed when OS banners are muted.
+  // independently so "Needs you N" in the tray is never zeroed when OS banners are muted. "Only my agents" narrows the
+  // badge as it does banners and phone pushes; the bell, the tray and the Inbox keep listing everything.
   useEffect(() => {
     if (!v1Notifications.hasDesktopNotifications(mode)) {
       setNotificationBadge(0);
       return;
     }
-    return watchNeedsYouCount(client, setNotificationBadge);
+    return watchNeedsYouCount(client, setNotificationBadge, { get: notificationPrefs.agentAlertScope, subscribe: notificationPrefs.subscribe });
   }, [client, mode]);
 
   // No role="status": Orca maps it to a status bar in Chromium and drops its updates (v1 BackgroundThreadAnnouncer.tsx:90).
-  return <div ref={attachRegion} aria-live="polite" data-thread-announcer="" style={HIDDEN} />;
+  return (
+    <>
+      <div ref={attachRegion} aria-live="polite" data-thread-announcer="" style={HIDDEN} />
+      <AlertBurstBanner burst={burst} now={Date.now} />
+    </>
+  );
 }

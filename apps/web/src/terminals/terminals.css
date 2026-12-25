@@ -21,7 +21,7 @@
   height: 30px;
   padding: 0 8px;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--fg-faint);
   background-color: transparent;
 }
@@ -50,7 +50,7 @@
   height: 32px;
   padding: 0 10px;
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-bevel-inner);
   box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
   color: var(--fg-primary);
@@ -60,7 +60,7 @@
   container-type: inline-size;
 }
 
-.goat-terminals-new:focus-visible { outline: 2px solid var(--fg-primary); outline-offset: 1px; }
+.goat-terminals-new:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: 1px; }
 .goat-terminals-new-label { flex: 1; min-width: 0; overflow: hidden; text-align: start; text-overflow: ellipsis; white-space: nowrap; }
 
 .goat-terminals-new-kbd {
@@ -73,46 +73,11 @@
 
 @container (max-width: 180px) { .goat-terminals-new-kbd { display: none; } }
 
-.goat-terminals-filters {
-  display: flex;
-  flex-shrink: 0;
-  gap: 2px;
-  min-width: 0;
-}
-
-.goat-terminals-filter {
-  display: inline-flex;
-  flex: 1 1 auto;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-width: 0;
-  height: 24px;
-  padding: 0 4px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg-muted);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 90ms ease-out, color 90ms ease-out;
-}
-
-.goat-terminals-filter:hover { background-color: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
-
-.goat-terminals-filter[aria-pressed="true"] {
-  border-color: var(--border-bevel-inner);
-  background-color: var(--surface-row-selected);
-  color: var(--fg-primary);
-}
-
-.goat-terminals-filter:focus-visible,
 .goat-terminals-row-main:focus-visible,
 .goat-terminals-tab-button:focus-visible,
 .goat-terminals-launcher-item:focus-visible,
 .goat-terminals-fit-pill:focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, var(--fg-primary));
+  outline: 2px solid var(--goat2-focus-ring);
   outline-offset: -2px;
 }
 
@@ -121,7 +86,7 @@
 /* The waiting count is a live Needs-you signal, so it is the one pill text in hue. */
 .goat-terminals-filter-count {
   flex-shrink: 0;
-  color: var(--signal-needs, var(--goat2-accent-blue));
+  color: var(--signal-needs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -134,7 +99,6 @@
   scrollbar-width: thin;
 }
 
-.goat-terminals-list-empty,
 .goat-terminals-launcher-empty {
   margin: 0;
   padding: 10px 8px;
@@ -160,14 +124,13 @@
   display: flex;
   align-items: center;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-row);
   transition: background-color 90ms ease-out;
 }
 
 .goat-terminals-row:hover { background-color: var(--surface-row-hover); transition-duration: 0ms; }
 
-/* The selected row's fill and catchlight come from the app-wide [data-selected="true"] keycap grammar (app.css). */
-.goat-terminals-row[data-selected="true"] { border-color: var(--border-bevel-inner); }
+/* The selected row's fill comes from the app-wide [data-selected="true"] rule (app.css). */
 
 .goat-terminals-row-main {
   display: flex;
@@ -177,7 +140,7 @@
   min-width: 0;
   padding: 6px 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: calc(var(--radius-row) - 1px);
   background: transparent;
   color: inherit;
   text-align: start;
@@ -235,10 +198,12 @@
   inset-inline-end: 4px;
   top: 6px;
   opacity: 0;
+  pointer-events: none;
 }
 
-.goat-terminals-row:hover .goat-terminals-row-close,
-.goat-terminals-row-close:focus-visible { opacity: 1; }
+.goat-terminals-row-close:focus-visible { opacity: 1; pointer-events: auto; }
+@media (hover: hover) { .goat-terminals-row:hover .goat-terminals-row-close { opacity: 1; pointer-events: auto; } }
+@media (hover: none) { .goat-terminals-row[data-selected="true"] .goat-terminals-row-close { opacity: 1; pointer-events: auto; } }
 
 .goat-terminals-rename {
   flex: 1;
@@ -246,7 +211,7 @@
   height: 20px;
   padding: 0 4px;
   border: 1px solid var(--border-strong);
-  border-radius: 4px;
+  border-radius: var(--radius-mark);
   background-color: var(--surface-well);
   color: var(--fg-primary);
   font-size: 13px;
@@ -265,13 +230,13 @@
 }
 
 .goat-terminals-dot[data-status="needs_you"] {
-  border-color: var(--signal-needs, var(--goat2-accent-blue));
-  background-color: var(--signal-needs, var(--goat2-accent-blue));
-  box-shadow: 0 0 0 2px var(--surface-sidebar), 0 0 0 3.5px var(--signal-needs, var(--goat2-accent-blue));
+  border-color: var(--signal-needs);
+  background-color: var(--signal-needs);
+  box-shadow: 0 0 0 2px var(--surface-sidebar), 0 0 0 3.5px var(--signal-needs);
 }
 
 .goat-terminals-pane .goat-terminals-dot[data-status="needs_you"] {
-  box-shadow: 0 0 0 2px var(--surface-well), 0 0 0 3.5px var(--signal-needs, var(--goat2-accent-blue));
+  box-shadow: 0 0 0 2px var(--surface-well), 0 0 0 3.5px var(--signal-needs);
 }
 
 .goat-terminals-dot[data-status="error"] {
@@ -282,7 +247,7 @@
 .goat-terminals-dot[data-status="working"] {
   border-color: var(--fg-muted);
   background-color: var(--fg-muted);
-  animation: goat-terminals-pulse 1.6s ease-in-out infinite;
+  animation: goat-terminals-pulse 1.6s steps(2, jump-none) infinite;
   animation-play-state: var(--visible-animation-state, paused);
 }
 
@@ -320,8 +285,9 @@
   flex-shrink: 0;
   align-items: center;
   gap: 4px;
-  height: 36px;
-  padding: 0 8px;
+  box-sizing: border-box;
+  height: var(--chrome-tabbar-h);
+  padding: 0 8px 0 12px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -340,9 +306,10 @@
   flex: 0 1 180px;
   align-items: center;
   min-width: 72px;
+  box-sizing: border-box;
   height: 26px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--chrome-radius-tab);
   color: var(--fg-muted);
   transition: background-color 90ms ease-out, color 90ms ease-out;
 }
@@ -372,27 +339,14 @@
 
 .goat-terminals-tab-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.goat-terminals-tab-close {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  margin-inline-end: 4px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--fg-faint);
-  cursor: pointer;
-  opacity: 0;
-}
+.goat-terminals-tab-close { margin-inline-end: 2px; opacity: 0; pointer-events: none; }
 
-.goat-terminals-tab:hover .goat-terminals-tab-close,
+/* A tap turns :hover on before its click lands, so only a real pointer reveals Close that way (botChatTabs.css). */
+@media (hover: hover) { .goat-terminals-tab:hover .goat-terminals-tab-close { opacity: 1; pointer-events: auto; } }
+@media (hover: none) { .goat-terminals-tab:not([data-terminals-active="true"]) .goat-terminals-tab-close { display: none; } }
 .goat-terminals-tab[data-terminals-active="true"] .goat-terminals-tab-close,
-.goat-terminals-tab-close:focus-visible { opacity: 1; }
+.goat-terminals-tab-close:focus-visible { opacity: 1; pointer-events: auto; }
 
-.goat-terminals-tab-close:hover { background-color: var(--surface-row-hover); color: var(--fg-primary); }
 .goat-terminals-tab-rename { margin: 0 4px; font-size: 12px; }
 
 .goat-terminals-panels {
@@ -410,6 +364,7 @@
   min-height: 0;
 }
 
+/* As .goat-mux-pane: never transform, opacity, filter, isolation or contain here (mux/mux.css). */
 .goat-terminals-pane {
   display: flex;
   flex: 1;
@@ -424,8 +379,9 @@
   flex-shrink: 0;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 4px 0 10px;
+  box-sizing: border-box;
+  height: var(--chrome-pane-bar-h);
+  padding: 0 2px 0 10px;
   border-bottom: 1px solid var(--border-subtle);
   color: var(--fg-muted);
   font-size: 12px;
@@ -434,7 +390,13 @@
   user-select: none;
 }
 
+.goat-terminals-pane[data-multi] > .goat-terminals-pane-header { background-color: var(--pane-header-idle-bg); }
 .goat-terminals-pane[data-focused="true"] > .goat-terminals-pane-header { color: var(--fg-primary); }
+.goat-terminals-pane[data-multi][data-focused="true"] > .goat-terminals-pane-header {
+  background-color: var(--pane-header-active-bg);
+  box-shadow: var(--pane-header-active-shadow);
+}
+.goat-terminals-pane[data-multi][data-focused="true"] > .goat-terminals-pane-header .goat-mux-pane-title { font-weight: 600; }
 .goat-terminals-pane-header .goat-mux-pane-title { flex: 0 1 auto; max-width: 45%; }
 
 .goat-terminals-pane-location {
@@ -461,15 +423,7 @@
   white-space: nowrap;
 }
 
-.goat-terminals-pane-actions {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 1px;
-  margin-inline-start: auto;
-}
-
-.goat-terminals-pane-actions [aria-disabled="true"] { opacity: 0.4; cursor: default; }
+.goat-terminals-pane-actions { margin-inline-start: auto; }
 
 .goat-terminals-pane-body {
   position: relative;
@@ -552,7 +506,7 @@
   height: 30px;
   padding: 0 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--fg-muted);
   text-align: start;
@@ -597,28 +551,12 @@
   padding-top: 12vh;
 }
 
-.goat-terminals-empty-head { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
-
-.goat-terminals-empty-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  margin-bottom: 6px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  color: var(--fg-muted);
-}
-
-.goat-terminals-empty-title { margin: 0; color: var(--fg-primary); font-size: 14px; font-weight: 600; }
-.goat-terminals-empty-body { margin: 0; color: var(--fg-muted); font-size: 13px; }
 .goat-terminals-empty .goat-terminals-launcher { flex: 0 1 auto; padding-top: 16px; }
 
 .goat-terminals-default {
   margin-inline-start: 0.5em;
   padding: 0.125em 0.5em;
-  border-radius: 0.375em;
+  border-radius: var(--radius-mark);
   background: var(--surface-row-selected);
   color: var(--fg-muted);
 }

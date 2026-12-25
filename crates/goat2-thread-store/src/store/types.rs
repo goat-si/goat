@@ -41,6 +41,8 @@ impl Default for StoreOptions {
 pub struct Faults {
     /// Opening or probing a thread's log or folder fails with an I/O error.
     pub fail_log_reads: bool,
+    /// Checking a thread's log fails with an I/O error once its segments are in order.
+    pub fail_tail_check: bool,
     /// Syncing a thread's log fails with an I/O error.
     pub fail_log_syncs: bool,
     /// An index rebuild stops (returns an error) before it writes its rows.
@@ -66,6 +68,8 @@ pub struct Faults {
     /// `compact_cold_thread`: stop after the blob pack is written and checked, before any loose
     /// file is unlinked (as a crash there would).
     pub stop_pack_before_unlink: bool,
+    /// `purge_connector_data`: stop after this many log files were replaced (as a crash there would).
+    pub stop_purge_after_files: Option<u32>,
 }
 
 pub(super) fn injected(what: &str) -> std::io::Error {

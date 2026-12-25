@@ -138,6 +138,7 @@ import si.goat.mobile.features.threads.ThreadsTerminalClient
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
 import si.goat.mobile.core.auth.Wave12GCloudCoreCalls
 import si.goat.mobile.features.bots.chat.GoatBotLibraryFile
+import si.goat.mobile.features.bots.chat.GoatBotLink
 import si.goat.mobile.features.threads.WorkspaceRestoreMode
 import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 
@@ -365,6 +366,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun reopenClosedChat() = gatedM4c { svc(it).reopenClosedChat() }
         override suspend fun closeChatTab(threadId: String) = gatedM4c { svc(it).closeChatTab(threadId) }
         override suspend fun selectChatTab(tabId: String, threadId: String) = gatedM4c { svc(it).selectChatTab(tabId, threadId) }
+        override suspend fun openChat(threadId: String) = gatedM4c { svc(it).openChat(threadId) }
         override suspend fun loadProactiveBriefings(limit: Int) = gatedM4c { svc(it).loadProactiveBriefings(limit) }
         override suspend fun runProactiveNow(forceIncludeRecent: Boolean) = gatedM4c { svc(it).runProactiveNow(forceIncludeRecent) }
         override suspend fun dismissProactiveBriefing(briefingId: String) = gatedM4c { svc(it).dismissProactiveBriefing(briefingId) }
@@ -398,6 +400,8 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun readBotFilePreview(file: GoatBotLibraryFile) = gatedM4c { svc(it).readBotFilePreview(file) }
         override fun observeUpdates(): Flow<Unit> = combine(cutoverState, resolvedClientFlow) { s, c -> s to c }
             .flatMapLatest { (s, c) -> if (isAllowed(s) && c != null) svc(c).observeUpdates() else flowOf() }
+        override fun observeLink(): Flow<GoatBotLink> = combine(cutoverState, resolvedClientFlow) { s, c -> s to c }
+            .flatMapLatest { (s, c) -> if (isAllowed(s) && c != null) svc(c).observeLink() else flowOf() }
         override suspend fun refreshFromLocalState() = gatedM4c { svc(it).refreshFromLocalState() }
     }
 
@@ -558,6 +562,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override suspend fun fetchMediaBytes(environmentId: String, urlPath: String) = gatedValue { it.fetchMediaBytes(environmentId, urlPath) }
     override suspend fun openMediaStream(environmentId: String, urlPath: String) = gatedValue { it.openMediaStream(environmentId, urlPath) }
 
+    override fun mayMovePullRequest(fromEnvironmentId: String, toEnvironmentId: String) = currentClient()?.mayMovePullRequest(fromEnvironmentId, toEnvironmentId) == true
     override suspend fun loadPullRequestEnvironments() = gatedValue { it.loadPullRequestEnvironments() }
     override suspend fun listPullRequests(environmentId: String, input: PullRequestListInput) = gatedValue { it.listPullRequests(environmentId, input) }
     override suspend fun loadPullRequestListStats(environmentId: String, refs: List<PullRequestRef>) = gatedValue { it.loadPullRequestListStats(environmentId, refs) }
@@ -598,6 +603,8 @@ internal class CutoverGatedGoatCoreClientDelegates(
         linkFlows.computeIfAbsent(environmentId) { envId ->
             gatedFlow(EnvironmentLinkPhase.DISCONNECTED, SharingStarted.WhileSubscribed(5_000L)) { it.observeEnvironmentLink(envId) }
         }
+    override fun observeConnection(environmentId: String): Flow<Long> = combine(cutoverState, resolvedClientFlow) { s, c -> s to c }
+        .flatMapLatest { (s, c) -> if (isAllowed(s) && c != null) c.observeConnection(environmentId) else flowOf(0L) }
     override suspend fun openArtifactCache(environmentId: String) = gatedHost { it.openArtifactCache(environmentId) }
     override suspend fun listArtifacts(environmentId: String) = gatedHost { it.listArtifacts(environmentId) }
     override suspend fun getArtifact(environmentId: String, artifactId: String) = gatedHost { it.getArtifact(environmentId, artifactId) }
@@ -749,8 +756,8 @@ internal class CutoverGatedGoatCoreClientDelegates(
         optValue<ThreadsTerminalClient, TerminalSnapshot>("Terminals unavailable.") { it.closeTerminal(environmentId, threadId, terminalId) }
     override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = gatedPassthroughStateFlow(emptyMap()) { (it as? ThreadsListClient)?.threadsListMetadata }
     override val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>> = gatedFlow(emptyList()) { (it as? ThreadsListClient)?.pendingThreadDrafts }
+    override val launchedThreads: StateFlow<si.goat.mobile.features.threads.launched.LaunchedThreadsClient?> = gatedFlow(null) { (it as? ThreadsListClient)?.launchedThreads }
     override fun currentLaunchPageSources() = currentAs<ThreadsListClient>()?.currentLaunchPageSources().orEmpty()
-    override suspend fun loadLaunchChildrenPage(parentKey: String, limit: Int) = optAction<ThreadsListClient>("Threads list unavailable.") { it.loadLaunchChildrenPage(parentKey, limit) }
     override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = optValue<ThreadsListClient, ThreadsIndexPageResult>("Threads list unavailable.") { it.loadThreadsIndexPage(request) }
     override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = optAction<ThreadsListClient>("Threads list unavailable.") { it.markThreadsRead(threadIds, visitedAtEpochMs) }
     override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = optAction<ThreadsListClient>("Threads list unavailable.") { it.acknowledgeThreadWoke(threadId, visitedAtEpochMs) }

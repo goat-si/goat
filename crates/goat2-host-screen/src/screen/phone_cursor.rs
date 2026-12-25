@@ -63,7 +63,8 @@ pub(crate) fn phone_call_action(method: PhoneMethod) -> Option<AgentCursorAction
         PhoneMethod::PhoneObserve
         | PhoneMethod::PhoneWaitFor
         | PhoneMethod::PhoneWaitGone
-        | PhoneMethod::PhoneWaitStable => Some(AgentCursorAction::Looking),
+        | PhoneMethod::PhoneWaitStable
+        | PhoneMethod::PhoneAssert => Some(AgentCursorAction::Looking),
         PhoneMethod::PhoneTap => Some(AgentCursorAction::Clicking),
         PhoneMethod::PhoneType | PhoneMethod::PhonePress | PhoneMethod::PhonePressKey => {
             Some(AgentCursorAction::Typing)
@@ -85,6 +86,12 @@ pub(crate) fn phone_call_action(method: PhoneMethod) -> Option<AgentCursorAction
         | PhoneMethod::PhoneFillLogin
         | PhoneMethod::PhoneWaitAuth
         | PhoneMethod::PhoneBatch
+        | PhoneMethod::PhoneListApps
+        | PhoneMethod::PhoneSyslog
+        | PhoneMethod::PhoneRecord
+        | PhoneMethod::PhoneDnd
+        | PhoneMethod::PhoneVoiceover
+        | PhoneMethod::PhoneFiles
         | PhoneMethod::PhoneClipboard => None,
     }
 }
@@ -322,6 +329,7 @@ fn batch_step_wire_to_phone_method(method_wire: &str) -> Option<PhoneMethod> {
         "wait_gone" => Some(PhoneMethod::PhoneWaitGone),
         "wait_stable" => Some(PhoneMethod::PhoneWaitStable),
         "observe" => Some(PhoneMethod::PhoneObserve),
+        "assert" => Some(PhoneMethod::PhoneAssert),
         _ => None,
     }
 }

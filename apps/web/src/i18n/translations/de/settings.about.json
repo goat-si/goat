@@ -23,7 +23,6 @@
   "settings.about.licenses.sourceTitle": "Projektquelle",
   "settings.about.licenses.title": "Hinweise zu Drittanbietern",
   "settings.about.licenses.unavailableTitle": "Open-Source-Hinweise sind nicht verfügbar",
-  "settings.about.manualDownload": "v{version} von GitHub herunterladen",
   "settings.about.noBuildStamp": "Build-Details sind außerhalb der Desktop-App nicht verfügbar.",
   "settings.about.openSourceDescription": "Hinweise für Abhängigkeiten, Assets und optionale Werkzeuge, die von GOAT verwendet werden.",
   "settings.about.openSourceTitle": "Open-Source-Lizenzen",

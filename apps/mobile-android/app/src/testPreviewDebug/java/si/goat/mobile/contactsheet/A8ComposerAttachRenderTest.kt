@@ -88,16 +88,10 @@ class A8ComposerAttachRenderTest {
     private val ui = ComposeWindowDriver()
     private val outputDir = File("build/outputs/a8-evidence/composerattach")
 
-    private fun removeWindowsExcept(keep: View?) {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().filter { it !== keep }.forEach { remove.invoke(global, it, true) }
-    }
 
     @After
     fun closeWindows() {
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     /**
@@ -396,7 +390,7 @@ class A8ComposerAttachRenderTest {
         val out = File(outputDir, fileName)
         ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels), out)
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
         return out
     }
 

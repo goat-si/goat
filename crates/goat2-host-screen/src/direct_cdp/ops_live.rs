@@ -12,6 +12,7 @@
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::presence_lease::{BrowserPresenceLeaseRegistry, LeaseOwnerKind, PresenceLeaseError};
 use super::tab::{Controller, DEFAULT_VIEWPORT, OpError, TabHandle};
+use crate::screen::jpeg_dimensions;
 use base64::Engine as _;
 use goat2_contracts::{
     LiveViewHistoryDirection, LiveViewInputEvent, LiveViewKeyAction, LiveViewMouseAction,
@@ -184,21 +185,33 @@ async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         Ok(dims) => dims,
         Err(refusal) => return refusal,
     };
-    let Ok(image) = image::load_from_memory_with_format(&captured, image::ImageFormat::Jpeg) else {
-        return refused("unavailable");
-    };
-    if image.width() == 0 || image.height() == 0 {
-        return refused(super::paint_guard::UNPAINTED_TAB_CODE);
-    }
-    let Some(frame) = encode_live_jpeg_with_cap(
-        &image,
+    let frame = match fitting_capture(
+        captured,
         viewport_width,
         params.max_width,
-        params.quality,
         params.dpr,
         params.max_bytes,
-    ) else {
-        return refused("image_too_large");
+    ) {
+        Ok(frame) => frame,
+        Err(captured) => {
+            let Some(image) = decode_capture(&captured) else {
+                return refused("unavailable");
+            };
+            if image.width() == 0 || image.height() == 0 {
+                return refused(super::paint_guard::UNPAINTED_TAB_CODE);
+            }
+            let Some(frame) = encode_live_jpeg_with_cap(
+                &image,
+                viewport_width,
+                params.max_width,
+                params.quality,
+                params.dpr,
+                params.max_bytes,
+            ) else {
+                return refused("image_too_large");
+            };
+            frame
+        }
     };
     let value = json!({
         "mimeType": "image/jpeg",
@@ -215,12 +228,57 @@ async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     ok_value(value, false)
 }
 
+/// The browser's own JPEG capture, unless it is over the decode limits.
+pub(super) fn decode_capture(captured: &[u8]) -> Option<image::DynamicImage> {
+    crate::screen::bounded_image::decode_as(captured, image::ImageFormat::Jpeg).ok()
+}
+
 /// One encoded live frame.
 #[derive(Debug)]
 pub(crate) struct LiveJpeg {
     pub(crate) jpeg: Vec<u8>,
     pub(crate) width: u32,
     pub(crate) height: u32,
+}
+
+/// The limits of one frame: its bytes, and its device pixels per CSS pixel.
+fn frame_limits(dpr: f64, max_bytes: usize) -> (usize, f64) {
+    let byte_limit = max_bytes.clamp(frame_cap::LIVE_FRAME_MIN_BYTES, LIVE_FRAME_MAX_BYTES);
+    let dpr = if dpr.is_finite() {
+        dpr.clamp(1.0, 3.0)
+    } else {
+        1.0
+    };
+    (byte_limit, dpr)
+}
+
+/// The browser's own JPEG as the live frame, when it is already within the asked width and bytes:
+/// its size is read from the header and nothing is decoded, scaled or encoded. Gives the capture
+/// back when it has to go through [encode_live_jpeg_with_cap], which also judges a file that is cut
+/// short or has no readable size.
+pub(crate) fn fitting_capture(
+    captured: Vec<u8>,
+    css_width: u64,
+    max_width: u64,
+    dpr: f64,
+    max_bytes: usize,
+) -> Result<LiveJpeg, Vec<u8>> {
+    let (byte_limit, dpr) = frame_limits(dpr, max_bytes);
+    let max_width = (max_width as f64).min((css_width.max(1) as f64 * dpr).round());
+    match jpeg_dimensions(&captured) {
+        Some((width, height))
+            if f64::from(width) <= max_width
+                && captured.len() <= byte_limit
+                && captured.ends_with(&[0xFF, 0xD9]) =>
+        {
+            Ok(LiveJpeg {
+                jpeg: captured,
+                width,
+                height,
+            })
+        }
+        _ => Err(captured),
+    }
 }
 
 /// Scales the viewport image to at most `max_width` CSS pixels and encodes it as
@@ -255,15 +313,10 @@ pub(crate) fn encode_live_jpeg_with_cap(
 ) -> Option<LiveJpeg> {
     let rgb = image.to_rgb8();
     let css_width = css_width.max(1) as f64;
-    let byte_limit = max_bytes.clamp(frame_cap::LIVE_FRAME_MIN_BYTES, LIVE_FRAME_MAX_BYTES);
+    let (byte_limit, requested_dpr) = frame_limits(dpr, max_bytes);
     // Device pixels per CSS pixel (the capture is at the page's device scale).
     let source_dpr = (f64::from(rgb.width()) / css_width).max(f64::MIN_POSITIVE);
     let css_height = f64::from(rgb.height()) / source_dpr;
-    let requested_dpr = if dpr.is_finite() {
-        dpr.clamp(1.0, 3.0)
-    } else {
-        1.0
-    };
     let max_scale = requested_dpr.min(source_dpr);
     let encode = |scale: f64, quality: u8| -> Option<LiveJpeg> {
         let width = ((css_width * scale).round() as u32).max(1);

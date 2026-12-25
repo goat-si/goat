@@ -3,13 +3,18 @@
 // - S-1: GlobalInstructionsCard scopes MEMORY.md read/write to the selected remote machine.
 // - S-2: NotificationsSettingsMain is machine-scoped (not device-only) and forwards update_settings to remote.
 // - S-4: ProjectsGitSettingsMain & AddProjectCard scope watchProjects, browse_directory, and project creation to remote.
+// Projects & Git also covers a project whose workspace folder is missing (recovery banner in the drill-down).
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FleetSnapshot, MachineRef, Project } from "@goat2/contracts-rs";
 import { V1I18n } from "../surfaces.ts";
-import type { HostClient } from "../host/client.ts";
+import { HostClient } from "../host/client.ts";
+import { demoWorld } from "../host/demoWorld.ts";
+import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
+import { memoryStorage } from "../host/outbox.ts";
+import type { ClientFrame } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { DEFAULT_HOST_SETTINGS } from "./scopedHostSettings.ts";
 import { DefaultMachineSection } from "../DefaultMachineSection.tsx";
@@ -343,6 +348,10 @@ describe("Settings remote parity (Cycle 3)", () => {
     // Must subscribe with remote machine (never local undefined)
     expect(watchCalls).toEqual([MAC_B]);
     expect(container.querySelector('[data-project-row="prj-remote"]')?.textContent).toContain("remote-repo");
+    // One line says why the rows do not open here.
+    const hint = container.querySelectorAll("[data-projects-remote-hint]");
+    expect(hint).toHaveLength(1);
+    expect(hint[0]?.textContent).toContain("Project details open only in GOAT on Mac B");
 
     // Open AddProjectCard
     const addBtn = container.querySelector<HTMLButtonElement>("[data-projects-add-toggle]");
@@ -380,6 +389,164 @@ describe("Settings remote parity (Cycle 3)", () => {
     });
     // Remote creation does not drill down into local-only ProjectDetails
     expect(onSelectProject).not.toHaveBeenCalled();
+  });
+
+  it("shows no remote hint where project details open", () => {
+    const client = {
+      ...baseScopeMocks(),
+      forgeProviders: vi.fn(async () => ({ type: "command_result", reqId: "fp-1", ok: true, value: { forgeProviders: [] } })),
+      forgeGithubApp: vi.fn(async () => ({ type: "command_result", reqId: "gh-1", ok: true, value: { forgeGithubApp: { hosts: [] } } })),
+      watchSettings: (cb: (settings: typeof DEFAULT_HOST_SETTINGS) => void) => {
+        cb(DEFAULT_HOST_SETTINGS);
+        return () => {};
+      },
+      watchProjects: (cb: (feed: { projects: Project[]; unavailable: string | null }) => void) => {
+        cb({ projects: [makeProject("prj-local", "local-repo", "/srv/local-repo")], unavailable: null });
+        return () => {};
+      },
+      command: vi.fn(async () => ({ type: "command_result", reqId: "c-1", ok: true, value: { forgeProviders: [] } })),
+    } as unknown as HostClient;
+    const onSelectProject = vi.fn();
+    const container = mountWithScope(
+      client,
+      "/settings/projects-git",
+      <ProjectsGitSettingsMain projectId={null} onSelectProject={onSelectProject} />,
+      MAC_A.nodeId,
+    );
+    expect(container.querySelector("[data-projects-remote-hint]")).toBeNull();
+    act(() => container.querySelector<HTMLElement>('[data-project-row="prj-local"]')?.click());
+    expect(onSelectProject).toHaveBeenCalledWith("prj-local");
+  });
+});
+
+describe("Projects & Git: missing workspace folder", () => {
+  const ROOT = "/demo/project";
+  type Answer = Awaited<ReturnType<HostClient["command"]>>;
+  const refusal = (code: string, reason: string, message: string) =>
+    ({ type: "command_result", reqId: "r", ok: false, error: { code, reason, message, retryable: false } }) as Answer;
+  const banner = (container: ParentNode) => container.querySelector<HTMLElement>("[data-project-folder-missing]");
+  const checkouts = (container: ParentNode) => container.querySelector<HTMLElement>("[data-project-checkouts-card]");
+  const button = (parent: ParentNode | null, label: string) =>
+    Array.from(parent?.querySelectorAll("button") ?? []).find((b) => b.textContent?.trim() === label);
+  async function press(target: HTMLButtonElement | undefined) {
+    expect(target).toBeDefined();
+    await act(async () => target?.click());
+  }
+
+  /** The drill-down of one local project; `answer` replaces the host's reply to a command when it returns one. */
+  function renderProject(answer: (body: { type: string; repo?: string; partialPath?: string }) => Answer | null) {
+    const world = demoWorld();
+    world.projects = [makeProject("project-demo", "Demo Repo", ROOT)];
+    const fake = new FakeHost(world, { runStepMs: 60_000, now: () => "2026-12-01T00:00:00.000Z" });
+    fake.enableWorktreeInventoryScene();
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const original = client.command.bind(client);
+    const listed: Array<string | undefined> = [];
+    const browsed: Array<string | undefined> = [];
+    vi.spyOn(client, "command").mockImplementation(async (body, ...rest) => {
+      if (body.type === "list_worktrees") listed.push(body.repo);
+      if (body.type === "browse_directory") browsed.push(body.partialPath);
+      return answer(body) ?? original(body, ...rest);
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onSelectProject = vi.fn();
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date("2026-12-01T00:00:00Z"), desktop: true, build: null }}>
+          <V1I18n>
+            <ProjectsGitSettingsMain projectId="project-demo" onSelectProject={onSelectProject} />
+          </V1I18n>
+        </HostProvider>,
+      );
+    });
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+      client.close();
+    });
+    const sent = (type: ClientFrame["type"]) => fake.received.filter((frame) => frame.type === type);
+    return { container, listed, browsed, sent, onSelectProject };
+  }
+
+  /** The host's real answers for a folder without a repository: list_worktrees refuses, browse_directory says why. */
+  const refused = (message: string, browse: () => Answer) => (body: { type: string; repo?: string; partialPath?: string }) => {
+    if (body.type === "list_worktrees" && body.repo === ROOT) return refusal("invalid_request", "invalid_request", message);
+    return body.type === "browse_directory" && body.partialPath === `${ROOT}/` ? browse() : null;
+  };
+  const gone = () => refusal("not_found", "path_missing", "The folder does not exist.");
+  const NOT_GIT = `${ROOT} is not inside a git repository.`;
+
+  it.each([[NOT_GIT], ["managed worktree identity changed"]])(
+    "offers Change folder when the host answers %s and the folder is gone, with one list_worktrees call per folder",
+    async (message) => {
+      const { container, listed, browsed, sent } = renderProject(refused(message, gone));
+      await vi.waitFor(() => expect(banner(container)?.textContent).toContain("GOAT can't find this folder."));
+      expect(listed).toEqual([ROOT]);
+      expect(browsed).toEqual([`${ROOT}/`]);
+      expect(container.querySelector("[data-project-general-card]")?.contains(banner(container))).toBe(true);
+      expect(checkouts(container)?.textContent).toContain("Missing on disk");
+      expect(checkouts(container)?.textContent).not.toContain("not a git repository");
+
+      // The editor opens and the banner's own button leaves, so a second press cannot drop the typed path.
+      await press(button(banner(container), "Change folder"));
+      const input = container.querySelector<HTMLInputElement>('input[aria-label="Workspace folder path"]')!;
+      expect(input.value).toBe(ROOT);
+      expect(button(banner(container), "Change folder")).toBeUndefined();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "/demo/moved");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await press(button(container.querySelector("[data-workspace-root-editor]"), "Save folder"));
+      await vi.waitFor(() => expect(banner(container)).toBeNull());
+      expect(sent("update_project").at(-1)).toMatchObject({ workspaceRoot: "/demo/moved" });
+      await vi.waitFor(() => expect(listed).toEqual([ROOT, "/demo/moved"]));
+    },
+  );
+
+  it("asks before Remove deletes the project", async () => {
+    const { container, sent, onSelectProject } = renderProject(refused(NOT_GIT, gone));
+    await vi.waitFor(() => expect(banner(container)).not.toBeNull());
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await press(button(banner(container), "Remove"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Remove project "Demo Repo"'));
+    expect(sent("delete_project")).toHaveLength(0);
+    confirm.mockReturnValue(true);
+    await press(button(banner(container), "Remove"));
+    await vi.waitFor(() => expect(onSelectProject).toHaveBeenCalledWith(null));
+    expect(sent("delete_project")).toHaveLength(1);
+  });
+
+  it.each([
+    ["the folder exists", () => ({ type: "command_result", reqId: "r", ok: true, value: { directoryBrowse: { parentPath: ROOT, entries: [] } } }) as Answer],
+    ["it cannot be read", () => refusal("failed_precondition", "read_directory_failed", "The folder could not be read.")],
+    ["the host is too old", () => refusal("unavailable", "not_available", "Not available.")],
+    ["the check fails", (): Answer => { throw new Error("connection lost"); }],
+  ])("keeps the not-a-repository note when %s", async (_case, browse) => {
+    const { container, browsed } = renderProject(refused(NOT_GIT, browse));
+    await vi.waitFor(() => expect(checkouts(container)?.textContent).toContain("This workspace folder is not a git repository."));
+    expect(browsed).toHaveLength(1);
+    expect(banner(container)).toBeNull();
+  });
+
+  it("follows a missing main row through Refresh, and leaves a missing linked worktree alone", async () => {
+    const inventory = (missing: boolean) => {
+      const row = { repository: ROOT, branch: "main", main: true, managed: false, threads: [], dirtyCount: 0, aheadCount: 0, projectId: "project-demo", sizeBytes: null, lastUsedAt: null, cleanup: null };
+      const worktrees = [{ ...row, path: ROOT, missing }, { ...row, path: `${ROOT}/linked`, main: false, missing: true }];
+      return { type: "command_result", reqId: "r", ok: true, value: { worktreeInventory: { worktrees, snapshots: [], truncated: false } } } as unknown as Answer;
+    };
+    let missing = false;
+    const { container, browsed } = renderProject((body) => (body.type === "list_worktrees" ? inventory(missing) : null));
+    await vi.waitFor(() => expect(checkouts(container)?.textContent).toContain("Missing on disk"));
+    expect(banner(container)).toBeNull();
+    missing = true;
+    await press(button(checkouts(container), "Refresh"));
+    await vi.waitFor(() => expect(banner(container)).not.toBeNull());
+    missing = false;
+    await press(button(checkouts(container), "Refresh"));
+    await vi.waitFor(() => expect(banner(container)).toBeNull());
+    expect(browsed).toHaveLength(0);
   });
 });
 

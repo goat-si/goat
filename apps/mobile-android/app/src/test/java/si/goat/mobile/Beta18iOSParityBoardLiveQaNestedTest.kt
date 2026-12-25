@@ -495,11 +495,11 @@ class Beta18iOSParityBoardLiveQaNestedTest {
 
         // EN and KO copy parity with iOS Build 19.
         assertEquals("20 machines without limit readings", UsageFormatting.emptyLimitPeersSummary(emptyPeers, Locale.US))
-        assertEquals("한도 정보 없는 머신 20대", UsageFormatting.emptyLimitPeersSummary(emptyPeers, Locale.KOREAN))
+        assertEquals("한도 정보 없는 기기 20대", UsageFormatting.emptyLimitPeersSummary(emptyPeers, Locale.KOREAN))
         assertEquals("12 online · 8 offline", UsageFormatting.emptyLimitPeersDetail(emptyPeers, Locale.US))
         assertEquals("온라인 12대 · 오프라인 8대", UsageFormatting.emptyLimitPeersDetail(emptyPeers, Locale.KOREAN))
         assertEquals("Machines not asked: 4", UsageFormatting.omittedMachinesNotice(4, Locale.US))
-        assertEquals("조회하지 않은 머신: 4대", UsageFormatting.omittedMachinesNotice(4, Locale.KOREAN))
+        assertEquals("조회하지 않은 기기: 4대", UsageFormatting.omittedMachinesNotice(4, Locale.KOREAN))
         assertEquals("No reading", UsageFormatting.noReadingLabel(Locale.US))
         assertEquals("측정값 없음", UsageFormatting.noReadingLabel(Locale.KOREAN))
 
@@ -771,24 +771,15 @@ class Beta18iOSParityBoardLiveQaNestedTest {
                     remoteDepth3.id to ThreadListItemMetadata(remoteDepth3.id, "peer-c", launchedByThreadId = "thr_d2"),
                     pinnedChild.id to ThreadListItemMetadata(pinnedChild.id, "hub-env", launchedByThreadId = "thr_root"),
                 ),
-                launchGroupsExpanded = mapOf(
-                    "hub-env:hub-env::thr_root" to true,
-                    "peer-a:peer-a::thr_d1" to true,
-                    "peer-b:peer-b::thr_d2" to true,
-                ),
             ),
         )
         val rows = result.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>()
         assertEquals(0, rows.first { it.thread.id == hubRoot.id }.depth)
         assertEquals(0, rows.first { it.thread.id == pinnedChild.id }.depth)
-        assertEquals("Cross-machine depth-1 child with omitted env must fold at depth 1", 1, rows.first { it.thread.id == remoteDepth1.id }.depth)
-        assertEquals("Cross-machine depth-2 grandchild with omitted env must fold at depth 2", 2, rows.first { it.thread.id == remoteDepth2.id }.depth)
-        assertEquals("Cross-machine depth-3 great-grandchild with omitted env must fold at depth 3", 3, rows.first { it.thread.id == remoteDepth3.id }.depth)
-
-        val rootMoreRows = result.entries
-            .filterIsInstance<ThreadListV2Entry.LaunchMoreRow>()
-            .filter { it.parentKey == "hub-env:hub-env::thr_root" }
-        assertTrue("Pinned unfolded child must be subtracted from parent totalCount (2 - 1 = 1) so no phantom LaunchMoreRow appears", rootMoreRows.isEmpty())
+        assertEquals("Children on other machines fold also without their environment", setOf(sameMachineChild.id, remoteDepth1.id), result.startedBy(hubRoot.id).toSet())
+        assertEquals(listOf(remoteDepth2.id), result.startedBy(remoteDepth1.id))
+        assertEquals(listOf(remoteDepth3.id), result.startedBy(remoteDepth2.id))
+        assertEquals("A pinned thread has its own row and is not counted again", 2L, result.groups.getValue(hubRoot.id).counts.total)
 
         // Cross-machine unscoped-ID collision guard (C-Gate P2-5): same-machine parent wins over another
         // machine's unscoped raw ID, and an ambiguous raw ID on a third machine does NOT hijack onto env-a.
@@ -821,17 +812,11 @@ class Beta18iOSParityBoardLiveQaNestedTest {
                     envBChild.id to ThreadListItemMetadata(envBChild.id, "env-b", launchedByThreadId = "thr_shared"),
                     envCChild.id to ThreadListItemMetadata(envCChild.id, "env-c", launchedByThreadId = "thr_shared"),
                 ),
-                launchGroupsExpanded = mapOf(
-                    "env-a:thr_shared" to true,
-                    "env-b:env-b::thr_shared" to true,
-                ),
             ),
         )
         val collisionRows = collisionPartition.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>()
-        val idxEnvB = collisionRows.indexOfFirst { it.thread.id == envBScoped.id }
-        val idxChildB = collisionRows.indexOfFirst { it.thread.id == envBChild.id }
-        assertEquals("Same-machine child must fold under env-b::thr_shared", 1, collisionRows[idxChildB].depth)
-        assertEquals("Same-machine child must appear directly beneath env-b::thr_shared", idxEnvB + 1, idxChildB)
+        assertEquals("Same-machine child must fold under env-b::thr_shared", listOf(envBChild.id), collisionPartition.startedBy(envBScoped.id))
+        assertEquals(emptyList<String>(), collisionPartition.startedBy(envAUnscoped.id))
         assertEquals(
             "Ambiguous cross-machine child on env-c must stay root (depth 0) instead of hijacking env-a",
             0,

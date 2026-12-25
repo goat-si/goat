@@ -78,14 +78,15 @@ sealed interface GoatBotPeekActivityItem {
         val completedSteps: List<GoatBotPeekStep> = emptyList(),
         val liveStep: GoatBotPeekStep? = null,
     ) : GoatBotPeekActivityItem {
-        fun headingLabel(): String {
-            val base = when {
+        /** [copy] translates the two parts one after the other, since a sentence with a duration could also take in the steps. */
+        fun headingLabel(copy: (String) -> String = { it }): String {
+            val base = copy(when {
                 isRunning -> if (!durationLabel.isNullOrBlank()) "Working for $durationLabel" else "Working"
                 interrupted -> if (!durationLabel.isNullOrBlank()) "Stopped after $durationLabel" else "Stopped"
                 else -> if (!durationLabel.isNullOrBlank()) "Worked for $durationLabel" else "Worked"
-            }
+            })
             val count = completedSteps.size
-            return if (count > 0) "$base · $count ${if (count == 1) "step" else "steps"}" else base
+            return if (count > 0) copy("$base · $count ${if (count == 1) "step" else "steps"}") else base
         }
     }
 
@@ -459,6 +460,8 @@ data class GoatBotFullUiState(
     val taskSearch: GoatBotTaskSearchUiState = GoatBotTaskSearchUiState(),
     val isSwitchingChat: Boolean = false,
     val isLoadingOlderHistory: Boolean = false,
+    /** The last older page did not arrive. The chat offers to try again. */
+    val olderHistoryFailed: Boolean = false,
     val isRefreshing: Boolean = false,
     val findOpen: Boolean = false,
     val findOpenId: Int = 0,
@@ -503,7 +506,7 @@ data class GoatBotFullUiState(
 data class GoatBotTranscriptState(
     val settledRows: List<GoatBotChatRow> = emptyList(), val hasStreaming: Boolean = false,
     val streamingId: String? = null, val hasMoreHistory: Boolean = false,
-    val isLoadingOlderHistory: Boolean = false, val canAnswer: Boolean = false,
+    val isLoadingOlderHistory: Boolean = false, val olderHistoryFailed: Boolean = false, val canAnswer: Boolean = false,
     val isMember: Boolean = false, val avatar: String = "", val avatarColor: String? = null,
     val avatarImageUrl: String? = null, val avatarCrop: String? = null,
     val botId: String? = null, val environmentId: String? = null, val activeThreadId: String? = null,
@@ -552,6 +555,7 @@ internal fun GoatBotFullUiState.toTranscriptState(): GoatBotTranscriptState {
     return GoatBotTranscriptState(
         settledRows = settled, hasStreaming = streaming != null, streamingId = streaming?.id,
         hasMoreHistory = snap?.hasMoreHistory == true, isLoadingOlderHistory = isLoadingOlderHistory,
+        olderHistoryFailed = olderHistoryFailed && !isLoadingOlderHistory,
         canAnswer = snap?.isOnline == true, isMember = snap?.isMember == true,
         avatar = snap?.avatar.orEmpty(), avatarColor = snap?.avatarColor,
         avatarImageUrl = snap?.avatarImageUrl, avatarCrop = snap?.avatarCrop,

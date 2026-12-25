@@ -53,6 +53,8 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
     case settingsArchive = "SettingsArchive"
     case settingsMemory = "SettingsMemory"
     case settingsProviderAccounts = "SettingsProviderAccounts"
+    /// Native only: the 1Password accounts of one machine.
+    case settingsSecretProviders = "SettingsSecretProviders"
     case settingsEnvironmentNewThreads = "SettingsEnvironmentNewThreads"
     case settingsEnvironmentSourceControl = "SettingsEnvironmentSourceControl"
     case settingsEnvironmentAgentBehavior = "SettingsEnvironmentAgentBehavior"
@@ -106,11 +108,12 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settingsArchive: return l10n(.threadsArchivedTitle)
         case .settingsMemory: return l10n(.memoryTitle)
         case .settingsProviderAccounts: return isKo ? "공급자 계정" : "Provider accounts"
-        case .settingsEnvironmentNewThreads: return isKo ? "새 스레드" : "New threads"
-        case .settingsEnvironmentSourceControl: return isKo ? "소스 제어" : "Source control"
-        case .settingsEnvironmentAgentBehavior: return isKo ? "에이전트 동작" : "Agent behavior"
-        case .settingsEnvironmentMaintenance: return isKo ? "유지 관리" : "Maintenance"
-        case .settingsAbout: return isKo ? "GOAT 2 정보" : "About GOAT 2"
+        case .settingsSecretProviders: return isKo ? "1Password 계정" : "1Password accounts"
+        case .settingsEnvironmentNewThreads: return GoatL10n.sourceText("New threads", locale: effectiveLocale)
+        case .settingsEnvironmentSourceControl: return GoatL10n.sourceText("Source control", locale: effectiveLocale)
+        case .settingsEnvironmentAgentBehavior: return GoatL10n.sourceText("Agent behavior", locale: effectiveLocale)
+        case .settingsEnvironmentMaintenance: return GoatL10n.sourceText("Maintenance", locale: effectiveLocale)
+        case .settingsAbout: return isKo ? "GOAT2 정보" : "About GOAT2"
         case .settingsClientStorage: return isKo ? "이 기기의 저장 공간" : "Storage on this device"
         case .settingsDiagnostics: return l10n(.diagnosticsTitle)
         case .settingsOpenSourceLicenses: return isKo ? "오픈소스 라이선스" : "Open source licenses"
@@ -152,6 +155,7 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settingsArchive: "settings/archive"
         case .settingsMemory: "settings/memory"
         case .settingsProviderAccounts: "settings/provider-accounts"
+        case .settingsSecretProviders: "settings/secret-providers"
         case .settingsEnvironmentNewThreads: "settings/new-threads"
         case .settingsEnvironmentSourceControl: "settings/source-control"
         case .settingsEnvironmentAgentBehavior: "settings/agent-behavior"

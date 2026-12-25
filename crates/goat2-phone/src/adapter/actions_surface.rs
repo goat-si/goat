@@ -13,7 +13,7 @@ use super::*;
 use crate::guards::validate_open_url;
 use crate::protocol::{ClipboardAction, ClipboardCapabilityScope, MAX_CLIPBOARD_BYTES};
 
-fn sidecar_refused(method: &'static str, code: &str) -> CommandReceipt {
+pub(super) fn sidecar_refused(method: &'static str, code: &str) -> CommandReceipt {
     CommandReceipt {
         verdict: CommandVerdict::Refused,
         effect: ActionEffect::NotSent,
@@ -82,19 +82,31 @@ impl Goat2PhoneAdapter {
     /// - When `forbid_password_fields` is true: `hasPasswordField` is not `true`/malformed,
     ///   `maskedRegions` is empty, and `elements` is a valid array with zero `isSecure: true` items
     /// - `foregroundBundle` is non-empty and allowed by protected-apps & policy guards.
+    ///
+    /// With `may_reread` a frame that was only not attested is read once more. The check after a
+    /// clipboard read must judge the first frame: whatever covered the app then counts.
     async fn verify_sidecar_live_surface_clear(
         &self,
         target: &CommandTarget,
         method: &'static str,
         is_mutating: bool,
         forbid_password_fields: bool,
+        may_reread: bool,
     ) -> Result<(String, UdsPeerIdentity), CommandReceipt> {
         let device_id = &target.device_id;
-        let (obs, peer_id) = self
-            .sidecar
-            .observe_background_with_identity(target)
-            .await
-            .map_err(|_| sidecar_refused(method, "foreground_app_unknown"))?;
+        let look = if may_reread {
+            self.background_look(target).await
+        } else {
+            self.sidecar.observe_background_with_identity(target).await
+        };
+        let (obs, peer_id) = look.map_err(|err| match err {
+            PhoneError::PolicyDenied { code, .. }
+                if crate::ios_diagnostics::is_ddi_not_mounted_code(&code) =>
+            {
+                sidecar_refused(method, &code)
+            }
+            _ => sidecar_refused(method, "foreground_app_unknown"),
+        })?;
         if obs.verdict != CommandVerdict::Confirmed {
             let code = obs
                 .error_code
@@ -105,7 +117,9 @@ impl Goat2PhoneAdapter {
         if let Some(leak) =
             crate::guards::detect_sensitive_surface_leak(&self.sensitive_denylist, &obs.detail)
         {
-            return Err(sidecar_refused(method, leak.code));
+            let mut refusal = sidecar_refused(method, leak.code);
+            refusal.detail = surface_reread::leak_detail(method, &leak, &obs.detail);
+            return Err(refusal);
         }
         if obs.detail.get("locked").and_then(Value::as_bool) != Some(false) {
             return Err(sidecar_refused(method, "device_locked"));
@@ -246,7 +260,7 @@ impl Goat2PhoneAdapter {
         }
 
         let (fg_bundle, peer_id) = match self
-            .verify_sidecar_live_surface_clear(target, method, true, false)
+            .verify_sidecar_live_surface_clear(target, method, true, false, true)
             .await
         {
             Ok(v) => v,
@@ -286,7 +300,7 @@ impl Goat2PhoneAdapter {
                 sidecar_error_receipt(method, &err, true)
             }
         };
-        self.latch_sidecar_pause_receipt(device_id, &receipt);
+        self.note_sidecar_pause_refusal(device_id, &receipt).await;
         receipt
     }
 
@@ -348,7 +362,7 @@ impl Goat2PhoneAdapter {
         }
 
         let (fg_bundle, peer_id) = match self
-            .verify_sidecar_live_surface_clear(target, method, is_write, true)
+            .verify_sidecar_live_surface_clear(target, method, is_write, true, true)
             .await
         {
             Ok(v) => v,
@@ -393,7 +407,7 @@ impl Goat2PhoneAdapter {
                             "action": "write",
                         })
                     };
-                    self.latch_sidecar_pause_receipt(device_id, &r);
+                    self.note_sidecar_pause_refusal(device_id, &r).await;
                     return r;
                 }
                 // Post-read TOCTOU fence: re-verify curtain epoch and live unlocked/non-sensitive
@@ -404,10 +418,14 @@ impl Goat2PhoneAdapter {
                         return sidecar_refused(method, "privacy_curtain_active");
                     }
                     if let Err(refusal) = self
-                        .verify_sidecar_live_surface_clear(target, method, false, true)
+                        .verify_sidecar_live_surface_clear(target, method, false, true, false)
                         .await
                     {
                         return refusal;
+                    }
+                    let curtain_released = self.privacy_curtain.snapshot(device_id);
+                    if curtain_released.active || curtain_released != curtain_before {
+                        return sidecar_refused(method, "privacy_curtain_active");
                     }
                 }
                 r
@@ -439,13 +457,13 @@ impl Goat2PhoneAdapter {
                             "action": "write",
                         }),
                     };
-                    self.latch_sidecar_pause_receipt(device_id, &r);
+                    self.note_sidecar_pause_refusal(device_id, &r).await;
                     return r;
                 }
                 sidecar_error_receipt(method, &err, false)
             }
         };
-        self.latch_sidecar_pause_receipt(device_id, &receipt);
+        self.note_sidecar_pause_refusal(device_id, &receipt).await;
         receipt
     }
 }

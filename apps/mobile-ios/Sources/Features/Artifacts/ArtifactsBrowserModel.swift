@@ -58,6 +58,7 @@ public final class ArtifactsBrowserModel {
         }
         do {
             let records = try await client.listArtifacts(machineID: machineID)
+            KnownArtifacts.shared.remember(records)
             guard generation == listGeneration else { return }
             cacheEpoch = client.artifactCacheEpoch(machineID: machineID)
             pinnedIDs = await client.cachedPinnedArtifactIDs(machineID: machineID, records: records)
@@ -152,17 +153,17 @@ public final class ArtifactsBrowserModel {
     /// "No matching artifacts" when a search or kind filter is on, else "No artifacts yet" (`:901`).
     public func emptyTitle(query: String) -> String {
         let filtering = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || kind != "all"
-        return filtering ? "No matching artifacts" : "No artifacts yet"
+        return filtering ? GoatL10n.sourceText("No matching artifacts") : GoatL10n.sourceText("No artifacts yet")
     }
 
     /// Title and body of the error card (`ArtifactsBrowser.tsx:847-872`).
     public func errorCopy(message: String, connected: Bool) -> (title: String, body: String) {
-        let title = connected ? "Could not load artifacts" : "Connect to \(machineLabel) to browse artifacts"
+        let title = connected ? GoatL10n.sourceText("Could not load artifacts") : GoatL10n.sourceText("Connect to \(machineLabel) to browse artifacts")
         let body: String
         if !message.isEmpty {
             body = message
         } else {
-            body = connected ? "Try again in a moment." : "Artifacts you open while connected stay readable here offline."
+            body = connected ? GoatL10n.sourceText("Try again in a moment.") : GoatL10n.sourceText("Artifacts you open while connected stay readable here offline.")
         }
         return (title, body)
     }
@@ -174,19 +175,19 @@ public final class ArtifactsBrowserModel {
 
     public nonisolated static func sourceWord(_ source: ArtifactSource) -> String {
         switch source {
-        case .live: return "Live"
-        case .cached: return "Cached copy"
-        case .unavailable: return "Not available offline"
+        case .live: return GoatL10n.sourceText("Live")
+        case .cached: return GoatL10n.sourceText("Cached copy")
+        case .unavailable: return GoatL10n.sourceText("Not available offline")
         }
     }
 
     /// RN `SourceBadge` label (`ArtifactsBrowser.tsx:120-128`).
     public nonisolated static func sourceBadgeLabel(_ source: ArtifactSource) -> String {
         switch source {
-        case .live: return "Live"
+        case .live: return GoatL10n.sourceText("Live")
         case .cached(let savedAt):
-            return "Cached copy · " + savedAt.formatted(date: .numeric, time: .standard)
-        case .unavailable: return "Not available offline"
+            return GoatL10n.sourceText("Cached copy") + " · " + savedAt.formatted(date: .numeric, time: .standard)
+        case .unavailable: return GoatL10n.sourceText("Not available offline")
         }
     }
 

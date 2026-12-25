@@ -18,7 +18,8 @@ pub(super) const PHYSICAL_INPUT_BUDGET: Duration = Duration::from_secs(10);
 /// Cell time an input needs on a simulator, an emulator or an unidentified phone.
 pub(super) const VIRTUAL_INPUT_BUDGET: Duration = Duration::from_secs(2);
 
-/// Methods that send input to the phone.
+/// Methods that send input to the phone. A change through the host's tools (`phone_engine_tools`)
+/// asks for the same budget itself, because those methods also read.
 pub(super) fn sends_input(method: PhoneMethod) -> bool {
     matches!(
         method,
@@ -84,6 +85,14 @@ impl Goat2PhoneEngine {
     }
 }
 
+/// Tells a read when the cell ends, so it reads again only while there is time for the answer.
+pub(super) fn with_read_budget<'a, F: std::future::Future + Send + 'a>(
+    ctx: &PhoneCallCtx,
+    fut: F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
+    scoped(ctx, Duration::ZERO, fut)
+}
+
 fn require_time_left(ctx: &PhoneCallCtx, needed: Duration) -> Result<(), PhoneError> {
     let left = ctx
         .deadline
@@ -106,8 +115,25 @@ fn scoped<'a, F: std::future::Future + Send + 'a>(
     Box::pin(goat2_phone::scope_input_budget(budget, fut))
 }
 
+/// Whether the call, or the batch step that ended it, was refused as `tainted_session`.
+fn refused_as_tainted(res: &Result<PhoneReply, PhoneError>) -> bool {
+    let code = match res {
+        Ok(reply) => reply
+            .value
+            .get("refusal")
+            .and_then(|refusal| refusal.get("code"))
+            .and_then(Value::as_str),
+        Err(err) => Some(err.code()),
+    };
+    code == Some("tainted_session")
+}
+
 #[async_trait]
 impl PhoneEngine for Goat2PhoneEngine {
+    fn finish_run(&self, run_id: &str) {
+        self.screenshot_cache.forget_run(run_id);
+    }
+
     async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
         self.access_policy().check_readiness(thread).await
     }
@@ -119,7 +145,18 @@ impl PhoneEngine for Goat2PhoneEngine {
         args: Value,
     ) -> Result<PhoneReply, PhoneError> {
         let device_id_hint = ctx.binding.as_ref().map(|b| b.device_id.clone());
+        // A session tainted beforehand may have been refused by the host itself.
+        let clean_before = match device_id_hint.as_deref() {
+            Some(dev_id) => !self.adapter.is_tainted(dev_id).await.unwrap_or(true),
+            None => false,
+        };
         let res = self.call_inner(ctx, method, args).await;
+        if let Some(dev_id) = device_id_hint.as_deref()
+            && clean_before
+            && refused_as_tainted(&res)
+        {
+            self.adapter.note_tainted_refusal(dev_id).await;
+        }
         match res {
             Ok(reply) => {
                 if let Some(dev_id) = device_id_hint
@@ -186,6 +223,21 @@ impl PhoneEngine for Goat2PhoneEngine {
         self.sync_device_resumed(device_id).await;
     }
 
+    async fn follow_device_resume(&self, device_id: &str) {
+        self.adapter.follow_device_resume(device_id).await;
+    }
+
+    async fn stop_for_device_support_off(&self) -> Value {
+        self.screenshot_cache.evict_all();
+        json!(self.adapter.stop_for_device_support_off().await)
+    }
+
+    async fn resume_after_device_support_on(&self) {
+        if let Err(err) = self.adapter.resume_after_device_support_on().await {
+            tracing::warn!(error = %err, "some phones stayed stopped after device support was turned on");
+        }
+    }
+
     async fn resume_all(&self) -> Value {
         self.sync_resume_all().await
     }
@@ -200,6 +252,24 @@ impl PhoneEngine for Goat2PhoneEngine {
 
     fn phone_guard_sink(&self) -> Option<crate::screen::phone_port::PhoneGuardSink> {
         Some(self.guard_toggles_sink())
+    }
+
+    fn companion_registrar(&self) -> Option<Arc<dyn goat2_phone::CompanionDriverRegistrar>> {
+        Some(self.adapter.clone())
+    }
+
+    fn attach_device_tools(&self, tools: Arc<dyn goat2_phone::PhoneDeviceTools>) {
+        self.set_device_tools(tools);
+    }
+
+    async fn admit_companion_control(
+        &self,
+        device_id: &str,
+        thread_id: &str,
+    ) -> Result<u64, &'static str> {
+        self.adapter
+            .admit_companion_control(device_id, &format!("screen-cell:{thread_id}"))
+            .await
     }
 
     fn note_human_input(
@@ -236,6 +306,17 @@ impl PhoneEngine for Goat2PhoneEngine {
                 .release_control(device_id, Some(&owner), Some(lock.control_epoch))
                 .await;
         }
+    }
+
+    fn pause_source(&self, device_id: &str) -> Option<&'static str> {
+        self.adapter.pause_source(device_id).map(|s| s.as_str())
+    }
+
+    async fn recover_transition_pause(&self, device_id: &str, may_start: bool) -> bool {
+        self.screenshot_cache.evict_device(device_id);
+        self.adapter
+            .recover_transition_pause(device_id, may_start, &|| self.is_person_active(device_id))
+            .await
     }
 
     async fn clear_ephemeral_pause(&self, device_id: &str) {

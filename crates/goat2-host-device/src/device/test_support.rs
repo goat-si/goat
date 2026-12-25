@@ -24,6 +24,9 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 use tokio::task::JoinHandle;
 
+#[cfg(test)]
+#[cfg(feature = "native-rust-ios")]
+pub mod bridge_phone;
 mod faults;
 
 pub use faults::FakeAndroidTools;

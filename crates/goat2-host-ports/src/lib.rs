@@ -8,16 +8,20 @@
 //! `crate::...` paths still resolve.
 
 pub mod api;
+pub mod artifact_host;
 pub mod board;
 pub mod bot;
 pub mod bot_channels;
 pub mod brain_deadline;
 pub mod checkpoint;
 pub mod checkpoint_restore;
+pub mod cloud;
 pub mod control;
 pub mod core;
 pub mod dev_import;
+pub mod external_jobs;
 pub mod forge;
+pub mod google_disconnect;
 pub mod grants;
 pub mod mcp;
 pub mod mcp_oauth;
@@ -30,11 +34,11 @@ pub mod remote_phone;
 pub mod remote_symmetry;
 pub mod remote_thread_context;
 pub mod scheduled_tasks;
+pub mod source_point;
 pub(crate) mod sync;
 pub mod terminal;
 pub mod thread_actions;
 pub mod thread_rules;
-pub mod unshipped;
 pub mod usage_scope;
 pub mod vcs_refs;
 pub mod ws;

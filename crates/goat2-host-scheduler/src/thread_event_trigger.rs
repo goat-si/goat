@@ -651,11 +651,13 @@ async fn run_watcher(
         let mut unsubscribe = false;
         tokio::select! {
             update = sub.rx.recv() => match update {
-                Ok(CardUpdate::Changed(card) | CardUpdate::Refreshed(card)) => {
-                    watermark_ms = advance_watermark(watermark_ms, &card);
-                    let events = sub.watcher.observe(&card, runner.now_ms());
-                    if !send_all(&tx, events, &mut dropped) {
-                        return;
+                Ok(update) if !update.cards().is_empty() => {
+                    for card in update.cards() {
+                        watermark_ms = advance_watermark(watermark_ms, card);
+                        let events = sub.watcher.observe(card, runner.now_ms());
+                        if !send_all(&tx, events, &mut dropped) {
+                            return;
+                        }
                     }
                 }
                 Ok(CardUpdate::Removed { thread_id, .. }) => sub.watcher.forget(thread_id.as_str()),

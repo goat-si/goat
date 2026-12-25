@@ -1,65 +1,72 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 extension LiveGoatCoreClient: InboxRequestLoading {
     private var inboxMemory: InboxClientMemory { .of(frames) }
 
-    func preferredInboxOrigin(itemID: String) -> InboxRelayOriginRecord? {
-        let connected = Set(connectedEnvironmentIDs())
-        return InboxRelayOriginRegistry.preferredLiveOrigin(for: itemID, on: frames, connectedTransports: connected.isEmpty ? nil : connected)
-    }
-
-    /// The computer that asks, when this phone is paired with it (`#6417` owning-host routing).
-    func inboxOwnerEnvironment(origin: InboxRelayOriginRecord?, meta: InboxResolutionMeta?) -> String? {
-        if let owner = origin?.canonicalOwnerID.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty {
-            return lock.withLock { pairedMachines.values.first { $0.nodeID == owner }?.environmentID } ?? owner
+    func pairedInboxComputers() -> [InboxPairedComputer] {
+        lock.withLock {
+            pairedMachines.values.map { ($0.environmentID, $0.nodeID, $0.displayName, socketIDByEnv[$0.environmentID] != nil) }
         }
-        guard let node = meta?.remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines), !node.isEmpty else { return nil }
-        return frames.catalog.transportEnvironmentID(forLocalNodeID: node)
-            ?? lock.withLock { pairedMachines.values.first { $0.nodeID == node }?.environmentID }
     }
 
     // MARK: InboxRequestLoading
 
+    func inboxRow(for item: InboxDecisionItem) -> FfiInboxRow? {
+        try? frames.currentInboxFleet.find(wanted: InboxAnswerRef(item).wanted)
+    }
+
     func inboxRequestAccess(for item: InboxDecisionItem) -> InboxRequestAccess {
-        let origin = preferredInboxOrigin(itemID: item.id), meta = frames.inboxResolutionMeta(for: item.id)
-        guard origin != nil || meta != nil else { return .complete(item) }
-        let owner = inboxOwnerEnvironment(origin: origin, meta: meta).flatMap { env in lock.withLock { socketIDByEnv[env] != nil } ? env : nil }
-        let carrier = owner ?? origin?.transportEnvironmentID ?? meta?.environmentID ?? item.machineID
-        let isConnected = lock.withLock { socketIDByEnv[carrier] != nil }
-        let host = frames.botSettings.snapshot(for: carrier)
+        guard let row = inboxRow(for: item) else { return .complete(item) }
+        let host = frames.botSettings.snapshot(for: row.routeEnvironmentId)
+        let isConnected = lock.withLock { socketIDByEnv[row.routeEnvironmentId] != nil }
         let canOperate = host.canOperate(connected: isConnected)
-        let requestID = [meta?.requestID, origin?.requestID].lazy.compactMap { $0 }.first { !$0.isEmpty }
-        let state: InboxRequestState = if origin?.isOwnerOnly == true || requestID.map(InboxRequestMatcher.isOwnerOnly) == true {
-            .ownerOnly
-        } else {
-            item.canOperate ? .ready : .needsLoading
+        let state: InboxRequestPhase = switch row.readiness {
+        case .ready: .ready
+        case .needsLoading: .needsLoading
+        case .ownerOnly: .ownerOnly
+        case .unsupported: .unsupported
         }
         return InboxRequestAccess(
             canOperate: canOperate, isPermissionMissing: isConnected && host.phoneHelloReceived && !canOperate, state: state,
-            machineName: origin?.remoteMachineName ?? meta?.remoteMachineName ?? frames.hostLabel(for: item.machineID)
+            machineName: row.ownerName ?? frames.hostLabel(for: item.machineID)
         )
     }
 
     func loadInboxRequest(
-        for item: InboxDecisionItem, threadID: String, machineID: String?, keeping: String?, answered: Set<String>
+        for item: InboxDecisionItem, threadID: String, machineID: String?, keeping: String?, answered: [String]
     ) async throws -> InboxLoadedRequest {
-        guard let listed = frames.inboxResolutionMeta(for: item.id) else { throw InboxRequestLoadError.closed }
+        guard let row = inboxRow(for: item), let listed = frames.inboxMeta(of: row) else { throw InboxRequestLoadError.closed }
+        // The thread is read the way the answer goes. A paired computer that is away is reached through the hub that lists it.
+        var (threadID, machineID) = (threadID, machineID)
+        if let machine = row.routeMachine {
+            let remote = inboxEncodeRemoteMachineThreadID(nodeID: machine.nodeId, rawThreadID: row.threadId)
+            threadID = HostScopedThreadID.format(environmentID: row.routeEnvironmentId, threadID: remote)
+            machineID = row.routeEnvironmentId
+        }
+        let wanted = FfiInboxListedRequest(requestId: row.requestId, kind: row.facts.kind, words: [item.title, item.summary])
         var detail = try await loadThreadDetail(threadID: threadID, machineID: machineID)
         guard !detail.isMachineOffline else { throw GoatCoreError.environmentOffline(environmentID: item.machineID) }
         let thread = try resolveReadPageTarget(threadID: threadID, machineID: machineID).cacheScopedID
-        let exact = listed.requestID.isEmpty ? nil : listed.requestID
 
         // A request that waits while other work goes on can lie behind the newest page.
         for olderPages in 0... {
             try Task.checkCancellation()
-            let open = InboxRequestMatcher.openRequests(in: historyPages.cachedParsedPage(scopedThreadID: thread)?.lines ?? [])
-                .filter { !answered.contains($0.id) }
-            if let match = InboxRequestMatcher.match(requestID: exact, kind: listed.requestKind, title: item.title, keeping: keeping, in: open) {
-                guard let request = InboxRequestMatcher.content(of: match, in: detail) else { break }
-                inboxMemory.record(Self.resolution(of: request, kind: match.kind, listed: listed))
+            let page = historyPages.cachedParsedPage(scopedThreadID: thread)
+            let lines = try JSONSerialization.data(withJSONObject: page?.lines ?? [])
+            let open = try inboxOpenRequests(linesJson: String(decoding: lines, as: UTF8.self))
+            let match = inboxMatchRequest(listed: wanted, open: open, keeping: keeping, answered: answered)
+            if let found = open.first(where: { $0.requestId == match }), found.readiness != .needsLoading {
+                guard let request = InboxRequestContent.content(of: found, in: detail)
+                    ?? (found.readiness == .ready ? nil : InboxLoadedRequest(requestID: found.requestId, readiness: found.readiness))
+                else { break }
+                inboxMemory.record(Self.resolution(of: request, opened: found, listed: listed, itemID: item.id))
                 return request
             }
-            guard olderPages < 3, detail.hasMoreHistory, let before = detail.oldestHistorySeq else { break }
+            // Where these lines start. The thread on screen can start further back, with lines missing in between.
+            guard olderPages < 3, page?.hasMore ?? detail.hasMoreHistory, let before = page?.oldestSeq ?? detail.oldestHistorySeq else { break }
             detail = try await loadOlderThreadHistory(
                 threadID: threadID, machineID: machineID, beforeSeq: before, limit: ThreadHistoryPageMerger.defaultPageLimit
             ).detail
@@ -69,12 +76,15 @@ extension LiveGoatCoreClient: InboxRequestLoading {
     }
 
     /// The listed facts with the thread's own request in them.
-    private static func resolution(of request: InboxLoadedRequest, kind: String, listed: InboxResolutionMeta) -> InboxResolutionMeta {
+    private static func resolution(
+        of request: InboxLoadedRequest, opened: FfiInboxOpenRequest, listed: InboxResolutionMeta, itemID: String
+    ) -> InboxResolutionMeta {
+        let wireKind = LiveGoatCoreClientProjections.parseJSONObject(opened.openedJson)?["kind"] as? String
         let choices = request.decision?.options.map { (id: $0.id, label: $0.label) }
             ?? request.questions.first?.options.map { (id: $0.answerValue, label: $0.label) } ?? []
         return InboxResolutionMeta(
-            itemID: listed.itemID, environmentID: listed.environmentID, threadID: listed.threadID, requestID: request.requestID,
-            source: kind == "decision" ? "decision" : listed.source, requestKind: kind, firstQuestionID: request.questions.first?.id,
+            itemID: itemID, environmentID: listed.environmentID, threadID: listed.threadID, requestID: request.requestID,
+            source: opened.kind == .decision ? "decision" : listed.source, requestKind: wireKind ?? listed.requestKind, firstQuestionID: request.questions.first?.id,
             options: choices, remoteMachineNodeID: listed.remoteMachineNodeID, remoteMachineName: listed.remoteMachineName,
             secretRequestKind: request.secret?.requestKind
         )
@@ -95,7 +105,7 @@ extension LiveGoatCoreClient: InboxRequestLoading {
             return answer
         } catch {
             if Self.isDecided(error) { inboxMemory.settle(command) }
-            throw (error as? LiveStructuredRPCError).map { GoatCoreError.rpcFailure(message: $0.message) } ?? error
+            throw (error as? LiveStructuredRPCError).map { InboxAnswerError(message: $0.message, failure: inboxAnswerFailure(reason: $0.reason)) } ?? error
         }
     }
 
@@ -112,11 +122,9 @@ extension LiveGoatCoreClient: InboxRequestLoading {
         return [environmentID, method, json ?? LiveGoatCoreClientProjections.encodeJSON(payload)].joined(separator: "\n")
     }
 
-    /// The host names a reason for every refusal. These reasons say that the hub cannot tell what became of the answer, and an
-    /// error without a reason says that no answer came.
+    /// The host names a reason for every refusal. Some say that the hub cannot tell what became of the answer, and an error
+    /// without a reason says that no answer came.
     private static func isDecided(_ error: any Error) -> Bool {
-        guard let refusal = error as? LiveStructuredRPCError else { return false }
-        return !["peer_unreachable", "remote_unreachable", "unknown_outcome", "outcome_unknown", "no_answer", "timeout", "timed_out"]
-            .contains(refusal.reason.lowercased())
+        (error as? LiveStructuredRPCError).map { inboxAnswerFailure(reason: $0.reason) != .unknown } ?? false
     }
 }

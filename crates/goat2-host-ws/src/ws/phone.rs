@@ -41,6 +41,8 @@ use crate::speech::{SPEECH_WS_PATH, SpeechService, SpeechSessionConfig};
 use crate::ws::peer::{PeerIo, peer_io};
 use crate::ws::{InboxWires, Tx, WsOptions, connection, error, phone_app, send};
 
+#[path = "phone_android_bridge.rs"]
+mod android_bridge;
 #[path = "phone_denial.rs"]
 mod denial;
 pub(super) use denial::{deny_frame, deny_raw_frame};
@@ -54,7 +56,7 @@ mod live_view;
 #[path = "phone_live_voice.rs"]
 mod live_voice;
 #[path = "phone_policy.rs"]
-mod policy;
+pub(in crate::ws) mod policy;
 #[path = "phone_roster.rs"]
 pub(crate) mod roster;
 pub use roster::{ModelChange as HubBotModelChange, relay_hub_bot_model};
@@ -478,10 +480,13 @@ pub fn phone_router_with_services_and_mode(
         crate::assets::upload_router(u).route_layer(axum::middleware::from_fn(forbid_temporary_web))
     });
     // Artifacts are read-only (GET/HEAD only) for TemporaryWeb sessions.
-    let artifacts_router = services
-        .artifacts
-        .clone()
-        .map(|r| r.route_layer(axum::middleware::from_fn(temporary_web_read_only_http)));
+    let artifacts_router = services.artifacts.clone().map(|r| {
+        r.route_layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            require_operate_for_artifact_ai,
+        ))
+        .route_layer(axum::middleware::from_fn(temporary_web_read_only_http))
+    });
     let host_data_dir = services
         .account_data_dir
         .clone()
@@ -493,6 +498,7 @@ pub fn phone_router_with_services_and_mode(
     });
     let connectors_phone_routes = host_data_dir.clone().map(|dir| {
         crate::connectors_http::phone_router_with_bound_port(host.clone(), dir, host_bound_port)
+            .merge(crate::google_disconnect_http::phone_router(host.clone()))
             .route_layer(axum::middleware::from_fn_with_state(
                 auth.clone(),
                 require_owner_phone_account_access,
@@ -516,6 +522,7 @@ pub fn phone_router_with_services_and_mode(
     let media_gen_read_routes = match (services.assets.clone(), services.account_data_dir.clone()) {
         (Some(assets), Some(data_dir)) => Some(
             crate::media_gen_http::phone_read_router(host.clone(), assets, data_dir.clone())
+                .merge(crate::theme_studio_http::phone_read_router(host.clone()))
                 .merge(crate::bot_avatar_http::phone_read_router(
                     host.clone(),
                     data_dir,
@@ -544,6 +551,7 @@ pub fn phone_router_with_services_and_mode(
     };
     let device_preview_routes =
         device_preview::router(host.clone(), auth.clone(), host_data_dir, host_bound_port);
+    let android_bridge_routes = android_bridge::router(auth.clone(), services.devices.clone());
     let app = PhoneApp {
         host,
         phones,
@@ -640,7 +648,8 @@ pub fn phone_router_with_services_and_mode(
         .route(PHONE_WS_PATH, axum::routing::get(upgrade))
         .with_state(app)
         .merge(speech_routes)
-        .merge(device_preview_routes);
+        .merge(device_preview_routes)
+        .merge(android_bridge_routes);
     if let Some(media_gen_read) = media_gen_read_routes {
         router = router.merge(media_gen_read);
     }
@@ -729,6 +738,35 @@ async fn temporary_web_read_only_http(
                 "error": "temporary_web_read_only",
                 "message": "Temporary web sessions are restricted to read-only GET/HEAD requests."
             }),
+        );
+    }
+    next.run(req).await
+}
+
+/// `window.goat.ai` spends the owner's model budget, and its consent and pause are the owner's too:
+/// a device that may only read gets no more than the state.
+async fn require_operate_for_artifact_ai(
+    State(auth): State<PhoneAuth>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use goat2_host_assets::artifact_render::ai::AI_READ_OPS;
+    let acts = req
+        .uri()
+        .path()
+        .strip_prefix(goat2_contracts::ARTIFACT_AI_ROUTE)
+        .is_some_and(|op| !AI_READ_OPS.contains(&op.trim_start_matches('/')));
+    let refused = acts
+        && !req
+            .extensions()
+            .get::<ConnectInfo<PhoneAddr>>()
+            .is_some_and(|ConnectInfo(PhoneAddr(client))| {
+                has_phone_scope(&auth.phones, client, "orchestration:operate")
+            });
+    if refused {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({ "code": "forbidden" }),
         );
     }
     next.run(req).await
@@ -1035,6 +1073,13 @@ impl PhoneSession {
                     return !c.account_verified
                         && roster::hub_relay_admitted(frame, trust_level, &scopes);
                 }
+                if matches!(
+                    frame,
+                    ClientFrame::MachineCheck { .. } | ClientFrame::SecretProviders { .. }
+                ) && c.account_verified
+                {
+                    return false;
+                }
                 if !self.mobile_live_view.admits(frame) {
                     return false;
                 }
@@ -1093,6 +1138,18 @@ impl PhoneSession {
                 noise_pub: c.noise_pub.clone(),
             },
             PhoneDeliveryClient::TemporaryWeb(_) => crate::api::SealedSender::WebSession,
+        }
+    }
+
+    /// This session as the sender of a plain secret answer. None for a browser: it is in no list, so nobody can remove it.
+    pub(super) fn plain_sender(
+        &self,
+    ) -> Option<goat2_host_mesh::secret_intake::plain::PlainSender> {
+        match self.client.as_ref() {
+            PhoneDeliveryClient::Client(c) if !c.account_verified => Some(
+                goat2_host_mesh::secret_intake::plain::PlainSender::Phone(c.id.clone()),
+            ),
+            _ => None,
         }
     }
 
@@ -1372,6 +1429,7 @@ async fn phone_connection(
     let sender = session.sealed_sender();
     Box::pin(connection(
         socket,
+        None,
         phone_app(app.host, app.options, app.inbox_wires),
         Some(session),
         sender,

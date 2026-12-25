@@ -80,15 +80,7 @@ impl CuaAppEngine {
                 "Request foreground approval with computer_use.request({ foreground: true }) first.",
             ));
         }
-        let settle_opts = WindowSettleOptions::from_args(args_map).or_else(|| {
-            (tool == "bring_to_front"
-                && args_map.get("settle") != Some(&Value::Bool(false))
-                && args_map.get("fast") != Some(&Value::Bool(true)))
-            .then_some(WindowSettleOptions {
-                quiet_ms: crate::cua::desktop::settle::DEFAULT_SETTLE_QUIET_MS,
-                timeout_ms: crate::cua::desktop::settle::DEFAULT_SETTLE_TIMEOUT_MS,
-            })
-        });
+        let settle = SettleRequest::from_args(tool, args_map);
         let tracker_key = (ctx.thread.clone(), ctx.cell_id.clone());
         let driver_version = inner
             .driver
@@ -304,12 +296,20 @@ impl CuaAppEngine {
         }
         .and_then(Value::as_str)
         .map(str::to_owned);
+        let mut raise_guard = None;
         if tool == "bring_to_front" {
             // Clear any prior foreground lease for this run BEFORE dispatching so early returns
             // (`Err` / unknown outcome or `PassThroughRefusal`) never leave a stale window leased.
             inner
                 .foreground_window_leases
                 .retain(|(t, r, _)| !(t == &ctx.thread && r == &ctx.run_id));
+            raise_guard = (!inner.quiet_raise).then(|| {
+                foreground_mark::RaiseGuard::new(
+                    inner.foreground_mark.clone(),
+                    &ctx.thread,
+                    &ctx.run_id,
+                )
+            });
         }
         // An input meant to close its window or reshape its control hides its own target from
         // the driver's check; its ambiguous answer may then be proven by the host's own read.
@@ -325,7 +325,11 @@ impl CuaAppEngine {
                 let tok = prepared.element_token.as_deref();
                 (
                     Self::capture_pre_write_ax_snapshot(b, tool, tok, written_value.as_deref()),
-                    Self::capture_element_fingerprint(b, tok),
+                    Self::capture_element_fingerprint(
+                        b,
+                        tok,
+                        super::stale_relocation::anchor_of(args_map),
+                    ),
                 )
             });
         let mut ambiguous_error: Option<Box<crate::cua::screen_error::ScreenRunError>> = None;
@@ -402,7 +406,15 @@ impl CuaAppEngine {
                 ctx.run_id.clone(),
                 bound_window_id,
             ));
+            if let (Some(guard), Ok(pid)) = (raise_guard.take(), u32::try_from(bound_pid)) {
+                guard.confirm(ForegroundWindow {
+                    pid,
+                    window_id: bound_window_id,
+                });
+                self.publish_activity();
+            }
         }
+        drop(raise_guard);
         let hit_close = hit_close_button(tool, result.value.as_ref());
         let mut verified_windows_report: Option<Value> = None;
         let mut verify_window_changed = false;
@@ -739,43 +751,9 @@ impl CuaAppEngine {
                 inner.cell_trackers.remove(&tracker_key);
             }
         }
-        if let Some(opts) = settle_opts
-            && !self.is_emergency_stopped()
-            && !self.pause().is_paused()
-            && let Some(driver) = inner.driver.as_ref()
-            && !driver.is_connection_lost()
-        {
-            let settle_json = match wait_for_window_settle(
-                &SettleVia {
-                    engine: self,
-                    driver,
-                },
-                bound_pid,
-                bound_window_id,
-                opts,
-                deadline_ms(ctx.deadline),
-            )
-            .await
-            {
-                Ok(settled) => settled.to_json(),
-                Err(err) if err.code == "stopped_by_person" => {
-                    return Err(AppError::new(
-                        "stopped_by_person",
-                        "A person stopped computer use.",
-                        Effect::Unknown,
-                    ));
-                }
-                Err(err) => json!({
-                    "settled": false,
-                    "outcome": "pending",
-                    "reason": err.code,
-                    "observed_quiet_ms": 0,
-                    "samples": 0,
-                }),
-            };
-            if let Some(map) = out.value.as_object_mut() {
-                map.insert("settle".into(), settle_json);
-            }
+        if let Some(settle) = settle {
+            self.settle_after_input(inner, ctx, &key, settle, &mut out)
+                .await?;
         }
         Ok(out)
     }

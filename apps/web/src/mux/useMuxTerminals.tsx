@@ -4,6 +4,7 @@
 // toasts. The host model stays flat: a terminal is still one PTY of one thread.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  adjacentPaneId,
   decideRemoteSpawn,
   isMissingFolderError,
   lastTerminalLines,
@@ -11,6 +12,7 @@ import {
   setPaneContent,
   spawnCwdChain,
   splitCwd,
+  type MuxPaneDirection,
   type SpawnCwdStep,
   type TerminalHostReach,
   type TerminalToggleAction,
@@ -41,6 +43,7 @@ import type { HostClient } from "../host/client.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
+import { focusInto } from "../split/focusInto.ts";
 import { getMainComposer } from "../threads/mainComposer.ts";
 import { stageMaxPanes } from "./dropGeometry.ts";
 import type { FleetMachines } from "./fleetGuard.ts";
@@ -48,7 +51,7 @@ import { CloseGlyph } from "./muxIcons.tsx";
 import { PaneTitle } from "./PaneTitle.tsx";
 import { muxShortcutLabel } from "./muxShortcuts.ts";
 import { newChatStarter, registerNewChatTerminalRunner, type NewChatStarter } from "./newChatTerminal.ts";
-import { activeSpace, contentOf, entityOfContent, paneForEntity, spacePanes, type MuxEntity, type MuxSpace, type SpacesState } from "./spaces.ts";
+import { activeSpace, contentOf, entityOfContent, MUX_MAX_SPACES, paneForEntity, spacePanes, type MuxEntity, type MuxSpace, type SpacesState } from "./spaces.ts";
 import type { SpacesStore } from "./spacesStore.ts";
 import { terminalChatInsert } from "./terminalChatInsert.ts";
 import { terminalHostReach } from "./terminalHostReach.ts";
@@ -67,6 +70,8 @@ interface SpawnRequest {
   /** Capture the actual split source before waiting for the host. */
   readonly fromTerminal?: TerminalEntity | undefined;
   readonly starter?: NewChatStarter;
+  /** A split the person asked for, in this Space (null: the single view): its shell gets a pane there or is ended. */
+  readonly split?: { readonly spaceId: string | null };
 }
 
 const chat = (threadKey: string): MuxEntity => ({ kind: "chat", threadKey });
@@ -139,15 +144,40 @@ export function useMuxTerminals(input: {
   const [notices, setNotices] = useState<Readonly<Record<string, TerminalFallbackNotice>>>({});
   const mounted = useRef(false);
   const waiting = useRef(new Map<string, SpawnRequest>());
+  /** Splits the host has not answered yet: each needs a pane too. */
+  const splitting = useRef(0);
 
   const reachOf = (threadKey: string): TerminalHostReach => {
     const now = latest.current;
     return terminalHostReach({ connection: now.connection, nodeId: threadKeyParts(threadKey)?.nodeId ?? null, fleet: now.fleet });
   };
 
+  const activeSpaceId = () => activeSpace(store.getSnapshot().spaces)?.id ?? null;
+
+  /** Why the layout takes no further split now, or null. */
+  const splitRefusal = (): string | null => {
+    if (latest.current.narrow) return t("mux.drop.refused");
+    const { spaces } = store.getSnapshot();
+    const space = activeSpace(spaces);
+    if (!space && spaces.spaces.length >= MUX_MAX_SPACES) return t("mux.spaces.cap");
+    return (space ? spacePanes(space).length : 1) + splitting.current < currentStageMaxPanes() ? null : t("mux.pane.full");
+  };
+
+  /** Ends the shell a split just started when no pane can show it. A host that cannot end it leaves it in its thread's drawer. */
+  const endUnplaced = (threadKey: string, terminalId: string, reason: string) => {
+    if (mounted.current) shortcutActionToast("info", reason);
+    void closeMuxTerminal(client, threadKey, terminalId).then((closed) => { if (!closed) openTerminalInDrawer(threadKey, terminalId); });
+  };
+
   const place = (request: SpawnRequest, opened: { readonly terminalId: string; readonly cwd: string }, step: SpawnCwdStep) => {
-    if (!mounted.current) return;
     const { threadKey } = request;
+    // The person left the view they split while the host was answering.
+    if (request.split && (!mounted.current || latest.current.narrow || activeSpaceId() !== request.split.spaceId
+      || (request.fromTerminal && latest.current.singleTerminal !== request.fromTerminal))) {
+      endUnplaced(threadKey, opened.terminalId, t("mux.quickTerminal.failed"));
+      return;
+    }
+    if (!mounted.current) return;
     const entity: TerminalEntity = { kind: "terminal", threadKey, terminalId: opened.terminalId, machineId: threadKeyParts(threadKey)?.nodeId ?? "local", cwd: opened.cwd || request.folder || "~" };
     if (step !== "requested" && request.folder !== null) {
       const missing = request.folder;
@@ -160,15 +190,13 @@ export function useMuxTerminals(input: {
       }
       return;
     }
-    if (request.fromTerminal && (latest.current.singleTerminal !== request.fromTerminal || latest.current.narrow)) return;
     if (latest.current.narrow) { openTerminalInDrawer(threadKey, opened.terminalId); return; }
     const current = activeSpace(store.getSnapshot().spaces);
     const target = request.besidePaneId ?? (current ? paneForEntity(current, chat(threadKey)) ?? current.layoutTree.focusedPaneId : null);
     const result = store.drop({ entity, sourcePaneId: null, zone: request.zone, targetPaneId: target, singleEntity: current ? null : request.fromTerminal ?? chat(threadKey), maxPanes: currentStageMaxPanes() });
     if (result.outcome !== "created_space" && result.outcome !== "split") {
-      if (request.fromTerminal) {
-        if (result.outcome !== "space_cap") shortcutActionToast("info", t("mux.drop.refused"));
-      } else openTerminalInDrawer(threadKey, opened.terminalId);
+      if (request.split) endUnplaced(threadKey, opened.terminalId, t(result.outcome === "max_panes" ? "mux.drop.refused" : "mux.quickTerminal.failed"));
+      else openTerminalInDrawer(threadKey, opened.terminalId);
       return;
     }
     focusMuxTerminal(threadKey, opened.terminalId);
@@ -183,6 +211,14 @@ export function useMuxTerminals(input: {
       shortcutActionToast("info", t("mux.terminal.waitingHost", { machine }));
       return;
     }
+    if (!request.split) { await launch(request); return; }
+    const refusal = splitRefusal();
+    if (refusal !== null) { shortcutActionToast("info", refusal); return; }
+    splitting.current += 1;
+    await launch(request).finally(() => { splitting.current -= 1; });
+  };
+
+  const launch = async (request: SpawnRequest): Promise<void> => {
     const fallbacks = spawnCwdChain({ requested: request.folder, projectCwd: request.projectFolder, home: null });
     const isRemote = threadKeyParts(request.threadKey) !== null;
     const chain: Array<{ readonly cwd: string | null; readonly step: SpawnCwdStep }> = request.folder === null
@@ -222,13 +258,44 @@ export function useMuxTerminals(input: {
     return true;
   };
 
+  // One frame later: the layout change has been drawn by then, so the pane is mounted in its place and no longer inert.
+  const focusEntity = (entity: MuxEntity, paneId: string) => {
+    requestAnimationFrame(() => {
+      if (!mounted.current) return;
+      focusInto(() => document.querySelector("[data-mux-pane-id=\"" + paneId + "\"]"), () => {
+        if (entity.kind === "terminal") focusMuxTerminal(entity.threadKey, entity.terminalId);
+        else getMainComposer(entity.threadKey)?.focusAtEnd?.();
+      });
+    });
+  };
+
   const focusPaneOf = (space: MuxSpace, paneId: string, unzoom: boolean) => {
     if (unzoom && space.layoutTree.maximizedPaneId !== null) store.toggleZoom(space.id, space.layoutTree.maximizedPaneId);
     store.focusPane(space.id, paneId);
     const pane = spacePanes(space).find((p) => p.id === paneId);
     const entity = pane ? entityOfContent(pane.content) : null;
-    if (entity?.kind === "terminal") focusMuxTerminal(entity.threadKey, entity.terminalId);
-    else if (entity?.kind === "chat") getMainComposer(entity.threadKey)?.focusAtEnd?.();
+    if (entity) focusEntity(entity, paneId);
+  };
+
+  /** The keyboard focus goes back into a pane whose content mounted again (a swap). */
+  const focusPaneContent = (paneId: string) => {
+    const space = activeSpace(store.getSnapshot().spaces);
+    const pane = space && spacePanes(space).find((p) => p.id === paneId);
+    const entity = pane ? entityOfContent(pane.content) : null;
+    if (entity) focusEntity(entity, paneId);
+  };
+
+  /** Cmd+Option+arrow and Cmd+Option+Shift+arrow, from the focused pane. False outside a Space leaves the key alone. */
+  const movePaneFocus = (kind: "focus" | "swap", direction: MuxPaneDirection): boolean => {
+    const space = latest.current.narrow ? null : activeSpace(store.getSnapshot().spaces);
+    if (!space) return false;
+    const from = space.layoutTree.focusedPaneId;
+    const to = adjacentPaneId(space.layoutTree, from, direction);
+    if (to === null) return true;
+    if (kind === "focus") { focusPaneOf(space, to, false); return true; }
+    store.swapPanes(space.id, from, to);
+    focusPaneContent(from);
+    return true;
   };
 
   /** Cmd+J: builds the context, resolves the case, runs it. False hands the key back to the drawer toggle. */
@@ -306,23 +373,40 @@ export function useMuxTerminals(input: {
     }
   };
 
+  const splitTerminal = (entity: TerminalEntity, paneId: string | null, zone: "right" | "bottom") => {
+    const folder = splitCwd(terminalRuntimeOf(entity.threadKey, entity.terminalId).cwd, entity.cwd);
+    void spawn({
+      threadKey: entity.threadKey,
+      folder: folder === "~" ? null : folder,
+      projectFolder: entity.threadKey === latest.current.selectedKey ? latest.current.projectFolder : null,
+      besidePaneId: paneId,
+      fromTerminal: paneId === null ? entity : undefined,
+      zone,
+      split: { spaceId: activeSpaceId() },
+    });
+  };
+
   /** Cmd+D / Cmd+Shift+D in a terminal pane: a new pane right or below, in the pane's verified live folder. */
   const split = (event: KeyboardEvent, zone: "right" | "bottom"): boolean => {
     const space = latest.current.narrow ? null : activeSpace(store.getSnapshot().spaces);
     const paneId = paneOfEvent(event);
     const entity = space && paneId ? terminalOfPane(space, paneId) : latest.current.singleTerminal;
     if (!entity || !paneId) return false;
-    if (latest.current.narrow) { shortcutActionToast("info", t("mux.drop.refused")); return true; }
-    const folder = splitCwd(terminalRuntimeOf(entity.threadKey, entity.terminalId).cwd, entity.cwd);
-    void spawn({
-      threadKey: entity.threadKey,
-      folder: folder === "~" ? null : folder,
-      projectFolder: entity.threadKey === latest.current.selectedKey ? latest.current.projectFolder : null,
-      besidePaneId: space ? paneId : null,
-      fromTerminal: space ? undefined : entity,
-      zone,
-    });
+    splitTerminal(entity, space ? paneId : null, zone);
     return true;
+  };
+
+  /** The split buttons of a Space pane: a terminal pane as Cmd+D does, a chat pane with a terminal of its thread. */
+  const splitPaneAt = (paneId: string, zone: "right" | "bottom") => {
+    const now = latest.current;
+    const space = now.narrow ? null : activeSpace(store.getSnapshot().spaces);
+    const pane = space && spacePanes(space).find((p) => p.id === paneId);
+    const entity = pane ? entityOfContent(pane.content) : null;
+    if (entity === null) return;
+    if (entity.kind === "terminal") { splitTerminal(entity, paneId, zone); return; }
+    const open = entity.threadKey === now.selectedKey;
+    if (open && now.folder === null) { shortcutActionToast("info", t("mux.terminal.denied")); return; }
+    void spawn({ threadKey: entity.threadKey, folder: open ? now.folder : null, projectFolder: open ? now.projectFolder : null, besidePaneId: paneId, zone, split: { spaceId: activeSpaceId() } });
   };
 
   /** Cmd+Shift+L: the focused terminal's selection to the chat beside it. False (no selection) lets the key through. */
@@ -446,7 +530,10 @@ export function useMuxTerminals(input: {
           onRestart: restart,
         }}
       >
-        <MuxTerminalPane standalone={single} threadId={entity.threadKey} terminalId={entity.terminalId} cwd={entity.cwd} visible={!hidden} />
+        <MuxTerminalPane standalone={single} threadId={entity.threadKey} terminalId={entity.terminalId} cwd={entity.cwd} visible={!hidden}
+          onSplitPane={single ? undefined : (zone) => splitPaneAt(paneId, zone)}
+          // The right panel shows the open chat's terminals only: a pane of another chat's terminal opens a new one beside itself.
+          onNewTerminal={single || input.routeKey === entity.threadKey ? undefined : () => splitPaneAt(paneId, "right")} />
       </TerminalPaneChrome>
     );
     if (!single) return body;
@@ -465,7 +552,7 @@ export function useMuxTerminals(input: {
           <button type="button" className="goat-mux-ghost" data-open-chat="" onClick={() => input.onShowSingle(chat(entity.threadKey))}>{t("chat.openChat")}</button>
           <button type="button" className="goat-mux-ghost" data-single-restart="" onClick={restart}>{t("mux.terminal.restart")}</button>
           <HintTooltip label={closeLabel} side="bottom">
-            <button type="button" className="goat-mux-icon-button" data-single-close="" aria-label={closeLabel} onClick={close}><CloseGlyph /></button>
+            <button type="button" className="goat2-pane-btn" data-single-close="" aria-label={closeLabel} onClick={(event) => { if (event.detail <= 1) close(); }}><CloseGlyph /></button>
           </HintTooltip>
         </header>
         <div className="goat-mux-pane-body">{body}</div>
@@ -476,5 +563,5 @@ export function useMuxTerminals(input: {
   const headerExtras = (entity: TerminalEntity): ReactNode => <TerminalHeaderExtras threadId={entity.threadKey} terminalId={entity.terminalId} />;
   const rename = (entity: TerminalEntity, title: string | null) => setTerminalManualTitle(entity.threadKey, entity.terminalId, title);
 
-  return { isMounted: () => mounted.current, split, closeSingle, sendSelection, renderTerminal, headerExtras, rename };
+  return { isMounted: () => mounted.current, split, splitPaneAt, movePaneFocus, focusPaneContent, closeSingle, sendSelection, renderTerminal, headerExtras, rename };
 }

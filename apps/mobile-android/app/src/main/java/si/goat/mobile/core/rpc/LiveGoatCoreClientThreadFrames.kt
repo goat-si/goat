@@ -1,12 +1,14 @@
 package si.goat.mobile.core.rpc
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.ffi.DirectThreadSessionUniFfi
 import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
 import si.goat.mobile.core.ffi.RustBackfillMachineRef
@@ -19,6 +21,7 @@ import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnost
 import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedAnswerPhase
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
@@ -28,22 +31,23 @@ import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadHeldInputsParser
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
+import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadReplayGap
 import si.goat.mobile.features.threads.detail.withDelivery
 import si.goat.mobile.features.threads.detail.withHistory
 import si.goat.mobile.features.threads.detail.keepLiveCommandOutput
-import si.goat.mobile.features.threads.detail.withLiveCommandOutput
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 internal val ALL_HOST_FRAME_WIRE_TYPES: List<String> = listOf(
-    "projects", "thread_groups", "providers", "inbox", "attention", "settings", "cards_reset", "card_changed",
+    "projects", "thread_groups", "external_jobs", "providers", "inbox", "attention", "settings", "cards_reset", "card_changed",
     "card_page", "cards_changed", "card_removed", "cards_caught_up", "mesh_hello", "phone_hello", "thread_reset",
     "thread_event", "thread_event_batch", "thread_usage", "prompt_suggestion", "thread_caught_up", "browser_tab_owner",
     "browser_tab_owners_caught_up", "agent_cursor", "item_started", "text_append", "page", "thread_find_matches",
     "history_backfill", "project_clones", "storage_cleanup_report", "storage_cleanup_run", "artifact_updated",
     "fleet", "fleet_summary", "fleet_delta", "fleet_usage", "fleet_usage_delta", "memory_status", "usage", "host_status",
-    "phones", "phone_pairing", "phone_pairing_ended", "phone_invite_ended", "notification_dismissed",
+    "phones", "phone_pairing", "phone_pairing_ended", "phone_invite_ended",
+    "machine_check_code", "machine_check_ended", "notification_dismissed",
     "temporary_web_session_alert", "phone_alert", "push_seal_key", "vcs_commits", "vcs_diff", "vcs_patch", "vcs_diff_file_contents",
     "checkpoint_restore", "checkpoint_redo", "git_action_progress", "error", "ping", "client_pong", "command_result", "bot_changed",
     "bot_removed", "bot_work_changed", "proactive_changed", "terminal_output", "terminal_exited", "terminal_resized",
@@ -74,6 +78,7 @@ internal class LiveGoatCoreClientThreadFrames(
     private val recordAttachmentThread: (String, String, String) -> Unit,
     private val updateCardFromThreadEvents: (String, String, Boolean?, String?, Long) -> Unit,
     private val clockMs: () -> Long,
+    paceScope: CoroutineScope? = null,
 ) {
     private val nativeThreadSession: RustThreadSessionBinding? by lazy { DirectThreadSessionUniFfi.create() }
     @Volatile internal var threadSessionOverride: RustThreadSessionBinding? = null
@@ -87,7 +92,7 @@ internal class LiveGoatCoreClientThreadFrames(
     private val nonAssistantStreamItems = ConcurrentHashMap.newKeySet<String>()
     private val rawTextAppendDrivenItems = ConcurrentHashMap.newKeySet<String>()
     /** What is written right now, and the rows that show it. */
-    internal val live = LiveTurnWriter(threadFlows, streamingDeltaFlows, clockMs)
+    internal val live = LiveTurnWriter(threadFlows, streamingDeltaFlows, clockMs, paceScope)
     private val streamScopeByTransportThread = ConcurrentHashMap<String, String>()
 
     private val _threadUsageByScopedId = MutableStateFlow<Map<String, ThreadUsageEvent>>(emptyMap())
@@ -257,12 +262,12 @@ internal class LiveGoatCoreClientThreadFrames(
         _threadFindMatchesByScopedId.update { it - scopedId }
         _agentCursorsByThread.update { it - scopedId }
         clearRawStreamBuffer(scopedId)
-        live.text.forget(scopedId)
+        live.forget(scopedId)
     }
 
     fun clearEnvironment(environmentId: String) {
         val cleanEnv = environmentId.trim()
-        trackedReplayGapThreads.toList().forEach { scopedId ->
+        trackedReplayGapThreads.copyWhileShared().forEach { scopedId ->
             val parsed = HostScopedThreadId.parse(scopedId, cleanEnv)
             if (parsed.environmentId == cleanEnv) {
                 runCatching { session()?.clearReplayGap(parsed.environmentId, parsed.threadId) }
@@ -279,7 +284,7 @@ internal class LiveGoatCoreClientThreadFrames(
         _threadUsageByScopedId.update { map -> map.filterKeys { HostScopedThreadId.parse(it, cleanEnv).environmentId != cleanEnv } }
         _threadFindMatchesByScopedId.update { map -> map.filterKeys { HostScopedThreadId.parse(it, cleanEnv).environmentId != cleanEnv } }
         _agentCursorsByThread.update { map -> map.filterKeys { HostScopedThreadId.parse(it, cleanEnv).environmentId != cleanEnv } }
-        pendingBackfillWaiters.entries.toList().forEach { (reqId, waiter) ->
+        pendingBackfillWaiters.entries.copyWhileShared().forEach { (reqId, waiter) ->
             if (waiter.environmentId == cleanEnv ||
                 (waiter.scopedThreadId.isNotEmpty() && HostScopedThreadId.parse(waiter.scopedThreadId, cleanEnv).environmentId == cleanEnv)
             ) {
@@ -292,7 +297,7 @@ internal class LiveGoatCoreClientThreadFrames(
         val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
         if (rawThreadId.isEmpty()) return
         val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
-        pendingBackfillWaiters.entries.toList().forEach { (reqId, waiter) ->
+        pendingBackfillWaiters.entries.copyWhileShared().forEach { (reqId, waiter) ->
             if (waiter.scopedThreadId == scopedId) failBackfillWaiter(reqId, "thread reset")
         }
         val written = live.text.answersByRow(scopedId)
@@ -307,7 +312,7 @@ internal class LiveGoatCoreClientThreadFrames(
                 runBoundaries = emptyList(),
                 pendingResends = emptyList(),
                 pendingApprovals = emptyList(),
-                pendingUserInputs = emptyList(),
+                pendingUserInputs = emptyList(), gaps = emptyList(),
                 hasLoadedHistory = false,
                 hasMoreHistory = false,
                 oldestSeq = null,
@@ -319,6 +324,15 @@ internal class LiveGoatCoreClientThreadFrames(
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
             environmentId = environmentId, threadId = scopedId, eventKind = "reset", isStreaming = false, nowMs = clockMs(),
         )
+    }
+
+    /** The replay is over: what it was to bring is here, except for the lines the computer says it left out. */
+    fun noteReplayGap(scopedId: String, closed: LiveThreadCoverage.Hole?, left: ThreadReplayGap?) {
+        if (closed == null && left == null) return
+        threadFlows[scopedId]?.update { shown ->
+            val gaps = if (closed == null) shown?.gaps else shown?.gaps?.without(closed.after + 1, closed.before - 1)
+            shown?.copy(gaps = if (left == null) gaps.orEmpty() else gaps.orEmpty().withGap(left.fromSeq - 1, left.toSeq + 1))
+        }
     }
 
     fun handleThreadCaughtUp(
@@ -336,6 +350,7 @@ internal class LiveGoatCoreClientThreadFrames(
             ?: projectedRoot?.optJSONObject("machine")?.optNonNullString("nodeId")?.trim()?.takeIf(String::isNotEmpty)
             ?: resolveFrameScopeEnv(environmentId, root)
         val scopedId = HostScopedThreadId.format(machineNodeId, rawThreadId)
+        live.flush(scopedId)
         trackedReplayGapThreads.add(scopedId)
         val backfillState = runCatching { session()?.applyThreadCaughtUpJson(machineNodeId, rawJson) }.getOrNull()
         val hasReplayGap = backfillState?.replayGap != null || (root.has("replayGap") && !root.isNull("replayGap"))
@@ -421,6 +436,7 @@ internal class LiveGoatCoreClientThreadFrames(
         val written = live.logHolds(scopedId, past.items)
         threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }.update { current ->
             (current ?: defaultThreadSnapshot(scopedId)).forNewLog().withoutRows(written).withHistory(past.items, past.runBoundaries, known, hasOlder)
+                .let { if (minAppliedSeq == null) it else it.copy(gaps = it.gaps.without(minAppliedSeq, past.maxSeq)) }
         }
         if (reqId.isNotEmpty()) pendingBackfillWaiters.remove(reqId)?.deferred?.complete(minAppliedSeq)
     }
@@ -478,6 +494,7 @@ internal class LiveGoatCoreClientThreadFrames(
             toolCall = parsed.toolCall?.copy(status = ToolCallStatus.RUNNING),
         )
         val flow = threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }
+        live.flush(scopedId)
         flow.update { current ->
             val base = (current ?: defaultThreadSnapshot(scopedId)).let { it.forLiveItem(runId) ?: it }
             val started = keepLiveCommandOutput(base.items, runningItem)
@@ -508,7 +525,7 @@ internal class LiveGoatCoreClientThreadFrames(
                 rawTextAppendDrivenItems.add("$transportEnvId::$rawThreadId::$itemId")
             }
             if (itemId.isNotEmpty() && !isLate) when (streamKind) {
-                COMMAND_OUTPUT_STREAM_KIND -> appendCommandOutput(scopedId, itemId, live.step(transportEnvId, scopedId, itemId, root))
+                COMMAND_OUTPUT_STREAM_KIND -> live.writeOutput(scopedId, itemId, live.step(transportEnvId, scopedId, itemId, root))
                 in REASONING_STREAM_KINDS -> live.write(scopedId, itemId, isAnswer = false, live.step(transportEnvId, scopedId, itemId, root))
             }
             SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
@@ -536,16 +553,6 @@ internal class LiveGoatCoreClientThreadFrames(
             environmentId = scopedEnv, threadId = scopedId, eventKind = if (replace) "delta_replace" else "delta",
             deltaChars = text.length, isStreaming = true, nowMs = clockMs(),
         )
-    }
-
-    private fun appendCommandOutput(scopedId: String, itemId: String, step: TextAppendStep) {
-        val (text, replace) = when (step) {
-            is TextAppendStep.Add -> step.text to false
-            is TextAppendStep.Replace -> step.text to true
-            is TextAppendStep.Gap -> return
-        }
-        if (text.isEmpty() && !replace) return
-        threadFlows[scopedId]?.update { current -> current?.withLiveCommandOutput(itemId, text, replace) }
     }
 
     fun applyThreadLines(
@@ -689,9 +696,9 @@ internal class LiveGoatCoreClientThreadFrames(
                 item.attachments.forEach { att -> recordAttachmentThread(environmentId, rawThreadId, att.id) }
                 if (item.kind == ThreadMessageKind.USER) sawNewUserTurn = true
                 if (item.kind == ThreadMessageKind.ASSISTANT && !item.isStreaming && !item.isNotificationAck &&
-                    item.body.isNotBlank() && !isSuppressedAssistant
+                    item.phase != ThreadFeedAnswerPhase.COMMENTARY && item.body.isNotBlank() && !isSuppressedAssistant
                 ) {
-                    latestAssistantExcerpt = LiveGoatCoreClientProjections.plainLine(item.body)
+                    latestAssistantExcerpt = LiveGoatCoreClientProjections.plainLine(ThreadRemoteReportsParser.visibleAssistantReply(item.body, false))
                 }
                 LiveGoatCoreClientProjections.insertOrDeduplicateDecisionItem(item, parsedItems, prepend = false)
             }

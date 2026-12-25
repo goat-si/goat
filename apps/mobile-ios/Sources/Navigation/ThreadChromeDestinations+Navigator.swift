@@ -135,7 +135,6 @@ extension ThreadChromeDestinations {
                 LiveSurfaceActions(thread: onMachine(ref, environmentID), navigator: navigator).openBrowserPreview()
             } : nil,
             openAgents: onResolvedMachine(ref, navigator: navigator) { .threadAgents($0) },
-            openQueue: onResolvedMachine(ref, navigator: navigator) { .threadQueue($0) },
             openBackgroundWork: onResolvedMachine(ref, navigator: navigator) { .threadBackgroundWork($0) }
         )
         return destinations
@@ -169,6 +168,8 @@ extension ThreadChromeDestinations {
             )
             let targetRoute = GoatRoute.thread(.existing(parentRef))
             if navigator.path.last == targetRoute { return }
+            let placement: BotChatPlacement = isViewingThread(ref, in: navigator) ? .replacingTop : .linked
+            if navigator.openBotChat(insteadOf: targetRoute, placement) != nil { return }
             if navigator.path.count >= 2, navigator.path[navigator.path.count - 2] == targetRoute {
                 navigator.path.removeLast()
                 return
@@ -400,7 +401,7 @@ extension ThreadChromeDestinations {
         )
     }
 
-    private static func resolvedClientThreadID(
+    static func resolvedClientThreadID(
         ref: GoatThreadRef,
         client: any GoatCoreClientProtocol
     ) -> String {

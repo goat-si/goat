@@ -33,10 +33,13 @@ struct LiveThreadCardLifecycleRecord: Sendable {
     var contextUsage: ThreadCardUsage? = nil
     /// The card names an active run, also while that run waits for the person.
     var hasActiveRun = false
+    var activeRunID: String? = nil
 }
 
 struct LiveHostStatusCapabilities: Sendable, Equatable {
     var remoteMarkRead = false
+    /// One command marks many threads of one machine read (`mark_read_many`).
+    var markReadMany = false
     var remoteThreadCommands = false
     var remoteDeleteArchive = false
     var remoteMoreThreadCommands = false
@@ -161,6 +164,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     func updateHostStatus(from root: [String: Any], environmentID: String) -> Bool {
         var caps = LiveHostStatusCapabilities(
             remoteMarkRead: (root["remoteMarkRead"] as? Bool) ?? false,
+            markReadMany: (root["markReadMany"] as? Bool) ?? false,
             remoteThreadCommands: (root["remoteThreadCommands"] as? Bool) ?? false,
             remoteDeleteArchive: (root["remoteDeleteArchive"] as? Bool) ?? false,
             remoteMoreThreadCommands: (root["remoteMoreThreadCommands"] as? Bool) ?? false,
@@ -233,6 +237,13 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         let (rec, visited) = lock.withLock { (lifecyclesByScopedID[scopedID], localVisitedAtMsByScopedID[scopedID]) }
         return Self.makeLifecycle(record: rec, localVisitedMs: visited, hasLocalOutboxSend: hasLocalOutboxSend, isConnected: isConnected,
                                   isMarkedUnread: facts.manualUnread.threadIDs.contains(scopedID), nowMs: Int64(now.timeIntervalSince1970 * 1000.0))
+    }
+
+    /// For a card that is not in the list.
+    func lifecycle(of record: LiveThreadCardLifecycleRecord, scopedID: String, isConnected: Bool) -> ThreadListLifecycle {
+        let visited = lock.withLock { localVisitedAtMsByScopedID[scopedID] }
+        return Self.makeLifecycle(record: record, localVisitedMs: visited, hasLocalOutboxSend: false, isConnected: isConnected,
+                                  isMarkedUnread: facts.manualUnread.threadIDs.contains(scopedID), nowMs: Int64(Date().timeIntervalSince1970 * 1000.0))
     }
 
     func buildLifecycleSnapshotBatch(
@@ -374,7 +385,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             remoteMachineName: isRelayedRemote ? (nonEmpty(remoteObj?["name"]) ?? remoteNodeID) : nil,
             autoSettleDisabled: nonEmpty(obj["autoSettleDisabledAt"]) != nil,
             providerInstanceID: providerInstanceID, queueRevision: queueRevision, heldNativeTurnID: heldNativeTurnID,
-            contextUsage: ThreadCardUsage(card: obj), hasActiveRun: nonEmpty(obj["activeRunId"]) != nil
+            contextUsage: ThreadCardUsage(card: obj), hasActiveRun: nonEmpty(obj["activeRunId"]) != nil,
+            activeRunID: fenced ? nil : nonEmpty(obj["activeRunId"])
         )
     }
 

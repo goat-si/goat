@@ -83,6 +83,9 @@ it("renews file links every minute only while the window is visible, and once wh
     root.render(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, layout: { railWidth: 44, titlebarInsetLeft: 0 }, openSettings: () => undefined }));
   });
   await settle();
+  // The top bar shows the page's name; here it is a heading for screen readers only.
+  const headings = [...container.querySelectorAll("h1")];
+  expect(headings.map((h) => [h.textContent, h.className])).toEqual([["Media", "ms-sr-only"]]);
   const afterLoad = libraryReads;
   expect(afterLoad).toBeGreaterThan(0);
 

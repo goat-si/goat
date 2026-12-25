@@ -24,6 +24,13 @@ impl Actor {
             .collect()
     }
 
+    /// Values that other machines sent for this run end with it.
+    pub(super) fn forget_from_other_vaults(&self) {
+        if let Some(secrets) = self.host.secret_requests() {
+            secrets.forget_from_other_vaults(&self.id);
+        }
+    }
+
     /// Ends a run whose turn never started (the engine declined or refused the start) the way
     /// [Actor::finish_run] ends a running one. The run was published for MCP before the start
     /// was answered, so an agent may have acted for it: a write in progress commits first under
@@ -60,6 +67,7 @@ impl Actor {
                 gate.state.send_if_modified(crate::core::refuse);
             }
         });
+        self.forget_from_other_vaults();
         // Built under the fence: MCP writes for the run in the start window are all in by now.
         let mut combined = Vec::new();
         if let Some(fold) = self.host.inner.store.fold(&self.id) {
@@ -253,6 +261,7 @@ impl Actor {
             cut.into_iter()
                 .map(|c| LogEvent::ItemCompleted(Box::new(c))),
         );
+        self.forget_from_other_vaults();
         // Lane P3-U (cua::desk) and Blocker S6 (RequestKind::Secret): read `fold.open_requests`
         // AFTER all sign-in `.await`s, under `fenced` and right before `self.append(events)`, so
         // no concurrent `HostSecretLedger::record` can interleave and have its `Saved` overwritten.
@@ -309,27 +318,12 @@ impl Actor {
                         } else {
                             "Not sure a message reached the agent. Resend or drop it?".to_owned()
                         };
-                        events.push(LogEvent::RequestOpened(RequestOpened {
-                            response_mode: None,
-                            restart_questions: None,
-                            resumed_after_restart: None,
-                            computer_use_app: None,
-                            opened_at: None,
-                            request_id: resend_id,
-                            run_id: Some(run.run_id.clone()),
-                            item_id: None,
-                            kind: RequestKind::Resend,
+                        events.push(LogEvent::RequestOpened(RequestOpened::new(
+                            resend_id,
+                            Some(run.run_id.clone()),
+                            RequestKind::Resend,
                             summary,
-                            context: None,
-                            options: None,
-                            recommended: None,
-                            item: None,
-                            origin: None,
-                            expires_at: None,
-                            secret: None,
-                            handoff: None,
-                            code_cell_approval: None,
-                        }));
+                        )));
                     }
                     for input_id in unconfirmed {
                         events.push(LogEvent::InputDelivered(InputDelivered {
@@ -376,12 +370,11 @@ impl Actor {
         };
         if let Some((episode, failure, retry, since, status)) = settled_row {
             let item = self.retry_item(&run, episode, failure, retry, since, status);
-            events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                run_id: run.run_id.clone(),
+            events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+                run.run_id.clone(),
                 item,
-                engine_locator: None,
-                blob: None,
-            })));
+                None,
+            ))));
         }
         let kept_wait = run.wait.view().filter(|w| {
             w.state == goat2_contracts::ProviderWaitState::Exhausted
@@ -431,28 +424,12 @@ impl Actor {
             model_unavailable: None,
         }));
         if outcome == RunOutcome::KnownUnknown {
-            events.push(LogEvent::RequestOpened(RequestOpened {
-                response_mode: None,
-                restart_questions: None,
-                resumed_after_restart: None,
-                computer_use_app: None,
-                opened_at: None,
-                request_id: crate::store::resend_request_id(&run.run_id),
-                run_id: Some(run.run_id.clone()),
-                item_id: None,
-                kind: RequestKind::Resend,
-                summary: "Not sure the last message reached the agent. Resend or drop it?"
-                    .to_owned(),
-                context: None,
-                options: None,
-                recommended: None,
-                item: None,
-                origin: None,
-                expires_at: None,
-                secret: None,
-                handoff: None,
-                code_cell_approval: None,
-            }));
+            events.push(LogEvent::RequestOpened(RequestOpened::new(
+                crate::store::resend_request_id(&run.run_id),
+                Some(run.run_id.clone()),
+                RequestKind::Resend,
+                "Not sure the last message reached the agent. Resend or drop it?".to_owned(),
+            )));
         }
         // The folder as this turn's checkpoint (lane P3-D, v1 CheckpointCaptureService.ts), queued before
         // run.finished is written so a list read never sees the run ended with no capture pending. The
@@ -489,6 +466,7 @@ impl Actor {
         // it starts a stream again (on_engine's turn check). Nothing is awaited from here to the
         // append.
         self.host.stream_clear(&self.id);
+        let private_output = self.settle_private_output();
         if let Some(usage) = run.usage.as_deref()
             && let Some(card) = self.host.inner.store.card(&self.id)
         {
@@ -499,16 +477,22 @@ impl Actor {
                 .unwrap_or_else(|| card.engine.provider_instance_id.as_str());
             self.host.inner.usage_ledger.record_run_token_usage(
                 driver,
+                card.engine.provider_instance_id.as_str(),
                 self.id.as_str(),
                 run.run_id.as_str(),
                 &card.engine.model_selection.model,
                 usage,
             );
         }
+        let goes_on = self.goes_on(keep_usage_limit, reason_for_report.as_deref());
         let appended = self
             .host
             .append_with(&self.id, events, pause_selection, true)
-            .map_err(|err| self.write_failed(&err, OnRefused::Fence))
+            .map_err(|err| {
+                self.write_failed(&err, OnRefused::Fence);
+                // Also for a refused line: only the fence's recovery ends this run in the log.
+                self.trip_fence();
+            })
             .ok();
         self.host.inner.secrets.memory().end_turn_receipt(&self.id);
         if self
@@ -571,11 +555,17 @@ impl Actor {
                         access_ceiling: ceiling,
                         user_messages: run.digest_capture.user_messages.clone(),
                         final_assistant_answer: Some(final_answer).filter(|answer| {
-                            run.digest_capture.allow_assistant_answer(webhook)
+                            !private_output
+                                && run.digest_capture.allow_assistant_answer(webhook)
                                 && !answer.trim().is_empty()
                         }),
                         explicit_decisions: Vec::new(),
-                        touched_paths: run.digest_capture.touched_paths.clone(),
+                        // A saved attachment or document can carry its private title as a file name.
+                        touched_paths: if private_output {
+                            Vec::new()
+                        } else {
+                            run.digest_capture.touched_paths.clone()
+                        },
                         observed_at: chrono::Utc::now(),
                         session_model: Some(card.engine.model_selection.clone()),
                         session_context_tokens: run.usage.as_deref().map(|u| {
@@ -584,7 +574,8 @@ impl Actor {
                                 .unwrap_or(u.used_tokens)
                         }),
                     };
-                    if memory_enabled {
+                    // Memory reaches later chats on any provider and names no source.
+                    if memory_enabled && !self.host.may_hold_workspace_data(&self.id) {
                         self.host
                             .inner
                             .secrets
@@ -630,7 +621,8 @@ impl Actor {
             }
         }
         crate::bot::guards::schedule_finished(&self.host, &run.run_id);
-        if run.no_cascade {
+        let goes_on = goes_on && self.taken_over();
+        if run.no_cascade || goes_on {
             // Interrupted on its own: the waits on its children end with it, the children run on.
             self.host.drop_waiters_of(&run.run_id);
         } else if matches!(
@@ -651,7 +643,7 @@ impl Actor {
         };
         self.settle_after_run_ended(&run_id, &outcome, &steers);
         self.last_run_end = Some((run_id.clone(), outcome.clone(), steers));
-        self.after_run(Some(run_id), status, reason_for_report.as_deref())
+        self.tell_end(goes_on, run_id, status, reason_for_report)
             .await;
         self.apply_deferred_bot_switch().await;
         if let Some(card) = self.host.inner.store.card(&self.id)
@@ -742,6 +734,7 @@ impl Actor {
         mut status: ChildResultStatus,
         reason: Option<&str>,
     ) {
+        self.untold_end = None;
         let mut last_answer = String::new();
         let mut report = None;
         self.host.runtime_update(&self.id, |rt| {
@@ -823,7 +816,7 @@ impl Actor {
                 &parent,
                 Msg::ChildResult {
                     outcome,
-                    delivered_in_wait: false,
+                    only_if_running: false,
                 },
             );
         } else {
@@ -846,27 +839,41 @@ impl Actor {
     pub(super) fn child_result(
         &mut self,
         outcome: ChildOutcome,
-        delivered_in_wait: bool,
+        only_if_running: bool,
     ) -> BoxFuture<'_, ()> {
-        Box::pin(self.child_result_inner(outcome, delivered_in_wait))
+        Box::pin(self.child_result_inner(outcome, only_if_running))
     }
 
     pub(super) async fn child_result_inner(
         &mut self,
-        outcome: ChildOutcome,
-        _delivered_in_wait: bool,
+        mut outcome: ChildOutcome,
+        only_if_running: bool,
     ) {
+        if only_if_running
+            && !(self.host.inner.store.fold(&self.id))
+                .is_some_and(|f| f.running_child_ids.contains(&outcome.child_thread_id))
+        {
+            return;
+        }
+        self.strip_purged_child(&mut outcome);
         let child = self.host.inner.store.card(&outcome.child_thread_id);
+        // A child detached since it finished (#7242) wakes its old parent no more.
+        let ours = (child.as_ref())
+            .is_none_or(|c| (c.parent.as_ref()).is_some_and(|p| p.thread_id == self.id));
+        let as_sent = outcome.clone();
+        let admitted = self.host.admit_child_outcome(&self.id, &mut outcome);
         // A channel conversation (a Slack thread) wakes the model only for an escalation.
         let wakes = goat2_contracts::child_result_wakes_parent(
             &outcome.child_thread_id,
             child.as_ref().and_then(|c| c.parent.as_ref()),
             &outcome.status,
         );
-        // P0-01: a routine result the parent's board takes is posted there instead of waking it.
-        let routed = super::board_wake::route_child(&self.host, &self.id, &outcome, false).await;
-        let wakes = wakes && !routed;
-        let child_title = child.map(|c| c.title).unwrap_or_default();
+        // P0-01: a routine result goes to the parent's board, if it takes it (fenced: on recovery).
+        let wakes = ours
+            && (self.is_fenced()
+                || !super::board_wake::route_child(&self.host, &self.id, &outcome, false).await)
+            && wakes;
+        let title = child_title(child.filter(|_| admitted));
         let reported = ChildReported {
             child_thread_id: outcome.child_thread_id.clone(),
             child_run_id: outcome.child_run_id.clone(),
@@ -893,18 +900,18 @@ impl Actor {
             }
             let _ = self
                 .accept_with_ceiling(
-                    wake_input(&outcome, &child_title),
+                    self.host.child_wake(&self.id, &outcome, &title, admitted),
                     Vec::new(),
                     false,
                     None,
-                    Some((&outcome, &child_title)),
+                    Some((&outcome, &title)),
                     None,
                 )
                 .await;
             return;
         }
-        // Other callers can wait on this child without taking its wake from its parent.
-        self.host.deliver_to_waiters(&outcome);
+        // Other callers can wait on it too. What each may read is checked where its result leaves.
+        self.host.deliver_to_waiters(&as_sent);
         if let Some(expected_run) = self.stopped_wait_children.remove(&outcome.child_thread_id) {
             let matches_stopped_run =
                 expected_run.is_none() || expected_run == outcome.child_run_id;
@@ -919,11 +926,11 @@ impl Actor {
         }
         let _ = self
             .accept_with_ceiling(
-                wake_input(&outcome, &child_title),
+                self.host.child_wake(&self.id, &outcome, &title, admitted),
                 vec![LogEvent::ChildReported(reported)],
                 false,
                 None,
-                Some((&outcome, &child_title)),
+                Some((&outcome, &title)),
                 None,
             )
             .await;
@@ -964,6 +971,7 @@ impl Actor {
             } else {
                 Msg::Stop {
                     hold: false,
+                    fence: None,
                     reply: None,
                 }
             };

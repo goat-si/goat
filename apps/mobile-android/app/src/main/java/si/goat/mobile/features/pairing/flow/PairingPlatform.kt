@@ -15,6 +15,7 @@ import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import si.goat.mobile.core.push.PhoneAlertPreferences
 import si.goat.mobile.features.pairing.pairing.NotificationStatus
 
 /** Android pieces of the pairing page that RN gets from Expo modules (camera, clipboard, notifications, Linking). */
@@ -45,6 +46,17 @@ internal object PairingPlatform {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED ->
             NotificationStatus.UNDETERMINED
         else -> NotificationStatus.DISABLED
+    }
+
+    /**
+     * Whether to ask Android's question about notifications again. After a refusal for good only the settings can turn them on. A
+     * question that was swiped away looks the same to an app, so the settings open for it too.
+     */
+    fun canAskForNotifications(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        if (!PhoneAlertPreferences(context).prompted) return true
+        val activity = context.findActivity() ?: return false
+        return ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
     }
 
     /** RN `readClipboardTextSafely`: the clipboard's text, empty when it holds none. */

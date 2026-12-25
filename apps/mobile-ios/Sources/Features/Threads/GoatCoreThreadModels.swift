@@ -7,6 +7,12 @@ public struct ThreadChildCounts: Sendable, Equatable, Hashable, Codable {
     public let needsYou: Int
     public let failed: Int
     public let done: Int
+    /// The counts of the coordinator's group from a host that reports groups. They cover threads the phone does not hold.
+    public var group: LaunchedGroupCounts?
+    /// The groups that were added up for `group`, so a read ends where the numbers on screen end. They are not saved.
+    var counted: [CountedGroup] = []
+
+    private enum CodingKeys: String, CodingKey { case running, total, needsYou, failed, done, group }
 
     public static let zero = ThreadChildCounts()
 
@@ -336,6 +342,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
     public internal(set) var clientRequestID: String?
     /// The feed row a message sent from this screen got at first. It keeps that row when the host's copy takes its place.
     var sentRowID: String?
+    /// The thread the host recorded as this input's sender. The message text never supplies it.
+    public var senderThreadID: String?
 
     public init(
         id: String,
@@ -412,6 +420,13 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         )
         copy.clientRequestID = clientRequestID
         copy.sentRowID = sentRowID
+        copy.senderThreadID = senderThreadID
+        return copy
+    }
+
+    func sent(byThread threadID: String?) -> ThreadMessageItem {
+        var copy = self
+        copy.senderThreadID = threadID
         return copy
     }
 }

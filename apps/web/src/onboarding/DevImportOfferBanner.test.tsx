@@ -268,4 +268,31 @@ describe("DevImportOfferBanner", () => {
     expect(container.querySelector("[data-dev-import-summary]")).toBeNull();
     expect(importBtn.disabled).toBe(false);
   });
+
+  it("shows a known host error in the interface language", async () => {
+    setWebLocaleForTest("ko");
+    const { container, client } = await mountBanner({
+      status: { available: true, offerPrompt: true },
+    });
+    vi.spyOn(client, "command").mockResolvedValue({
+      type: "command_result",
+      reqId: "req-timeout",
+      ok: false,
+      error: {
+        code: "unavailable",
+        reason: "not_available",
+        message: "Timed out waiting for the host to respond.",
+        retryable: false,
+      },
+    });
+
+    await act(async () => {
+      requireEl<HTMLButtonElement>(container, 'button[data-dev-import-action="import"]').click();
+    });
+    await flushMacrotasks();
+
+    expect(requireEl(container, '[data-dev-import-banner] [role="alert"]').textContent?.trim()).toBe(
+      "호스트 응답을 기다리다 시간이 초과됐어요.",
+    );
+  });
 });

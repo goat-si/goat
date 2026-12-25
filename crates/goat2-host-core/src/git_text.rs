@@ -44,12 +44,16 @@ pub(crate) async fn thread_context(
         thread_id.clone(),
         host.inner.secrets.approval_values().clone(),
     );
-    tokio::task::spawn_blocking(move || {
+    let context = tokio::task::spawn_blocking(move || {
         thread_context_from_store(store.as_ref(), &thread, &card, values.as_ref())
     })
     .await
     .ok()
-    .flatten()
+    .flatten()?;
+    // The text is then written from the changes alone.
+    let model = text_generation_route(&host.inner.providers, &host.inner.settings)?;
+    host.may_send_thread_to(thread_id, &model)
+        .then_some(context)
 }
 
 #[async_trait]
@@ -339,6 +343,7 @@ mod tests {
                         cwd: "/tmp".into(),
                     },
                     follow_up_mode: FollowUpMode::Steer,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -376,9 +381,7 @@ mod tests {
                         delivered_as: DeliveredAs::Turn,
                         outcome: DeliveryOutcome::Accepted,
                     }),
-                    LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                        run_id: run.clone(),
-                        item: TurnItem {
+                    LogEvent::ItemCompleted(Box::new(ItemCompleted::new(run.clone(), TurnItem {
                             id: ItemId::new("cmd-1"),
                             thread_id: id.clone(),
                             run_id: Some(run.clone()),
@@ -400,10 +403,7 @@ mod tests {
                                 output_indicates_failure: None,
                                 exit_code: Some(0),
                             },
-                        },
-                        blob: None,
-                        engine_locator: None,
-                    })),
+                        }, None))),
                 ],
             )
             .unwrap();

@@ -154,41 +154,54 @@ impl CuaDriver {
         args: Value,
         deadline: tokio::time::Instant,
     ) -> EnvelopeReply {
-        if tool == "get_window_state"
-            && let DriverBackend::EmbeddedDaemon(daemon) = &self.backend
-            && (daemon.reads.shm() || daemon.reads.dsl_diff)
-        {
-            return self.read_window(&daemon.reads, args, deadline).await;
+        if tool != "get_window_state" {
+            return self.call_envelope_inner(tool, args, deadline, false).await;
         }
-        self.call_envelope_inner(tool, args, deadline, false).await
+        if args.get(tree_diff::PARAM).is_none() {
+            return self.read_window(args, deadline).await;
+        }
+        self.read_window_difference(args, deadline).await
     }
 
-    /// A window read that may use the daemon's optional answers. The caller always gets the ordinary one,
-    /// so every privacy check that follows sees what it always saw.
-    async fn read_window(
+    /// A window read that asks for a tree difference (tree_diff.rs).
+    async fn read_window_difference(
         &self,
-        reads: &window_reads::WindowReads,
-        args: Value,
+        mut args: Value,
         deadline: tokio::time::Instant,
     ) -> EnvelopeReply {
-        const TOOL: &str = "get_window_state";
-        let dsl_diff = reads.dsl_diff && self.probe_capabilities().await.ax_dsl_diff;
-        let mut answer = None;
-        if let Some(asked) = reads.ask(&args, dsl_diff) {
-            let reply = self.call_envelope_inner(TOOL, asked, deadline, false).await;
-            answer = reads.expand(&args, reply);
+        let supported = self.probe_capabilities().await.ax_dsl_diff;
+        let asked = args.as_object().cloned().unwrap_or_default();
+        if !supported && let Some(request) = args.as_object_mut() {
+            request.remove(tree_diff::PARAM);
         }
-        let reply = match answer {
-            Some(reply) => reply,
-            None => {
-                self.call_envelope_inner(TOOL, args.clone(), deadline, false)
-                    .await
+        let mut reply = self.read_window(args, deadline).await;
+        let state = reply
+            .envelope
+            .pointer_mut("/result/structuredContent")
+            .and_then(Value::as_object_mut);
+        if let Some(state) = state {
+            if supported {
+                tree_diff::check(&asked, state);
+            } else {
+                tree_diff::refuse(state, tree_diff::UNSUPPORTED);
             }
-        };
-        if dsl_diff {
-            reads.remember(&args, &reply);
         }
         reply
+    }
+
+    /// A window read that may get its picture through the daemon's frame file. The caller always gets the ordinary one,
+    /// so every privacy check that follows sees what it always saw.
+    async fn read_window(&self, args: Value, deadline: tokio::time::Instant) -> EnvelopeReply {
+        const TOOL: &str = "get_window_state";
+        if let DriverBackend::EmbeddedDaemon(daemon) = &self.backend
+            && let Some(asked) = daemon.reads.ask(&args)
+        {
+            let reply = self.call_envelope_inner(TOOL, asked, deadline, false).await;
+            if let Some(reply) = daemon.reads.expand(reply) {
+                return reply;
+            }
+        }
+        self.call_envelope_inner(TOOL, args, deadline, false).await
     }
 
     /// Host-only secret-typing RPC (`type_secret`, `GC-3`): the one path that may send a
@@ -276,7 +289,8 @@ impl CuaDriver {
             };
         }
         if !host_only_type_secret
-            && (manifest::is_host_only_tool(tool) || !self.manifest_allows_tool(tool))
+            && (manifest::is_host_only_tool(tool)
+                || !(self.manifest_allows_tool(tool) || self.helper_answers(tool)))
         {
             return refused(
                 "outside_manifest",

@@ -52,6 +52,10 @@ enum Work {
         lines: Vec<LogLine>,
         delivered: Delivered,
     },
+    /// A purge rewrote the thread's log: its rows are replaced.
+    Rewritten(ThreadId, mpsc::Sender<SearchResult<bool>>),
+    /// Clear what deleted rows left in the index file.
+    Scrub(mpsc::Sender<SearchResult<bool>>),
     /// The thread was deleted: its rows go unless it was made again since.
     Deleted,
 }
@@ -82,6 +86,8 @@ pub struct SearchingStore {
     jobs: Option<mpsc::SyncSender<IndexJob>>,
     shared: Arc<Shared>,
     worker: Option<std::thread::JoinHandle<()>>,
+    /// Reads the documents messages carry; none when this process has no document worker.
+    documents: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SearchingStore {
@@ -106,12 +112,14 @@ impl SearchingStore {
                 None
             }
         };
+        let documents = index.start_documents(inner.clone());
         Self {
             inner,
             index,
             jobs: worker.as_ref().map(|_| jobs),
             shared,
             worker,
+            documents,
         }
     }
 
@@ -216,6 +224,34 @@ impl SearchingStore {
             },
         );
     }
+
+    /// Have the indexer do `work` after every write queued before it, and wait for the answer. A
+    /// queued write still holds lines a purge has replaced, so the index must not change earlier.
+    /// Without an indexer nothing is queued and `direct` runs here.
+    fn after_queued_writes(
+        &self,
+        work: impl FnOnce(mpsc::Sender<SearchResult<bool>>) -> Work,
+        direct: impl Fn() -> SearchResult<bool>,
+    ) -> StoreResult<bool> {
+        let failed = |why: String| {
+            crate::store::StoreError::Io(std::io::Error::other(format!("search index: {why}")))
+        };
+        if let Some(jobs) = &self.jobs {
+            let (reply, answer) = mpsc::channel();
+            let job = IndexJob {
+                ticket: self.index.handoff_ticket(),
+                id: ThreadId::new(""),
+                after: 0,
+                work: work(reply),
+            };
+            if jobs.send(job).is_ok()
+                && let Ok(result) = answer.recv()
+            {
+                return result.map_err(|why| failed(why.to_string()));
+            }
+        }
+        direct().map_err(|why| failed(why.to_string()))
+    }
 }
 
 impl Drop for SearchingStore {
@@ -223,11 +259,17 @@ impl Drop for SearchingStore {
     /// retries are left to the next start's catch-up, so the store is released with the host.
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
+        self.index.stop_documents();
         drop(self.jobs.take());
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
         {
             tracing::error!("search indexer panicked");
+        }
+        if let Some(documents) = self.documents.take()
+            && documents.join().is_err()
+        {
+            tracing::error!("document search panicked");
         }
     }
 }
@@ -326,6 +368,18 @@ fn run_indexer(
             return;
         }
         let result = match job.work {
+            // The caller waits for these and reports or retries a failure itself.
+            Work::Rewritten(id, reply) => {
+                retries.remove(&id);
+                let _ = reply.send(index.replace_thread(store, &id).map(|()| true));
+                index.handoff_done([job.ticket]);
+                continue;
+            }
+            Work::Scrub(reply) => {
+                let _ = reply.send(index.scrub());
+                index.handoff_done([job.ticket]);
+                continue;
+            }
             Work::Written {
                 card,
                 lines,
@@ -370,6 +424,19 @@ fn settle(
 }
 
 impl ThreadStore for SearchingStore {
+    fn recover_thread(&self, id: &ThreadId) -> StoreResult<crate::store::RecoveredThread> {
+        let recovered = self.inner.recover_thread(id)?;
+        if let Some(settled) = &recovered.settled {
+            self.queue_written(
+                id,
+                settled.card.clone(),
+                settled.lines.clone(),
+                &Delivered::new(),
+            );
+        }
+        Ok(recovered)
+    }
+
     fn recovery_boundary(&self, id: &ThreadId) -> StoreResult<goat2_contracts::ThreadCursor> {
         self.inner.recovery_boundary(id)
     }
@@ -428,6 +495,34 @@ impl ThreadStore for SearchingStore {
         Ok(card)
     }
 
+    fn prepare_connector_purge(
+        &self,
+        id: &ThreadId,
+        purge: &crate::store::ConnectorPurge,
+    ) -> StoreResult<(Vec<String>, crate::store::Asked)> {
+        self.inner.prepare_connector_purge(id, purge)
+    }
+
+    fn purge_connector_data(
+        &self,
+        id: &ThreadId,
+        purge: &crate::store::ConnectorPurge,
+        files: &[String],
+    ) -> StoreResult<crate::store::ConnectorPurgeReport> {
+        let report = self.inner.purge_connector_data(id, purge, files)?;
+        self.after_queued_writes(
+            |reply| Work::Rewritten(id.clone(), reply),
+            || self.index.replace_thread(&*self.inner, id).map(|()| true),
+        )?;
+        Ok(report)
+    }
+
+    fn scrub_after_purge(&self) -> StoreResult<bool> {
+        let cards = self.inner.scrub_after_purge()?;
+        let index = self.after_queued_writes(Work::Scrub, || self.index.scrub())?;
+        Ok(cards && index)
+    }
+
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
         let delivered = self.delivered(id, Some(&events));
         self.indexed(id, &delivered, self.inner.append(id, events))
@@ -479,6 +574,10 @@ impl ThreadStore for SearchingStore {
 
     fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::Fold>> {
         self.inner.fold_checked(id)
+    }
+
+    fn resend_blocked(&self, id: &ThreadId) -> bool {
+        self.inner.resend_blocked(id)
     }
 
     fn cards(&self) -> Vec<ThreadCard> {

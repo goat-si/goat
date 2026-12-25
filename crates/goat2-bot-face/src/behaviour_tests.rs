@@ -308,6 +308,13 @@ fn a_still_picture_needs_no_engine() {
                 face.advance(40.0);
                 face.set_state(state);
                 assert_eq!(*face.rest(), still, "{shape} {state:?} at {size_px} px");
+                // A new face starts from its still picture.
+                let mut face = FaceEngine::new(shape, "bot", size_px, state);
+                assert_eq!(
+                    *face.frame(),
+                    still,
+                    "{shape} {state:?} starts at {size_px} px"
+                );
             }
         }
     }
@@ -377,20 +384,22 @@ fn seconds(face: &mut FaceEngine, seconds: f64) {
 
 #[test]
 fn only_quick_taps_make_it_dizzy() {
-    // The fourth tap is the dizzy one. Slower ones are a nod, a hop and nothing while the face is busy.
+    // The fourth quick tap ends in a spin. Slower ones play a move, which is a full turn for some bots only.
     for (gap, dizzy) in [(0.4, true), (0.5, false)] {
-        let mut face = quiet(96.0);
-        for _ in 0..3 {
+        let turned = (0..20).filter(|seed| {
+            let mut face =
+                FaceEngine::new("goat", &format!("tap-{seed}"), 96.0, FaceState::Connecting);
+            for _ in 0..3 {
+                face.tap();
+                seconds(&mut face, gap);
+            }
             face.tap();
-            seconds(&mut face, gap);
-        }
-        face.tap();
-        let mut turned = false;
-        for _ in 0..60 {
-            face.advance(FRAME_MS);
-            turned |= numbers(&face)[0].abs() > 180.0;
-        }
-        assert_eq!(turned, dizzy, "taps every {gap} s");
+            (0..60).any(|_| {
+                face.advance(FRAME_MS);
+                numbers(&face)[0].abs() > 180.0
+            })
+        });
+        assert_eq!(turned.count() == 20, dizzy, "taps every {gap} s");
     }
 }
 

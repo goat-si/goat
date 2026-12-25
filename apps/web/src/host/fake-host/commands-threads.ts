@@ -4,7 +4,7 @@ import {
 effectiveThreadCwd
 } from "../threadCwd.ts";
 import { fakeCleanBuildArtifacts, fakeRemoveWorktree } from "../fakeWorktreeInventory.ts";
-import { canNestThread, isParentRow } from "../../sidebar/threadParent.ts";
+import { canDetachThread, canNestThread, isParentRow } from "../../sidebar/threadParent.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS,isKnownTurnItem } from "@goat2/contracts-rs";
 import { persistenceEnabled, withoutPersistence } from "@goat2/client/persistence";
 import { listFakeRefs } from "../fakeRefs.ts";
@@ -16,27 +16,11 @@ import { fakeHostCounters,cascadeStamp,demoWorkspace,blankCard } from "./helpers
 import { runFakeBranchCommand } from "./branch.ts";
 import { FakeHostStartCommands,type StartCommandType } from "./commands-start.ts";
 import { fakeChatApproval } from "./chatApproval.ts";
+import { fakeThreadCleanup } from "./threadCleanup.ts";
+import type { ThreadCommandType } from "./threadCommandType.ts";
 
 /** Demo preset phone-scan: how long the pairing QR shows before the demo phone scans it. */
 const PHONE_AUTO_SCAN_MS = 1_500;
-
-/** The frame types runThreadCommands answers before handing the rest to runStartCommands. */
-export type ThreadCommandType =
-  | "respond_worktree_cleanup_preview" | "workspace_search_entries" | "workspace_search_contents" | "list_worktrees"
-  | "remove_worktree" | "clean_worktree_build_artifacts" | "get_thread_workspace_status" | "restore_thread_workspace" | "run_storage_cleanup"
-  | "create_phone_invite" | "answer_phone_pairing" | "create_attachment_upload_url" | "list_computer_use_apps"
-  | "list_desktop_apps" | "revoke_computer_use_app" | "device_settings" | "list_bots" | "fleet_routing"
-  | "computer_use_permissions" | "computer_use_install_driver" | "live_view_take_control" | "live_view_release_control" | "live_view_navigate" | "live_view_close_tab" | "live_view_remote_guard" | "cancel_phone_invite"
-  | "remove_phones" | "browse_directory" | "create_directory" | "workspace_create_directory" | "open_machine" | "set_machine_interest" | "set_machine_enabled"
-  | "retry_machine" | "terminal_open_tui" | "terminal_list" | "terminal_close" | "terminal_clear" | "terminal_restart"
-  | "list_refs" | "search_threads" | "locate_thread" | "send_input" | "send_chat_approval" | "resolve_request" | "work_stall_stop"
-  | "work_stall_wait" | "stop_thread" | "stop_held_turn" | "goal_control" | "persistence_control" | "stop_agents" | "resume_queue"
-  | "hold_queue" | "list_queued" | "create_side_chat" | "pre_compact_fork"
-  | "edit_queued" | "cancel_queued" | "promote_to_steer" | "reorder_queued" | "change_thread" | "delete_thread"
-  | "list_delete_receipts" | "restore_deleted_thread" | "purge_delete_receipt" | "create_project" | "update_project"
-  | "delete_project" | "open_project_folder" | "regenerate_thread_title" | "rename_thread" | "archive_thread" | "clear_session" | "rewind_branch" | "switch_branch"
-  | "settle_thread" | "unsettle_thread" | "snooze_thread" | "unsnooze_thread" | "set_auto_settle" | "pin_thread"
-  | "unpin_thread" | "reorder_pinned_thread" | "set_thread_parent";
 
 export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
 
@@ -197,6 +181,9 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
       case "fleet_routing":
         // Fleet > Routing's Remote MCP Connect on another machine: the demo has none.
         return this.fail("not_available", "another machine's Remote MCP Connect is not available in the demo");
+      case "cloud_agent":
+        // Cloud agents: only a scene serves them (scenes.ts serveCloudAgents, answered in dispatch.ts).
+        return this.fail("not_available", "cloud agents are not available in the demo");
       case "computer_use_permissions":
         if (this.computerUsePermissionsFixture !== null) {
           return this.ok({ computerUsePermissions: this.computerUsePermissionsFixture });
@@ -789,27 +776,16 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         }
         return this.ok({ threadId: t.card.id });
       }
+      case "delete_finished_threads":
+        if (!this.world.threads[frame.threadId]) return this.fail("thread_not_found", "No such thread.");
+        return this.ok({ threadCleanup: fakeThreadCleanup(Object.values(this.world.threads).map((t) => t.card), frame, this.cleanupScene, (id) => {
+          const gone = this.world.threads[id];
+          if (gone) this.softDelete(gone, now);
+        }) });
       case "delete_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
-        const deletedMs = Date.parse(now);
-        const expiresAt = new Date((Number.isFinite(deletedMs) ? deletedMs : Date.now()) + 7 * 24 * 60 * 60 * 1000).toISOString();
-        const receiptId = `del-fake-${++this.deleteReceiptCounter}`;
-        const receipt: ThreadDeleteReceipt = {
-          receiptId,
-          threadId: t.card.id,
-          ...(t.card.title ? { title: t.card.title } : {}),
-          ...(t.card.projectId ? { projectId: t.card.projectId } : {}),
-          ...(t.card.workspace?.branch ? { branch: t.card.workspace.branch } : {}),
-          deletedAt: now,
-          expiresAt,
-        };
-        this.deleteReceipts.set(receiptId, {
-          receipt,
-          snapshot: { card: { ...t.card }, lines: [...t.lines], ...(t.assets ? { assets: { ...t.assets } } : {}) },
-        });
-        this.removeThread(frame.threadId);
-        return this.ok({ threadId: frame.threadId, deleteReceipt: receipt });
+        return this.ok({ threadId: frame.threadId, deleteReceipt: this.softDelete(t, now) });
       }
       case "list_delete_receipts": {
         const nowMs = Date.parse(now);
@@ -951,6 +927,15 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         const parent = frame.parentThreadId;
         const lookup = (id: string) => this.world.threads[id]?.card;
         if (!t || t.card.machine?.nodeId !== frame.machine?.nodeId) return this.fail("thread_not_found", "No such thread.");
+        if (frame.detach === true) {
+          if (parent !== null) return this.fail("invalid_request", "detach takes a null parentThreadId");
+          if (!canDetachThread(t.card)) return this.fail("not_allowed", "Thread " + t.card.id + " is already a top-level thread.");
+          this.append(t, { type: "thread.changed", parent: null, launchedBy: null });
+          const { organizedParentThreadId: _placed, launchedBy: _launcher, ...card } = t.card;
+          t.card = card;
+          this.touch(t, { parent: null, kind: card.kind === "worker" ? "user" : card.kind });
+          return this.ok({ threadId: t.card.id });
+        }
         if (!isParentRow(t.card)) return this.fail("not_allowed", "This thread cannot be moved.");
         if (parent !== null) {
           const target = lookup(parent);

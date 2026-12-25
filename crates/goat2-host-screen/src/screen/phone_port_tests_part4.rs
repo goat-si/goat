@@ -128,6 +128,7 @@ async fn and14_dense_observe_elements_fit_the_cell_return_limit() {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let default_return = AppLimits::default().return_bytes;
 
@@ -234,7 +235,7 @@ impl PhoneEngine for ShotEngine {
                 };
                 let clear = goat2_phone::CurtainSnapshot {
                     active: false,
-                    epoch: 0,
+                    epoch: goat2_phone::CurtainEpoch::default(),
                 };
                 super::observe_image::attach_observe_image(
                     &mut reply,
@@ -355,7 +356,7 @@ fn and17_oversized_screenshot_reencodes_only_after_privacy_checks() {
     let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
     let clear = CurtainSnapshot {
         active: false,
-        epoch: 0,
+        epoch: goat2_phone::CurtainEpoch::default(),
     };
     let reply_with = |locked: bool, secure_element: bool| PhoneReply {
         value: json!({
@@ -415,7 +416,10 @@ fn and17_oversized_screenshot_reencodes_only_after_privacy_checks() {
             false,
             CurtainSnapshot {
                 active: true,
-                epoch: 1,
+                epoch: goat2_phone::CurtainEpoch {
+                    device_epoch: 1,
+                    ..Default::default()
+                },
             },
         ),
     ] {
@@ -544,6 +548,7 @@ async fn open_app_launch_rejected_surfaces_static_refusal_without_leaking_or_tai
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let err = engine
         .call(
@@ -625,6 +630,7 @@ async fn open_app_launch_rejected_surfaces_allowlisted_apple_domain_and_code_wit
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let err = engine
         .call(

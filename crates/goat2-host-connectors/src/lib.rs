@@ -4,7 +4,13 @@
 //! via L4 `goat2-host-ports` so `goat2-host-core` adds 0 internal dependencies and 0 `Inner` fields.
 
 pub mod auto_review;
+mod card_text;
 pub mod catalog;
+pub mod declarative;
+pub mod google_ai_transfer;
+pub mod google_ledger;
+pub mod google_purge;
+pub mod google_scope;
 pub mod health;
 pub mod peer_proxy;
 pub mod policy;
@@ -15,6 +21,8 @@ pub mod tool_policy;
 
 #[cfg(test)]
 mod approval_scope_tests;
+#[cfg(test)]
+mod microsoft_365_tests;
 
 mod service_approvals;
 mod service_drafts;
@@ -29,7 +37,8 @@ use goat2_contracts::{
 };
 use serde_json::Value;
 
-use crate::catalog::{builtin_github_summary, default_channel_summaries, starter_catalog};
+use crate::catalog::{default_channel_summaries, starter_catalog};
+use crate::declarative::DeclarativeRuntime;
 use crate::health::ConnectorHealthMonitor;
 use crate::peer_proxy::PeerMcpProxyPool;
 use crate::policy::StandingGrantStore;
@@ -107,6 +116,16 @@ pub struct ConnectorService {
     pub tool_tiers: tool_policy::ToolTierStore,
     /// Per-bot read-only "always allow" records, kept apart from standing grants.
     pub bot_read_only_allows: tool_policy::BotReadOnlyAllowStore,
+    /// Consent and paid-key records of the Google Workspace AI-transfer policy.
+    pub transfer_consents: google_ai_transfer::TransferConsentStore,
+    /// Which threads received Google Workspace data, for a disconnect.
+    pub google_access: google_ledger::GoogleAccessLedger,
+    /// Confirmed disconnects of Google Workspace connectors that have not finished.
+    pub google_purges: google_purge::PurgeJournals,
+    /// Installed declarative definitions, and the engine that runs them.
+    packages: declarative::store::PackageStore,
+    pub declarative: DeclarativeRuntime,
+    install_lock: std::sync::Mutex<()>,
     /// The host's tool-less auto-review classifier; unset means every auto review escalates.
     auto_review_classifier: std::sync::OnceLock<Arc<dyn auto_review::AutoReviewClassifier>>,
 }
@@ -114,13 +133,37 @@ pub struct ConnectorService {
 impl ConnectorService {
     /// Opens persistent connector stores under `<data_dir>`.
     pub fn open(data_dir: &Path) -> Result<Arc<Self>, String> {
+        Self::open_with(data_dir, DeclarativeRuntime::default())
+    }
+
+    /// [Self::open] with other address rules for declarative connectors, for test servers on this machine.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_with_network(
+        data_dir: &Path,
+        network: declarative::net::Network,
+    ) -> Result<Arc<Self>, String> {
+        Self::open_with(data_dir, DeclarativeRuntime::new(network))
+    }
+
+    fn open_with(data_dir: &Path, declarative: DeclarativeRuntime) -> Result<Arc<Self>, String> {
         let registry = ConnectorRegistry::open(data_dir).map_err(|e| e.to_string())?;
+        let packages = declarative::store::PackageStore::open(data_dir, &registry.known_ids())
+            .map_err(|e| e.to_string())?;
         let standing_grants = StandingGrantStore::open(data_dir).map_err(|e| e.to_string())?;
         let tool_tiers = tool_policy::ToolTierStore::open(data_dir).map_err(|e| e.to_string())?;
         let bot_read_only_allows =
             tool_policy::BotReadOnlyAllowStore::open(data_dir).map_err(|e| e.to_string())?;
+        let transfer_consents =
+            google_ai_transfer::TransferConsentStore::open(data_dir).map_err(|e| e.to_string())?;
+        let google_access = google_ledger::GoogleAccessLedger::open(data_dir)?;
+        let google_purges = google_purge::PurgeJournals::open(data_dir)?;
         Ok(Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
+            packages,
+            declarative,
+            install_lock: std::sync::Mutex::new(()),
+            google_access,
+            google_purges,
             registry,
             standing_grants,
             provenance: RunProvenanceTracker::default(),
@@ -133,6 +176,7 @@ impl ConnectorService {
             pending_draft_dispatches: std::sync::Mutex::new(BTreeMap::new()),
             tool_tiers,
             bot_read_only_allows,
+            transfer_consents,
             auto_review_classifier: std::sync::OnceLock::new(),
         }))
     }
@@ -156,11 +200,8 @@ impl ConnectorService {
     ) -> ConnectorsSnapshot {
         let now = Self::now_ms();
         let connectors = self.registry.list();
-        let channels = channels.unwrap_or_else(|| {
-            let mut list = vec![builtin_github_summary(false)];
-            list.extend(default_channel_summaries(false, false, false));
-            list
-        });
+        let channels = channels.unwrap_or_else(|| default_channel_summaries(false, false, false));
+        let review_tool_details = self.review_tools();
         ConnectorsSnapshot {
             machine_id,
             is_local,
@@ -175,8 +216,23 @@ impl ConnectorService {
             bot_read_only_allows: self.bot_read_only_allows.list(),
             connector_tools: self.connector_tools(),
             default_write_tier: self.tool_tiers.default_write_tier(),
-            review_tools: self.review_tools(),
+            review_tools: review_tool_details
+                .iter()
+                .map(|(id, tools)| {
+                    let names = tools.iter().map(|tool| tool.tool_name.clone());
+                    (id.clone(), names.collect())
+                })
+                .collect(),
+            review_tool_details,
             own_client_ids: Vec::new(),
+            google_ai_transfer: None,
+            google_ai_transfer_per_bot: None,
+            google_ai_transfer_per_provider: None,
+            // The sign-in store is not known here: the caller fills it in.
+            needs_reauth_or_disconnect_purge: Vec::new(),
+            // Neither are the host's guards or the client: only the caller can open it.
+            google_disconnect_purge_supported: false,
+            google_data_pending_purge: self.google_purges.unpurged(),
         }
     }
 

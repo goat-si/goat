@@ -6,7 +6,7 @@ import type {
   MemoryHistoryRunKind,
   MemoryRevertResult,
 } from "../../host/memory.ts";
-import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import {
   formatRunFactsSummary,
@@ -15,6 +15,8 @@ import {
   stripNoisyFrontmatterDiffLines,
   type UnifiedDiffRow,
 } from "./memoryViewModel.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 
 export type MemoryHistoryFilter = "all" | "dreaming" | "extraction" | "edit" | "revert";
 
@@ -46,16 +48,7 @@ const FILTER_OPTIONS: ReadonlyArray<{
 
 const MONO_FONT = "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)";
 const CARD_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 12,
-};
-const PILL_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 999,
-  padding: "1px 8px",
-  whiteSpace: "nowrap",
+  ...CARD_SURFACE,
 };
 
 function ChevronGlyph({ open }: { readonly open: boolean }) {
@@ -113,7 +106,7 @@ function ActionButton({
       {...dataAttrs}
       style={{
         all: "unset", boxSizing: "border-box", display: "inline-flex", alignItems: "center", gap: 6,
-        height: 28, paddingInline: 10, borderRadius: 8, cursor: disabled ? "default" : "pointer",
+        height: 28, paddingInline: 10, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", cursor: disabled ? "default" : "pointer",
         opacity: disabled ? 0.5 : 1, flexShrink: 0, color: fg, backgroundColor: "var(--goat2-surface, #FFFFFF)",
         boxShadow: `${borderColor} 0px 0px 0px 1px inset`, ...text(12, fg, 500), whiteSpace: "nowrap",
       }}
@@ -133,17 +126,17 @@ function runKindLabelKey(kind: MemoryHistoryRunKind): WebTranslationKey {
   switch (kind) {
     case "dreaming": return "settings.memory.history.filterDreaming";
     case "extraction": return "settings.memory.history.filterExtraction";
-    case "edit": return "settings.memory.file.edit";
+    case "edit": return "common.memoryFileEdit";
     case "remove": return "settings.memory.file.remove";
     case "revert": return "settings.memory.history.revert";
   }
 }
 
-function formatRunClockTime(iso: string): string {
+/** Local clock time, matching the local day the run is grouped under. */
+function formatRunClockTime(iso: string, locale: WebLocale): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return iso;
-  const date = new Date(ms);
-  return `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")} UTC`;
+  return uiDateTimeFormat({ hour: "2-digit", minute: "2-digit" }, locale).format(ms);
 }
 
 function diffRowStyle(kind: UnifiedDiffRow["kind"]): CSSProperties {
@@ -177,7 +170,7 @@ function FileDiffCard({
   const removedAria = webT("settings.memory.history.removedLineAria");
 
   return (
-    <div data-memory-diff-file={file.path} style={{ border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 8, overflow: "hidden", backgroundColor: "var(--goat2-surface, #FFFFFF)" }}>
+    <div data-memory-diff-file={file.path} style={{ borderRadius: "max(1px, calc(var(--radius-control) - 2px))", overflow: "hidden", backgroundColor: "var(--surface-code-well)"}}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", padding: "7px 10px", backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", borderBottom: `1px solid ${LINE}` }}>
         <code style={{ fontFamily: MONO_FONT, fontSize: 12, fontWeight: 500, color: INK, overflowWrap: "anywhere" }}>{file.path}</code>
         {stripped.hiddenLineCount > 0 ? (
@@ -191,7 +184,7 @@ function FileDiffCard({
               type="button"
               data-memory-diff-meta-toggle={`${runId}:${file.path}`}
               onClick={onToggleMeta}
-              style={{ all: "unset", boxSizing: "border-box", cursor: "pointer", padding: "2px 7px", borderRadius: 6, backgroundColor: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border, #ECECEC)", ...text(12, MUTED, 500) }}
+              style={{ all: "unset", boxSizing: "border-box", cursor: "pointer", padding: "2px 7px", borderRadius: "var(--radius-mark)", backgroundColor: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border, #ECECEC)", ...text(12, MUTED, 500) }}
             >
               {showMeta ? webT("settings.memory.history.hideMeta") : webT("settings.memory.history.showMeta")}
             </button>
@@ -223,7 +216,7 @@ function FileDiffCard({
                 <span style={{ padding: "1px 10px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                   {row.spans.map((span, spanIdx) =>
                     span.changed && changedBg ? (
-                      <span key={spanIdx} data-memory-diff-word-changed={row.kind} style={{ backgroundColor: changedBg, borderRadius: 3, paddingInline: 1 }}>
+                      <span key={spanIdx} data-memory-diff-word-changed={row.kind} style={{ backgroundColor: changedBg, borderRadius: "max(1px, calc(var(--radius-mark) - 3px))", paddingInline: 1 }}>
                         {span.text}
                       </span>
                     ) : (
@@ -245,9 +238,9 @@ function LoadingSkeleton() {
   return (
     <div data-memory-history-loading="" aria-busy="true" aria-label={webT("settings.memory.history.loading")} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       {["58%", "46%", "52%"].map((width, index) => (
-        <div key={index} style={{ ...CARD_STYLE, borderRadius: 10, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
-          <div style={{ height: 14, width, borderRadius: 4, backgroundColor: "var(--goat2-surface-muted, #F3F3F3)" }} />
-          <div style={{ height: 11, width: "32%", borderRadius: 4, backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)" }} />
+        <div key={index} style={{ ...CARD_STYLE, borderRadius: "var(--radius-control)", padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ height: 14, width, borderRadius: "max(1px, calc(var(--radius-mark) - 2px))", backgroundColor: "var(--goat2-surface-muted, #F3F3F3)" }} />
+          <div style={{ height: 11, width: "32%", borderRadius: "max(1px, calc(var(--radius-mark) - 2px))", backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)" }} />
         </div>
       ))}
       <div style={text(12, MUTED)}>{webT("settings.memory.history.loading")}</div>
@@ -270,6 +263,7 @@ export function MemoryHistoryTab({
   onRetry,
 }: MemoryHistoryTabProps) {
   const webT = useWebT();
+  const locale = useWebLocale();
   const [expandedRunIds, setExpandedRunIds] = useState<ReadonlySet<string>>(() => new Set());
   const [confirmRevertRunId, setConfirmRevertRunId] = useState<string | null>(null);
   const [showMetaKeys, setShowMetaKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -303,7 +297,7 @@ export function MemoryHistoryTab({
           <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{webT("settings.memory.history.subtitle")}</p>
         </div>
 
-        <div role="group" aria-label={webT("settings.memory.history.filterAria")} style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <div role="group" aria-label={webT("settings.memory.history.filterAria")} className="goat2-segmented" style={{ flexWrap: "wrap" }}>
           {FILTER_OPTIONS.map((option) => {
             const active = filter === option.id;
             return (
@@ -313,13 +307,7 @@ export function MemoryHistoryTab({
                 aria-pressed={active}
                 data-memory-history-filter={option.id}
                 onClick={() => onFilterChange(option.id)}
-                style={{
-                  all: "unset", boxSizing: "border-box", cursor: "pointer", height: 28, paddingInline: 11, borderRadius: 8,
-                  display: "inline-flex", alignItems: "center",
-                  backgroundColor: active ? "var(--goat2-surface-muted, #F3F3F3)" : "var(--goat2-surface, #FFFFFF)",
-                  border: active ? "1px solid var(--goat2-border-strong, #DFDFDF)" : "1px solid var(--goat2-border, #ECECEC)",
-                  ...text(12, active ? INK : MUTED, active ? 600 : 500), whiteSpace: "nowrap",
-                }}
+                className="goat2-segment"
               >
                 {webT(option.labelKey)}
               </button>
@@ -340,7 +328,7 @@ export function MemoryHistoryTab({
             flexWrap: "wrap",
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-danger, #D83A3A)",
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "10px 14px",
             ...text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))", 500),
           }}
@@ -353,7 +341,7 @@ export function MemoryHistoryTab({
       ) : null}
 
       {lastRevertResult ? (
-        <div role="status" data-memory-revert-notice="" style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border-strong, #DFDFDF)", borderRadius: 10, padding: "12px 14px" }}>
+        <div role="status" data-memory-revert-notice="" style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border-strong, #DFDFDF)", borderRadius: "var(--radius-control)", padding: "12px 14px" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, fontVariantNumeric: "tabular-nums" }}>
             <div style={text(13, INK, 600)}>
               {webT("settings.memory.history.revertedNotice", { count: lastRevertResult.restoredFiles.length })}
@@ -373,10 +361,10 @@ export function MemoryHistoryTab({
           {onDismissRevertNotice ? (
             <button
               type="button"
-              aria-label={webT("settings.memory.prompt.close")}
+              aria-label={webT("common.memoryPromptClose")}
               data-memory-revert-notice-dismiss=""
               onClick={onDismissRevertNotice}
-              style={{ all: "unset", boxSizing: "border-box", cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, borderRadius: 6, color: MUTED, flexShrink: 0 }}
+              style={{ all: "unset", boxSizing: "border-box", cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, borderRadius: "var(--radius-mark)", color: MUTED, flexShrink: 0 }}
             >
               <CloseGlyph />
             </button>
@@ -427,7 +415,7 @@ export function MemoryHistoryTab({
                   const canRevert = run.revertible && run.revertedBy === undefined;
                   const fileCountLabel = run.files.length === 1
                     ? webT("settings.memory.history.filesOne")
-                    : webT("settings.memory.history.filesOther", { count: run.files.length });
+                    : webT("common.memoryHistoryFilesOther", { count: run.files.length });
                   const actorDetail = run.actor.trim().length > 0 && run.actor !== run.deviceId
                     ? `${run.deviceId} (${run.actor})`
                     : run.deviceId;
@@ -440,7 +428,7 @@ export function MemoryHistoryTab({
                             <span style={{ ...text(14, INK, 500), fontVariantNumeric: "tabular-nums", maxWidth: "65ch" }}>
                               {formatRunFactsSummary(run)}
                             </span>
-                            <span style={{ ...text(12, MUTED, 500), ...PILL_STYLE, fontVariantNumeric: "tabular-nums" }}>
+                            <span style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                               {fileCountLabel}
                             </span>
                           </div>
@@ -448,13 +436,16 @@ export function MemoryHistoryTab({
                           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>
                             <span style={text(12, INK, 500)}>{webT(runKindLabelKey(run.kind))}</span>
                             <span aria-hidden="true" style={text(12, FAINT)}>·</span>
-                            <span>{formatRunClockTime(run.at)}</span>
+                            <span data-memory-run-time="">{formatRunClockTime(run.at, locale)}</span>
                             <span aria-hidden="true" style={text(12, FAINT)}>·</span>
                             <span style={{ overflowWrap: "anywhere" }}>{actorDetail}</span>
                             {run.revertedBy ? (
-                              <span data-memory-run-reverted="" style={{ ...PILL_STYLE, border: "1px solid var(--goat2-border-strong, #DFDFDF)", ...text(12, MUTED, 600) }}>
-                                {webT("settings.memory.history.revertedBadge")}
-                              </span>
+                              <>
+                                <span aria-hidden="true" style={text(12, FAINT)}>·</span>
+                                <span data-memory-run-reverted="" style={{ ...text(12, INK, 500), whiteSpace: "nowrap" }}>
+                                  {webT("settings.memory.history.revertedBadge")}
+                                </span>
+                              </>
                             ) : null}
                           </div>
                         </div>

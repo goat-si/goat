@@ -302,7 +302,7 @@ impl DeviceService {
             if let Some(v) = input.onboarding_completed {
                 next_cfg.onboarding_completed = v;
             }
-            service_phone_guards::apply_guard_input(&mut next_cfg, &input);
+            service_phone_guards::apply_guard_input(&mut next_cfg, &input)?;
             if let Some(overrides) = input.project_agent_access {
                 for (pid, val) in overrides {
                     match val {
@@ -381,7 +381,7 @@ impl DeviceService {
             let enabled = next_cfg.enable_device_support;
             let agent = next_cfg.enable_agent_device_access;
             let onboarded = next_cfg.onboarding_completed;
-            let (block_sensitive, curtain) = self.apply_phone_guards(&next_cfg);
+            let guards = self.apply_phone_guards(&next_cfg);
             let project_overrides = (!next_cfg.project_agent_access.is_empty())
                 .then(|| next_cfg.project_agent_access.clone());
             self.publish(!enabled, |state, _| {
@@ -399,8 +399,9 @@ impl DeviceService {
                     next.booting_devices = Some(Vec::new());
                 }
                 next.agent_access_enabled = agent;
-                next.block_sensitive_apps = block_sensitive;
-                next.phone_secure_screen_curtain = curtain;
+                next.block_sensitive_apps = guards.block_sensitive_apps;
+                next.phone_secure_screen_curtain = guards.phone_secure_screen_curtain;
+                next.protected_apps = service_phone_guards::shown(&guards.protected_apps);
                 next.project_agent_access = project_overrides.clone();
                 next.onboarding_completed = onboarded;
                 next
@@ -457,6 +458,10 @@ impl DeviceService {
         let _hub_lease = self.acquire_hub_lease().await;
         let host = Self::ensure_local_host_id(input.host_id.as_deref())?;
         operations::validate_udid(&input.device_id)?;
+        #[cfg(feature = "native-rust-ios")]
+        if let Some(opened) = self.open_android_bridge(&input).await {
+            return opened;
+        }
         if input.platform == DevicePlatform::Ios
             && let Some((phys, device)) = self
                 .lookup_physical_ios_device("open", host, &input.device_id)
@@ -509,9 +514,22 @@ impl DeviceService {
         }
 
         let ready = self.readiness(Some(host)).await?;
-        let state = self.refresh(&ready).await?;
+        let mut state = self.refresh(&ready).await?;
         let requested_id = input.device_id.clone();
         let resolved_id = self.resolve_device_alias(host, &requested_id);
+        let is_listed = |state: &DeviceServiceState| {
+            state
+                .devices
+                .iter()
+                .any(|d| d.host_id == host && d.id == resolved_id)
+        };
+        // A phone on a loose cable is gone for a moment: wait for one GOAT or adb still knows.
+        if input.platform == DevicePlatform::Android
+            && !is_listed(&state)
+            && self.await_android_phone(host, &resolved_id).await?
+        {
+            state = self.state().await;
+        }
         let mut device = state
             .devices
             .iter()

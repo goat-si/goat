@@ -79,6 +79,16 @@ extension WorkspaceViewModel {
     }
 
     public func openThread(id: String, machineID: String? = nil) {
+        if machineID?.isEmpty != false {
+            // `resolvedThreadRoute` guesses a computer. A bot's conversation is looked up by the ID alone first.
+            let unplaced = GoatThreadRef(environmentId: "", threadId: id)
+            switch botThreadResolution(of: unplaced) {
+            case .bot, .ambiguous:
+                navigator.openThreadPreservingBotOrigin(.thread(.existing(unplaced)))
+                return
+            case .thread, .unknown: break
+            }
+        }
         // On iPhone inside `.goatBot`, push `.thread(...)` above `.goatBot` so `< Back` and swipe-back
         // return directly to the originating Bot Chat; elsewhere (and iPad split columns) use `selectDetail`.
         let route = resolvedThreadRoute(id: id, machineID: machineID)
@@ -90,6 +100,16 @@ extension WorkspaceViewModel {
         if let index = navigator.path.firstIndex(where: { $0.name == .thread }) {
             navigator.path.removeSubrange(index...)
         }
+    }
+
+    /// Removes the threads of computers that left the list, each with the pages opened from it. Threads on other computers stay.
+    func closeThreads(onMachines removed: Set<String>) {
+        var isClosing = false
+        let kept = navigator.path.filter { route in
+            if route.name == .thread { isClosing = route.threadRef.map { removed.contains($0.environmentId) } ?? false }
+            return !isClosing
+        }
+        if kept.count != navigator.path.count { navigator.path = kept }
     }
 
     /// Opens Add Environment (RN `SettingsEnvironmentNew`, a card) with the route's intent. The page is drawn
@@ -128,5 +148,14 @@ extension WorkspaceViewModel {
             return matchedByName.id
         }
         return candidate
+    }
+
+    /// The thread on screen, whether its route names it by the plain id or with its machine.
+    func isOpenThread(_ thread: ThreadSummary) -> Bool {
+        guard let open = selectedThreadRef else { return false }
+        if open.threadId == thread.id, open.environmentId.isEmpty || open.environmentId == thread.machineID { return true }
+        guard HostScopedThreadID.rawThreadID(from: open.threadId) == HostScopedThreadID.rawThreadID(from: thread.id) else { return false }
+        let machine = HostScopedThreadID.parse(open.threadId)?.environmentID ?? open.environmentId
+        return machine.isEmpty || canonicalMachineID(for: machine) == canonicalMachineID(for: thread.machineID)
     }
 }

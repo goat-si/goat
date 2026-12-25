@@ -387,6 +387,8 @@ describe("Fix 1: BotChat background-work turn hold, banner stack, and remote sto
       type: "stop_thread",
       threadId: "bot-main",
       machine: peerStudio,
+      // A click that arrives late never stops the bot's next run.
+      expectedRunId: "run-bot-1",
     });
     // Double-click guard while stop is pending
     act(() => {
@@ -760,7 +762,7 @@ describe("Fix 2: Machine-scoped child matching & remote delegated child handling
           onDelete: noop,
           onAddProject: noop,
           onError: noop,
-          onMarkRead: () => Promise.resolve(true),
+          onMarkThreadsRead: () => Promise.resolve(new Set<string>()),
         }),
       }),
     );

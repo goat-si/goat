@@ -208,6 +208,7 @@ impl PhoneEngineDiagnostics {
                 | PhoneMethod::PhoneType
                 | PhoneMethod::PhoneClipboard
                 | PhoneMethod::PhoneOpenUrl
+                | PhoneMethod::PhoneFiles
         );
         let effect_str = match effect {
             Effect::NotSent => "not_sent",
@@ -254,9 +255,20 @@ fn compute_observe_calibration(
     image_bytes: Option<&[u8]>,
 ) -> Option<ObserveCalibration> {
     let logical = super::super::observe_image::extract_logical_viewport(value);
-    if let (Some((lw, lh)), Some(bytes)) = (logical, image_bytes)
-        && let Some((iw, ih)) = super::super::observe_image::image_pixel_dimensions(bytes)
-    {
+    // A reply without a picture because nothing changed names the size of the picture the caller has.
+    // Its points count in that one, whatever another caller's observation calibrated since.
+    let kept_side = |key: &str| {
+        let side = value.get(key)?.as_u64()?;
+        u32::try_from(side).ok().filter(|side| *side > 0)
+    };
+    let image_dims = match image_bytes {
+        Some(bytes) => super::super::observe_image::image_pixel_dimensions(bytes),
+        None if value.get("unchanged") == Some(&Value::Bool(true)) => {
+            kept_side("imageWidth").zip(kept_side("imageHeight"))
+        }
+        None => None,
+    };
+    if let (Some((lw, lh)), Some((iw, ih))) = (logical, image_dims) {
         let sx = f64::from(iw) / lw;
         let sy = f64::from(ih) / lh;
         if sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0 {
@@ -354,4 +366,39 @@ fn truncate_label(raw: &str) -> String {
     let mut out: String = raw.chars().take(MAX_HINT_LABEL_CHARS).collect();
     out.push('…');
     out
+}
+
+#[cfg(test)]
+mod unchanged_calibration_tests {
+    use super::*;
+
+    /// Two callers share a phone. The one whose screenshot did not change taps in the pixels of the
+    /// picture it has, although the other one's larger picture was measured in between.
+    #[test]
+    fn an_unchanged_screenshot_measures_points_by_the_picture_the_caller_has() {
+        let png = |width: u32, height: u32| {
+            let mut out = Vec::new();
+            image::RgbImage::new(width, height)
+                .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                .unwrap();
+            out
+        };
+        let engine = PhoneEngineDiagnostics::default();
+        let viewport = json!({"viewportWidth": 100.0, "viewportHeight": 200.0});
+        let tap = || {
+            engine
+                .resolve_point("p", &json!({"coordSpace": "screenshot"}), 50.0, 100.0)
+                .unwrap()
+        };
+        engine.record_observe("p", &viewport, Some(&png(50, 100)));
+        assert_eq!(tap(), (100.0, 200.0));
+        engine.record_observe("p", &viewport, Some(&png(200, 400)));
+        assert_eq!(tap(), (25.0, 50.0));
+        let mut unchanged = viewport.clone();
+        unchanged["unchanged"] = json!(true);
+        unchanged["imageWidth"] = json!(50);
+        unchanged["imageHeight"] = json!(100);
+        engine.record_observe("p", &unchanged, None);
+        assert_eq!(tap(), (100.0, 200.0));
+    }
 }

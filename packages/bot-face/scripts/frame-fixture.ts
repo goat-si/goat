@@ -102,6 +102,9 @@ function goatCases(): Case[] {
         ["setSize", 16], ["setState", "failed"], ["advance", 100], ["run", FRAME, 1, 1], ["rest"],
       ],
     },
+    { ...goat, name: "goat with a seed that hashes to a multiple of the generator's modulus", seed: "9ooytm", state: "working", calls: [run(40, 1)] },
+    { ...goat, name: "goat calls with a nod after a hop", seed: "thr-0", state: "working", calls: [["advance", 32000], run(1.5), ["setState", "waiting"], run(1.5)] },
+    { ...goat, name: "goat does not nod again after a nod that calls", seed: "thr-33", state: "working", calls: [run(43.9, 1), ["setState", "waiting"], run(3)] },
     { ...goat, name: "goat with a seed outside ASCII", seed: "고트 봇 🐐", calls: [run(8)] },
     { ...goat, name: "goat looks and lets go", seed: "look", state: "connecting", calls: [["lookAt", 0.7, -0.4, 3000], run(4.5), ["lookAt", -0.5, 1, 800], ["advance", 2500], run(1)] },
     {
@@ -139,6 +142,17 @@ function goatCases(): Case[] {
       state: "sleeping",
       calls: [["run", SLOW_FRAME, 30, 6], ["setState", "idle"], ["run", SLOW_FRAME, 60, 3], ["play", "headbutt"], ["run", SLOW_FRAME, 30, 3], ["play", "flip"], ["run", SLOW_FRAME, 30, 3], ["play", "flick"], ["run", SLOW_FRAME, 20, 2], ["frame"]],
     },
+    {
+      name: "a mouth above a notch",
+      rig: "clover",
+      seed: "notch",
+      sizePx: 96,
+      state: "reading",
+      calls: [
+        run(0.1, 10), ["frame"], run(0.9), ["lookAt", -0.8, -0.6, 900], run(0.6), ["lookAt", 0.8, -0.6, 900], run(0.6), ["frame"],
+        ["setState", "failed"], ["lookAt", -0.3, 0, 2500], run(2), ["frame"], ["setState", "idle"], run(0.3, 10), ["frame"],
+      ],
+    },
     { ...goat, name: "goat two idle minutes", seed: "long-idle", calls: [["run", FRAME, 7200, 90]] },
     { ...goat, name: "goat two working minutes", seed: "long-working", sizePx: 40, state: "working", calls: [["run", SLOW_FRAME, 3600, 45]] },
     { ...goat, name: "goat two sleeping minutes", seed: "long-sleep", state: "sleeping", calls: [["run", FRAME, 7200, 120]] },
@@ -168,6 +182,10 @@ function shapeCases(): Case[] {
   }));
 }
 
+/** Horns and ears have most of the points, and neighbouring ones lie on the same ball. The file holds every second one. */
+const PARTS_EVERY = 2;
+const everyPoint = (role: string) => (role === "body" || role === "eyes" ? 1 : PARTS_EVERY);
+
 const digits = (value: number, places: number) => {
   const rounded = Number(value.toFixed(places));
   return rounded === 0 ? 0 : rounded;
@@ -185,7 +203,9 @@ const picture = (frame: FaceFrame) => ({
     role: layer.role,
     opacity: digits(layer.opacity, 3),
     ends: [...layer.ends],
-    points: Array.from(layer.points, (n) => digits(n, 3)),
+    points: Array.from(layer.points)
+      .filter((_, i) => Math.floor(i / 2) % everyPoint(layer.role) === 0)
+      .map((n) => digits(n, 3)),
   })),
 });
 
@@ -226,8 +246,9 @@ export function frameFixtureText(): string {
   });
   const about = {
     about:
-      "Make the calls of each case on a new engine. run [ms, count, every] is advance(ms) count times with a pose row after every nth call. frame and rest add a picture. A pose row is poseFields, then nextWakeMs, then the state whose eyes are drawn.",
+      "Make the calls of each case on a new engine. run [ms, count, every] is advance(ms) count times with a pose row after every nth call. frame and rest add a picture. A pose row is poseFields, then nextWakeMs, then the state whose eyes are drawn. ends counts all points, and the layers back, front and near hold every partsEvery-th of them.",
     tolerance: { units: 0.01, degrees: 0.1, wakeMs: 17 },
+    partsEvery: PARTS_EVERY,
     poseFields: POSE_FIELDS,
   };
   return JSON.stringify(about, null, 1).slice(0, -2) + ',\n "cases": [\n' + cases.join(",\n") + "\n ]\n}\n";

@@ -58,9 +58,13 @@ pub use external::{ExternalState, external_search_applies};
 mod notes;
 mod policy;
 mod pressure;
+mod scope_versions;
+#[cfg(test)]
+mod scope_versions_tests;
 mod semantic;
 mod store_ops;
 mod sync;
+mod thread_purge;
 mod vector_build;
 
 use policy::*;

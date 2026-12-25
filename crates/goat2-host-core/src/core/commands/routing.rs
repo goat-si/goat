@@ -35,6 +35,20 @@ pub(super) fn box_managed_secret_command<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
     Box::pin(async move {
         let person = secrets::NotFromRun::check(caller_run.as_ref())?;
+        if let Command::SecretProviders {
+            machine: None,
+            request,
+            ..
+        } = frame
+        {
+            let users = crate::projects::secret_providers::Users {
+                projects: host.inner.forge.projects().as_deref().ok(),
+                settings: &host.settings_store().get(),
+                reader: &**host.secret_reader(),
+            };
+            let accounts = host.inner.secrets.provider_accounts();
+            return crate::projects::secret_providers::answer(accounts, users, request).await;
+        }
         handle_managed_secret_command(host, person, frame).await
     })
 }
@@ -81,6 +95,13 @@ pub(super) fn box_handle_merge_back_inner<'a>(
         frame,
         Command::ArtifactList { .. }
             | Command::ArtifactGet { .. }
+            | Command::ArtifactQuery { .. }
+            | Command::ArtifactFacets { .. }
+            | Command::ArtifactPreviews { .. }
+            | Command::ArtifactSetArchived { .. }
+            | Command::ArtifactSetPurpose { .. }
+            | Command::ArtifactMarkOpened { .. }
+            | Command::ArtifactShare { .. }
             | Command::ArtifactReadText { .. }
             | Command::ArtifactCreate { .. }
             | Command::ArtifactPromote { .. }
@@ -156,17 +177,21 @@ pub(super) fn box_handle_merge_back_inner<'a>(
         return Box::pin(forward_thread_command(host, frame, restrict_workspace));
     }
     // The thread's machine moves it and keeps the move's own record: never a cached reply, and
-    // never under the command lock (it waits on another machine).
-    if matches!(frame, Command::OffloadThread { .. }) {
+    // never under the command lock (it waits on another machine). A finished-thread delete checks each
+    // thread itself, and a repeated request answers the same without a cached reply.
+    if matches!(
+        frame,
+        Command::OffloadThread { .. } | Command::DeleteFinishedThreads { .. }
+    ) {
         if caller_run.is_none() && is_remote_control(host, &frame) {
             return Box::pin(forward_thread_command(host, frame, restrict_workspace));
         }
         return Box::pin(async move {
             match host.mcp_tools() {
-                Ok(tools) if caller_run.is_none() => tools.offload_thread(frame).await,
+                Ok(tools) if caller_run.is_none() => tools.person_thread_command(frame).await,
                 _ => Err(command_error(
                     Reason::NotAllowed,
-                    "only a person moves a thread",
+                    "only a person can do this",
                 )),
             }
         });
@@ -369,7 +394,6 @@ pub(super) fn spawn_memory_command_task(
             host: &owned_host,
             key: &key,
             answered: Some(answered),
-            issue_write: false,
             persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
@@ -435,7 +459,6 @@ pub(super) fn spawn_change_or_send_task(
             host: &owned_host,
             key: &task_key,
             answered: Some(answered),
-            issue_write: false,
             persist_unknown_on_drop: false,
             unknown_on_drop: true,
         };
@@ -453,6 +476,7 @@ pub(super) fn is_managed_secret_command(frame: &Command) -> bool {
             | Command::CreateSecret { .. }
             | Command::RotateSecret { .. }
             | Command::RevokeSecret { .. }
+            | Command::SecretProviders { .. }
     )
 }
 
@@ -471,6 +495,7 @@ pub(super) fn is_reserved_read_command(frame: &Command) -> bool {
         // Settings > Devices reads rerun on a repeat; its setup changes are keyed writes (a late
         // repeat replays the first answer and never undoes a later change).
         || matches!(frame, Command::DeviceSettings { request, .. } if !request.changes_setup())
+        || matches!(frame, Command::CloudAgent { request, .. } if !request.is_write())
         // Settings > Bots & Channels for another machine: this machine's bots.
         || matches!(frame, Command::ListBots { .. })
 }
@@ -672,6 +697,10 @@ pub(super) async fn handle_read_command(host: &Host, key: String, frame: Command
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         return Ok(super::execute_2_3::list_bots_value(host));
     }
+    if let Command::CloudAgent { request, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Box::pin(super::cloud_agent::run(host, request)).await;
+    }
     if let Command::DeviceSettings { request, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         let value = super::device_settings::run(host, request).await?;
@@ -761,7 +790,7 @@ pub(super) async fn remote_control_command(
         ..
     } = &frame
     {
-        goat2_host_ports::mcp::remote_dispatch::reject_send_input_repo_source(s)
+        goat2_host_ports::mcp::remote_dispatch::reject_forwarded_send_input_strategy(s)
             .map_err(|msg| command_error(Reason::InvalidRequest, msg))?;
     }
     if let Command::RewindBranch {

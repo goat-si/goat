@@ -7,6 +7,7 @@ import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.accountOf
 
 internal const val COMPACTION_ITEM_TYPE = "compaction"
 
@@ -26,14 +27,18 @@ internal object ThreadTurnControl {
         return maxOf(local, remote)
     }
 
-    /** The host refuses a steer into a stopping run, a run on another model and a run that compacts its context. */
+    /**
+     * The host refuses a steer into a stopping run, a run on another model and a run that compacts its context. [hostCanPromote]
+     * is its own word: false for an engine that cannot be steered and while a turn starts, null from a computer that does not say.
+     */
     fun canSteer(
         isOffline: Boolean,
         stopPhase: ThreadRunStopPhase,
         activeRunId: String?,
         itemsNewestFirst: List<ThreadFeedItem>,
         modelOverrideRunIds: Set<String>,
-    ): Boolean = !isOffline && stopPhase == ThreadRunStopPhase.NONE &&
+        hostCanPromote: Boolean? = null,
+    ): Boolean = hostCanPromote != false && !isOffline && stopPhase == ThreadRunStopPhase.NONE &&
         (activeRunId == null || activeRunId !in modelOverrideRunIds) && !isCompacting(itemsNewestFirst, activeRunId)
 
     fun isCompacting(itemsNewestFirst: List<ThreadFeedItem>, activeRunId: String?): Boolean {
@@ -60,7 +65,7 @@ internal fun withStartingRow(rows: List<ThreadFeedRow>, snapshot: ThreadDetailSn
     if (snapshot.isStreaming || rows.any { it is ThreadFeedRow.Thinking || it is ThreadFeedRow.Working }) return rows
     if (ServerQueueAndHoldStore.current(threadId).startingInputIds.isEmpty()) return rows
     val selection = snapshot.composerSelection
-    val provider = ComposerModelOption.resolve(snapshot.availableModels, selection.modelId, selection.providerInstanceId)?.provider
+    val provider = snapshot.availableModels.accountOf(selection)?.provider
     val name = provider?.trim()?.replaceFirstChar { it.uppercase() }.orEmpty()
     return rows + ThreadFeedRow.Thinking("live-activity-row", if (name.isEmpty()) "Starting" else "Starting $name")
 }

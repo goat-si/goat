@@ -495,6 +495,46 @@ pub(crate) fn parse_foreground_app(raw: &str) -> Option<DeviceForegroundApp> {
         version: None,
     })
 }
+/// Every app in a list of windows, by the window's name and by its owner:
+/// "Window #1 Window{ab12 u0 com.example/.Main}:" and "... package=com.example ...".
+fn parse_visible_apps(windows: &str) -> impl Iterator<Item = &str> {
+    windows.lines().flat_map(|line| {
+        let entry = line.trim_start().strip_prefix("Window #");
+        let named = entry
+            .and_then(|entry| entry.split_once("Window{"))
+            .and_then(|(_, window)| window.split_whitespace().nth(2))
+            .and_then(|name| name.split_once('/'))
+            .map(|(app, _)| app);
+        let owners = line
+            .split_whitespace()
+            .filter_map(|word| word.strip_prefix("package="));
+        named.into_iter().chain(owners)
+    })
+}
+/// The apps on the screen of a phone: split screen shows two at once. None when the phone does not
+/// name the one in focus, or leaves it out of its visible windows.
+pub(crate) async fn apps_on_screen(serial: &str) -> Option<Vec<String>> {
+    let (all, visible) = tokio::join!(
+        read_shell(serial, &["dumpsys", "window"]),
+        read_shell(serial, &["dumpsys", "window", "visible"])
+    );
+    shown_apps(&all?, &visible?)
+}
+pub(crate) fn shown_apps(all: &str, visible: &str) -> Option<Vec<String>> {
+    let front = parse_foreground_app(all)?.id;
+    let apps: Vec<String> = parse_visible_apps(visible).map(str::to_owned).collect();
+    apps.contains(&front).then_some(apps)
+}
+/// Whether `dumpsys window` says the lock screen shows. Android versions name it differently.
+pub(crate) fn keyguard_shown(all: &str) -> bool {
+    [
+        "mDreamingLockscreen=true",
+        "isKeyguardShowing=true",
+        "mKeyguardShowing=true",
+    ]
+    .iter()
+    .any(|sign| all.contains(sign))
+}
 pub(crate) fn parse_android_detail(
     night: Option<&str>,
     font_scale: Option<&str>,
@@ -554,6 +594,23 @@ pub(crate) async fn read_android_detail(
 mod tests {
     use super::super::{DeviceColorFilter, DeviceLiquidGlass};
     use super::*;
+    #[test]
+    fn both_apps_of_a_split_screen_are_on_the_screen() {
+        let windows = "  Window #1 Window{ab12 u0 com.example.notes/com.example.notes.Main}:\n  \
+            Window #2 Window{cd34 u10 com.example.diary/.Main}:\n  Window #3 Window{ef56 u0 Bubble}:\n    \
+            mOwnerUid=10 showForAllUsers=false package=com.example.chat appop=NONE";
+        let focus = |app: &str| format!("  mCurrentFocus=Window{{ab12 u0 {app}/{app}.Main}}");
+        assert_eq!(
+            shown_apps(&focus("com.example.notes"), windows).unwrap(),
+            ["com.example.notes", "com.example.diary", "com.example.chat"]
+        );
+        // A list without the app in focus is not the list of what is shown.
+        assert!(shown_apps(&focus("com.example.other"), windows).is_none());
+        assert!(shown_apps(&focus("com.example.notes"), "").is_none());
+        let only_focus = focus("com.example.notes");
+        assert!(shown_apps(&only_focus, &only_focus).is_none());
+        assert!(shown_apps("mCurrentFocus=null", windows).is_none());
+    }
     #[test]
     fn android_commands_that_exit_zero_after_failing_are_errors() {
         for (stdout, stderr, expected) in [

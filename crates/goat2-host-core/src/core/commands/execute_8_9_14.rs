@@ -1,5 +1,7 @@
 //! Command parts 8, 9 and 14 of `execute_part`, with git text options.
 
+use goat2_host_ports::core::google_ai_transfer::{input_connectors, saved_connectors};
+
 use super::*;
 
 #[allow(unused_variables)]
@@ -56,7 +58,18 @@ pub(super) async fn execute_8(
             }
         }
         Command::MarkRead { thread_id, seq, .. } => {
-            crate::bot::commands::mark_read(host, &thread_id, seq).map_err(Refused::from)
+            let mark = goat2_contracts::ReadMark { thread_id, seq };
+            let id = mark.thread_id.clone();
+            if crate::bot::commands::mark_read(host, vec![mark]).is_empty() {
+                return Ok(thread_value(&id));
+            }
+            Err(command_error(Reason::ThreadNotFound, "thread not found").into())
+        }
+        Command::MarkReadMany { entries, .. } => {
+            let missing = goat2_thread_store::off_async_workers(|| {
+                crate::bot::commands::mark_read(host, entries)
+            });
+            Ok(goat2_host_ports::bot::attention::marked_value(missing))
         }
         Command::RetryThread {
             thread_id,
@@ -145,7 +158,7 @@ pub(super) async fn execute_8(
             let confirmed_no_write = reply
                 .as_ref()
                 .is_ok_and(|out| out.branch_switched.is_none())
-                || reply.as_ref().err().is_some_and(|r| r.passing);
+                || reply.as_ref().err().is_some_and(|r| r.nothing_written());
             super::send::finish_upload_binding(
                 host,
                 &thread_id,
@@ -311,6 +324,7 @@ pub(super) async fn execute_9(
             sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
             keep_awake_display,
+            artifact_storage_limit_gib,
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
@@ -319,6 +333,7 @@ pub(super) async fn execute_9(
             pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
+            automatic_update_window,
             computer_use_enabled,
             cua_strict_input_guards,
             final_confirm,
@@ -355,9 +370,10 @@ pub(super) async fn execute_9(
             claude_oauth_usage_checks,
             ..
         } => {
-            let accounts_changed = driver_default_accounts.is_some()
+            let accounts_before = (driver_default_accounts.is_some()
                 || paused_accounts.is_some()
-                || codex_allow_extra_credits.is_some();
+                || codex_allow_extra_credits.is_some())
+            .then(|| host.inner.settings.get());
             let cleanup_settings_changed = storage_cleanup.is_some() || worktree_cleanup.is_some();
             // goat-si/goat#6330: refuse a star past the cap before anything in the frame is saved.
             if let Some(changes) = set_model_favorites.as_deref() {
@@ -516,12 +532,14 @@ pub(super) async fn execute_9(
                         sidebar_auto_settle_keep_pull_requests,
                         keep_awake_while_agents_work,
                         keep_awake_display,
+                        artifact_storage_limit_gib,
                         hub_standby_replication,
                         hub_standby_machines,
                         // Labs (Phase 4a-1): a person's setting, read by the host at its next start.
                         pen_impl,
                         automatic_runtime_updates,
                         automatic_server_updates,
+                        automatic_update_window,
                         computer_use_enabled,
                         enable_computer_screen_capture,
                         cua_strict_input_guards,
@@ -583,9 +601,8 @@ pub(super) async fn execute_9(
                     ));
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
-            if accounts_changed {
-                // The providers list shows paused and credit-protected accounts.
-                host.inner.providers.publish(host);
+            if let Some(before) = accounts_before {
+                host.inner.providers.accounts_changed(host, &before);
             }
             if cleanup_settings_changed
                 && crate::worktree::cleanup_run::rules(&host.inner.settings.get()).is_none()
@@ -630,6 +647,9 @@ pub(super) async fn execute_9(
                     .memory()
                     .sync_dream_authorized_providers(&authorized);
             }
+            if let (Some(gib), Some(store)) = (artifact_storage_limit_gib, host.artifact_store()) {
+                store.set_byte_limit(goat2_contracts::artifact_limit_bytes(gib));
+            }
             if let Some(ms) = automatic_git_fetch_interval {
                 host.inner.forge.host().set_automatic_git_fetch_interval(ms);
             }
@@ -650,10 +670,11 @@ pub(super) async fn execute_9(
             Ok(CommandValue::default())
         }
         Command::UpsertMcpServer { name, server, .. } => {
-            let mcp_servers = match host.inner.mcp.mcp_servers() {
-                Ok(store) => store.clone(),
-                Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
-            };
+            let svc = host.inner.mcp.connectors().map(Arc::as_ref);
+            if let Some(refusal) = host.connect_refusal(&input_connectors(svc, &name, &server)) {
+                return Err(goat2_contracts::CommandError::from(refusal).into());
+            }
+            let mcp_servers = mcp_server_store(host)?;
             let inner = host.inner.clone();
             let config = tokio::task::spawn_blocking(move || {
                 mcp_servers.upsert(&inner.settings, &name, server)
@@ -667,11 +688,18 @@ pub(super) async fn execute_9(
             })
         }
         Command::RemoveMcpServer { name, .. } => {
-            let mcp_servers = match host.inner.mcp.mcp_servers() {
-                Ok(store) => store.clone(),
-                Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
-            };
+            let mcp_servers = mcp_server_store(host)?;
             let inner = host.inner.clone();
+            // Removing a Google connector's server deletes no conversation, and that is said.
+            if let Some(oauth) = host.inner.mcp.oauth() {
+                oauth
+                    .note_unpurged(&name)
+                    .and_then(|()| oauth.forget_transfer_consent(&name))
+                    .map_err(|e| command_error(Reason::Internal, e))?;
+            } else {
+                (host.forget_server_consent(&name))
+                    .map_err(|e| command_error(Reason::Internal, e))?;
+            }
             tokio::task::spawn_blocking(move || mcp_servers.remove(&inner.settings, &name))
                 .await
                 .map_err(|e| command_error(Reason::Internal, e.to_string()))?
@@ -692,21 +720,30 @@ pub(super) async fn execute_9(
             remove_keys,
             ..
         } => {
-            let mcp_servers = match host.inner.mcp.mcp_servers() {
-                Ok(store) => store.clone(),
-                Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
-            };
+            let mcp_servers = mcp_server_store(host)?;
+            // Switching a server on is checked like saving it, for the connectors it stands for now.
+            let on = enabled == Some(true);
+            let (settings, svc) = (
+                host.inner.settings.get(),
+                host.inner.mcp.connectors().cloned(),
+            );
+            let checked = on.then(|| saved_connectors(&settings, svc.as_deref(), &name));
+            if let Some(refusal) = checked.as_ref().and_then(|set| host.connect_refusal(set)) {
+                return Err(goat2_contracts::CommandError::from(refusal).into());
+            }
             let inner = host.inner.clone();
             tokio::task::spawn_blocking(move || {
                 mcp_servers.upsert_derived(&inner.settings, &name, |existing| {
                     let existing = existing.ok_or_else(|| {
                         crate::mcp_servers::McpServerError::NotFound(name.clone())
                     })?;
-                    Ok(crate::mcp_servers::patch_input(
-                        existing,
-                        enabled,
-                        &remove_keys,
-                    ))
+                    let input = crate::mcp_servers::patch_input(existing, enabled, &remove_keys);
+                    let now = input_connectors(svc.as_deref(), &name, &input);
+                    if checked.is_some_and(|checked| !now.is_subset(&checked)) {
+                        let why = "This server just changed. Try again.";
+                        return Err(crate::mcp_servers::McpServerError::InvalidInput(why.into()));
+                    }
+                    Ok(input)
                 })
             })
             .await

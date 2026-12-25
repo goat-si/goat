@@ -94,8 +94,12 @@ pub enum BrainFenceConfirmation {
 
 mod board;
 mod body;
+mod outdated;
 mod validation;
+mod vault;
 pub use board::*;
+pub use outdated::outdated_if_bad_frame;
+pub use vault::*;
 /// Keep requests and replies comfortably below the peer transport's 8 MiB frame cap.
 pub const FLEET_HUB_MAX_BYTES: usize = 2 * 1024 * 1024;
 
@@ -150,6 +154,9 @@ pub fn child_link_off_socket() -> SurfaceResult {
     )
 }
 
+/// Stands in for text the receiving chat may not get.
+pub const WITHHELD: &str = "Its text was left out because it may hold Google Workspace data that this chat's AI account may not receive. Open that chat to read it.";
+
 impl PeerRpcBody {
     /// Build a replica for this receiver. Version 1 closes the profile to unknown fields,
     /// so omit the work machine unless the receiver explicitly supports it.
@@ -166,6 +173,81 @@ impl PeerRpcBody {
             replica.profile.default_work_machine_id = None;
         }
         Some(Self::PoolReplicaPush { replica })
+    }
+
+    /// The thread of the sending machine whose words this request carries. Requests that only name
+    /// things, and a person's own, carry none.
+    pub fn sends_text_of(&self) -> Option<&ThreadId> {
+        match self {
+            Self::DeliverOriginReport {
+                remote_thread_id, ..
+            } => Some(remote_thread_id),
+            Self::LaunchThread {
+                caller_thread_id, ..
+            }
+            | Self::SendThread {
+                caller_thread_id, ..
+            }
+            | Self::AgentAttachmentPrepare {
+                caller_thread_id, ..
+            }
+            | Self::ArtifactPutBegin {
+                caller_thread_id, ..
+            }
+            | Self::QueueWrite {
+                caller_thread_id, ..
+            }
+            | Self::SurfaceWrite {
+                caller_thread_id, ..
+            }
+            | Self::OrganizeThread {
+                caller_thread_id, ..
+            }
+            | Self::DecisionAnswer {
+                caller_thread_id, ..
+            } => Some(caller_thread_id),
+            Self::BoardCall {
+                caller_thread_id,
+                call: BoardPeerCall::Post(_) | BoardPeerCall::PlanUpdate(_),
+            } => Some(caller_thread_id),
+            _ => None,
+        }
+    }
+
+    /// Puts `notice` in place of a report's text and files. False for any other request.
+    pub fn withhold_report_text(&mut self, notice: &str) -> bool {
+        let Self::DeliverOriginReport {
+            summary,
+            grant,
+            attachments,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        *summary = notice.to_owned();
+        *grant = None;
+        attachments.clear();
+        true
+    }
+
+    /// An agent's request that is answered with what threads of the receiving machine said.
+    pub fn reads_thread_text(&self) -> bool {
+        matches!(
+            self,
+            Self::ReadThread { .. }
+                | Self::ReadThreadOptions { .. }
+                | Self::ListThreads { .. }
+                | Self::StatusThread { .. }
+                | Self::WaitThread { .. }
+                | Self::QueueRead { .. }
+                | Self::SurfaceRead { .. }
+                | Self::DecisionList { .. }
+                | Self::DecisionRead { .. }
+                | Self::PackHandoff { .. }
+                | Self::ArtifactOpen { .. }
+                | Self::BoardCall { .. }
+        )
     }
 
     /// An agent-origin operation that changes something on the receiving machine (starts, sends
@@ -249,6 +331,8 @@ impl PeerRpcBody {
             | Self::UiAssetOpen { .. }
             | Self::UiAssetRead { .. }
             | Self::UiArtifactRead { .. }
+            // Metadata, or a sealed send that the owner's own rules decide: never a bot's dispatch.
+            | Self::VaultPeer { .. }
             // The Pool's replication between hosts: the receiver checks the replica's own fence
             // (`PoolReplica::fence`) against its Pool record before it writes anything.
             | Self::PoolReplicaPush { .. }

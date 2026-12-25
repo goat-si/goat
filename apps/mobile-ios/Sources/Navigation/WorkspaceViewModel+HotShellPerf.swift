@@ -213,6 +213,7 @@ extension WorkspaceViewModel {
             && lhs.hasMoreThreads == rhs.hasMoreThreads
             && lhs.nextThreadsCursor == rhs.nextThreadsCursor
             && lhs.isBotsSyncing == rhs.isBotsSyncing
+            && lhs.awaitedMachineIDs == rhs.awaitedMachineIDs
             && lhs.activeMachine == rhs.activeMachine
             && arraysShareIdenticalStorage(lhs.machines, rhs.machines)
             && arraysShareIdenticalStorage(lhs.bots, rhs.bots)
@@ -300,6 +301,7 @@ extension WorkspaceViewModel {
             || previous.hasMoreThreads != next.hasMoreThreads
             || previous.nextThreadsCursor != next.nextThreadsCursor
             || previous.isBotsSyncing != next.isBotsSyncing
+            || previous.awaitedMachineIDs != next.awaitedMachineIDs
 
         if isCurrentlyLoaded
             && !machinesChanged && !activeMachineChanged && !botsChanged && !threadsChanged
@@ -443,9 +445,8 @@ extension WorkspaceViewModel {
         guard requestGen == currentWorkspaceGeneration else { return false }
         hotShellHydrationTask?.cancel()
         hotShellHydrationTask = nil
-        let previousMachineID = _latestSnapshot?.activeMachine?.id
         if snapshotCommitGeneration == startCommitGen {
-            applyPreparedSnapshotUpdate(prepared, previousMachineID: previousMachineID)
+            applyPreparedSnapshotUpdate(prepared)
         } else {
             let latestSnap = _latestSnapshot
             let latestTitles = threadTitlesByID
@@ -464,7 +465,7 @@ extension WorkspaceViewModel {
                 )
             }
             guard requestGen == currentWorkspaceGeneration else { return false }
-            applyPreparedSnapshotUpdate(rebased, previousMachineID: _latestSnapshot?.activeMachine?.id)
+            applyPreparedSnapshotUpdate(rebased)
         }
         didHydrateFromHotShell = false
         return true
@@ -472,10 +473,7 @@ extension WorkspaceViewModel {
 
     /// Commits a pre-diffed update on `@MainActor` in O(1) + O(K) title mutations, with zero
     /// O(9,639) `existing == next`, `threads != next.threads`, or full `threadTitlesByID` rebuilds.
-    func applyPreparedSnapshotUpdate(
-        _ prepared: PreparedWorkspaceSnapshotUpdate,
-        previousMachineID: String?
-    ) {
+    func applyPreparedSnapshotUpdate(_ prepared: PreparedWorkspaceSnapshotUpdate) {
         if prepared.isIdentical {
             perfSnapshotSkippedIdenticalCount &+= 1
             if let token = prepared.liveToken {
@@ -484,6 +482,10 @@ extension WorkspaceViewModel {
             return
         }
         let next = prepared.snapshot
+        // A computer that was never listed is not gone. Its thread can be open before the list knows it, right after pairing.
+        // Neither is one that only a hub which has not answered yet can list, at a cold start.
+        let removedMachineIDs = Set(_latestSnapshot?.machines.map(\.id) ?? []).union(_latestSnapshot?.awaitedMachineIDs ?? [])
+            .subtracting(next.machines.map(\.id)).subtracting(next.awaitedMachineIDs)
         perfSnapshotApplyCount &+= 1
         snapshotCommitGeneration &+= 1
         _latestSnapshot = next
@@ -516,18 +518,11 @@ extension WorkspaceViewModel {
         if prepared.libraryChanged { librarySections = next.librarySections }
         snapshotRevision &+= 1
 
-        let validMachineIDs = Set(next.machines.map(\.id))
-        let nextMachineID = next.activeMachine?.id
-        if let previousMachineID, previousMachineID != nextMachineID {
-            selectedThreadID = nil
-            selectedThreadMachineID = nil
-        } else if let selectedMachine = selectedThreadMachineID, !validMachineIDs.contains(selectedMachine) {
-            selectedThreadID = nil
-            selectedThreadMachineID = nil
-        }
+        guard !removedMachineIDs.isEmpty else { return }
+        closeThreads(onMachines: removedMachineIDs)
         detailViewModels = detailViewModels.filter { key, _ in
             guard let machineID = key.machineID else { return true }
-            return validMachineIDs.contains(machineID)
+            return !removedMachineIDs.contains(machineID)
         }
         detailAccessOrder.removeAll { detailViewModels[$0] == nil }
     }

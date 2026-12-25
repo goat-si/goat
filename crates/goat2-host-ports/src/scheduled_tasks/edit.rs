@@ -173,12 +173,15 @@ pub fn new_task_record(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
+        creator_project_id: req.creator_project_id,
         gate_script,
         gate_timeout_ms,
         timing,
+        expires_at_ms: req.expires_at_ms,
         created_at_ms: now_ms,
         updated_at_ms: now_ms,
     };
+    super::expiry::check_expiry(&record, now_ms)?;
 
     Ok(record)
 }
@@ -190,14 +193,7 @@ pub fn updated_task_record(
     req: UpdateTaskRequest,
     now_ms: i64,
 ) -> Result<TaskRecord, ScheduleError> {
-    if let Some(caller_pid) = req.caller_project_id.as_deref()
-        && existing.project_id != caller_pid
-    {
-        return Err(ScheduleError::PermissionDenied(format!(
-            "scheduled task '{}' belongs to a different project",
-            req.id
-        )));
-    }
+    existing.check_caller(req.caller_project_id.as_deref())?;
 
     let next_title = match req.title {
         Some(t) => {
@@ -231,6 +227,12 @@ pub fn updated_task_record(
         .notification_policy
         .unwrap_or(existing.notification_policy);
 
+    // A task bound to a thread of its project is that project's own from then on ([super::scope]).
+    // The thread a freshSession task makes for itself does not come through here.
+    let next_creator_project_id = match &req.bound_thread_id {
+        Some(Some(_)) => Some(existing.project_id.clone()),
+        _ => existing.creator_project_id.clone(),
+    };
     let explicit_unbind = matches!(req.bound_thread_id, Some(None));
     let next_bound_thread_id = match req.bound_thread_id {
         None => existing.bound_thread_id.clone(),
@@ -419,6 +421,8 @@ pub fn updated_task_record(
     }
 
     let schedule_changed = schedule_replaced && next_schedule != existing.schedule;
+    let sets_end = req.expires_at_ms.is_some();
+    let turned_on = req.enabled == Some(true);
     let next_run_at_ms = if !next_enabled || is_webhook {
         None
     } else if !existing.enabled || schedule_changed || existing.next_run_at_ms.is_none() {
@@ -453,11 +457,16 @@ pub fn updated_task_record(
         webhook_secret_digest: next_webhook_secret_digest,
         webhook_signature_secret_ref: next_webhook_secret_ref,
         creator_runtime_mode: next_creator_runtime_mode,
+        creator_project_id: next_creator_project_id,
         gate_script: next_gate_script,
         gate_timeout_ms: next_gate_timeout_ms,
+        expires_at_ms: req.expires_at_ms.unwrap_or(existing.expires_at_ms),
         updated_at_ms: now_ms,
         ..existing
     };
+    if sets_end || turned_on {
+        super::expiry::check_expiry(&updated, now_ms)?;
+    }
 
     Ok(updated)
 }

@@ -99,6 +99,7 @@ impl Host {
                 .unwrap_or_else(crate::artifacts::enabled_from_env),
             &opts.data_dir,
             &persistent_environment_id,
+            initial_settings.artifact_storage_limit_gib,
         );
         let memory = crate::memory::MemoryService::open(
             opts.data_dir.clone(),
@@ -131,6 +132,7 @@ impl Host {
         )
         .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e.to_string())))?;
         let skills = crate::skills::GlobalSkills::for_data_dir(&opts.data_dir);
+        let provider_accounts = Arc::new(crate::secrets::ProviderAccounts::new(&opts.data_dir));
         let secret_reader: Arc<dyn crate::secrets::ReferenceReader> =
             opts.secret_reader.clone().unwrap_or_else(|| {
                 Arc::new(crate::secrets::HostReferenceReader::from_data_dir(
@@ -495,7 +497,6 @@ impl Host {
                     mcp_oauth,
                     goat2_host_ports::connectors::ConnectorService::open(&data_dir_for_remote_mcp)
                         .inspect_err(|err| tracing::error!(%err, "ConnectorService open failed; failing closed"))
-                        .inspect(|svc| goat2_host_ports::core::connector_auto_review::install(svc, &providers, &settings, &data_dir_for_remote_mcp))
                         .ok(),
                     Arc::new(board),
                 ),
@@ -578,6 +579,7 @@ impl Host {
                 secrets: host_secrets::SecretsState::new(
                     client_tokens,
                     secret_reader,
+                    provider_accounts,
                     passkey_backend,
                     secret_clock,
                     secret_events,
@@ -607,6 +609,11 @@ impl Host {
         ));
         host_screen::attach_app_engine_observer(&host);
         mcp_oauth_scope::install(&host);
+        let weak = host.downgrade();
+        (host.inner.mesh.remote_dispatch()).set_workspace_data(Arc::new(move |thread| {
+            weak.upgrade()
+                .is_none_or(|host| host.may_hold_workspace_data(thread))
+        }));
         if let Some(desk) = &host.inner.opts.cua_desk {
             desk.attach(&host);
         }

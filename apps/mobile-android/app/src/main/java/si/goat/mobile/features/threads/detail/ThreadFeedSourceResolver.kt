@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.core.rpc.itemsWithGaps
 import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedActivity
@@ -35,8 +36,9 @@ object ThreadFeedSourceResolver {
         val waiting = snapshot.outbox.mapNotNullTo(HashSet()) { entry ->
             entry.id.takeIf { !entry.isInternalDelivery && !entry.intent.isSteer && ThreadControlCoordinator.isServerQueuedInputId(it) }
         }
-        if (waiting.isEmpty()) return snapshot.items
-        return snapshot.items.filterNot { it.kind == ThreadMessageKind.USER && it.id in waiting }
+        val items = snapshot.itemsWithGaps()
+        if (waiting.isEmpty()) return items
+        return items.filterNot { it.kind == ThreadMessageKind.USER && it.id in waiting }
     }
 
     /** #6558 pages are newest first. Use run boundaries for timing and never render request payloads as prose. */
@@ -164,7 +166,7 @@ object ThreadFeedSourceResolver {
                     isUsageLimit = call.isUsageLimit,
                     inlineAppItemId = item.id.takeIf { item.hasInlineApp },
                     inlineAppRevision = item.revision,
-                    threadCardTargets = item.threadCardTargets,
+                    crossThreadCall = item.crossThreadCall,
                     wasInterrupted = item.wasInterrupted,
                     isStreaming = kind == ThreadFeedItemKind.REASONING && lifecycle == ThreadFeedLifecycle.IN_PROGRESS,
                 )))

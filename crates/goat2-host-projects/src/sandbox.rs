@@ -614,6 +614,10 @@ pub fn validate_platform_plan(policy: &SandboxPolicy) -> Result<(), HostSandboxE
     }
     #[cfg(windows)]
     {
+        // The launcher enforces a host list, with a container and its own proxy.
+        if matches!(policy.network, NetworkPolicy::Allowlist { .. }) {
+            return Ok(goat2_sandbox::check_windows_launch(policy)?);
+        }
         let _ = goat2_sandbox::build_windows_plan(policy)?;
         Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
             "Windows filesystem/network sandbox enforcement is not yet implemented; leave GOAT2_SANDBOX_MODE=off",
@@ -677,6 +681,21 @@ fn default_runtime_read_paths() -> Vec<PathBuf> {
     }
 }
 
+const LAUNCHER_NAME: &str = if cfg!(windows) {
+    "goat2-sandbox-exec.exe"
+} else {
+    "goat2-sandbox-exec"
+};
+
+/// The launcher in the folder where the host program `exe` really lies. The folder of a link to it, such as
+/// `~/.local/bin`, can be writable for agents.
+pub fn launcher_beside_host(exe: &Path) -> Option<PathBuf> {
+    let launcher = std::fs::canonicalize(exe)
+        .ok()?
+        .with_file_name(LAUNCHER_NAME);
+    launcher.is_file().then_some(launcher)
+}
+
 /// Resolve the `goat2-sandbox-exec` launcher binary path, failing closed if missing.
 pub fn resolve_launcher_binary(configured: Option<&Path>) -> Result<PathBuf, HostSandboxError> {
     if let Some(explicit) = configured {
@@ -688,13 +707,13 @@ pub fn resolve_launcher_binary(configured: Option<&Path>) -> Result<PathBuf, Hos
         ));
     }
 
-    let bin_name = if cfg!(windows) {
-        "goat2-sandbox-exec.exe"
-    } else {
-        "goat2-sandbox-exec"
-    };
+    let bin_name = LAUNCHER_NAME;
+    let exe = std::env::current_exe();
+    if let Some(launcher) = exe.as_deref().ok().and_then(launcher_beside_host) {
+        return Ok(launcher);
+    }
 
-    if let Ok(exe) = std::env::current_exe()
+    if let Ok(exe) = exe
         && let Some(dir) = exe.parent()
     {
         let sibling = dir.join(bin_name);
@@ -812,6 +831,26 @@ pub(crate) fn create_unlinked_policy_file(
     Ok(goat2_engine_api::process::sealed_payload_file(payload)?)
 }
 
+/// Keep what cmd.exe and PowerShell need to start when the environment is scrubbed.
+#[cfg(windows)]
+pub(crate) fn allow_windows_runtime_env(policy: &mut SandboxPolicy) {
+    let keys = &mut policy.env.allow_keys;
+    for required in [
+        "SystemRoot",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "SystemDrive",
+        "OS",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+    ] {
+        if !keys.iter().any(|key| key.eq_ignore_ascii_case(required)) {
+            keys.push(required.to_owned());
+        }
+    }
+}
+
 /// Prepare a sandboxed [`std::process::Command`] executing `program` with `args` under `policy`.
 ///
 /// Spawn it through `.command_mut()` without changing stdin or stdout, then (Unix) call
@@ -885,6 +924,7 @@ where
                 cmd.env(k, v);
             }
         }
+        goat2_sandbox::scrub_loader_env(&mut cmd);
 
         Ok(PreparedSandboxedCommand {
             command: cmd,
@@ -897,26 +937,7 @@ where
         let _ = launcher_bin;
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut effective_policy = policy.clone();
-        // Preserve essential Windows runtime keys when scrubbing so cmd.exe/PowerShell start cleanly.
-        for req in [
-            "SystemRoot",
-            "WINDIR",
-            "COMSPEC",
-            "PATHEXT",
-            "SystemDrive",
-            "OS",
-            "PROCESSOR_ARCHITECTURE",
-            "NUMBER_OF_PROCESSORS",
-        ] {
-            if !effective_policy
-                .env
-                .allow_keys
-                .iter()
-                .any(|k| k.eq_ignore_ascii_case(req))
-            {
-                effective_policy.env.allow_keys.push(req.to_owned());
-            }
-        }
+        allow_windows_runtime_env(&mut effective_policy);
         for (k, v) in env_overrides {
             if !goat2_sandbox::is_dangerous_windows_env_key(k) {
                 effective_policy.env.set.insert(k.clone(), v.clone());

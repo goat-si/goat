@@ -132,6 +132,21 @@ export function DiffPanelShell(props: {
   );
 }
 
+/** The diff before its code is here: the toolbar's row, then the same rows the panel shows while it reads the changes. */
+export function DiffPanelChunkSkeleton(props: { label: string }) {
+  return (
+    <>
+      <div className={getDiffPanelHeaderRowClassName("embedded")} data-surface-subheader aria-hidden="true">
+        <div className="flex w-full items-center justify-between gap-2" data-goat-skeleton-delay="">
+          <Skeleton shape="card" className="h-7 w-28" />
+          <Skeleton shape="card" className="h-7 w-40" />
+        </div>
+      </div>
+      <DiffPanelLoadingState label={props.label} />
+    </>
+  );
+}
+
 export function DiffFileHeaderSkeleton({
   titleWidth,
 }: {
@@ -181,23 +196,24 @@ export function DiffPanelLoadingState(props: { label: string }) {
       data-glass-layer
       className="min-h-0 flex-1 overflow-hidden bg-[var(--surface-well)]"
       role="status"
-      aria-live="polite"
-      aria-label={props.label}
+      aria-busy="true"
     >
-      <DiffFileHeaderSkeleton titleWidth="medium" />
-      <div className="flex h-6 items-center gap-2 px-2 pr-3">
-        <div className="h-px flex-1 bg-border/40" />
-        <Skeleton shape="pill" className="h-2.5 w-24" />
-        <div className="h-px flex-1 bg-border/40" />
-      </div>
-      <div className="space-y-2 px-3 py-2">
-        <DiffCodeLineSkeleton width="medium" />
-        <DiffCodeLineSkeleton width="long" />
-        <DiffCodeLineSkeleton width="short" />
-      </div>
-      <DiffFileHeaderSkeleton titleWidth="short" />
-      <DiffFileHeaderSkeleton titleWidth="long" />
       <span className="sr-only">{props.label}</span>
+      <div aria-hidden="true" data-goat-skeleton-delay="">
+        <DiffFileHeaderSkeleton titleWidth="medium" />
+        <div className="flex h-6 items-center gap-2 px-2 pr-3">
+          <div className="h-px flex-1 bg-border/40" />
+          <Skeleton shape="pill" className="h-2.5 w-24" />
+          <div className="h-px flex-1 bg-border/40" />
+        </div>
+        <div className="space-y-2 px-3 py-2">
+          <DiffCodeLineSkeleton width="medium" />
+          <DiffCodeLineSkeleton width="long" />
+          <DiffCodeLineSkeleton width="short" />
+        </div>
+        <DiffFileHeaderSkeleton titleWidth="short" />
+        <DiffFileHeaderSkeleton titleWidth="long" />
+      </div>
     </div>
   );
 }

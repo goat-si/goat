@@ -1,5 +1,6 @@
 // Pure view-model helpers for Settings > Memory and Pen 2 sync status.
 // Keeps every user-facing label in plain language (zero internal storage/protocol jargon).
+import "../../i18n/groups/settings.ts";
 import {
   MEMORY_BOT_L1_MAX_CHARS,
   MEMORY_EPISODIC_SHARD_MAX_BYTES,
@@ -28,6 +29,7 @@ import {
 import { utf8ByteLength as sharedUtf8ByteLength } from "@goat2/client";
 import { getWebLocale, webT, type WebTranslationKey } from "../../i18n/index.ts";
 import { stripInlineComments } from "./memoryReaderModel.ts";
+import "../../i18n/groups/providerSetup.ts";
 
 const L1_FILE_SET: ReadonlySet<string> = new Set<string>(MEMORY_L1_FILES);
 export const FORBIDDEN_JARGON_PATTERN = /\b(?:journal|journals|vector|vectors|hlc|lww)\b/i;
@@ -242,9 +244,9 @@ export function formatRelativeMemoryTime(
   if (!Number.isFinite(parsedMs)) return webT("settings.memory.time.unknown");
   const diffSec = Math.round((nowMs - parsedMs) / 1000);
   if (diffSec < 45) return webT("settings.memory.time.justNow");
-  if (diffSec < 3600) return webT("settings.memory.time.minutesAgo", { count: Math.max(1, Math.round(diffSec / 60)) });
-  if (diffSec < 86_400) return webT("settings.memory.time.hoursAgo", { count: Math.max(1, Math.round(diffSec / 3600)) });
-  if (diffSec < 86_400 * 30) return webT("settings.memory.time.daysAgo", { count: Math.max(1, Math.round(diffSec / 86_400)) });
+  if (diffSec < 3600) return webT("common.memoryTimeMinutesAgo", { count: Math.max(1, Math.round(diffSec / 60)) });
+  if (diffSec < 86_400) return webT("common.memoryTimeHoursAgo", { count: Math.max(1, Math.round(diffSec / 3600)) });
+  if (diffSec < 86_400 * 30) return webT("common.memoryTimeDaysAgo", { count: Math.max(1, Math.round(diffSec / 86_400)) });
   return iso.slice(0, 10);
 }
 
@@ -296,7 +298,7 @@ export function groupMemoryFiles(
   }
   if (otherFiles.length) {
     otherFiles.sort((a, b) => a.path.localeCompare(b.path));
-    groups.push({ id: "other", label: webT("settings.memory.tree.group.other"), prefix: null, files: otherFiles, isConflictGroup: false });
+    groups.push({ id: "other", label: webT("common.memoryTreeGroupOther"), prefix: null, files: otherFiles, isConflictGroup: false });
   }
   return groups;
 }
@@ -342,9 +344,9 @@ export function summarizeHistoryEntry(entry: MemoryHistoryEntry): string {
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   const preferred =
-    lines.find((line) => !line.startsWith("#")) ?? lines[0] ?? `Revision ${entry.revision}`;
+    lines.find((line) => !line.startsWith("#")) ?? lines[0] ?? webT("providerSetup.revision", { number: entry.revision });
   const cleaned = preferred.replace(/^(?:[-*+]|\d+\.)\s+/, "").trim();
-  return cleaned.length > 0 ? cleaned : `Revision ${entry.revision}`;
+  return cleaned.length > 0 ? cleaned : webT("providerSetup.revision", { number: entry.revision });
 }
 
 export function describeIndexState(
@@ -760,11 +762,10 @@ export function parseUnifiedDiff(unifiedDiff: string): readonly UnifiedDiffRow[]
   return rows;
 }
 
-function utcDayKey(ms: number): string {
-  const d = new Date(ms);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(d.getUTCDate()).padStart(2, "0");
+function localDayKey(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
 
@@ -781,12 +782,14 @@ export function groupHistoryRunsByDay(
   runs: readonly MemoryHistoryRun[],
   nowMs: number = Date.now(),
 ): readonly HistoryRunDayGroup[] {
-  const todayKey = utcDayKey(nowMs);
-  const yesterdayKey = utcDayKey(nowMs - 86_400_000);
+  const now = new Date(nowMs);
+  const todayKey = localDayKey(now);
+  // The previous calendar day, not 24 hours ago: a day can be 23 or 25 hours long.
+  const yesterdayKey = localDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
   const buckets = new Map<string, MemoryHistoryRun[]>();
   for (const run of runs) {
     const parsedMs = Date.parse(run.at);
-    const dayKey = Number.isFinite(parsedMs) ? utcDayKey(parsedMs) : run.at.slice(0, 10) || "unknown";
+    const dayKey = Number.isFinite(parsedMs) ? localDayKey(new Date(parsedMs)) : run.at.slice(0, 10) || "unknown";
     const list = buckets.get(dayKey) ?? [];
     list.push(run);
     buckets.set(dayKey, list);

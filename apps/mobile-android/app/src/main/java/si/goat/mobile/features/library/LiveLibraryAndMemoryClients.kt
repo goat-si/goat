@@ -156,6 +156,7 @@ internal class LiveLibraryAndMemoryClients(
             fileCount = statusObj.optInt("fileCount", 0).coerceAtLeast(0),
             conflictCount = statusObj.optInt("conflictCount", 0).coerceAtLeast(0),
             syncEnabled = statusObj.optBoolean("syncEnabled", false),
+            rootPath = statusObj.optText("memoryRootPath").trim().ifEmpty { null },
         )
         memoryStatusBySubEnv[logicalEnv] = parsed
         return logicalEnv to parsed

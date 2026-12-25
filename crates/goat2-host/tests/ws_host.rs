@@ -353,6 +353,7 @@ fn created() -> ThreadCreated {
         ),
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 
@@ -1113,6 +1114,7 @@ async fn unified_skills_and_zero_prompt_desktop_apps_over_ws() {
             ("goat-docs", "builtin", "goat-docs"),
             ("phone-use", "builtin", "phone-use"),
             ("genui", "builtin", "genui"),
+            ("cloud-agents", "builtin", "cloud-agents"),
         ]
     );
 
@@ -1482,6 +1484,8 @@ async fn appearance_store_mutations_emit_ws_appearance_updated_frames() {
             ]),
             variants: None,
             css: Some(".panel { color: #ececec; }".into()),
+            background_image: None,
+            marks: None,
             updated_at: "2026-12-01T00:00:00Z".into(),
         })
         .unwrap();

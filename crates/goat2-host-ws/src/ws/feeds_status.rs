@@ -1,4 +1,4 @@
-//! The attention, providers, projects, host status, artifacts, storage cleanup and phones feeds.
+//! The attention, providers, projects, host status, artifacts and storage cleanup feeds.
 
 use super::*;
 
@@ -296,6 +296,8 @@ pub(super) struct StatusScope {
     pub local: bool,
     /// The router answers the thread group frames (WsOptions::orchestration, P15-6).
     pub thread_groups: bool,
+    /// The host keeps external jobs, which the router serves.
+    pub external_jobs: bool,
 }
 
 /// The whole host status at subscribe and after every change (lane C's host_status; never
@@ -312,6 +314,7 @@ pub(super) async fn host_status(
         push,
         local,
         thread_groups,
+        external_jobs,
     } = scope;
     let mut providers = host.watch_providers();
     let mut settings = Some(host.watch_settings());
@@ -370,6 +373,7 @@ pub(super) async fn host_status(
                         workspace_files_thread_scope: true,
                         remote_panels: true,
                         remote_mark_read: true,
+                        mark_read_many: true,
                         remote_thread_commands: true,
                         remote_delete_archive: true,
                         multi_folder_threads: true,
@@ -393,7 +397,12 @@ pub(super) async fn host_status(
                         // R2 remote parity S1: provider install, cancel and sign-out for another machine.
                         remote_provider_setup: true,
                         remote_provider_flows: true,
-                        secret_intake: false,
+                        remote_vault: true,
+                        secret_intake: host.takes_sealed_answers(),
+                        machine_check: host
+                            .phones()
+                            .is_some_and(|phones| phones.machine_checks().is_some()),
+                        secret_providers: true,
                         // R2 remote parity S2: Settings > Skills & MCP for another machine.
                         remote_skills_mcp: true,
                         remote_mcp_edit: true,
@@ -405,6 +414,8 @@ pub(super) async fn host_status(
                         remote_devices: true,
                         // Fleet > Routing's Remote MCP Connect for another machine.
                         remote_fleet_routing: true,
+                        // Sent only when this build can start at least one provider's cloud agents.
+                        cloud_agents: host.cloud_agents(),
                         // Usage > Tokens & cost for another machine and the whole fleet (query_usage machine/fleet).
                         remote_usage_ledger: true,
                         // Settings > Memory for another machine (its files, history, dreams, maintenance).
@@ -425,6 +436,8 @@ pub(super) async fn host_status(
                         // Layout slots, theme history and the agent theme review; phones read the appearance and
                         // answer a review under their own scopes (phone_policy.rs).
                         appearance_review: host.watch_appearance().is_some(),
+                        // theme_studio_http.rs serves its routes, and update_appearance takes a layout.
+                        theme_studio: host.appearance_store().is_some(),
                         storage_measure: local
                             && cfg!(any(target_os = "linux", target_os = "macos"))
                             && host.storage_measure_dir().is_some(),
@@ -439,7 +452,9 @@ pub(super) async fn host_status(
                         push,
                         launch_pages: true,
                         cross_machine_launch_pages: true,
+                        descendant_pages: true,
                         fleet_thread_pages: true,
+                        archived_pages: true,
                         remote_assets: true,
                         remote_skills: true,
                         // Remote 9-Surface P1 (#4631): subscribe_projects with machine (ws/remote_projects.rs);
@@ -460,8 +475,15 @@ pub(super) async fn host_status(
                         // A phone or the hosted web reads another machine's artifacts from that
                         // machine itself (1-hop, phone_frame_policy), never through this host.
                         remote_artifacts: local && host.watch_artifacts().is_some(),
+                        // docs/design/artifacts-library.md: artifact_query and its companions.
+                        artifact_library: host.watch_artifacts().is_some(),
+                        remote_artifact_library: local && host.watch_artifacts().is_some(),
+                        // A person's window on this machine only (phone_policy_artifacts.rs).
+                        artifact_shares: local && host.watch_artifacts().is_some(),
+                        artifact_ai: host.watch_artifacts().is_some(),
                         // P15-6: thread group frames (ws/thread_groups.rs); a phone by its scopes (phone_policy.rs).
                         thread_groups,
+                        external_jobs,
                         // Codex lifecycle hook discovery and trust review (ws/codex_hooks.rs).
                         codex_hooks: host.codex_hooks_served(),
                         board_ws: host.board().is_some(),
@@ -746,95 +768,6 @@ pub(super) async fn storage_cleanup_feed(
             && (run_woke || runs.has_changed().unwrap_or(false))
         {
             send_runs(runs, &mut rx);
-        }
-    }
-}
-
-/// This machine's phones (R-D phones slice 3b): the whole list on subscribe and on every change, then a
-/// phone_pairing for every pairing still waiting (so a reconnect mid-pairing shows it again, R-E), then each
-/// pairing as it starts and ends, and phone_invite_ended when this machine's live invite stops pairing (#5642). Local
-/// UI socket only (the peer router refuses the frame; the phone router never allows it).
-pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_id: String) {
-    use crate::phones::{InviteEnd, PairingEvent, PairingView};
-    let pairing = |v: PairingView| HostFrame::PhonePairing {
-        sub_id: sub_id.clone(),
-        pairing_id: v.pairing_id,
-        invite_id: v.invite_id,
-        code: v.code,
-        name: v.name,
-        platform: v.platform,
-        expires_at: v.expires_at,
-    };
-    let invite_ended = |end: InviteEnd| HostFrame::PhoneInviteEnded {
-        sub_id: sub_id.clone(),
-        invite_id: end.invite_id,
-        reason: end.reason,
-    };
-    let mut rx = phones.subscribe();
-    // before the snapshot of the waiting pairings, so none starts or ends unseen in between
-    let mut events = phones.pairing_events();
-    let mut shown = std::collections::BTreeSet::new();
-    let rows = rx.borrow_and_update().clone();
-    send(
-        &tx,
-        HostFrame::Phones {
-            sub_id: sub_id.clone(),
-            phones: rows,
-        },
-    );
-    for view in phones.waiting() {
-        shown.insert(view.pairing_id.clone());
-        send(&tx, pairing(view));
-    }
-    loop {
-        tokio::select! {
-            changed = rx.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-                let rows = rx.borrow_and_update().clone();
-                send(&tx, HostFrame::Phones { sub_id: sub_id.clone(), phones: rows });
-            }
-            event = events.recv() => match event {
-                Ok(PairingEvent::Started(view)) => {
-                    if shown.insert(view.pairing_id.clone()) {
-                        send(&tx, pairing(view));
-                    }
-                }
-                Ok(PairingEvent::Ended { pairing_id, outcome }) => {
-                    shown.remove(&pairing_id);
-                    send(&tx, HostFrame::PhonePairingEnded { sub_id: sub_id.clone(), pairing_id, outcome });
-                }
-                Ok(PairingEvent::InviteEnded(end)) => send(&tx, invite_ended(end)),
-                // fell behind: show what waits now; one shown that no longer waits has ended (how is not known
-                // any more, and the list feed shows an accepted phone); every invite end the host still keeps is sent
-                // again, so a QR whose end was lost leaves the screen (the client ignores one it already has)
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let waiting = phones.waiting();
-                    let gone: Vec<String> = shown
-                        .iter()
-                        .filter(|id| !waiting.iter().any(|v| &v.pairing_id == *id))
-                        .cloned()
-                        .collect();
-                    for pairing_id in gone {
-                        shown.remove(&pairing_id);
-                        send(&tx, HostFrame::PhonePairingEnded {
-                            sub_id: sub_id.clone(),
-                            pairing_id,
-                            outcome: goat2_contracts::PhonePairingOutcome::Expired,
-                        });
-                    }
-                    for view in waiting {
-                        if shown.insert(view.pairing_id.clone()) {
-                            send(&tx, pairing(view));
-                        }
-                    }
-                    for end in phones.recent_invite_ends() {
-                        send(&tx, invite_ended(end));
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-            },
         }
     }
 }

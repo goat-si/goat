@@ -119,6 +119,8 @@ pub struct PhoneServices {
     /// injected in tests). Used for phone Connectors OAuth redirect URI resolution and scoped
     /// phone device preview proxying; never exposes `HttpGuard` or CORS onto the phone router.
     pub host_bound_port: Option<u16>,
+    /// The device service that Android companion apps connect to over this router.
+    pub devices: Option<Arc<goat2_host_device::DeviceService>>,
 }
 
 /// This host's [MeshHello] carried inside [HostFrame::PhoneHello].
@@ -224,7 +226,13 @@ pub(super) fn phone_hello_for_live_view(
         .push(goat2_contracts::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY.to_owned());
     hello
         .capabilities
+        .push(goat2_contracts::DESCENDANT_PAGES_CAPABILITY.to_owned());
+    hello
+        .capabilities
         .push(goat2_contracts::FLEET_THREAD_PAGES_CAPABILITY.to_owned());
+    hello
+        .capabilities
+        .push(goat2_contracts::ARCHIVED_PAGES_CAPABILITY.to_owned());
     if push {
         hello
             .capabilities

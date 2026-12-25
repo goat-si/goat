@@ -299,6 +299,15 @@ struct ComposerTextEditor: UIViewRepresentable {
     static let font = UIFont.systemFont(ofSize: 16)
     static let maxLines: CGFloat = 6
     static let verticalInset: CGFloat = 8
+    /// One line, in whole points. A line with Hangul in it is a fraction higher than one without.
+    static let lineStep = font.lineHeight.rounded(.up)
+    static let maxHeight = lineStep * maxLines + verticalInset * 2
+
+    /// The height of the lines that a text of this height has. The same number of lines always gives the same height.
+    static func height(fitting textHeight: CGFloat) -> CGFloat {
+        let lines = ((textHeight - verticalInset * 2) / font.lineHeight).rounded()
+        return min(max(lines, 1), maxLines) * lineStep + verticalInset * 2
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -307,7 +316,9 @@ struct ComposerTextEditor: UIViewRepresentable {
         view.delegate = context.coordinator
         view.font = Self.font
         view.backgroundColor = .clear
-        view.isScrollEnabled = false
+        // For good: turning it on and off while the height is measured lays the text out again under the caret.
+        view.isScrollEnabled = true
+        view.showsVerticalScrollIndicator = false
         view.textContainerInset = UIEdgeInsets(top: Self.verticalInset, left: 0, bottom: Self.verticalInset, right: 0)
         view.textContainer.lineFragmentPadding = 0
         view.adjustsFontForContentSizeCategory = true
@@ -355,6 +366,7 @@ struct ComposerTextEditor: UIViewRepresentable {
     func updateUIView(_ view: ComposerKeyTextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        coordinator.noteUpdate()
         if view.acceptsInput != acceptsInput {
             view.acceptsInput = acceptsInput
         }
@@ -494,13 +506,12 @@ struct ComposerTextEditor: UIViewRepresentable {
         let width = proposal.width ?? uiView.bounds.width
         guard width > 0 else { return nil }
         let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        let lineHeight = Self.font.lineHeight
-        let maxHeight = lineHeight * Self.maxLines + Self.verticalInset * 2
-        let shouldScroll = fitting.height > maxHeight
+        // It never changes with the measured height, or a probe would lay the text out again.
+        let shouldScroll = true
         if uiView.isScrollEnabled != shouldScroll {
             uiView.isScrollEnabled = shouldScroll
         }
-        return CGSize(width: width, height: min(max(fitting.height, lineHeight + Self.verticalInset * 2), maxHeight))
+        return CGSize(width: width, height: Self.height(fitting: fitting.height))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -519,7 +530,11 @@ struct ComposerTextEditor: UIViewRepresentable {
         var lastHighlightedText: String?
         var lastHighlightedIsDark: Bool?
         private var isApplyingHighlights = false
+        /// How often SwiftUI asked for an update.
+        private(set) var updates = 0
         init(_ parent: ComposerTextEditor) { self.parent = parent }
+
+        func noteUpdate() { updates += 1 }
 
         func refreshInlineTokenHighlightsIfSafe(in textView: UITextView) {
             guard !isApplyingHighlights else { return }

@@ -256,7 +256,8 @@ impl Host {
                 Msg::FreshSessionInput(input, reply) => (input, reply, Msg::FreshSessionInput),
                 _ => unreachable!("checked input or wake"),
             };
-            let Ok(answer) = commands::ask_send(self, id, move |tx| remake(input, tx)) else {
+            let Ok(answer) = commands::ask_send(self, id, move |tx| remake(input, tx), |_| {})
+            else {
                 return false;
             };
             self.track(&tokio::spawn(async move {
@@ -277,7 +278,7 @@ impl Host {
     }
 
     /// Send to a thread's actor only if it is already running (never spawns one).
-    pub(crate) fn send_if_live(&self, id: &ThreadId, msg: Msg) -> bool {
+    pub fn send_if_live(&self, id: &ThreadId, msg: Msg) -> bool {
         let tx = self
             .inner
             .actors
@@ -311,10 +312,41 @@ impl Host {
         true
     }
 
+    /// [Host::publish_refreshed] for many threads as one update. Publish locks are only tried here: a
+    /// thread move holds one while it waits for another. A busy thread follows alone, once all are free.
+    pub fn publish_refreshed_many(&self, ids: &[ThreadId]) {
+        for card in ids.iter().filter_map(|id| self.inner.store.card(id)) {
+            let _ = crate::bot::attention::serve(self, card);
+        }
+        let orders: Vec<_> = ids.iter().map(|id| self.publish_order(id)).collect();
+        let (mut held, mut busy, mut cards) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, order) in ids.iter().zip(&orders) {
+            let Ok(guard) = order.try_lock() else {
+                busy.push(id);
+                continue;
+            };
+            held.push(guard);
+            if let Some(card) = self.inner.store.card(id) {
+                // From memory only: a log scan never runs under the locks.
+                match crate::bot::attention::serve_snapshot(self, card) {
+                    (card, false) => cards.push(Arc::new(self.with_fence(card))),
+                    (_, true) => busy.push(id),
+                }
+            }
+        }
+        if let Some(update) = CardUpdate::refreshed(cards) {
+            let _ = self.inner.cards_tx.send(update);
+        }
+        drop(held);
+        for id in busy {
+            self.publish_refreshed(id);
+        }
+    }
+
     /// Re-publish a thread's card after its PR links or watch state changed (without advancing
     /// `cardSeq`), marking read-refresh state so resuming subscribers see the updated card.
     pub fn refresh_pr_card(&self, id: &ThreadId) {
-        self.note_read_refreshed(id);
+        self.note_read_refreshed(std::slice::from_ref(id));
         self.publish_refreshed(id);
     }
 
@@ -335,10 +367,26 @@ impl Host {
 
     /// Delete a thread from the store under the thread's publish lock, so no write of it is
     /// broadcast after the deletion. The card removal reaches `cards_tx` through the store's card
-    /// channel ([card_forward]), in cardSeq order with every other card.
+    /// channel ([card_forward]), in cardSeq order with every other card. The thread's board is
+    /// closed first, and on Windows its files being streamed too: an open file in the thread's
+    /// folder keeps the folder there (#7234).
     pub(crate) fn delete_published(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
+        // Looks through an older chat now: that writes to its log, which needs the order below.
+        let held = goat2_thread_store::off_async_workers(|| self.workspace_data_of(id));
+        let board = self.board();
+        let closed = match goat2_thread_store::off_async_workers(|| board.close_for_delete(id)) {
+            Ok(closed) => closed,
+            Err(err) => return (None, Err(crate::store::StoreError::Io(err))),
+        };
         let order = self.publish_order(id);
         let _ordered = goat2_thread_store::lock_off_async_workers(&order).expect("publish order");
+        // Read again under the order: nothing is added between this and the delete.
+        let now = (self.inner.store.fold(id)).and_then(|f| f.google_workspace_connectors);
+        let held = held.map(|held| held.into_iter().chain(now.into_iter().flatten()).collect());
+        if self.inner.store.card(id).is_some() && self.leave_workspace_data(id, held).is_err() {
+            let why = "its Google Workspace mark could not be saved";
+            return (None, Err(std::io::Error::other(why).into()));
+        }
         #[cfg(test)]
         if FAIL_PUBLISHED_DELETE
             .get_or_init(Default::default)
@@ -362,8 +410,11 @@ impl Host {
                 ))),
             );
         }
+        goat2_host_kit::streamed_file::end_for_thread(&self.inner.opts.data_dir, id.as_str());
         let (seq, result) = self.inner.store.delete_seq(id);
         if seq.is_some() {
+            let parked = board.thread_deleted(id, closed);
+            super::actor::board_wake::board_deleted(self, id.clone(), parked);
             if let Ok(mut qs) = self.inner.held_queues.lock() {
                 let _ = qs.forget(&self.inner.opts.data_dir, id);
             }

@@ -1,3 +1,4 @@
+import "../i18n/groups/providers.ts";
 import { useWebT, getWebLocale } from "../i18n/index";
 // GOAT 2 seam: PR detail header pieces lifted from GOAT 1 (origin/dev, apps/web/src/components/pullRequest):
 // PullRequestDetailLayout.tsx:9-57 (header body: author, updated, base <- head, files, diff stat),
@@ -172,7 +173,7 @@ function PullRequestCopyableCode({
         render={
           <button
             type="button"
-            className="relative grid w-fit min-w-0 max-w-full shrink cursor-pointer rounded px-1 py-0.5 text-left outline-none transition-colors pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent/45 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+            className="relative grid w-fit min-w-0 max-w-full shrink cursor-pointer rounded-sm px-1 py-0.5 text-left outline-none transition-colors pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-accent/45 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
             aria-label={isCopied ? copiedLabel : copyLabel}
             onClick={() => copyToClipboard(value)}
           />
@@ -227,7 +228,7 @@ export function V1PullRequestDetailMeta({ summary, status }: { readonly summary:
       <div className="mt-1 flex min-h-5 min-w-0 items-center gap-2 text-xs text-muted-foreground">
         <span
           data-pr-detail-branches=""
-          className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-xs text-muted-foreground/70"
+          className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-xs text-secondary-label"
         >
           <code className="min-w-0 truncate">{summary.baseBranch}</code>
           <ArrowLeftIcon aria-label={t("pullRequest.receivesChanges")} className="size-3.5 shrink-0 opacity-60" />
@@ -243,7 +244,7 @@ export function V1PullRequestDetailMeta({ summary, status }: { readonly summary:
           {files !== undefined ? (
             <span className="inline-flex min-w-16 items-baseline justify-end gap-1.5 tabular-nums">
               <FileDiffIcon aria-hidden className="size-3.5 self-center" />
-              {t(files === 1 ? "files.countOne" : "settings.memory.history.filesOther", { count: files.toLocaleString(getWebLocale()) })}
+              {t(files === 1 ? "files.countOne" : "common.memoryHistoryFilesOther", { count: files.toLocaleString(getWebLocale()) })}
             </span>
           ) : null}
           {summary.additions !== undefined && summary.deletions !== undefined ? (

@@ -38,6 +38,10 @@ pub use goat2_thread_store::CardStatusCounts;
 #[cfg(any(test, feature = "test-support"))]
 pub use goat2_thread_store::Faults as StoreFaults;
 pub use goat2_thread_store::FlushWaker as StoreFlushWaker;
+/// Removing a connector's data from a thread (lane A `Store::purge_connector_data`).
+pub use goat2_thread_store::{
+    Asked, ConnectorPurge, ConnectorPurgeReport, read_copied_log, sqlite_space,
+};
 /// Cold storage of idle threads (lane A `Store::compact_cold_thread`).
 pub use goat2_thread_store::{ColdPolicy, ColdReport};
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
@@ -77,8 +81,32 @@ pub enum ReadAfterBounded {
     Exceeded,
 }
 
+fn no_purge() -> StoreError {
+    StoreError::Io(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "this store cannot remove connector data",
+    ))
+}
+
+/// What [ThreadStore::recover_thread] did ([goat2_thread_store::RecoveredThread]).
+#[derive(Debug, Clone)]
+pub struct RecoveredThread {
+    /// The lines that settled what was cut off, to publish. None when nothing was open.
+    pub settled: Option<Appended>,
+    /// Set when the log is now under another epoch: its readers must read it again.
+    pub new_epoch: Option<Epoch>,
+}
+
 /// The store operations the host uses.
 pub trait ThreadStore: Send + Sync + 'static {
+    /// Put a thread whose write failed back in use without reopening the store (#7241). Its engine
+    /// is stopped. An error leaves it out of use, to be tried again.
+    fn recover_thread(&self, _id: &ThreadId) -> StoreResult<RecoveredThread> {
+        Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this store cannot recover a thread",
+        )))
+    }
     /// These checks do not prove the previous admission owner has terminated.
     fn recovery_boundary(&self, _id: &ThreadId) -> StoreResult<ThreadCursor> {
         Err(StoreError::InvalidCursor(
@@ -174,6 +202,13 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<Fold>> {
         Ok(self.fold(id))
     }
+    /// Whether the thread's queue waits for a person's answer to an ambiguous delivery
+    /// ([goat2_host_kit::stranded_queue::resend_blocked_in]). A running thread asks after every
+    /// streamed event, so [LaneAStore] answers without copying the fold.
+    fn resend_blocked(&self, id: &ThreadId) -> bool {
+        self.fold(id)
+            .is_some_and(|fold| goat2_host_kit::stranded_queue::resend_blocked_in(&fold))
+    }
     /// Every card, ordered by `cardSeq`.
     fn cards(&self) -> Vec<ThreadCard>;
     fn card_count(&self) -> usize {
@@ -244,6 +279,30 @@ pub trait ThreadStore: Send + Sync + 'static {
             std::io::ErrorKind::Unsupported,
             "staged thread restore is not supported by this store",
         )))
+    }
+    /// The blobs only lines this purge changes use, and the questions it replaces (lane A
+    /// `Store::prepare_connector_purge`).
+    fn prepare_connector_purge(
+        &self,
+        _id: &ThreadId,
+        _purge: &ConnectorPurge,
+    ) -> StoreResult<(Vec<String>, Asked)> {
+        Err(no_purge())
+    }
+    /// Rewrite the thread without the connector's data (lane A `Store::purge_connector_data`).
+    /// A store that also keeps its text elsewhere replaces that copy before this returns.
+    fn purge_connector_data(
+        &self,
+        _id: &ThreadId,
+        _purge: &ConnectorPurge,
+        _files: &[String],
+    ) -> StoreResult<ConnectorPurgeReport> {
+        Err(no_purge())
+    }
+    /// Clear what deleted rows left in this store's database files. False: a file was busy and must
+    /// be cleared later.
+    fn scrub_after_purge(&self) -> StoreResult<bool> {
+        Err(no_purge())
     }
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch>;
     /// The thread's incarnation (lane A `Store::incarnation`): changes whenever the thread is

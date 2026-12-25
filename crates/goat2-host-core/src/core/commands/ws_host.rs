@@ -35,6 +35,16 @@ impl WsHost for Host {
     fn bot_api_data_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
+    async fn clean_build_outputs(
+        &self,
+        dry_run: bool,
+    ) -> Result<goat2_contracts::BuildOutputCleanup, CommandError> {
+        let cleaned = match &self.inner.opts.worktree_runtime {
+            Some(runtime) => runtime.clean_build_outputs(self, dry_run).await,
+            None => Err("this host has no worktrees".to_owned()),
+        };
+        cleaned.map_err(|why| command_error(Reason::NotAvailable, why))
+    }
     fn codex_hooks_served(&self) -> bool {
         true
     }
@@ -67,6 +77,37 @@ impl WsHost for Host {
     }
     fn connectors_service(&self) -> Option<Arc<goat2_host_ports::connectors::ConnectorService>> {
         self.inner.mcp.connectors().cloned()
+    }
+    fn google_ai_transfer_enforced(&self) -> bool {
+        self.enforces_google_ai_transfer()
+    }
+    fn google_ai_transfer_states(&self) -> goat2_host_ports::api::TransferStates {
+        self.google_ai_transfer_all()
+    }
+    fn may_hold_workspace_data(&self, thread: &ThreadId) -> bool {
+        Host::may_hold_workspace_data(self, thread)
+    }
+    fn set_google_ai_transfer_consent(
+        &self,
+        connector_id: &str,
+        fingerprint: &str,
+        consented: bool,
+    ) -> Result<
+        goat2_contracts::GoogleAiTransferPolicyState,
+        goat2_host_ports::api::TransferCommandError,
+    > {
+        self.google_ai_transfer_consent(connector_id, fingerprint, consented)
+    }
+    fn set_google_ai_transfer_paid_key(
+        &self,
+        provider_instance_id: &str,
+        fingerprint: &str,
+        attested: bool,
+    ) -> Result<
+        goat2_contracts::GoogleAiTransferPolicyState,
+        goat2_host_ports::api::TransferCommandError,
+    > {
+        self.google_ai_transfer_paid_key(provider_instance_id, fingerprint, attested)
     }
     fn connector_channel_summaries(&self) -> Vec<goat2_contracts::ConnectorChannelSummary> {
         let f = self
@@ -109,6 +150,11 @@ impl WsHost for Host {
     }
     fn mcp_oauth_api(&self) -> Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>> {
         Some(self.inner.mcp.oauth()?.clone())
+    }
+    fn google_disconnect_api(
+        &self,
+    ) -> Option<Arc<dyn goat2_host_ports::google_disconnect::GoogleDisconnectApi>> {
+        Some(Arc::new(self.clone()))
     }
     fn channel_oauth_callback_api(
         &self,
@@ -155,6 +201,9 @@ impl WsHost for Host {
     }
     fn soft_delete_receipts(&self) -> Option<bool> {
         Some(Host::soft_delete_receipts_enabled(self))
+    }
+    fn cloud_agents(&self) -> bool {
+        (self.inner.opts.cloud_runtime.as_ref()).is_some_and(|runtime| runtime.ready())
     }
     fn bot_model_policy(&self) -> bool {
         crate::bot::model_policy::enabled(self)
@@ -444,6 +493,9 @@ impl WsHost for Host {
         sender: crate::api::SealedSender,
         command: Command,
     ) -> CommandReply {
+        if matches!(command, Command::RemoteVault { .. }) {
+            return Box::pin(remote_vault::from_connection(self, sender, command)).await;
+        }
         Box::pin(secret_intake::from_connection(self, sender, command)).await
     }
 
@@ -506,6 +558,10 @@ impl WsHost for Host {
         self.providers_subscribe()
     }
 
+    fn takes_sealed_answers(&self) -> bool {
+        self.secret_intake().is_some()
+    }
+
     fn provider_handoff(&self) -> bool {
         self.inner.opts.provider_handoff
     }
@@ -552,6 +608,10 @@ impl WsHost for Host {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         Some(self.inner.appearance.watch_client())
+    }
+
+    fn appearance_store(&self) -> Option<Arc<crate::appearance::AppearanceStore>> {
+        Some(self.inner.appearance.clone())
     }
 
     fn update_appearance(

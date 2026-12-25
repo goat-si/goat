@@ -105,6 +105,8 @@ public final class PullRequestDetailViewModel {
     private var lastAppliedViewedGeneration: UInt64 = 0
     private var pendingViewedOverrides: [String: (desired: Bool, generation: UInt64)] = [:]
     private var hasAttemptedOnlineFallback = false
+    /// The commit on screen when the open question was asked.
+    private var askedAboutHead: String?
 
     public init(
         target: GoatPullRequestTarget,
@@ -474,6 +476,7 @@ public final class PullRequestDetailViewModel {
 
     public func requestConfirmation(for requested: PullRequestMutationAction) {
         let action = tiedToHead(requested)
+        askedAboutHead = detail?.entry.headSha
         let singular = ForgeText.term(detail?.entry.changeRequestSingular)
         let num = "#\(target.number)"
         switch action {
@@ -539,21 +542,47 @@ public final class PullRequestDetailViewModel {
         }
     }
 
-    public func confirmPendingAction() async {
-        guard let pending = pendingConfirmation else { return }
+    /// Takes the action the dialog showed: the dialog clears `pendingConfirmation` before its button's task runs.
+    public func confirmPendingAction(_ pending: PullRequestActionConfirmation) async {
         pendingConfirmation = nil
-        await runAction(pending.action)
+        await runAction(pending.action, seenHead: askedAboutHead)
     }
 
     public func runAction(_ requested: PullRequestMutationAction) async {
+        await runAction(requested, seenHead: detail?.entry.headSha)
+    }
+
+    private func runAction(_ requested: PullRequestMutationAction, seenHead: String?) async {
         guard !isPerformingAction else { return }
-        let action = tiedToHead(requested)
+        var action = tiedToHead(requested)
         if case .mergeStack = action, !supportsStackActions {
             showFeedback(ForgeText.stackMergeUnsupported.string(), isError: true)
             return
         }
+        // The queue went away and the page read a new commit while the question was open.
+        if requested.mergesWithoutHead, !action.mergesWithoutHead, detail?.entry.headSha != seenHead {
+            showFeedback(ForgeText.headChanged.string(), isError: true)
+            return
+        }
         isPerformingAction = true
         defer { isPerformingAction = false }
+        if action.mergesWithoutHead {
+            do {
+                let now = try await coordinator.client.rereadPullRequest(target)
+                detail = now
+                coordinator.prStore.upsertDetail(now)
+                guard now.entry.headSha == seenHead ?? "" else {
+                    showFeedback(ForgeText.headChanged.string(), isError: true)
+                    await loadAll()
+                    return
+                }
+                // Without its merge queue the pull request would merge at once, so the commit goes along again.
+                action = tiedToHead(requested)
+            } catch {
+                showFeedback(Self.errorMessage(error, fallback: ForgeText.failedAction.string()), isError: true)
+                return
+            }
+        }
         do {
             let updated = try await coordinator.client.runPullRequestAction(target: target, action: action)
             detail = updated
@@ -689,9 +718,7 @@ public final class PullRequestDetailViewModel {
     }
 
     private static func errorMessage(_ error: any Error, fallback: String) -> String {
-        let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? fallback : raw
+        PullRequestErrorText.message(error, fallback: fallback)
     }
 
     // MARK: - PAR-11 Live PR Subscription & PAR-13 Diff File Contents

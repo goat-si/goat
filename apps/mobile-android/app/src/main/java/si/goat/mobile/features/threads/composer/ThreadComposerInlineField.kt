@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.features.secrets.LocalComposerSecretPaste
@@ -64,22 +65,16 @@ internal fun ThreadComposerInlineField(
     resetKey: Any? = null,
     onSelectionChange: ((Int) -> Unit)? = null,
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
+    /** The text on screen. The composer passes its own, to lay itself out by the same text. */
+    sync: ComposerTextFieldSynchronizer = remember(resetKey) { ComposerTextFieldSynchronizer(value, externalRevision) },
 ) {
     val colors = GoatTheme.colors
     val textColor = if (enabled) colors.foreground else colors.iconMuted
     val textStyle = remember(textColor) { GoatType.Input.copy(color = textColor) }
     val cursorBrush = remember(colors.focus) { SolidColor(colors.focus) }
-    val visualTransformation = remember(colors) {
-        ComposerInlineTokenVisualTransformation(colors = colors, includeSlashCommands = true)
-    }
+    val visualTransformation = rememberThreadComposerTokens()
     val longPaste = LocalComposerLongPaste.current
     val secretPaste = LocalComposerSecretPaste.current
-    val sync = remember(resetKey) {
-        ComposerTextFieldSynchronizer(
-            initialText = value,
-            initialExternalRevision = externalRevision,
-        )
-    }
     val currentValue: TextFieldValue = sync.previewExternal(
         externalText = value,
         externalRevision = externalRevision,
@@ -158,4 +153,11 @@ internal fun ThreadComposerInlineField(
             }
         },
     )
+}
+
+/** What the thread's field shows for its text: mentions as labels, and marked tokens. */
+@Composable
+internal fun rememberThreadComposerTokens(): VisualTransformation {
+    val colors = GoatTheme.colors
+    return remember(colors) { ComposerInlineTokenVisualTransformation(colors = colors, includeSlashCommands = true) }
 }

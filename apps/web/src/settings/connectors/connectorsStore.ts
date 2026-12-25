@@ -13,6 +13,8 @@ import { hasDesktopOpener, openInDesktopBrowser } from "../../auth/browserTab.ts
 import { subscribeDesktopHostEndpoint } from "../../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../../host/hostHttpBase.ts";
 import { hostedHttp } from "../../hosted/hostedHttp.ts";
+import "../../i18n/groups/providerSetup.ts";
+import { webT } from "../../i18n/index.ts";
 
 export type ConnectorsFetchState = "idle" | "loading" | "ready" | "error";
 
@@ -111,6 +113,15 @@ interface ErrorBody {
   readonly message?: string;
 }
 
+/** GitHub is signed in to under Source Control, so it is no app to connect. Older hosts still list it. */
+function withoutSourceControl(snapshot: ConnectorsSnapshot): ConnectorsSnapshot {
+  return {
+    ...snapshot,
+    catalog: (snapshot.catalog ?? []).filter((entry) => entry.channelPlatform !== "github"),
+    channels: (snapshot.channels ?? []).filter((channel) => channel.platform !== "github"),
+  };
+}
+
 export async function refreshConnectors(
   remoteMachineId: string | null,
 ): Promise<void> {
@@ -161,13 +172,13 @@ export async function refreshConnectors(
         ...entry.snapshot,
         status: "error",
         errorCode: err?.code ?? `http_${response.status}`,
-        errorMessage: err?.message ?? `Request failed (${response.status})`,
+        errorMessage: err?.message ?? webT("providerSetup.requestFailed", { status: response.status }),
       });
       return;
     }
     emit(entry, {
       status: "ready",
-      data: raw,
+      data: withoutSourceControl(raw),
       busyKey: null,
       errorCode: null,
       errorMessage: null,
@@ -178,7 +189,7 @@ export async function refreshConnectors(
       ...entry.snapshot,
       status: "error",
       errorCode: "network_error",
-      errorMessage: caught instanceof Error ? caught.message : "Could not reach GOAT host.",
+      errorMessage: caught instanceof Error ? caught.message : webT("providerSetup.hostUnreachable"),
     });
   }
 }
@@ -193,7 +204,7 @@ async function runConnectorPost(
   const entry = getOrCreateEntry(key);
   const endpoint = resolveEndpoint();
   if (!endpoint) {
-    return { ok: false, code: "host_offline", message: "GOAT host is offline." };
+    return { ok: false, code: "host_offline", message: webT("providerSetup.hostOffline") };
   }
   emit(entry, {
     ...entry.snapshot,
@@ -214,7 +225,7 @@ async function runConnectorPost(
     const raw = (await response.json().catch(() => null)) as ErrorBody | null;
     if (!response.ok) {
       const code = raw?.code ?? raw?.error ?? `http_${response.status}`;
-      const message = raw?.message ?? `Request failed (${response.status})`;
+      const message = raw?.message ?? webT("providerSetup.requestFailed", { status: response.status });
       emit(entry, {
         ...entry.snapshot,
         busyKey: null,
@@ -226,7 +237,7 @@ async function runConnectorPost(
     await refreshConnectors(remoteMachineId);
     return { ok: true };
   } catch (caught) {
-    const message = caught instanceof Error ? caught.message : "Network error.";
+    const message = caught instanceof Error ? caught.message : webT("appError.networkError");
     emit(entry, {
       ...entry.snapshot,
       busyKey: null,
@@ -407,14 +418,14 @@ export async function startConnectorOAuthLogin(
     return {
       ok: false,
       code: "remote_mutation_unsupported",
-      message: "Remote connector changes are read-only here.",
+      message: webT("providerSetup.connectorsReadOnly"),
     };
   }
   const key = connectorsScopeKey(remoteMachineId);
   const entry = getOrCreateEntry(key);
   const endpoint = resolveEndpoint();
   if (!endpoint) {
-    return { ok: false, code: "host_offline", message: "GOAT host is offline." };
+    return { ok: false, code: "host_offline", message: webT("providerSetup.hostOffline") };
   }
   emit(entry, {
     ...entry.snapshot,
@@ -437,7 +448,7 @@ export async function startConnectorOAuthLogin(
       | null;
     if (!response.ok || !raw?.authorizationUrl || !isSafeOAuthLaunchUrl(raw.authorizationUrl)) {
       const code = raw?.code ?? raw?.error ?? `http_${response.status}`;
-      const message = raw?.message ?? `OAuth sign-in failed (${response.status})`;
+      const message = raw?.message ?? webT("providerSetup.oauthFailed", { status: response.status });
       emit(entry, {
         ...entry.snapshot,
         busyKey: null,
@@ -454,7 +465,7 @@ export async function startConnectorOAuthLogin(
     await refreshConnectors(remoteMachineId);
     return { ok: true };
   } catch (caught) {
-    const message = caught instanceof Error ? caught.message : "Network error.";
+    const message = caught instanceof Error ? caught.message : webT("appError.networkError");
     emit(entry, {
       ...entry.snapshot,
       busyKey: null,
@@ -473,7 +484,7 @@ export async function revokeConnectorOAuth(
     return {
       ok: false,
       code: "remote_mutation_unsupported",
-      message: "Remote connector changes are read-only here.",
+      message: webT("providerSetup.connectorsReadOnly"),
     };
   }
   return runConnectorPost(remoteMachineId, `oauth-revoke:${server}`, "/api/mcp/oauth/revoke", {

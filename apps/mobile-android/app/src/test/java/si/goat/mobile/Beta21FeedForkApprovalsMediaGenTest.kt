@@ -3,6 +3,7 @@ package si.goat.mobile
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.BroadcastFrameClock
@@ -20,6 +21,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +46,6 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.media.MediaHostCalls
@@ -96,7 +97,6 @@ import si.goat.mobile.features.threads.detail.ThreadFeedList
 import si.goat.mobile.features.threads.detail.ThreadFeedPresenter
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
-import si.goat.mobile.features.threads.detail.ThreadMessageActionSheetHost
 import si.goat.mobile.features.threads.detail.ThreadMessageActionTarget
 import si.goat.mobile.features.threads.detail.ThreadPendingRequestSlot
 import si.goat.mobile.features.threads.detail.collectChildThreadRequests
@@ -159,7 +159,7 @@ class Beta21FeedForkApprovalsMediaGenTest {
         val forked = mutableListOf<String>()
         val item = assistant("item-9", runId = null)
         val target = ThreadMessageActionTarget(key = "k", item = item, isUser = false, rawMarkdown = item.body, runId = "run-7")
-        withScreen({ ThreadMessageActionSheetHost(target, actions(onFork = { forked += it }), { _, _ -> }, {}) }) { screen ->
+        withScreen({ MessageMenuOf(target, actions(onFork = { forked += it }), { _, _ -> }) }) { screen ->
             screen.click("Fork from here")
             assertEquals(listOf("run-7"), forked)
         }
@@ -169,7 +169,7 @@ class Beta21FeedForkApprovalsMediaGenTest {
     fun actionSheetHidesForkForAReplyWithoutARun() {
         val item = assistant("item-9", runId = null)
         val target = ThreadMessageActionTarget(key = "k", item = item, isUser = false, rawMarkdown = item.body, runId = null)
-        withScreen({ ThreadMessageActionSheetHost(target, actions(onFork = {}), { _, _ -> }, {}) }) { screen ->
+        withScreen({ MessageMenuOf(target, actions(onFork = {}), { _, _ -> }) }) { screen ->
             assertTrue(screen.has("Copy Markdown") || screen.has("Copy"))
             assertFalse(screen.has("Fork from here"))
         }
@@ -427,7 +427,7 @@ class Beta21FeedForkApprovalsMediaGenTest {
             clockMs = { 200_000L },
         )
         val frames = runtime.frames.threadFrames
-        fun output() = flows["$env::thr"]!!.value!!.items.single { it.id == "cmd-1" }.toolCall!!.outputPreview
+        fun output() = frames.live.flush("$env::thr").let { flows["$env::thr"]!!.value!!.items.single { it.id == "cmd-1" }.toolCall!!.outputPreview }
         fun append(text: String, offset: Int, replace: Boolean = false) = frames.handleTextAppend(
             env,
             JSONObject().put("threadId", "thr").put("itemId", "cmd-1").put("streamKind", "command_output")
@@ -628,6 +628,8 @@ class Beta21FeedForkApprovalsMediaGenTest {
             recomposer.cancel()
             job.cancel()
             controller.pause().stop().destroy()
+            // A menu fades in the system's own frames. One that is left waiting would keep every later screen in this process from drawing.
+            ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
         }
 
         private fun nodes(): List<SemanticsNode> {
@@ -636,8 +638,8 @@ class Beta21FeedForkApprovalsMediaGenTest {
                 if (view is ViewRootForTest) owners += view
                 if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
             }
-            walk(activity.window.decorView)
-            ShadowDialog.getShownDialogs().filter { it.isShowing }.forEach { dialog -> dialog.window?.decorView?.let(::walk) }
+            // A menu or a dialog has a window of its own.
+            WindowInspector.getGlobalWindowViews().forEach(::walk)
             return owners.flatMap { owner ->
                 owner.measureAndLayoutForTest()
                 owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)

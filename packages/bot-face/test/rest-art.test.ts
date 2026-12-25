@@ -10,8 +10,9 @@ import { GOAT_ART, GOAT_STROKE } from "../scripts/goat-art.ts";
 import { flatten, type Point, strokeOutline } from "../scripts/svg-path.ts";
 import { Face } from "../src/engine/engine.ts";
 import type { BotShape, FaceState } from "../src/engine/types.ts";
+import { SHAPE_RISE } from "../src/engine/still.ts";
 import { SHAPES } from "../src/shapes.ts";
-import { contours, type Contour, difference, face, fill } from "./raster.ts";
+import { contours, type Contour, difference, distanceInside, face, fill } from "./raster.ts";
 
 /** GOAT, flower and cat of the approved picture, case A of reference/sleep-page.js on branch ref/bot-face-3d. */
 const APPROVED_SLEEP: Record<string, { readonly head: readonly Contour[]; readonly eyes: readonly Contour[] }> = JSON.parse(
@@ -62,11 +63,15 @@ describe("the still picture matches today's web art within 0.5 percent", () => {
     }
   });
 
+  // The reference takes the eye centres from shapes.ts. The star's went up by 1.5 units on 2026-12-24, on purpose: its
+  // mouth used to lie on the lower edge of its body. So the star is held to its new place, every other shape to its old one.
+  // The clover's face stands higher in some states since 2026-12-25, eyes and mouth together.
   it.each(Object.keys(SHAPES) as BotShape[])("%s in every state", (shape) => {
     const { body, eyes } = SHAPES[shape];
     const head = fill(flatten(body, 64).map((sub) => sub.points.map(([x, y]): Point => [2 + x / 2, y / 2])));
-    const at = (eye: { x: string; y: string }): Point => [2 + (Number(eye.x) + 1.6) / 2, (Number(eye.y) + 3.3) / 2];
     for (const state of STATES) {
+      const rise = SHAPE_RISE[shape]?.[state] ?? 0;
+      const at = (eye: { x: string; y: string }): Point => [2 + (Number(eye.x) + 1.6) / 2, (Number(eye.y) + 3.3) / 2 - rise];
       expect(restDifference(shape, state, head, eyesToday(state, at(eyes[0]), at(eyes[1]))), state).toBeLessThan(0.5);
     }
   });
@@ -77,5 +82,23 @@ describe("the still picture matches today's web art within 0.5 percent", () => {
     // The eyes alone, because closed lids are a small part of the head.
     const drawn = fill(contours(new Face({ rig, seed: "rest", sizePx: 40, state: "sleeping" }).rest(), ["eyes"]));
     expect(difference(fill(eyes), drawn)).toBeLessThan(5);
+  });
+});
+
+describe("the mouth lies inside the head, below the eyes and clear of both", () => {
+  it.each(Object.keys(SHAPES) as BotShape[])("%s", (shape) => {
+    for (const state of ["reading", "working", "waiting", "failed", "finished"] as const) {
+      const frame = { ...new Face({ rig: shape, seed: "rest", sizePx: 140, state }).rest(), transform: [1, 0, 0, 1, 0, 0] as const };
+      const [body] = contours(frame, ["body"]);
+      const [left, right, mouth] = contours(frame, ["eyes"]);
+      const room = Math.min(...mouth!.map((point) => distanceInside(body!, point)));
+      // The clover has the least, 0.38. The star's notch above its stem needs more to look right.
+      expect(room, state).toBeGreaterThan(shape === "star" ? 0.75 : 0.35);
+      for (const eye of [left!, right!]) {
+        for (const point of mouth!) expect(distanceInside(eye, point), state).toBeLessThan(-1);
+      }
+      const middle = (points: Contour) => (Math.min(...points.map(([x]) => x)) + Math.max(...points.map(([x]) => x))) / 2;
+      expect(middle(mouth!), state).toBeCloseTo((middle(left!) + middle(right!)) / 2, 1);
+    }
   });
 });

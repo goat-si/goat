@@ -5,9 +5,10 @@
 #   "Fast Rust check" (cargo fmt --check, cargo check --locked --all-targets on affected crates + reverse dependents
 #   via scripts/ci-select-rust-crates.py; falls back fail-open to --workspace on root manifest/lockfile/toolchain/CI
 #   changes) with its "Fast Windows Rust check" twin (cargo xwin check for x86_64-pc-windows-msvc, same crates, same
-#   hosted runner). Docs/governance-only changes and native iOS/Android app changes (apps/mobile-ios/,
-#   apps/mobile-android/, unless touching JS/TS, SQL, or package.json) skip both fast code checks (native-ios.yml and
-#   native-android.yml own those apps); Rust-free UI/v1 changes skip Rust.
+#   hosted runner), and the wire budget (wire-budget.yml) when a path it measures changed. Docs/governance-only changes
+#   and native iOS/Android app changes (apps/mobile-ios/, apps/mobile-android/, unless touching JS/TS, SQL, or
+#   package.json) skip both fast code checks (native-ios.yml and native-android.yml own those apps); Rust-free UI/v1
+#   changes skip Rust.
 # * Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only Repo Hygiene + Detect changed areas)
 #   until marked Ready for review (`ready_for_review`) or explicitly opted in via maintainer PR labels (`ci:run`,
 #   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:pen`, `ci:full`; `ci:mobile` starts only native-ios.yml and native-android.yml).
@@ -108,7 +109,7 @@ jobs:
           mkdir -p /tmp/t
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner-env
         if: ${{ runner.environment == 'self-hosted' }}
         with:
@@ -121,7 +122,7 @@ jobs:
       # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
       # Native deps (rusqlite bundled, zstd-sys, rquickjs-sys, ring) compile via system cc;
       # reqwest uses rustls-tls (no OpenSSL system headers required on ubuntu-latest).
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           components: rustfmt, clippy
@@ -189,7 +190,7 @@ jobs:
             echo GOAT2_BROWSER_HELPER_SANDBOX=0
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner-env
         if: ${{ runner.environment == 'self-hosted' }}
         with:
@@ -199,7 +200,7 @@ jobs:
           vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
           gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
       # rust-cache hashes every installed toolchain into its key; the runner image's own stable (1.100.0 on one image
@@ -228,7 +229,7 @@ jobs:
         run: cargo clean -p ort-sys
 
       # seam_contracts runs the real Go issuer and relay (pen/); hosted images ship a Go, a lidge slot does not.
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pen/go.mod
           cache: false
@@ -236,7 +237,7 @@ jobs:
       # Host integration tests use the repository Node and pnpm toolchain.
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
           cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
@@ -296,7 +297,7 @@ jobs:
           mkdir -p /tmp/t
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/prepare-runner-env
@@ -308,7 +309,7 @@ jobs:
           vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
           gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           components: clippy
@@ -373,11 +374,11 @@ jobs:
             }
           }
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
 
@@ -443,11 +444,11 @@ jobs:
             }
           }
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
 
@@ -461,7 +462,7 @@ jobs:
           cache-on-failure: true
 
       # The image's own Go may differ from pen/go.mod; the oracle and interop tests must build what the release ships.
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pen/go.mod
           cache-dependency-path: pen/go.sum
@@ -535,11 +536,11 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           components: clippy
@@ -556,8 +557,29 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/goat2' }}
           cache-on-failure: true
 
+      # Matches engines.node ("26.12.1") in root package.json (signs the installer fixtures).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      # The one-line installers must check SHA256SUMS.sig with only what the system ships (scripts/install-goat2-server.sh and
+      # pen/install/install.sh): their built-in Perl Ed25519 verifier against RFC 8032 and Node, then whole installs of a
+      # locally signed release with PATH=/usr/bin:/bin:/usr/sbin:/sbin. Here that means LibreSSL
+      # and a Python without cryptography, as on a new Mac.
+      - name: Test the installers' signature check on the system PATH
+        shell: bash
+        run: |
+          node --test scripts/release/installer-ed25519.test.ts scripts/release/pen-install-trust.test.ts
+          sh scripts/test-install-goat2-server.sh
+
       - name: Check and lint workspace targets (Clippy)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # The computer use helper's own Swift checks: its rules, its settle and MCP fixtures, a whole compile and the scan
+      # for private system calls. They need no permissions and no window. Also after a Clippy failure.
+      - name: Test the computer use helper (Swift)
+        if: ${{ !cancelled() }}
+        run: bash scripts/test-computer-use-helper.sh
 
       - name: Run macOS unit tests
         if: ${{ !cancelled() }}
@@ -618,7 +640,7 @@ jobs:
           mkdir -p /tmp/t
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner-env
         if: ${{ runner.environment == 'self-hosted' }}
         with:
@@ -629,7 +651,7 @@ jobs:
           gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
       # Matches go 1.26.0 in pen/go.mod.
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pen/go.mod
           cache: ${{ runner.environment == 'github-hosted' }}
@@ -655,7 +677,7 @@ jobs:
     # Full suite only (see the CI policy at the top).
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'web') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
@@ -668,7 +690,7 @@ jobs:
           mkdir -p /tmp/t
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner-env
         if: ${{ runner.environment == 'self-hosted' }}
         with:
@@ -682,7 +704,7 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       # Matches engines.node ("26.12.1") in root package.json.
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
           cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
@@ -733,7 +755,7 @@ jobs:
           mkdir -p /tmp/t
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner-env
         if: ${{ runner.environment == 'self-hosted' }}
         with:
@@ -747,7 +769,7 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       # Matches engines.node ("26.12.1") in root package.json.
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
           cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
@@ -774,7 +796,7 @@ jobs:
 
       - name: Upload failure screenshots
         if: ${{ failure() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-browser-failure-screenshots
           path: apps/web/.vitest/attachments/
@@ -790,7 +812,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The surface parity gate reads a pull request's diff between the merge commit's parents (HEAD^1..HEAD).
           fetch-depth: 2
@@ -860,9 +882,39 @@ jobs:
         run: python3 scripts/check-workflow-pins.py
 
       # Matches engines.node ("26.12.1") in root package.json (no pnpm cache needed here).
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
+
+      # Which pull requests run the wire budget, and that PR Fast Gate waits for it (bash, git and Node built-ins only).
+      - name: Test the wire budget's place in PR Fast Gate
+        shell: bash
+        run: node --test scripts/ci-wire-budget-gate.test.ts scripts/goat2-release.test.ts
+
+      # The release input preflight and the host size ratchet (scripts/release, bash, git and Node built-ins only). The
+      # ceilings in host-size-budget.json only go down without a 'Host-Size-Raise: <target>/<binary>: <reason>' line. Bases
+      # as in "Budget ratchet" of wire-budget.yml. The sizes themselves are checked where a release builds them.
+      - name: Test the release input preflight and the host size ratchet
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HOST_SIZE_PR_BODY: ${{ github.event.pull_request.body }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+        run: |
+          set -euo pipefail
+          node --test scripts/release/release-input-preflight.test.ts scripts/release/host-size.test.ts
+          base='HEAD^1'
+          if [ "$EVENT_NAME" = "push" ] && [[ "${BEFORE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+            && { git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --quiet --depth=1 origin "$BEFORE_SHA"; }; then
+            base="$BEFORE_SHA"
+          fi
+          if git rev-parse --verify -q "${base}^{commit}" >/dev/null; then
+            # Commit messages may carry a waiver: deepen the shallow checkout past the new commits.
+            git fetch --no-tags --quiet --deepen="${PR_COMMITS:-50}" origin "$GITHUB_REF" \
+              || echo "host size ratchet: could not deepen the checkout; only the newest commits are read for waivers"
+            node scripts/release/host-size.ts diff --base "$base" --head HEAD
+          fi
 
       # The checker's own regression cases (floating tags, short SHAs, missing comments, composite actions).
       - name: Test the workflow pin checker
@@ -894,10 +946,11 @@ jobs:
 
       # The browser and phone e2e harnesses (Node built-ins only, no pnpm install): goat-browser-e2e's matrix, verdict and
       # printed goat_screen_run cell; mobile-paired-e2e's scratch guard, device commands, teardown and Replay agent;
+      # the Phone Use benchmark's cell and report against a fake phone;
       # the native client core's build stamp, 16 KB alignment and smoke source rules (native/goat-pen-rs/scripts).
       - name: Test the browser and phone e2e harnesses and the native client core scripts
         shell: bash
-        run: node --test scripts/goat-browser-e2e.test.ts scripts/mobile-paired-e2e.test.ts native/goat-pen-rs/scripts/*.test.ts
+        run: node --test scripts/goat-browser-e2e.test.ts scripts/mobile-paired-e2e.test.ts scripts/bench-phone-use.test.ts native/goat-pen-rs/scripts/*.test.ts
 
       # Maintainer-portable Dev signing and the computer use bench (docs/operations/computer-use-dev.md; bash and Node
       # built-ins only): the signing identity picker, the designated requirement comparison and
@@ -913,6 +966,16 @@ jobs:
       - name: Test the release .dSYM cleanup
         shell: bash
         run: bash scripts/test-release-dsym-cleanup.sh
+
+      # The one-line installers must check SHA256SUMS.sig with only what the system ships (scripts/install-goat2-server.sh and
+      # pen/install/install.sh): their built-in Perl Ed25519 verifier against RFC 8032 and Node, then whole installs of a
+      # locally signed release with PATH=/usr/bin:/bin:/usr/sbin:/sbin. Ubuntu's own OpenSSL 3 is covered
+      # too; the macOS jobs run the same three on LibreSSL.
+      - name: Test the installers' signature check on the system PATH
+        shell: bash
+        run: |
+          node --test scripts/release/installer-ed25519.test.ts scripts/release/pen-install-trust.test.ts
+          sh scripts/test-install-goat2-server.sh
 
       # Surface parity gates across the Rust host, Go Pen 2 and Web/Desktop (Node built-ins only, about 1 s;
       # docs/design/devlog/2026-12-11-surface-parity-gates.md): shared-core forks, the ClientFrame/HostFrame capability
@@ -989,7 +1052,7 @@ jobs:
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ steps.golden_go.outputs.changed == 'true' }}
         with:
           go-version-file: pen/go.mod
@@ -1063,8 +1126,9 @@ jobs:
       pr_macos: ${{ steps.detect.outputs.pr_macos }}
       pr_web: ${{ steps.detect.outputs.pr_web }}
       pr_pen: ${{ steps.detect.outputs.pr_pen }}
+      wire: ${{ steps.detect.outputs.wire }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -1097,13 +1161,14 @@ jobs:
               echo "pr_macos=$HAS_CI_MACOS"
               echo "pr_web=$HAS_CI_WEB"
               echo "pr_pen=$HAS_CI_PEN"
+              echo "wire=$5"
             } >> "$GITHUB_OUTPUT"
-            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL macos=$HAS_CI_MACOS web=$HAS_CI_WEB pen=$HAS_CI_PEN)"
+            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 wire=$5 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL macos=$HAS_CI_MACOS web=$HAS_CI_WEB pen=$HAS_CI_PEN)"
           }
 
           fail_open() {
-            echo "changes: $1 -> running both fast checks (fail-open)"
-            emit_outputs "fail-open" "true" "true" "true"
+            echo "changes: $1 -> running both fast checks and the wire budget (fail-open)"
+            emit_outputs "fail-open" "true" "true" "true" "true"
             exit 0
           }
 
@@ -1111,7 +1176,7 @@ jobs:
           # Individual slice labels (ci:rust-test, ci:web, ci:pen) still work standalone on a Draft PR!
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ] && \
              [ "$HAS_CI_RUN" != "true" ] && [ "$HAS_CI_FULL" != "true" ] && [ "$HAS_CI_RUST_FULL" != "true" ]; then
-            emit_outputs "draft-skip" "false" "false" "false"
+            emit_outputs "draft-skip" "false" "false" "false" "false"
             exit 0
           fi
 
@@ -1148,11 +1213,14 @@ jobs:
           # Paths independent of cargo fmt / cargo check (matches scripts/lane-merge.sh RUST_FREE + docs).
           # crates/ uses include_str! from packages/contracts-rs/, packages/secret-redaction/, apps/server/, pen/, scripts/.
           rust_free_re='^(apps/web/|apps/mobile-ios/|apps/mobile-android/|apps/desktop/src/|packages/(contracts|shared|pen-protocol)/|docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
+          # What wire-budget.yml measures: the same list as its push paths (scripts/ci-wire-budget-gate.test.ts).
+          wire_re='^(crates/goat2-host[^/]*/|crates/goat2-contracts/|crates/goat2-thread-store/|scripts/metrics/wire/|\.github/workflows/wire-budget\.yml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|package\.json$)'
           rust_deps_re='^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|crates/[^/]+/Cargo\.toml)$'
 
           need_ts="false"
           need_rust="false"
           rust_deps_changed="false"
+          need_wire="false"
           while IFS= read -r path; do
             [ -n "$path" ] || continue
             if ! [[ "$path" =~ $docs_only_re ]] && ! { [[ "$path" =~ $native_mobile_re ]] && ! [[ "$path" =~ $native_ts_checked_re ]]; }; then
@@ -1164,6 +1232,9 @@ jobs:
             if [[ "$path" =~ $rust_deps_re ]]; then
               rust_deps_changed="true"
             fi
+            if [[ "$path" =~ $wire_re ]]; then
+              need_wire="true"
+            fi
           done <<< "$diff_files"
 
           if [ "$HAS_CI_RUST_FULL" = "true" ]; then
@@ -1172,7 +1243,7 @@ jobs:
 
           mode="fast"
           [ "$EVENT_NAME" = "push" ] && mode="push"
-          emit_outputs "$mode" "$need_ts" "$need_rust" "$rust_deps_changed"
+          emit_outputs "$mode" "$need_ts" "$need_rust" "$rust_deps_changed" "$need_wire"
 
       # ci:rust-test: the lane=full rust-tests buckets (core, engines, host-crates, host-lib, host-it-<i>-of-<n>) that hold
       # a touched crate or goat2-host test target, or smoke for Cargo.lock/CI-only changes. Pure Python over the Cargo.toml
@@ -1210,13 +1281,13 @@ jobs:
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       # Matches engines.node ("26.12.1") in root package.json.
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
           cache: pnpm
@@ -1253,13 +1324,14 @@ jobs:
       # @goat2/client's and @goat2/motion's own suites (no other job runs them), then the Part 3 parity gate: the shared scenarios
       # (@goat2/client/testing/coreParity and embeddedScriptTokens) through the web's own folds, so a change to the client
       # core, the contracts or the web that splits them fails here (~5 s). motionCoreParity pins the @goat2/client/motion
-      # subset to @goat2/motion; the two motion tests are the MotionClock delta and grapheme-safe reveal proofs (PRD Part 5-02 §2.5).
+      # subset to @goat2/motion; the two motion tests are the MotionClock delta and grapheme-safe reveal proofs (PRD Part 5-02 §2.5). motionCss, visibleInterval
+      # and idleWork fail on work that goes on while the page is hidden or at rest, or on every streamed frame.
       - name: Test @goat2/client and web core parity
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           pnpm --filter @goat2/client test
           pnpm --filter @goat2/motion test
-          pnpm --filter @goat2/web exec vitest run --project unit src/coreParity.test.ts src/timeline/embeddedScriptTokens.test.ts src/motion/motionCoreParity.test.ts src/motion/motionClockDeltas.test.ts src/motion/streamingWordRevealGraphemes.test.tsx
+          pnpm --filter @goat2/web exec vitest run --project unit src/coreParity.test.ts src/timeline/embeddedScriptTokens.test.ts src/motion/motionCoreParity.test.ts src/motion/motionClockDeltas.test.ts src/motion/streamingWordRevealGraphemes.test.tsx src/motion/motionCss.test.ts src/lib/visibleInterval.test.ts src/perf/idleWork.test.tsx
 
       # P14-4b: what the web app parses before its first frame. Builds apps/web and fails on a module the entry must not
       # hold (apps/web/entryIsolation.ts, with its import chain) or on entry and first-frame JS over the budgets in
@@ -1284,18 +1356,18 @@ jobs:
     needs: [changes]
     if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
 
       # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           components: rustfmt
@@ -1400,12 +1472,12 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           components: clippy
@@ -1497,9 +1569,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           components: rustfmt
@@ -1565,12 +1637,12 @@ jobs:
         shell: bash
     steps:
       - name: Checkout goat2
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup Rust 1.95
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           targets: ${{ matrix.rust_target }}
@@ -1676,7 +1748,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/goat2' }}
 
       - name: Warm the MSVC CRT and Windows SDK
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/xwin-cache/xwin
           key: goat2-release-xwin-v0.24.2-${{ matrix.rust_target }}
@@ -1774,13 +1846,13 @@ jobs:
           }
 
       - name: Checkout goat2
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           clean: true
 
       - name: Setup Rust 1.95
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           targets: ${{ matrix.rust_target }}
@@ -1859,7 +1931,7 @@ jobs:
             echo GOAT2_BROWSER_HELPER_SANDBOX=0
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
       - uses: ./.github/actions/prepare-runner-env
@@ -1871,7 +1943,7 @@ jobs:
           vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
           gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
 
@@ -1894,12 +1966,12 @@ jobs:
         run: bash scripts/ci-lidge-target-cache.sh
 
       # Crate tests start go and node (fakes, seam fixtures); hosted images ship both, a lidge slot has neither on PATH.
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pen/go.mod
           cache: false
       # Matches engines.node ("26.12.1") in root package.json (no pnpm cache: a lidge slot keeps its own store).
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -1962,7 +2034,7 @@ jobs:
           mkdir -p /tmp/t
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner-env
         if: ${{ runner.environment == 'self-hosted' }}
         with:
@@ -1972,7 +2044,7 @@ jobs:
           vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
           gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           components: rustfmt, clippy
@@ -2021,11 +2093,11 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           components: clippy
@@ -2041,8 +2113,29 @@ jobs:
           save-if: false
           cache-on-failure: true
 
+      # Matches engines.node ("26.12.1") in root package.json (signs the installer fixtures).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      # The one-line installers must check SHA256SUMS.sig with only what the system ships (scripts/install-goat2-server.sh and
+      # pen/install/install.sh): their built-in Perl Ed25519 verifier against RFC 8032 and Node, then whole installs of a
+      # locally signed release with PATH=/usr/bin:/bin:/usr/sbin:/sbin. Here that means LibreSSL
+      # and a Python without cryptography, as on a new Mac.
+      - name: Test the installers' signature check on the system PATH
+        shell: bash
+        run: |
+          node --test scripts/release/installer-ed25519.test.ts scripts/release/pen-install-trust.test.ts
+          sh scripts/test-install-goat2-server.sh
+
       - name: Check and lint workspace targets (Clippy)
         run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+
+      # The computer use helper's own Swift checks: its rules, its settle and MCP fixtures, a whole compile and the scan
+      # for private system calls. They need no permissions and no window. Also after a Clippy failure.
+      - name: Test the computer use helper (Swift)
+        if: ${{ !cancelled() }}
+        run: bash scripts/test-computer-use-helper.sh
 
       - name: Run macOS unit tests
         if: ${{ !cancelled() }}
@@ -2084,7 +2177,7 @@ jobs:
           mkdir -p /tmp/t
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner-env
         if: ${{ runner.environment == 'self-hosted' }}
         with:
@@ -2094,7 +2187,7 @@ jobs:
           vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
           gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
           cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
@@ -2148,7 +2241,7 @@ jobs:
           mkdir -p /tmp/t
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner-env
         if: ${{ runner.environment == 'self-hosted' }}
         with:
@@ -2157,7 +2250,7 @@ jobs:
           rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
           vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
           gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pen/go.mod
           cache: ${{ runner.environment == 'github-hosted' }}
@@ -2200,7 +2293,7 @@ jobs:
             echo GOAT2_BROWSER_HELPER_SANDBOX=0
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner-env
         if: ${{ runner.environment == 'self-hosted' }}
         with:
@@ -2210,7 +2303,7 @@ jobs:
           vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
           gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
           components: rustfmt
@@ -2231,12 +2324,12 @@ jobs:
         run: bash scripts/ci-lidge-target-cache.sh
 
       # Crate tests start go and node (fakes, seam fixtures); hosted images ship both, a lidge slot has neither on PATH.
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pen/go.mod
           cache: false
       # Matches engines.node ("26.12.1") in root package.json (no pnpm here, so no pnpm cache).
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -2285,11 +2378,22 @@ jobs:
           done
           exit "$rc"
 
+  # The bytes clients receive (P14-1), required by PR Fast Gate when the pull request touches what it measures. This job
+  # alone picks the pull requests; pushes and manual runs start wire-budget.yml themselves.
+  wire-budget:
+    name: Wire budget
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.wire == 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/wire-budget.yml
+
   # Deadlock-free aggregate PR status check (runs only on pull_request; skipped on push and lane=full).
-  # Accepts success or skipped for conditional PR jobs while rejecting any failure or cancellation.
+  # Accepts success or skipped for conditional PR jobs while rejecting any failure or cancellation. A wire budget that
+  # was asked for must succeed: skipped fails too.
   ci-pr-gate:
     name: PR Fast Gate
-    needs: [hygiene, changes, fast-typescript, fast-rust, fast-windows, pr-rust-test, pr-rust-clippy, pr-macos, pr-web, pr-pen]
+    needs: [hygiene, changes, fast-typescript, fast-rust, fast-windows, pr-rust-test, pr-rust-clippy, pr-macos, pr-web, pr-pen, wire-budget]
     if: ${{ always() && github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2308,14 +2412,16 @@ jobs:
           R_PR_MACOS: ${{ needs.pr-macos.result }}
           R_PR_WEB: ${{ needs.pr-web.result }}
           R_PR_PEN: ${{ needs.pr-pen.result }}
+          WIRE_NEEDED: ${{ needs.changes.outputs.wire }}
+          R_WIRE_BUDGET: ${{ needs.wire-budget.result }}
         run: |
           set -euo pipefail
-          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-windows=$R_FAST_WINDOWS pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-pen=$R_PR_PEN"
+          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-windows=$R_FAST_WINDOWS pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-pen=$R_PR_PEN wire-budget=$R_WIRE_BUDGET (needed=${WIRE_NEEDED:-false})"
           if [ "$R_HYGIENE" != "success" ] || [ "$R_CHANGES" != "success" ]; then
             echo "ERROR: mandatory PR gate job failed (hygiene=$R_HYGIENE, changes=$R_CHANGES)"
             exit 1
           fi
-          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_FAST_WINDOWS" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_MACOS" "$R_PR_WEB" "$R_PR_PEN"; do
+          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_FAST_WINDOWS" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_MACOS" "$R_PR_WEB" "$R_PR_PEN" "$R_WIRE_BUDGET"; do
             case "$res" in
               success|skipped) ;;
               *)
@@ -2324,6 +2430,10 @@ jobs:
                 ;;
             esac
           done
+          if [ "${WIRE_NEEDED:-false}" = "true" ] && [ "$R_WIRE_BUDGET" != "success" ]; then
+            echo "ERROR: this pull request needs the wire budget, and it did not run (result=$R_WIRE_BUDGET)"
+            exit 1
+          fi
           if [ "$PR_MODE" = "draft-skip" ]; then
             echo "Draft PR: expensive TS/Rust compiles skipped (add label ci:run or a ci:* slice, or mark Ready for review)."
           fi

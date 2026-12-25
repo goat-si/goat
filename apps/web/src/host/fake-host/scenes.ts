@@ -3,7 +3,7 @@
 import { fakeWorktreeInventory } from "../fakeWorktreeInventory.ts";
 import type { AppearanceLayoutSlots, AppearanceThemeReview, BotWorkRow, EnvironmentThemeRecord, ProjectCloneSnapshot, StorageCompaction, StorageMeasurement } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
-import type { AccountJoinApprovalRequest,ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
+import type { AccountJoinApprovalRequest,ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,PoolOwner,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeMemory,type MemorySceneKind } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
 import { composerSkillToWire,DEFAULT_FAKE_COMPOSER_SKILLS,DEFAULT_FAKE_DESKTOP_APPS } from "../composerCatalogRpc.ts";
@@ -14,8 +14,11 @@ import { type FakeWorld } from "./types.ts";
 import { item } from "./helpers.ts";
 import { FakeHostState } from "./state.ts";
 import type { FakeMachineLedger } from "./usageScope.ts";
+import type { FakeOnePassword } from "./onePasswordScene.ts";
 import type { CommandValue, OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
 import { applyGroupChange, orderedGroups } from "./threadGroups.ts";
+import { FakeCloudAgents, withLocalWork } from "../fakeCloudAgents.ts";
+import { FakeExternalJobs, withExternalJobs, type FakeJob } from "../fakeExternalJobs.ts";
 import { seedDemoCodexHooksEntries } from "./codexHooks.ts";
 import type { CodexHooksListEntry, CodexHooksStatus } from "@goat2/contracts-rs";
 
@@ -191,6 +194,11 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.appearance = next;
   }
 
+  /** Tests: a host from before the Theme Studio. */
+  setThemeStudioSupported(supported: boolean): void {
+    this.themeStudioSupported = supported;
+  }
+
   /** Tests: an agent or another window changed appearance; the host stores it and pushes it to every window. */
   pushAppearance(next: ClientAppearanceSettings): void {
     this.appearance = next;
@@ -324,6 +332,21 @@ export abstract class FakeHostScenes extends FakeHostState {
     queueMicrotask(() => this.emitThreadGroups());
     return this.ok(change.value);
   }
+  /** Tests and the demo preset "cloud": cloud agents and the Git steps of a handoff (host_status.cloudAgents). */
+  cloudAgents: FakeCloudAgents | null = null;
+  serveCloudAgents(scene: FakeCloudAgents = withLocalWork(new FakeCloudAgents())): FakeCloudAgents {
+    this.cloudAgents = scene;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+    return scene;
+  }
+  /** Tests and the demo preset "external-jobs": jobs that an outside agent started (host_status.externalJobs). */
+  serveExternalJobs(jobs?: ReadonlyArray<FakeJob>): FakeExternalJobs {
+    this.externalJobs = new FakeExternalJobs({
+      world: this.world, emit: (frame) => this.emit(frame), onFrame: (listener) => this.frameCbs.add(listener), stop: (thread) => { this.stopRun(thread); this.touch(thread, { status: "idle" }); }, read: (thread) => this.touch(thread, { unread: false }),
+    }, jobs ?? withExternalJobs(this.world, new Date(this.opts.now())));
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+    return this.externalJobs;
+  }
   /** Serve subscribe_fleet_usage (host_status.fleetUsage) with these machines, as goat2-host does (P3-2 scene). */
   serveFleetUsage(machines: FleetMachineUsage[]) {
     this.fleetUsageMachines = machines;
@@ -423,6 +446,20 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.phonePairings.delete(pairingId);
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing_ended", subId, pairingId, outcome });
   }
+  /** A paired phone checks this computer: its window shows six digits. */
+  showMachineCheck(check: { readonly runId: string; readonly phoneName: string; readonly code: string; readonly expiresAt: number }) {
+    this.machineCheck = check;
+    for (const subId of this.phoneSubs) this.emit({ type: "machine_check_code", subId, ...check });
+  }
+  endMachineCheck() {
+    const check = this.machineCheck;
+    this.machineCheck = null;
+    if (check !== null) for (const subId of this.phoneSubs) this.emit({ type: "machine_check_ended", subId, runId: check.runId });
+  }
+  serveOnePassword(accounts: FakeOnePassword) {
+    this.onePassword = accounts;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   /** The live invite stopped pairing (phone_invite_ended). */
   protected endPhoneInvite(inviteId: string, reason: "replaced" | "expired" | "cancelled" | "used" | "ended") {
     for (const subId of this.phoneSubs) this.emit({ type: "phone_invite_ended", subId, inviteId, reason });
@@ -512,12 +549,14 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
       threadFind: true,
+      ...(this.world.providers ? { multiAccountSettings: true } : {}),
       conversationBranching: true,
       ...(this.sshScene !== null ? { sshConnect: true } : {}),
       ...(this.tailnetPeers !== null ? { tailnetPeers: true } : {}),
       ...(this.codeJoinScene !== null ? { codeJoin: true } : {}),
       ...(this.machineInviteScene !== null ? { machineInvite: true } : {}),
       ...(this.codeJoinScene !== null && this.codeJoinScene.waiting.length > 0 ? { codeJoins: this.codeJoinScene.waiting.map((r) => ({ ...r })) } : {}),
+      ...(this.poolOwner !== null ? { poolOwner: this.poolOwner } : {}),
       ...(this.accountJoinApprovals.length > 0 ? { accountJoinApprovals: this.accountJoinApprovals.map((r) => ({ ...r })) } : {}),
       ...(this.botWatchdog ? { botWorkLedger: true, botStallAlerts: true, ...(this.botStallStopServed ? { botStallStop: true } : {}) } : {}),
       ...(this.botToolsServed ? { botTools: true, botSkillsDenylist: true } : {}),
@@ -528,13 +567,16 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.storageCompaction !== null ? { storageCompact: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
-      ...(this.appearanceSyncSupported ? { appearanceSync: true, appearanceReview: true } : {}),
+      ...(this.appearanceSyncSupported ? { appearanceSync: true, appearanceReview: true, ...(this.themeStudioSupported ? { themeStudio: true } : {}) } : {}),
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
+      ...(this.onePassword !== null ? { secretProviders: true } : {}),
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
       ...(this.lanScene !== null ? { lanConnections: this.lanStatus(this.lanScene) } : {}),
       ...(this.fleetProviders !== null ? { remoteSettings: true, remoteProviderFlows: true, remoteProviderSetup: true } : {}),
-      ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
+      ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true, artifactLibrary: true, remoteArtifactLibrary: true, artifactShares: true } : {}),
       ...(this.fleetUsageMachines !== null ? { fleetUsage: true } : {}),
+      ...(this.cloudAgents !== null ? { cloudAgents: true } : {}),
+      ...(this.externalJobs !== null ? { externalJobs: true, launchPages: true, crossMachineLaunchPages: true, descendantPages: true } : {}),
       ...(this.threadGroups !== null ? { threadGroups: true } : {}),
       ...(this.remoteUsageLedgers !== null ? { remoteUsageLedger: true } : {}),
       multiFolderThreads: true,
@@ -708,6 +750,11 @@ export abstract class FakeHostScenes extends FakeHostState {
   }
   serveAccountJoinApprovals(approvals: ReadonlyArray<AccountJoinApprovalRequest>) {
     this.accountJoinApprovals = approvals.map((r) => ({ ...r }));
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** Where the Hub really runs, or that it is on its way (phase "preparing"). */
+  servePoolOwner(owner: PoolOwner) {
+    this.poolOwner = owner;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   serveSshConnect(hosts: ReadonlyArray<SshHostEntry>, joins: Readonly<Record<string, MachineRef>>) {

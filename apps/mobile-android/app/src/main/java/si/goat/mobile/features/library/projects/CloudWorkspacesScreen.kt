@@ -23,6 +23,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -35,6 +38,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
+import si.goat.mobile.features.pairing.flow.AccountSignOutDialog
 
 data class GoatAccountCallbacks(
     val onSignIn: () -> Unit,
@@ -186,6 +191,7 @@ private fun ApprovalPanel(approval: PendingMachineApproval) {
 
 @Composable
 private fun BrowserPanel(state: BrowserFlowState, callbacks: GoatAccountCallbacks) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
@@ -204,10 +210,10 @@ private fun BrowserPanel(state: BrowserFlowState, callbacks: GoatAccountCallback
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .semantics { contentDescription = "Continue signing in" },
+                    .semantics { contentDescription = tr("Continue signing in") },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.foreground, contentColor = colors.screen),
             ) {
-                Text("Continue signing in", style = MaterialTheme.typography.labelMedium)
+                Text(tr("Continue signing in"), style = MaterialTheme.typography.labelMedium)
             }
         }
         val tryAgainLabel = stringResource(R.string.action_try_again)
@@ -279,8 +285,10 @@ private fun AccountPanel(snapshot: CloudAccountSnapshot, callbacks: GoatAccountC
             }
         }
         val signOutLabel = stringResource(R.string.settings_suite_account_sign_out)
+        var asksToSignOut by rememberSaveable { mutableStateOf(false) }
+        if (asksToSignOut) AccountSignOutDialog(onDismiss = { asksToSignOut = false }, onSignOut = callbacks.onSignOut)
         TextButton(
-            onClick = callbacks.onSignOut,
+            onClick = { asksToSignOut = true },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = signOutLabel },
         ) {
             Text(signOutLabel, color = colors.foregroundMuted, style = MaterialTheme.typography.labelMedium)
@@ -290,6 +298,7 @@ private fun AccountPanel(snapshot: CloudAccountSnapshot, callbacks: GoatAccountC
 
 @Composable
 private fun SignInPanel(snapshot: CloudAccountSnapshot, callbacks: GoatAccountCallbacks) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val signingIn = snapshot.status == CloudAccountStatus.SIGNING_IN
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -299,7 +308,7 @@ private fun SignInPanel(snapshot: CloudAccountSnapshot, callbacks: GoatAccountCa
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .semantics { contentDescription = "Continue with Google" },
+                .semantics { contentDescription = tr("Continue with Google") },
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.foreground,
                 contentColor = colors.screen,
@@ -329,6 +338,7 @@ fun CloudRunStatusCard(
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val shape = RoundedCornerShape(GoatTokens.CardRadius)
     val description = card.provider + " run"
@@ -374,9 +384,9 @@ fun CloudRunStatusCard(
                                 if (!url.isNullOrBlank()) onOpenUrl(url)
                             }
                         },
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = action.label },
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = tr(action.label) },
                     ) {
-                        Text(action.label, color = colors.link, style = MaterialTheme.typography.labelMedium)
+                        Text(tr(action.label), color = colors.link, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }

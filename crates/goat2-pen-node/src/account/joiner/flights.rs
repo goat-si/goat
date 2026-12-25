@@ -12,7 +12,7 @@
 //!
 //! Owner: lane P2-G (account), part `joiner`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -25,7 +25,7 @@ use tokio::time::Instant;
 
 use super::login::AccountLoginResult;
 use super::seams::LoginErr;
-use crate::account::client::Sentinel;
+use crate::account::client::{INTENT_FLEET_RESET, Sentinel};
 use goat2_pen_proto::control::Secret;
 
 /// `deviceLoginMemo`: how long a finished flight's outcome is kept (the service's device code lifetime).
@@ -87,6 +87,8 @@ struct State {
     fence: u64,
     /// The codes this daemon started since the last fence, by `loginStartKey`, with their expiry (ms).
     started: HashMap<[u8; 32], i64>,
+    /// The started codes whose sign-in is a fleet reset; the others are ordinary.
+    resets: HashSet<[u8; 32]>,
     flights: HashMap<[u8; 32], Arc<Flight>>,
 }
 
@@ -141,8 +143,8 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
 }
 
 /// The entries of a `loginStartsWire` read as json.Unmarshal reads them: `codes` an array (or null), each entry's
-/// `key` a string and `expiresAtMs` an integer; anything else is a decode error for the whole file.
-fn read_starts(v: &Value) -> Result<Vec<(String, i64)>, String> {
+/// `key` and `intent` strings and `expiresAtMs` an integer; anything else is a decode error for the whole file.
+fn read_starts(v: &Value) -> Result<Vec<(String, i64, String)>, String> {
     let Value::Object(members) = v else {
         return match v {
             Value::Null => Ok(Vec::new()),
@@ -160,6 +162,7 @@ fn read_starts(v: &Value) -> Result<Vec<(String, i64)>, String> {
             Value::Array(items) => {
                 for item in items {
                     let mut key = String::new();
+                    let mut intent = String::new();
                     let mut at = 0i64;
                     match item {
                         Value::Null => {}
@@ -170,6 +173,12 @@ fn read_starts(v: &Value) -> Result<Vec<(String, i64)>, String> {
                                         Value::String(s) => key.clone_from(s),
                                         Value::Null => {}
                                         _ => return Err("json: key is not a string".into()),
+                                    }
+                                } else if name.eq_ignore_ascii_case("intent") {
+                                    match val {
+                                        Value::String(s) => intent.clone_from(s),
+                                        Value::Null => {}
+                                        _ => return Err("json: intent is not a string".into()),
                                     }
                                 } else if name.eq_ignore_ascii_case("expiresAtMs") {
                                     match val {
@@ -186,7 +195,7 @@ fn read_starts(v: &Value) -> Result<Vec<(String, i64)>, String> {
                         }
                         _ => return Err("json: a code is not an object".into()),
                     }
-                    out.push((key, at));
+                    out.push((key, at, intent));
                 }
             }
             _ => return Err("json: codes is not an array".into()),
@@ -207,12 +216,15 @@ impl Flights {
                 .and_then(|v| v.map(|v| read_starts(&v)).transpose());
             match read {
                 Ok(codes) => {
-                    for (key, at) in codes.unwrap_or_default() {
+                    for (key, at, intent) in codes.unwrap_or_default() {
                         if let Some(k) = unhex32(&key)
                             && now_ms < at
                             && st.started.len() < LOGIN_START_CAP
                         {
                             st.started.insert(k, at);
+                            if intent == INTENT_FLEET_RESET {
+                                st.resets.insert(k);
+                            }
                         }
                     }
                 }
@@ -246,6 +258,27 @@ impl Flights {
         expires_ms: i64,
         now_ms: i64,
     ) -> Result<(), LoginErr> {
+        self.note_start_for(code, false, fence, expires_ms, now_ms)
+    }
+
+    /// `intentOf`: whether the started code `start` signs in for a fleet reset; `None` when it was not started here since
+    /// the last fence.
+    pub(crate) fn started_reset(&self, start: &[u8; 32]) -> Option<bool> {
+        let st = self.lock();
+        st.started
+            .contains_key(start)
+            .then(|| st.resets.contains(start))
+    }
+
+    /// `noteStartFor`: [`Flights::note_start`] for a sign-in that may be a fleet reset's.
+    pub(crate) fn note_start_for(
+        &self,
+        code: &str,
+        reset: bool,
+        fence: u64,
+        expires_ms: i64,
+        now_ms: i64,
+    ) -> Result<(), LoginErr> {
         let mut st = self.lock();
         if st.fence != fence {
             return Err(LoginErr::Forgotten);
@@ -262,7 +295,15 @@ impl Flights {
             };
             st.started.remove(&first);
         }
-        st.started.insert(login_start_key(code), expires_ms);
+        let key = login_start_key(code);
+        st.started.insert(key, expires_ms);
+        let State {
+            started, resets, ..
+        } = &mut *st;
+        resets.retain(|k| *k != key && started.contains_key(k));
+        if reset {
+            resets.insert(key);
+        }
         self.persist_starts_locked(&st).map_err(LoginErr::Other)
     }
 
@@ -276,10 +317,14 @@ impl Flights {
         let list = codes
             .into_iter()
             .map(|(k, at)| {
-                Value::Object(vec![
+                let mut m = vec![
                     ("key".into(), Value::str(hex(k))),
                     ("expiresAtMs".into(), Value::int(at)),
-                ])
+                ];
+                if st.resets.contains(k) {
+                    m.push(("intent".into(), Value::str(INTENT_FLEET_RESET)));
+                }
+                Value::Object(m)
             })
             .collect();
         let v = Value::Object(vec![("codes".into(), Value::Array(list))]);
@@ -392,6 +437,7 @@ impl Flights {
         let mut st = self.lock();
         st.fence = st.fence.wrapping_add(1);
         st.started.clear();
+        st.resets.clear();
         let mut persist_err = None;
         if let Some(home) = &self.home
             && let Err(write_err) = self.persist_starts_locked(&st)

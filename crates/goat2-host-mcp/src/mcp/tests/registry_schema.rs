@@ -23,6 +23,21 @@ fn surface_schemas_reject_wrong_types_and_unknown_fields() {
 }
 
 #[test]
+fn a_theme_with_marks_passes_the_schema_an_agent_is_shown() {
+    let schema = &entry("appearance.theme_set").unwrap()["inputSchema"];
+    let validator = jsonschema::validator_for(schema).unwrap();
+    let call = |shape: &str, color: &str| {
+        json!({
+            "clientRequestId": "k",
+            "marks": {"shape": shape, "intensity": "low", "ranks": {"1": color}, "tones": {"good": color}},
+            "variants": {"dark": {"canvas": "#101010", "marks": {"ranks": {"1": color}}}}
+        })
+    };
+    assert!(validator.is_valid(&call("band", "#f5b83d")));
+    assert!(!validator.is_valid(&call("glow", "#f5b83d")));
+}
+
+#[test]
 fn registry_schema_fields_match_structs() {
     /// Property names and required keys match the contract's generated schema (the catalog schema adds
     /// hand-written bounds and descriptions, so the two are not equal as values).
@@ -126,11 +141,16 @@ fn registry_schema_fields_match_structs() {
             // lists them.
             "thread.launch" => {
                 let mut full = e.clone();
+                full["examples"][0]["args"]["linked"] = json!(true);
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
                 full["examples"][0]["args"]["botWorkKind"] = json!("coding");
                 full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
                 full["examples"][0]["args"]["capabilities"] =
                     json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
+                // An outside client's grouping, absent for a GOAT thread.
+                for name in ["parentThreadId", "jobId", "jobKey", "sessionKey", "jobTitle", "agent"] {
+                    full["examples"][0]["args"][name] = json!("x");
+                }
                 fields::<api::ThreadLaunchArgs>(&full);
             }
             "task.create" => {
@@ -144,7 +164,7 @@ fn registry_schema_fields_match_structs() {
                     json!({"type": "worktree", "githubRepo": "owner/repo"});
                 fields::<api::TaskCreateArgs>(&full);
             }
-            "thread.status" => fields::<api::ThreadStatusArgs>(e),
+            "thread.status" => fields::<api::ThreadStatusCallArgs>(e),
             // Absent-only attachments (lane AT 3/4): add them so the round trip lists them.
             "origin.report" => {
                 let mut full = e.clone();
@@ -219,6 +239,16 @@ fn registry_schema_fields_match_structs() {
                 fields::<api::ThreadListArgs>(&full);
             }
             "thread.replies_inbox" => fields::<api::ThreadRepliesInboxArgs>(e),
+            "job.create" => fields::<api::JobCreateArgs>(e),
+            "job.list" => fields_of::<api::JobListArgs>(
+                e,
+                json!({"state": "past", "cursor": "c", "limit": 25}),
+            ),
+            "job.read" => fields_of::<api::JobReadArgs>(
+                e,
+                json!({"jobId": "job_1", "completedCursor": "c"}),
+            ),
+            "job.stop_running" => fields::<api::JobStopRunningArgs>(e),
             "mailbox.register" => fields::<api::MailboxRegisterArgs>(e),
             "mailbox.send" => fields_of::<api::MailboxSendArgs>(
                 e,
@@ -473,6 +503,26 @@ fn registry_schema_fields_match_structs() {
             "pull_request.activity" => fields_host::<extra_dispatch::PullRequestActivityArgs>(e),
             "review_findings.record" => fields::<goat2_contracts::ReviewFindingsRecordMcpInput>(e),
             "review_findings.export" => fields::<extra_dispatch::ReviewFindingsExportArgs>(e),
+            "cloud.capabilities" => {
+                fields::<goat2_host_ports::mcp::cloud::CloudCapabilitiesArgs>(e)
+            }
+            "cloud.preflight" => fields_of::<goat2_contracts::CloudAgentPreflightRequest>(
+                e,
+                json!({"providerId":"devinCloud","providerInstanceId":"d","repos":[{"remoteUrl":"https://github.com/a/b"}],
+                    "refresh":true,"includeAlternatives":true}),
+            ),
+            "cloud.status" => fields::<goat2_host_ports::mcp::cloud::CloudStatusArgs>(e),
+            "cloud.start" => fields_of::<goat2_host_ports::mcp::cloud::CloudStartArgs>(
+                e,
+                json!({"providerId":"devinCloud","providerInstanceId":"d","prompt":"p","repos":[],"title":"t","model":"m",
+                    "effort":"high","vmPreset":"v","operatingSystem":"linux","maxCostCents":1,"clientRequestId":"k"}),
+            ),
+            "cloud.sleep" | "cloud.stop" => {
+                fields::<goat2_host_ports::mcp::cloud::CloudSessionArgs>(e)
+            }
+            "cloud.wake" => fields::<goat2_host_ports::mcp::cloud::CloudWakeArgs>(e),
+            "cloud.keep_awake" => fields::<goat2_host_ports::mcp::cloud::CloudKeepAwakeArgs>(e),
+            "cloud.raise_budget" => fields::<goat2_host_ports::mcp::cloud::CloudRaiseBudgetArgs>(e),
             "computer_use.request" => fields::<extra_dispatch::ComputerUseRequestArgs>(e),
             "computer_use.update" => fields::<extra_dispatch::ComputerUseUpdateArgs>(e),
             "queue.list" => fields_host::<extra_dispatch::QueueListArgs>(e),
@@ -572,6 +622,9 @@ fn registry_schema_fields_match_structs() {
             "skill.set_enabled" => fields::<control_extended::SkillSetEnabledArgs>(e),
             "secret.list" => fields::<control_extended::SecretListArgs>(e),
             "secret.fetch" => fields::<control_extended::SecretFetchArgs>(e),
+            "secret.locate_peer_vault" => {
+                fields::<goat2_host_ports::mcp::remote_vault::LocatePeerVaultArgs>(e)
+            }
             "channel.list" => fields::<control_extended::ChannelListArgs>(e),
             "channel.status" => fields::<control_extended::ChannelStatusArgs>(e),
             "worktree.status" => fields_host::<part5_ops::WorktreeStatusArgs>(e),
@@ -580,6 +633,7 @@ fn registry_schema_fields_match_structs() {
             "project.clone" => fields::<part5_ops::ProjectCloneArgs>(e),
             "project.delete" => fields::<part5_ops::ProjectDeleteArgs>(e),
             "thread.delete" => fields::<part5_ops::ThreadDeleteArgs>(e),
+            "thread.delete_finished" => fields::<part5_ops::ThreadDeleteFinishedArgs>(e),
             "thread.diff" => fields_host::<part5_ops::ThreadDiffArgs>(e),
             "queue.promote_to_steer" => fields_host::<part5_ops::QueuePromoteToSteerArgs>(e),
             "device.list" => fields::<device_dispatch::DeviceListArgs>(e),
@@ -629,6 +683,7 @@ fn registry_schema_fields_match_structs() {
                 args["model"] = json!("gemini-nano-banana-3");
                 args["referenceImages"] = json!(["assets/ref.png"]);
                 args["resolution"] = json!("2K");
+                args["quality"] = json!("high");
                 args["outputFormat"] = json!("png");
                 fields_of::<goat2_contracts::MediaGenerateImageArgs>(e, args);
             }
@@ -638,6 +693,7 @@ fn registry_schema_fields_match_structs() {
                 args["model"] = json!("gemini-nano-banana-3");
                 args["aspectRatio"] = json!("1:1");
                 args["resolution"] = json!("2K");
+                args["quality"] = json!("high");
                 args["transparentBackground"] = json!(true);
                 args["outputFormat"] = json!("png");
                 fields_of::<goat2_contracts::MediaEditImageArgs>(e, args);
@@ -914,6 +970,7 @@ fn display_parent_schema_matches_keyed_organize_actions() {
     for args in [
         json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move"}),
         json!({"action":"unparent","clientRequestId":"top"}),
+        json!({"action":"detach","threadId":"child","clientRequestId":"cut"}),
     ] {
         assert!(schema.is_valid(&args), "{args}");
     }
@@ -924,6 +981,8 @@ fn display_parent_schema_matches_keyed_organize_actions() {
         json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move","parentHost":"elsewhere"}),
         json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move","snoozedUntil":"2030-01-01T00:00:00Z"}),
         json!({"action":"unparent"}),
+        json!({"action":"detach"}),
+        json!({"action":"detach","clientRequestId":"cut","parentThreadId":"target"}),
         json!({"action":"unparent","clientRequestId":"top","parentThreadId":null}),
         json!({"action":"unparent","clientRequestId":"top","parentThreadId":"target"}),
         json!({"action":"pin","clientRequestId":"pin","parentThreadId":"target"}),

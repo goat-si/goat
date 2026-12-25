@@ -52,13 +52,14 @@ struct ThreadsFilterRow: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Reset thread filters")
+                    .accessibilityLabel(GoatL10n.sourceText("Reset thread filters"))
                 }
             }
             .padding(.horizontal, 20)
             .padding(.top, 2)
             .padding(.bottom, 10)
         }
+        .workspaceChipStripShadows()
         .fixedSize(horizontal: false, vertical: true)
         .sheet(isPresented: $projectSheetOpen) {
             ThreadsProjectPickerSheet(projects: projects, selected: selectedProject, onSelect: onSelectProject)
@@ -78,18 +79,18 @@ struct ThreadsFilterRow: View {
                 WorkspaceChipLabel(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down")
             }
             .buttonStyle(WorkspaceChipStyle(isSelected: selectedProject != nil, isGlass: true))
-            .accessibilityLabel("Filter threads by project")
+            .accessibilityLabel(GoatL10n.sourceText("Filter threads by project"))
             // Shell hook (S1, P19Q-02): RN marks the project filter selected while a project filters (`ListFilterMenu.tsx:18`).
             .accessibilityAddTraits(selectedProject != nil ? .isSelected : [])
         } else {
             Menu {
-                Section("Filter threads by project") {
-                    Picker("Filter threads by project", selection: Binding(
+                Section(GoatL10n.sourceText("Filter threads by project")) {
+                    Picker(GoatL10n.sourceText("Filter threads by project"), selection: Binding(
                         get: { selectedProject },
                         set: { onSelectProject($0) }
                     )) {
                         Text(allProjectsLabel).tag(String?.none)
-                        ForEach(projects, id: \.key) { Text($0.label).tag(String?.some($0.key)) }
+                        ForEach(projects, id: \.key) { Text($0.displayLabel).tag(String?.some($0.key)) }
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
@@ -98,7 +99,7 @@ struct ThreadsFilterRow: View {
                 WorkspaceChipLabel(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down")
             }
             .workspaceChipMenu(isSelected: selectedProject != nil, isGlass: true)
-            .accessibilityLabel("Filter threads by project")
+            .accessibilityLabel(GoatL10n.sourceText("Filter threads by project"))
             .accessibilityValue(label)
             .accessibilityAddTraits(selectedProject != nil ? .isSelected : [])
         }
@@ -117,14 +118,14 @@ struct ThreadsProjectPickerSheet: View {
 
     private var matches: [ThreadProjectOption] {
         let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return needle.isEmpty ? projects : projects.filter { $0.label.lowercased().contains(needle) }
+        return needle.isEmpty ? projects : projects.filter { $0.displayLabel.lowercased().contains(needle) }
     }
 
     var body: some View {
         NavigationStack {
             Group {
                 if matches.isEmpty {
-                    ThreadsMessageView(title: "No matching projects", detail: "Try a different search term.")
+                    ThreadsMessageView(title: GoatL10n.sourceText("No matching projects"), detail: GoatL10n.sourceText("Try a different search term."))
                 } else {
                     List {
                         if query.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -135,17 +136,17 @@ struct ThreadsProjectPickerSheet: View {
                             row(allProjectsLabel, isSelected: selected == nil) { choose(nil) }
                         }
                         ForEach(matches, id: \.key) { project in
-                            row(project.label, isSelected: selected == project.key) { choose(project.key) }
+                            row(project.displayLabel, isSelected: selected == project.key) { choose(project.key) }
                         }
                     }
                     .listStyle(.plain)
                 }
             }
-            .searchable(text: $query, prompt: "Search projects")
+            .searchable(text: $query, prompt: GoatL10n.sourceText("Search projects"))
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 8) {
-                        Text("Projects").font(.headline)
+                        Text(GoatL10n.sourceText("Projects")).font(.headline)
                         Text("\(projects.count)").font(.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
                 }
@@ -219,7 +220,7 @@ struct ThreadsSearchField: View {
                         .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
+                .accessibilityLabel(GoatL10n.sourceText("Clear search"))
             }
         }
         .padding(.leading, 16)

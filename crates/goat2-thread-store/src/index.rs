@@ -103,6 +103,10 @@ fn flush_wal_before_backup(path: &Path) {
     }
 }
 
+/// The longest the copy before a rebuild may take. The host waits for it at start, and the index is made again from the
+/// threads with or without it.
+const BACKUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn backup_before_rebuild(path: &Path) {
     if !path.is_file() {
         return;
@@ -110,7 +114,9 @@ fn backup_before_rebuild(path: &Path) {
     let mut backup_os = path.as_os_str().to_owned();
     backup_os.push(".pre-rebuild.bak");
     let backup_path = std::path::PathBuf::from(backup_os);
-    let _ = crate::fsutil::clone_file_backup(path, &backup_path);
+    let until = std::time::Instant::now() + BACKUP_LIMIT;
+    let _ =
+        crate::fsutil::clone_file_backup(path, &backup_path, || std::time::Instant::now() < until);
 }
 
 fn remove_files(path: &Path) -> std::io::Result<()> {
@@ -300,6 +306,19 @@ impl Index {
                 ))
             });
         Ok(())
+    }
+
+    /// Write the database again without the pages deleted rows left behind, empty the WAL, and
+    /// remove the copy a rebuild keeps. Returns false when SQLite reports the database busy: old
+    /// pages may then remain, and the caller tries again later.
+    pub fn scrub(&self) -> rusqlite::Result<bool> {
+        self.conn.execute_batch("VACUUM;")?;
+        let busy = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                r.get::<_, i64>(0)
+            })?;
+        Ok(busy == 0)
     }
 
     /// One idle micro-batch. Does not reset the commit-path counter.

@@ -21,6 +21,10 @@ use super::{
 /// begin and end arrive back to back as a no-op; this matches a short human tap.
 pub(super) const PHONE_TAP_DWELL: std::time::Duration = std::time::Duration::from_millis(80);
 
+#[path = "phone_engine_apps.rs"]
+mod apps;
+#[path = "phone_engine_assert.rs"]
+mod assert;
 #[path = "phone_engine_batch.rs"]
 mod batch;
 #[path = "phone_engine_budget.rs"]
@@ -37,6 +41,8 @@ mod gestures;
 mod guards;
 #[path = "phone_engine_handlers.rs"]
 mod handlers;
+#[path = "phone_engine_rebind.rs"]
+mod rebind;
 #[path = "phone_engine_recovery.rs"]
 mod recovery;
 #[path = "phone_engine_refusals.rs"]
@@ -45,6 +51,10 @@ mod refusals;
 mod support;
 #[path = "phone_engine_surface.rs"]
 mod surface;
+#[path = "phone_engine_tools.rs"]
+mod tools;
+#[path = "phone_engine_type.rs"]
+mod type_text;
 #[path = "phone_engine_unplugged.rs"]
 mod unplugged;
 #[path = "phone_engine_wait_auth.rs"]
@@ -54,6 +64,7 @@ mod waits;
 pub use self::recovery::LastPhoneAction;
 use self::refusals::*;
 use self::support::*;
+use super::is_unchanged;
 
 /// Production Tier-1 [`PhoneEngine`] backed by [`Goat2PhoneAdapter`].
 pub struct Goat2PhoneEngine {
@@ -73,6 +84,9 @@ pub struct Goat2PhoneEngine {
     /// Per-caller isolated screenshot cache with immediate eviction on pause, lock, curtain,
     /// or transition into any protected/sensitive app.
     screenshot_cache: Arc<super::observe_image::CallerScreenshotCache>,
+    /// What the host does with a phone beside its screen (see [tools]).
+    tools: RwLock<Option<Arc<dyn goat2_phone::PhoneDeviceTools>>>,
+    filled_secrets: tools::FilledSecrets,
 }
 
 impl std::fmt::Debug for Goat2PhoneEngine {
@@ -133,6 +147,8 @@ impl Goat2PhoneEngine {
             wait_auths: super::PhoneWaitAuthBoard::default(),
             diagnostics: recovery::PhoneEngineDiagnostics::default(),
             screenshot_cache: Arc::new(super::observe_image::CallerScreenshotCache::new()),
+            tools: RwLock::new(None),
+            filled_secrets: tools::FilledSecrets::default(),
         }
     }
 
@@ -335,7 +351,9 @@ impl Goat2PhoneEngine {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
                 let reply = self.handle_observe(&ctx, binding, &args).await?;
-                self.collab_observed(&binding.device_id);
+                if !is_unchanged(&reply.value) {
+                    self.collab_observed(&binding.device_id);
+                }
                 Ok(reply)
             }
             PhoneMethod::PhoneTap => {
@@ -413,7 +431,7 @@ impl Goat2PhoneEngine {
                 self.with_input_budget(
                     &ctx,
                     &binding.device_id,
-                    self.handle_open_app(binding, &args),
+                    self.handle_open_app(&ctx, binding, &args),
                 )
                 .await
             }
@@ -427,7 +445,7 @@ impl Goat2PhoneEngine {
                 self.with_input_budget(
                     &ctx,
                     &binding.device_id,
-                    self.handle_open_url(binding, &args),
+                    self.handle_open_url(&ctx, binding, &args),
                 )
                 .await
             }
@@ -502,6 +520,41 @@ impl Goat2PhoneEngine {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
                 self.handle_wait_stable(&ctx, binding, &args).await
+            }
+            PhoneMethod::PhoneListApps => {
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                self.handle_list_apps(&ctx, binding, &args).await
+            }
+            PhoneMethod::PhoneAssert => {
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                let assertion = assert::parse_assertion(&args)?;
+                Box::pin(self.handle_assert(&ctx, binding, &assertion)).await
+            }
+            PhoneMethod::PhoneSyslog
+            | PhoneMethod::PhoneRecord
+            | PhoneMethod::PhoneDnd
+            | PhoneMethod::PhoneVoiceover
+            | PhoneMethod::PhoneFiles => {
+                use goat2_phone::PhoneSetting::{DoNotDisturb, ScreenReader};
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                match method {
+                    PhoneMethod::PhoneSyslog => {
+                        Box::pin(self.handle_syslog(&ctx, binding, &args)).await
+                    }
+                    PhoneMethod::PhoneRecord => {
+                        Box::pin(self.handle_record(&ctx, binding, &args)).await
+                    }
+                    PhoneMethod::PhoneDnd => {
+                        Box::pin(self.handle_setting(&ctx, binding, &args, DoNotDisturb)).await
+                    }
+                    PhoneMethod::PhoneVoiceover => {
+                        Box::pin(self.handle_setting(&ctx, binding, &args, ScreenReader)).await
+                    }
+                    _ => Box::pin(self.handle_files(&ctx, binding, &args)).await,
+                }
             }
             PhoneMethod::PhoneReleaseHid => {
                 let binding = self.require_binding(&ctx)?;

@@ -34,6 +34,7 @@ use crate::swipe::{
     parse_cached_observation, segment_intersects_box, swipe_error_code,
 };
 pub use config::Goat2PhoneConfig;
+pub(crate) use gestures::extract_viewport_dims;
 
 type SnapshotGenMap = BTreeMap<String, Vec<(SnapshotId, u64)>>;
 
@@ -85,7 +86,11 @@ pub enum PauseSource {
     Operator,
     HumanTakeover,
     EmergencyStop,
+    /// An emulator or simulator is paused and no person is known to have paused it (see
+    /// [Goat2PhoneAdapter::recover_transition_pause]).
     SidecarTransition,
+    /// The same on a physical phone. Treated like a person's pause.
+    Unknown,
 }
 
 impl PauseSource {
@@ -95,24 +100,35 @@ impl PauseSource {
             Self::HumanTakeover => "human_takeover",
             Self::EmergencyStop => "emergency_stop",
             Self::SidecarTransition => "sidecar_transition",
+            Self::Unknown => "unknown",
         }
     }
 
     pub const fn priority(self) -> u8 {
         match self {
             Self::SidecarTransition => 1,
-            Self::HumanTakeover => 2,
-            Self::Operator => 3,
-            Self::EmergencyStop => 4,
+            Self::Unknown => 2,
+            Self::HumanTakeover => 3,
+            Self::Operator => 4,
+            Self::EmergencyStop => 5,
         }
     }
 
+    /// No person is known to have paused the device.
+    pub const fn is_nobodys(self) -> bool {
+        matches!(self, Self::SidecarTransition | Self::Unknown)
+    }
+
+    /// The reason a refusal names, or [Self::Unknown].
     pub fn from_reason(code: Option<&str>, reason: Option<&str>) -> Self {
         if code.is_some_and(|c| c.eq_ignore_ascii_case("emergency_stopped")) {
             return Self::EmergencyStop;
         }
         if let Some(text) = reason {
-            let lower = text.to_ascii_lowercase();
+            // The sidecar says this about every pause, whatever its reason.
+            let lower = text
+                .to_ascii_lowercase()
+                .replace("human takeover or emergency stop", "");
             if lower.contains("emergency") || lower.contains("e-stop") {
                 return Self::EmergencyStop;
             }
@@ -123,7 +139,7 @@ impl PauseSource {
                 return Self::HumanTakeover;
             }
         }
-        Self::SidecarTransition
+        Self::Unknown
     }
 }
 
@@ -156,14 +172,12 @@ pub struct Goat2PhoneAdapter {
     /// Sidecar device IDs observed/listed/claimed through this adapter so `emergency_stop_all`
     /// followed by a per-device `resume` can demote the global curtain onto still-stopped devices.
     known_sidecar_devices: StdMutex<BTreeSet<String>>,
-    /// Sidecar device IDs currently stopped via `emergency_stop_device` or `emergency_stop_all`.
-    sidecar_stopped_devices: StdMutex<BTreeSet<String>>,
-    /// Sidecar device IDs observed or explicitly placed in `paused` state (lowercase normalized)
-    /// along with the highest-priority pause provenance so `is_device_stopped` and host UI overlays
-    /// never disagree with the sidecar control lock (#6793).
-    sidecar_paused_devices: StdMutex<BTreeMap<String, PauseSource>>,
     /// Highest-priority pause provenance recorded for local engine devices (lowercase normalized).
     engine_pause_sources: StdMutex<BTreeMap<String, PauseSource>>,
+    /// Devices whose last input the sidecar refused as paused without its lock confirming it.
+    unconfirmed_pauses: StdMutex<BTreeSet<String>>,
+    /// The pauses to keep when device support is turned on again, while it is off.
+    support_off_stop: StdMutex<Option<Vec<(String, PauseSource)>>>,
     /// Optional host listener invoked when a device's pause/stop visibility changes so SSE
     /// subscribers (such as `DeviceWorkspace`) refresh immediately without polling.
     pause_state_listener: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -171,6 +185,10 @@ pub struct Goat2PhoneAdapter {
     sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
     /// Cached probe of capabilities bound to the live sidecar daemon instance identity.
     sidecar_caps: StdMutex<Option<(SidecarInstanceKey, SidecarCapabilities)>>,
+    /// Daemon generation that last attested each device's surface.
+    attested_devices: StdMutex<BTreeMap<String, u64>>,
+    /// Devices whose own taint the running daemon (by generation) named when it refused an input.
+    driver_tainted: StdMutex<BTreeMap<String, u64>>,
     /// Per-device serialization lock for mutating input admission and taint/release recovery.
     device_recovery_locks: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// When true, mutating sidecar calls fail closed unless the sidecar explicitly advertises
@@ -240,12 +258,14 @@ impl Goat2PhoneAdapter {
             last_observed: Arc::new(StdMutex::new(BTreeMap::new())),
             known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
-            sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
-            sidecar_paused_devices: StdMutex::new(BTreeMap::new()),
             engine_pause_sources: StdMutex::new(BTreeMap::new()),
+            unconfirmed_pauses: StdMutex::default(),
+            support_off_stop: StdMutex::default(),
             pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
+            attested_devices: StdMutex::new(BTreeMap::new()),
+            driver_tainted: StdMutex::new(BTreeMap::new()),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
             idempotency: StdMutex::new(idempotency::IdempotencyLedger::new()),
@@ -272,18 +292,22 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Monotonically latches a sidecar-observed pause onto `sidecar_paused_devices` with explicit
+    /// Monotonically latches a sidecar-observed pause onto the shared pause records with explicit
     /// provenance so UI overlays and `describe()` agree with the sidecar lock. Higher-priority
-    /// provenance (`EmergencyStop > Operator > HumanTakeover > SidecarTransition`) is never
+    /// provenance (`EmergencyStop > Operator > HumanTakeover > Unknown > SidecarTransition`) is never
     /// downgraded. Read-only observations must NEVER clear an active pause.
     pub(crate) fn latch_sidecar_paused_with_source(&self, device_id: &str, source: PauseSource) {
         let key = device_id.trim().to_ascii_lowercase();
         if key.is_empty() {
             return;
         }
+        if !source.is_nobodys() {
+            self.count_device_stop(device_id);
+        }
         let was_stopped = self.is_device_stopped(device_id);
         let mut paused = self
-            .sidecar_paused_devices
+            .pauses()
+            .paused
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         match paused.get_mut(&key) {
@@ -300,7 +324,7 @@ impl Goat2PhoneAdapter {
     }
 
     pub(crate) fn latch_sidecar_paused(&self, device_id: &str) {
-        self.latch_sidecar_paused_with_source(device_id, PauseSource::SidecarTransition);
+        self.latch_sidecar_paused_with_source(device_id, self.unexplained_source(device_id));
     }
 
     /// Records an explicit operator pause synchronously without spawning or probing any sidecar,
@@ -315,7 +339,8 @@ impl Goat2PhoneAdapter {
             return Some(PauseSource::EmergencyStop);
         }
         if self
-            .sidecar_stopped_devices
+            .pauses()
+            .stopped
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
@@ -325,7 +350,8 @@ impl Goat2PhoneAdapter {
         }
         let key = device_id.trim().to_ascii_lowercase();
         let sidecar = self
-            .sidecar_paused_devices
+            .pauses()
+            .paused
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
@@ -350,23 +376,6 @@ impl Goat2PhoneAdapter {
             return Some(PauseSource::Operator);
         }
         None
-    }
-
-    pub(super) fn latch_sidecar_pause_receipt(&self, device_id: &str, receipt: &CommandReceipt) {
-        if receipt.verdict == CommandVerdict::Refused
-            && matches!(
-                receipt.error_code.as_deref(),
-                Some("control_paused" | "device_paused" | "emergency_stopped")
-            )
-        {
-            let reason = receipt
-                .detail
-                .get("reason")
-                .or_else(|| receipt.detail.get("error"))
-                .and_then(Value::as_str);
-            let source = PauseSource::from_reason(receipt.error_code.as_deref(), reason);
-            self.latch_sidecar_paused_with_source(device_id, source);
-        }
     }
 
     /// Configures the host clipboard capability scope (`None` by default, fail-closed).
@@ -458,12 +467,14 @@ impl Goat2PhoneAdapter {
             last_observed: Arc::new(StdMutex::new(BTreeMap::new())),
             known_device_platforms: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
-            sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
-            sidecar_paused_devices: StdMutex::new(BTreeMap::new()),
             engine_pause_sources: StdMutex::new(BTreeMap::new()),
+            unconfirmed_pauses: StdMutex::default(),
+            support_off_stop: StdMutex::default(),
             pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
+            attested_devices: StdMutex::new(BTreeMap::new()),
+            driver_tainted: StdMutex::new(BTreeMap::new()),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
             idempotency: StdMutex::new(idempotency::IdempotencyLedger::new()),
@@ -490,7 +501,8 @@ impl Goat2PhoneAdapter {
     }
 
     async fn use_sidecar_for(&self, device_id: &str) -> bool {
-        self.sidecar.is_attached_socket() || !self.engine.has_local_device(device_id).await
+        !crate::is_companion_id(device_id)
+            && (self.sidecar.is_attached_socket() || !self.engine.has_local_device(device_id).await)
     }
 
     /// Per-device evidence only. Missing metadata does not rule out video.
@@ -607,14 +619,21 @@ impl Goat2PhoneAdapter {
     /// local in-process drivers are registered, propagating sidecar provisioning/transport errors.
     pub async fn try_list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
         let local = self.engine.list_devices().await;
-        if !local.is_empty() && !self.sidecar.is_attached_socket() {
+        if self.engine.has_in_process_device().await && !self.sidecar.is_attached_socket() {
             return Ok(local);
         }
-        let devices = self.sidecar.list_devices().await?;
+        let companions = self.engine.companion_devices().await;
+        let mut devices = match self.sidecar.list_devices().await {
+            Ok(devices) => devices,
+            // A companion phone stays usable when the sidecar cannot start.
+            Err(_) if !companions.is_empty() => return Ok(companions),
+            Err(err) => return Err(err),
+        };
         for dev in &devices {
             self.note_sidecar_device(&dev.device_id);
             self.note_device_platform(&dev.device_id, dev.platform);
         }
+        devices.extend(companions);
         Ok(devices)
     }
 
@@ -622,15 +641,16 @@ impl Goat2PhoneAdapter {
     /// local in-process drivers are registered.
     pub async fn list_devices(&self) -> Vec<DeviceDescriptor> {
         let local = self.engine.list_devices().await;
-        if !local.is_empty() && !self.sidecar.is_attached_socket() {
+        if self.engine.has_in_process_device().await && !self.sidecar.is_attached_socket() {
             return local;
         }
         match self.sidecar.list_devices().await {
-            Ok(devices) => {
+            Ok(mut devices) => {
                 for dev in &devices {
                     self.note_sidecar_device(&dev.device_id);
                     self.note_device_platform(&dev.device_id, dev.platform);
                 }
+                devices.extend(self.engine.companion_devices().await);
                 devices
             }
             Err(_) => local,
@@ -642,12 +662,24 @@ impl Goat2PhoneAdapter {
         if let Ok(id) = self.engine.default_device_id().await {
             return Ok(id);
         }
-        let devices = self.sidecar.list_devices().await?;
+        // A companion phone is the default only when nothing else is attached.
+        let companion = self
+            .engine
+            .companion_devices()
+            .await
+            .into_iter()
+            .next()
+            .map(|d| d.device_id);
+        let devices = match self.sidecar.list_devices().await {
+            Ok(devices) => devices,
+            Err(err) => return companion.ok_or(err),
+        };
         for dev in &devices {
             self.note_sidecar_device(&dev.device_id);
             self.note_device_platform(&dev.device_id, dev.platform);
         }
         select_preferred_device_id(&devices)
+            .or(companion)
             .ok_or_else(|| PhoneError::DeviceNotFound("no phone devices available".to_owned()))
     }
 
@@ -660,9 +692,7 @@ impl Goat2PhoneAdapter {
     pub async fn describe_summary(&self, device_id: Option<&str>) -> Value {
         let use_sidecar = match device_id {
             Some(id) => self.use_sidecar_for(id).await,
-            None => {
-                self.sidecar.is_attached_socket() || self.engine.list_devices().await.is_empty()
-            }
+            None => self.sidecar.is_attached_socket() || !self.engine.has_in_process_device().await,
         };
         if use_sidecar && let Ok(mut val) = self.sidecar.describe(device_id).await {
             if let Some(locks) = val.get("locks") {
@@ -731,16 +761,29 @@ mod actions;
 mod actions_batch;
 mod actions_secret;
 mod actions_surface;
+mod apps;
+mod assert_screen;
+mod companion;
 mod config;
+mod fill_target;
+pub use fill_target::FillPlan;
+
+mod agent_swipe;
 mod foreground;
 mod gestures;
 mod home_escape;
 mod idempotency;
 mod input;
 mod live_evidence;
+mod observe_options;
+pub use observe_options::TAINT_CLEAR_REFUSED_CODE;
 mod open_app;
+mod owed_resume;
+pub(crate) use owed_resume::SharedPauses;
 mod resume;
 mod state;
+mod surface_reread;
+mod transition_pause;
 
 /// Wait steps a batch must run through [`Goat2PhoneAdapter::act_with_options`] rather than in one
 /// sidecar call.

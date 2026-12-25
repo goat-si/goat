@@ -7,6 +7,8 @@ pub(super) struct ObserveVia<'a> {
     pub(super) engine: &'a CuaAppEngine,
     pub(super) driver: &'a CuaDriver,
     pub(super) session: String,
+    /// Off for the picture at a run's end: a dead session is left for the next call to repair.
+    pub(super) revives: bool,
     pub(super) timed_out: std::sync::atomic::AtomicBool,
     pub(super) settled: std::sync::atomic::AtomicU64,
     pub(super) session_revived: std::sync::atomic::AtomicBool,
@@ -19,6 +21,7 @@ impl<'a> ObserveVia<'a> {
             engine,
             driver,
             session,
+            revives: true,
             timed_out: std::sync::atomic::AtomicBool::new(false),
             settled: std::sync::atomic::AtomicU64::new(0),
             session_revived: std::sync::atomic::AtomicBool::new(false),
@@ -96,10 +99,11 @@ impl ObserveDriver for ObserveVia<'_> {
         }
         if !is_driver_connection_lost(&reply.envelope) && is_session_dead_envelope(&reply.envelope)
         {
-            if self
-                .engine
-                .revive_session_on_driver(self.driver, &self.session, deadline)
-                .await
+            if self.revives
+                && self
+                    .engine
+                    .revive_session_on_driver(self.driver, &self.session, deadline)
+                    .await
             {
                 self.session_revived
                     .store(true, std::sync::atomic::Ordering::Release);
@@ -132,10 +136,11 @@ impl ObserveDriver for ObserveVia<'_> {
         }
         if !is_driver_connection_lost(&reply.envelope) && is_session_dead_envelope(&reply.envelope)
         {
-            if self
-                .engine
-                .revive_session_on_driver(self.driver, &self.session, deadline)
-                .await
+            if self.revives
+                && self
+                    .engine
+                    .revive_session_on_driver(self.driver, &self.session, deadline)
+                    .await
             {
                 self.session_revived
                     .store(true, std::sync::atomic::Ordering::Release);
@@ -158,6 +163,9 @@ impl ObserveDriver for ObserveVia<'_> {
     }
     async fn sleep_ms(&self, ms: i64) {
         tokio::time::sleep(Duration::from_millis(ms.max(0) as u64)).await;
+    }
+    async fn reports_ax_revision(&self) -> bool {
+        self.driver.reports_ax_revision().await
     }
     /// #5973. On Windows a driver window_id is the window's handle: once it names no window,
     /// the window is closed whatever the driver's refusal says.
@@ -459,107 +467,6 @@ impl crate::cua::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
     fn now_ms(&self) -> i64 {
         now_ms()
     }
-    async fn sleep_ms(&self, ms: i64) {
-        tokio::time::sleep(Duration::from_millis(ms.max(0) as u64)).await;
-    }
-}
-
-/// The driver as bounded window-settle observation reads it.
-pub(super) struct SettleVia<'a> {
-    pub(super) engine: &'a CuaAppEngine,
-    pub(super) driver: &'a CuaDriver,
-}
-
-#[async_trait]
-impl SettleProbe for SettleVia<'_> {
-    async fn try_native_settle(
-        &self,
-        pid: u64,
-        window_id: u64,
-        quiet_ms: u64,
-        timeout_ms: u64,
-        deadline_ms: i64,
-    ) -> Option<Result<Value, Box<ScreenRunError>>> {
-        let caps = self.driver.probe_capabilities().await;
-        let allowed = if cfg!(windows) {
-            self.driver.allow_advertised_settle(&caps)
-        } else {
-            caps.native_wait_for_window_settle
-                && self
-                    .driver
-                    .manifest_allows_tool(crate::cua::capabilities::WAIT_FOR_WINDOW_SETTLE_TOOL)
-        };
-        if !allowed {
-            return None;
-        }
-        let (quiet_ms, timeout_ms) = if cfg!(windows) {
-            crate::cua::desktop::settle::uia_settle_bounds(quiet_ms, timeout_ms)
-        } else {
-            (quiet_ms, timeout_ms)
-        };
-        let args = json!({
-            "pid": pid,
-            "window_id": window_id,
-            "quiet_ms": quiet_ms,
-            "timeout_ms": timeout_ms,
-        });
-        let reply = self
-            .driver
-            .call_envelope(
-                crate::cua::capabilities::WAIT_FOR_WINDOW_SETTLE_TOOL,
-                args.clone(),
-                instant_of(deadline_ms),
-            )
-            .await;
-        if self
-            .engine
-            .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
-        {
-            return Some(Err(Box::new(fail(
-                "stopped_by_person",
-                "Stopped computer use.",
-            ))));
-        }
-        if let Some(error) = driver_error(
-            &reply.envelope,
-            Some(crate::cua::capabilities::WAIT_FOR_WINDOW_SETTLE_TOOL),
-            Some(&args),
-        ) {
-            // Waiting changes nothing, so a Windows driver that refuses its listeners is polled instead.
-            if cfg!(windows) && !matches!(error.code, "stopped_by_person" | "screen_locked") {
-                return None;
-            }
-            return Some(Err(Box::new(error)));
-        }
-        Some(Ok(driver_value(&reply.envelope)
-            .cloned()
-            .unwrap_or(Value::Null)))
-    }
-
-    async fn list_windows(&self, pid: u64, deadline_ms: i64) -> Result<Value, Box<ScreenRunError>> {
-        let args = json!({"pid": pid});
-        let reply = self
-            .driver
-            .call_envelope("list_windows", args.clone(), instant_of(deadline_ms))
-            .await;
-        if self
-            .engine
-            .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
-        {
-            return Err(Box::new(fail("stopped_by_person", "Stopped computer use.")));
-        }
-        if let Some(error) = driver_error(&reply.envelope, Some("list_windows"), Some(&args)) {
-            return Err(Box::new(error));
-        }
-        Ok(driver_value(&reply.envelope)
-            .cloned()
-            .unwrap_or(Value::Null))
-    }
-
-    fn now_ms(&self) -> i64 {
-        now_ms()
-    }
-
     async fn sleep_ms(&self, ms: i64) {
         tokio::time::sleep(Duration::from_millis(ms.max(0) as u64)).await;
     }

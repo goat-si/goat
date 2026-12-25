@@ -1,7 +1,7 @@
 import { useGT } from "gt-react";
-import { Dialog as DialogPrimitive } from "~/popup/base-ui/dialog.ts";
+import { Dialog as DialogPrimitive } from "~/lib/base-ui/dialog.ts";
 import { useRender } from "@base-ui/react/use-render";
-import { XIcon } from "~/components/solar";
+import { XIcon } from "~/lib/solar";
 import { type ComponentProps, createContext, type ReactNode, use, useRef, useState } from "react";
 import { cn } from "~/lib/utils";
 import { Button, type ButtonVariant } from "~/components/ui/button";
@@ -132,7 +132,7 @@ function DialogPopup({
         {showCloseButton && (
           <DialogPrimitive.Close
             aria-label={gt("Close")}
-            className="absolute end-3 top-3 size-7 rounded-[7px] text-muted-foreground hover:text-foreground"
+            className="absolute end-3 top-3 size-7 rounded-lg text-muted-foreground hover:text-foreground"
             render={<Button size="icon" variant="ghost" />}
           >
             <XIcon />
@@ -192,7 +192,7 @@ function DialogFooter({
   return (
     <div
       className={cn(
-        "flex flex-col-reverse gap-2 px-5 sm:flex-row sm:justify-end sm:rounded-b-[13px]",
+        "flex flex-col-reverse gap-2 px-5 sm:flex-row sm:justify-end sm:rounded-b-[calc(var(--radius-card)-1px)]",
         variant === "default" && "border-t bg-muted/72 py-3.5",
         variant === "bare" && "py-3.5",
         className,

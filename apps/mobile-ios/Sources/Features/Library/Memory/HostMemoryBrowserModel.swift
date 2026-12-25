@@ -25,6 +25,8 @@ public final class HostMemoryBrowserModel {
     public private(set) var listState: ListState = .loading
     public private(set) var reader: ReaderState = .idle
     public var activeFolder: String?
+    /// The memory folder the host reported last; kept while it is away.
+    public private(set) var rootPath: String?
     private let client: any GoatLibraryClientProtocol
     private var requestGeneration: UInt64 = 0
     private var readGeneration: UInt64 = 0
@@ -58,13 +60,14 @@ public final class HostMemoryBrowserModel {
         do {
             let snapshot = try await client.loadHostMemorySnapshot(machineID: machineID)
             guard generation == requestGeneration else { return nil }
+            if let root = snapshot.status?.rootPath { rootPath = root }
             listState = .ready(available: snapshot.available, status: snapshot.status, files: snapshot.files)
             return snapshot.available ? snapshot.files : []
         } catch is CancellationError {
             return nil
         } catch {
             guard generation == requestGeneration else { return nil }
-            listState = .error(message: Self.failureMessage(error, fallback: "Could not load memory files."))
+            listState = .error(message: Self.failureMessage(error, fallback: GoatL10n.sourceText("Could not load memory files.")))
             return nil
         }
     }
@@ -106,7 +109,7 @@ public final class HostMemoryBrowserModel {
             return
         } catch {
             guard generation == readGeneration else { return }
-            reader = .error(path: path, title: title, message: Self.failureMessage(error, fallback: "Could not open memory file."))
+            reader = .error(path: path, title: title, message: Self.failureMessage(error, fallback: GoatL10n.sourceText("Could not open memory file.")))
         }
     }
 
@@ -137,14 +140,14 @@ public final class HostMemoryBrowserModel {
 
     /// "1 memory file" / "{count} memory files" (`HostMemoryBrowser.tsx:551-553`).
     public nonisolated static func fileCountLabel(_ count: Int) -> String {
-        count == 1 ? "1 memory file" : "\(count) memory files"
+        count == 1 ? GoatL10n.sourceText("1 memory file") : GoatL10n.sourceText("\(count) memory files")
     }
 
     public nonisolated static func conflictLabel(_ count: Int) -> String {
-        count == 1 ? "1 conflict" : "\(count) conflicts"
+        count == 1 ? GoatL10n.sourceText("1 conflict") : GoatL10n.sourceText("\(count) conflicts")
     }
 
     public nonisolated static func folderFileCountLabel(_ count: Int) -> String {
-        count == 1 ? "1 file" : "\(count) files"
+        count == 1 ? GoatL10n.sourceText("1 file") : GoatL10n.sourceText("\(count) files")
     }
 }

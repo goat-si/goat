@@ -69,6 +69,9 @@ public struct ThreadRowMenuEntry: Identifiable, Equatable, Sendable {
     public var checked = false
     public var children: [ThreadRowMenuEntry] = []
 
+    /// The Snooze submenu ends with the custom choice, whatever its title says in the app's language.
+    var isSnoozeMenu: Bool { action == nil && children.contains { $0.action == .customSnooze } }
+
     public var id: String { "\(title)|\(action.map { "\($0)" } ?? "menu")" }
 
     init(_ title: String, _ action: ThreadRowAction?, image: String? = nil, subtitle: String? = nil,
@@ -133,6 +136,8 @@ public struct ThreadRowActionContext: Sendable {
         self.canStartThreadOnBranch = canStartThreadOnBranch
     }
 
+    func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: locale) }
+
     var thread: ThreadSummary { row.thread }
     var life: ThreadListLifecycle { row.lifecycle }
     var settlementSupported: Bool { capabilities.contains(.settlement) }
@@ -185,34 +190,34 @@ public enum ThreadRowActionResolver {
         if ctx.life.isRemote {
             if ctx.canStopRemote {
                 return ThreadRowSwipe(primary: ThreadRowSwipeAction(
-                    action: .stop, label: "Stop", systemImage: "stop.fill", destructive: true,
-                    accessibilityLabel: "Stop \(title)"), snooze: nil)
+                    action: .stop, label: ctx.localized("Stop"), systemImage: "stop.fill", destructive: true,
+                    accessibilityLabel: ctx.localized("Stop \(title)")), snooze: nil)
             }
             if ctx.canMarkRemoteRead {
                 return ThreadRowSwipe(primary: ThreadRowSwipeAction(
-                    action: .markRead, label: "Read", systemImage: "checkmark", destructive: false,
-                    accessibilityLabel: "Mark \(title) as read"), snooze: nil)
+                    action: .markRead, label: GoatL10n.string(forKey: "threads_read", defaultValue: "Read", locale: ctx.locale), systemImage: "checkmark", destructive: false,
+                    accessibilityLabel: ctx.localized("Mark \(title) as read")), snooze: nil)
             }
             return ThreadRowSwipe(primary: nil, snooze: nil)
         }
         if ctx.row.snoozed {
             let wake = ctx.calls.contains(.unsnooze) ? ThreadRowSwipeAction(
-                action: .unsnooze, label: "Wake", systemImage: "clock", destructive: false,
-                accessibilityLabel: "Wake \(title) now") : nil
+                action: .unsnooze, label: ctx.localized("Wake"), systemImage: "clock", destructive: false,
+                accessibilityLabel: ctx.localized("Wake \(title) now")) : nil
             return ThreadRowSwipe(primary: wake, snooze: nil)
         }
         let primary: ThreadRowSwipeAction?
         if !ctx.settlementSupported {
-            primary = ThreadRowSwipeAction(action: .archive, label: "Archive", systemImage: "archivebox",
-                                           destructive: false, accessibilityLabel: "Archive \(title)")
+            primary = ThreadRowSwipeAction(action: .archive, label: ctx.localized("Archive"), systemImage: "archivebox",
+                                           destructive: false, accessibilityLabel: ctx.localized("Archive \(title)"))
         } else if ctx.canUnsettle {
             primary = ctx.calls.contains(.unsettle) ? ThreadRowSwipeAction(
-                action: .unsettle, label: "Un-settle", systemImage: "arrow.uturn.backward", destructive: false,
-                accessibilityLabel: "Un-settle \(title)") : nil
+                action: .unsettle, label: ctx.localized("Un-settle"), systemImage: "arrow.uturn.backward", destructive: false,
+                accessibilityLabel: ctx.localized("Un-settle \(title)")) : nil
         } else {
             primary = ctx.calls.contains(.settle) ? ThreadRowSwipeAction(
-                action: .settle, label: "Settle", systemImage: "checkmark", destructive: false,
-                accessibilityLabel: "Settle \(title)") : nil
+                action: .settle, label: ctx.localized("Settle"), systemImage: "checkmark", destructive: false,
+                accessibilityLabel: ctx.localized("Settle \(title)")) : nil
         }
         return ThreadRowSwipe(primary: primary, snooze: ctx.snoozable ? snoozeEntries(ctx) : nil)
     }
@@ -223,31 +228,31 @@ public enum ThreadRowActionResolver {
         // RN renders a local row it cannot swipe with no menu at all (`:1434-1449`), and a triage row's menu
         // keeps only settle, snooze and their undo (`:1476-1479`).
         guard !swipe(ctx).isEmpty, ctx.triageOnly else { return [] }
-        return entries.filter { isTriage($0.action) || ($0.action == nil && $0.title == "Snooze") }
+        return entries.filter { isTriage($0.action) || $0.isSnoozeMenu }
     }
 
     /// Exact port of RN `layoutThreadRowMenu` (`thread-row-menu-layout.ts:1-42`): on iOS (`nested: true`),
     /// when a row has more than 5 actions, keep the direct actions (`Copy thread`, `New thread on branch`,
     /// `Copy thread ID`, `Settle`/`Un-settle`/`Wake thread`, `Snooze`, `Pin`/`Unpin`) at top level and fold
     /// secondary items (with multi-item `Arrange` nested as its own submenu) under `More >` (`ellipsis.circle`).
-    public static func layoutMenu(_ entries: [ThreadRowMenuEntry], nested: Bool = true) -> [ThreadRowMenuEntry] {
+    public static func layoutMenu(_ entries: [ThreadRowMenuEntry], nested: Bool = true, locale: Locale = GoatL10n.activeLocale) -> [ThreadRowMenuEntry] {
         guard nested, entries.count > 5 else { return entries }
         let direct = entries.filter(isDirectMenuEntry)
         let arrange = entries.filter(isArrangementMenuEntry)
         let secondary = entries.filter { !isDirectMenuEntry($0) && !isArrangementMenuEntry($0) }
         var more: [ThreadRowMenuEntry] = []
         if arrange.count > 1 {
-            more.append(ThreadRowMenuEntry("Arrange", nil, image: "arrow.up.arrow.down", children: arrange))
+            more.append(ThreadRowMenuEntry(GoatL10n.sourceText("Arrange", locale: locale), nil, image: "arrow.up.arrow.down", children: arrange))
         } else {
             more.append(contentsOf: arrange)
         }
         more.append(contentsOf: secondary)
         guard !more.isEmpty else { return direct }
-        return direct + [ThreadRowMenuEntry("More", nil, image: "ellipsis.circle", children: more)]
+        return direct + [ThreadRowMenuEntry(GoatL10n.sourceText("More", locale: locale), nil, image: "ellipsis.circle", children: more)]
     }
 
     private static func isDirectMenuEntry(_ entry: ThreadRowMenuEntry) -> Bool {
-        if entry.action == nil && entry.title == "Snooze" { return true }
+        if entry.isSnoozeMenu { return true }
         switch entry.action {
         case .copyThread?, .newThreadOnBranch?, .copyThreadID?,
              .settle?, .unsettle?, .unsnooze?, .pin?, .unpin?:
@@ -268,24 +273,24 @@ public enum ThreadRowActionResolver {
 
     private static func fullMenu(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
         // RN leads every row's menu with Copy thread, remote rows included (`thread-list-v2-items.tsx:1373-1374`).
-        let copyThread = ThreadRowMenuEntry("Copy thread", .copyThread, image: "doc.on.doc")
-        let copyID = ThreadRowMenuEntry("Copy thread ID", .copyThreadID, image: "doc.on.doc")
+        let copyThread = ThreadRowMenuEntry(ctx.localized("Copy thread"), .copyThread, image: "doc.on.doc")
+        let copyID = ThreadRowMenuEntry(ctx.localized("Copy thread ID"), .copyThreadID, image: "doc.on.doc")
         if ctx.life.isRemote { return [copyThread] + remoteMenu(ctx) + forkEntries(ctx) + [copyID] + remoteRemoval(ctx) }
         var entries: [ThreadRowMenuEntry] = [copyThread]
-        if ctx.canStopChild { entries.append(ThreadRowMenuEntry("Stop", .stop, image: "stop.fill", destructive: true)) }
+        if ctx.canStopChild { entries.append(ThreadRowMenuEntry(ctx.localized("Stop"), .stop, image: "stop.fill", destructive: true)) }
         if ctx.life.branch != nil && ctx.canStartThreadOnBranch {
             entries.append(ThreadRowMenuEntry(ThreadOrganizeCopy.newThreadOnBranch(ctx.locale), .newThreadOnBranch, image: "square.and.pencil"))
         }
         entries += forkEntries(ctx)
         entries.append(copyID)
-        let archive = ThreadRowMenuEntry("Archive", .archive, image: "archivebox")
+        let archive = ThreadRowMenuEntry(ctx.localized("Archive"), .archive, image: "archivebox")
         let delete = ctx.calls.contains(.delete)
-            ? [ThreadRowMenuEntry("Delete", .delete, image: "trash", destructive: true)] : []
+            ? [ThreadRowMenuEntry(ctx.localized("Delete"), .delete, image: "trash", destructive: true)] : []
         let titles = titleEntries(ctx) + parentEntries(ctx) + groupEntries(ctx)
         let autoSettle = autoSettleEntries(ctx)
         if ctx.row.snoozed {
             let wake = ctx.calls.contains(.unsnooze)
-                ? [ThreadRowMenuEntry("Wake thread", .unsnooze, image: "clock")] : []
+                ? [ThreadRowMenuEntry(ctx.localized("Wake thread"), .unsnooze, image: "clock")] : []
             return entries + wake + titles + autoSettle + [archive] + delete
         }
         if !ctx.settlementSupported {
@@ -293,12 +298,12 @@ public enum ThreadRowActionResolver {
         }
         if ctx.canUnsettle {
             let unsettle = ctx.calls.contains(.unsettle)
-                ? [ThreadRowMenuEntry("Un-settle", .unsettle, image: "arrow.uturn.backward")] : []
+                ? [ThreadRowMenuEntry(ctx.localized("Un-settle"), .unsettle, image: "arrow.uturn.backward")] : []
             return entries + unsettle + arrangement(ctx, includeMoves: false) + titles + autoSettle + [archive] + delete
         }
-        let settle = ctx.calls.contains(.settle) ? [ThreadRowMenuEntry("Settle", .settle, image: "checkmark")] : []
+        let settle = ctx.calls.contains(.settle) ? [ThreadRowMenuEntry(ctx.localized("Settle"), .settle, image: "checkmark")] : []
         let snooze = ctx.snoozable
-            ? [ThreadRowMenuEntry("Snooze", nil, image: "clock", children: snoozeEntries(ctx))] : []
+            ? [ThreadRowMenuEntry(ctx.localized("Snooze"), nil, image: "clock", children: snoozeEntries(ctx))] : []
         return entries + settle + snooze + arrangement(ctx, includeMoves: true) + titles + autoSettle + [archive] + delete
     }
 
@@ -313,7 +318,7 @@ public enum ThreadRowActionResolver {
     }
 
     static func snoozeEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
-        ThreadRowMenuEntry.snoozeChoices(ctx.presets) + [ThreadRowMenuEntry("Custom…", .customSnooze)]
+        ThreadRowMenuEntry.snoozeChoices(ctx.presets) + [ThreadRowMenuEntry(ctx.localized("Custom…"), .customSnooze)]
     }
 
     private static func arrangement(_ ctx: ThreadRowActionContext, includeMoves: Bool) -> [ThreadRowMenuEntry] {
@@ -326,15 +331,15 @@ public enum ThreadRowActionResolver {
                 entries.append(ThreadRowMenuEntry(ThreadOrganizeCopy.arrange(ctx.locale), .arrange, image: "line.3.horizontal"))
             }
             if includeMoves {
-                entries.append(ThreadRowMenuEntry("Move up", .moveUp, image: "arrow.up", disabled: !ctx.row.canMoveUp))
-                entries.append(ThreadRowMenuEntry("Move down", .moveDown, image: "arrow.down",
+                entries.append(ThreadRowMenuEntry(ctx.localized("Move up"), .moveUp, image: "arrow.up", disabled: !ctx.row.canMoveUp))
+                entries.append(ThreadRowMenuEntry(ctx.localized("Move down"), .moveDown, image: "arrow.down",
                                                   disabled: !ctx.row.canMoveDown))
             }
         }
         if ctx.capabilities.contains(.pinning) {
             entries.append(ctx.thread.isPinned
-                ? ThreadRowMenuEntry("Unpin", .unpin, image: "pin.slash")
-                : ThreadRowMenuEntry("Pin", .pin, image: "pin"))
+                ? ThreadRowMenuEntry(ctx.localized("Unpin"), .unpin, image: "pin.slash")
+                : ThreadRowMenuEntry(ctx.localized("Pin"), .pin, image: "pin"))
         }
         return entries
     }
@@ -342,16 +347,16 @@ public enum ThreadRowActionResolver {
     private static func titleEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
         var entries: [ThreadRowMenuEntry] = []
         if ctx.calls.contains(.rename) {
-            entries.append(ThreadRowMenuEntry("Rename", .rename, image: "square.and.pencil"))
+            entries.append(ThreadRowMenuEntry(ctx.localized("Rename"), .rename, image: "square.and.pencil"))
         }
         if ctx.capabilities.contains(.titleRegeneration) && ctx.calls.contains(.regenerateTitle) {
-            entries.append(ThreadRowMenuEntry("Regenerate title", .regenerateTitle, image: "arrow.clockwise"))
+            entries.append(ThreadRowMenuEntry(ctx.localized("Regenerate title"), .regenerateTitle, image: "arrow.clockwise"))
         }
         if ctx.life.canMarkUnread && ctx.calls.contains(.markUnread) {
-            entries.append(ThreadRowMenuEntry("Mark unread", .markUnread, image: "envelope.badge"))
+            entries.append(ThreadRowMenuEntry(ctx.localized("Mark unread"), .markUnread, image: "envelope.badge"))
         }
         if ctx.life.canTurnIntoProject && ctx.calls.contains(.turnIntoProject) {
-            entries.append(ThreadRowMenuEntry("Turn into project", .turnIntoProject, image: "folder.badge.plus",
+            entries.append(ThreadRowMenuEntry(ctx.localized("Turn into project"), .turnIntoProject, image: "folder.badge.plus",
                                               disabled: ctx.life.turnIntoProjectBlocked))
         }
         return entries
@@ -386,46 +391,46 @@ public enum ThreadRowActionResolver {
     private static func autoSettleEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
         guard ctx.capabilities.contains(.autoSettleOptOut) && ctx.calls.contains(.autoSettle) else { return [] }
         let enabled = !ctx.life.autoSettleDisabled
-        return [ThreadRowMenuEntry("Auto-settle behavior", nil, image: "timer", children: [
-            ThreadRowMenuEntry("Follow settings", .autoSettle(enabled: true), checked: enabled),
-            ThreadRowMenuEntry("Never", .autoSettle(enabled: false), checked: !enabled),
+        return [ThreadRowMenuEntry(ctx.localized("Auto-settle behavior"), nil, image: "timer", children: [
+            ThreadRowMenuEntry(ctx.localized("Follow settings"), .autoSettle(enabled: true), checked: enabled),
+            ThreadRowMenuEntry(ctx.localized("Never"), .autoSettle(enabled: false), checked: !enabled),
         ])]
     }
 
     private static func remoteMenu(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
         var entries: [ThreadRowMenuEntry] = []
         if ctx.canStopRemote {
-            entries.append(ThreadRowMenuEntry("Stop", .stop, image: "stop.fill", destructive: true))
+            entries.append(ThreadRowMenuEntry(ctx.localized("Stop"), .stop, image: "stop.fill", destructive: true))
         }
         if ctx.canMarkRemoteRead {
-            entries.append(ThreadRowMenuEntry("Mark as read", .markRead, image: "envelope.open"))
+            entries.append(ThreadRowMenuEntry(ctx.localized("Mark as read"), .markRead, image: "envelope.open"))
         }
         guard ctx.life.canOperate && ctx.capabilities.contains(.remoteThreadCommands) else { return entries }
         entries.append(ctx.thread.isPinned
-            ? ThreadRowMenuEntry("Unpin", .unpin, image: "pin.slash")
-            : ThreadRowMenuEntry("Pin", .pin, image: "pin"))
+            ? ThreadRowMenuEntry(ctx.localized("Unpin"), .unpin, image: "pin.slash")
+            : ThreadRowMenuEntry(ctx.localized("Pin"), .pin, image: "pin"))
         if ctx.canUnsettle {
             if ctx.calls.contains(.unsettle) {
-                entries.append(ThreadRowMenuEntry("Un-settle", .unsettle, image: "arrow.uturn.backward"))
+                entries.append(ThreadRowMenuEntry(ctx.localized("Un-settle"), .unsettle, image: "arrow.uturn.backward"))
             }
         } else if ctx.calls.contains(.settle) {
-            entries.append(ThreadRowMenuEntry("Settle", .settle, image: "checkmark"))
+            entries.append(ThreadRowMenuEntry(ctx.localized("Settle"), .settle, image: "checkmark"))
         }
         if ctx.row.snoozed {
             if ctx.calls.contains(.unsnooze) {
-                entries.append(ThreadRowMenuEntry("Wake thread", .unsnooze, image: "clock"))
+                entries.append(ThreadRowMenuEntry(ctx.localized("Wake thread"), .unsnooze, image: "clock"))
             }
         } else if ctx.snoozable {
-            entries.append(ThreadRowMenuEntry("Snooze", nil, image: "clock", children: snoozeEntries(ctx)))
+            entries.append(ThreadRowMenuEntry(ctx.localized("Snooze"), nil, image: "clock", children: snoozeEntries(ctx)))
         }
         if ctx.calls.contains(.rename) {
-            entries.append(ThreadRowMenuEntry("Rename", .rename, image: "square.and.pencil"))
+            entries.append(ThreadRowMenuEntry(ctx.localized("Rename"), .rename, image: "square.and.pencil"))
         }
         if ctx.capabilities.contains(.titleRegeneration) && ctx.calls.contains(.regenerateTitle) {
-            entries.append(ThreadRowMenuEntry("Regenerate title", .regenerateTitle, image: "arrow.clockwise"))
+            entries.append(ThreadRowMenuEntry(ctx.localized("Regenerate title"), .regenerateTitle, image: "arrow.clockwise"))
         }
         if ctx.life.canMarkUnread && ctx.calls.contains(.markUnread) {
-            entries.append(ThreadRowMenuEntry("Mark unread", .markUnread, image: "envelope.badge"))
+            entries.append(ThreadRowMenuEntry(ctx.localized("Mark unread"), .markUnread, image: "envelope.badge"))
         }
         return entries + parentEntries(ctx) + groupEntries(ctx) + autoSettleEntries(ctx)
     }
@@ -433,8 +438,8 @@ public enum ThreadRowActionResolver {
     /// Web keeps Archive and Delete on another machine's rows (`threadMenu.ts:72-76`), under their own host capability.
     private static func remoteRemoval(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
         guard ctx.life.canOperate && ctx.capabilities.contains(.remoteDeleteArchive) else { return [] }
-        let archive = ThreadRowMenuEntry("Archive", .archive, image: "archivebox")
+        let archive = ThreadRowMenuEntry(ctx.localized("Archive"), .archive, image: "archivebox")
         return ctx.calls.contains(.delete)
-            ? [archive, ThreadRowMenuEntry("Delete", .delete, image: "trash", destructive: true)] : [archive]
+            ? [archive, ThreadRowMenuEntry(ctx.localized("Delete"), .delete, image: "trash", destructive: true)] : [archive]
     }
 }

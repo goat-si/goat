@@ -9,9 +9,12 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use goat2_contracts::{HostSettings, MCP_OAUTH_GATEWAY_PREFIX, McpServerConfig};
+use goat2_contracts::{
+    HostSettings, MCP_OAUTH_GATEWAY_PREFIX, McpHttpAuthMode, McpServerConfig, SessionScope,
+};
 use goat2_engine_api::ExternalMcpTransport;
 use goat2_host_gateway::mcp_servers::{McpServerStore, ResolvedExternalMcpBundle};
+use goat2_host_ports::connectors::google_ai_transfer::workspace_connectors_of_config;
 use goat2_host_secrets::ReferenceReader;
 use goat2_host_secrets::approval_values::ApprovalValues;
 
@@ -65,8 +68,13 @@ impl McpOAuthBroker {
                         });
                     let is_managed_connector = connectors.as_ref().is_some_and(|svc| {
                         svc.registry.get(name).is_some() || svc.registry.is_corrupt(name)
-                    }) || goat2_host_ports::connectors::catalog::find_catalog_entry(name).is_some();
-                    (has_oauth || is_managed_connector).then(|| name.clone())
+                    }) || goat2_host_ports::connectors::catalog::reserves_server_name(name);
+                    // The gateway refuses Google's servers under any other name.
+                    let is_google = goat2_contracts::google_connector_of_url(url).is_some();
+                    // A server with its own Authorization header does not use its sign-in.
+                    let has_oauth =
+                        has_oauth && cfg.http_auth_mode() == Some(McpHttpAuthMode::OAuth);
+                    (has_oauth || is_managed_connector || is_google).then(|| name.clone())
                 }
                 McpServerConfig::Stdio { .. } => None,
             })
@@ -101,8 +109,13 @@ impl McpOAuthBroker {
         bundle.servers.retain_mut(|server| {
             // Universal host scope enforcement: any server excluded by BotTools or BotConnectorBindings
             // is omitted from the session mount regardless of transport.
-            if !self.scope_allows(session.thread_id, &server.name) {
+            let Some(limits) = self.limits_for(session.thread_id, &server.name) else {
                 tracing::debug!(server = %server.name, "external MCP server outside this thread's scope");
+                return false;
+            };
+            if !gateway.contains(&server.name)
+                && unchecked_workspace_server(settings, connectors_svc.as_deref(), &server.name)
+            {
                 return false;
             }
             if !gateway.contains(&server.name) {
@@ -110,8 +123,7 @@ impl McpOAuthBroker {
                 // or when ConnectorService failed to open under a scoped bot) that cannot be
                 // mediated through `/mcp/gateway/<server>` MUST be omitted fail-closed.
                 let is_catalog =
-                    goat2_host_ports::connectors::catalog::find_catalog_entry(&server.name)
-                        .is_some();
+                    goat2_host_ports::connectors::catalog::reserves_server_name(&server.name);
                 let managed_or_corrupt = match &connectors_svc {
                     Some(svc) => {
                         svc.registry.get(&server.name).is_some()
@@ -122,13 +134,24 @@ impl McpOAuthBroker {
                     None => {
                         self.connectors_init_failed()
                             || is_catalog
-                            || self.bot_bindings_for(session.thread_id).is_some()
+                            || limits.bindings.is_some()
                     }
                 };
                 if managed_or_corrupt {
                     tracing::debug!(
                         server = %server.name,
                         "omitting unmediated managed or corrupt-registry connector from direct engine mount"
+                    );
+                    return false;
+                }
+                // GOAT does not see what an engine calls on a server it reaches directly, so a limit there cannot be
+                // kept: the server is left out.
+                if !SessionScope::on_server(limits.bindings.as_ref(), &server.name, None, false)
+                    .is_all()
+                {
+                    tracing::warn!(
+                        server = %server.name,
+                        "external MCP server left out: the bot's limits cannot be enforced on a direct connection"
                     );
                     return false;
                 }
@@ -150,7 +173,14 @@ impl McpOAuthBroker {
                 tracing::warn!(server = %server.name, "no host MCP endpoint for the OAuth gateway; leaving the server out");
                 return false;
             };
-            let token = self.mint_gateway_token(session.thread_id, &server.name, url, headers);
+            let short_lists = !goat2_host_gateway::mcp_servers::lazy::defers_mcp_tools(driver_kind);
+            let token = self.mint_session_token(
+                session.thread_id,
+                &server.name,
+                url,
+                headers,
+                short_lists,
+            );
             if let Some(guard) = approval_values.register(&token) {
                 guards.push(guard);
             }
@@ -163,6 +193,28 @@ impl McpOAuthBroker {
         bundle.approval_guards.extend(guards);
         bundle
     }
+}
+
+/// A Google Workspace server the gateway does not carry. Its answers would reach the model without
+/// the AI-transfer check, so it is left out of the session.
+fn unchecked_workspace_server(
+    settings: &HostSettings,
+    connectors: Option<&goat2_host_ports::connectors::ConnectorService>,
+    name: &str,
+) -> bool {
+    let preset = connectors
+        .and_then(|svc| svc.registry.get(name))
+        .and_then(|record| record.catalog_preset_id);
+    let found = settings.mcp_servers.get(name).is_some_and(|config| {
+        !workspace_connectors_of_config(name, preset.as_deref(), config).is_empty()
+    });
+    if found {
+        tracing::warn!(
+            server = %name,
+            "leaving out a Google Workspace server GOAT cannot check; add it as a connector instead"
+        );
+    }
+    found
 }
 
 /// The host's single entry for a session's external MCP servers: through the broker when it is
@@ -197,9 +249,11 @@ pub async fn resolve_session(
                 .resolve_for_driver_kind(driver_kind, settings, secret_reader, approval_values)
                 .await;
             bundle.servers.retain(|server| {
+                if unchecked_workspace_server(settings, connectors, &server.name) {
+                    return false;
+                }
                 let is_catalog =
-                    goat2_host_ports::connectors::catalog::find_catalog_entry(&server.name)
-                        .is_some();
+                    goat2_host_ports::connectors::catalog::reserves_server_name(&server.name);
                 match connectors {
                     Some(svc) => {
                         !is_catalog

@@ -10,6 +10,7 @@ import type { EngineConfig } from "./EngineConfig.ts";
 import type { EngineRef } from "./EngineRef.ts";
 import type { Epoch } from "./Epoch.ts";
 import type { ExecutionFence } from "./ExecutionFence.ts";
+import type { ExternalJobId } from "./ExternalJobId.ts";
 import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ForkedFrom } from "./ForkedFrom.ts";
 import type { HandoffPending } from "./HandoffPending.ts";
@@ -19,6 +20,7 @@ import type { LatestRunOutcome } from "./LatestRunOutcome.ts";
 import type { LaunchLineage } from "./LaunchLineage.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { NeedsYou } from "./NeedsYou.ts";
+import type { OriginClient } from "./OriginClient.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
 import type { ProviderGoal } from "./ProviderGoal.ts";
@@ -388,4 +390,15 @@ botApiOrigin?: BotApiOriginStamp,
  * ([crate::CacheKeepWarmStatus]). Projected by `serve_card`; omitted when None and stripped by
  * the store.
  */
-cacheKeepWarm?: CacheKeepWarmStatus, };
+cacheKeepWarm?: CacheKeepWarmStatus,
+/**
+ * The outside MCP client that started this thread ([crate::OriginClient]). Display only, durable, written by
+ * the host with `thread.changed`. Absent for every other thread and on a card from an older host.
+ */
+originClient?: OriginClient,
+/**
+ * The external job ([crate::ExternalJob]) this thread belongs to, always a job of the host that serves this
+ * card, also when `machine` names another machine. A client that knows `host_status.externalJobs` lists the
+ * thread under its job. Absent when it has none; the job may be gone, and then the thread stands alone.
+ */
+externalJobId?: ExternalJobId, };

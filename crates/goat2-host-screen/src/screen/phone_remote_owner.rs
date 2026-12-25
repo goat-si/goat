@@ -216,6 +216,15 @@ pub async fn serve_remote_phone_call(
         deadline: tokio::time::Instant::now() + timeout,
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
+    };
+    // A log and a setting that is only read are data of the phone, although they need control.
+    let returns_data = match method {
+        RemotePhoneMethod::Syslog => true,
+        RemotePhoneMethod::Dnd | RemotePhoneMethod::Voiceover => {
+            request.args.get("enabled").is_none_or(Value::is_null)
+        }
+        _ => !method.is_input(),
     };
     let args = Value::Object(request.args);
     let result = engine.call(ctx, cell_method(method), args).await;
@@ -236,7 +245,7 @@ pub async fn serve_remote_phone_call(
     strip_foreign_leases(&mut reply.value, &own_lease_owner);
     if let Some(ticket) = ticket.as_ref()
         && let Err(denied) = ticket.check()
-        && !method.is_input()
+        && returns_data
     {
         return live_refusal(denied.reason(), RemotePhoneEffect::NotSent);
     }
@@ -262,6 +271,8 @@ fn needs_own_lease(method: RemotePhoneMethod) -> bool {
             | RemotePhoneMethod::PressKey
             | RemotePhoneMethod::OpenApp
             | RemotePhoneMethod::Batch
+            | RemotePhoneMethod::Dnd
+            | RemotePhoneMethod::Voiceover
     )
 }
 
@@ -370,4 +381,23 @@ fn image_from_wire(image: RemotePhoneImage) -> Option<AppImage> {
         bytes,
     };
     image.well_formed().then_some(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_assert_keeps_the_condition_it_names_across_machines() {
+        for condition in ["text", "gone", "label", "foreground_bundle"] {
+            let error = PhoneError::new("assertion_failed", "Not shown.", Effect::NotSent)
+                .with_detail(SafeRefusalCode::parse_or_unknown(condition));
+            let local = error.detail().map(|d| d.as_str().to_owned());
+            assert_eq!(local.as_deref(), Some(condition));
+            let far = outcome_reply(error_to_wire(&error)).unwrap_err();
+            assert_eq!(far.code(), "assertion_failed");
+            assert_eq!(far.detail().map(|d| d.as_str().to_owned()), local);
+            assert!(far.nothing_sent());
+        }
+    }
 }

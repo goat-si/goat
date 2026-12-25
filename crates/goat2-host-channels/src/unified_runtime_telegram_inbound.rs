@@ -12,9 +12,9 @@ use crate::telegram::{
 };
 
 use super::{
-    RuntimeDeps, UnifiedChannelInboundSink, UnifiedInboundMessage, allow_telegram_notice_cooldown,
-    answer_telegram_callback_best_effort, now_ms, resolve_telegram_attachments,
-    send_telegram_managed_bot_prompt, unified_telegram_turns,
+    AcceptedInbound, RuntimeDeps, UnifiedChannelInboundSink, UnifiedInboundMessage,
+    allow_telegram_notice_cooldown, answer_telegram_callback_best_effort, now_ms,
+    resolve_telegram_attachments, send_telegram_managed_bot_prompt, unified_telegram_turns,
 };
 
 pub(super) async fn process_telegram_inbound(
@@ -30,6 +30,7 @@ pub(super) async fn process_telegram_inbound(
         chat_id,
         sender_id,
         update_id,
+        album_update_ids,
         callback_query_id,
         normalized_thread_id,
         is_direct_message,
@@ -39,12 +40,19 @@ pub(super) async fn process_telegram_inbound(
         event.chat_id.clone(),
         event.user_id.clone(),
         event.update_id,
+        event.album_update_ids.clone(),
         event.callback_query_id.clone(),
         normalize_message_thread_id(event.message_thread_id),
         event.is_direct_message,
     );
+    // An album is named by exactly the parts it has: the host takes a repeated name for the same message.
     let msg_key = update_id
-        .map(|u| u.to_string())
+        .map(|first| {
+            let later = album_update_ids.iter();
+            later.fold(first.to_string(), |key, part| {
+                format!("{key}+{}", part - first)
+            })
+        })
         .or_else(|| callback_query_id.clone())
         .unwrap_or_else(|| event.message_id.clone());
     let chat_title = event.chat_title.clone();
@@ -142,20 +150,10 @@ pub(super) async fn process_telegram_inbound(
                 attachments: Vec::new(),
                 auth_header_value: None,
             };
-            let (tid, routed_locally) = match deps.route(&msg).await? {
-                Some(tid) => (tid, false),
-                None => {
-                    msg.attachments = attachments;
-                    if !acc.byob_attachments.is_empty() {
-                        msg.text = crate::channel_tools::with_identity(&text, identity);
-                    }
-                    (sink.deliver_inbound(msg).await?, true)
+            let on_accepted = |accepted: AcceptedInbound<'_>| {
+                if !deps.live.wanted(accepted) {
+                    return;
                 }
-            };
-            if tid.as_str() != mapped.thread_id {
-                return Err("Telegram conversation changed during delivery".into());
-            }
-            if routed_locally {
                 unified_telegram_turns::follow_telegram_turn(
                     deps,
                     sink,
@@ -164,12 +162,25 @@ pub(super) async fn process_telegram_inbound(
                         chat: &chat_id,
                         topic: acc.normalized_message_thread_id,
                         sender: &sender_id,
-                        thread: &tid,
+                        thread: accepted.thread,
                         text: &acc.text,
                         private_and_linked: is_direct_message && acc.linked,
                         since_ms: now,
                     },
                 );
+            };
+            let tid = match deps.route(&msg).await? {
+                Some(tid) => tid,
+                None => {
+                    msg.attachments = attachments;
+                    if !acc.byob_attachments.is_empty() {
+                        msg.text = crate::channel_tools::with_identity(&text, identity);
+                    }
+                    sink.deliver_inbound(msg, &on_accepted).await?
+                }
+            };
+            if tid.as_str() != mapped.thread_id {
+                return Err("Telegram conversation changed during delivery".into());
             }
             if callback_query_id.is_none() {
                 let app_event = AppEventEnvelope {
@@ -268,6 +279,7 @@ pub(super) async fn process_telegram_inbound(
                 &TelegramDedupKeys {
                     connection_id: cid.clone(),
                     update_id,
+                    album_update_ids,
                     callback_query_id,
                 },
                 now,
@@ -295,6 +307,7 @@ pub(super) async fn process_telegram_inbound(
                 &TelegramDedupKeys {
                     connection_id: cid.clone(),
                     update_id,
+                    album_update_ids,
                     callback_query_id,
                 },
                 now,
@@ -321,6 +334,7 @@ pub(super) async fn process_telegram_inbound(
                 &TelegramDedupKeys {
                     connection_id: cid.clone(),
                     update_id,
+                    album_update_ids,
                     callback_query_id,
                 },
                 now,

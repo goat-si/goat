@@ -206,7 +206,10 @@ pub fn parse_bot_profile_value(
 }
 
 /// Converts a live `BotProfileRecord` into a compact `CachedHotShellBot` for persistence.
-pub(crate) fn profile_to_cached(profile: &BotProfileRecord) -> CachedHotShellBot {
+pub(crate) fn profile_to_cached(
+    profile: &BotProfileRecord,
+    last_activity_at_ms: Option<i64>,
+) -> CachedHotShellBot {
     CachedHotShellBot {
         bot_id: profile.bot_id.clone(),
         environment_id: profile.environment_id.clone(),
@@ -215,6 +218,7 @@ pub(crate) fn profile_to_cached(profile: &BotProfileRecord) -> CachedHotShellBot
         is_main: profile.is_main,
         session_thread_id: profile.session_thread_id.clone(),
         face: profile.face.clone(),
+        last_activity_at_ms,
     }
 }
 
@@ -243,6 +247,12 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    // A queued chat is about to work, unless its workspace could not be made (botStateOf in the web client).
+    let preparation_failed = obj
+        .get("workspace")
+        .and_then(|workspace| workspace.get("preparation"))
+        .and_then(Value::as_str)
+        == Some("failed");
     let has_active_run =
         non_empty_str(obj.get("activeRunId").or_else(|| obj.get("active_run_id"))).is_some();
     let is_running = has_active_run
@@ -252,7 +262,8 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
             .and_then(Value::as_bool)
             .unwrap_or(false)
         || status == "running"
-        || status == "working";
+        || status == "working"
+        || (status == "queued" && !preparation_failed);
 
     let needs_you_obj = obj
         .get("needsYou")
@@ -279,12 +290,21 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
+    let open_asks = obj.get("openAsks").and_then(Value::as_i64).unwrap_or(0);
+    let unread = obj.get("unread").and_then(Value::as_bool).unwrap_or(false);
+    let unread_count = i32::try_from(open_asks.max(i64::from(unread))).unwrap_or(i32::MAX);
     let active_run_started_at_ms = parse_started_at_ms(obj);
     let latest_answer = non_empty_str(
         obj.get("latestAnswerExcerpt")
             .or_else(|| obj.get("lastMessagePreview")),
     )
     .filter(|text| !is_no_reply_suppressed(text));
+    let time = |millis: &str, text: &str| {
+        obj.get(millis)
+            .and_then(Value::as_i64)
+            .or_else(|| parse_time_ms(obj.get(text)))
+    };
+    let created_at_ms = time("createdAtMs", "createdAt");
 
     Some(ThreadCardSummary {
         thread_id,
@@ -293,9 +313,23 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
         is_running,
         needs_attention,
         is_usage_limit,
+        unread_count,
         active_run_started_at_ms,
         latest_answer,
+        // updatedAt also moves with a rename or a new model. It only stands in on cards from before both other times:
+        // a card with a creation time and no activity was never used.
+        last_activity_at_ms: time("lastActivityAtMs", "lastActivityAt")
+            .or_else(|| parse_time_ms(obj.get("updatedAt")).filter(|_| created_at_ms.is_none())),
+        created_at_ms,
     })
+}
+
+fn parse_time_ms(value: Option<&Value>) -> Option<i64> {
+    let (secs, nanos) = parse_rfc3339_utc(value?.as_str()?.trim())?;
+    Some(
+        secs.saturating_mul(1_000)
+            .saturating_add(i64::from(nanos / 1_000_000)),
+    )
 }
 
 fn parse_started_at_ms(obj: &Map<String, Value>) -> Option<i64> {
@@ -303,13 +337,8 @@ fn parse_started_at_ms(obj: &Map<String, Value>) -> Option<i64> {
         .get("activeRunStartedAt")
         .or_else(|| obj.get("active_run_started_at"))
     {
-        if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty())
-            && let Some((secs, nanos)) = parse_rfc3339_utc(s)
-        {
-            return Some(
-                secs.saturating_mul(1_000)
-                    .saturating_add(i64::from(nanos / 1_000_000)),
-            );
+        if let Some(ms) = parse_time_ms(Some(val)) {
+            return Some(ms);
         }
         if let Some(ms) = val.get("epochMillis").and_then(Value::as_i64) {
             return Some(ms);

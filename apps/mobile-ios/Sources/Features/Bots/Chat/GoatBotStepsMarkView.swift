@@ -38,8 +38,8 @@ struct GoatBotStepsMarkView: View {
             if expandable {
                 Button {
                     onWillToggleDisclosure?()
-                    // Perform the disclosure layout change in a single non-animated pass inside LazyVStack
-                    // so collapsing tall step stretches never triggers iOS 18/26 blank-viewport culling.
+                    // Perform the disclosure layout change in a single non-animated pass, so
+                    // the keeper sees one change of height and not one for each frame.
                     var transaction = Transaction()
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
@@ -149,14 +149,13 @@ struct GoatBotCollapsibleBubbleContainer<Content: View>: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.goatBotHeadlessRender) private var headless
-    let rowID: String
+    @Binding var isExpanded: Bool
     let text: String
     let isStreaming: Bool
     let surfaceFill: Color
     /// Told before the reply opens (true) or folds.
     var onWillToggleDisclosure: ((Bool) -> Void)? = nil
     @ViewBuilder let content: () -> Content
-    @State private var expandedRowID: String?
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -165,8 +164,6 @@ struct GoatBotCollapsibleBubbleContainer<Content: View>: View {
     private var collapsible: Bool {
         !headless && GoatBotBubbleCollapseRules.shouldCollapse(text: text, isStreaming: isStreaming)
     }
-
-    private var isExpanded: Bool { expandedRowID == rowID }
 
     var body: some View {
         let collapsed = collapsible && !isExpanded
@@ -191,7 +188,7 @@ struct GoatBotCollapsibleBubbleContainer<Content: View>: View {
                     var transaction = Transaction()
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
-                        expandedRowID = isExpanded ? nil : rowID
+                        isExpanded.toggle()
                     }
                 } label: {
                     Text(isExpanded

@@ -85,7 +85,7 @@ internal fun ThreadPendingRequestSlot(
                 ThreadPendingRequestPager(
                     index = feed.approvalIndex,
                     count = feed.approvalCount,
-                    label = "Pending approvals",
+                    label = stringResource(R.string.b33_pending_approvals),
                     onPrev = { controller.selectApproval(-1) },
                     onNext = { controller.selectApproval(1) },
                 )
@@ -106,7 +106,7 @@ internal fun ThreadPendingRequestSlot(
                 ThreadPendingRequestPager(
                     index = feed.questionIndex,
                     count = feed.questionCount,
-                    label = "Pending questions",
+                    label = stringResource(R.string.b33_pending_questions),
                     onPrev = { controller.selectQuestion(-1) },
                     onNext = { controller.selectQuestion(1) },
                 )
@@ -161,11 +161,12 @@ internal fun ThreadPendingRequestSlot(
                 ThreadPendingRequestPager(
                     index = feed.secretIndex,
                     count = feed.secretCount,
-                    label = "Pending secrets",
+                    label = stringResource(R.string.b33_pending_secrets),
                     onPrev = { controller.selectSecret(-1) },
                     onNext = { controller.selectSecret(1) },
                 )
-                ThreadSecretRequestCard(
+                val summary = secret.inboxItem?.takeUnless { secret.isNamed }
+                if (summary != null) ThreadRequestSummaryCard(summary) { controller.listedRequests.retry(summary) } else ThreadSecretRequestCard(
                     request = secret,
                     canOperateThread = feed.canOperateThread,
                     responding = feed.respondingRequestId == secret.requestId,
@@ -185,11 +186,12 @@ internal fun ThreadPendingRequestSlot(
                 ThreadPendingRequestPager(
                     index = feed.handoffIndex,
                     count = feed.handoffCount,
-                    label = "Pending handoffs",
+                    label = stringResource(R.string.b33_pending_handoffs),
                     onPrev = { controller.selectHandoff(-1) },
                     onNext = { controller.selectHandoff(1) },
                 )
-                ThreadHumanHandoffCard(
+                val summary = handoff.inboxItem?.takeUnless { handoff.isNamed }
+                if (summary != null) ThreadRequestSummaryCard(summary) { controller.listedRequests.retry(summary) } else ThreadHumanHandoffCard(
                     request = handoff,
                     canOperateThread = feed.canOperateThread,
                     isOffline = feed.isOffline,

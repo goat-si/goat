@@ -289,6 +289,10 @@ class CutoverGatedGoatCoreClient private constructor(
         override suspend fun removeEnvironment(environmentId: String) = pairingAction { it.removeEnvironment(environmentId) }
         override suspend fun runPenPairing(request: PenPairingRequest, onView: (PenPairingView) -> Unit) =
             resolver()?.pairingHost?.runPenPairing(request, onView) ?: PenPairingOutcome.Failed(gateReason().ifBlank { PairingHost.NOT_ATTACHED })
+        override suspend fun runPenPairing(
+            request: PenPairingRequest, scanned: Boolean, confirmNewKeys: suspend (machine: String) -> Boolean, onView: (PenPairingView) -> Unit,
+        ) = resolver()?.pairingHost?.runPenPairing(request, scanned, confirmNewKeys, onView)
+            ?: PenPairingOutcome.Failed(gateReason().ifBlank { PairingHost.NOT_ATTACHED })
         override suspend fun awaitPenIdentity() = resolver()?.pairingHost?.awaitPenIdentity() ?: PenIdentityOutcome.PENDING
         override suspend fun cancelPenPairing(discardPending: Boolean) { resolver()?.pairingHost?.cancelPenPairing(discardPending) }
         override suspend fun discardPendingPen(nodeId: String?) { resolver()?.pairingHost?.discardPendingPen(nodeId) }

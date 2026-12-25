@@ -1,0 +1,15 @@
+{
+  "providers.policy.autoSwitch": "Mudar para a próxima conta ao atingir o limite",
+  "providers.policy.autoSwitchTerms": "Ao atingir um limite, as tarefas iniciadas por agentes usam a próxima conta disponível. Suas conversas também continuam nela se “Conversas já em andamento” estiver definido para movê-las. Ativado por padrão. Os termos de um provedor podem não permitir usar várias contas para passar dos limites. Confira e desative esta opção se não permitirem.",
+  "providers.policy.excludeApiKeys": "Excluir contas com chave de API",
+  "providers.policy.excludeApiKeysNote": "O GOAT nunca muda para uma conta cobrada por uso.",
+  "providers.policy.extraCredits": "Permitir créditos extras do Codex",
+  "providers.policy.extraCreditsNote": "Se desativado, o GOAT não escolhe uma conta que passou do limite do plano. Uma conversa que já usa essa conta ainda pode gastar créditos.",
+  "providers.policy.movePrompt": "Mover as conversas para a nova conta?\nEm andamento ou paradas por um limite: {count}. Elas continuam de onde pararam.",
+  "providers.policy.running": "Conversas já em andamento",
+  "providers.policy.runningAsk": "Perguntar",
+  "providers.policy.runningKeep": "Continuar na conta atual",
+  "providers.policy.runningNote": "Para conversas em andamento ou paradas por um limite, quando você muda a conta padrão ou a conta delas atinge o limite. Por padrão, elas são movidas e continuam nela.",
+  "providers.policy.runningRestart": "Mudar para a nova conta",
+  "providers.policy.title": "Regras das contas"
+}

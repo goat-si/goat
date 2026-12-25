@@ -1,4 +1,5 @@
-import type { ScheduledTaskSchedule } from "@goat2/contracts-rs";
+import "../../i18n/groups/settingsRoutines.ts";
+import type { GateScriptTest, ScheduledTaskSchedule } from "@goat2/contracts-rs";
 import { t, type WebLocale } from "../../i18n/index.ts";
 import type {
   WebhookCapturedSample,
@@ -10,6 +11,7 @@ import type {
   WebhookTestEventResult,
   WebhookVerificationScheme,
 } from "./webhookPresets.ts";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 
 export const MIN_ROUTINE_INTERVAL_MS = 60_000;
 
@@ -95,6 +97,8 @@ export interface RoutineEntry {
    * A bot owns a routine when this is its sessionThreadId (GOAT 1 botRoutines.ts: task.threadId === botThreadId).
    */
   readonly boundThreadId: string | null;
+  /** When the routine ends (RFC 3339); the host then turns it off. Null or absent without an end. */
+  readonly expiresAt?: string | null;
   /** Optional 0-token shell pre-check command run before waking the agent. */
   readonly gateScript?: string | null;
   /** Optional timeout (ms, 100..=120_000) for the pre-check command. */
@@ -143,6 +147,11 @@ export type RoutinesListResult =
       readonly message?: string;
     };
 
+export interface GateScriptTestInput {
+  readonly gateScript: string;
+  readonly gateTimeoutMs: number | null;
+}
+
 export type RoutinesMutationResult<T = void> =
   | { readonly ok: true; readonly routine?: T }
   | {
@@ -166,6 +175,8 @@ export interface RoutinesStorePort {
   setRoutineEnabled(id: string, enabled: boolean): Promise<RoutinesMutationResult<RoutineEntry>>;
   runRoutineNow(id: string): Promise<RoutinesMutationResult<RoutineEntry>>;
   deleteRoutine(id: string): Promise<RoutinesMutationResult>;
+  /** Runs the pre-check once without running the routine. */
+  testGateScript?(id: string, input: GateScriptTestInput): Promise<RoutinesMutationResult<GateScriptTest>>;
   rotateWebhookSecret?(id: string): Promise<RoutinesMutationResult<WebhookSecretRotateResult>>;
   replaceWebhookSigningSecret?(
     id: string,
@@ -195,16 +206,6 @@ export interface RoutinesStorePort {
  */
 export function allowedNotificationPolicies(boundThreadId: string | null): readonly RoutineNotificationPolicy[] {
   return boundThreadId ? ["important_updates", "all_runs", "failed_runs_only"] : ["all_runs", "failed_runs_only"];
-}
-
-/** Active bots for the routine owner picker: the main bot first, then members by name. */
-export function routineBotOptions(
-  bots: Readonly<Record<string, { readonly botId: string; readonly name: string; readonly role: string; readonly sessionThreadId: string; readonly archivedAt?: string | undefined }>>,
-): RoutineBotOption[] {
-  return Object.values(bots)
-    .filter((bot) => !bot.archivedAt && bot.sessionThreadId.trim().length > 0)
-    .sort((a, b) => (a.role === "main") !== (b.role === "main") ? (a.role === "main" ? -1 : 1) : a.name.localeCompare(b.name))
-    .map((bot) => ({ botId: bot.botId, name: bot.name, threadId: bot.sessionThreadId }));
 }
 
 export interface RoutineBotChoice {
@@ -297,12 +298,12 @@ export function formatRoutineTimestamp(iso: string | null | undefined, locale: W
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
   try {
-    return new Intl.DateTimeFormat(locale, {
+    return uiDateTimeFormat({
       month: "short",
       day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
-    }).format(parsed);
+    }, locale).format(parsed);
   } catch {
     return iso;
   }

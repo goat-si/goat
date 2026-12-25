@@ -15,6 +15,7 @@ import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -75,6 +76,9 @@ private val CompactMinEditorWidth = 80.dp
 
 // Expanded: the rail keeps 8pt clear of the action (:313) and the editor at least 36pt (:244).
 private val RailGap = 8.dp
+
+// A rail with less room than this, in split screen or on a cover display, takes the gap for the model name.
+private val NarrowRailWidth = 120.dp
 private val ExpandedMinEditorHeight = 36.dp
 private val ExpandedFieldBottomGap = 4.dp
 private val ComposerFieldVerticalPadding = 8.dp
@@ -109,7 +113,7 @@ fun GoatComposerCapsule(
     action: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     expanded: Boolean = false,
-    rail: (@Composable () -> Unit)? = null,
+    rail: (@Composable RowScope.() -> Unit)? = null,
     accessory: (@Composable () -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
@@ -151,7 +155,7 @@ private fun ComposerCapsuleLayout(
     leading: @Composable () -> Unit,
     field: @Composable () -> Unit,
     action: @Composable () -> Unit,
-    rail: (@Composable () -> Unit)?,
+    rail: (@Composable RowScope.() -> Unit)?,
     accessory: (@Composable () -> Unit)?,
 ) {
     Layout(
@@ -159,7 +163,7 @@ private fun ComposerCapsuleLayout(
             Row(verticalAlignment = Alignment.CenterVertically) { leading() }
             Box(contentAlignment = Alignment.CenterStart) { field() }
             Box(contentAlignment = Alignment.Center) { action() }
-            Row(verticalAlignment = Alignment.CenterVertically) { rail?.invoke() }
+            Row(verticalAlignment = Alignment.CenterVertically) { rail?.invoke(this) }
             Box { accessory?.invoke() }
         },
     ) { measurables, constraints ->
@@ -174,7 +178,11 @@ private fun ComposerCapsuleLayout(
         // The action first: it always keeps its size. The rail takes what the editor leaves.
         val leadingP = measurables[0].measure(loose)
         val actionP = measurables[2].measure(loose.copy(maxWidth = widthLeft(leadingP.width)))
-        val railReserve = if (expanded) RailGap.roundToPx() else CompactMinEditorWidth.roundToPx()
+        val railReserve = when {
+            !expanded -> CompactMinEditorWidth.roundToPx()
+            widthLeft(leadingP.width, actionP.width) < NarrowRailWidth.roundToPx() -> 0
+            else -> RailGap.roundToPx()
+        }
         val railP = measurables[3].measure(
             loose.copy(maxWidth = widthLeft(leadingP.width, actionP.width, railReserve)),
         )

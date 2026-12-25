@@ -188,6 +188,17 @@ pub enum SecretRequestAnswer {
     },
 }
 
+/// [SecretReference::provider] of an item in the Vault of the machine that asks. The reference is the item's id.
+pub const LOCAL_VAULT_PROVIDER: &str = "local_vault";
+
+impl SecretRequestAnswer {
+    /// Whether this names an item of the machine's own Vault. Only the window of that machine and its own phones may
+    /// send it: another machine could otherwise choose what the asking agent gets.
+    pub fn picks_saved_item(&self) -> bool {
+        matches!(self, Self::Reference { reference } if reference.provider == LOCAL_VAULT_PROVIDER)
+    }
+}
+
 impl std::fmt::Debug for SecretRequestAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let tag = match self {
@@ -537,6 +548,10 @@ pub struct ManagedSecretEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_used_at: Option<String>,
+    /// The person allowed this item to be sent to another machine without a tap, when both machines are protected.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub allow_cross_machine_auto_transfer: bool,
 }
 
 /// Write-only secret plaintext carried on client create and rotate commands.
@@ -926,8 +941,10 @@ mod tests {
             created_at: "2026-12-02T01:00:00Z".into(),
             rotated_at: Some("2026-12-02T02:00:00Z".into()),
             last_used_at: None,
+            allow_cross_machine_auto_transfer: false,
         };
         let value = serde_json::to_value(&entry).unwrap();
+        assert!(value.get("allowCrossMachineAutoTransfer").is_none());
         assert_eq!(value["id"], entry.id);
         assert_eq!(value["name"], "OPENAI_API_KEY");
         assert_eq!(value["scope"], "provider");

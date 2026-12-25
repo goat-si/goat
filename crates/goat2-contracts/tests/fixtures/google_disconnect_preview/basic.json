@@ -1,0 +1,25 @@
+{
+  "affectedChildThreads": 1,
+  "affectedEngineSessions": 3,
+  "affectedMemoryEntries": 2,
+  "affectedThreads": 3,
+  "affectedTurns": 7,
+  "connectorId": "gmail",
+  "irreversible": true,
+  "lostRecoveryCopies": 1,
+  "nonAutomaticLocations": [
+    {
+      "key": "os_backups",
+      "text": "Backups such as Time Machine, and disk snapshots"
+    }
+  ],
+  "notices": [
+    {
+      "key": "irreversible",
+      "text": "This cannot be undone."
+    }
+  ],
+  "uncertainThreads": [
+    "thr_unreadable"
+  ]
+}

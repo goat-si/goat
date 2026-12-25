@@ -345,7 +345,60 @@ describe("Google data and the AI it goes to", () => {
       expect(posts(), id).toEqual([]);
       expect((q("[data-app-primary]") as HTMLButtonElement).disabled, id).toBe(true);
       expect(q("[data-app-consent]")!.textContent, id).toContain("email content");
+      // The host keeps agreements by app, whatever name the server has.
+      await press("[data-app-consent-check]");
+      await press("[data-app-primary]");
+      expect(host.calls[0], id).toEqual({ path: CONSENT, body: { connectorId: "gmail", fingerprint: "f1", consented: true } });
       close();
     }
+  });
+
+  it("switches a Google app back on only with the agreement, and asks when the host has none", async () => {
+    const off = { ...record("google-calendar", "connected", "healthy"), enabled: false } as ConnectorManifestRecord;
+    start({ ...says(ai("personal_plan_confirm")), connectors: [off] });
+    await show();
+    await press('[data-app-connections-open="header"]');
+    await press('[data-app-action="google-calendar"]');
+    expect(posts()).toEqual([]);
+    await press("[data-app-consent-check]");
+    await press("[data-app-primary]");
+    expect(posts()).toEqual(["connectors/google-ai-transfer/consent", "connectors/update"]);
+    close();
+    // Agreed here before, but the host has no agreement any more.
+    agree({ "google-calendar": "f1" });
+    start({ ...says(ai("personal_plan_confirm")), connectors: [off] });
+    host.answers["/api/connectors/update"] = () => ({ status: 403, body: { code: "google_ai_transfer_consent_required" } });
+    await show("google-calendar");
+    await press("[data-app-primary]");
+    expect(posts()).toEqual(["connectors/update"]);
+    expect(q("[data-app-problem]")!.dataset.appProblem).toBe("google_ai_transfer_consent_required");
+    expect((q("[data-app-primary]") as HTMLButtonElement).disabled).toBe(true);
+    expect(agreed()).toEqual({});
+  });
+
+  it("names the host's refusal to add a Google app", async () => {
+    start({ ...says(ai("commercial_or_api_confirm")) });
+    host.answers["/api/connectors/install"] = () => ({ status: 409, body: { code: "google_ai_transfer_fingerprint_stale" } });
+    await show("google-calendar");
+    await press("[data-app-primary]");
+    expect(posts()).toEqual(["connectors/google-ai-transfer/consent", "connectors/install"]);
+    expect(q("[data-app-problem]")!.dataset.appProblem).toBe("google_ai_transfer_fingerprint_stale");
+    expect(opened).toEqual([]);
+  });
+
+  it("sends another service's own client to Settings and never asks for Google's", async () => {
+    settings.onOpenAdvanced.mockClear();
+    const outlook = catalog("microsoft-outlook", "Outlook", { requiresAppRegistration: true });
+    start({ catalog: [outlook] });
+    await show("microsoft-outlook");
+    expect(q("[data-app-google-setup], [data-app-consent]")).toBeNull();
+    await press("[data-app-primary]");
+    expect(settings.onOpenAdvanced).toHaveBeenCalledOnce();
+    close();
+    start({ catalog: [outlook], ownClientIds: ["microsoft-outlook"] });
+    await show("microsoft-outlook");
+    expect(q("[data-app-change-client]")).toBeNull();
+    await press("[data-app-primary]");
+    expect(posts()).toEqual(["connectors/install", "mcp/oauth/login"]);
   });
 });

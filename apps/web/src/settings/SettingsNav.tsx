@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useWindowListener } from "../hooks/useGlobalListener.ts";
-import { scrollToSettingsTarget, setV1Location } from "../surfaces.ts";
+import { setV1Location } from "../surfaces.ts";
+import { scrollToSettingsTarget } from "../surfaces.settings.ts";
 import { XIcon } from "../solarEntry.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
+import { StatusPill } from "./projects/styles.tsx";
 import "./settingsChrome.css";
 import {
   SETTINGS_ACCOUNT_PATH,
@@ -23,11 +25,13 @@ import {
   SETTINGS_SECRETS_PATH,
   SETTINGS_SECURITY_SYSTEM_PATH,
   SETTINGS_SKILLS_MCP_PATH,
+  certTrustSettingsAvailable,
+  isMacSettingsPlatform,
   resolveSettingsRoute,
   withPreservedScope,
 } from "./SettingsMode.tsx";
 import { permissionsAvailable } from "./PermissionsPage.tsx";
-import { isSettingsSearchEntryVisible, normalizeSettingsQuery, rankSettingsEntry, SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry } from "./settingsSearch.ts";
+import { isSettingsSearchEntryVisible, normalizeSettingsQuery, rankSettingsEntry, SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry, type SettingsSearchVisibility } from "./settingsSearch.ts";
 import { EXTRA_SETTINGS_SEARCH_ENTRIES } from "./settingsSearchExtra.ts";
 import {
   SettingsAccountSvg,
@@ -143,10 +147,7 @@ const RESULTS_LISTBOX_ID = "settings-nav-search-results";
 
 function isAdvancedTypographyTargetId(targetId: string): boolean {
   if (targetId === "prompt-font" || targetId === "terminal-font") return true;
-  if (targetId === "font-smoothing" && typeof navigator !== "undefined") {
-    return /mac/i.test(navigator.platform ?? "");
-  }
-  return false;
+  return targetId === "font-smoothing" && isMacSettingsPlatform();
 }
 
 function revealTargetBeforeScroll(targetId: string): void {
@@ -158,17 +159,25 @@ function revealTargetBeforeScroll(targetId: string): void {
   }
 }
 
-export function searchSettingsNav(query: string): ReadonlyArray<SettingsSearchEntry> {
+export function searchSettingsNav(
+  query: string,
+  currentSearch?: Readonly<Record<string, string>>,
+): ReadonlyArray<SettingsSearchEntry> {
   const normalized = normalizeSettingsQuery(query);
   if (normalized.length === 0) return [];
   const tokens = normalized.split(" ");
-  const macPermissionsOk = permissionsAvailable();
+  const visibility: SettingsSearchVisibility = {
+    isMac: isMacSettingsPlatform(),
+    osPermissions: permissionsAvailable(),
+    // Certificates belong to this computer, so the card is not there while Settings shows another machine.
+    certTrust: certTrustSettingsAvailable() && !currentSearch?.scopeMachine,
+  };
   const ranked: Array<{ readonly item: SettingsSearchEntry; readonly score: number; readonly index: number }> = [];
 
   for (let index = 0; index < UNIFIED_NAV_SEARCH_ITEMS.length; index += 1) {
     const item = UNIFIED_NAV_SEARCH_ITEMS[index];
     if (!item) continue;
-    if (!isSettingsSearchEntryVisible(item, { isMac: macPermissionsOk })) continue;
+    if (!isSettingsSearchEntryVisible(item, visibility)) continue;
     const score = rankSettingsEntry(item, normalized, tokens);
     if (score >= 0) ranked.push({ item, score, index });
   }
@@ -304,7 +313,7 @@ export function SettingsNav({
   }, { capture: true });
 
   const isSearching = query.trim().length > 0;
-  const results = isSearching ? searchSettingsNav(query) : [];
+  const results = isSearching ? searchSettingsNav(query, currentSearch) : [];
   const clampedActiveIndex =
     results.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), results.length - 1);
   const activeResult = clampedActiveIndex >= 0 ? results[clampedActiveIndex] : undefined;
@@ -421,7 +430,7 @@ export function SettingsNav({
               alignItems: "center",
               backgroundColor: "var(--surface-bevel-inner, var(--goat2-surface, #FFFFFF))",
               border: "1px solid var(--border-bevel-inner, var(--goat2-border-strong, #DADADA))",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               boxShadow: "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.75)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.04))",
               color: INK,
               cursor: "pointer",
@@ -450,7 +459,7 @@ export function SettingsNav({
               aria-hidden="true"
               style={{
                 border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))",
-                borderRadius: 4,
+                borderRadius: "max(1px, calc(var(--radius-mark) - 2px))",
                 flexShrink: 0,
                 paddingBlock: 1,
                 paddingInline: 4,
@@ -469,7 +478,7 @@ export function SettingsNav({
               onClick={returnControl.onDismiss}
               style={{
                 alignItems: "center",
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 cursor: "pointer",
                 display: "inline-flex",
                 flexShrink: 0,
@@ -490,7 +499,7 @@ export function SettingsNav({
           alignItems: "center",
           backgroundColor: "var(--surface-code-well, var(--goat2-input-bg, #EDEDED))",
           border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-          borderRadius: 8,
+          borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
           boxSizing: "border-box",
           display: "flex",
           flexShrink: 0,
@@ -529,12 +538,12 @@ export function SettingsNav({
               clearSearch();
               input.current?.focus();
             }}
-            style={{ alignItems: "center", borderRadius: 4, cursor: "pointer", display: "inline-flex", height: 18, justifyContent: "center", width: 18 }}
+            style={{ alignItems: "center", borderRadius: "max(1px, calc(var(--radius-mark) - 2px))", cursor: "pointer", display: "inline-flex", height: 18, justifyContent: "center", width: 18 }}
           >
             <XIcon size={12} />
           </button>
         ) : (
-          <span aria-hidden="true" style={{ border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(12, FAINT), lineHeight: "14px" }}>/</span>
+          <span aria-hidden="true" style={{ border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))", borderRadius: "max(1px, calc(var(--radius-mark) - 2px))", paddingBlock: 1, paddingInline: 5, ...text(12, FAINT), lineHeight: "14px" }}>/</span>
         )}
       </label>
 
@@ -562,7 +571,7 @@ export function SettingsNav({
                       boxSizing: "border-box",
                       backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
                       border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-                      borderRadius: 999,
+                      borderRadius: "var(--radius-control)",
                       cursor: "pointer",
                       padding: "3px 9px",
                       ...text(12, INK, 500),
@@ -621,7 +630,7 @@ export function SettingsNav({
                       all: "unset",
                       boxSizing: "border-box",
                       alignItems: "flex-start",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       cursor: "pointer",
                       display: "flex",
                       flexShrink: 0,
@@ -684,8 +693,8 @@ export function SettingsNav({
                       all: "unset",
                       boxSizing: "border-box",
                       alignItems: "center",
-                      border: on ? "1px solid var(--border-bevel-inner, var(--goat2-border, #ECECEC))" : "1px solid transparent",
-                      borderRadius: 8,
+                      border: "1px solid transparent",
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       display: "flex",
                       flexShrink: 0,
                       gap: 9,
@@ -696,7 +705,6 @@ export function SettingsNav({
                       ...(on
                         ? {
                             backgroundColor: "var(--surface-row-selected, var(--goat2-row-selected, #EAEAEA))",
-                            boxShadow: "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.6)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.03))",
                           }
                         : {}),
                     }}
@@ -719,20 +727,7 @@ export function SettingsNav({
                       {s.displayLabel}
                     </span>
                     {s.path === SETTINGS_MEMORY_STORAGE_PATH && memoryReviewPending ? (
-                      <span
-                        data-settings-memory-review=""
-                        style={{
-                          ...text(12, MUTED, 500),
-                          backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
-                          border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))",
-                          borderRadius: 999,
-                          flexShrink: 0,
-                          padding: "0 7px",
-                          lineHeight: "16px",
-                        }}
-                      >
-                        {webT("settings.memory.dreamReview.pendingBadge")}
-                      </span>
+                      <StatusPill dot tone="warn" data-settings-memory-review="" label={webT("settings.memory.dreamReview.pendingBadge")} />
                     ) : null}
                   </button>
                 );

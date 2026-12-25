@@ -6,9 +6,11 @@
 //   DisabledByGroupPolicy, DisabledByManifest).
 // - Linux reports only what rules banners out: no notification server on the session bus, or GNOME's Do Not Disturb.
 //   Nothing on Linux tells GOAT that its own banners are allowed, so it never reports "granted".
-// - macOS reports "unknown": Electron does not expose UNUserNotificationCenter's authorization status.
+// - macOS answers through the packaged app's add-on (macNotificationSettings.ts). "unknown" when nobody was asked yet, or when
+//   there is no answer (a dev run). A Focus is reported only where macOS already lets GOAT read it: GOAT never asks for that.
 // Loaded on demand (desktopNotificationIpc.ts) so the boot chunk does not carry it.
 import { execFile, spawn } from "node:child_process";
+import type { MacNotificationReading, ReadMacNotifications } from "./macNotificationSettings.ts";
 
 export type DesktopNotificationState = "granted" | "denied" | "muted" | "unavailable" | "unknown";
 export type DesktopNotificationReason = "system-off" | "app-off" | "do-not-disturb" | "no-server" | "unsupported" | "os-unreadable";
@@ -31,6 +33,8 @@ export interface StatusDeps {
   /** XDG_CURRENT_DESKTOP on Linux. */
   readonly currentDesktop: string | undefined;
   readonly run: ProbeRun;
+  /** macOS: this app's settings, or null when macOS gave none. */
+  readonly readMac?: ReadMacNotifications;
 }
 
 const AUMID = /^[A-Za-z0-9._-]{1,128}$/u;
@@ -55,13 +59,23 @@ export function windowsToastSettingScript(appUserModelId: string): string {
   );
 }
 
+// UNAuthorizationStatus denied and authorized, UNNotificationSettingDisabled, UNAlertStyleNone.
+const MAC = { denied: 1, authorized: 2, alertsDisabled: 1, styleNone: 0 } as const;
+
+function macStatus(reading: MacNotificationReading | null): DesktopNotificationStatus {
+  if (reading?.authorization === MAC.denied) return status("denied", "app-off", true);
+  if (reading?.authorization !== MAC.authorized) return status("unknown", "os-unreadable", true);
+  if (reading.alert === MAC.alertsDisabled || reading.alertStyle === MAC.styleNone) return status("denied", "app-off", true);
+  return reading.focused === true ? status("muted", "do-not-disturb", true) : status("granted", null, true);
+}
+
 const desktopsOf = (currentDesktop: string | undefined) => (currentDesktop ?? "").toUpperCase().split(":").filter(Boolean);
 
 export async function probeDesktopNotificationStatus(d: StatusDeps): Promise<DesktopNotificationStatus> {
   if (d.platform !== "darwin" && d.platform !== "win32" && d.platform !== "linux") return status("unavailable", "unsupported", false);
   const canOpen = d.platform !== "linux" || linuxNotificationSettingsCommands(d.currentDesktop).length > 0;
   if (!d.supported) return status("unavailable", "unsupported", canOpen);
-  if (d.platform === "darwin") return status("unknown", "os-unreadable", true);
+  if (d.platform === "darwin") return macStatus((await d.readMac?.()) ?? null);
   if (d.platform === "win32") {
     if (!AUMID.test(d.appUserModelId)) return status("unknown", "os-unreadable", true);
     const result = await d.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", windowsToastSettingScript(d.appUserModelId)]);

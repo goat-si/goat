@@ -55,7 +55,10 @@ fn observe_reply_with_png(
 fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_switches() {
     let clear = CurtainSnapshot {
         active: false,
-        epoch: 1,
+        epoch: goat2_phone::CurtainEpoch {
+            device_epoch: 1,
+            ..Default::default()
+        },
     };
 
     // Baseline consistent capture succeeds.
@@ -279,6 +282,7 @@ async fn screenshot_cache_isolates_callers_and_evicts_on_pause_lock_curtain_and_
                         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
                         secret_requests: None,
                         cursor_batch_hook: None,
+                        upload_roots: Default::default(),
                     },
                     PhoneMethod::PhoneObserve,
                     json!({ "screenshot": true }),
@@ -397,7 +401,10 @@ async fn screenshot_cache_isolates_callers_and_evicts_on_pause_lock_curtain_and_
 fn screen_context_detects_declared_screen_width_px_mismatch_and_malformed_pre_capture() {
     let clear = CurtainSnapshot {
         active: false,
-        epoch: 1,
+        epoch: goat2_phone::CurtainEpoch {
+            device_epoch: 1,
+            ..Default::default()
+        },
     };
 
     // 1. Declared screenWidthPx/screenHeightPx (390x844) contradicting decoded 32x64 PNG must withhold.
@@ -544,7 +551,7 @@ fn screenshot_cache_put_if_generation_blocks_concurrent_eviction_race() {
                 active_window: None,
             },
             snapshot_id: Some("snap-stale".into()),
-            curtain_epoch: 0,
+            curtain_epoch: goat2_phone::CurtainEpoch::default(),
             image_dims: (32, 64),
         },
     );
@@ -574,7 +581,7 @@ fn screenshot_cache_put_if_generation_blocks_concurrent_eviction_race() {
                 active_window: None,
             },
             snapshot_id: Some("snap-fresh".into()),
-            curtain_epoch: 0,
+            curtain_epoch: goat2_phone::CurtainEpoch::default(),
             image_dims: (32, 64),
         },
     );
@@ -587,7 +594,10 @@ fn partial_pre_capture_context_with_null_bundle_preserves_image_ref_while_real_m
 {
     let clear = CurtainSnapshot {
         active: false,
-        epoch: 1,
+        epoch: goat2_phone::CurtainEpoch {
+            device_epoch: 1,
+            ..Default::default()
+        },
     };
     // Physical iOS probe may carry orientation without foregroundBundle (null bundle).
     // That partial pre-context must NOT spuriously trip contextMismatch and strip imageRef.
@@ -642,4 +652,112 @@ fn partial_pre_capture_context_with_null_bundle_preserves_image_ref_while_real_m
         lost_fg.value["contextMismatchReason"],
         json!("foreground_app_changed")
     );
+}
+
+use super::observe_image::LastPhoneShot;
+
+fn last_shot(image_ref: &str) -> LastPhoneShot {
+    LastPhoneShot {
+        hash: 7,
+        image_ref: image_ref.into(),
+        image_dims: Some((32, 64)),
+        scale: None,
+        taken_at: std::time::Instant::now(),
+    }
+}
+
+#[test]
+fn a_last_screenshot_belongs_to_one_caller_and_run_and_a_refusal_drops_it() {
+    let cache = CallerScreenshotCache::new();
+    let key = |thread: &str, run: &str| {
+        ScreenshotCallerKey::from_ids(&ThreadId::new(thread), &RunId::new(run))
+    };
+    let (a, b) = (key("t-a", "r-1"), key("t-b", "r-1"));
+    let named = |caller: &ScreenshotCallerKey, device: &str| {
+        cache.last_shot(caller, device).map(|shot| shot.image_ref)
+    };
+    let note = |caller: &ScreenshotCallerKey, device: &str, name: &str| {
+        cache.note_shot(
+            caller,
+            device,
+            cache.shot_generation(device),
+            last_shot(name),
+        );
+    };
+    note(&a, "Phone-1", "img-a");
+    note(&b, "phone-1", "img-b");
+    note(&a, "phone-2", "img-2");
+    assert_eq!(named(&a, "phone-1").as_deref(), Some("img-a"));
+    assert_eq!(named(&b, "phone-1").as_deref(), Some("img-b"));
+
+    // A masked password field drops the pictures, not what tells them apart.
+    cache.evict_device_images("phone-1");
+    assert!(named(&a, "phone-1").is_some());
+    // A refusal or pause drops both, for every caller of that phone.
+    cache.evict_device("phone-1");
+    assert_eq!((named(&a, "phone-1"), named(&b, "phone-1")), (None, None));
+    assert!(named(&a, "phone-2").is_some());
+
+    // A capture that was under way when the refusal came is not remembered.
+    let before = cache.shot_generation("phone-2");
+    cache.evict_device("phone-2");
+    cache.note_shot(&a, "phone-2", before, last_shot("img-late"));
+    assert_eq!(named(&a, "phone-2"), None);
+    note(&a, "phone-2", "img-3");
+    let before = cache.shot_generation("phone-2");
+    cache.evict_all();
+    cache.note_shot(&a, "phone-2", before, last_shot("img-late"));
+    assert_eq!(named(&a, "phone-2"), None);
+
+    // The next run of the thread starts with nothing, and an old record is not used.
+    note(&a, "phone-1", "img-4");
+    assert_eq!(named(&key("t-a", "r-2"), "phone-1"), None);
+    assert_eq!(named(&a, "phone-1"), None);
+    if let Some(taken_at) =
+        std::time::Instant::now().checked_sub(std::time::Duration::from_secs(601))
+    {
+        let mut old = last_shot("img-old");
+        old.taken_at = taken_at;
+        cache.note_shot(&a, "phone-1", cache.shot_generation("phone-1"), old);
+        assert_eq!(named(&a, "phone-1"), None);
+    }
+}
+
+#[test]
+fn the_end_of_a_run_drops_its_last_screenshots_and_those_still_being_taken() {
+    let cache = CallerScreenshotCache::new();
+    let key = |thread: &str, run: &str| {
+        ScreenshotCallerKey::from_ids(&ThreadId::new(thread), &RunId::new(run))
+    };
+    let (ending, other) = (key("t-a", "r-1"), key("t-b", "r-2"));
+    for caller in [&ending, &other] {
+        let now = cache.shot_generation("phone-1");
+        cache.note_shot(caller, "phone-1", now, last_shot("img"));
+    }
+    let under_way = cache.shot_generation("phone-1");
+    cache.forget_run("r-1");
+    assert!(cache.last_shot(&ending, "phone-1").is_none());
+    assert!(cache.last_shot(&other, "phone-1").is_some());
+    cache.note_shot(&ending, "phone-1", under_way, last_shot("img-late"));
+    assert!(cache.last_shot(&ending, "phone-1").is_none());
+}
+
+/// A caller that never comes back, like a run on another machine, leaves nothing behind.
+#[tokio::test(start_paused = true)]
+async fn an_old_last_screenshot_is_dropped_without_another_call() {
+    let Some(taken_at) = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(601))
+    else {
+        return;
+    };
+    let cache = std::sync::Arc::new(CallerScreenshotCache::new());
+    let caller = ScreenshotCallerKey::from_ids(&ThreadId::new("t"), &RunId::new("remote-phone:n"));
+    let mut old = last_shot("img-old");
+    old.taken_at = taken_at;
+    let now = cache.shot_generation("phone-1");
+    cache.note_shot(&caller, "phone-1", now, old);
+    assert_eq!(cache.last_shot_count(), 1);
+    cache.watch_shot_age();
+    // discipline-allow: test-fixed-sleep the clock is paused, so this only moves virtual time
+    tokio::time::sleep(std::time::Duration::from_secs(61)).await;
+    assert_eq!(cache.last_shot_count(), 0);
 }

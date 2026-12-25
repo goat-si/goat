@@ -1,3 +1,4 @@
+use super::{WatcherSyncState, recover_returned_devices, stop_media_sync, sync_state_to_engine};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -55,6 +56,7 @@ impl PhysicalIosBackend for StubPhysicalIosBackend {
             locked: false,
             incoming_call_detected: false,
             top_banner_detected: false,
+            observed_bundle_ids: vec![],
         })
     }
 
@@ -183,6 +185,8 @@ struct SpyPhoneEngine {
     revoked_devices: Mutex<Vec<String>>,
     revoke_notify: Notify,
     released_threads: Mutex<Vec<(String, String)>>,
+    /// Paused, but by no person.
+    left_paused: Mutex<Vec<String>>,
 }
 
 impl SpyPhoneEngine {
@@ -201,6 +205,7 @@ impl SpyPhoneEngine {
             revoked_devices: Mutex::new(Vec::new()),
             revoke_notify: Notify::new(),
             released_threads: Mutex::new(Vec::new()),
+            left_paused: Mutex::new(Vec::new()),
         }
     }
 
@@ -350,6 +355,19 @@ impl PhoneEngine for SpyPhoneEngine {
 
     fn is_device_stopped(&self, device_id: &str) -> bool {
         self.inner.is_device_stopped(device_id)
+            || self
+                .left_paused
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|id| id == device_id)
+    }
+
+    async fn recover_transition_pause(&self, device_id: &str, _may_start: bool) -> bool {
+        let mut left = self.left_paused.lock().unwrap();
+        let before = left.len();
+        left.retain(|id| id != device_id);
+        left.len() < before
     }
 
     async fn revoke_device_control(&self, device_id: &str) {
@@ -1039,4 +1057,154 @@ async fn device_close_releases_thread_control_and_policy_tracks_open_sessions_fo
     drop(engine);
     drop(spy);
     watcher.abort();
+}
+
+/// A phone that re-enumerated on USB is missing from the host's list until something lists again. The bind that finds
+/// it has the host do so, or the phone would refuse control.
+#[tokio::test]
+async fn a_phone_back_from_a_usb_flicker_is_listed_again() {
+    const PHONE: &str = "R3CT00FAKE";
+    let phone = || {
+        FakeHubDevice::android(PHONE, "SM-F936N")
+            .booted()
+            .physical()
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = FakeDeviceHost::with_android(vec![phone()]);
+    let devices = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
+    crate::device::test_support::enable_device_support(&devices, true).await;
+    let (_tx, rx) = watch::channel(ComputerUseControlState::default());
+    let policy = HostPhoneAccessPolicy::new(devices.clone(), rx, Arc::new(|_| None));
+    let thread = ThreadId::new("t-usb");
+    // The fake phone has no hardware serial to grant control by; that half is tested in goat2-host-device
+    // (physical_control_tests). Here "unapproved" means the host does not list the phone.
+    let unlisted = |decision| {
+        matches!(
+            decision,
+            PhoneAccessDecision::Denied {
+                code: "device_control_unapproved",
+                ..
+            }
+        )
+    };
+    assert!(!unlisted(policy.check_mutation(&thread, PHONE).await));
+
+    assert!(fake.hub().remove_device(PHONE));
+    devices.list(false, None).await.unwrap();
+    assert!(unlisted(policy.check_mutation(&thread, PHONE).await));
+    assert!(policy.expects_android_phone(PHONE).await);
+    assert!(!policy.expects_android_phone("NOPE1").await);
+
+    fake.hub().add_device(phone());
+    policy.ensure_android_phone_listed(PHONE).await;
+    assert!(!unlisted(policy.check_mutation(&thread, PHONE).await));
+
+    // A listed phone, or one the host never saw, costs no listing.
+    let reads = fake.android().adb_reads();
+    policy.ensure_android_phone_listed(PHONE).await;
+    policy.ensure_android_phone_listed("NOPE1").await;
+    assert_eq!(fake.android().adb_reads(), reads);
+}
+
+/// Turning device support off is announced twice, by the media watch and by the device list, and the
+/// watcher may hear of the first one last. When device support is on again by then, a stop would
+/// have nothing left to end it (#7070).
+#[tokio::test]
+async fn a_late_media_stop_never_leaves_phones_stopped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake_host = FakeDeviceHost::with_android(vec![
+        FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
+    ]);
+    let devices =
+        DeviceService::with_host(tmp.path().to_path_buf(), "test-token".into(), fake_host);
+    let engine: Arc<dyn PhoneEngine> = Arc::new(SpyPhoneEngine::new());
+    let mut prev = WatcherSyncState::default();
+    let set = |on| configure_input(Some(on), Some(true), None);
+
+    devices.configure(set(true)).await.unwrap();
+    let on = devices.state().await;
+    devices.configure(set(false)).await.unwrap();
+    let off = devices.state().await;
+
+    // Heard first: the media stop. An older device list does not end it while support is off.
+    stop_media_sync(&engine, &devices, &mut prev).await;
+    assert!(engine.is_emergency_stopped());
+    sync_state_to_engine(&engine, &on, devices.is_enabled_and_active(), &mut prev).await;
+    sync_state_to_engine(&engine, &off, devices.is_enabled_and_active(), &mut prev).await;
+    assert!(engine.is_emergency_stopped());
+
+    // On again, and only now the media stop of the next off arrives.
+    devices.configure(set(true)).await.unwrap();
+    sync_state_to_engine(&engine, &on, devices.is_enabled_and_active(), &mut prev).await;
+    assert!(!engine.is_emergency_stopped());
+    stop_media_sync(&engine, &devices, &mut prev).await;
+    assert!(!engine.is_emergency_stopped());
+
+    // A host that shuts down stops the phones and never resumes them.
+    devices.shutdown_all().await;
+    stop_media_sync(&engine, &devices, &mut prev).await;
+    sync_state_to_engine(&engine, &on, devices.is_enabled_and_active(), &mut prev).await;
+    assert!(engine.is_emergency_stopped());
+}
+
+/// An emulator or simulator that stopped and runs again is not left paused. A person's pause in the
+/// panel stays, and so does the pause of a physical phone (#7070).
+#[tokio::test]
+async fn a_virtual_device_that_comes_back_is_not_left_paused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = || {
+        vec![
+            FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
+            FakeHubDevice::ios("sim-01", "iPhone Sim").booted(),
+            FakeHubDevice::android("R5CTPHONE", "usb")
+                .booted()
+                .physical(),
+        ]
+    };
+    let devices = DeviceService::with_host(
+        tmp.path().to_path_buf(),
+        "test-token".into(),
+        FakeDeviceHost::with_android(fake()),
+    );
+    let spy = Arc::new(SpyPhoneEngine::new());
+    let engine: Arc<dyn PhoneEngine> = spy.clone();
+    devices
+        .configure(configure_input(Some(true), Some(true), None))
+        .await
+        .unwrap();
+    devices.attach_phone_bridge(Arc::new(super::DevicePhoneBridge {
+        engine: Arc::downgrade(&engine),
+    }));
+    let on = devices.list(false, None).await.unwrap();
+    let ids: Vec<String> = on.devices.iter().map(|d| d.id.clone()).collect();
+    assert!(ids.iter().any(|id| id == "emulator-5554"), "{ids:?}");
+    assert!(ids.iter().any(|id| id == "sim-01"), "{ids:?}");
+    let mut off = on.clone();
+    for device in &mut off.devices {
+        device.booted = false;
+    }
+    let left = || spy.left_paused.lock().unwrap().clone();
+    let mut prev = WatcherSyncState::default();
+
+    recover_returned_devices(&engine, &devices, &on, &mut prev).await;
+    *spy.left_paused.lock().unwrap() = ids.clone();
+    // Still running: nothing says that it works again.
+    recover_returned_devices(&engine, &devices, &on, &mut prev).await;
+    assert_eq!(left(), ids);
+    recover_returned_devices(&engine, &devices, &off, &mut prev).await;
+    assert_eq!(left(), ids);
+    recover_returned_devices(&engine, &devices, &on, &mut prev).await;
+    assert_eq!(left(), ["R5CTPHONE"]);
+
+    // Paused by a person in the panel.
+    devices.pause_device(None, "emulator-5554").await.unwrap();
+    devices.pause_device(None, "sim-01").await.unwrap();
+    *spy.left_paused.lock().unwrap() = ids.clone();
+    recover_returned_devices(&engine, &devices, &off, &mut prev).await;
+    recover_returned_devices(&engine, &devices, &on, &mut prev).await;
+    assert_eq!(left(), ids);
+    for id in ["emulator-5554", "sim-01"] {
+        assert_eq!(devices.pause_source("local", id), Some("operator"));
+        assert!(!devices.recover_transition_pause("local", id, true).await);
+    }
 }

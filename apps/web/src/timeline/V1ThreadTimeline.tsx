@@ -4,7 +4,10 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
-import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
+import { linkedCloudCard } from "../cloud-agents/cloudRunCard.ts";
+import { useCloudThreadLink } from "../cloud-agents/cloudThreadLinks.ts";
+import { memo, use, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import { RunId, ThreadId, type AssistantCitation, type MessageId } from "@goat2/contracts";
@@ -15,7 +18,7 @@ import type { InlineSkill } from "../composer/inlineSkills.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries.ts";
 import { useStableCallback } from "../hooks/useStableCallback.ts";
-import { HtmlRenderFrame } from "../components/chat/HtmlRenderFrame.tsx";
+import { HtmlRenderFrame } from "./deferredTimelineParts.tsx";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../components/chat/MessagesTimeline.tsx";
 import { TimelineSystemDivider } from "../components/chat/TimelineSystemDivider.tsx";
 import { GitForkIcon } from "../components/solar/index.tsx";
@@ -24,8 +27,9 @@ import { TimelineRowCtx } from "../components/chat/timelineRowContext.ts";
 import { useComposerReplyTarget } from "../components/chat/composerReplyTarget.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { useDiffPanelStore } from "../diffPanelStore.ts";
-import { useRightPanelStore } from "../rightPanelStore.ts";
+import { openDiffTab, openPanelTab } from "../rightPanel/openPanelTab.ts"; import { PanelThreadContext } from "../rightPanel/panelThreadContext.ts";
 import type { OpenTurnDiff } from "../components/chat/diffPanelTypes.ts";
+import type { ChatFileAttachment } from "../types.ts";
 import { ComposerHandleContext, useThreadComposerHandleRef } from "../composerHandleContext.ts";
 import { useChangesScopeStore } from "../state/review.ts"; import { TurnThreadContextNode } from "../state/turnThreadCardPlace.ts";
 import { useClientSettings } from "../hooks/useSettings.ts";
@@ -85,7 +89,7 @@ import { resolveLocalBranchRunId, useTimelineBranchController } from "./branchAc
 import { isThreadCardForkable } from "../state/v2ItemSupport.ts";
 import { applyCheckpointPlan, redoCheckpointRestore } from "../state/checkpointPlanRestore.ts";
 import { checkpointLoadErrorBanner, currentThreadUndoMarker, executeCheckpointRollback, isUndoStateValidForThread, resolveCheckpointItemRollbackTarget, useCheckpointRollbackStore, useCheckpointPending, useThreadCheckpoints } from "../state/checkpointRollback.ts";
-import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
+import type { CuaLocale } from "../cua/cuaCopy.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 import { findThreadCard, threadKey as machineThreadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { SetupRefusalContext, setupRefusalActions } from "../worktree/setupRefusalContext.tsx";
@@ -97,7 +101,7 @@ import { WebWorkShimmerArbiterProvider } from "../motion/index.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionProps {
   readonly onOpenThread: (threadId: string) => void;
-  /** Thread owning the mounted right panel (parent thread for Side Chats); defaults to card.sideChatOf or threadId. */
+  /** Thread owning the mounted right panel (parent thread for Side Chats); defaults to PanelThreadContext, card.sideChatOf, then threadId. */
   readonly panelThreadId?: string | undefined;
   readonly parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   readonly forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
@@ -288,7 +292,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   }, [client, threadId, cwd]);
 
   const card = useSyncExternalStore(
-    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     client ? () => findThreadCard(client.getSnapshot().state.cards, threadId) : READ_NULL_CARD,
     READ_NULL_CARD,
   );
@@ -450,7 +454,9 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   reportUndecodableItems(threadId, projected.undecodable);
   const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(threadId) === null ? machineThreadKey(threadId, card.machine) : threadId)); // A remote bot's panel, file links and Finder actions use its machine-keyed id.
   const threadKey = scopedThreadKey(threadRef);
-  const panelRawId = panelThreadId ?? (card?.sideChatOf ? (card.machine ? machineThreadKey(card.sideChatOf, card.machine) : card.sideChatOf) : null);
+  const cloudRun = linkedCloudCard(useCloudThreadLink(threadId));
+  const mountedPanelId = use(PanelThreadContext);
+  const panelRawId = panelThreadId ?? mountedPanelId ?? (card?.sideChatOf ? (card.machine ? machineThreadKey(card.sideChatOf, card.machine) : card.sideChatOf) : null);
   const panelThreadRef = panelRawId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(panelRawId) === null ? machineThreadKey(panelRawId, card.machine) : panelRawId)) : threadRef;
   const panelThreadKey = scopedThreadKey(panelThreadRef);
 
@@ -528,6 +534,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const childRuns = childProjected.runs;
   // Tool completions replace the run projection. Keep the shared row action stable and
   // resolve its destination against the latest committed fork history on click.
+  const openAttachment = useStableCallback((file: ChatFileAttachment) => openPanelTab(panelThreadRef, (store) => store.openAttachment(panelThreadRef, file, threadRef.threadId)));
+  const showDiffTab = (turn: { readonly runId: RunId; readonly filePath?: string | undefined } | null) => openDiffTab(panelThreadRef, panelThreadKey === threadKey ? undefined : threadRef.threadId, turn);
   const openTurnDiff: OpenTurnDiff = useStableCallback((runId, filePath, sourceItem) => {
     const address = composed?.runs.get(runId);
     if (composed && (address ? address.sourceThreadId !== threadId : !childRuns.some((run) => run.runId === runId))) return;
@@ -536,13 +544,15 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       onOpenTurnDiffProp(hostRunId, filePath);
       return;
     }
-    useChangesScopeStore.getState().setThreadScope(panelThreadKey, false);
+    // The run is this thread's, so its Changes tab reads this thread even in another thread's panel (a Side Chat's).
+    useChangesScopeStore.getState().setThreadScope(threadKey, false);
     if (sourceItem) {
-      useDiffPanelStore.getState().selectToolCall(panelThreadRef, sourceItem, filePath);
+      useDiffPanelStore.getState().selectToolCall(threadRef, sourceItem, filePath);
     } else {
-      useDiffPanelStore.getState().selectTurn(panelThreadRef, hostRunId, filePath);
+      useDiffPanelStore.getState().selectTurn(threadRef, hostRunId, filePath);
     }
-    useRightPanelStore.getState().open(panelThreadRef, "diff");
+    // Another window does not know which edit was picked, so there the turn's diff opens at that file.
+    showDiffTab({ runId: hostRunId, filePath });
     onShowTurnDiff?.();
   });
   const effectiveOpenTurnDiff = onOpenTurnDiffProp !== undefined || ((variant === "thread" || onShowTurnDiff !== undefined) && Boolean(cwd))
@@ -734,7 +744,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       effectiveOpenTurnDiff(RunId.make(runId));
       return;
     }
-    useRightPanelStore.getState().open(panelThreadRef, "diff");
+    showDiffTab(null);
   };
 
   const handleUndoRollback = () => {
@@ -766,7 +776,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
 
   return (
     // P3-R / Wave 2C / G25-5 / Wave B-2: rows that load a thread's kept files, workspace assets, item support, or conversation:// links read context here.
-    <TimelineThreadContext.Provider value={threadId}><TimelineBranchContext.Provider value={branchCtrl.contextValue}><TurnMemoryHiddenContext value={variant === "bot"}>
+    <PanelThreadContext value={panelThreadRef.threadId}><TimelineThreadContext.Provider value={threadId}><TimelineBranchContext.Provider value={branchCtrl.contextValue}><TurnMemoryHiddenContext value={variant === "bot"}>
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
         <TimelineCheckpointPendingContext.Provider value={checkpointPending}>
         <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded && !checkpointLoadError ? hostCheckpoints.isGitRepo : null}>
@@ -804,6 +814,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             awaitingRequestId={awaitingRequestId}
             listRef={listRef}
             timelineEntries={entries}
+            cloudRun={cloudRun}
             latestRun={latestRun}
             runningRunId={stopped || projected.activeRunId === null ? null : RunId.make(projected.activeRunId)}
             turnDiffSummaries={timelineTurnDiffSummaries}
@@ -833,6 +844,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             onRevertToTurnCount={noop}
             isRevertingCheckpoint={isRevertingCheckpoint}
             onImageExpand={setExpandedImage}
+            onFileOpen={openAttachment}
             activeThreadEnvironmentId={GOAT2_ENVIRONMENT_ID}
             markdownCwd={!isRemoteThread || card?.machine != null ? cwd : undefined}
             skills={messageSkills}
@@ -935,6 +947,6 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
         </TimelineIsGitRepoContext.Provider>
         </TimelineCheckpointPendingContext.Provider>
       </TimelineWorkspaceContext.Provider>
-    </TurnMemoryHiddenContext></TimelineBranchContext.Provider></TimelineThreadContext.Provider>
+    </TurnMemoryHiddenContext></TimelineBranchContext.Provider></TimelineThreadContext.Provider></PanelThreadContext>
   );
 }, timelineBodyPropsEqual);

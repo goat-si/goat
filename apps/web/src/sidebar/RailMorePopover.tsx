@@ -4,7 +4,8 @@
 //  3. Customize rail (all 7 destinations with show/hide switch, Up/Down reorder, and Reset to defaults).
 // Uses ONLY semantic theme tokens (`--goat2-popover`, `--goat2-ink`, `--goat2-muted`, `--goat2-border`, etc.)
 // so it adapts cleanly to Light, Dark, and High Contrast themes.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
+import { useDocumentListener, useWindowListener } from "../hooks/useGlobalListener.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { createPortal } from "react-dom";
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, LockIcon, PlusIcon, SearchIcon } from "../components/solar/index.tsx";
@@ -104,42 +105,27 @@ export function RailMorePopover({
   });
   const [geometry, setGeometry] = useState<PopoverGeometry>(initialGeometry);
 
-  useLayoutEffect(() => {
-    const update = () => setGeometry(computePopoverGeometry(anchorRef?.current ?? null));
-    update();
-    window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
-    return () => {
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
-    };
-  }, [anchorRef]);
+  const updateGeometry = () => setGeometry(computePopoverGeometry(anchorRef?.current ?? null));
+  useWindowListener("resize", updateGeometry);
+  useWindowListener("scroll", updateGeometry, { capture: true });
 
-  useEffect(() => {
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (ref.current?.contains(target)) return;
-      if (anchorRef?.current?.contains(target)) return;
+  useDocumentListener("pointerdown", (event) => {
+    const target = event.target as Node | null;
+    if (ref.current?.contains(target)) return;
+    if (anchorRef?.current?.contains(target)) return;
+    onClose();
+  });
+  useDocumentListener("keydown", (event) => {
+    if (isImeComposingEvent(event)) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
       onClose();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isImeComposingEvent(event)) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-        const trigger =
-          anchorRef?.current?.querySelector<HTMLElement>('[role="button"], button') ?? anchorRef?.current;
-        trigger?.focus();
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [anchorRef, onClose]);
+      const trigger =
+        anchorRef?.current?.querySelector<HTMLElement>('[role="button"], button') ?? anchorRef?.current;
+      trigger?.focus();
+    }
+  });
 
   const hiddenDestinations = destinations.filter((dest) => !dest.shown);
   const trimmed = query.trim().toLowerCase();
@@ -158,7 +144,7 @@ export function RailMorePopover({
         ...GOAT2_POPUP_TEXT,
         backgroundColor: "var(--goat2-overlay-surface-solid, var(--goat2-popover))",
         border: "1px solid var(--goat2-overlay-border, var(--goat2-border))",
-        borderRadius: 12,
+        borderRadius: "var(--radius-menu)",
         boxShadow: "var(--goat2-overlay-shadow, var(--goat2-shadow-popover))",
         boxSizing: "border-box",
         color: "var(--goat2-ink)",
@@ -208,7 +194,7 @@ export function RailMorePopover({
                   alignItems: "center",
                   appearance: "none",
                   border: 0,
-                  borderRadius: 7,
+                  borderRadius: "var(--radius-control)",
                   boxSizing: "border-box",
                   color: dest.live ? "var(--goat2-ink)" : "var(--goat2-muted)",
                   cursor: dest.live ? "pointer" : "default",
@@ -228,9 +214,9 @@ export function RailMorePopover({
                 {dest.badgeCount && dest.badgeCount > 0 ? (
                   <span
                     style={{
-                      backgroundColor: "var(--goat2-ink)",
+                      backgroundColor: "var(--signal-needs)",
                       borderRadius: 9999,
-                      color: "var(--goat2-primary-ink)",
+                      color: "var(--surface-well)",
                       fontSize: 12,
                       fontVariantNumeric: "tabular-nums",
                       fontWeight: 600,
@@ -273,7 +259,7 @@ export function RailMorePopover({
             alignItems: "center",
             backgroundColor: "var(--goat2-input-bg)",
             border: "1px solid var(--goat2-overlay-border, var(--goat2-border))",
-            borderRadius: 8,
+            borderRadius: "var(--radius-control)",
             boxSizing: "border-box",
             display: "flex",
             gap: 8,
@@ -328,7 +314,7 @@ export function RailMorePopover({
                   alignItems: "center",
                   appearance: "none",
                   border: 0,
-                  borderRadius: 7,
+                  borderRadius: "var(--radius-control)",
                   boxSizing: "border-box",
                   cursor: isMain ? "default" : "pointer",
                   display: "flex",
@@ -371,7 +357,7 @@ export function RailMorePopover({
                       alignItems: "center",
                       backgroundColor: "var(--goat2-overlay-item-selected, var(--goat2-surface-muted))",
                       border: "1px solid var(--goat2-overlay-border, var(--goat2-border))",
-                      borderRadius: 6,
+                      borderRadius: "var(--radius-mark)",
                       color: "var(--goat2-ink)",
                       display: "inline-flex",
                       flexShrink: 0,
@@ -441,7 +427,7 @@ export function RailMorePopover({
             style={{
               appearance: "none",
               border: 0,
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               color: isCustomized ? "var(--fg-primary, var(--goat2-ink))" : "var(--goat2-faint)",
               cursor: isCustomized ? "pointer" : "default",
               font: "inherit",
@@ -465,7 +451,7 @@ export function RailMorePopover({
                 data-rail-customize-row={dest.id}
                 style={{
                   alignItems: "center",
-                  borderRadius: 7,
+                  borderRadius: "var(--radius-control)",
                   boxSizing: "border-box",
                   display: "flex",
                   gap: 8,
@@ -536,7 +522,7 @@ export function RailMorePopover({
                       alignItems: "center",
                       appearance: "none",
                       border: 0,
-                      borderRadius: 6,
+                      borderRadius: "var(--radius-mark)",
                       color: isFirst ? "var(--goat2-disabled-icon)" : "var(--goat2-muted)",
                       cursor: isFirst ? "default" : "pointer",
                       display: "inline-flex",
@@ -559,7 +545,7 @@ export function RailMorePopover({
                         alignItems: "center",
                         appearance: "none",
                         border: 0,
-                        borderRadius: 6,
+                        borderRadius: "var(--radius-mark)",
                         color: isLast ? "var(--goat2-disabled-icon)" : "var(--goat2-muted)",
                         cursor: isLast ? "default" : "pointer",
                         display: "inline-flex",

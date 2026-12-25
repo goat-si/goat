@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, TimeZone, Utc};
 use goat2_contracts::UsageLedgerSnapshot as WireSnapshot;
+use goat2_host_kit::sqlite_journal::Journal;
 use goat2_thread_store::sqlite_space;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 
@@ -177,7 +178,7 @@ fn insert_events_from(
 ) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare_cached(&format!(
         "INSERT INTO events (cursor_id, seq, {EVENT_COLUMNS}) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
     ))?;
     for (offset, ev) in events.iter().enumerate() {
         let seq = start_seq + offset;
@@ -205,6 +206,7 @@ fn insert_events_from(
             to_i64(t.output_tokens),
             to_i64(t.reasoning_tokens),
             ev.reported_cost_usd,
+            ev.credential_header_id,
         ])?;
     }
     Ok(())
@@ -1408,6 +1410,29 @@ fn in_immediate<T>(
     }
 }
 
+/// Adds the account pin to a database that predates it. The schema version stays: an older host names
+/// its columns, so it still reads and writes this file.
+fn add_credential_column(conn: &Connection) -> rusqlite::Result<()> {
+    let missing = |conn: &Connection| {
+        conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM pragma_table_info('events') \
+             WHERE name = 'credential_header_id')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+    };
+    if !missing(conn)? {
+        return Ok(());
+    }
+    in_immediate(conn, |conn| {
+        // Another host may have added it while this one waited for the lock.
+        if missing(conn)? {
+            conn.execute_batch("ALTER TABLE events ADD COLUMN credential_header_id TEXT")?;
+        }
+        Ok(())
+    })
+}
+
 fn read_holders(conn: &Connection) -> rusqlite::Result<i64> {
     Ok(meta_get(conn, META_OPEN_HOLDERS)?
         .and_then(|v| v.parse().ok())
@@ -1439,17 +1464,17 @@ fn open_checked(db_path: &Path) -> Result<Opened, OpenFailure> {
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let conn = Connection::open_with_flags(db_path, flags).map_err(classify)?;
     conn.busy_timeout(BUSY_TIMEOUT).map_err(classify)?;
+    let journal = Journal::prepare(&conn, "usage-ledger").map_err(classify)?;
     // Before WAL writes the first page: a new (or rebuilt) file starts incremental.
     sqlite_space::prefer_incremental(&conn).map_err(classify)?;
-    let mode: String = conn
-        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
-        .map_err(classify)?;
-    if !mode.eq_ignore_ascii_case("wal") {
+    let mode = journal.apply(&conn, "NORMAL").map_err(classify)?;
+    if !mode.eq_ignore_ascii_case(journal.mode()) {
         return Err(OpenFailure::Other(format!(
-            "journal_mode is {mode}, not wal"
+            "journal_mode is {mode}, not {}",
+            journal.mode()
         )));
     }
-    conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA temp_store = FILE;")
+    conn.execute_batch("PRAGMA temp_store = FILE;")
         .map_err(classify)?;
     conn.pragma_update(
         None,
@@ -1481,6 +1506,7 @@ fn open_checked(db_path: &Path) -> Result<Opened, OpenFailure> {
         ))
         .map_err(classify)?;
     }
+    add_credential_column(&conn).map_err(classify)?;
     // In use from here on: a crash before its clean close leaves it dirty for the next open.
     in_immediate(&conn, |conn| {
         let holders = read_holders(conn)?.saturating_add(1);

@@ -9,10 +9,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use goat2_contracts::{RequestId, ThreadId};
+use goat2_host_kit::sqlite_journal::Journal;
 use goat2_thread_store::sqlite_space;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 
 use super::IntakeError;
+use super::plain::PlainSender;
 
 /// Longer than the host keeps any stored answer: 24 hours (goat2-host-secrets SECRET_REF_TTL_MS), and for a sign-in
 /// code some minutes more.
@@ -157,6 +160,42 @@ impl BurnLedger {
         } else {
             Err(IntakeError::AlreadyUsed)
         }
+    }
+
+    /// Records who sent a plain answer, before it is stored. The row names the sender where a sealed answer has the id of
+    /// this machine, so it never counts as a used envelope. A second try of one sender keeps a removal that is not done.
+    pub fn record_plain(
+        &self,
+        (thread_id, request_id): (&ThreadId, &RequestId),
+        scope: &str,
+        sender: &PlainSender,
+        now_ms: i64,
+    ) -> Result<(), IntakeError> {
+        let (device, node, id) = match sender {
+            PlainSender::Phone(id) => (id.as_str(), None, format!("plain:phone:{id}")),
+            PlainSender::Node(id) => ("", Some(id.as_str()), format!("plain:node:{id}")),
+        };
+        self.require_same_file()?;
+        self.held.store(true, Ordering::SeqCst);
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO burned(request_id, thread_id, target_node_id, burned_at, scope,
+                   source_device, source_key, source_node)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, '', ?7)
+                 ON CONFLICT DO UPDATE SET burned_at = excluded.burned_at, scope = excluded.scope,
+                   revoked_at = CASE WHEN discarded_at IS NULL THEN revoked_at END, discarded_at = NULL",
+                params![
+                    request_id.as_str(),
+                    thread_id.as_str(),
+                    id,
+                    now_ms,
+                    scope,
+                    device,
+                    node,
+                ],
+            )
+        })
+        .map(|_| ())
     }
 
     pub fn is_burned(
@@ -362,7 +401,7 @@ impl OpenError {
 
 /// Keeps a damaged ledger for a look at it. The new one then finds a marker that is not its own.
 fn set_aside(path: &Path) -> std::io::Result<()> {
-    for end in ["-wal", "-shm", ""] {
+    for end in ["-journal", "-wal", "-shm", ""] {
         let mut from = path.as_os_str().to_owned();
         from.push(end);
         let mut to = path.with_extension("damaged").into_os_string();
@@ -524,9 +563,10 @@ fn open_connection(data_dir: &Path, path: &Path) -> Result<(Connection, FileId),
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     conn.busy_timeout(Duration::from_secs(5))?;
+    let journal = Journal::prepare(&conn, "secret-burn")?;
     sqlite_space::prefer_incremental(&conn)?;
-    let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
-    if !mode.eq_ignore_ascii_case("wal") {
+    let mode = journal.apply(&conn, "FULL")?;
+    if !mode.eq_ignore_ascii_case(journal.mode()) {
         return Err(OpenError::Setting("journal_mode"));
     }
     conn.pragma_update(

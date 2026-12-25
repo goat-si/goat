@@ -14,16 +14,22 @@ workspace = true
 [package.metadata.goat2]
 layer = 3
 
+[features]
+# Lets other crates' tests run declarative connectors against a server on this machine.
+test-support = ["goat2-host-gateway/test-support"]
+
 [dependencies]
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-secret-redaction.workspace = true
+goat2-thread-store.workspace = true
 goat2-host-api.workspace = true
 goat2-host-gateway.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-peer.workspace = true
 goat2-host-secrets.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -31,10 +37,15 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 futures-util.workspace = true
+reqwest.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+goat2-host-gateway = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

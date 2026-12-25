@@ -28,10 +28,12 @@ import si.goat.mobile.features.library.GoatMemoryClient
 import si.goat.mobile.designsystem.components.GoatLibraryCard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN features/library/HostMemoryBrowser.tsx:126-687 and workspace/LibraryTabScreen.tsx:635-697. */
 @Composable
-fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: String?, connected: Boolean, supported: Boolean?, botNotes: Boolean, query: String, onBrowseFiles: () -> Unit, onPair: (() -> Unit)?, backEnabled: Boolean = true, notesConnected: Boolean = connected) {
+fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: String?, connected: Boolean, supported: Boolean?, botNotes: Boolean, query: String, onBrowseFiles: () -> Unit, onPair: (() -> Unit)?, backEnabled: Boolean = true, notesConnected: Boolean = connected, rootPath: String? = null, onRootPath: (String) -> Unit = {}) {
+    val tr = appCopy()
     val scope = rememberCoroutineScope()
     val controller = remember(environmentId, client) { MemoryController(client, environmentId, scope) }
     val state = controller.state
@@ -39,6 +41,8 @@ fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: St
     val colors = GoatTheme.colors
     var folder by remember(environmentId) { mutableStateOf<String?>(null) }
     LaunchedEffect(environmentId, connected, supported, client) { if (connected && supported != false) controller.load() }
+    val currentOnRootPath by rememberUpdatedState(onRootPath)
+    LaunchedEffect(state) { (state as? MemoryLoad.Ready)?.status?.rootPath?.let { currentOnRootPath(it) } }
     DisposableEffect(controller, connected, supported) { onDispose { controller.cancel() } }
     BackHandler(enabled = backEnabled && (reader != MemoryReader.Closed || (folder != null && query.isBlank()))) {
         if (reader != MemoryReader.Closed) controller.closeReader() else folder = null
@@ -55,13 +59,13 @@ fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: St
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when {
             environmentId == null -> if (machine != null) Text(libraryText("Memory is not available for this machine.")) else if (onPair != null) MemoryCard("Memory lives on your machine", "Pair a machine to view workspace folders and machine memory.") { Button(onClick = onPair) { Text(libraryText("Scan QR code")) } }
-            !connected -> MemoryCard(libraryFormat("Connect to {machine} to browse memory", "machine" to machine.orEmpty()), "Memory files in ~/.goat2/memory become available once this machine reconnects.") {}
+            !connected -> MemoryCard(libraryFormat("Connect to {machine} to browse memory", "machine" to machine.orEmpty()), if (rootPath == null) "Memory files become available once this machine reconnects." else libraryFormat("Memory files in {path} become available once this machine reconnects.", "path" to memoryRootLabel(rootPath))) {}
             supported == false || state == MemoryLoad.Unavailable -> MemoryCard(libraryFormat("Memory is managed on {machine}", "machine" to machine.orEmpty()), "Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders.") {
                 OutlinedButton(onClick = onBrowseFiles) { Text(libraryText("Browse files")) }
                 if (supported != false) OutlinedButton(onClick = controller::load) { Text(libraryText("Retry")) }
             }
-            state is MemoryLoad.Loading -> MemoryCard("Loading host memory...", null) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
-            state is MemoryLoad.Error -> MemoryCard("Could not load memory", (state as MemoryLoad.Error).message) {
+            state is MemoryLoad.Loading -> MemoryCard(tr("Loading host memory..."), null) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
+            state is MemoryLoad.Error -> MemoryCard(tr("Could not load memory"), (state as MemoryLoad.Error).message) {
                 Button(onClick = controller::load) { Text(libraryText("Retry")) }; OutlinedButton(onClick = onBrowseFiles) { Text(libraryText("Browse files")) }
             }
             reader != MemoryReader.Closed -> {
@@ -122,7 +126,7 @@ fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: St
                 val rows = memoryRows(ready.files, folder, query)
                 if (rows.isEmpty()) {
                     if (query.isNotBlank()) MemoryCard("No matching memory files", libraryFormat("No memory entries match \"{query}\".", "query" to query.trim())) {}
-                    else MemoryCard("No memory files yet", libraryFormat("Memories saved on {machine} in ~/.goat2/memory will appear here.", "machine" to machine.orEmpty())) { OutlinedButton(onClick = controller::load, modifier = Modifier.semantics { contentDescription = refreshLabel }) { Text(libraryText("Refresh")) }; OutlinedButton(onClick = onBrowseFiles) { Text(libraryText("Browse files")) } }
+                    else MemoryCard("No memory files yet", (ready.status?.rootPath ?: rootPath).let { root -> if (root == null) libraryFormat("Memories saved on {machine} will appear here.", "machine" to machine.orEmpty()) else libraryFormat("Memories saved on {machine} in {path} will appear here.", "machine" to machine.orEmpty(), "path" to memoryRootLabel(root)) }) { OutlinedButton(onClick = controller::load, modifier = Modifier.semantics { contentDescription = refreshLabel }) { Text(libraryText("Refresh")) }; OutlinedButton(onClick = onBrowseFiles) { Text(libraryText("Browse files")) } }
                 } else {
                     Column(Modifier.fillMaxWidth()) {
                         rows.forEach { row ->

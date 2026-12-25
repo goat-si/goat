@@ -16,7 +16,7 @@ struct ComposerSpeedMenu<Label: View>: View {
                             set: { isOn in if isOn { state.setSpeed(choiceID: choice.id) } }
                         )
                     ) {
-                        Text(choice.label)
+                        Text(ComposerPickerL10n.hostLabel(choice.label))
                         if let description = choice.description {
                             Text(description)
                         }
@@ -86,7 +86,7 @@ struct ComposerOptionsMenu<Label: View>: View {
                         }
                     }
                 } label: {
-                    Text("Mode")
+                    Text(ComposerPickerL10n.mode())
                     Text(state.config.interactionMode.label)
                 }
             }
@@ -95,12 +95,12 @@ struct ComposerOptionsMenu<Label: View>: View {
                     Menu {
                         ComposerRuntimeMenuRows(state: $state)
                     } label: {
-                        Text("Runtime")
+                        Text(ComposerPickerL10n.runtime())
                         Text(state.runtimeLabel)
                     }
                 } else if state.showsReadOnlyRuntime {
                     Button {} label: {
-                        Text("Runtime")
+                        Text(ComposerPickerL10n.runtime())
                         Text(state.runtimeLabel)
                     }
                     .disabled(true)
@@ -131,7 +131,7 @@ struct ComposerOptionMenuRow: View {
         switch descriptor.kind {
         case .boolean:
             Toggle(
-                descriptor.label,
+                ComposerPickerL10n.hostLabel(descriptor.label),
                 isOn: Binding(
                     get: {
                         ComposerProviderOptions.boolValue(of: descriptor, selections: state.config.optionSelections)
@@ -152,16 +152,16 @@ struct ComposerOptionMenuRow: View {
                             }
                         )
                     ) {
-                        Text(choice.label)
+                        Text(ComposerPickerL10n.hostLabel(choice.label))
                         if let description = choice.description {
                             Text(description)
                         }
                     }
                 }
             } label: {
-                Text(descriptor.label)
+                Text(ComposerPickerL10n.hostLabel(descriptor.label))
                 if let current, let label = choices.first(where: { $0.id == current })?.label {
-                    Text(label)
+                    Text(ComposerPickerL10n.hostLabel(label))
                 }
             }
         }
@@ -177,16 +177,16 @@ struct ComposerPickerFooter: View {
     var body: some View {
         HStack(spacing: 8) {
             if state.showsSpeedControl, let speed = state.speedMenu {
-                let speedLabel = speed.choices.first { $0.id == speed.currentID }?.label ?? ""
+                let speedLabel = ComposerPickerL10n.hostLabel(speed.choices.first { $0.id == speed.currentID }?.label ?? "")
                 ComposerSpeedMenu(state: $state) {
-                    trigger(label: speedLabel, accessibility: "Speed, \(speedLabel)") {
+                    trigger(label: speedLabel, accessibility: ComposerPickerL10n.speed(speedLabel)) {
                         ComposerSpeedGlyph(level: speed.level, size: 12)
                     }
                 }
             }
             if state.showsFooterOptionsMenu {
                 ComposerOptionsMenu(state: $state) {
-                    trigger(label: state.optionsFooterLabel, accessibility: "Options, \(state.optionsFooterLabel)", showsIcon: false) {
+                    trigger(label: state.optionsFooterLabel, accessibility: ComposerPickerL10n.options(state.optionsFooterLabel), showsIcon: false) {
                         EmptyView()
                     }
                 }
@@ -194,7 +194,7 @@ struct ComposerPickerFooter: View {
             Spacer(minLength: 0)
             if state.isRuntimeEditable {
                 ComposerRuntimeMenu(state: $state) {
-                    trigger(label: state.runtimeLabel, accessibility: "Runtime, \(state.runtimeLabel)") {
+                    trigger(label: state.runtimeLabel, accessibility: ComposerPickerL10n.runtime(state.runtimeLabel)) {
                         Image(systemName: "checkmark.shield")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(palette.iconMuted.color)
@@ -203,7 +203,7 @@ struct ComposerPickerFooter: View {
             } else if state.showsReadOnlyRuntime {
                 trigger(
                     label: state.runtimeLabel,
-                    accessibility: "Runtime, \(state.runtimeLabel)",
+                    accessibility: ComposerPickerL10n.runtime(state.runtimeLabel),
                     interactive: false
                 ) {
                     Image(systemName: "checkmark.shield")

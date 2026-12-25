@@ -95,12 +95,11 @@ fn caller() -> Caller {
 }
 
 async fn call(host: &Host, path: &str, args: Value) -> Value {
-    match host
-        .mcp()
-        .dispatch_extra(&caller(), path, args)
-        .await
-        .unwrap()
-    {
+    call_as(host, &caller(), path, args).await
+}
+
+async fn call_as(host: &Host, caller: &Caller, path: &str, args: Value) -> Value {
+    match host.mcp().dispatch_extra(caller, path, args).await.unwrap() {
         SurfaceResult::Ok { value, .. } => value,
         other => panic!("{path}: {other:?}"),
     }
@@ -391,6 +390,144 @@ async fn ui_artifact_commands_use_the_store_ledger_and_publish_commits() {
 }
 
 #[tokio::test]
+async fn the_library_answers_pages_counts_and_changes() {
+    let (_dir, host) = open(true).await;
+    let (url, server) = serve(&host).await;
+    let mut ws = connect(&url).await;
+    let mut feed = connect(&url).await;
+    send(&mut feed, json!({"type":"subscribe_artifacts","subId":"a"})).await;
+    host_status(&mut feed).await;
+    let mut ids = Vec::new();
+    for (n, title) in ["배포 보고서", "Release plan"].iter().enumerate() {
+        let made = command(&mut ws, json!({"type":"artifact_create","reqId":format!("c{n}"),"clientRequestId":format!("c{n}"),"title":title,"kind":"markdown","text":format!("# {title}"),"projectId":"p"})).await;
+        assert_eq!(made["ok"], true, "{made}");
+        next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
+        ids.push(made["value"]["artifactWrite"]["artifact"].clone());
+    }
+    let id = &ids[0]["artifactId"];
+    let ask = |mut frame: Value, req: &str| {
+        frame["reqId"] = json!(req);
+        frame["clientRequestId"] = json!(req);
+        frame
+    };
+    let page = command(
+        &mut ws,
+        ask(json!({"type":"artifact_query","query":"배포"}), "q1"),
+    )
+    .await;
+    let page = &page["value"]["artifactQuery"];
+    assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
+    assert_eq!(&page["items"][0]["artifactId"], id);
+    assert!(page["revision"].as_u64().unwrap() > 0);
+    let first = command(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_query","sort":"title","limit":1}),
+            "q2",
+        ),
+    )
+    .await;
+    let cursor = first["value"]["artifactQuery"]["nextCursor"].clone();
+    let next = command(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_query","sort":"title","limit":1,"cursor":cursor}),
+            "q3",
+        ),
+    )
+    .await;
+    assert_eq!(
+        &next["value"]["artifactQuery"]["items"][0]["artifactId"], id,
+        "{next}"
+    );
+    let wrong = command(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_query","sort":"created","cursor":cursor}),
+            "q4",
+        ),
+    )
+    .await;
+    assert_eq!(wrong["error"]["reason"], "invalid_request", "{wrong}");
+
+    for (n, change) in [
+        json!({"type":"artifact_set_archived","artifactId":id,"archived":true}),
+        json!({"type":"artifact_set_purpose","artifactId":id,"purpose":"report"}),
+        json!({"type":"artifact_mark_opened","artifactId":id}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let changed = command(&mut ws, ask(change, &format!("w{n}"))).await;
+        assert_eq!(changed["ok"], true, "{changed}");
+        let event = next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
+        assert_eq!(
+            event["artifact"],
+            changed["value"]["artifactDetail"]["artifact"]
+        );
+        assert_eq!(event["artifact"]["updatedAtMs"], ids[0]["updatedAtMs"]);
+    }
+    let facets = command(
+        &mut ws,
+        ask(json!({"type":"artifact_facets","view":"archived"}), "f"),
+    )
+    .await;
+    let facets = &facets["value"]["artifactFacets"];
+    assert_eq!(facets["total"], 1, "{facets}");
+    assert_eq!(facets["byView"][0], json!({"value":"all","count":1}));
+    assert_eq!(facets["byPurpose"], json!([{"value":"report","count":1}]));
+    let previews = command(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_previews","versionIds":[ids[0]["latestVersionId"]]}),
+            "p",
+        ),
+    )
+    .await;
+    assert_eq!(
+        previews["value"]["artifactPreviews"]["previews"][0]["text"], "# 배포 보고서",
+        "{previews}"
+    );
+    let content = command(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_query","query":"plan","in":"content"}),
+            "content",
+        ),
+    )
+    .await;
+    let content = &content["value"]["artifactQuery"];
+    assert_eq!(content["items"].as_array().unwrap().len(), 1, "{content}");
+    assert_eq!(content["items"][0]["artifactId"], ids[1]["artifactId"]);
+    assert!(content.get("indexing").is_none(), "{content}");
+    // The older list keeps showing every artifact.
+    let list = command(&mut ws, ask(json!({"type":"artifact_list"}), "l")).await;
+    assert_eq!(
+        list["value"]["artifactList"]["artifacts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_storage_limit_setting_reaches_the_open_store() {
+    let (_dir, host) = open(true).await;
+    let limit = || host.artifact_store().unwrap().byte_limits().0;
+    assert_eq!(limit(), 10 << 30);
+    let (url, server) = serve(&host).await;
+    let mut ws = connect(&url).await;
+    let set = command(&mut ws, json!({"type":"update_settings","reqId":"s","clientRequestId":"s","artifactStorageLimitGiB":3})).await;
+    assert_eq!(set["ok"], true, "{set}");
+    assert_eq!(limit(), 3 << 30);
+    server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn ui_artifact_commands_refuse_when_disabled() {
     let (_dir, host) = open(false).await;
     let (url, server) = serve(&host).await;
@@ -398,6 +535,8 @@ async fn ui_artifact_commands_refuse_when_disabled() {
     for mut frame in [
         json!({"type":"artifact_list"}),
         json!({"type":"artifact_get","artifactId":"art_00000000000000000000000000000000"}),
+        json!({"type":"artifact_query"}),
+        json!({"type":"artifact_mark_opened","artifactId":"art_00000000000000000000000000000000"}),
         json!({"type":"artifact_read_text","artifactId":"art_00000000000000000000000000000000"}),
         json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
         json!({"type":"artifact_promote","threadId":"t","path":"a"}),
@@ -551,14 +690,20 @@ async fn ui_artifact_version_pins_publish_and_enforce_cap() {
     next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
     let missing = command(&mut ws, pin(999, true)).await;
     assert_eq!(missing["error"]["reason"], "not_found", "{missing}");
+    // The artifact has no maker thread, so over MCP only a thread of the owner that exists here may update it.
+    let started = command(&mut ws, json!({"type":"start_thread","reqId":"thread","clientRequestId":"thread","kind":"user","title":"Editor","modelSelection":{"instanceId":"codex","model":"test-model"}})).await;
+    let editor = Caller {
+        thread_id: ThreadId::new(started["value"]["threadId"].as_str().expect("a thread id")),
+        ..caller()
+    };
     for version in 1..=25 {
         if version > 1 {
-            call(&host, "artifact.update", json!({"artifactId":id,"expectedVersion":version-1,"text":format!("version {version}"),"clientRequestId":format!("update-{version}")})).await;
+            call_as(&host, &editor, "artifact.update", json!({"artifactId":id,"expectedVersion":version-1,"text":format!("version {version}"),"clientRequestId":format!("update-{version}")})).await;
         }
         let result = command(&mut ws, pin(version, true)).await;
         assert_eq!(result["ok"], true, "{result}");
     }
-    call(&host, "artifact.update", json!({"artifactId":id,"expectedVersion":25,"text":"version 26","clientRequestId":"update-26"})).await;
+    call_as(&host, &editor, "artifact.update", json!({"artifactId":id,"expectedVersion":25,"text":"version 26","clientRequestId":"update-26"})).await;
     let refused = command(&mut ws, pin(26, true)).await;
     assert_eq!(
         refused["error"]["reason"], "pinned_version_limit_exceeded",

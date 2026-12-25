@@ -6,7 +6,8 @@ use crate::discord::{
 };
 use crate::telegram::{TelegramBotApiClient, TelegramOutboxStatus};
 use crate::unified_runtime::{
-    ChannelReplyItem, ReplyItems, UnifiedChannelInboundSink, UnifiedInboundMessage,
+    AcceptedInbound, ChannelReplyItem, OnAccepted, ReplyItems, UnifiedChannelInboundSink,
+    UnifiedInboundMessage,
 };
 use axum::{
     Json, Router,
@@ -173,6 +174,12 @@ struct MockSink {
     updates_tx: mpsc::UnboundedSender<ThreadId>,
     replies: Mutex<BTreeMap<String, Vec<(u64, String)>>>,
     creds: Option<(String, String)>,
+    /// Client request ids of the inputs in the log.
+    accepted: Mutex<std::collections::BTreeSet<String>>,
+    /// The Hub does not confirm what the thread accepted.
+    unconfirmed: AtomicBool,
+    /// Nothing is accepted.
+    refuses: AtomicBool,
 }
 
 #[derive(Default)]
@@ -215,6 +222,9 @@ impl MockSink {
                 updates_tx,
                 replies: Mutex::new(BTreeMap::new()),
                 creds,
+                accepted: Mutex::default(),
+                unconfirmed: AtomicBool::new(false),
+                refuses: AtomicBool::new(false),
             }),
             inbound_rx,
         )
@@ -232,13 +242,30 @@ impl MockSink {
 
 #[async_trait]
 impl UnifiedChannelInboundSink for MockSink {
-    async fn deliver_inbound(&self, msg: UnifiedInboundMessage) -> Result<ThreadId, String> {
+    async fn deliver_inbound(
+        &self,
+        msg: UnifiedInboundMessage,
+        accepted: OnAccepted<'_>,
+    ) -> Result<ThreadId, String> {
         let tid = ThreadId::new(
             msg.existing_thread_id
                 .clone()
                 .unwrap_or_else(|| msg.suggested_thread_id.clone()),
         );
+        if self.refuses.load(Ordering::SeqCst) {
+            return Err("Hub is not writable".into());
+        }
+        let id = msg.client_request_id.clone();
+        let repeated = !self.accepted.lock().unwrap().insert(id);
         let _ = self.inbound_tx.send(msg);
+        accepted(AcceptedInbound {
+            thread: &tid,
+            repeated,
+            running: false,
+        });
+        if self.unconfirmed.load(Ordering::SeqCst) {
+            return Err("Hub writes still active".into());
+        }
         Ok(tid)
     }
     fn subscribe_thread_updates(&self) -> Option<mpsc::UnboundedReceiver<ThreadId>> {
@@ -4828,3 +4855,6 @@ mod live_progress;
 
 #[path = "unified_live_discord_tests.rs"]
 mod live_discord;
+
+#[path = "unified_album_tests.rs"]
+mod album;

@@ -2,9 +2,10 @@
 //! Slack events, and the Slack connection lease.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
-use goat2_contracts::{ChannelPlatform, InputSource, ReplyAddress};
+use goat2_contracts::{ChannelPlatform, InputSource, ReplyAddress, ThreadId};
 use serde_json::Value;
 
 use crate::attachments::ChannelAttachmentRef;
@@ -21,8 +22,8 @@ use crate::slack_oauth::{
 use super::unified_conversations::ManagedSlackConv;
 
 use super::{
-    RuntimeDeps, UnifiedChannelInboundSink, UnifiedInboundMessage, jstr, managed_slack, now_ms,
-    resolve_managed_slack_cid, unified_slack_live,
+    AcceptedInbound, RuntimeDeps, UnifiedChannelInboundSink, UnifiedInboundMessage, jstr,
+    managed_slack, now_ms, resolve_managed_slack_cid, unified_slack_live,
 };
 
 pub(super) fn parse_new_conversation_command(text: &str) -> Option<&str> {
@@ -325,7 +326,9 @@ pub(super) async fn process_managed_slack_frame(
         *message_ts = format!("command:{message_ts}");
     }
     let (suggested_tid, _, _) = build_slack_thread_spec(&cid, &conv_key, acc.linked, &text);
-    let suggested_tid_str = suggested_tid.as_str().to_owned();
+    let request_id = format!("slack:{cid}:{team_id}:{channel_id}:{message_ts}");
+    let earlier = deps.unconfirmed.thread(&request_id);
+    let suggested_tid_str = earlier.as_ref().unwrap_or(&suggested_tid).to_string();
     let msg = UnifiedInboundMessage {
         platform: ChannelPlatform::Slack,
         connection_id: cid.clone(),
@@ -338,7 +341,7 @@ pub(super) async fn process_managed_slack_frame(
         text,
         effective_runtime_mode: acc.effective_runtime_mode.clone(),
         target_bot_id: acc.bound_bot_id.clone(),
-        client_request_id: format!("slack:{cid}:{team_id}:{channel_id}:{message_ts}"),
+        client_request_id: request_id.clone(),
         attachments: inb.refs,
         auth_header_value,
     };
@@ -354,44 +357,57 @@ pub(super) async fn process_managed_slack_frame(
         notified_seq: 0,
     };
     let convs = &deps.managed_slack_convs;
-    let pre_inserted = convs.insert_new(&suggested_tid_str, new_conv(cid.clone(), addr.clone()));
+    let pre_inserted = earlier.is_none()
+        && convs.insert_new(&suggested_tid_str, new_conv(cid.clone(), addr.clone()));
     let (asked, since_ms) = (acc.text.clone(), now_ms());
-    let delivered = match deps.route(&msg).await {
-        Ok(Some(tid)) => Ok((tid, false)),
-        Ok(None) => sink.deliver_inbound(msg).await.map(|tid| (tid, true)),
-        Err(err) => Err(err),
-    };
-    let (tid, routed_locally) = match delivered {
-        Ok(done) => done,
-        Err(err) => {
+    let keep_conversation = |tid: &ThreadId| {
+        if update_dm_epoch {
+            deps.managed_slack_dm_epochs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(dm_scope_key.clone(), conv_key.clone());
+        }
+        if tid.as_str() != suggested_tid_str {
             if pre_inserted {
                 convs.remove(&suggested_tid_str);
             }
-            return Err(err);
+            convs.insert_new(tid.as_str(), new_conv(cid.clone(), addr.clone()));
         }
     };
-    if update_dm_epoch {
-        deps.managed_slack_dm_epochs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(dm_scope_key, conv_key);
-    }
-    if tid.as_str() != suggested_tid_str {
-        if pre_inserted {
-            convs.remove(&suggested_tid_str);
+    let accepted_here = AtomicBool::new(false);
+    let on_accepted = |accepted: AcceptedInbound<'_>| {
+        accepted_here.store(true, Ordering::SeqCst);
+        deps.unconfirmed.accepted(&request_id, accepted.thread);
+        if !accepted.repeated {
+            keep_conversation(accepted.thread);
         }
-        convs.insert_new(tid.as_str(), new_conv(cid, addr));
-    }
-    if routed_locally {
-        unified_slack_live::slack_live(deps, sink).follow(SlackMessage {
-            thread: &tid,
-            target,
+        let message = SlackMessage {
+            thread: accepted.thread,
+            target: target.clone(),
             text: &asked,
             linked: acc.linked,
             since_ms,
             created: pre_inserted && !is_slash_command,
-        });
+        };
+        unified_slack_live::slack_live(deps, sink).follow_accepted(accepted, message);
+    };
+    let delivered = match deps.route(&msg).await {
+        // A run on another machine has no live events here.
+        Ok(Some(tid)) => {
+            keep_conversation(&tid);
+            Ok(())
+        }
+        Ok(None) => sink.deliver_inbound(msg, &on_accepted).await.map(|_| ()),
+        Err(err) => Err(err),
+    };
+    if let Err(err) = delivered {
+        // An accepted input is answered in this conversation whether or not the Hub confirmed it.
+        if pre_inserted && !accepted_here.load(Ordering::SeqCst) {
+            convs.remove(&suggested_tid_str);
+        }
+        return Err(err);
     }
+    deps.unconfirmed.confirmed(&request_id);
     let _ = deps.slack.commit_admitted(&acc.dedup_keys, now_ms());
     Ok(())
 }

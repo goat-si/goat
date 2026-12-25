@@ -114,10 +114,10 @@ struct ThreadHeaderToolbar: ToolbarContent {
                 Button {
                     onAction(.startNewTask)
                 } label: {
-                    Label("New task", systemImage: "square.and.pencil")
+                    Label(GoatL10n.sourceText("New task"), systemImage: "square.and.pencil")
                 }
                 .tint(tint)
-                .accessibilityLabel("New task")
+                .accessibilityLabel(GoatL10n.sourceText("New task"))
                 .accessibilityIdentifier("thread-left-new-task")
             }
         }
@@ -147,12 +147,12 @@ struct ThreadHeaderToolbar: ToolbarContent {
         switch item {
         case .git:
             Menu {
-                ThreadMenuEntriesView(title: "Git", entries: gitEntries, onAction: onAction)
+                ThreadMenuEntriesView(title: GoatL10n.sourceText("Git"), entries: gitEntries, onAction: onAction)
             } label: {
                 compactIcon(Self.symbol(for: item), disabled: false)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Git actions")
+            .accessibilityLabel(GoatL10n.sourceText("Git actions"))
             .accessibilityIdentifier(item.id)
         case .files(let disabled):
             Button {
@@ -162,7 +162,7 @@ struct ThreadHeaderToolbar: ToolbarContent {
             }
             .buttonStyle(.plain)
             .disabled(disabled)
-            .accessibilityLabel("Open files")
+            .accessibilityLabel(GoatL10n.sourceText("Open files"))
             .accessibilityIdentifier(item.id)
         case .terminalButton(let liveCount, let disabled):
             Button {
@@ -176,22 +176,22 @@ struct ThreadHeaderToolbar: ToolbarContent {
             .accessibilityIdentifier(item.id)
         case .terminalMenu(let disabled):
             Menu {
-                ThreadMenuEntriesView(title: "Terminal", entries: terminalEntries, onAction: onAction)
+                ThreadMenuEntriesView(title: GoatL10n.sourceText("Terminal"), entries: terminalEntries, onAction: onAction)
             } label: {
                 compactIcon(Self.symbol(for: item), disabled: disabled)
             }
             .buttonStyle(.plain)
             .disabled(disabled)
-            .accessibilityLabel("Open terminal")
+            .accessibilityLabel(GoatL10n.sourceText("Open terminal"))
             .accessibilityIdentifier(item.id)
         case .threadActions:
             Menu {
-                ThreadMenuEntriesView(title: "Thread actions", entries: threadActionEntries, onAction: onAction)
+                ThreadMenuEntriesView(title: GoatL10n.sourceText("Thread actions"), entries: threadActionEntries, onAction: onAction)
             } label: {
                 compactIcon(Self.symbol(for: item), disabled: false)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Thread actions")
+            .accessibilityLabel(GoatL10n.sourceText("Thread actions"))
             .accessibilityIdentifier(item.id)
         }
     }
@@ -209,46 +209,46 @@ struct ThreadHeaderToolbar: ToolbarContent {
         switch item {
         case .git:
             Menu {
-                ThreadMenuEntriesView(title: "Git", entries: gitEntries, onAction: onAction)
+                ThreadMenuEntriesView(title: GoatL10n.sourceText("Git"), entries: gitEntries, onAction: onAction)
             } label: {
-                Label("Git", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                Label(GoatL10n.sourceText("Git"), systemImage: "point.topleft.down.curvedto.point.bottomright.up")
             }
-            .accessibilityLabel("Git actions")
+            .accessibilityLabel(GoatL10n.sourceText("Git actions"))
             .accessibilityIdentifier(item.id)
         case .files(let disabled):
             Button {
                 onAction(.openFiles)
             } label: {
-                Label("Files", systemImage: "folder")
+                Label(GoatL10n.sourceText("Files"), systemImage: "folder")
             }
             .disabled(disabled)
-            .accessibilityLabel("Open files")
+            .accessibilityLabel(GoatL10n.sourceText("Open files"))
             .accessibilityIdentifier(item.id)
         case .terminalButton(let liveCount, let disabled):
             Button {
                 onAction(.openTerminal(terminalID: nil))
             } label: {
-                Label("Terminal", systemImage: ThreadHeaderLogic.terminalSymbol(liveCount: liveCount))
+                Label(GoatL10n.sourceText("Terminal"), systemImage: ThreadHeaderLogic.terminalSymbol(liveCount: liveCount))
             }
             .disabled(disabled)
             .accessibilityLabel(ThreadHeaderLogic.terminalButtonLabel(liveCount: liveCount))
             .accessibilityIdentifier(item.id)
         case .terminalMenu(let disabled):
             Menu {
-                ThreadMenuEntriesView(title: "Terminal", entries: terminalEntries, onAction: onAction)
+                ThreadMenuEntriesView(title: GoatL10n.sourceText("Terminal"), entries: terminalEntries, onAction: onAction)
             } label: {
-                Label("Terminal", systemImage: "terminal")
+                Label(GoatL10n.sourceText("Terminal"), systemImage: "terminal")
             }
             .disabled(disabled)
-            .accessibilityLabel("Open terminal")
+            .accessibilityLabel(GoatL10n.sourceText("Open terminal"))
             .accessibilityIdentifier(item.id)
         case .threadActions:
             Menu {
-                ThreadMenuEntriesView(title: "Thread actions", entries: threadActionEntries, onAction: onAction)
+                ThreadMenuEntriesView(title: GoatL10n.sourceText("Thread actions"), entries: threadActionEntries, onAction: onAction)
             } label: {
-                Label("Thread actions", systemImage: "ellipsis")
+                Label(GoatL10n.sourceText("Thread actions"), systemImage: "ellipsis")
             }
-            .accessibilityLabel("Thread actions")
+            .accessibilityLabel(GoatL10n.sourceText("Thread actions"))
             .accessibilityIdentifier(item.id)
         }
     }

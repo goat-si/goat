@@ -53,6 +53,7 @@ fn new_thread() -> ThreadCreated {
             interaction_mode: None,
         },
         follow_up_mode: FollowUpMode::Followup,
+        google_workspace_connectors: None,
     }
 }
 
@@ -70,12 +71,7 @@ fn malicious_path_traversal_genui_json() -> &'static str {
 
 fn assistant_event(thread: &ThreadId, item_id: &str, text: &str) -> LogEvent {
     let item = crate::engine::fake::assistant_item(thread, &ItemId::new(item_id), "turn-1", text);
-    LogEvent::ItemCompleted(Box::new(ItemCompleted {
-        run_id: "run-1".into(),
-        item,
-        engine_locator: None,
-        blob: None,
-    }))
+    LogEvent::ItemCompleted(Box::new(ItemCompleted::new("run-1".into(), item, None)))
 }
 
 #[test]
@@ -197,12 +193,11 @@ fn host_append_sanitizes_tool_output_and_child_reported_genui_blocks() {
     host.append(
         &thread,
         vec![
-            LogEvent::ItemCompleted(Box::new(ItemCompleted {
-                run_id: "run-1".into(),
-                item: tool_item,
-                engine_locator: None,
-                blob: None,
-            })),
+            LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+                "run-1".into(),
+                tool_item,
+                None,
+            ))),
             LogEvent::ChildReported(goat2_contracts::ChildReported {
                 child_thread_id: ThreadId::new("child-1"),
                 child_run_id: None,

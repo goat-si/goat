@@ -7,6 +7,8 @@ import type { FleetMachine } from "@goat2/contracts-rs";
 import { confirmDialog } from "../surfaces.ts";
 import { LaptopIcon, SmartphoneIcon } from "../solarEntry.ts";
 import { AccountMeshJoinPanel } from "../auth/AccountMeshJoinPanel.tsx";
+import { FleetResetDialog } from "../auth/FleetResetDialog.tsx";
+import { FleetResetDisplacedBanner } from "../auth/FleetResetDisplacedBanner.tsx";
 import {
   cancelCloudMeshJoin,
   cancelCloudSignIn,
@@ -29,6 +31,7 @@ import {
   type DeleteAccountStep,
 } from "../auth/cloudAccountManage.ts";
 import { reopenSignInPageFromTap, startSignInFromTap } from "../auth/signInTab.ts";
+import { useHubOwner } from "../fleet/hubOwner.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { machineOnline } from "../fleet/machineState.ts";
 import { signOutHostedAuth, startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
@@ -44,6 +47,11 @@ import { INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { AccountDangerZoneCard } from "./AccountDangerZoneCard.tsx";
 import { AccountDeletionDialog } from "./AccountDeletionDialog.tsx";
 import { AccountDeletionPendingCard } from "./AccountDeletionPendingCard.tsx";
+import { AccountRecoverySection } from "./AccountRecoverySection.tsx";
+import { LastApproverSignOutDialog } from "./LastApproverSignOutDialog.tsx";
+import { ReplaceComputerWizardModal } from "./ReplaceComputerWizardModal.tsx";
+import { needsSignOutWarning, signOutRisk, type FleetView } from "./replaceGuide.ts";
+import { useReplaceWizard } from "./useReplaceWizard.ts";
 import { ActiveWebSessionsCard } from "./ActiveWebSessionsCard.tsx";
 import {
   AccountProfileCard,
@@ -141,7 +149,7 @@ const NOOP_SUBSCRIBE = () => () => {};
 /** A live sign-in that could not start: the account store already shows the host's reason on the session. */
 class SignInStartReported extends Error {}
 const EMPTY_FLEET: FleetFeed = { snapshot: null, unavailable: null };
-const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, unavailable: null };
+const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, machineCheck: null, unavailable: null };
 const INLINE_CONTENT: CSSProperties = { display: "inline-flex", alignItems: "center", gap: 6 };
 const ACTION_ROW: CSSProperties = { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" };
 const ROW_BETWEEN: CSSProperties = { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" };
@@ -262,6 +270,8 @@ export function AccountSettingsMain({
   });
   const signInTabBlocked = signInTab.blocked;
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [signOutGuardOpen, setSignOutGuardOpen] = useState(false);
+  const hubOwner = useHubOwner(client);
   const [localDeleteBusy, setLocalDeleteBusy] = useState(false);
   const [localDeleteError, setLocalDeleteError] = useState<string | null>(null);
   const [localUnbindBusy, setLocalUnbindBusy] = useState(false);
@@ -452,6 +462,11 @@ export function AccountSettingsMain({
         : null;
   const resolvedDevicesCount: number | null =
     linkedDevicesCount !== undefined ? linkedDevicesCount : phonesFeed.phones !== null ? phonesFeed.phones.length : null;
+  const localNodeId = localMachine?.status.machine.nodeId;
+  const liveFleet = connection === "open" ? fleetFeed.snapshot : null;
+  const fleetView: FleetView = { fleet: liveFleet, localNodeId, owner: hubOwner };
+  const outRisk = signOutRisk(fleetView);
+  const replaceWizard = useReplaceWizard(liveFleet);
   const isLocalOnly =
     effectiveSession.status === "signed_out" || effectiveSession.status === "unavailable" ? effectiveSession.localOnly : false;
 
@@ -510,6 +525,11 @@ export function AccountSettingsMain({
   };
   const handleSignOut = (displayName: string) => {
     if (!effectiveOnSignOut || busyAction !== null) return;
+    // Signed out of a hosted page, no computer leaves the account. Without a host there is no fleet to ask about.
+    if (!useHostedAccount && client !== null && needsSignOutWarning(outRisk)) {
+      setSignOutGuardOpen(true);
+      return;
+    }
     void runAction("sign_out", async () => {
       const confirmed = await confirmDialog(webT("settings.account.signOutConfirm", { name: displayName }), {
         variant: "destructive",
@@ -517,6 +537,10 @@ export function AccountSettingsMain({
       if (!confirmed || !mountedRef.current) return;
       await effectiveOnSignOut();
     });
+  };
+  const handleSignOutAnyway = () => {
+    setSignOutGuardOpen(false);
+    if (effectiveOnSignOut) void runAction("sign_out", async () => effectiveOnSignOut());
   };
   const handleUnbindMesh = () => {
     if (!effectiveOnUnbindMesh || localUnbindBusy || manageState.busyAction !== null) return;
@@ -645,6 +669,10 @@ export function AccountSettingsMain({
             </button>
           ) : null}
         </header>
+
+        {useLiveCloudAccount && cloudAccount.data?.fleetResetDisplaced ? (
+          <FleetResetDisplacedBanner displaced={cloudAccount.data.fleetResetDisplaced} />
+        ) : null}
 
         {/* Card 1: This machine — live local machine identity, linked machines & paired devices */}
         <section aria-label={webT("settings.account.thisMachineSection")} data-account-machine-card="" style={CARD_STYLE}>
@@ -805,6 +833,14 @@ export function AccountSettingsMain({
           />
         ) : null}
 
+        {!resolvedDeletionPending && !useHostedAccount && client !== null && effectiveSession.status === "signed_in" ? (
+          <AccountRecoverySection
+            fleet={fleetFeed.snapshot}
+            fleetLive={connection === "open"}
+            onReplace={replaceWizard.open}
+          />
+        ) : null}
+
         {!resolvedDeletionPending && !hostedOrigin && (useLiveCloudAccount || effectiveSession.status === "signed_in") ? (
           <ActiveWebSessionsCard />
         ) : null}
@@ -906,6 +942,30 @@ export function AccountSettingsMain({
         onClose={() => setDeleteDialogOpen(false)}
         onConfirmDelete={handleConfirmDeleteAccount}
       />
+      {signOutGuardOpen ? (
+        <LastApproverSignOutDialog
+          risk={outRisk}
+          onReplace={() => {
+            setSignOutGuardOpen(false);
+            replaceWizard.open();
+          }}
+          onSignOut={handleSignOutAnyway}
+          onClose={() => setSignOutGuardOpen(false)}
+        />
+      ) : null}
+      <ReplaceComputerWizardModal
+        wizard={replaceWizard}
+        view={fleetView}
+        onSignOut={
+          effectiveOnSignOut && effectiveSession.status === "signed_in"
+            ? () => {
+                replaceWizard.close();
+                handleSignOut(effectiveSession.profile.displayName);
+              }
+            : undefined
+        }
+      />
+      {useLiveCloudAccount ? <FleetResetDialog rank={1} /> : null}
     </div>
   );
 }

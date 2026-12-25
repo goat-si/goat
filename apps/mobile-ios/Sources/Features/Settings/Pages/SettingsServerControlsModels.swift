@@ -64,11 +64,11 @@ public enum ServerRuntimeMode: String, CaseIterable, Sendable, Hashable, Identif
     case fullAccess = "full-access"
     case approvalRequired = "approval-required"
     public var id: String { rawValue }
-    public var label: String { self == .fullAccess ? "Full access" : "Ask on risky actions" }
+    public var label: String { self == .fullAccess ? GoatL10n.sourceText("Full access") : GoatL10n.sourceText("Ask on risky actions") }
     public var detail: String {
         self == .fullAccess
-            ? "Run commands and edit files without pausing for routine approvals."
-            : "Ask before shell commands, file writes, or external actions."
+            ? GoatL10n.sourceText("Run commands and edit files without pausing for routine approvals.")
+            : GoatL10n.sourceText("Ask before shell commands, file writes, or external actions.")
     }
 }
 

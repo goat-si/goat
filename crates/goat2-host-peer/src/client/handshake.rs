@@ -158,6 +158,7 @@ pub async fn open_peer_rpc(
     let supports_ui_secret_envelopes = has(crate::peer::MESH_CAP_UI_SECRET_ENVELOPES);
 
     Ok(PeerRpcClient {
+        workspace_data: None,
         socket,
         peer_node_id,
         peer_device_id: hello.machine.node_id.clone(),
@@ -179,6 +180,7 @@ pub async fn open_peer_rpc(
         supports_remote_decisions: has(crate::peer::MESH_CAP_REMOTE_DECISIONS),
         supports_remote_diagnostics: has(crate::peer::MESH_CAP_REMOTE_DIAGNOSTICS),
         supports_remote_repo_bootstrap: has(crate::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP),
+        supports_workspace_snapshot: has(crate::peer::MESH_CAP_WORKSPACE_SNAPSHOT),
         supports_remote_list_client_request_id: has(
             crate::peer::MESH_CAP_REMOTE_LIST_CLIENT_REQUEST_ID,
         ),
@@ -263,6 +265,7 @@ pub async fn open_peer_rpc(
         supports_ui_remote_devices: has(crate::peer::MESH_CAP_UI_REMOTE_DEVICES),
         supports_ui_remote_phone_relay: has(crate::peer::MESH_CAP_UI_REMOTE_PHONE_RELAY),
         supports_ui_remote_fleet_routing: has(crate::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING),
+        supports_cloud_agents: has(crate::peer::MESH_CAP_CLOUD_AGENTS),
         supports_ui_remote_memory: has(crate::peer::MESH_CAP_UI_REMOTE_MEMORY),
         supports_ui_remote_bots: has(crate::peer::MESH_CAP_UI_REMOTE_BOTS),
         supports_ui_remote_secrets: has(crate::peer::MESH_CAP_UI_REMOTE_SECRETS),

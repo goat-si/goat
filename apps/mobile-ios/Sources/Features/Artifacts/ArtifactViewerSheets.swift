@@ -18,14 +18,14 @@ struct ArtifactContentView: View {
     var body: some View {
         switch model.text {
         case .loading:
-            spinnerLine("Opening artifact...")
+            spinnerLine(GoatL10n.sourceText("Opening artifact..."))
         case .unavailable(let message) where message == nil && !connected && connecting:
-            spinnerLine("Waiting for connection…")
+            spinnerLine(GoatL10n.sourceText("Waiting for connection…"))
                 .accessibilityIdentifier("artifact-text-waiting")
         case .unavailable(let message):
             VStack(alignment: .leading, spacing: 8) {
                 ArtifactSourceBadge(source: .unavailable)
-                Text(message ?? "This version was never opened on this phone. Connect to \(model.route.machineLabel) to read it.")
+                Text(message ?? GoatL10n.sourceText("This version was never opened on this phone. Connect to \(model.route.machineLabel) to read it."))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -195,7 +195,7 @@ struct ArtifactViewerSheet: View {
                 // RN `Sheet` header: title plus an xmark labelled "Close {title}" (components/ui/Sheet.tsx:51-62).
                 ToolbarItem(placement: .cancellationAction) {
                     Button { close() } label: { Image(systemName: "xmark").foregroundStyle(palette.icon.color) }
-                        .accessibilityLabel("Close \(sheetTitle)")
+                        .accessibilityLabel(GoatL10n.sourceText("Close \(sheetTitle)"))
                 }
             }
         }
@@ -211,8 +211,8 @@ struct ArtifactViewerSheet: View {
     private var sheetTitle: String {
         switch sheet {
         case .share: return GoatL10n.string(.actionShare, locale: effectiveLocale)
-        case .more: return "More"
-        case .versions: return "Versions"
+        case .more: return GoatL10n.sourceText("More")
+        case .versions: return GoatL10n.sourceText("Versions")
         case .edit: return ArtifactL10n.string(.editText, locale: effectiveLocale)
         }
     }
@@ -232,7 +232,7 @@ struct ArtifactViewerSheet: View {
     @ViewBuilder
     private var shareRows: some View {
         if let text = readyText {
-            ShareLink(item: text) { Text("Share text") }
+            ShareLink(item: text) { Text(GoatL10n.sourceText("Share text")) }
                 .accessibilityIdentifier("artifact-share-text")
             Button(GoatL10n.string(.actionCopy, locale: effectiveLocale)) { copy(text) }
                 .accessibilityIdentifier("artifact-copy")
@@ -242,8 +242,8 @@ struct ArtifactViewerSheet: View {
                     kind: model.artifact?.kind ?? "",
                     text: text
                 ),
-                preview: SharePreview(model.artifact?.title ?? "Artifact")
-            ) { Text("Save file") }
+                preview: SharePreview(model.artifact?.title ?? GoatL10n.sourceText("Artifact"))
+            ) { Text(GoatL10n.sourceText("Save file")) }
                 .accessibilityIdentifier("artifact-save-file")
         }
     }
@@ -266,7 +266,7 @@ struct ArtifactViewerSheet: View {
             TextField("", text: Binding(get: { model.renameValue }, set: { model.editRename($0) }))
                 .accessibilityIdentifier("artifact-rename-input")
             if model.renameError {
-                Text("Enter a title of 1 to 200 characters without control characters.")
+                Text(GoatL10n.sourceText("Enter a title of 1 to 200 characters without control characters."))
                     .foregroundStyle(palette.foreground.color)
             }
             Button(GoatL10n.string(.actionSave, locale: effectiveLocale)) { Task { await model.performRename() } }
@@ -289,9 +289,9 @@ struct ArtifactViewerSheet: View {
             Button(ArtifactL10n.string(.editText, locale: effectiveLocale)) { model.beginEditing() }
                 .disabled(!model.canEditText)
                 .accessibilityIdentifier("artifact-edit-text")
-            Button("Rename") { model.beginRename() }
+            Button(GoatL10n.sourceText("Rename")) { model.beginRename() }
                 .disabled(!model.writable || busy)
-            Button(model.artifact?.starred == true ? "Unstar" : "Star") { Task { await model.performStar() } }
+            Button(model.artifact?.starred == true ? GoatL10n.sourceText("Unstar") : GoatL10n.sourceText("Star")) { Task { await model.performStar() } }
                 .disabled(!model.writable || busy)
             Button(GoatL10n.string(.actionDelete, locale: effectiveLocale)) { model.confirmDelete = true }
                 .disabled(!model.writable || busy || model.detailSource != .live)

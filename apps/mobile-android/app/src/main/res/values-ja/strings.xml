@@ -125,7 +125,7 @@
     <string name="library_no_paired_machines">ペアリングされたマシンがまだありません。コンピューターをペアリングしてボットとスレッドを同期しましょう。</string>
 
     <!-- Pairing -->
-    <string name="pairing_title">GOAT 2 ホストをペアリング</string>
+    <string name="pairing_title">GOAT2 ホストをペアリング</string>
     <string name="pairing_add_host">ホストを追加</string>
     <string name="pairing_scan_qr">QRコードをスキャン</string>
     <string name="pairing_paste_link">ペアリングリンクを貼り付け</string>

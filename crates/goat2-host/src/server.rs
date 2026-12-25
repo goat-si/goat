@@ -5,6 +5,7 @@
 //! is held on every local address ([bind_exclusive]), and `/health` names the server that answers
 //! (pid, generation, instance) so a client checks it reached the server `host.json` describes.
 
+#[cfg(test)]
 use std::net::SocketAddr;
 #[cfg(test)]
 use std::path::Path;
@@ -135,7 +136,7 @@ pub async fn run_cli_from_env() -> crate::cli::CliOutput {
     run_cli(std::env::args().skip(1).collect()).await
 }
 
-pub use goat2_host_kit::net::{PortGuard, bind_exclusive};
+pub use goat2_host_kit::net::{PortGuard, bind_exclusive, with_tcp_nodelay};
 
 pub struct Running {
     pub host: Host,
@@ -150,6 +151,7 @@ pub struct Running {
     keep_awake_stop: tokio::sync::watch::Sender<bool>,
     keep_awake: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
+    agent_listener: goat2_host_kit::agent_listener::AgentListener,
     snapshots: Arc<HostJsonSnapshots>,
     /// Keeps owned helper groups (phone daemon, speech worker) flowing into host.json (group_feed.rs).
     _owned_groups: goat2_engine_api::owned_groups::Subscription,
@@ -170,6 +172,11 @@ impl Running {
         self.chrome_bridge.as_ref().map(|b| b.handle())
     }
 
+    /// The MCP endpoint of agent sessions, on their own port.
+    pub fn agent_mcp_url(&self) -> &str {
+        &self.agent_listener.mcp_url
+    }
+
     /// Stop engines and the server.
     pub async fn shutdown(self) {
         // A recovery in flight ends first, as when start itself ran it (never cut halfway).
@@ -188,6 +195,7 @@ impl Running {
         // when shutdown returns.
         let _ = self.server.await;
         drop(self.port_guard);
+        self.agent_listener.stop().await;
         // Still holding the store lock (self.host lives until the end of this function).
         self.snapshots.close();
     }
@@ -371,7 +379,11 @@ async fn start_inner(
         .with_worktree_runtime(Arc::new(
             goat2_host_worktree_runtime::WorktreeRuntimeDispatch,
         ));
+    opts.cloud_runtime = Some(Arc::new(
+        goat2_host_cloud::cloud::CloudRuntimeDispatch::new(data_dir.clone()),
+    ));
     opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
+    opts.image_tools = image_tools_port(real_engine);
     opts.host_owner = cfg.owner;
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
     opts.max_runs = max_runs_from_env()?;
@@ -488,9 +500,11 @@ async fn start_inner(
     if real_engine {
         host.start_real_server_services()?;
     }
+    goat2_host_mcp_dispatch::overload_alerts::start(&host);
     cua_desk.attach(&host);
     if let Some(engine) = &cua_engine {
         engine.attach_settings(crate::api::WsHost::watch_settings(&host));
+        engine.start_run_end_worker();
     }
     if let Some((stopped_flag, signal)) = fake_preview_cua_stop
         && let Some(mut rx) = crate::api::WsHost::watch_computer_use_state(&host)
@@ -517,6 +531,17 @@ async fn start_inner(
     if let Some(index) = &search {
         host.set_search(index.clone());
     }
+    // The provider rows hold the host's skills too: list them again when a skill file changes.
+    let (weak, runtime) = (host.downgrade(), tokio::runtime::Handle::current());
+    host.global_skills().on_change(move || {
+        use goat2_host_engines::ProvidersHost;
+        if let Some(host) = weak.upgrade() {
+            let rows = host.clone();
+            host.track(&runtime.spawn(async move {
+                rows.providers().reload_host_skills(&rows).await;
+            }));
+        }
+    });
     // ACP registry agents (v1 `acpRegistry`) beside the built-in drivers: catalog and installs
     // under the data dir. The fake engine stands in for Codex alone and has none.
     if real_engine {
@@ -606,6 +631,7 @@ async fn start_inner(
         }),
     ));
     host.set_secret_intake(intake.clone());
+    goat2_host_mesh::machine_check::serve(&phones, crate::pen_service::pen_node(&data_dir).dir);
     intake.watch_phones(&phones);
     // Fresh real hosts form an automatic solo. A failed identity lookup must never
     // make the display fallback "local" a voter.
@@ -663,6 +689,7 @@ async fn start_inner(
             local_device_id: Some(control_machine_id),
             raft_reconnect_policy: crate::pen_service::RaftReconnectPolicy::default(),
             speech: Some(speech.clone()),
+            devices: Some(host.devices().clone()),
             diagnostics: host.diagnostics().cloned(),
         },
     ));
@@ -691,6 +718,19 @@ async fn start_inner(
     // code cell scripts, mesh debug. Writes, non-200 and `no-store` bodies (frames, scripts) pass
     // untouched; never on ws tickets, speech, device proxy, uploads, MCP or OAuth routes.
     let wire = || axum::middleware::from_fn(goat2_host_ws::http_wire::snapshot);
+    // One router with one state, on both listeners.
+    let for_agents = crate::mcp::router_with_challenge_store(
+        Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
+        http_guard.challenges(),
+        http_guard.config().require_mcp_runtime_challenge,
+    )
+    .merge(crate::assets::upload_router(host.attachment_uploads()))
+    .merge(host.mcp_oauth_gateway_router());
+    // Before the main server answers, so that a failure here leaves nothing running.
+    let agent_listener = goat2_host_kit::agent_listener::AgentListener::start(
+        crate::diagnostics::otlp::http::traced(for_agents.clone()),
+    )?;
+    host.set_agent_mcp_url(agent_listener.mcp_url.clone());
     let app = Router::new()
         .merge(gateway_router)
         .merge(goat2_host_ws::bot_api_http::router(&host))
@@ -759,11 +799,7 @@ async fn start_inner(
             host.devices().clone(),
             http_guard.clone(),
         ))
-        .merge(crate::mcp::router_with_challenge_store(
-            Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())),
-            http_guard.challenges(),
-            http_guard.config().require_mcp_runtime_challenge,
-        ))
+        .merge(for_agents)
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
         .merge(
             fleet_control_router(host.clone(), ui_token.clone(), http_guard.clone()).layer(wire()),
@@ -773,14 +809,17 @@ async fn start_inner(
             (data_dir.clone(), ui_token.clone(), http_guard.clone()),
         ))
         .merge(crate::assets::router(host.asset_service().clone()))
-        .merge(crate::assets::upload_router(host.attachment_uploads()))
         .merge(host.artifact_render_router().layer(wire()))
         .merge(code_cell_scripts_router(host.clone(), http_guard.clone()).layer(wire()))
+        .merge(goat2_host_ws::stage_http::router(
+            cua_engine.clone(),
+            ui_token.clone(),
+            http_guard.clone(),
+        ))
         .merge(crate::control::repl::router(
             host.clone(),
             http_guard.clone(),
-        ))
-        .merge(host.mcp_oauth_gateway_router());
+        ));
     let app = match (host.remote_links(), overflow) {
         (Some(links), Some(overflow)) => app.merge(
             crate::remote_links::debug_router(
@@ -796,13 +835,9 @@ async fn start_inner(
         http_guard,
         crate::http_guard::middleware,
     ));
+    let app = crate::diagnostics::otlp::http::traced(app);
     let server = tokio::spawn(async move {
-        if let Err(err) = axum::serve(
-            with_tcp_nodelay(listener),
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        {
+        if let Err(err) = goat2_host_ws::ws::tcp_drain::serve(listener, app).await {
             tracing::error!(%err, "server stopped");
         }
     });
@@ -814,10 +849,13 @@ async fn start_inner(
             crate::search::catch_up_at_start(index, recovering.store().clone()).await;
         }
         match recovering.start(&settled).await {
-            Ok(()) => goat2_host_bot::bot::auto_hub::webhook_transfer::start_webhook_ingress(
-                &recovering,
-                gateway_store,
-            ),
+            Ok(()) => {
+                goat2_host_control_runtime::control::account_moves::start(&recovering);
+                goat2_host_bot::bot::auto_hub::webhook_transfer::start_webhook_ingress(
+                    &recovering,
+                    gateway_store,
+                );
+            }
             Err(err) => tracing::error!(%err, "recovery failed: writes and new runs stay closed"),
         }
     });
@@ -845,6 +883,7 @@ async fn start_inner(
         keep_awake_stop,
         keep_awake,
         port_guard,
+        agent_listener,
         snapshots,
         _owned_groups: owned_groups,
         _drain_listener: drain_listener,
@@ -855,20 +894,6 @@ async fn start_inner(
     })
 }
 
-fn enable_tcp_nodelay(tcp_stream: &mut tokio::net::TcpStream) {
-    if let Err(err) = tcp_stream.set_nodelay(true) {
-        tracing::debug!(%err, "failed to set TCP_NODELAY on accepted socket");
-    }
-}
-
-/// Enable TCP_NODELAY on each accepted connection.
-pub fn with_tcp_nodelay(
-    listener: tokio::net::TcpListener,
-) -> axum::serve::TapIo<tokio::net::TcpListener, fn(&mut tokio::net::TcpStream)> {
-    use axum::serve::ListenerExt as _;
-    listener.tap_io(enable_tcp_nodelay as fn(&mut tokio::net::TcpStream))
-}
-
 mod open_files;
 mod start_support;
 pub use open_files::*;
@@ -876,6 +901,18 @@ pub(crate) use start_support::*;
 
 #[cfg(all(test, unix))]
 mod tests;
+
+/// The image readiness check for session instructions. Real engines only: it runs the signed-in
+/// image CLIs.
+fn image_tools_port(real_engine: bool) -> Option<goat2_host_core::core::ImageToolsPort> {
+    real_engine.then(|| -> goat2_host_core::core::ImageToolsPort {
+        Arc::new(|assets, data_dir| {
+            Box::pin(goat2_host_mcp::media_gen::session_image_tools(
+                assets, data_dir,
+            ))
+        })
+    })
+}
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -887,6 +924,9 @@ mod port_tests;
 /// stale host.json left by an exited process is not an error).
 #[cfg(test)]
 mod stop_tests;
+
+#[cfg(test)]
+mod image_port_tests;
 
 #[cfg(test)]
 mod fleet_cors_tests;

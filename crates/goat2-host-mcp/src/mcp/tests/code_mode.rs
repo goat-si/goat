@@ -486,6 +486,22 @@ impl McpHost for CodeModeMockHost {
         }))
     }
 
+    async fn dispatch_extra(&self, _: &api::Caller, path: &str, _: Value) -> Option<SurfaceResult> {
+        if path != "device.screenshot" {
+            return None;
+        }
+        let image_ref = crate::util::new_id("device-screenshot");
+        Some(SurfaceResult::Ok {
+            value: json!({ "imageRef": image_ref, "screenshot": { "width": 1, "height": 1 } }),
+            meta: None,
+            images: vec![crate::screen::app_port::AppImage {
+                image_ref,
+                mime_type: "image/png",
+                bytes: b"PNG".to_vec(),
+            }],
+        })
+    }
+
     // Minimal required trait stubs for unused methods.
     async fn screen_run(
         &self,
@@ -928,6 +944,79 @@ return { title: detail.title, hitCount: mem.hits.length };
     assert_eq!(host.thread_read_calls.load(Ordering::SeqCst), 1);
     assert_eq!(host.memory_search_calls.load(Ordering::SeqCst), 1);
     assert_eq!(host.recorded_items.lock().unwrap().len(), 1);
+}
+
+async fn run_code(svc: &Service, grant: McpGrant, args: Value) -> SurfaceResult {
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+    svc.call(&breaker, grant, "code.run", args).await
+}
+
+/// A cell attaches the pictures of its calls, like a direct call does, and says which are missing.
+#[tokio::test]
+async fn a_code_cell_attaches_the_screenshots_it_took() {
+    let host = CodeModeMockHost::new();
+    let (svc, grant) = (host.service(), host.grant("claude").unwrap());
+    let two = r#"
+const a = await goat.call("device.screenshot", {});
+const b = await goat.call("device.screenshot", {});
+return [a.imageRef, b.imageRef];
+"#;
+    let res = run_code(&svc, grant.clone(), json!({ "code": two })).await;
+    let SurfaceResult::Ok { value, images, .. } = res else {
+        panic!("expected Ok, got {res:?}");
+    };
+    let refs: Vec<&str> = images.iter().map(|i| i.image_ref.as_str()).collect();
+    assert_eq!(refs.len(), 2, "{value}");
+    assert_eq!(value["value"], json!(refs));
+    assert_ne!(refs[0], refs[1]);
+    assert!(value.get("imagesOmitted").is_none(), "{value}");
+
+    let many = r#"for (let i = 0; i < 8; i++) await goat.call("device.screenshot", {});"#;
+    let res = run_code(&svc, grant.clone(), json!({ "code": many })).await;
+    let SurfaceResult::Ok { value, images, .. } = res else {
+        panic!("expected Ok, got {res:?}");
+    };
+    assert_eq!(images.len(), 6);
+    let omitted = value["imagesOmitted"]["imageRefs"].as_array().unwrap();
+    assert_eq!(omitted.len(), 2, "{value}");
+
+    let failing = r#"await goat.call("device.screenshot", {}); throw new Error("no");"#;
+    let res = run_code(&svc, grant, json!({ "code": failing })).await;
+    let SurfaceResult::Ok { value, images, .. } = res else {
+        panic!("expected Ok, got {res:?}");
+    };
+    assert!(images.is_empty(), "{value}");
+    let omitted = value["imagesOmitted"]["imageRefs"].as_array().unwrap();
+    assert_eq!(omitted.len(), 1, "{value}");
+}
+
+/// The journal answers earlier calls of a resumed cell, and keeps no pictures.
+#[tokio::test]
+async fn a_resumed_cell_says_that_earlier_screenshots_are_gone() {
+    let host = CodeModeMockHost::new();
+    host.require_approval_for_update
+        .store(true, Ordering::SeqCst);
+    let (svc, grant) = (host.service(), host.grant("claude").unwrap());
+    let script = r#"
+const shot = await goat.call("device.screenshot", {});
+await goat.call("provider.update", { instanceId: "claude", codeMode: "off" });
+return shot.imageRef;
+"#;
+    let res = run_code(&svc, grant.clone(), json!({ "code": script })).await;
+    let SurfaceResult::NeedsHuman { cell_abort, .. } = res else {
+        panic!("expected NeedsHuman, got {res:?}");
+    };
+    let lineage = cell_abort.expect("abort").lineage_id;
+    host.require_approval_for_update
+        .store(false, Ordering::SeqCst);
+    let args = json!({ "code": script, "lineageId": lineage });
+    let res = run_code(&svc, grant, args).await;
+    let SurfaceResult::Ok { value, images, .. } = res else {
+        panic!("expected Ok, got {res:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert!(images.is_empty());
+    assert_eq!(value["imagesNotReplayed"]["count"], 1, "{value}");
 }
 
 #[tokio::test]

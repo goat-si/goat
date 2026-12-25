@@ -14,7 +14,7 @@ import { setWebLocaleForTest } from "../i18n/index.ts";
 import { DEFAULT_HOST_SETTINGS } from "../generalSettingsHost.ts";
 import { V1I18n } from "../i18n.tsx";
 import { SettingsScopeProvider } from "../settings/settingsScope.tsx";
-import { AutoUpdateDesktopSync } from "./AutoUpdateParts.tsx";
+import { AutoUpdateDesktopSync } from "./AutoUpdateDesktopSync.tsx";
 import { UpdateEverythingDialog } from "./UpdateEverythingDialog.tsx";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -195,6 +195,29 @@ describe("Automatic updates in the Update dialog", () => {
     expect(serverSwitch?.hasAttribute("data-disabled")).toBe(false);
     act(() => { serverSwitch?.click(); });
     expect(transport.last("update_settings")?.["automaticServerUpdates"]).toBe(false);
+  });
+
+  it("stops running threads for an update only after the person chose a time, and says what that does", async () => {
+    const trigger = () => document.querySelector<HTMLElement>("[data-fleet-auto-window]");
+    const hint = () => document.querySelector("[data-fleet-auto-window-hint]")?.textContent ?? null;
+    const transport = await openWith(check([updatedHere]));
+    expect(trigger()?.textContent).toContain("Wait until they finish");
+    expect(hint()).toBeNull();
+    await act(async () => { trigger()?.click(); await Promise.resolve(); });
+    const four = [...document.querySelectorAll<HTMLElement>('[data-slot="select-item"]')].find((el) => el.textContent?.startsWith("Stop them from 04:00 AM"));
+    expect(four?.textContent).toBe("Stop them from 04:00 AM to 05:00 AM");
+    await act(async () => { four?.click(); await Promise.resolve(); });
+    expect(transport.last("update_settings")?.["automaticUpdateWindow"]).toEqual({ startMinute: 240, endMinute: 300 });
+
+    // One that is no full hour, set in the settings file, shows as it is.
+    act(() => { transport.replySettings({ ...DEFAULT_HOST_SETTINGS, automaticUpdateWindow: { startMinute: 1410, endMinute: 30 } }); });
+    expect(trigger()?.textContent).toContain("Stop them from 11:30 PM to 12:30 AM");
+    expect(hint()).toContain("They do not continue by themselves");
+  });
+
+  it("has nothing to choose while automatic updates are off", async () => {
+    await openWith(check([updatedHere]), { ...DEFAULT_HOST_SETTINGS, automaticServerUpdates: false, automaticRuntimeUpdates: false });
+    expect(document.querySelector("[data-fleet-auto-window]")?.hasAttribute("data-disabled")).toBe(true);
   });
 
   it("on the desktop app, turning the app & server switch off also pauses the app's own installs", async () => {

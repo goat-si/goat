@@ -11,7 +11,12 @@ export interface HostStatusFlags {
   readonly push: boolean;
   readonly launchPages: boolean;
   readonly crossMachineLaunchPages: boolean;
+  readonly descendantPages: boolean;
   readonly fleetThreadPages: boolean;
+  /** host_status.externalJobs: jobs that outside agents started, and project pages without their threads. */
+  readonly externalJobs: boolean;
+  /** host_status.archivedPages: the host serves archived threads in pages (archived_pages/1). */
+  readonly archivedPages: boolean;
   /** host_status.workspaceFilesThreadScope: workspace file frames may name a thread. */
   readonly workspaceFilesThreadScope: boolean;
   /** Every remote* flag of the latest status (extractRemoteHostCapabilities); null without one. */
@@ -46,6 +51,10 @@ export interface HostStatusFlags {
   readonly remoteBots: boolean;
   /** host_status.remoteFleetRouting: Fleet > Routing's Remote MCP Connect on another machine. */
   readonly remoteFleetRouting: boolean;
+  /** host_status.cloudAgents: this host sends cloud_agent for its own accounts and another machine's. */
+  readonly cloudAgents: boolean;
+  /** host_status.markReadMany: this host takes mark_read_many, for another machine's threads too. */
+  readonly markReadMany: boolean;
   readonly remoteThreadContextSupported: boolean | null;
   /** host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   readonly botModelPolicySupported: boolean | null;
@@ -108,14 +117,19 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
   const errorFalse = (flag: keyof RemoteHostCapabilities) => (caps ? caps[flag] : event === "error" ? false : null);
   const nullable = (flag: keyof RemoteHostCapabilities) => caps?.[flag] ?? null;
   const known = (field: string) => (event === "status" ? s?.[field] === true : null);
+  const on = (field: string) => known(field) === true;
+  const has = (flag: keyof RemoteHostCapabilities) => caps?.[flag] === true;
   const remotePanelsSupported = errorFalse("remotePanels");
   const remoteSettingsSupported = errorFalse("remoteSettings");
   const methods = s?.pullRequestMethods;
   return {
-    push: known("push") === true,
-    launchPages: known("launchPages") === true,
-    crossMachineLaunchPages: known("crossMachineLaunchPages") === true,
-    fleetThreadPages: known("fleetThreadPages") === true,
+    push: on("push"),
+    launchPages: on("launchPages"),
+    crossMachineLaunchPages: on("crossMachineLaunchPages"),
+    descendantPages: on("descendantPages"),
+    fleetThreadPages: on("fleetThreadPages"),
+    externalJobs: on("externalJobs"),
+    archivedPages: on("archivedPages"),
     workspaceFilesThreadScope: s?.workspaceFilesThreadScope === true,
     remoteCaps: caps,
     remotePanels: remotePanelsSupported === true,
@@ -123,28 +137,30 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     vcsLiveStatusSupported: event === "status" ? s?.vcsLiveStatus === true : event === "error" ? false : null,
     remoteSettings: remoteSettingsSupported === true,
     remoteSettingsSupported,
-    remoteProviderSetup: caps?.remoteProviderSetup === true,
+    remoteProviderSetup: has("remoteProviderSetup"),
     remoteProviderFlowsSupported: errorFalse("remoteProviderFlows"),
     remoteStorageSupported: errorFalse("remoteStorage"),
-    remoteSkillsMcp: caps?.remoteSkillsMcp === true,
-    remoteMcpEdit: caps?.remoteMcpEdit === true,
-    remoteSourceControl: caps?.remoteSourceControl === true,
-    remoteComputerUse: caps?.remoteComputerUse === true,
-    remoteDevices: caps?.remoteDevices === true,
-    remoteBoard: caps?.remoteBoard === true,
-    remoteMemory: caps?.remoteMemory === true,
-    remoteSecrets: caps?.remoteSecrets === true,
-    remoteArtifacts: caps?.remoteArtifacts === true,
-    remoteBots: caps?.remoteBots === true,
-    remoteFleetRouting: caps?.remoteFleetRouting === true,
+    remoteSkillsMcp: has("remoteSkillsMcp"),
+    remoteMcpEdit: has("remoteMcpEdit"),
+    remoteSourceControl: has("remoteSourceControl"),
+    remoteComputerUse: has("remoteComputerUse"),
+    remoteDevices: has("remoteDevices"),
+    remoteBoard: has("remoteBoard"),
+    remoteMemory: has("remoteMemory"),
+    remoteSecrets: has("remoteSecrets"),
+    remoteArtifacts: has("remoteArtifacts"),
+    remoteBots: has("remoteBots"),
+    remoteFleetRouting: has("remoteFleetRouting"),
+    cloudAgents: on("cloudAgents"),
+    markReadMany: on("markReadMany"),
     remoteThreadContextSupported: errorFalse("remoteThreadContext"),
     botModelPolicySupported: event === "status" ? hostStatusBotModelPolicy(s) : event === "error" ? false : null,
     remoteMarkReadSupported: nullable("remoteMarkRead"),
     remoteThreadCommandsSupported: nullable("remoteThreadCommands"),
     remoteDeleteArchiveSupported: nullable("remoteDeleteArchive"),
     softDeleteReceipts: event === "status" && typeof s?.softDeleteReceipts === "boolean" ? s.softDeleteReceipts : null,
-    botChatTabs: known("botChatTabs") === true,
-    executionMachineDefaults: known("executionMachineDefaults") === true,
+    botChatTabs: on("botChatTabs"),
+    executionMachineDefaults: on("executionMachineDefaults"),
     remoteSecretAnswersSupported: nullable("remoteSecretAnswers"),
     remoteAssetsSupported: nullable("remoteAssets"),
     remoteSkillsSupported: nullable("remoteSkills"),
@@ -154,7 +170,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     remoteMergeAndReceiptsSupported: nullable("remoteMergeAndReceipts"),
     remoteRemoveWorktreeSupported: nullable("remoteRemoveWorktree"),
     remoteWorktreeScriptsSupported: nullable("remoteWorktreeScripts"),
-    storageCleanupBackgroundSupported: known("storageCleanupBackground") === true,
+    storageCleanupBackgroundSupported: on("storageCleanupBackground"),
     checkpointRevertMarkersSupported: known("checkpointRevertMarkers"),
     checkpointRestorePlanSupported: known("checkpointRestorePlan"),
     remotePreviewSupported: nullable("remotePreview"),
@@ -183,7 +199,7 @@ export const HOST_STATUS_FLAG_STAGES: ReadonlyArray<ReadonlyArray<keyof HostStat
   const panels: Array<keyof HostStatusFlags> = ["workspaceFilesThreadScope", "remoteCaps", "vcsLiveStatusSupported", "remotePanelsSupported", "remotePanels"];
   const storage: Array<keyof HostStatusFlags> = ["remoteSettingsSupported", "remoteSettings", "remoteProviderSetup", "remoteStorageSupported"];
   const settings: Array<keyof HostStatusFlags> = ["remoteSkillsMcp", "remoteMcpEdit", "remoteSourceControl", "remoteComputerUse", "remoteDevices",
-    "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting"];
+    "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting", "cloudAgents"];
   const outbox: Array<keyof HostStatusFlags> = ["decisionFreeTextSupported", "remoteThreadContextSupported", "botModelPolicySupported"];
   const staged = new Set([...panels, ...storage, ...settings, ...outbox]);
   const rest = (Object.keys(UNKNOWN_HOST_STATUS_FLAGS) as Array<keyof HostStatusFlags>).filter((key) => !staged.has(key));

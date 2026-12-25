@@ -157,6 +157,26 @@ async fn coalescing_sends_the_newest_version_of_each_card_once_per_window() {
     silent(&mut after_ws, Duration::from_millis(300)).await;
 }
 
+/// mark_read_many: a coalescing connection gets the batch in as few cards_changed as the 256-card limit allows,
+/// a plain one the card_changed frames it knows.
+#[tokio::test]
+async fn a_batch_of_read_marks_goes_out_as_batched_frames() {
+    let (_dir, host, url) = push_host().await;
+    let cards = local_cards(&host, 500).await;
+    let mut plain = connect(&url).await;
+    subscribe(&mut plain, None, json!({"type":"subscribe_cards","subId":"c"})).await;
+    let mut held = connect(&url).await;
+    subscribe(&mut held, Some(WINDOW_MS), json!({"type":"subscribe_cards","subId":"c"})).await;
+    let update = CardUpdate::refreshed(cards.iter().cloned().map(Arc::new).collect()).unwrap();
+    host.cards.send(update).unwrap();
+    let batched = take(&mut held, 2).await;
+    assert_eq!(types(&batched), ["cards_changed", "cards_changed"]);
+    let sizes: Vec<_> = batched.iter().map(|(f, _)| f["cards"].as_array().unwrap().len()).collect();
+    assert_eq!(sizes, [256, 244]);
+    let single = take(&mut plain, 500).await;
+    assert!(types(&single).iter().all(|t| t == "card_changed"));
+}
+
 /// (a) A thread the connection has open is never held; the others still are.
 #[tokio::test]
 async fn the_open_thread_is_never_held() {
@@ -456,6 +476,10 @@ fn push_is_on_unless_opted_out() {
 
 mod project_pages {
     include!("project_pages_tests.rs");
+}
+
+mod project_pages_fold {
+    include!("project_pages_fold_ws_tests.rs");
 }
 
 mod fleet_scale_100 {

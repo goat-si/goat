@@ -1,6 +1,9 @@
 import { stripDisplayedPlanMarkdown, proposedPlanTitle } from "@goat2/shared/proposedPlanText";
 import { DOT_LINE_TERMINATORS, parseFenceOpenerLine } from "@goat2/client/fence-opener";
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import { trimEdgeChars } from "@goat2/client/linear-text";
+import "./i18n/groups/threadView.ts";
+import { webT } from "./i18n/index.ts";
 
 export function buildCollapsedProposedPlanPreviewMarkdown(
   planMarkdown: string,
@@ -52,7 +55,7 @@ export function buildCollapsedProposedPlanPreviewMarkdown(
   }
 
   if (previewLines.length === 0) {
-    return proposedPlanTitle(planMarkdown) ?? "Plan preview unavailable.";
+    return proposedPlanTitle(planMarkdown) ?? webT("threadView.planPreviewUnavailable");
   }
 
   if (openFence !== null) {
@@ -114,7 +117,7 @@ export function buildProposedPlanMarkdownFilename(planMarkdown: string): string 
 }
 
 export function normalizePlanMarkdownForExport(planMarkdown: string): string {
-  return `${planMarkdown.trimEnd()}\n`;
+  return `${stripInlineMarks(planMarkdown).trimEnd()}\n`;
 }
 
 export function downloadPlanAsTextFile(filename: string, contents: string): void {

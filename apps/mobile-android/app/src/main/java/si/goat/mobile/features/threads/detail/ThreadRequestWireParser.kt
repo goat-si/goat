@@ -277,7 +277,7 @@ object ThreadRequestWireParser {
         val summary = obj.optNonNullString("summary").trim()
             .ifEmpty { obj.optNonNullString("context").trim() }
             .ifEmpty { obj.optJSONObject("failure")?.optNonNullString("message")?.trim().orEmpty() }
-            .ifEmpty { "Usage limit reached." }
+            .ifEmpty { USAGE_LIMIT_SUMMARY }
         val resetAt = obj.optNonNullString("resetAt").trim()
             .ifEmpty { obj.optNonNullString("usageLimitResetAt").trim() }
             .ifEmpty { null }
@@ -297,9 +297,9 @@ object ThreadRequestWireParser {
         )
     }
 
-    /** Converts a thread-matched [InboxQueueItem] (`SECRET`) into [ThreadPendingSecretRequest]. */
+    /** Converts a thread-matched [InboxQueueItem] (`SECRET`), which is not [ThreadPendingSecretRequest.isNamed] while only its summary is here. */
     fun fromInboxSecret(item: InboxQueueItem): ThreadPendingSecretRequest? {
-        if (item.kind != InboxQueueKind.SECRET) return null
+        if (item.kind != InboxQueueKind.SECRET || item.isClosedSummary()) return null
         val reqId = item.requestId?.takeIf { it.isNotBlank() } ?: item.id
         val facts = SecretRequestFactsStore.of(reqId) // An inbox item does not say what kind of secret it asks for.
         return ThreadPendingSecretRequest(
@@ -324,7 +324,7 @@ object ThreadRequestWireParser {
 
     /** Converts a thread-matched [InboxQueueItem] (`HANDOFF`) into [ThreadPendingHandoffRequest]. */
     fun fromInboxHandoff(item: InboxQueueItem): ThreadPendingHandoffRequest? {
-        if (item.kind != InboxQueueKind.HANDOFF) return null
+        if (item.kind != InboxQueueKind.HANDOFF || item.isClosedSummary()) return null
         val reqId = item.requestId?.takeIf { it.isNotBlank() } ?: item.id
         val targetKind = when {
             item.desktopHandoff -> ThreadHandoffTargetKind.DESKTOP
@@ -781,7 +781,7 @@ object ThreadRequestWireParser {
                 ?.takeIf { it > 0 }
             if (explicit != null) result[runId] = explicit
         }
-        if (!snapshot.hasMoreHistory && !atHistoryCap) {
+        if (!snapshot.hasMoreHistory && snapshot.gaps.isEmpty() && !atHistoryCap) {
             val checkpointRunIds = snapshot.items
                 .filter { it.toolCall?.itemType == "checkpoint" && !it.runId.isNullOrBlank() }
                 .mapNotNullTo(HashSet()) { it.runId }

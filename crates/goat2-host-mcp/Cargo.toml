@@ -20,7 +20,11 @@ layer = 5
 test-support = []
 
 [dependencies]
+# Short tool lists, shared with the lazy-stdio proxy.
+goat2-acp-mcp-bridge.workspace = true
 goat2-contracts.workspace = true
+# The parser of MCP form requests.
+goat2-engine-acp.workspace = true
 goat2-engine-api.workspace = true
 goat2-host-assets.workspace = true
 # storage.usage / storage.clean: the data-dir storage guard and its host.jsonl audit line.
@@ -64,15 +68,19 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+goat2-host-kit = { workspace = true, features = ["test-support"] }
+# Declarative connectors against a test server on this machine.
+goat2-host-connectors = { workspace = true, features = ["test-support"] }
 # Keeps the tests' secret vault in memory, away from the system keyring.
 goat2-host-testkit.workspace = true
-goat2-engine-acp.workspace = true
 goat2-engine-claude.workspace = true
 goat2-engine-sdk.workspace = true
 goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }
 # KeyStore::fail_with_db for the keyed-call tests.
 goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-screen = { workspace = true, features = ["test-support"] }
+# A real AssetService for the image readiness test (mcp/media_gen.rs).
+goat2-host-store.workspace = true
 jsonschema.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

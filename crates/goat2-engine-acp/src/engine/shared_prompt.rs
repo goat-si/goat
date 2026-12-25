@@ -1,6 +1,11 @@
 //! Prompt blocks, `session/prompt`, settings and config writes.
 
 use super::*;
+use goat2_engine_api::tagged_section::{defuse_tag, tagged_section};
+
+/// Marks the session's instructions in the first prompt of an agent without a system prompt slot, so
+/// they end where the message begins. No other text of a prompt can carry the tag.
+const INSTRUCTIONS_TAG: &str = "goat_session_instructions";
 
 fn read_inline_media(
     attachment: &ChatAttachment,
@@ -118,6 +123,7 @@ impl Shared {
                 format!("{text}\n\n{context}")
             };
         }
+        text = defuse_tag(&text, INSTRUCTIONS_TAG).into_owned();
         let mut blocks = Vec::new();
         // Slash commands must stay first: v1 acpAppContext.ts:63-64 skips the context for them and
         // does not commit it, so the next prompt still carries it (final review finding 10).
@@ -131,7 +137,8 @@ impl Shared {
                 Some(commands) => slash_defuse::defuse_text(&preamble, commands),
                 None => preamble,
             };
-            blocks.push(ContentBlock::Text(TextContent::new(preamble)));
+            let section = tagged_section(INSTRUCTIONS_TAG, &preamble);
+            blocks.push(ContentBlock::Text(TextContent::new(section)));
             sent_preamble = true;
         }
         if let Some(clarification) = resume_clarification.filter(|c| !c.trim().is_empty())
@@ -310,6 +317,7 @@ impl Shared {
     /// With a gate (P0-01.8: the prompt carries the session's preamble or recalled memory) the
     /// prompt is written only under a permit of it, and this waits for the writer's verdict: a
     /// refused prompt is never written ([PromptNotSent::Refused]) and its answer is never awaited.
+    /// `replay_id` is the message's [AcpFlavor::prompt_replay_id].
     pub(super) async fn send_prompt(
         self: &Arc<Self>,
         turn_id: String,
@@ -317,6 +325,7 @@ impl Shared {
         blocks: Vec<ContentBlock>,
         gate: Option<Arc<dyn SendGate>>,
         run_id: Option<goat2_contracts::RunId>,
+        replay_id: Option<String>,
     ) -> Result<(), PromptNotSent> {
         let failed = |e: &dyn std::fmt::Display| PromptNotSent::Failed(e.to_string());
         let conn = self.conn().map_err(|e| failed(&e))?.clone();
@@ -447,6 +456,9 @@ impl Shared {
                             }
                         }
                         None => {
+                            if let Some(id) = &replay_id {
+                                shared.flavor.prompt_answered(id);
+                            }
                             let is_current = shared
                                 .state
                                 .lock()
@@ -480,6 +492,10 @@ impl Shared {
                     }
                     let refused_sign_in = sign_in_message.is_some();
                     let formatted = sign_in_message
+                        .or_else(|| {
+                            let id = replay_id.as_deref()?;
+                            shared.flavor.replayed_prompt_message(&prompt_error, id)
+                        })
                         .or_else(|| {
                             shared
                                 .flavor
@@ -526,6 +542,9 @@ impl Shared {
                             let session_id = shared.session_id();
                             if !session_id.is_empty() {
                                 shared.flavor.retire_session(&session_id);
+                            }
+                            if let Some(id) = &replay_id {
+                                shared.flavor.prompt_retired(&prompt_error, id);
                             }
                         }
                         if restart {

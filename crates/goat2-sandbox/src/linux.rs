@@ -38,9 +38,27 @@ pub const LANDLOCK_ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
 pub const LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
 pub const LANDLOCK_SCOPE_SIGNAL: u64 = 1 << 1;
 
-/// Why `allow_local_ports` is refused on Linux: the program has no loopback to the host.
-pub(crate) const LOCAL_PORTS_NEED_FORWARDER: &str = "Linux gives the program its own network, and GOAT \
-     has no forwarder that bridges `allow_local_ports` into it; use network mode `deny`";
+/// Whether the launcher runs this mode in a network namespace of its own, where only the ports its network
+/// helper listens on exist (crate::broker).
+pub fn needs_private_network(network: &NetworkPolicy) -> bool {
+    match network {
+        NetworkPolicy::LoopbackOnly { allow_local_ports } => !allow_local_ports.is_empty(),
+        NetworkPolicy::Allowlist { .. } => true,
+        NetworkPolicy::Deny | NetworkPolicy::ProxyOnly { .. } => false,
+    }
+}
+
+/// The ports [needs_private_network] modes may connect to.
+fn private_ports(network: &NetworkPolicy) -> &[u16] {
+    match network {
+        NetworkPolicy::LoopbackOnly { allow_local_ports } => allow_local_ports,
+        NetworkPolicy::Allowlist { .. } => &[EGRESS_PROXY_PORT],
+        NetworkPolicy::Deny | NetworkPolicy::ProxyOnly { .. } => &[],
+    }
+}
+
+/// Where a program with a host list finds the egress proxy. Only its own network namespace has this port.
+pub const EGRESS_PROXY_PORT: u16 = 3128;
 
 /// Minimum required Linux Landlock ABI version.
 ///
@@ -244,6 +262,8 @@ pub struct SeccompFilterPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinuxSandboxPlan {
     pub no_new_privs: bool,
+    /// The plan only holds inside a network namespace of its own ([needs_private_network]).
+    pub private_network: bool,
     pub landlock: LandlockRulesetPlan,
     pub seccomp: SeccompFilterPlan,
 }
@@ -254,6 +274,9 @@ pub mod bwrap;
 #[cfg(target_os = "linux")]
 pub(crate) mod protect_ns;
 /// Syscall numbers per supported Linux architecture.
+mod socket_filter;
+pub(crate) use socket_filter::SocketRule;
+use socket_filter::socket_filter;
 pub mod syscalls;
 /// The Vault fence for full-access agents.
 pub mod vault_fence;
@@ -363,18 +386,35 @@ pub fn build_linux_plan_for_pid(
 
     // Fail closed on network modes that Linux Landlock/seccomp cannot enforce without
     // a dedicated network namespace or Unix domain socket proxy.
-    let mut restrict_socket_to_unix_stream = false;
+    let mut sockets = SocketRule::Unrestricted;
     let (handled_access_net, net_port_rules) = match &policy.network {
         NetworkPolicy::Deny => (
             LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP,
             Vec::new(),
         ),
+        network if needs_private_network(network) => {
+            sockets = SocketRule::Tcp;
+            let rules = private_ports(network)
+                .iter()
+                .map(|port| LandlockNetPortRule {
+                    port: *port,
+                    allowed_access: LANDLOCK_ACCESS_NET_CONNECT_TCP,
+                })
+                .collect();
+            (
+                LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP,
+                rules,
+            )
+        }
+        // Landlock cannot keep this program from the user's other Unix sockets, so the combination stays with
+        // Bubblewrap, where only the listed paths exist.
         NetworkPolicy::ProxyOnly {
             allow_local_ports, ..
         } if !allow_local_ports.is_empty() => {
             return Err(SandboxError::EnforcementFailed {
                 stage: "linux_network",
-                detail: LOCAL_PORTS_NEED_FORWARDER.to_string(),
+                detail: "a proxy_socket together with allow_local_ports needs --use-bwrap on Linux"
+                    .to_string(),
             });
         }
         NetworkPolicy::ProxyOnly {
@@ -402,7 +442,7 @@ pub fn build_linux_plan_for_pid(
                     writable: false,
                 });
             }
-            restrict_socket_to_unix_stream = true;
+            sockets = SocketRule::UnixStream;
             (
                 LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP,
                 Vec::new(),
@@ -428,19 +468,11 @@ pub fn build_linux_plan_for_pid(
                 "proxy_only requires a proxy_socket on Linux".to_string(),
             ));
         }
-        NetworkPolicy::LoopbackOnly { .. } => {
+        NetworkPolicy::LoopbackOnly { .. } | NetworkPolicy::Allowlist { .. } => {
             return Err(SandboxError::EnforcementFailed {
                 stage: "linux_network",
-                detail: "Linux Landlock/seccomp cannot enforce loopback-only egress without \
-                         a dedicated loopback network namespace; use network mode `deny`"
-                    .to_string(),
-            });
-        }
-        NetworkPolicy::Allowlist { .. } => {
-            return Err(SandboxError::EnforcementFailed {
-                stage: "linux_network",
-                detail: "Linux Landlock/seccomp cannot enforce host-level or UDP egress \
-                         allowlists; use network mode `deny` or an enforcing egress proxy"
+                detail: "Linux cannot open every loopback port; name them in `allow_local_ports` or use \
+                         network mode `deny`"
                     .to_string(),
             });
         }
@@ -454,11 +486,11 @@ pub fn build_linux_plan_for_pid(
     };
 
     // Assemble denied syscalls (sorted & deduplicated).
-    let seccomp =
-        compile_seccomp_plan_for_bwrap(policy, arch, self_pid, restrict_socket_to_unix_stream);
+    let seccomp = compile_seccomp_plan(policy, arch, self_pid, sockets, false);
 
     Ok(LinuxSandboxPlan {
         no_new_privs: true,
+        private_network: needs_private_network(&policy.network),
         landlock,
         seccomp,
     })
@@ -467,25 +499,33 @@ pub fn build_linux_plan_for_pid(
 /// Compile the hardened seccomp-BPF filter plan for a validated policy without invoking Landlock's
 /// UTF-8 path loop. Callers (such as Bubblewrap) must enforce [`ImmutableSafetyGate`] and their own
 /// path/network validations before consuming this plan.
-pub(crate) fn compile_seccomp_plan_for_bwrap(
+///
+/// own_ipc: the program gets an IPC namespace, so System V shared memory reaches nobody else.
+pub(crate) fn compile_seccomp_plan(
     policy: &SandboxPolicy,
     arch: SeccompArch,
     self_pid: Option<u32>,
-    restrict_socket_to_unix_stream: bool,
+    sockets: SocketRule,
+    own_ipc: bool,
 ) -> SeccompFilterPlan {
     let mut denied: BTreeSet<u32> = BTreeSet::new();
     denied.extend(syscalls::dangerous_syscalls(arch).iter().copied());
+    if !own_ipc {
+        denied.extend(syscalls::system_v_memory_syscalls(arch));
+    }
     if self_pid.is_none() {
         denied.insert(syscalls::tgkill_syscall(arch));
     }
     if matches!(policy.network, NetworkPolicy::Deny) {
         denied.extend(syscalls::network_syscalls(arch).iter().copied());
-    } else if restrict_socket_to_unix_stream {
-        denied.extend(
-            syscalls::proxy_uds_denied_network_syscalls(arch)
-                .iter()
-                .copied(),
-        );
+    } else {
+        match sockets {
+            SocketRule::Unrestricted => {}
+            SocketRule::Tcp => denied.extend(syscalls::inbound_syscalls(arch)),
+            SocketRule::UnixStream | SocketRule::UnixStreamOrTcp => {
+                denied.extend(syscalls::proxy_uds_denied_network_syscalls(arch));
+            }
+        }
     }
     if !policy.allow_fork {
         denied.extend(syscalls::fork_syscalls(arch).iter().copied());
@@ -495,13 +535,8 @@ pub(crate) fn compile_seccomp_plan_for_bwrap(
     }
 
     let denied_syscalls: Vec<u32> = denied.into_iter().collect();
-    let instructions = compile_seccomp_bpf(
-        arch,
-        &denied_syscalls,
-        policy.allow_fork,
-        self_pid,
-        restrict_socket_to_unix_stream,
-    );
+    let instructions =
+        compile_seccomp_bpf(arch, &denied_syscalls, policy.allow_fork, self_pid, sockets);
 
     SeccompFilterPlan {
         arch,
@@ -515,7 +550,7 @@ fn compile_seccomp_bpf(
     denied_syscalls: &[u32],
     block_clone_namespaces: bool,
     self_pid: Option<u32>,
-    restrict_socket_to_unix_stream: bool,
+    sockets: SocketRule,
 ) -> Vec<BpfInstruction> {
     // seccomp_data layout: nr at offset 0, arch at offset 4,
     // args[0] low u32 at offset 16, args[0] high u32 at offset 20,
@@ -544,26 +579,8 @@ fn compile_seccomp_bpf(
         program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ALLOW));
         program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM));
     }
-    // 4. When UDS ProxyOnly is active, restrict `socket()` exclusively to
-    //    `(AF_UNIX, SOCK_STREAM [| SOCK_CLOEXEC | SOCK_NONBLOCK])`, denying AF_INET/AF_INET6/DGRAM/RAW.
-    if restrict_socket_to_unix_stream {
-        program.push(BpfInstruction::jump_eq(
-            syscalls::socket_syscall(arch),
-            0,
-            11,
-        ));
-        program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 20));
-        program.push(BpfInstruction::jump_eq(0, 0, 7));
-        program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 16));
-        program.push(BpfInstruction::jump_eq(LINUX_AF_UNIX, 0, 5));
-        program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 28));
-        program.push(BpfInstruction::jump_eq(0, 0, 3));
-        program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 24));
-        program.push(BpfInstruction::stmt(BPF_ALU_AND_K, LINUX_SOCK_TYPE_MASK));
-        program.push(BpfInstruction::jump_eq(LINUX_SOCK_STREAM, 1, 0));
-        program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM));
-        program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ALLOW));
-    }
+    // 4. Restrict `socket()` to stream sockets of the families the mode needs.
+    program.extend(socket_filter(arch, sockets));
     // 5. When allow_fork is enabled, prevent namespace creation via clone/clone3.
     if block_clone_namespaces {
         // Return ENOSYS for clone3 so libc falls back cleanly to clone(flags, ...).
@@ -588,8 +605,59 @@ fn compile_seccomp_bpf(
 
 /// Apply Landlock, `PR_SET_NO_NEW_PRIVS`, and the Seccomp-BPF filter to the
 /// current Linux process. Fails closed if Landlock or seccomp cannot be applied.
+/// Refuses modes that need a network namespace this process may not have.
 #[cfg(target_os = "linux")]
 pub fn apply_linux(policy: &SandboxPolicy) -> Result<(), SandboxError> {
+    if needs_private_network(&policy.network) {
+        return Err(SandboxError::EnforcementFailed {
+            stage: "linux_network",
+            detail: "this network mode needs the launcher's network helper".to_owned(),
+        });
+    }
+    enforce(policy)
+}
+
+/// [apply_linux] for a process that crate::broker::start already moved into its own network namespace. Gives up
+/// every capability it has there.
+#[cfg(target_os = "linux")]
+pub fn apply_linux_in_private_network(policy: &SandboxPolicy) -> Result<(), SandboxError> {
+    enforce(policy)
+}
+
+/// What a read rule for a folder really covers. Landlock cannot leave a folder out below one it allows, so a rule
+/// for all of /dev becomes one for each entry but the memory shared with other processes.
+#[cfg(target_os = "linux")]
+fn expand_devices(rules: &[LandlockPathRule]) -> Vec<(LandlockPathRule, bool)> {
+    let mut expanded = Vec::with_capacity(rules.len());
+    for rule in rules {
+        if rule.writable || rule.path != Path::new("/dev") {
+            expanded.push((rule.clone(), false));
+            continue;
+        }
+        for entry in std::fs::read_dir(&rule.path)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let shared = matches!(entry.file_name().to_str(), Some("shm" | "mqueue"));
+            if !shared && entry.file_type().is_ok_and(|kind| !kind.is_symlink()) {
+                let path = entry.path();
+                expanded.push((
+                    LandlockPathRule {
+                        path,
+                        ..rule.clone()
+                    },
+                    true,
+                ));
+            }
+        }
+    }
+    expanded
+}
+
+#[cfg(target_os = "linux")]
+fn enforce(policy: &SandboxPolicy) -> Result<(), SandboxError> {
+    policy.refuse_unread_shell_rules()?;
     use std::ffi::CString;
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -634,6 +702,9 @@ pub fn apply_linux(policy: &SandboxPolicy) -> Result<(), SandboxError> {
 
     // 0. Protect repository control files while this process may still mount.
     protect_ns::protect_workspaces(policy)?;
+    if plan.private_network {
+        protect_ns::drop_all_privileges()?;
+    }
 
     // 1. Set NO_NEW_PRIVS (required by both Landlock and unprivileged seccomp).
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
@@ -704,13 +775,20 @@ pub fn apply_linux(policy: &SandboxPolicy) -> Result<(), SandboxError> {
     }
     let ruleset_fd = unsafe { OwnedFd::from_raw_fd(ruleset_raw as i32) };
 
-    for rule in &plan.landlock.path_rules {
+    for (rule, optional) in &expand_devices(&plan.landlock.path_rules) {
         // Resolve symlinks (e.g. merged-/usr `/bin` -> `/usr/bin`) so Landlock attaches
         // the rule to the actual target inode rather than a symlink O_PATH descriptor.
-        let resolved = std::fs::canonicalize(&rule.path).map_err(|source| SandboxError::Io {
-            stage: "linux_landlock_canonicalize_path",
-            source,
-        })?;
+        let resolved = match std::fs::canonicalize(&rule.path) {
+            Ok(resolved) => resolved,
+            // A device that went away since the folder was listed.
+            Err(error) if *optional && error.kind() == io::ErrorKind::NotFound => continue,
+            Err(source) => {
+                return Err(SandboxError::Io {
+                    stage: "linux_landlock_canonicalize_path",
+                    source,
+                });
+            }
+        };
         if rule.writable {
             crate::unix_paths::validate_resolved_write_path(&resolved)?;
         }
@@ -741,9 +819,13 @@ pub fn apply_linux(policy: &SandboxPolicy) -> Result<(), SandboxError> {
             unsafe { libc::open(c_path.as_ptr(), open_flags) }
         };
         if raw_fd < 0 {
+            let source = io::Error::last_os_error();
+            if *optional && source.kind() == io::ErrorKind::NotFound {
+                continue;
+            }
             return Err(SandboxError::Io {
                 stage: "linux_landlock_open_path",
-                source: io::Error::last_os_error(),
+                source,
             });
         }
         let parent = unsafe { OwnedFd::from_raw_fd(raw_fd) };

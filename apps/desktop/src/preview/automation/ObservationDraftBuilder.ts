@@ -23,7 +23,7 @@
 import { maskPasswordBullets } from "@goat2/browser-core";
 import type { FieldAttributes } from "@goat2/secret-redaction";
 import { isSensitiveOopifOrigin, type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect, type ScrollOffset } from "./Observation.ts";
-import { collectElementStates, computeOccludedNodes } from "./ObservationElementMeta.ts";
+import { isOutsideViewport, collectElementStates, computeOccludedNodes } from "./ObservationElementMeta.ts";
 import { finiteOr0 } from "./snapshotGeometry.ts";
 
 /** The parts of DOMSnapshot.captureSnapshot this step reads (Chromium protocol shapes; boxes in CSS pixels, snapshotGeometry.ts). */
@@ -37,6 +37,7 @@ export interface DomSnapshot {
       readonly parentIndex?: ReadonlyArray<number>;
       readonly nodeType?: ReadonlyArray<number>;
       readonly nodeName?: ReadonlyArray<number>;
+      readonly nodeValue?: ReadonlyArray<number>;
       readonly backendNodeId?: ReadonlyArray<number>;
       readonly attributes?: ReadonlyArray<ReadonlyArray<number>>;
       readonly inputValue?: { readonly index: ReadonlyArray<number>; readonly value: ReadonlyArray<number> };
@@ -502,7 +503,8 @@ export function buildObservationDraft(input: {
           if (ancestor !== node) break;
           if (selectedOptions.has(child)) {
             const parts: string[] = [];
-            for (let grand = child + 1; grand < count && parentOf(grand) === child; grand++) parts.push(layoutText(grand));
+            // A closed dropdown lays out none of its options: their text is only in the DOM.
+            for (let grand = child + 1; grand < count && parentOf(grand) === child; grand++) parts.push(layoutText(grand) || (nodes.nodeType?.[grand] === 3 ? str(nodes.nodeValue?.[grand]) : ""));
             selected.push(parts.join("").trim());
           }
         }
@@ -581,7 +583,8 @@ export function buildObservationDraft(input: {
         if (fieldOf[node] !== -1) continue;
         const text = layoutText(node);
         if (!layoutOf.has(node) || text.trim() === "" || styleOf(parent, "visibility") === "hidden") continue;
-        push({ frameId, backendNodeId, parentBackendNodeId, role: "text", text, ...(boundsOf(node) ? { bounds: boundsOf(node) as Rect } : {}) });
+        const bounds = boundsOf(node);
+        push({ frameId, backendNodeId, parentBackendNodeId, role: "text", text, ...(isOutsideViewport(bounds, docViewport) ? { states: ["offscreen"] } : {}), ...(bounds ? { bounds } : {}) });
         continue;
       }
       if (type !== 1) continue;

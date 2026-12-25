@@ -81,8 +81,8 @@ goat2-contracts and compare the bytes.
 - **Everything else is counted, then refused, never faked.** `subscribe_thread` and `read_page` get
   `error {code: not_available}` (the fake host keeps no thread logs); every other subscription
   (`subscribe_projects`, `subscribe_settings`, `subscribe_providers`, `subscribe_inbox`, terminal, workspace, ...)
-  is recorded as `subscribeOther` and gets `error {subId, code: not_available}` with goat2-host's text "this feed
-  is not available yet"; `unsubscribe` is recorded; commands get `command_result` with `code: unavailable`,
+  is recorded as `subscribeOther` and gets `error {subId, code: not_available}` with the text "the mesh-30 fake
+  host does not serve this feed"; `unsubscribe` is recorded; commands get `command_result` with `code: unavailable`,
   `reason: not_available`. `ping` every 30 s; `pong` is accepted.
 
 ## Control and metrics endpoint (`MESH30_CONTROL`)

@@ -14,7 +14,9 @@ pub(crate) use ask::is_approved_path;
 pub use ask::{FilesystemAskAccess, FilesystemAskRule, MAX_FILESYSTEM_ASK_RULES};
 pub(crate) use ask::{refuse_protected, verify_approved_paths};
 use paths::validate_policy_path;
-pub(crate) use paths::{is_unix_absolute, is_windows_drive_absolute, validate_allowlist_host};
+pub(crate) use paths::{
+    is_unix_absolute, is_windows_drive_absolute, validate_allowlist_host, windows_drive_path,
+};
 
 /// Current supported sandbox policy schema version.
 pub const POLICY_VERSION: u32 = 1;
@@ -86,11 +88,13 @@ pub enum NetworkPolicy {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allow_local_ports: Vec<u16>,
     },
-    /// Permit outbound connections restricted to specific hosts and ports.
+    /// Permit outbound connections to specific hosts and ports, through the launcher's own HTTP proxy
+    /// ([crate::egress_proxy]). The operating system opens nothing but that proxy.
     Allowlist {
-        /// Allowed hostnames or IP literals (must be non-empty).
+        /// Allowed host names, "*.example.com" for every name below one, or public IP literals (must be
+        /// non-empty).
         hosts: Vec<String>,
-        /// Allowed TCP/UDP port numbers (must be non-empty, each > 0).
+        /// Allowed TCP port numbers (must be non-empty, each > 0).
         ports: Vec<u16>,
     },
 }
@@ -303,6 +307,10 @@ pub struct SandboxPolicy {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub filesystem_ask: Vec<FilesystemAskRule>,
+    /// Rules for the command itself ([crate::shell_policy]). The launcher refuses what they deny, and what they
+    /// ask about without a person's approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<crate::shell_policy::ShellPolicy>,
 }
 
 impl Default for SandboxPolicy {
@@ -323,11 +331,44 @@ impl Default for SandboxPolicy {
             protect_workspace_control_paths: true,
             scratch_paths: Vec::new(),
             filesystem_ask: Vec::new(),
+            shell: None,
         }
     }
 }
 
 impl SandboxPolicy {
+    /// Refuse shell rules where nothing applies them. The launcher judges the command, takes the rules out and then
+    /// puts the sandbox up, so rules that are still here were never looked at.
+    pub(crate) fn refuse_unread_shell_rules(&self) -> Result<(), SandboxError> {
+        if self.shell.is_none() {
+            return Ok(());
+        }
+        Err(SandboxError::EnforcementFailed {
+            stage: "shell_policy",
+            detail: "only goat2-sandbox-exec applies shell rules".to_owned(),
+        })
+    }
+
+    /// The policy the operating system enforces once an egress proxy for this allowlist listens on "port":
+    /// that port and nothing else.
+    pub fn with_egress_proxy(&self, port: u16) -> Result<Self, SandboxError> {
+        if !matches!(self.network, NetworkPolicy::Allowlist { .. }) {
+            return Err(SandboxError::InvalidNetworkPolicy(
+                "only network mode allowlist takes an egress proxy".to_owned(),
+            ));
+        }
+        let bound = Self {
+            network: NetworkPolicy::ProxyOnly {
+                proxy_port: Some(port),
+                proxy_socket: None,
+                allow_local_ports: Vec::new(),
+            },
+            ..self.clone()
+        };
+        bound.validate()?;
+        Ok(bound)
+    }
+
     /// Deserialize and strictly validate a policy from a UTF-8 JSON byte slice.
     ///
     /// Fails closed if `bytes.len() > MAX_POLICY_BYTES`, if JSON contains unknown
@@ -372,6 +413,9 @@ impl SandboxPolicy {
         }
         crate::workspace_protect::validate_write_paths(self)?;
         ask::validate_filesystem_ask(self)?;
+        if let Some(shell) = &self.shell {
+            shell.validate()?;
+        }
 
         validate_network_policy(&self.network)?;
         validate_env_policy(&self.env)?;

@@ -54,6 +54,12 @@ impl Actor {
             self.on_child_notification(notification);
             return;
         }
+        if notification.is_model_text()
+            && let Some(owned) = self.owned.as_mut()
+            && notification.turn_id() == Some(owned.turn_id.as_str())
+        {
+            owned.mcp_progress.hold(false);
+        }
         if matches!(
             notification,
             Notification::ThreadStatusChanged { .. }
@@ -242,6 +248,7 @@ impl Actor {
                     }
                     if holds {
                         let mut owned = owned;
+                        owned.mcp_progress = Default::default();
                         owned.started = false;
                         owned.hold = Some((
                             outcome,
@@ -259,6 +266,7 @@ impl Actor {
                     {
                         self.decline_waiting_steers(&host_turn);
                         let mut owned = owned;
+                        owned.mcp_progress = Default::default();
                         owned.pending_finish = Some(outcome);
                         self.owned = Some(owned);
                     } else {
@@ -369,6 +377,7 @@ impl Actor {
                         .is_some_and(crate::output::CommandOutput::has_sent);
                     self.finish_output(&n.turn_id, &id);
                     if let Some(owned) = self.owned.as_mut() {
+                        owned.mcp_progress.finished(&id);
                         owned.completed.insert(id);
                     }
                 }
@@ -646,6 +655,7 @@ impl Actor {
                     });
                 }
             }
+            Notification::McpToolCallProgress(n) => self.on_mcp_progress(n),
             // Codex retries its provider for the run's turn (v1 CodexAdapterV2.ts:4121): the host
             // shows the wait and gives up when its budget runs out. A final error (no willRetry)
             // comes back with the turn's completion.
@@ -653,6 +663,7 @@ impl Actor {
                 if let Some(owned) = self.owned.as_mut()
                     && owned.turn_id == n.turn_id
                 {
+                    owned.mcp_progress.hold(true);
                     let now = now_ms();
                     let (mut failure, retry) =
                         crate::retry::retry(&n.error, owned.retry_attempt, now, &self.codex_zone);
@@ -727,7 +738,8 @@ impl Actor {
     /// search, image generation or context compaction of the owned turn shows as a running item
     /// (live only, [EngineEvent::ItemStarted]); its item/completed, with the same id and the
     /// position taken here, supersedes it. A file change shows only when it completes (v1 records
-    /// its change kinds at start and emits nothing).
+    /// its change kinds at start and emits nothing). A message that starts as commentary goes out
+    /// too, so a bot thread can leave its text out.
     pub(super) fn on_item_started(&mut self, n: crate::protocol::server::ItemNotification) {
         use crate::protocol::server::ThreadItem;
         // v1 takes a position at start for every item but reasoning; the user's own message is
@@ -746,13 +758,15 @@ impl Actor {
                 | ThreadItem::WebSearch { .. }
                 | ThreadItem::ImageGeneration { .. }
                 | ThreadItem::ContextCompaction { .. }
-        );
+        ) || matches!(&n.item, ThreadItem::AgentMessage { phase: Some(phase), .. }
+            if items::is_working_note(phase));
         let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id) else {
             return;
         };
         let Some(id) = n.item.id() else {
             return;
         };
+        owned.mcp_progress.hold(false);
         let ordinal = match owned.positions.get(id) {
             Some((ordinal, _)) => *ordinal,
             None => {
@@ -787,6 +801,7 @@ impl Actor {
             root: Some(self.cwd.as_str()),
         };
         if let Some(item) = items::started_item(&n.item, &ctx) {
+            owned.mcp_progress.started(&n.item, &item);
             self.emit(EngineEvent::ItemStarted {
                 turn_id: n.turn_id.clone(),
                 item: Box::new(item),

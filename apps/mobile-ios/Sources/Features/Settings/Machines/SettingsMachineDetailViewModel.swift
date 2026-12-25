@@ -105,8 +105,18 @@ public final class SettingsMachineDetailViewModel {
             return
         }
         async let version: Void = loadGoatVersion(generation)
+        async let cloud: Void = loadCloudAgents()
         await loadProviders(generation)
         await version
+        await cloud
+    }
+
+    /// Again whenever the machine's status says something else.
+    func loadCloudAgents() async {
+        let generation = loadGeneration
+        let runs = await cloudAgentsClient?.runsCloudAgents(environmentID: environmentID) ?? false
+        guard generation == loadGeneration, !Task.isCancelled else { return }
+        runsCloudAgents = runs
     }
 
     /// Without an answer the row stays out.
@@ -159,6 +169,16 @@ public final class SettingsMachineDetailViewModel {
     private var worktreeClient: (any GoatWorktreeInventoryClientProtocol)? { providerClient as? any GoatWorktreeInventoryClientProtocol }
     public var showsWorktrees: Bool { isMachineOnline && showsDirectConnection && worktreeClient != nil }
 
+    private var runsCloudAgents = false
+    private var cloudAgentsClient: (any GoatCloudAgentsClientProtocol)? { providerClient as? any GoatCloudAgentsClientProtocol }
+    /// Only a machine this phone reaches itself answers, and only with a provider that works.
+    var showsCloudAgents: Bool { isMachineOnline && showsDirectConnection && runsCloudAgents }
+
+    func makeCloudAgents() -> CloudAgentsModel? {
+        guard showsCloudAgents, let cloudAgentsClient else { return nil }
+        return CloudAgentsModel(environmentID: environmentID, client: cloudAgentsClient)
+    }
+
     /// Every worktree of this computer (DevTools/Worktrees).
     public func makeWorktreeInventory() -> WorktreeInventoryViewModel? {
         guard showsWorktrees, let worktreeClient else { return nil }
@@ -203,7 +223,7 @@ public final class SettingsMachineDetailViewModel {
             let name = source?.displayName ?? source.flatMap {
                 SettingsProviderAccountsSelection.label(driver: $0.driver, instanceID: nil)
             } ?? sourceID
-            return SettingsMachineProviderSignInAction(id: provider.instanceID, title: "Open \(name) account sign-in")
+            return SettingsMachineProviderSignInAction(id: provider.instanceID, title: GoatL10n.sourceText("Open \(name) account sign-in"))
         }
     }
 
@@ -246,14 +266,14 @@ public final class SettingsMachineDetailViewModel {
     private static func updateText(_ result: FleetUpdateCheckSnapshot) -> String {
         var parts: [String] = []
         if result.serverUpdateCount + result.runtimeUpdateCount > 0 {
-            parts.append("Server updates: \(result.serverUpdateCount) · Runtime updates: \(result.runtimeUpdateCount)")
+            parts.append(GoatL10n.sourceText("Server updates: \(result.serverUpdateCount) · Runtime updates: \(result.runtimeUpdateCount)"))
         }
         if result.hostErrorCount > 0 || !result.timedOutHosts.isEmpty {
-            parts.append("Could not check every update source. Try again.")
+            parts.append(GoatL10n.sourceText("Could not check every update source. Try again."))
         } else if result.checkingMore {
-            parts.append("Still checking. Try again in a moment.")
+            parts.append(GoatL10n.sourceText("Still checking. Try again in a moment."))
         }
-        return parts.isEmpty ? "Up to date" : parts.joined(separator: "\n")
+        return parts.isEmpty ? GoatL10n.sourceText("Up to date") : parts.joined(separator: "\n")
     }
 
     public var computerUse: SettingsComputerUseReadinessInfo? { machine?.computerUse }
@@ -305,15 +325,15 @@ public final class SettingsMachineDetailViewModel {
     public func addDirectAddress() {
         let trimmed = directAddressInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            directAddressError = "Enter an IP address or hostname."
+            directAddressError = GoatL10n.sourceText("Enter an IP address or hostname.")
             return
         }
         guard !trimmed.contains(" "), !trimmed.contains("://") else {
-            directAddressError = "Enter only a host or IP address with an optional port."
+            directAddressError = GoatL10n.sourceText("Enter only a host or IP address with an optional port.")
             return
         }
         if allDirectAddresses.contains(where: { $0.address.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            directAddressError = "That direct address is already saved."
+            directAddressError = GoatL10n.sourceText("That direct address is already saved.")
             return
         }
         let hostPart = trimmed.split(separator: ":", maxSplits: 1).first.map { String($0).lowercased() } ?? trimmed.lowercased()
@@ -326,7 +346,7 @@ public final class SettingsMachineDetailViewModel {
             kind = "LAN"
         }
         userAddedDirectAddresses.append(
-            SettingsDirectAddressEntry(address: trimmed, subtitle: "\(kind) · Added on this phone", isUserAdded: true)
+            SettingsDirectAddressEntry(address: trimmed, subtitle: kind + SettingsDirectAddressEntry.addedOnPhone, isUserAdded: true)
         )
         overridesStore?.saveDirectAddresses(userAddedDirectAddresses, for: environmentID)
         directAddressInput = ""
@@ -346,11 +366,22 @@ public final class SettingsMachineDetailViewModel {
 
     /// Add route opens Add Environment for this machine (SettingsEnvironmentDetailRouteScreen.tsx:364-369).
     public var showsAddRoute: Bool { machine != nil && canOpen(.settingsEnvironmentNew) }
-    public var addRouteTitle: String { "Add route" }
+    public var addRouteTitle: String { GoatL10n.sourceText("Add route") }
 
     public func addRoute() {
         guard showsAddRoute else { return }
         onOpen(SettingsRouteRequest(.settingsEnvironmentNew, params: ["routeFor": environmentID]))
+    }
+
+    /// Only a machine that says it can has this row.
+    public var showsSecretProviders: Bool {
+        isMachineOnline && canOpen(.settingsSecretProviders)
+            && (providerClient as? any SecretProvidersClient)?.canLoadSecretProviders(at: .machine(environmentID)) == true
+    }
+
+    public func openSecretProviders() {
+        guard showsSecretProviders else { return }
+        onOpen(SettingsRouteRequest(.settingsSecretProviders, params: ["environmentId": environmentID]))
     }
 
     public func openMemory() {
@@ -365,11 +396,13 @@ public final class SettingsMachineDetailViewModel {
             id: machine.id,
             label: machine.label,
             address: machine.hostAddress,
-            statusText: isConnectionEnabled ? machine.statusText : "Disabled",
+            statusText: isConnectionEnabled ? machine.statusText : GoatL10n.sourceText("Disabled"),
             showsHubBadge: records.count >= 2 && machine.id == hubID,
-            accessibilityLabel: connectionExpanded ? "Collapse details for \(machine.label)" : "Expand details for \(machine.label)",
+            accessibilityLabel: connectionExpanded
+                ? GoatL10n.sourceText("Collapse details for \(machine.label)") : GoatL10n.sourceText("Expand details for \(machine.label)"),
             machineSymbol: machine.machineSymbol,
-            enabled: isConnectionEnabled
+            enabled: isConnectionEnabled,
+            isConnected: isConnectionEnabled && machine.isOnline
         )
     }
 
@@ -390,8 +423,8 @@ public final class SettingsMachineDetailViewModel {
     public func requestSetAsHub() {
         guard let machine, let role = hubRole, role.canSetAsHub else { return }
         setAsHubPrompt = SettingsNotice(
-            title: "Set \(machine.label) as Hub?",
-            message: "Your fleet, mobile sync, and bots will coordinate through \(machine.label)."
+            title: GoatL10n.sourceText("Set \(machine.label) as Hub?"),
+            message: GoatL10n.sourceText("Your fleet, mobile sync, and bots will coordinate through \(machine.label).")
         )
     }
 
@@ -407,7 +440,7 @@ public final class SettingsMachineDetailViewModel {
             try await onSetAsHub(machine.id)
             customHubID = machine.id
             overridesStore?.setSelectedHubID(machine.id)
-            notice = "\(machine.label) is now your Hub."
+            notice = GoatL10n.sourceText("\(machine.label) is now your Hub.")
             actionError = nil
         } catch {
             actionError = SettingsHostErrorText.message(error)
@@ -422,8 +455,8 @@ public final class SettingsMachineDetailViewModel {
 
     public var showsReconnect: Bool { connectionExpanded && machine != nil }
     public var showsRemove: Bool { connectionExpanded && machine != nil }
-    public var reconnectTitle: String { "Reconnect environment" }
-    public var removeAccessibility: String { "Remove environment" }
+    public var reconnectTitle: String { GoatL10n.sourceText("Reconnect environment") }
+    public var removeAccessibility: String { GoatL10n.sourceText("Remove environment") }
 
     public func toggleConnection() { connectionExpanded.toggle() }
 
@@ -434,16 +467,21 @@ public final class SettingsMachineDetailViewModel {
 
     public func cancelRemove() { removePrompt = nil }
 
-    public func confirmRemove() async {
-        guard let id = removePrompt?.machineID else { return }
+    /// Takes the prompt the alert showed: the alert clears `removePrompt` before its button's task runs.
+    /// True once the machine is gone, so its page closes. A refusal keeps the page and says why.
+    @discardableResult
+    public func confirmRemove(_ prompt: SettingsMachineRemovePrompt) async -> Bool {
+        let id = prompt.machineID
         removePrompt = nil
         do {
             try await client.removeMachine(id: id)
             records.removeAll { $0.id == id }
             overridesStore?.forget(environmentID: id)
             onRemoved(id)
+            return true
         } catch {
             actionError = SettingsHostErrorText.message(error)
+            return false
         }
     }
 
@@ -491,7 +529,7 @@ public struct SettingsMachineRouteRow: Identifiable, Equatable, Sendable {
     }
 
     public var accessibilityLabel: String {
-        ([label, address, inUse ? "In use" : nil, "Route 1 of 1"] as [String?]).compactMap { $0 }.joined(separator: ", ")
+        ([label, address, inUse ? GoatL10n.sourceText("In use") : nil, GoatL10n.sourceText("Route 1 of 1")] as [String?]).compactMap { $0 }.joined(separator: ", ")
     }
 }
 

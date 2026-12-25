@@ -121,7 +121,7 @@ class BotFaceComposeTest {
         assertEquals("recompositions", changes, recomposer.changeCount)
 
         // The counter does count: a state the face reads in its composition moves it.
-        engines.live.single()
+        engines.moving.single()
         motion.leave()
         frames(2)
         assertTrue(recomposer.changeCount > changes)
@@ -129,7 +129,7 @@ class BotFaceComposeTest {
 
     @Test fun aRestingFaceDoesNotDraw() {
         show { Face() }
-        engines.live.single().restMs = 60_000.0
+        engines.moving.single().restMs = 60_000.0
         frames(1)
         val pictures = motion.pictures
         frames(30)
@@ -143,17 +143,17 @@ class BotFaceComposeTest {
         }
         pane.lifecycle.currentState = Lifecycle.State.RESUMED
         show { CompositionLocalProvider(LocalLifecycleOwner provides pane) { Face() } }
-        assertEquals(1, engines.live.size)
+        assertEquals(1, engines.moving.size)
         pane.lifecycle.currentState = Lifecycle.State.CREATED
         frames(3)
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
         val pictures = motion.pictures
         frames(20)
         assertEquals(pictures, motion.pictures)
         pane.lifecycle.currentState = Lifecycle.State.RESUMED
         frames(3)
-        assertEquals(1, engines.live.size)
-        assertEquals("frame", engines.live.single().calls.first())
+        assertEquals(1, engines.moving.size)
+        assertEquals("frame", engines.moving.single().calls.first())
     }
 
     private fun drawing(): Bitmap = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
@@ -165,7 +165,7 @@ class BotFaceComposeTest {
         assertFalse("the face is in the middle of a move", drawing().sameAs(atRest))
         stop()
         frames(3)
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
         assertTrue("the still picture is back", drawing().sameAs(atRest))
     }
 
@@ -195,22 +195,22 @@ class BotFaceComposeTest {
                 Spacer(Modifier.height(2_000.dp))
             }
         }
-        assertEquals(1, engines.live.size)
+        assertEquals(1, engines.moving.size)
         scope.launch { scroll.scrollTo(600) }
         frames(3)
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
         scope.launch { scroll.scrollTo(0) }
         frames(3)
-        assertEquals(1, engines.live.size)
+        assertEquals(1, engines.moving.size)
     }
 
     @Test fun aFaceThatLeavesTheScreenClosesItsEngine() {
         var isShown by mutableStateOf(true)
         show { if (isShown) Face() }
-        assertEquals(1, engines.live.size)
+        assertEquals(1, engines.moving.size)
         isShown = false
         frames(3)
-        assertTrue(engines.live.isEmpty())
+        assertTrue(engines.moving.isEmpty())
         assertEquals(null, arbiter.owner)
     }
 
@@ -236,7 +236,7 @@ class BotFaceComposeTest {
                 Spacer(Modifier.height(2_000.dp))
             }
         }
-        val engine = engines.live.single()
+        val engine = engines.moving.single()
         swipe(dx = 6f, dy = -60f)
         assertTrue("the page scrolls", scroll.value > 0)
         assertFalse("dragStart" in engine.calls)
@@ -246,7 +246,7 @@ class BotFaceComposeTest {
         val still = scroll.value
         swipe(dx = 80f, dy = 4f)
         assertEquals("the page holds still", still, scroll.value)
-        val calls = engines.live.single().calls
+        val calls = engines.moving.single().calls
         assertTrue("dragStart" in calls && calls.last { it.startsWith("drag") } == "dragEnd")
         val turned = calls.filter { it.startsWith("dragBy") }.sumOf { it.split(" ")[1].toDouble() }
         assertTrue("$turned dp of 80", turned in 55.0..80.0)
@@ -266,7 +266,7 @@ class BotFaceComposeTest {
         touch(MotionEvent.ACTION_MOVE, 80f, -40f)
         touch(MotionEvent.ACTION_UP, 80f, -40f)
         assertTrue("the page scrolls", scroll.value > 0)
-        assertFalse("dragStart" in engines.live.single().calls)
+        assertFalse("dragStart" in engines.moving.single().calls)
     }
 
     @Test fun aButtonAroundAFaceKeepsItsClick() {
@@ -275,16 +275,16 @@ class BotFaceComposeTest {
         touch(MotionEvent.ACTION_DOWN, 48f, 48f)
         touch(MotionEvent.ACTION_UP, 48f, 48f)
         assertEquals(1, clicks)
-        assertFalse("tap" in engines.live.single().calls)
+        assertFalse("tap" in engines.moving.single().calls)
         swipe(dx = 80f, dy = 0f)
         assertEquals("a drag is no click", 1, clicks)
-        assertTrue("dragStart" in engines.live.single().calls)
+        assertTrue("dragStart" in engines.moving.single().calls)
     }
 
     @Test fun aTapPlaysWhereNothingElseAnswers() {
         show { Face(BotFacePlace.HERO) }
         touch(MotionEvent.ACTION_DOWN, 48f, 48f)
         touch(MotionEvent.ACTION_UP, 48f, 48f)
-        assertEquals(1, engines.live.single().calls.count { it == "tap" })
+        assertEquals(1, engines.moving.single().calls.count { it == "tap" })
     }
 }

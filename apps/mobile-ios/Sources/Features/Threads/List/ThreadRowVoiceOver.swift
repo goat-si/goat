@@ -53,11 +53,11 @@ enum ThreadRowVoiceOver {
     ) -> String {
         let word: String?
         if showsWoke(row) {
-            word = "Woke"
-        } else if let presentation = ThreadRowStatusPresentation.presentation(for: status(row)) {
+            word = ThreadRowCopy.woke(locale)
+        } else if let presentation = ThreadRowStatusPresentation.presentation(for: status(row), locale: locale) {
             word = presentation.label
         } else {
-            word = isUnread(row) ? "Unread" : nil
+            word = isUnread(row) ? GoatL10n.string(forKey: "threads_unread", defaultValue: "Unread", locale: locale) : nil
         }
         var label = row.thread.title
         if let childKind = ThreadChildKind.classify(row.thread) {
@@ -67,7 +67,7 @@ enum ThreadRowVoiceOver {
         let relative = showsRelativeTime(row) ? timeLabel : ""
         let time = row.snoozed ? (snoozeWakeLabel ?? relative) : relative
         if !time.isEmpty { label += ", \(time)" }
-        if row.lifecycle.hasQueuedSend { label += ", messages queued to send" }
+        if row.lifecycle.hasQueuedSend { label += ", " + GoatL10n.sourceText("messages queued to send", locale: locale) }
         return label
     }
 }

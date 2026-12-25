@@ -53,6 +53,7 @@ impl Sampler for QuietMachine {
 
 struct T {
     host: Host,
+    log: Arc<LaneAStore>,
     fake: FakeEngine,
     _dir: Option<tempfile::TempDir>,
 }
@@ -86,11 +87,12 @@ async fn open_at(path: &std::path::Path, dir: Option<tempfile::TempDir>, generat
     let settled: Vec<ThreadId> = (report.settled.iter())
         .map(|s| ThreadId::new(s.thread_id.clone()))
         .collect();
+    let log = Arc::new(store);
     let fake = FakeEngine::new(manual());
     let stall = StallRecorder::open(path).unwrap();
     let host = Host::open(
         opts(path, generation),
-        Arc::new(store),
+        log.clone(),
         Arc::new(fake.clone()),
         stall,
     )
@@ -99,6 +101,7 @@ async fn open_at(path: &std::path::Path, dir: Option<tempfile::TempDir>, generat
     host.start(&settled).await.unwrap();
     T {
         host,
+        log,
         fake,
         _dir: dir,
     }
@@ -263,10 +266,17 @@ async fn launch(t: &T, me: &Caller, key: &str, notify: Option<bool>) -> ThreadId
         workspace_strategy: None,
         message: Some("work".into()),
         notify_on_completion: notify,
+        linked: None,
         report_delivery: None,
         client_request_id: Some(key.into()),
         bot_work_kind: None,
         attachments: None,
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
     };
     let SurfaceResult::Ok { value, .. } = t.host.mcp().thread_launch(me, args).await else {
         panic!("launch refused")
@@ -430,6 +440,39 @@ async fn a_board_only_parent_gets_a_routine_child_result_on_its_board_without_a_
     assert_eq!(done_events(&t, &parent).len(), 2);
 }
 
+/// #7241: a result that arrives while the parent's log is out of use is posted once, by the
+/// recovery that also records it.
+#[tokio::test]
+async fn a_result_for_a_parent_out_of_use_is_posted_once() {
+    let t = setup().await;
+    let parent = start_user_thread(&t, "bw-fenced", Some("go")).await;
+    eventually("parent running", || running(&t, &parent)).await;
+    create_board(&t, &parent, Wake::BoardOnly);
+    let me = caller(&t, &parent).await;
+    let child = start_child(&t, &me, None).await;
+    add_member(&t, &parent, &child);
+    eventually("child running", || running(&t, &child)).await;
+    let fail_syncs = |fail_log_syncs| {
+        t.log.set_faults(goat2_host::store::StoreFaults {
+            fail_log_syncs,
+            ..Default::default()
+        });
+    };
+    let fenced = || {
+        let cards = t.host.store().cards();
+        let card = cards.into_iter().find(|c| c.id == parent).unwrap();
+        t.host.with_fence(card).fenced.is_some()
+    };
+    fail_syncs(true);
+    t.fake.finish_turn(&parent, "started the child");
+    eventually("the parent is out of use", fenced).await;
+    fail_syncs(false);
+    t.fake.finish_turn(&child, "the child result");
+    eventually("the parent is back", || !fenced()).await;
+    eventually("child reported", || reported(&t, &parent) == 1).await;
+    assert_eq!(done_events(&t, &parent).len(), 1);
+}
+
 #[tokio::test]
 async fn an_always_board_and_a_failed_child_still_wake_the_parent() {
     let (t, parent, _) = child_finishes_under(Wake::Always, "bw-always").await;
@@ -590,6 +633,7 @@ async fn a_board_wake_starts_an_idle_member_and_never_releases_a_stop_hold() {
             req_id: "r-bw-stop".into(),
             client_request_id: "bw-stop".into(),
             thread_id: member.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -865,6 +909,7 @@ async fn a_held_board_wake_stays_automatic_and_held_across_a_restart() {
                     req_id: "r-bw-hr-stop".into(),
                     client_request_id: "bw-hr-stop".into(),
                     thread_id: member.clone(),
+                    expected_run_id: None,
                 })
                 .await
                 .unwrap();
@@ -949,6 +994,7 @@ async fn an_upgrade_with_many_historical_threads_creates_no_board_and_wakes_noth
                         engine: card.engine.clone(),
                         follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                         bot_work_kind: None,
+                        google_workspace_connectors: None,
                     };
                     store.create(id, created).unwrap();
                 }
@@ -1069,10 +1115,17 @@ async fn an_explicit_wake_that_cannot_be_kept_refuses_the_launch() {
         workspace_strategy: None,
         message: Some("work".into()),
         notify_on_completion: Some(true),
+        linked: None,
         report_delivery: None,
         client_request_id: Some("bw-pin-fail-launch".into()),
         bot_work_kind: None,
         attachments: None,
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
     };
     match t.host.mcp().thread_launch(&me, args).await {
         SurfaceResult::Error { error } => assert!(error.retryable, "{error:?}"),
@@ -1606,6 +1659,7 @@ async fn a_stop_hold_keeps_board_wakes_held_in_one_row_per_board() {
         req_id: "stop".into(),
         client_request_id: "stop".into(),
         thread_id: member.clone(),
+        expected_run_id: None,
     };
     t.host.command(stop).await.unwrap();
     eventually("stopped and held", || {
@@ -2010,4 +2064,40 @@ async fn an_urgent_board_wake_does_not_race_ahead_of_a_pending_followup() {
         || steers(&t, &member) == 1 && queued_wakes(&t, &member).is_empty(),
     )
     .await;
+}
+
+/// #7240: a board wake (urgent or not) is kept on an archived member and starts no run.
+#[tokio::test]
+async fn a_board_wake_never_starts_an_archived_member() {
+    let t = setup().await;
+    let owner = start_user_thread(&t, "ba-owner", None).await;
+    create_board(&t, &owner, Wake::BoardOnly);
+    let member = start_user_thread(&t, "ba-member", Some("first")).await;
+    eventually("member running", || running(&t, &member)).await;
+    let member_id = add_member(&t, &owner, &member);
+    t.fake.finish_turn(&member, "done first");
+    eventually("member idle", || !running(&t, &member)).await;
+    t.host
+        .command(ClientFrame::ArchiveThread {
+            req_id: "r-ba-arch".into(),
+            client_request_id: "ba-arch".into(),
+            thread_id: member.clone(),
+            archived: true,
+            machine: None,
+        })
+        .await
+        .unwrap();
+    for (key, urgent) in [("ba-p1", false), ("ba-p2", true)] {
+        post_wake(&t, &owner, &member, &member_id, key, urgent).await;
+    }
+    eventually("the wake is kept or runs", || {
+        t.host.is_queue_held(&member) || turns(&t, &member) > 1
+    })
+    .await;
+    assert_eq!(turns(&t, &member), 1, "a board wake ran an archived thread");
+    assert_eq!(
+        queued_wakes(&t, &member).len(),
+        1,
+        "one kept row for the board"
+    );
 }

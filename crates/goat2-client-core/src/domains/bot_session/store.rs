@@ -7,15 +7,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::domains::bot_session::message_delivery::MessageDeliveryTracker;
 use crate::domains::bot_session::projections::{normalize_raw_thread_id, project_bot_chat_tabs};
+use crate::domains::bot_session::rooms::BotMachineSummary;
 use crate::domains::bot_session::roster::{
     ALL_ENVIRONMENTS_SCOPE, BOT_ROSTER_CACHE_MAX_SCOPES, BOT_ROSTER_CACHE_TTL_MS,
     normalize_scope_key, profile_to_cached,
 };
+use crate::domains::bot_session::roster_layout::{BotActivity, count};
 use crate::domains::bot_session::types::{
     BOT_SESSION_SCHEMA_VERSION, BotApprovalCard, BotProfileRecord, BotRosterEntryProjection,
     BotRosterSnapshot, BotRoutineProjection, BotSessionDomainError, BotSessionProjection,
     CachedHotShellBot, HostRosterConnectionState, ThreadCardSummary,
 };
+use crate::mobile_ui_contracts::resolve_bot_color;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct CachedScopeEnvelope {
@@ -30,6 +33,24 @@ pub(super) struct EnvironmentRosterState {
     pub(super) bots_snapshot_ready: bool,
     pub(super) cards_sub_id: Option<String>,
     pub(super) error: Option<String>,
+}
+
+impl EnvironmentRosterState {
+    /// When the bot last had a message or a run in its session or an open chat tab, else when it was made. An empty tab
+    /// does not count.
+    fn last_activity_at_ms(&self, profile: &BotProfileRecord) -> Option<i64> {
+        profile
+            .open_thread_ids()
+            .filter_map(|thread_id| self.cards.get(thread_id))
+            .filter(|card| !card.is_archived)
+            .filter_map(|card| {
+                card.last_activity_at_ms.or_else(|| {
+                    card.created_at_ms
+                        .filter(|_| card.thread_id == profile.session_thread_id)
+                })
+            })
+            .max()
+    }
 }
 
 /// Pure, deterministic GoatBotFull domain store owned by `BotSessionStoreHandle`.
@@ -141,11 +162,16 @@ impl BotSessionStore {
         let mut syncing_environments = Vec::new();
         let mut cached_fallback_environments = Vec::new();
         let mut seen_keys = BTreeSet::new();
+        let mut machines = BotMachineSummary {
+            online: 0,
+            total: count(target_envs.len()),
+        };
 
         for env_id in target_envs {
             let Some(host) = self.hosts.get(&env_id) else {
                 continue;
             };
+            machines.online += i32::from(host.is_online && !host.auth_expired);
             let env_state = self.env_states.get(&env_id);
             let live_ready = env_state.is_some_and(|s| s.bots_snapshot_ready);
             let has_error = env_state.is_some_and(|s| s.error.is_some());
@@ -202,6 +228,8 @@ impl BotSessionStore {
                 .then_with(|| a.bot_id.cmp(&b.bot_id))
         });
 
+        assign_roster_keys(&mut entries);
+
         let is_bots_syncing = !syncing_environments.is_empty();
         BotRosterSnapshot {
             schema_version: BOT_SESSION_SCHEMA_VERSION,
@@ -211,6 +239,7 @@ impl BotSessionStore {
             ready_environments,
             syncing_environments,
             cached_fallback_environments,
+            machines,
         }
     }
 
@@ -426,9 +455,26 @@ impl BotSessionStore {
                 })
                 .count();
             let owned_asks = i32::try_from(owned_asks_count).unwrap_or(i32::MAX);
-            let session_waiting = session_card.is_some_and(|c| !c.is_archived && c.needs_attention);
-            let waiting = session_waiting || owned_asks > 0;
-            let working = !waiting && session_card.is_some_and(|c| !c.is_archived && c.is_running);
+            let open_cards: Vec<&ThreadCardSummary> = profile
+                .open_thread_ids()
+                .filter_map(|thread_id| state.cards.get(thread_id))
+                .filter(|card| !card.is_archived)
+                .collect();
+            let waiting = owned_asks > 0 || open_cards.iter().any(|card| card.needs_attention);
+            let working = !waiting && open_cards.iter().any(|card| card.is_running);
+            let unread_count = open_cards
+                .iter()
+                .fold(0i32, |sum, card| sum.saturating_add(card.unread_count));
+            // The session's own run first; else the open chat that has worked longest.
+            let started_at_ms = session_card
+                .and_then(|card| card.active_run_started_at_ms)
+                .or_else(|| {
+                    open_cards
+                        .iter()
+                        .filter(|card| card.is_running)
+                        .filter_map(|card| card.active_run_started_at_ms)
+                        .min()
+                });
             let active_thread_id = self
                 .active_tab_by_env_bot
                 .get(&(host.environment_id.clone(), profile.bot_id.clone()))
@@ -438,6 +484,17 @@ impl BotSessionStore {
                         .then(|| profile.session_thread_id.clone())
                 });
             out.push(BotRosterEntryProjection {
+                key: String::new(),
+                color: resolve_bot_color(profile.face.color.as_deref().unwrap_or_default()),
+                activity: if waiting {
+                    BotActivity::NeedsYou
+                } else if working {
+                    BotActivity::Working
+                } else {
+                    BotActivity::Idle
+                },
+                unread_count,
+                session_archived: session_card.is_some_and(|card| card.is_archived),
                 bot_id: profile.bot_id.clone(),
                 environment_id: host.environment_id.clone(),
                 machine_label: host.machine_label.clone(),
@@ -452,8 +509,9 @@ impl BotSessionStore {
                 working,
                 owned_asks,
                 active_thread_id,
-                started_at_ms: session_card.and_then(|c| c.active_run_started_at_ms),
+                started_at_ms,
                 latest_answer: session_card.and_then(|c| c.latest_answer.clone()),
+                last_activity_at_ms: state.last_activity_at_ms(profile),
                 default_model: profile.default_model.clone(),
             });
         }
@@ -472,6 +530,15 @@ impl BotSessionStore {
                 continue;
             }
             out.push(BotRosterEntryProjection {
+                key: String::new(),
+                color: resolve_bot_color(bot.face.color.as_deref().unwrap_or_default()),
+                activity: if is_online {
+                    BotActivity::Idle
+                } else {
+                    BotActivity::Offline
+                },
+                unread_count: 0,
+                session_archived: false,
                 bot_id: bot.bot_id.clone(),
                 environment_id: host.environment_id.clone(),
                 machine_label: host.machine_label.clone(),
@@ -489,6 +556,7 @@ impl BotSessionStore {
                     .then(|| bot.session_thread_id.clone()),
                 started_at_ms: None,
                 latest_answer: None,
+                last_activity_at_ms: bot.last_activity_at_ms,
                 default_model: None,
             });
         }
@@ -498,7 +566,12 @@ impl BotSessionStore {
         let fresh: Vec<CachedHotShellBot> = self
             .env_states
             .get(env_id)
-            .map(|s| s.live_bots.values().map(profile_to_cached).collect())
+            .map(|s| {
+                s.live_bots
+                    .values()
+                    .map(|profile| profile_to_cached(profile, s.last_activity_at_ms(profile)))
+                    .collect()
+            })
             .unwrap_or_default();
 
         for scope in [env_id, ALL_ENVIRONMENTS_SCOPE] {
@@ -532,5 +605,21 @@ impl BotSessionStore {
                 None => break,
             }
         }
+    }
+}
+
+/// Gives every row the id its pin is saved under. A bot id two machines share is scoped by its machine.
+fn assign_roster_keys(entries: &mut [BotRosterEntryProjection]) {
+    let mut held: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in entries.iter() {
+        *held.entry(entry.bot_id.clone()).or_default() += 1;
+    }
+    for entry in entries {
+        let shared = held.get(&entry.bot_id).is_some_and(|held| *held > 1);
+        entry.key = if shared && !entry.bot_id.contains("::") {
+            format!("{}::{}", entry.environment_id, entry.bot_id)
+        } else {
+            entry.bot_id.clone()
+        };
     }
 }

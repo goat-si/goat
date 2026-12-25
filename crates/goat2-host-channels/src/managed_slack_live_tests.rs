@@ -14,6 +14,7 @@ const CHANNEL: &str = "C000ALPHA";
 const USER: &str = "U000ALICE";
 /// A workspace without status texts: the progress message comes at once.
 const PLAIN: [&str; 2] = ["assistant.threads.setStatus", "agents.sessions.setStatus"];
+const UNCONFIRMED: &str = "Hub writes still active";
 const WAIT: Duration = Duration::from_secs(15);
 
 /// The Web API: every call goes to the test. `refused`: the methods this workspace lacks.
@@ -69,12 +70,40 @@ struct Run {
     busy: AtomicBool,
     streaming: Mutex<HashSet<u64>>,
     replies: Mutex<Vec<ChannelReplyItem>>,
+    /// Client request ids of the inputs in the log.
+    accepted: Mutex<Vec<String>>,
+    refuses: AtomicBool,
+    unconfirmed: AtomicBool,
+    /// Held while the Hub takes its time.
+    confirming: tokio::sync::Mutex<()>,
 }
 
 #[async_trait]
 impl UnifiedChannelInboundSink for Run {
-    async fn deliver_inbound(&self, msg: UnifiedInboundMessage) -> Result<ThreadId, String> {
-        Ok(ThreadId::new(msg.suggested_thread_id))
+    async fn deliver_inbound(
+        &self,
+        msg: UnifiedInboundMessage,
+        accepted: OnAccepted<'_>,
+    ) -> Result<ThreadId, String> {
+        if self.refuses.load(Ordering::SeqCst) {
+            return Err("bot unavailable".into());
+        }
+        let thread = ThreadId::new(msg.suggested_thread_id);
+        let id = msg.client_request_id;
+        let repeated = self.accepted.lock().unwrap().contains(&id);
+        if !repeated {
+            self.accepted.lock().unwrap().push(id);
+        }
+        accepted(AcceptedInbound {
+            thread: &thread,
+            repeated,
+            running: self.busy.load(Ordering::SeqCst),
+        });
+        let _confirming = self.confirming.lock().await;
+        if self.unconfirmed.load(Ordering::SeqCst) {
+            return Err(UNCONFIRMED.into());
+        }
+        Ok(thread)
     }
     async fn read_thread_reply_items(
         &self,
@@ -140,6 +169,10 @@ fn run() -> (Arc<Run>, Arc<dyn UnifiedChannelInboundSink>) {
         busy: AtomicBool::new(true),
         streaming: Mutex::default(),
         replies: Mutex::default(),
+        accepted: Mutex::default(),
+        refuses: AtomicBool::new(false),
+        unconfirmed: AtomicBool::new(false),
+        confirming: Default::default(),
     });
     (run.clone(), run)
 }
@@ -260,6 +293,67 @@ async fn a_streamed_answer_is_never_posted_again() {
     };
     dispatch_outbound_for_thread(deps, Replies::Hub(&route, 8, text), &thread).await;
     assert!(rows().iter().any(|row| row.text == text));
+    mgr.shutdown().await;
+}
+
+/// An engine's own directive line, cut anywhere by the stream, reaches Slack neither live nor through the outbox.
+#[tokio::test]
+async fn a_raw_directive_reaches_slack_neither_live_nor_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut api = Api::start(&[]).await;
+    let mgr = manager(dir.path()).with_slack_api_base(api.base.clone());
+    let deps = &mgr.supervisor().deps;
+    let (run, sink) = run();
+    let root = "1700000100.000100";
+    run.streaming.lock().unwrap().insert(1);
+    process_managed_slack_frame(deps, &sink, &mention(root))
+        .await
+        .unwrap();
+    let thread = thread_of(deps, root);
+    api.until("chat.startStream").await;
+    let mut offset = 20;
+    for text in ["\n::browser-comp", "lete{title=\"x\"}\nAll pass."] {
+        run.live
+            .send(ThreadLive::Text {
+                item_id: item_id(),
+                stream: 1,
+                offset,
+                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                text: text.into(),
+            })
+            .unwrap();
+        offset += text.len() as u64;
+    }
+    let leak = "::browser-complete{title=\"x\"}";
+    {
+        let mut replies = run.replies.lock().unwrap();
+        replies.push(reply(
+            6,
+            &format!("Checking the tests. \n{leak}\nAll pass."),
+        ));
+        replies.push(reply(7, leak));
+    }
+    run.streaming.lock().unwrap().clear();
+    run.live
+        .send(ThreadLive::TextDone { item_id: item_id() })
+        .unwrap();
+    let mut appended = String::new();
+    loop {
+        let (method, body) = tokio::time::timeout(WAIT, api.calls.recv())
+            .await
+            .expect("the stream stops")
+            .unwrap();
+        match method.as_str() {
+            "chat.appendStream" => appended += body["markdown_text"].as_str().unwrap(),
+            "chat.stopStream" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(appended, "\nAll pass.");
+    let conv = || deps.managed_slack_convs.get(thread.as_str()).unwrap();
+    eventually(|| conv().notified_seq == 7).await;
+    let rows = deps.slack.outbox().list_by_connection(A).unwrap();
+    assert!(rows.is_empty(), "{rows:?}");
     mgr.shutdown().await;
 }
 
@@ -437,5 +531,88 @@ async fn a_progress_message_does_not_outlive_its_process_or_connection() {
     .unwrap();
     mgr.handle_op(off, Default::default()).await.unwrap();
     api.until("chat.delete").await;
+    mgr.shutdown().await;
+}
+
+/// The Hub confirms a message only after its turn, or not at all. The bot answers it all the same, so its progress
+/// shows at once, the conversation stays known, and a redelivery neither asks nor shows anything again.
+#[tokio::test]
+async fn a_message_the_hub_does_not_confirm_keeps_its_progress_and_its_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut api = Api::start(&PLAIN).await;
+    let mgr = manager(dir.path()).with_slack_api_base(api.base.clone());
+    let deps = &mgr.supervisor().deps;
+    let (run, sink) = run();
+    let root = "1700000100.000100";
+    let first = mention(root);
+    run.unconfirmed.store(true, Ordering::SeqCst);
+    {
+        let confirming = run.confirming.lock().await;
+        let mut delivery = std::pin::pin!(process_managed_slack_frame(deps, &sink, &first));
+        tokio::select! {
+            done = &mut delivery => panic!("confirmed early: {done:?}"),
+            _ = api.until("chat.postMessage") => {}
+        }
+        drop(confirming);
+        assert_eq!(delivery.await, Err(UNCONFIRMED.to_owned()));
+    }
+    let thread = thread_of(deps, root);
+    assert!(deps.managed_slack_convs.tracks(A, CHANNEL, root));
+    let shown = deps.live.current(&thread);
+    assert!(shown.is_some());
+
+    // Redelivered while the bot still works: the same progress goes on.
+    let again = process_managed_slack_frame(deps, &sink, &first).await;
+    assert_eq!(again, Err(UNCONFIRMED.to_owned()));
+    assert_eq!(deps.live.current(&thread), shown);
+
+    // The turn ends, and its progress goes.
+    run.busy.store(false, Ordering::SeqCst);
+    api.until("chat.delete").await;
+    eventually(|| deps.live.current(&thread).is_none()).await;
+    run.unconfirmed.store(false, Ordering::SeqCst);
+    process_managed_slack_frame(deps, &sink, &first)
+        .await
+        .unwrap();
+    assert_eq!(deps.live.current(&thread), None);
+    assert_eq!(run.accepted.lock().unwrap().len(), 1);
+
+    // A reply in the thread needs no mention.
+    let mut reply = mention("1700000101.000100");
+    reply["eventType"] = json!("message");
+    reply["threadId"] = json!(root);
+    reply["text"] = json!("and the tests");
+    run.busy.store(true, Ordering::SeqCst);
+    process_managed_slack_frame(deps, &sink, &reply)
+        .await
+        .unwrap();
+    assert_eq!(run.accepted.lock().unwrap().len(), 2);
+    assert!(deps.live.current(&thread).is_some());
+    mgr.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_message_the_bot_did_not_take_leaves_no_progress_and_no_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut api = Api::start(&PLAIN).await;
+    let mgr = manager(dir.path()).with_slack_api_base(api.base.clone());
+    let deps = &mgr.supervisor().deps;
+    let (run, sink) = run();
+    let root = "1700000100.000100";
+    run.refuses.store(true, Ordering::SeqCst);
+    let refused = process_managed_slack_frame(deps, &sink, &mention(root)).await;
+    assert_eq!(refused, Err("bot unavailable".to_owned()));
+    assert!(!deps.managed_slack_convs.tracks(A, CHANNEL, root));
+    assert!(deps.slack_agent.lock().threads.is_empty());
+    assert!(api.calls.try_recv().is_err());
+
+    // The redelivery is the first the bot hears of it.
+    run.refuses.store(false, Ordering::SeqCst);
+    process_managed_slack_frame(deps, &sink, &mention(root))
+        .await
+        .unwrap();
+    api.until("chat.postMessage").await;
+    assert!(deps.managed_slack_convs.tracks(A, CHANNEL, root));
+    assert_eq!(run.accepted.lock().unwrap().len(), 1);
     mgr.shutdown().await;
 }

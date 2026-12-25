@@ -378,14 +378,26 @@ pub async fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &
     }
 }
 
-/// [crate::projects::Projects::place] as an MCP refusal (docs/lanes/MCP-T3.md S6).
+pub fn projects_unavailable(reason: &str) -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::Unavailable,
+        "projects_unavailable",
+        format!("Projects service unavailable: {reason}"),
+        false,
+    )
+}
+
+/// [crate::projects::Projects::place] as an MCP refusal (docs/lanes/MCP-T3.md S6). A named project
+/// whose folder cannot be read is refused: a caller would otherwise go on in its own (#7236).
 pub fn place_project(
     host: &Host,
     explicit: Option<ProjectId>,
     cwd: Option<&str>,
 ) -> Result<Option<ProjectId>, Box<SurfaceResult>> {
-    let Ok(projects) = host.inner.forge.projects() else {
-        return Ok(explicit);
+    let projects = match host.inner.forge.projects() {
+        Ok(projects) => projects,
+        Err(_) if explicit.is_none() => return Ok(None),
+        Err(reason) => return Err(Box::new(projects_unavailable(reason))),
     };
     let refusal = |m| {
         Box::new(SurfaceResult::err(
@@ -428,7 +440,8 @@ pub(super) async fn execute_remote_launch(
     fingerprint: &str,
     files: AgentFiles,
 ) -> SurfaceResult {
-    if work_kind == RemoteWorkKind::Launch
+    if (work_kind == RemoteWorkKind::Launch
+        || matches!(workspace_strategy, Some(WorkspaceStrategy::Snapshot {})))
         && let Err(refusal) = require_remote_launch_folder(
             project_id.as_ref(),
             cwd.as_deref(),
@@ -474,7 +487,7 @@ pub(super) async fn execute_remote_launch(
             Err(refused) => return *refused,
         },
     };
-    let wants_worktree = matches!(workspace_strategy, Some(WorkspaceStrategy::Worktree { .. }));
+    let wants_worktree = (workspace_strategy.as_ref()).is_some_and(|s| s.makes_worktree());
     let has_managed_repo = managed_repo_root.is_some();
     let mut resolved_cwd = managed_repo_root
         .map(|p| p.to_string_lossy().into_owned())

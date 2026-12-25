@@ -412,35 +412,39 @@ const SURFACE_ARRAY_KEYS: &[&str] = &[
 
 const SURFACE_STRING_KEYS: &[&str] = &["surface", "systemSurface", "system_surface"];
 
+/// The surface field called `name`.
+pub(super) fn known_surface_field(name: &str) -> Option<&'static str> {
+    [SURFACE_BOOL_KEYS, SURFACE_ARRAY_KEYS, SURFACE_STRING_KEYS]
+        .iter()
+        .flat_map(|keys| keys.iter())
+        .copied()
+        .find(|key| *key == name)
+}
+
+/// The first surface field whose value has the wrong type.
+pub(super) fn malformed_surface_field(
+    obj: &serde_json::Map<String, Value>,
+) -> Option<&'static str> {
+    let wrong = |keys: &[&'static str], fits: fn(&Value) -> bool| {
+        keys.iter()
+            .copied()
+            .find(|key| obj.get(*key).is_some_and(|value| !fits(value)))
+    };
+    wrong(SURFACE_BOOL_KEYS, Value::is_boolean)
+        .or_else(|| wrong(SURFACE_ARRAY_KEYS, Value::is_array))
+        .or_else(|| wrong(SURFACE_STRING_KEYS, Value::is_string))
+}
+
+/// Both spellings of the attestation are there and disagree.
+pub(super) fn conflicting_attestation(obj: &serde_json::Map<String, Value>) -> bool {
+    matches!(
+        (obj.get("surfaceAttested"), obj.get("surface_attested")),
+        (Some(Value::Bool(camel)), Some(Value::Bool(snake))) if camel != snake
+    )
+}
+
 fn has_malformed_surface_field(obj: &serde_json::Map<String, Value>) -> bool {
-    for key in SURFACE_BOOL_KEYS {
-        if let Some(val) = obj.get(*key)
-            && !val.is_boolean()
-        {
-            return true;
-        }
-    }
-    for key in SURFACE_ARRAY_KEYS {
-        if let Some(val) = obj.get(*key)
-            && !val.is_array()
-        {
-            return true;
-        }
-    }
-    for key in SURFACE_STRING_KEYS {
-        if let Some(val) = obj.get(*key)
-            && !val.is_string()
-        {
-            return true;
-        }
-    }
-    if let (Some(Value::Bool(camel)), Some(Value::Bool(snake))) =
-        (obj.get("surfaceAttested"), obj.get("surface_attested"))
-        && camel != snake
-    {
-        return true;
-    }
-    false
+    malformed_surface_field(obj).is_some() || conflicting_attestation(obj)
 }
 
 fn has_explicit_false_surface_attestation(obj: &serde_json::Map<String, Value>) -> bool {
@@ -505,6 +509,7 @@ pub fn detect_sensitive_surface_leak(
     detail: &Value,
 ) -> Option<SensitiveSurfaceLeak> {
     detect_sensitive_surface_leak_inner(guard, detail, true)
+        .map(|leak| name_unreadable_cause(guard, detail, leak))
 }
 
 /// Same fail-closed checks as [`detect_sensitive_surface_leak`] (including malformed surface
@@ -518,6 +523,38 @@ pub(crate) fn detect_sensitive_surface_leak_excluding_unattested(
     detail: &Value,
 ) -> Option<SensitiveSurfaceLeak> {
     detect_sensitive_surface_leak_inner(guard, detail, false)
+        .map(|leak| name_unreadable_cause(guard, detail, leak))
+}
+
+/// Names why the surface could not be attested when the same frame says so: no Developer Disk
+/// Image, else a locked phone. The frame stays refused, and a leak in it keeps its refusal.
+fn name_unreadable_cause(
+    guard: &DenylistPolicyGuard,
+    detail: &Value,
+    leak: SensitiveSurfaceLeak,
+) -> SensitiveSurfaceLeak {
+    let Some(obj) = detail.as_object() else {
+        return leak;
+    };
+    if leak.code != "surface_metadata_invalid"
+        || (!has_malformed_surface_field(obj)
+            && detect_sensitive_surface_leak_inner(guard, detail, false).is_some())
+    {
+        return leak;
+    }
+    if crate::ios_diagnostics::reports_ddi_not_mounted(detail) {
+        SensitiveSurfaceLeak {
+            code: crate::ios_diagnostics::DDI_NOT_MOUNTED_CODE,
+            reason: crate::ios_diagnostics::DDI_NOT_MOUNTED_REASON,
+        }
+    } else if bool_field(obj, LOCK_KEYS) {
+        SensitiveSurfaceLeak {
+            code: "device_locked",
+            reason: "the phone is locked, so its surface could not be verified",
+        }
+    } else {
+        leak
+    }
 }
 
 fn detect_sensitive_surface_leak_inner(

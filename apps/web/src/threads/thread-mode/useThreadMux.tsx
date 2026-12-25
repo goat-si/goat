@@ -18,12 +18,13 @@ import {
 import { machineOnline } from "../../fleet/machineState.ts";
 import type { HostClient } from "../../host/client.ts";
 import { useClient, useHostSelector } from "../../host/HostProvider.tsx";
+import { remoteActionDetail } from "../../host/remoteAction.ts";
 import { machineForNode, threadKeyParts } from "../../host/threadIdentity.ts";
 import type { ThreadCard } from "../../host/wire.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { MuxStage, platformOf } from "../../mux/MuxStage.tsx";
-import { muxShortcutLabel } from "../../mux/muxShortcuts.ts";
+import { muxShortcutLabel, paneShortcutHandlers } from "../../mux/muxShortcuts.ts";
 import { newChatTerminalReady, resolveQuickTerminal, runNewChatTerminal, subscribeNewChatTerminalRunner } from "../../mux/newChatTerminal.ts";
 import { QuickTerminalButton } from "../../mux/QuickTerminal.tsx";
 import { SidebarTerminals, type TerminalMachine } from "../../mux/SidebarTerminals.tsx";
@@ -167,7 +168,15 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
     const partial = client.projectPages?.partial;
     if (cardsSettled && partial) {
       const missing = spaceKeys.filter(key => !spaceCards[key]);
-      if (missing.length) void client.lookupProjectCards(missing);
+      if (missing.length) void client.lookupProjectCards(missing).then(ok => {
+        if (!ok) return;
+        // The host looked and has no such thread. Another machine may just not have sent it yet, so its panes stay.
+        const cards = client.getSnapshot().state.cards;
+        const deleted = new Set(missing.filter(key => !cards[key] && !threadKeyParts(key)));
+        if (deleted.size) store.reconcile({
+          threadExists: key => deleted.has(key) ? false : null, terminalExists: () => null, machineOffline: () => false,
+        });
+      });
     }
     store.reconcile({
       threadExists: (key) => (spaceCards[key] ? true : cardsSettled && !partial ? false : null),
@@ -230,7 +239,19 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
     });
   };
 
+  const renameChat = (threadKey: string, title: string) => {
+    const machine = cardOf(threadKey)?.machine;
+    if (machine && client.remoteThreadCommands?.() !== true) {
+      shortcutActionToast("error", remoteActionDetail(t("thread.rename.title"), machine, client.remoteThreadCommands?.()));
+      return;
+    }
+    void client.command({ type: "rename_thread", threadId: threadKey, title }).then((result) => {
+      if (!result.ok) shortcutActionToast("error", t("mux.pane.renameFailed"), result.error?.message);
+    });
+  };
+
   useMuxShortcuts({
+    ...paneShortcutHandlers((kind, direction) => muxTerminals.movePaneFocus(kind, direction)),
     quickTerminal: () => { if (quickReason !== null) return false; quickTerminal(); return true; },
     zoom: () => { if (space === null) return false; store.toggleZoom(space.id); return true; },
     closePane: (event) => {
@@ -273,6 +294,9 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
       renderTerminal={(entity, paneId, hidden) => muxTerminals.renderTerminal(entity, paneId, hidden)}
       terminalHeaderExtras={(entity) => muxTerminals.headerExtras(entity)}
       onRenameTerminal={(entity, title) => muxTerminals.rename(entity, title)}
+      onRenameChat={renameChat}
+      onSplitPane={muxTerminals.splitPaneAt}
+      onPaneMoved={muxTerminals.focusPaneContent}
       titleOf={titleOf}
       machineOffline={(entity) => machineOf(entity.threadKey).offline}
       machineName={(entity) => machineOf(entity.threadKey).name}

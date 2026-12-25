@@ -15,6 +15,7 @@ impl AcpEngineFactory {
             probe: false,
             suppress_instance_notifications: false,
             text_generation: false,
+            disposable: None,
             probe_config: Arc::default(),
             deferred_finalize: DEFERRED_FINALIZE_DEBOUNCE,
             background_command_hold: BACKGROUND_COMMAND_HOLD,
@@ -117,6 +118,13 @@ impl AcpEngineFactory {
     pub(crate) fn for_text_generation(mut self) -> Self {
         self.probe = true;
         self.text_generation = true;
+        self
+    }
+
+    /// The session it starts is made for one answer: it is recorded as `owner`'s as soon as it has an
+    /// id ([AcpFlavor::disposable_session_opened]).
+    pub(crate) fn for_disposable(mut self, owner: &crate::disposable::DisposableOwner) -> Self {
+        self.disposable = Some(owner.clone());
         self
     }
 
@@ -265,6 +273,16 @@ impl EngineFactory for AcpEngineFactory {
         spec: goat2_engine_api::NativeForkSpec,
     ) -> Result<goat2_contracts::EngineRef, EngineError> {
         self.fork_native(spec).await
+    }
+
+    async fn remove_session(
+        &self,
+        removal: goat2_engine_api::SessionRemoval,
+    ) -> Result<goat2_engine_api::SessionRemoved, EngineError> {
+        let flavor = self.for_target(Some(&removal.target))?.flavor.clone();
+        tokio::task::spawn_blocking(move || flavor.remove_session(&removal))
+            .await
+            .map_err(|e| EngineError::Transport(format!("removing the session: {e}")))?
     }
 
     fn screen_approval_identity(&self) -> bool {

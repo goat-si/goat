@@ -572,6 +572,9 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::DeviceSettings {
         client_request_id, ..
     }
+    | ClientFrame::CloudAgent {
+        client_request_id, ..
+    }
     | ClientFrame::MemoryListFiles {
         client_request_id, ..
     }
@@ -690,6 +693,9 @@ pub(crate) async fn execute_peer_settings_frame(
         client_request_id, ..
     }
     | ClientFrame::CodexHooks {
+        client_request_id, ..
+    }
+    | ClientFrame::SecretProviders {
         client_request_id, ..
     }
     | ClientFrame::RevokeSecret {
@@ -899,6 +905,8 @@ pub(crate) async fn execute_peer_settings_frame(
             | ClientFrame::RevokeComputerUseApp { .. }
             // Install driver there: the target installs its own pinned, verified driver.
             | ClientFrame::ComputerUseInstallDriver { .. }) => run_filtered(host, &filter, own).await,
+            // Cloud agents (MESH_CAP_CLOUD_AGENTS): this machine's accounts and sessions.
+            own @ ClientFrame::CloudAgent { .. } => run_filtered(host, &filter, own).await,
             // Settings > Devices and the phone relay: every string passes the filter except a phone
             // picture, which is pixels the device service decoded and re-encoded as a bare JPEG
             // (`phone_relay::reencode_frame`), not text.
@@ -962,7 +970,8 @@ pub(crate) async fn execute_peer_settings_frame(
             own @ (ClientFrame::ListSecrets { .. }
             | ClientFrame::CreateSecret { .. }
             | ClientFrame::RotateSecret { .. }
-            | ClientFrame::RevokeSecret { .. }) => run_filtered(host, &filter, own).await,
+            | ClientFrame::RevokeSecret { .. }
+            | ClientFrame::SecretProviders { .. }) => run_filtered(host, &filter, own).await,
             // Settings > Bots & Channels (MESH_CAP_UI_REMOTE_BOTS): this machine's bots and its Slack
             // channel as the person's own commands. Slack tokens typed at home are stored here only
             // (write-only: the settings reply carries no token); every string of a reply is filtered.

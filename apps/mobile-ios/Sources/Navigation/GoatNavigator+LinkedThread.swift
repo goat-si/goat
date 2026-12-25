@@ -13,6 +13,7 @@ extension GoatNavigator {
 
     private func showLinkedThread(_ ref: GoatThreadRef) -> Bool {
         let target = GoatRoute.thread(.existing(ref))
+        if let opened = openBotChat(insteadOf: target, .linked) { return opened }
         if path.last == target { return true }
         if path.count >= 2, path[path.count - 2] == target {
             path.removeLast()

@@ -127,6 +127,8 @@ export declare function useRailJumpShortcutLabels(): ReadonlyArray<string | null
 export declare const ThreadSidebarList: ComponentType<{
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly activeThreadId: string | null;
+  readonly openJobId?: string | null;
+  readonly onOpenJob?: (jobId: string) => void;
   readonly foldOpen: boolean;
   readonly snoozedOpen: boolean;
   readonly onSnoozedOpenChange: (open: boolean) => void;
@@ -157,8 +159,8 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly onAddProject?: () => void;
   /** A menu action that failed on this screen (copy without a clipboard). */
   readonly onError: (message: string) => void;
-  /** Marks one thread read; false when it could not be marked (the row returns to Priority). */
-  readonly onMarkRead: (threadId: string) => Promise<boolean>;
+  /** Marks threads read in one update; answers with those that could not be marked (their rows return to Priority). */
+  readonly onMarkThreadsRead: (threadIds: readonly string[]) => Promise<ReadonlySet<string>>;
   readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   /** The host's projects (subscribe_projects) for the header's project scope; empty until the host serves them. */
   readonly projects?: ReadonlyArray<import("@goat2/contracts-rs").Project>;
@@ -245,6 +247,8 @@ export declare function writePersistedLastUsedModel(selection: PersistedModelSel
 export declare function useLastUsedModelSelection(): PersistedModelSelection | null;
 export declare function firstHealthyProviderSelection(
   entries: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null | undefined,
+  view?: import("./providers/accounts.ts").AccountView,
+  remembered?: string | null,
 ): PersistedModelSelection | null;
 export declare function resetNewThreadWorkspace(): void;
 export declare function targetNewThreadMachine(machine: import("@goat2/contracts-rs").MachineRef | null): void;
@@ -744,7 +748,7 @@ export declare const V1ThreadRightPanel: ComponentType<{
   /** Opens a store key a surface already resolved (a space's thread, spaceThreadKey) as it is; onOpenThread when absent. */
   readonly onOpenThreadKey?: ((threadKey: string) => void) | undefined;
   readonly agentsCount?: number | undefined;
-  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
+  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined, sourceThreadId: string | undefined) => ReactNode) | undefined;
   /** Cycle 06: the thread's Board tab page (visible false while the panel is closed or closing); absent: no Board offered. */
   readonly boardSurface?: ((visible: boolean) => ReactNode) | undefined;
   /** Cycle 06: the Board tab's needs-you count; id is the element the tab names in aria-describedby. */
@@ -765,7 +769,7 @@ export declare function useThreadRightPanel(threadId: string | null): {
   readonly toggle: () => void;
   readonly toggleMaximized: () => void;
   readonly close: () => void;
-  readonly openAgents: (selectedAgentKey?: string) => void;
+  readonly openAgents: (selectedAgentKey?: string, sourceThreadId?: string) => void;
 };
 /** ART-UX: opens an artifact's tab (that version, else the latest) in a thread's right panel (or the Artifacts page's
  * own panel, by its page key) and shows the panel. */

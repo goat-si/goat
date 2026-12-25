@@ -16,12 +16,14 @@ import {
   WIDGET_STREAM_MAX_BYTES,
 } from "@goat2/shared/htmlRender";
 import {
-  GOAT_LIVE_VISUAL_KIT_CSS,
-  buildLiveVisualShellHtml,
   parseLiveHtmlFenceMeta,
   stepLiveVisualHeight,
   trimIncompleteHtmlTail,
 } from "~/lib/liveVisual/liveVisualShell.ts";
+import {
+  GOAT_LIVE_VISUAL_KIT_CSS,
+  buildLiveVisualShellHtml,
+} from "~/lib/liveVisual/liveVisualShellDocument.ts";
 import { RenderErrorBoundary } from "../../RenderErrorBoundary.tsx";
 import ChatMarkdown from "../../ChatMarkdown.tsx";
 import { LiveVisualFrame } from "../LiveVisualFrame.tsx";

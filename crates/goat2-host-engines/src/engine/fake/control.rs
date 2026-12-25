@@ -16,7 +16,7 @@ use super::{FakeCall, FakeEngine, FakeScript, ProbeHold, Shared, WithdrawalMark,
 
 impl FakeEngine {
     pub fn set_live_capabilities(&self, caps: Option<goat2_contracts::ProviderCapabilities>) {
-        self.shared.lock().expect("fake").live_capabilities = caps;
+        self.lock_shared().live_capabilities = caps;
     }
     /// Builder configuring what `EngineFactory::screen_approval_identity()` reports (defaults to
     /// `true` so fake sessions exercise screen capabilities unless a test opts out).
@@ -27,11 +27,11 @@ impl FakeEngine {
 
     /// Updates what `EngineFactory::screen_approval_identity()` reports for subsequent starts.
     pub fn set_screen_approval_identity(&self, enabled: bool) {
-        self.shared.lock().expect("fake").screen_approval_identity = Some(enabled);
+        self.lock_shared().screen_approval_identity = Some(enabled);
     }
 
     pub fn set_supports_plan_mode(&self, supported: bool) {
-        self.shared.lock().expect("fake").supports_plan_mode = supported;
+        self.lock_shared().supports_plan_mode = supported;
     }
 
     /// B-08: whether this fake runs bot API confined sessions.
@@ -51,20 +51,20 @@ impl FakeEngine {
             .clone()
     }
     pub fn set_fork_capabilities(&self, capabilities: goat2_contracts::ProviderCapabilities) {
-        self.shared.lock().expect("fake").fork_capabilities = Some(capabilities);
+        self.lock_shared().fork_capabilities = Some(capabilities);
     }
 
     pub fn set_fork_result(&self, result: Result<EngineRef, EngineError>) {
-        self.shared.lock().expect("fake").fork_result = Some(result);
+        self.lock_shared().fork_result = Some(result);
     }
 
     pub fn fork_specs(&self) -> Vec<crate::engine::NativeForkSpec> {
-        self.shared.lock().expect("fake").fork_specs.clone()
+        self.lock_shared().fork_specs.clone()
     }
 
     pub fn hold_forks(&self) -> ProbeHold {
         let (tx, rx) = tokio::sync::watch::channel(false);
-        self.shared.lock().expect("fake").fork_hold = Some(rx);
+        self.lock_shared().fork_hold = Some(rx);
         ProbeHold(tx)
     }
 
@@ -72,31 +72,31 @@ impl FakeEngine {
     /// released (or dropped): a turn start the engine has not accepted yet.
     pub fn hold_all_turn_starts(&self) -> ProbeHold {
         let (tx, rx) = tokio::sync::watch::channel(false);
-        self.shared.lock().expect("fake").all_turn_start_hold = Some(rx);
+        self.lock_shared().all_turn_start_hold = Some(rx);
         ProbeHold(tx)
     }
 
     /// start_turn calls waiting on [FakeEngine::hold_all_turn_starts] now.
     /// Starts and turns whose [SendGate](crate::engine::SendGate) refused them (P0-01.8).
     pub fn refused_sends(&self) -> usize {
-        self.shared.lock().expect("fake").refused_sends
+        self.lock_shared().refused_sends
     }
 
     pub fn turn_starts_held_by_all(&self) -> usize {
-        self.shared.lock().expect("fake").turn_starts_held_by_all
+        self.lock_shared().turn_starts_held_by_all
     }
 
     /// From now on every interrupt call waits, before it records or does anything, until the
     /// returned hold is released (or dropped): an engine whose driver never answers the interrupt.
     pub fn hold_interrupt_calls(&self) -> ProbeHold {
         let (tx, rx) = tokio::sync::watch::channel(false);
-        self.shared.lock().expect("fake").interrupt_call_hold = Some(rx);
+        self.lock_shared().interrupt_call_hold = Some(rx);
         ProbeHold(tx)
     }
 
     /// interrupt calls waiting on [FakeEngine::hold_interrupt_calls] now.
     pub fn interrupt_calls_held(&self) -> usize {
-        self.shared.lock().expect("fake").interrupt_calls_held
+        self.lock_shared().interrupt_calls_held
     }
 
     /// From now on an interrupt that names no turn cancels the start its session holds at that
@@ -104,81 +104,68 @@ impl FakeEngine {
     /// its current dispatch on an empty-id stop. A start that begins after it, or one on another
     /// session (a newer engine process), is not touched.
     pub fn empty_interrupts_cancel_held_starts(&self, on: bool) {
-        self.shared
-            .lock()
-            .expect("fake")
-            .empty_interrupt_cancels_start = on;
+        self.lock_shared().empty_interrupt_cancels_start = on;
     }
 
     /// Held starts an empty-id interrupt cancelled so far
     /// ([FakeEngine::empty_interrupts_cancel_held_starts]).
     pub fn starts_cancelled_by_empty_interrupts(&self) -> usize {
-        self.shared
-            .lock()
-            .expect("fake")
-            .starts_cancelled_by_empty_interrupts
+        self.lock_shared().starts_cancelled_by_empty_interrupts
     }
 
     /// From now on an ungated start_turn waits, before its gate, until the returned hold is
     /// released (or dropped).
     pub fn hold_ungated_turns(&self) -> ProbeHold {
         let (tx, rx) = tokio::sync::watch::channel(false);
-        self.shared.lock().expect("fake").ungated_turn_hold = Some(rx);
+        self.lock_shared().ungated_turn_hold = Some(rx);
         ProbeHold(tx)
     }
 
     /// Ungated start_turn calls waiting on [FakeEngine::hold_ungated_turns] now.
     pub fn ungated_turns_held(&self) -> usize {
-        self.shared.lock().expect("fake").ungated_turns_held
+        self.lock_shared().ungated_turns_held
     }
 
     /// From now on an ungated start_turn goes through the gate its session was started with
     /// (ACP passes a first prompt that carries the session's preamble through it).
     pub fn ungated_turns_use_the_session_gate(&self) {
-        self.shared
-            .lock()
-            .expect("fake")
-            .ungated_turns_use_session_gate = true;
+        self.lock_shared().ungated_turns_use_session_gate = true;
     }
 
     /// The next gated start_turn answers `Declined(SEND_REFUSED_MEMORY_WITHDRAWN)` as if its
     /// gate refused it, without asking the gate (the turn's own memory was withdrawn).
     pub fn refuse_next_gated_turn(&self) {
-        self.shared.lock().expect("fake").refuse_gated_turns += 1;
+        self.lock_shared().refuse_gated_turns += 1;
     }
 
     pub fn new(script: FakeScript) -> Self {
         let engine = Self::default();
-        engine.shared.lock().expect("fake").script = script;
+        engine.lock_shared().script = script;
         engine
     }
 
     /// Make every later answer_request fail with an error that names the key.
     pub fn fail_answers(&self, fail: bool) {
-        self.shared.lock().expect("fake").fail_answers = fail;
+        self.lock_shared().fail_answers = fail;
     }
 
     /// Let read_item answer this item for that engine locator (a detail re-read, get_turn_item).
     pub fn set_read_item(&self, turn_id: &str, item_id: &str, item: TurnItem) {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .read_items
             .insert((turn_id.to_string(), item_id.to_string()), item);
     }
 
     /// Let read_subagent_detail answer this subagent item's run (G25 2C).
     pub fn set_subagent_detail(&self, item_id: &str, detail: goat2_engine_api::SubagentDetail) {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .subagent_details
             .insert(item_id.to_string(), detail);
     }
 
     /// Report these capability flags instead of Codex's.
     pub fn set_capabilities(&self, capabilities: goat2_contracts::ProviderCapabilities) {
-        self.shared.lock().expect("fake").capabilities = Some(capabilities);
+        self.lock_shared().capabilities = Some(capabilities);
     }
 
     /// Say the driver keeps a session to its skill scope (as Codex does, B-14).
@@ -196,7 +183,7 @@ impl FakeEngine {
     }
 
     pub fn set_script(&self, script: FakeScript) {
-        self.shared.lock().expect("fake").script = script;
+        self.lock_shared().script = script;
     }
 
     /// What generate_text answers from now on (None: Unsupported, Some(Err): a driver error),
@@ -215,46 +202,50 @@ impl FakeEngine {
         answer: Option<Result<serde_json::Value, EngineError>>,
         delay: Duration,
     ) {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         shared.text_answer = answer;
         shared.text_delay = delay;
     }
 
     /// Hold every generate_text call until [FakeEngine::release_text].
     pub fn hold_text(&self) {
-        self.shared.lock().expect("fake").text_hold =
-            Some(Arc::new(tokio::sync::Semaphore::new(0)));
+        self.lock_shared().text_hold = Some(Arc::new(tokio::sync::Semaphore::new(0)));
     }
 
     /// Let held generate_text calls answer.
     pub fn release_text(&self) {
-        if let Some(hold) = self.shared.lock().expect("fake").text_hold.take() {
+        if let Some(hold) = self.lock_shared().text_hold.take() {
             hold.add_permits(tokio::sync::Semaphore::MAX_PERMITS / 2);
         }
     }
 
     /// Make generate_text panic (true) or answer again (false).
     pub fn panic_text(&self, panic: bool) {
-        self.shared.lock().expect("fake").text_panic = panic;
+        self.lock_shared().text_panic = panic;
+    }
+
+    /// The sessions [crate::engine::EngineFactory::remove_session] was called for.
+    pub fn removed_sessions(&self) -> Vec<crate::engine::SessionRemoval> {
+        self.lock_shared().removed_sessions.clone()
     }
 
     pub fn calls(&self) -> Vec<FakeCall> {
-        self.shared.lock().expect("fake").calls.clone()
+        self.lock_shared().calls.clone()
     }
 
     /// Texts passed to start_turn, including calls the fake declines.
     pub fn turn_attempts(&self) -> Vec<(ThreadId, Vec<String>)> {
-        self.shared.lock().expect("fake").turn_attempts.clone()
+        self.lock_shared().turn_attempts.clone()
     }
 
     /// The attachments of each input start_turn and steer were handed (declined ones included),
     /// as the engine got them.
     pub fn input_attachments(&self) -> Vec<(ThreadId, Vec<goat2_contracts::ChatAttachment>)> {
-        self.shared.lock().expect("fake").input_attachments.clone()
+        self.lock_shared().input_attachments.clone()
     }
 
     pub fn input_kinds(&self) -> Vec<(ThreadId, goat2_engine_api::EngineInputKind)> {
-        self.shared.lock().expect("fake").input_kinds.clone()
+        self.lock_shared().input_kinds.clone()
     }
 
     /// The most concurrent process starts seen.
@@ -263,7 +254,7 @@ impl FakeEngine {
     }
 
     pub fn push_turn_result(&self, thread_id: &ThreadId, result: TurnStartResult) {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         shared
             .turn_results
             .entry(thread_id.clone())
@@ -274,15 +265,11 @@ impl FakeEngine {
     /// Answer the next turn start of any thread (one without its own queued answer) with this,
     /// for a thread whose id is not known yet.
     pub fn push_next_turn_result(&self, result: TurnStartResult) {
-        self.shared
-            .lock()
-            .expect("fake")
-            .next_turn_results
-            .push_back(result);
+        self.lock_shared().next_turn_results.push_back(result);
     }
 
     pub fn push_steer_result(&self, thread_id: &ThreadId, result: SteerResult) {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         shared
             .steer_results
             .entry(thread_id.clone())
@@ -292,18 +279,12 @@ impl FakeEngine {
 
     /// The process group id a thread's fake process reports.
     pub fn set_pgid(&self, thread_id: &ThreadId, pgid: i32) {
-        self.shared
-            .lock()
-            .expect("fake")
-            .pgids
-            .insert(thread_id.clone(), pgid);
+        self.lock_shared().pgids.insert(thread_id.clone(), pgid);
     }
 
     /// Attach a test child to a session so shutdown reaps it like a real engine.
     pub fn set_shutdown_child(&self, thread_id: &ThreadId, child: tokio::process::Child) {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .shutdown_children
             .insert(thread_id.clone(), child);
     }
@@ -325,16 +306,11 @@ impl FakeEngine {
 
     async fn wait_for_shutdowns(&self, count: impl Fn(&Shared) -> Option<&usize>) {
         loop {
-            let notify = self
-                .shared
-                .lock()
-                .expect("fake")
-                .abandoned_shutdown_notify
-                .clone();
+            let notify = self.lock_shared().abandoned_shutdown_notify.clone();
             let abandoned = notify.notified();
             tokio::pin!(abandoned);
             abandoned.as_mut().enable();
-            if count(&self.shared.lock().expect("fake")).is_some_and(|n| *n > 0) {
+            if count(&self.lock_shared()).is_some_and(|n| *n > 0) {
                 return;
             }
             abandoned.await;
@@ -343,53 +319,35 @@ impl FakeEngine {
 
     /// Make this thread's session shutdown never finish.
     pub fn hang_shutdown(&self, thread_id: &ThreadId) {
-        self.shared
-            .lock()
-            .expect("fake")
-            .hang_shutdown
-            .insert(thread_id.clone());
+        self.lock_shared().hang_shutdown.insert(thread_id.clone());
     }
 
     /// Shutdowns of this thread's sessions called from now on finish again; one already hanging
     /// ([FakeEngine::hang_shutdown]) keeps hanging.
     pub fn stop_hanging_shutdown(&self, thread_id: &ThreadId) {
-        self.shared
-            .lock()
-            .expect("fake")
-            .hang_shutdown
-            .remove(thread_id);
+        self.lock_shared().hang_shutdown.remove(thread_id);
     }
 
     pub fn set_rss(&self, thread_id: &ThreadId, bytes: u64) {
-        self.shared
-            .lock()
-            .expect("fake")
-            .rss
-            .insert(thread_id.clone(), bytes);
+        self.lock_shared().rss.insert(thread_id.clone(), bytes);
     }
 
     /// What this thread's live session answers from program_status until its next process
     /// start (default Unknown).
     pub fn set_program_status(&self, thread_id: &ThreadId, status: ProgramStatus) {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .program_status
             .insert(thread_id.clone(), status);
     }
 
     /// Mark this thread's live session as exited/closing until a fresh process start replaces it.
     pub fn mark_exited(&self, thread_id: &ThreadId) {
-        self.shared
-            .lock()
-            .expect("fake")
-            .exited_sessions
-            .insert(thread_id.clone());
+        self.lock_shared().exited_sessions.insert(thread_id.clone());
     }
 
     /// What this thread's sessions answer from is_resumable (default true), across starts.
     pub fn set_resumable(&self, thread_id: &ThreadId, resumable: bool) {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         if resumable {
             shared.not_resumable.remove(thread_id);
         } else {
@@ -399,7 +357,7 @@ impl FakeEngine {
 
     /// What this thread's sessions answer from has_pending_background_work (default false).
     pub fn set_background_work(&self, thread_id: &ThreadId, running: bool) {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         if running {
             shared.background_work.insert(thread_id.clone());
         } else {
@@ -409,7 +367,7 @@ impl FakeEngine {
 
     /// How often this thread's sessions answered is_resumable (one per host idle check).
     pub fn resumable_queries(&self, thread_id: &ThreadId) -> usize {
-        let shared = self.shared.lock().expect("fake");
+        let shared = self.lock_shared();
         shared
             .resumable_queries
             .get(thread_id)
@@ -420,16 +378,14 @@ impl FakeEngine {
     /// What this thread's live session answers from running_program until its next process
     /// start (default None).
     pub fn set_running_program(&self, thread_id: &ThreadId, program: RunningProgram) {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .running_program
             .insert(thread_id.clone(), program);
     }
 
     /// What the next probes answer.
     pub fn set_probe(&self, probe: Result<goat2_contracts::ProviderProbeResult, EngineError>) {
-        self.shared.lock().expect("fake").probe = Some(probe);
+        self.lock_shared().probe = Some(probe);
     }
 
     /// What probing one provider instance answers (two instances listing different models).
@@ -438,21 +394,19 @@ impl FakeEngine {
         instance_id: &str,
         probe: Result<goat2_contracts::ProviderProbeResult, EngineError>,
     ) {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .probe_for
             .insert(instance_id.to_owned(), probe);
     }
 
     /// Make every session's native skill list hang (a discovery stuck on a slow folder).
     pub fn stall_native_skill_discovery(&self) {
-        self.shared.lock().expect("fake").stall_native_skills = true;
+        self.lock_shared().stall_native_skills = true;
     }
 
     /// Make every probe take `delay`.
     pub fn set_probe_delay(&self, delay: Duration) {
-        self.shared.lock().expect("fake").probe_delay = delay;
+        self.lock_shared().probe_delay = delay;
     }
 
     /// Hold every probe from now on until the returned [ProbeHold] is released (each still
@@ -460,21 +414,21 @@ impl FakeEngine {
     /// step without guessing a delay.
     pub fn hold_probes(&self) -> ProbeHold {
         let (open, held) = tokio::sync::watch::channel(false);
-        self.shared.lock().expect("fake").probe_hold = Some(held);
+        self.lock_shared().probe_hold = Some(held);
         ProbeHold(open)
     }
 
     /// Hold steer answers until the returned handle is released.
     pub fn hold_steers(&self) -> ProbeHold {
         let (open, held) = tokio::sync::watch::channel(false);
-        self.shared.lock().expect("fake").steer_hold = Some(held);
+        self.lock_shared().steer_hold = Some(held);
         ProbeHold(open)
     }
 
     /// From now on auth_logout waits until the returned hold is released, then fails.
     pub fn hold_logout(&self) -> ProbeHold {
         let (open, held) = tokio::sync::watch::channel(false);
-        self.shared.lock().expect("fake").logout_hold = Some(held);
+        self.lock_shared().logout_hold = Some(held);
         ProbeHold(open)
     }
 
@@ -498,22 +452,22 @@ impl FakeEngine {
 
     /// How many auth_logout calls arrived.
     pub fn logouts(&self) -> usize {
-        self.shared.lock().expect("fake").logouts
+        self.lock_shared().logouts
     }
 
     /// Make start_continuation answer Declined (the engine no longer holds the key).
     pub fn decline_continuations(&self, decline: bool) {
-        self.shared.lock().expect("fake").decline_continuations = decline;
+        self.lock_shared().decline_continuations = decline;
     }
 
     /// Report `driver` in the EngineRef of later starts (the fake stands in for any driver).
     pub fn set_driver(&self, driver: EngineDriver) {
-        self.shared.lock().expect("fake").driver = Some(driver);
+        self.lock_shared().driver = Some(driver);
     }
 
     /// Make start_continuation answer Unknown (no answer from the engine).
     pub fn unknown_continuations(&self, unknown: bool) {
-        self.shared.lock().expect("fake").unknown_continuations = unknown;
+        self.lock_shared().unknown_continuations = unknown;
     }
 
     /// B-13: serve (or not) cache keepwarm pings and expiry compactions.
@@ -535,7 +489,7 @@ impl FakeEngine {
     /// Hold every later interrupt: the turn keeps running until [FakeEngine::release_interrupts].
     /// Hold every process start (it counts as starting) until called again with false.
     pub fn hold_starts(&self, hold: bool) {
-        self.shared.lock().expect("fake").hold_starts = hold;
+        self.lock_shared().hold_starts = hold;
         if !hold {
             self.start_gate.notify_waiters();
         }
@@ -552,7 +506,7 @@ impl FakeEngine {
     /// recorded its turn and sent its TurnStarted (unless held or delayed) before it waits, like
     /// Codex reporting turn/started before the turn/start answer.
     pub fn hold_turn_starts(&self, thread_id: &ThreadId, hold: bool) {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         if hold {
             shared.held_turn_starts.insert(thread_id.clone());
         } else {
@@ -564,9 +518,7 @@ impl FakeEngine {
 
     /// start_turn / start_continuation calls of a thread waiting in [FakeEngine::hold_turn_starts].
     pub fn turn_starts_in_flight(&self, thread_id: &ThreadId) -> usize {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .turn_starts_waiting
             .get(thread_id)
             .copied()
@@ -576,7 +528,7 @@ impl FakeEngine {
     /// Hold the TurnStarted of a thread's later accepted turns until called again with false,
     /// which sends the held events in order.
     pub fn hold_turn_started(&self, thread_id: &ThreadId, hold: bool) {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         if hold {
             shared
                 .held_turn_started
@@ -590,12 +542,12 @@ impl FakeEngine {
     }
 
     pub fn hold_interrupts(&self, hold: bool) {
-        self.shared.lock().expect("fake").hold_interrupts = hold;
+        self.lock_shared().hold_interrupts = hold;
     }
 
     /// Answer the held interrupts of a thread: each turn finishes as interrupted.
     pub fn release_interrupts(&self, thread_id: &ThreadId) -> usize {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut shared.held_interrupts)
             .into_iter()
             .partition(|(t, _)| t == thread_id);
@@ -616,51 +568,49 @@ impl FakeEngine {
 
     /// Make start_continuation take `delay` before it answers.
     pub fn set_continuation_delay(&self, delay: Duration) {
-        self.shared.lock().expect("fake").continuation_delay = delay;
+        self.lock_shared().continuation_delay = delay;
     }
 
     /// How many probes ran so far.
     pub fn probes(&self) -> usize {
-        self.shared.lock().expect("fake").probes
+        self.lock_shared().probes
     }
 
     /// The instances probes were run for, in order.
     pub fn probe_targets(&self) -> Vec<crate::engine::ProviderTarget> {
-        self.shared.lock().expect("fake").probe_targets.clone()
+        self.lock_shared().probe_targets.clone()
     }
 
     /// The options each host probe (through
     /// [EngineFactory::probe_instance_with](crate::engine::EngineFactory::probe_instance_with))
     /// received, with its instance id, in order.
     pub fn probe_options(&self) -> Vec<(String, crate::engine::ProbeOptions)> {
-        self.shared.lock().expect("fake").probe_options.clone()
+        self.lock_shared().probe_options.clone()
     }
 
     /// The instance each session start was handed, in order.
     /// The instructions each session start was handed, in order.
     pub fn start_instructions(&self) -> Vec<Option<crate::engine::Instructions>> {
-        self.shared.lock().expect("fake").start_instructions.clone()
+        self.lock_shared().start_instructions.clone()
     }
 
     /// P0-01.8: every withdraw_memory call so far (thread, replacement), in order; recorded when
     /// the call arrives, before any hold.
     pub fn withdrawals(&self) -> Vec<(ThreadId, Option<crate::engine::Instructions>)> {
-        self.shared.lock().expect("fake").withdrawals.clone()
+        self.lock_shared().withdrawals.clone()
     }
 
     /// P0-01.8: where each withdraw_memory call sits among [FakeEngine::calls] (see
     /// [WithdrawalMark]), in call order.
     pub fn withdrawal_marks(&self) -> Vec<WithdrawalMark> {
-        self.shared.lock().expect("fake").withdrawal_marks.clone()
+        self.lock_shared().withdrawal_marks.clone()
     }
 
     /// From now on withdraw_memory of `thread_id` waits until the returned hold is released (or
     /// dropped): an engine that has not answered yet.
     pub fn hold_withdrawals(&self, thread_id: &ThreadId) -> ProbeHold {
         let (tx, rx) = tokio::sync::watch::channel(false);
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .withdraw_holds
             .insert(thread_id.clone(), rx);
         ProbeHold(tx)
@@ -668,9 +618,7 @@ impl FakeEngine {
 
     /// withdraw_memory calls of `thread_id` waiting in [FakeEngine::hold_withdrawals] now.
     pub fn withdrawals_waiting(&self, thread_id: &ThreadId) -> usize {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .withdrawals_waiting
             .get(thread_id)
             .copied()
@@ -679,7 +627,7 @@ impl FakeEngine {
 
     /// withdraw_memory of `thread_id` answers an error (after any hold) while `fail` is set.
     pub fn fail_withdrawals(&self, thread_id: &ThreadId, fail: bool) {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         if fail {
             shared.failing_withdrawals.insert(thread_id.clone());
         } else {
@@ -689,25 +637,21 @@ impl FakeEngine {
 
     /// The session skills each session start was handed, in order.
     pub fn start_skills(&self) -> Vec<crate::engine::SessionSkills> {
-        self.shared.lock().expect("fake").start_skills.clone()
+        self.lock_shared().start_skills.clone()
     }
 
     pub fn start_targets(&self) -> Vec<Option<crate::engine::ProviderTarget>> {
-        self.shared.lock().expect("fake").start_targets.clone()
+        self.lock_shared().start_targets.clone()
     }
 
     /// The resolved external MCP servers each session start was handed, in order.
     pub fn start_external_mcp_servers(&self) -> Vec<Vec<crate::engine::ResolvedExternalMcpServer>> {
-        self.shared
-            .lock()
-            .expect("fake")
-            .start_external_mcp_servers
-            .clone()
+        self.lock_shared().start_external_mcp_servers.clone()
     }
 
     /// `(thread_id, engine.cwd, resume_id)` for each session start, in order.
     pub fn start_cwds(&self) -> Vec<(ThreadId, String, Option<String>)> {
-        self.shared.lock().expect("fake").start_cwds.clone()
+        self.lock_shared().start_cwds.clone()
     }
 
     /// Offer sign-in (`methods`, answering a start with `start`) and install (answering with
@@ -720,7 +664,7 @@ impl FakeEngine {
         )>,
         install: Option<goat2_contracts::ProviderInstallState>,
     ) {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         shared.setup = Some(goat2_contracts::ProviderSetup {
             can_authenticate: auth.is_some(),
             can_install: install.is_some(),
@@ -734,21 +678,21 @@ impl FakeEngine {
     pub fn auth_updates(
         &self,
     ) -> Option<mpsc::UnboundedSender<goat2_contracts::ProviderAuthState>> {
-        self.shared.lock().expect("fake").auth_updates.clone()
+        self.lock_shared().auth_updates.clone()
     }
 
     pub fn auth_starts(&self) -> usize {
-        self.shared.lock().expect("fake").auth_starts
+        self.lock_shared().auth_starts
     }
 
     /// Sign-in answers seen: (flow id, interaction id, credential field names).
     pub fn auth_responses(&self) -> Vec<(String, String, Vec<String>)> {
-        self.shared.lock().expect("fake").auth_responses.clone()
+        self.lock_shared().auth_responses.clone()
     }
 
     /// Flows a pasted sign-in address finished (flow ids; the address is never kept).
     pub fn auth_completions(&self) -> Vec<String> {
-        self.shared.lock().expect("fake").auth_completions.clone()
+        self.lock_shared().auth_completions.clone()
     }
 
     /// Make auth_respond answer with `flow_id` and `phase` (a driver that names another flow,
@@ -758,22 +702,19 @@ impl FakeEngine {
         flow_id: Option<&str>,
         phase: goat2_contracts::ProviderAuthPhase,
     ) {
-        self.shared.lock().expect("fake").auth_respond_answer =
-            Some((flow_id.map(str::to_owned), phase));
+        self.lock_shared().auth_respond_answer = Some((flow_id.map(str::to_owned), phase));
     }
 
     /// The update channel of the last install start.
     pub fn install_updates(
         &self,
     ) -> Option<mpsc::UnboundedSender<goat2_contracts::ProviderInstallState>> {
-        self.shared.lock().expect("fake").install_updates.clone()
+        self.lock_shared().install_updates.clone()
     }
 
     /// The text of every turn the engine accepted for a thread (inputs joined by newlines).
     pub fn turn_texts(&self, thread_id: &ThreadId) -> Vec<String> {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .turn_texts
             .get(thread_id)
             .cloned()
@@ -782,9 +723,7 @@ impl FakeEngine {
 
     /// Inputs handed to the fake, including in-process provenance, for host integration tests.
     pub fn turn_inputs(&self, thread_id: &ThreadId) -> Vec<Vec<EngineInput>> {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .turn_inputs
             .get(thread_id)
             .cloned()
@@ -792,9 +731,7 @@ impl FakeEngine {
     }
 
     pub fn steer_inputs(&self, thread_id: &ThreadId) -> Vec<Vec<EngineInput>> {
-        self.shared
-            .lock()
-            .expect("fake")
+        self.lock_shared()
             .steer_inputs
             .get(thread_id)
             .cloned()
@@ -803,17 +740,12 @@ impl FakeEngine {
 
     /// The turn currently running in a thread's fake process.
     pub fn active_turn(&self, thread_id: &ThreadId) -> Option<String> {
-        self.shared
-            .lock()
-            .expect("fake")
-            .active_turn
-            .get(thread_id)
-            .cloned()
+        self.lock_shared().active_turn.get(thread_id).cloned()
     }
 
     /// Send an event from a thread's fake process. Returns false when no process is running.
     pub fn emit(&self, thread_id: &ThreadId, event: EngineEvent) -> bool {
-        let mut shared = self.shared.lock().expect("fake");
+        let mut shared = self.lock_shared();
         if let EngineEvent::TurnFinished { .. } = &event {
             shared.active_turn.remove(thread_id);
         }
@@ -865,7 +797,7 @@ impl FakeEngine {
     /// End a thread's process as if it crashed.
     pub fn crash(&self, thread_id: &ThreadId, reason: &str) -> bool {
         let tx = {
-            let mut shared = self.shared.lock().expect("fake");
+            let mut shared = self.lock_shared();
             shared.active_turn.remove(thread_id);
             shared.senders.remove(thread_id)
         };

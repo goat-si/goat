@@ -5,7 +5,8 @@ import { localizeHostError } from "../i18n/hostErrors";
 import { useEffect, useRef, useState } from "react";
 import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import { summarizeFleetHub } from "@goat2/client";
-import { ProviderUpdatesAction, V1Boundary } from "../surfaces.ts";
+import { V1Boundary } from "../surfaces.ts";
+import { ProviderUpdatesAction } from "../surfaces.settings.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { useFleetControlSync, type FleetControlSyncResult } from "../fleet/fleetControlClient.ts";
 import { machineLoadPercent } from "../fleet/hostMetrics";
@@ -56,6 +57,7 @@ import {
   parseMachinesSubpage,
   type MachinesSubpage,
 } from "./machines/MachinesSubpages.tsx";
+import { CARD_SURFACE, STRIP_SURFACE } from "../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -80,7 +82,7 @@ function formatOnlineCounts(machine: FleetMachine, webT: WebTranslate): string |
 }
 
 function machineStateText(machine: FleetMachine, current: boolean, live: boolean, webT: WebTranslate): string {
-  if (!live) return webT("settings.machines.status.reconnecting");
+  if (!live) return webT("common.machinesStatusReconnecting");
   // A machine switched Off here still arrives as online while Pen sees it (#4778): it reads as switched off.
   const state = fleetMachineState(machine.status);
   if (state === "online") {
@@ -88,17 +90,17 @@ function machineStateText(machine: FleetMachine, current: boolean, live: boolean
       const counts = formatOnlineCounts(machine, webT);
       if (counts !== null) return counts;
     }
-    return webT("settings.machines.status.online");
+    return webT("common.machinesStatusOnline");
   }
   if (state === "goat_off" || state === "switched_off") {
     return webT("settings.machines.status.switchedOff");
   }
   if (state === "offline") {
-    return webT("settings.machines.status.offline");
+    return webT("common.machinesStatusOffline");
   }
   if (state === "update_needed") return webT("settings.machines.status.updateAvailable");
   if (state === "blocked") return webT("settings.machines.status.needsAttention");
-  return webT("settings.machines.status.offline");
+  return webT("common.machinesStatusOffline");
 }
 
 function statusLine(machine: FleetMachine, current: boolean, live: boolean, webT: WebTranslate): string {
@@ -142,7 +144,7 @@ function ForgetDevice({ machine, actions }: { readonly machine: FleetMachine; re
           style={{
             all: "unset",
             alignItems: "center",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
             boxSizing: "border-box",
             cursor: busy ? "default" : "pointer",
@@ -229,7 +231,7 @@ function PeerConnectButton({ machine }: { readonly machine: FleetMachine }) {
         all: "unset",
         alignItems: "center",
         backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        borderRadius: 8,
+        borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
         boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
         boxSizing: "border-box",
         cursor: requested ? "default" : "pointer",
@@ -264,11 +266,8 @@ function RouteBadge({ machine }: { readonly machine: FleetMachine }) {
     <span
       data-machine-route-badge={kind}
       style={{
-        ...mText(12, 16, MUTED, 500),
-        borderRadius: 999,
-        boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset",
+        ...mText(12, 16, MUTED),
         flexShrink: 0,
-        paddingInline: 7,
       }}
     >
       {webT(`settings.machines.route.${kind}`)}
@@ -341,7 +340,7 @@ function Detail({
           style={{
             alignItems: "center",
             backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-            borderRadius: 12,
+            borderRadius: "var(--radius-row)",
             display: "flex",
             flexShrink: 0,
             height: 44,
@@ -376,7 +375,7 @@ function Detail({
               all: "unset",
               alignItems: "center",
               backgroundColor: "var(--fg-primary, #0F0F10)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               boxSizing: "border-box",
               cursor: "pointer",
               display: "flex",
@@ -398,9 +397,7 @@ function Detail({
           role="alert"
           data-peer-connect-error={machine.status.machine.nodeId}
           style={{
-            backgroundColor: "var(--goat2-surface, #FFFFFF)",
-            borderRadius: 10,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            ...STRIP_SURFACE,
             paddingBlock: 8,
             paddingInline: 12,
             ...mText(12, 16, "var(--goat2-danger-text, #B42318)"),
@@ -412,7 +409,7 @@ function Detail({
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
         <MetricCard
-          label={webT("settings.machines.card.running")}
+          label={webT("common.machinesCardRunning")}
           value={sample === null ? "—" : String(sample.admission.running)}
         />
         <MetricCard label={webT("settings.machines.card.waitingOnYou")} value={waitingOnYou} />
@@ -456,8 +453,7 @@ function Detail({
         <section
           aria-label={webT("settings.machines.pairing")}
           style={{
-            borderRadius: 12,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            ...CARD_SURFACE,
             display: "flex",
             flexDirection: "column",
             overflow: "clip",
@@ -479,7 +475,7 @@ function AlertDetail({ alert, actions }: { readonly alert: FleetAlert; readonly 
           style={{
             alignItems: "center",
             backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-            borderRadius: 12,
+            borderRadius: "var(--radius-row)",
             display: "flex",
             flexShrink: 0,
             height: 44,
@@ -537,7 +533,7 @@ function MachineList(props: {
           cursor: "pointer",
           alignItems: "center",
           backgroundColor: props.selected === id ? "var(--goat2-row-selected, #ECECEC)" : undefined,
-          borderRadius: 8,
+          borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
           boxSizing: "border-box",
           display: "flex",
           flexShrink: 0,
@@ -550,7 +546,7 @@ function MachineList(props: {
           style={{
             alignItems: "center",
             backgroundColor: "var(--goat2-surface, #FFFFFF)",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             boxShadow: "var(--goat2-border, #E6E6E6) 0px 0px 0px 1px inset",
             display: "flex",
             flexShrink: 0,
@@ -582,7 +578,7 @@ function MachineList(props: {
             <span style={{ ...mText(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {machine.status.machine.name}
             </span>
-            {isHubRow ? <HubBadge compact /> : null}
+            {isHubRow ? <HubBadge /> : null}
           </div>
           <div
             style={{
@@ -600,7 +596,7 @@ function MachineList(props: {
     );
   };
   const remoteSubtitle = (m: FleetMachine) => {
-    if (!props.live) return webT("settings.machines.status.reconnecting");
+    if (!props.live) return webT("common.machinesStatusReconnecting");
     if (!machineOnline(m.status)) return machineStateText(m, false, true, webT);
     const counts = formatOnlineCounts(m, webT);
     if (counts !== null) return counts;
@@ -608,11 +604,11 @@ function MachineList(props: {
     if (m.sample != null) {
       return webT("settings.machines.runningCount", { count: m.sample.admission.running });
     }
-    return webT("settings.machines.status.online");
+    return webT("common.machinesStatusOnline");
   };
 
   const localSubtitle = (m: FleetMachine) => {
-    if (!props.live) return webT("settings.machines.status.reconnecting");
+    if (!props.live) return webT("common.machinesStatusReconnecting");
     if (!machineOnline(m.status)) return machineStateText(m, true, true, webT);
     const tail =
       m.sample == null
@@ -632,7 +628,6 @@ function MachineList(props: {
       aria-label={webT("settings.machines.navAria")}
       data-settings-ld-list=""
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
         borderRight: "1px solid var(--goat2-border, #ECECEC)",
         boxSizing: "border-box",
         display: "flex",
@@ -648,8 +643,8 @@ function MachineList(props: {
       <label
         style={{
           alignItems: "center",
-          backgroundColor: "var(--goat2-input-bg, #EDEDED)",
-          borderRadius: 8,
+          backgroundColor: "var(--surface-row-hover)",
+          borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
           boxSizing: "border-box",
           display: "flex",
           flexShrink: 0,
@@ -697,7 +692,7 @@ function MachineList(props: {
                   cursor: "pointer",
                   alignItems: "center",
                   backgroundColor: props.selected === alert.machine.nodeId ? "var(--goat2-row-selected, #ECECEC)" : undefined,
-                  borderRadius: 8,
+                  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                   boxSizing: "border-box",
                   display: "flex",
                   flexShrink: 0,
@@ -710,7 +705,7 @@ function MachineList(props: {
                   style={{
                     alignItems: "center",
                     backgroundColor: "var(--goat2-surface, #FFFFFF)",
-                    borderRadius: 8,
+                    borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                     boxShadow: "var(--goat2-border, #E6E6E6) 0px 0px 0px 1px inset",
                     display: "flex",
                     flexShrink: 0,
@@ -763,7 +758,7 @@ function MachineList(props: {
           style={{
             all: "unset",
             alignItems: "center",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
             boxSizing: "border-box",
             cursor: "pointer",
@@ -851,7 +846,7 @@ export function MachinesSettingsMain({
   return (
     <div
       data-settings-page="machines"
-      style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", minHeight: 0, minWidth: 0 }}
+      style={{ display: "flex", flex: "1 1 0%", minHeight: 0, minWidth: 0 }}
     >
       {/* With nothing to list, the detail holds the status (reading, not connected, unavailable): it opens first, and Back
           still shows the list with its Add a machine control. */}
@@ -886,7 +881,7 @@ export function MachinesSettingsMain({
               style={{
                 backgroundColor: "var(--goat2-surface, #FFFFFF)",
                 border: "1px solid var(--goat2-border, #ECECEC)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 cursor: "pointer",
                 padding: "6px 12px",
                 ...mText(12, 16, INK, 500),
@@ -912,7 +907,7 @@ export function MachinesSettingsMain({
         ) : picked === null ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 18, marginInline: "auto", maxWidth: 1180, width: "100%" }}>
             <div role="status" style={mText(13, 18, MUTED)}>
-              {feed.unavailable ?? (feed.live ? webT("settings.machines.readingMachine") : webT("settings.machines.notConnected"))}
+              {feed.unavailable ?? (feed.live ? webT("settings.machines.readingMachine") : webT("common.machinesNotConnected"))}
             </div>
             <OnThisMachineSection />
           </div>

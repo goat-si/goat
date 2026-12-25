@@ -1,3 +1,4 @@
+import { cardsSubscribeOf } from "../../lib/cardsSubscribe.ts";
 import { useWebT, webT } from "../../i18n/index.ts";
 // Seam (lane F, wp7 / Wave 2C / G25-5): replaces v1 apps/web/src/components/chat/MarkdownThreadLink.tsx @916b5cc.
 // - Standard `goat-thread://v1/<id>` links resolve the target thread title from GOAT 2's card store (useThreadShell)
@@ -28,11 +29,11 @@ import { MessagesSquareIcon } from "../solar";
 import { toastManager } from "../ui/toast.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip.tsx";
 import {
-  CONVERSATION_UNLINKED_TOAST_TITLE,
   resolveConversationLink,
 } from "../../timeline/conversationLinks.ts";
 import { useTimelineConversationLink } from "../../timeline/threadContext.ts";
 import { useThreadShell } from "../../state/entities.ts";
+import "../../i18n/groups/threadView.ts";
 
 const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
 const NO_SUBSCRIBE = () => () => {};
@@ -57,7 +58,7 @@ function MarkdownStandardThreadLink(props: {
   // (mobileThreadLinks.ts resolveMobileThreadLink): the message's own machine, then the one other machine holding the
   // id (none when two do), and it opens the matched thread's machine (resolveThreadLinkKey).
   const resolvedKey = useSyncExternalStore(
-    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     () => {
       if (!client) return null;
       const cards = client.getSnapshot().state.cards;
@@ -199,7 +200,7 @@ function MarkdownConversationLink(props: {
   const client = useOptionalHostClient();
   const timelineContext = useTimelineConversationLink();
   const cards = useSyncExternalStore(
-    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
     READ_EMPTY_CARDS,
   );
@@ -251,7 +252,7 @@ function MarkdownConversationLink(props: {
     }
     toastManager.add({
       type: "info",
-      title: CONVERSATION_UNLINKED_TOAST_TITLE,
+      title: webT("threadView.conversationUnlinked"),
     });
   };
 

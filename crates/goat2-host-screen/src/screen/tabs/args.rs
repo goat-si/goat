@@ -150,7 +150,7 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "The tab's redaction history was reset; check tab.status() or open a fresh non-sensitive view, or ask the person if sensitive content blocks observation."
         }
         "evaluation_failed" => {
-            "The JavaScript expression failed and changed nothing: it did not parse, it threw, or (in waitForFunction) it was not read-only. Fix the expression and retry."
+            "The JavaScript expression failed and changed nothing: it did not parse, it threw, or (in waitForFunction) it was not read-only. Fix the expression and retry. In waitForFunction some browser versions count document.getElementById as a side effect; use document.querySelector('[id=\"...\"]') instead."
         }
         "computer_use_emergency_stopped" => {
             "Resume computer use explicitly before using browser automation."
@@ -180,7 +180,10 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "This tab was claimed from the person's browser and is user-owned; agents may not close it without explicit authorization."
         }
         "stale_tab_mention" => {
-            "The Chrome tab navigated to a different origin or URL since it was listed; re-run `screen.listTabs({ engine: \"chrome\" })` and confirm before claiming."
+            "The tab moved to a different origin or URL since it was listed; run `screen.listTabs()` again (with `{ engine: \"chrome\" }` for Chrome) and confirm before claiming."
+        }
+        "unclaimed_tab" => {
+            "The person opened this tab. Claim it with `screen.claimTab({ engine: \"builtin\", tabId })` when the task needs it, then use the returned tab."
         }
         "file_access_not_enabled" => {
             "Open chrome://extensions -> GOAT Browser Bridge -> Details and enable 'Allow access to file URLs', then retry the upload."
@@ -414,7 +417,29 @@ pub(super) fn parse_modifiers(val: Option<&Value>) -> Result<Option<Vec<ScreenTa
 
 pub(super) enum ConditionParseError {
     Invalid,
+    LoadState,
     Unsupported(&'static str, &'static str),
+}
+
+const LOAD_STATES: [ScreenTabLoadState; 7] = [
+    ScreenTabLoadState::Load,
+    ScreenTabLoadState::DomContentLoaded,
+    ScreenTabLoadState::NetworkIdle,
+    ScreenTabLoadState::Loaded,
+    ScreenTabLoadState::Loading,
+    ScreenTabLoadState::Idle,
+    ScreenTabLoadState::Failed,
+];
+
+/// The next step of a refused load state: every value it may have.
+pub(super) const LOAD_STATE_STEP: &str = "Pass load as one of \"load\", \"domContentLoaded\", \"networkIdle\", \"loaded\", \"loading\", \"idle\" or \"failed\" (any letter case).";
+
+/// A load state in any letter case ("domcontentloaded" and "networkidle" are common spellings).
+fn parse_load_state(raw: &Value) -> Option<ScreenTabLoadState> {
+    let wanted = raw.as_str()?;
+    LOAD_STATES
+        .into_iter()
+        .find(|state| state.as_str().eq_ignore_ascii_case(wanted))
 }
 
 pub(super) fn parse_condition(args: &Value) -> Result<ScreenTabCondition, ConditionParseError> {
@@ -454,14 +479,7 @@ pub(super) fn parse_condition(args: &Value) -> Result<ScreenTabCondition, Condit
     };
     let load_state = match src.get("loadState") {
         None => None,
-        Some(v) => {
-            let parsed = serde_json::from_value::<ScreenTabLoadState>(v.clone())
-                .map_err(|_| ConditionParseError::Invalid)?;
-            if !parsed.is_known() {
-                return Err(ConditionParseError::Invalid);
-            }
-            Some(parsed)
-        }
+        Some(v) => Some(parse_load_state(v).ok_or(ConditionParseError::LoadState)?),
     };
     let value = match src.get("value") {
         None => None,

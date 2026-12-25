@@ -43,8 +43,8 @@ public struct SettingsHubInput: Equatable, Sendable {
 public enum SettingsHubModel {
     /// Search the already scoped rows, preserving each destination's machine and project.
     static func filtered(_ sections: [SettingsHubSection], query: String) -> [SettingsHubSection] {
-        let terms = query.split(whereSeparator: { $0.isWhitespace })
-        guard !terms.isEmpty else { return sections }
+        let searches = [query, FormerKoreanWords.inCurrentWords(query)].compactMap { $0?.split(whereSeparator: \.isWhitespace) }
+        guard searches.contains(where: { !$0.isEmpty }) else { return sections }
         return sections.compactMap { section in
             let rows = section.rows.filter { row in
                 let aliases: String = switch row.request.name {
@@ -61,7 +61,7 @@ public enum SettingsHubModel {
                 default: ""
                 }
                 let label = [section.title, row.title, row.value, aliases].compactMap { $0 }.joined(separator: " ")
-                return terms.allSatisfy { label.localizedStandardContains(String($0)) }
+                return searches.contains { terms in terms.allSatisfy { label.localizedStandardContains(String($0)) } }
             }
             return rows.isEmpty ? nil : SettingsHubSection(id: section.id, title: section.title, rows: rows)
         }
@@ -138,7 +138,7 @@ public enum SettingsHubModel {
             SettingsHubSection(id: "interface", title: localized(.settingsInterface), rows: interface),
             SettingsHubSection(id: "automations", title: copy(en: "Automations", ko: "자동화"), rows: automations),
             SettingsHubSection(id: "projects", title: copy(en: "Projects & threads", ko: "프로젝트 및 스레드"), rows: projects),
-            SettingsHubSection(id: "app", title: copy(en: "App", ko: "앱"), rows: [page(.settingsAbout, "info.circle", copy(en: "About GOAT 2", ko: "GOAT 2 정보"))]),
+            SettingsHubSection(id: "app", title: copy(en: "App", ko: "앱"), rows: [page(.settingsAbout, "info.circle", copy(en: "About GOAT2", ko: "GOAT2 정보"))]),
         ]
     }
 

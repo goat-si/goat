@@ -35,7 +35,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -45,12 +44,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.threads.ComposerSuggestion
 import si.goat.mobile.features.threads.SuggestionTrigger
 import si.goat.mobile.features.threads.agents.ComposerTriggerAction
 import si.goat.mobile.features.threads.agents.ComposerTriggerKind
 import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
 import si.goat.mobile.features.threads.agents.MentionKind
+import si.goat.mobile.features.threads.agents.composerMenuHeading
 import si.goat.mobile.features.threads.agents.ProviderSlashCommand
 import si.goat.mobile.features.threads.agents.SlashCommandContext
 import si.goat.mobile.features.threads.agents.TriggerCandidate
@@ -92,7 +93,6 @@ data class ComposerPopoverRow(
 data class ComposerPopoverSection(
     val title: String,
     val rows: List<ComposerPopoverRow>,
-    val titleRes: Int? = null,
 )
 
 data class ComposerPopoverState(
@@ -599,7 +599,7 @@ internal fun ThreadComposerPopover(
                     onDismiss = onDismiss,
                 )
                 Text(
-                    text = state.emptyMessage.orEmpty(),
+                    text = threadCopy()(state.emptyMessage.orEmpty()),
                     color = colors.foregroundTertiary,
                     fontSize = 12.sp,
                     maxLines = 2,
@@ -620,7 +620,7 @@ internal fun ThreadComposerPopover(
                         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                     }
                     PopoverSectionHeader(
-                        title = section.titleRes?.let { stringResource(it) } ?: section.title,
+                        title = section.title,
                         showDismiss = sectionIndex == 0,
                         onDismiss = onDismiss,
                     )
@@ -645,6 +645,7 @@ private fun PopoverSectionHeader(
     onDismiss: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val dismiss = threadCopy()("Dismiss suggestions")
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -652,7 +653,7 @@ private fun PopoverSectionHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = title.uppercase(Locale.ROOT),
+            text = composerMenuHeading(title).uppercase(Locale.ROOT),
             color = colors.foregroundMuted,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
@@ -669,7 +670,7 @@ private fun PopoverSectionHeader(
                     .size(GoatTokens.MinTouchTarget)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onDismiss)
-                    .semantics { contentDescription = "Dismiss suggestions" },
+                    .semantics { contentDescription = dismiss },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -690,9 +691,17 @@ private fun PopoverInlineRow(
     onClick: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val copy = threadCopy()
+    // Only the app's own rows have a title to translate. The others are named by a person or a computer.
+    val title = if (row.keepsMenuOpen || row.id.startsWith("capability:")) copy.phrase(row.title) else row.title
+    val description = when {
+        row.bot != null -> row.description
+        row.icon == ComposerPopoverIcon.THREAD && !row.keepsMenuOpen -> copy.threadLine(row.description)
+        else -> copy.message(row.description)
+    }
     val rowA11y = buildString {
-        append(row.title)
-        if (row.description.isNotBlank()) append(", ${row.description}")
+        append(title)
+        if (row.description.isNotBlank()) append(", $description")
         if (!row.trailingHint.isNullOrBlank()) append(", ${row.trailingHint}")
     }
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -717,7 +726,7 @@ private fun PopoverInlineRow(
                 )
             }
             Text(
-                text = row.title,
+                text = title,
                 color = if (row.inactive) colors.foregroundMuted else colors.foreground,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
@@ -725,7 +734,7 @@ private fun PopoverInlineRow(
             )
             if (row.description.isNotBlank()) {
                 Text(
-                    text = row.description,
+                    text = description,
                     color = colors.foregroundMuted,
                     fontSize = 12.sp,
                     maxLines = 1,

@@ -10,7 +10,9 @@ import type { CommandBody } from "../host/wire.ts";
 import {
   useSettingsMachineScope,
   type SettingsMachineScopeContextValue,
-} from "./settingsScope.tsx";
+} from "./settingsScopeContext.ts";
+import { useWebLocale } from "../i18n/index.ts";
+import { localizeSettingsText } from "./settingsTextLocalizer.ts";
 import { emitSettingsScopeToast, type SettingsScopeToastFn } from "./settingsScopeToast.ts";
 
 // HostSettings::default() and the default text model live in @goat2/client (P3-1), shared with the phone. They are
@@ -42,10 +44,10 @@ export function formatAllEnvironmentsToast(
   failures: readonly ScopedSaveFailure[],
 ): { readonly title: string; readonly description: string } {
   const title =
-    savedLabels.length > 0 ? "Setting saved on some environments" : "Setting not saved";
+    localizeSettingsText(savedLabels.length > 0 ? "Setting saved on some environments" : "Setting not saved");
   const description = [
-    ...failures.map(({ label, message }) => `Could not save on ${label}: ${message}`),
-    ...(savedLabels.length > 0 ? [`Saved on ${savedLabels.join(", ")}.`] : []),
+    ...failures.map(({ label, message }) => localizeSettingsText(`Could not save on ${label}: ${message}`)),
+    ...(savedLabels.length > 0 ? [localizeSettingsText(`Saved on ${savedLabels.join(", ")}.`)] : []),
   ].join("\n");
   return { title, description };
 }
@@ -85,7 +87,7 @@ function singleFailure(
   error: { readonly message?: string; readonly reason?: string } | null | undefined,
   fallback: string,
 ): ScopedHostSettingsSaveOutcome {
-  return { ok: false, error: error?.message || fallback, ...(error?.reason ? { reason: error.reason } : {}) };
+  return { ok: false, error: error?.message || localizeSettingsText(fallback), ...(error?.reason ? { reason: error.reason } : {}) };
 }
 
 export async function saveScopedHostSettings(
@@ -106,12 +108,12 @@ export async function saveScopedHostSettings(
   if (scope.kind === "loading") {
     return {
       ok: false,
-      error: "Waiting for host settings before saving this change.",
+      error: localizeSettingsText("Waiting for host settings before saving this change."),
     };
   }
 
   if (scope.kind === "unavailable") {
-    return { ok: false, error: scope.message };
+    return { ok: false, error: localizeSettingsText(scope.message) };
   }
 
   if (scope.kind === "environment") {
@@ -120,20 +122,20 @@ export async function saveScopedHostSettings(
       return result.ok ? { ok: true } : singleFailure(result.error, "Could not save this setting on the host.");
     }
     if (!scope.online || !scope.remoteMachine) {
-      return { ok: false, error: `Reconnect ${scope.label} to change its settings.` };
+      return { ok: false, error: localizeSettingsText(`Reconnect ${scope.label} to change its settings.`) };
     }
     const result = await sendSettingsUpdate(client, patch, scope.remoteMachine);
     return result.ok ? { ok: true } : singleFailure(result.error, `Could not save this setting on ${scope.label}.`);
   }
 
   if (patch.defaultExecutionMachine !== undefined) {
-    return { ok: false, error: "Choose one machine to change its default machine." };
+    return { ok: false, error: localizeSettingsText("Choose one machine to change its default machine.") };
   }
   // "All environments": fan out across every online machine (local without `machine`, remotes with `machine`).
   const targets = scope.onlineMachines;
   if (targets.length === 0) {
-    const message = "Connect an environment to change its settings.";
-    notifyToast("warning", "Setting not saved", message);
+    const message = localizeSettingsText("Connect an environment to change its settings.");
+    notifyToast("warning", localizeSettingsText("Setting not saved"), message);
     return { ok: false, error: message, toastFired: true };
   }
 
@@ -226,6 +228,7 @@ export function useScopedHostSettingsFeed(
   options?: UseScopedHostSettingsFeedOptions,
 ): ScopedHostSettingsFeedState {
   const client = useOptionalHostClient();
+  const locale = useWebLocale();
   const selectedScopeCtx = useSettingsMachineScope();
   const scopeCtx = options?.localOnly ? null : selectedScopeCtx;
   const [liveSettings, setLiveSettings] = useState<HostSettings | null>(null);
@@ -461,7 +464,7 @@ export function useScopedHostSettingsFeed(
     patch: HostSettingsUpdatePatch,
   ): Promise<ScopedHostSettingsSaveOutcome> => {
     if (!client) {
-      return { ok: false, error: "Not connected to the GOAT host." };
+      return { ok: false, error: localizeSettingsText("Not connected to the GOAT host.") };
     }
     return saveScopedHostSettings(client, scopeCtxRef.current, patch);
   };
@@ -471,13 +474,13 @@ export function useScopedHostSettingsFeed(
     liveSettings,
     setLiveSettings,
     status,
-    unavailableReason,
+    unavailableReason: unavailableReason === null ? null : localizeSettingsText(unavailableReason, locale),
     externalMcpInjectionEnabled,
     settingsReadIssue,
     isRemoteScope,
     isAllEnvironments,
-    targetLabel,
-    localLabel,
+    targetLabel: localizeSettingsText(targetLabel, locale),
+    localLabel: localizeSettingsText(localLabel, locale),
     remoteMachine,
     scopeKey,
     scopeGeneration,

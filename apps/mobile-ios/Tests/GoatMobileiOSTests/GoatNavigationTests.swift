@@ -60,6 +60,8 @@ final class GoatNavigationTests: XCTestCase {
         rnNames.subtract(["Home", "ComponentCatalog", "NotFound"])
         // Native only: RN shows an issue inside its Issues list.
         rnNames.insert("IssueDetail")
+        // Native only: the 1Password accounts of a machine.
+        rnNames.insert("SettingsSecretProviders")
         XCTAssertEqual(Set(GoatRouteName.allCases.map(\.rawValue)), rnNames)
     }
 

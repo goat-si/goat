@@ -310,6 +310,7 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
                     "card",
                     JSONObject()
                         .put("id", "thr-settled")
+                        .put("appliedSeq", 7)
                         .put("title", "Settled task")
                         .put("projectId", "proj-goat")
                         .put("status", "idle")
@@ -386,7 +387,7 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         assertTrue(searchPage is CoreValueResult.Success && searchPage.value.messageMatches.size == 1)
 
         assertEquals(CoreActionResult.Accepted, threadsList.markThreadsRead(listOf("env-hub-1::thr-settled"), 1_750_000_000_000L))
-        assertTrue(bridge.sentRpcs.any { it.method == "mark_read" })
+        assertEquals(7L, JSONObject(bridge.sentRpcs.single { it.method == "mark_read" }.paramsJson).getLong("seq"))
 
         val counts = threadsList.loadShellSummaryCounts()
         assertTrue(counts is CoreValueResult.Success && counts.value.containsKey("env-hub-1"))
@@ -633,6 +634,7 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         runCurrent()
 
         // Background then foreground with NO reply from zombie socket
+        bridge.answersLinkQuestions = false
         live.didEnterBackground()
         now += 60_000L
         bridge.openedManagedSockets.clear()
@@ -829,7 +831,9 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
             bridge.sentRpcs.any { it.method == "handoff_take_over" },
         )
 
-        // answerInboxSecret dispatches real answer_secret_request
+        // answerInboxSecret reads the request from its thread, then dispatches real answer_secret_request
+        val asked = """{"seq":1,"type":"request.opened","requestId":"${secretRef.requestId}","kind":"secret","summary":"Key","secret":{"kind":"secret","label":"Key"}}"""
+        bridge.rpcResponder = { call -> true to if (call.method == "read_page") """{"threadId":"${secretRef.threadId}","hasMore":false,"lines":[$asked]}""" else """{"ok":true}""" }
         assertEquals(CoreActionResult.Accepted, inboxClient.answerInboxSecret(secretRef, InboxSecretReply.Save("sk-secret-123")))
         val secretRpc = bridge.sentRpcs.lastOrNull { it.method == "answer_secret_request" }
         assertNotNull(secretRpc)

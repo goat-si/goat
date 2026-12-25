@@ -16,6 +16,7 @@ import {
 import { RoutingMachineScope } from "./RoutingMachineScope.tsx";
 import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export interface TailscaleProxyRoutingSectionProps {
   /** Optional snapshot override for isolated tests. */
@@ -40,9 +41,7 @@ const READY_COLOR = "var(--goat2-status-ready, #1F9D55)";
 const WARN_COLOR = "var(--goat2-status-warn, #C27A0E)";
 
 const BAND_STYLE: CSSProperties = {
-  backgroundColor: SURFACE,
-  border: `1px solid ${BORDER}`,
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: 18,
   display: "flex",
   flexDirection: "column",
@@ -52,9 +51,8 @@ const BAND_STYLE: CSSProperties = {
 };
 
 const CALLOUT_FLAT: CSSProperties = {
-  backgroundColor: SURFACE_SUBTLE,
-  border: `1px solid ${BORDER}`,
-  borderRadius: 8,
+  backgroundColor: "var(--surface-code-well)",
+  borderRadius: "calc(var(--radius-control) - 2px)",
   padding: "10px 12px",
   display: "flex",
   alignItems: "center",
@@ -68,7 +66,7 @@ const CALLOUT_FLAT: CSSProperties = {
 const ALERT_FLAT: CSSProperties = {
   backgroundColor: SURFACE_SUBTLE,
   border: `1px solid ${DANGER_BORDER}`,
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   padding: "8px 12px",
   fontFamily: FONT,
   fontSize: 12,
@@ -99,7 +97,7 @@ const SECONDARY_BTN: CSSProperties = {
   gap: 6,
   minHeight: 32,
   padding: "5px 12px",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   border: `1px solid var(--goat2-input-border, #DFDFDF)`,
   backgroundColor: SURFACE,
   color: INK,
@@ -122,7 +120,7 @@ const INPUT_STYLE: CSSProperties = {
   minWidth: 180,
   minHeight: 34,
   padding: "6px 10px",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   border: `1px solid var(--goat2-input-border, #DFDFDF)`,
   backgroundColor: SURFACE,
   color: INK,

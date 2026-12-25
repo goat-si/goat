@@ -196,6 +196,9 @@ impl Inner {
         let now = self.sink.now();
         let mut base = self.base(&key, &turn.id, &now);
         base.status = Some("waiting");
+        base.native_id = Self::tracked_tool(turn, &value)
+            .and_then(|part| text(part, "callID"))
+            .or(Some(&key));
         match request {
             Pending::Question { value } => {
                 let body = Map::from_iter([

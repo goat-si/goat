@@ -5,7 +5,7 @@ public struct NewBotRequest: Sendable, Equatable {
     public var name: String
     public var purpose: String
     public var shapeID: String
-    /// Nil while the person has not chosen one (RN MobileBotProfileSheet.tsx:196-197); the name then decides.
+    /// The colour the sheet shows. Nil, from a caller without a preview, lets the name decide.
     public var colorHex: String?
     /// Nil starts the bot on the main bot's model.
     public var model: SettingsBotModelChoice?
@@ -48,6 +48,9 @@ public struct BotsTabRoutes {
     /// Opens a roster tap's GoatBot route as built by `BotsOpenRouting.goatBotRoute` (it can name the roster machine).
     public var openGoatBotRoute: (GoatRoute) -> Void = { _ in }
     public var openMachinesSettings: (() -> Void)?
+    /// Opens a Settings page from Connect Apps. canOpenSettingsPage says whether that page is registered.
+    var openSettingsPage: (SettingsRouteName) -> Void = { _ in }
+    var canOpenSettingsPage: (SettingsRouteName) -> Bool = { _ in false }
     public var openThread: (_ threadID: String, _ machineID: String) -> Void
     public var refresh: () async -> Void
     /// Nil until the client has a create-bot call (RN `manage.create`, MobileBotCreationForm.tsx:54-74).
@@ -115,6 +118,8 @@ public struct BotsTabRoutes {
                 return result
             }
         )
+        routes.canOpenSettingsPage = { name in GoatRouteName(rawValue: name.rawValue).map(navigator.canOpen) ?? false }
+        routes.openSettingsPage = { name in GoatAppDestinations.openSettingsRoute(SettingsRouteRequest(name), in: navigator) }
         routes.addEnvironmentAvailable = { navigator.canOpen(.settingsEnvironmentNew) }
         routes.machinesSettingsAvailable = { navigator.canOpen(.settingsEnvironments) }
         routes.openGoatBotRoute = { route in

@@ -14,15 +14,26 @@
 //! PKCE verifier is ever logged, put in an error, a `Debug` output or a wire shape.
 
 pub mod challenge;
+mod connect_gate;
+mod credential;
+mod declarative;
 pub mod discovery;
+mod entra;
 mod fetch;
 mod flow;
 pub mod gateway;
 mod gateway_tiers;
+mod gateway_transfer;
+mod host_call;
 mod inject;
+mod message_filter;
 pub mod net_guard;
 mod port;
+mod record_lock;
 mod records;
+mod refresh;
+mod refusal_text;
+mod server_requests;
 #[cfg(test)]
 mod tests;
 mod tools_list;
@@ -38,13 +49,17 @@ use goat2_host_kit::settings::SettingsStore;
 use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
 
 pub use challenge::{
-    McpOAuthChallenge, McpOAuthReauthAction, MetadataUrlRejection, parse_bearer_challenge,
-    parse_bearer_challenge_headers, validate_challenge_metadata_url,
+    CHALLENGE_TTL_MS, McpOAuthChallenge, McpOAuthReauthAction, MetadataUrlRejection,
+    parse_bearer_challenge, parse_bearer_challenge_headers, validate_challenge_metadata_url,
 };
 pub use gateway::{GATEWAY_SIGN_IN_ERROR, gateway_router};
+pub use gateway_transfer::TransferDenial;
 pub use goat2_host_secrets::mcp_oauth_sealed as sealed_store;
 pub use inject::{GatewaySession, gateway_url, resolve_session};
 pub use net_guard::NetGuard;
+pub use server_requests::{
+    ApprovalPrompt, Completion, FormPrompt, McpThreadPrompts, PromptAnswer, PromptReach, SignInNeed,
+};
 
 /// Whether a thread may use an external MCP server through the gateway now. The host implements
 /// it with the thread's capability ceiling and its bot's `tools.mcpServers` allowlist; it is asked
@@ -62,10 +77,42 @@ pub trait McpOAuthScope: Send + Sync {
         None
     }
 
+    /// Where `thread_id` stands now: its log's last line, its engine session and its run.
+    fn access_point(
+        &self,
+        _thread_id: &str,
+    ) -> goat2_host_ports::connectors::google_ledger::AccessPoint {
+        Default::default()
+    }
+
     /// The id of the bot that owns `thread_id`, if any (per-bot read-only allows, lane W2-B12).
     fn bot_id(&self, _thread_id: &str) -> Option<String> {
         None
     }
+
+    /// Whether data of these Google Workspace connectors may go to the model `thread_id` runs on.
+    /// With `record` the thread is durably marked as holding it. A host that does not answer
+    /// refuses.
+    fn workspace_transfer(
+        &self,
+        _thread_id: &str,
+        _connectors: &std::collections::BTreeSet<String>,
+        _record: bool,
+    ) -> Result<(), TransferDenial> {
+        Err(TransferDenial::unavailable())
+    }
+
+    /// Why an app with data of these Google Workspace connectors may not be connected now. A host
+    /// that does not answer refuses.
+    fn connect_refusal(
+        &self,
+        _connectors: &std::collections::BTreeSet<String>,
+    ) -> Option<goat2_host_ports::core::google_ai_transfer::TransferRefusal> {
+        Some(goat2_host_ports::core::google_ai_transfer::TransferRefusal::Unavailable)
+    }
+
+    /// Stored consent became stricter, so a running turn may no longer be allowed.
+    fn transfer_consent_withdrawn(&self) {}
 }
 
 /// Current time in Unix milliseconds.
@@ -95,9 +142,13 @@ pub struct McpOAuthBroker {
     /// How the last sign-in of a storage key ended when it did not finish. Cleared when a new one
     /// starts, one succeeds, or the person signs out. Memory only.
     sign_in_failures: Mutex<HashMap<String, McpOAuthErrorCode>>,
-    refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    record_locks: record_lock::RecordLocks,
+    /// One per declarative connector ([McpOAuthBroker::hold_connector_changes]).
+    change_locks: Mutex<HashMap<String, declarative::ChangeLocks>>,
     grants: Mutex<gateway::GatewayGrants>,
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
+    /// The host's cards on a thread ([McpThreadPrompts]). Until they are set, every request of a server is refused.
+    thread_prompts: std::sync::OnceLock<Arc<dyn McpThreadPrompts>>,
     /// Optional Layer-3 connector service for gateway scope, D5 policy, and replay-safety checks.
     connectors: RwLock<Option<Arc<goat2_host_ports::connectors::ConnectorService>>>,
     /// Set to `true` when host startup failed to open `ConnectorService`; triggers fail-closed omission.
@@ -111,9 +162,26 @@ pub struct McpOAuthBroker {
     changes: tokio::sync::watch::Sender<u64>,
     /// Bounded active mid-tool OAuth challenges keyed by `oauth_storage_key(server, account_id)`.
     pending_challenges: Mutex<challenge::PendingChallengeStore>,
+    /// This broker, once it is served: a refresh then runs on after the call that needed it is gone.
+    shared: std::sync::OnceLock<std::sync::Weak<Self>>,
+    /// Set when a reconcile could not lock a record, so it runs again soon.
+    reconcile_again: std::sync::atomic::AtomicBool,
     /// Wakes [McpOAuthBroker::spawn_record_reconcile] whenever a pending revocation is queued so
     /// timed retries run even without a settings change (#5822).
     revoke_wake: Arc<tokio::sync::Notify>,
+    /// Pending revocations whose newest state could not be written, by id: what the file still says
+    /// about them (due now, tokens not revoked) must not start another request at once.
+    unsaved_revocations: Mutex<HashMap<String, UnsavedRevocation>>,
+}
+
+/// See [McpOAuthBroker::unsaved_revocations].
+#[derive(Debug, Clone, Copy)]
+struct UnsavedRevocation {
+    /// Not before this (Unix ms).
+    until_ms: i64,
+    attempts: u32,
+    /// Nothing is left to revoke; only its file could not be removed.
+    done: bool,
 }
 
 impl std::fmt::Debug for McpOAuthBroker {
@@ -133,16 +201,21 @@ impl McpOAuthBroker {
             pending: Mutex::new(Vec::new()),
             sign_in_epochs: Mutex::new(HashMap::new()),
             sign_in_failures: Mutex::new(HashMap::new()),
-            refresh_locks: Mutex::new(HashMap::new()),
+            record_locks: record_lock::RecordLocks::default(),
+            change_locks: Mutex::new(HashMap::new()),
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
+            thread_prompts: std::sync::OnceLock::new(),
             connectors: RwLock::new(None),
             connectors_init_failed: std::sync::atomic::AtomicBool::new(false),
             mobile_return_schemes: Mutex::new(HashMap::new()),
             live_redaction_guards: Mutex::new(HashMap::new()),
             changes: tokio::sync::watch::channel(0).0,
             pending_challenges: Mutex::new(challenge::PendingChallengeStore::default()),
+            shared: std::sync::OnceLock::new(),
+            reconcile_again: std::sync::atomic::AtomicBool::new(false),
             revoke_wake: Arc::new(tokio::sync::Notify::new()),
+            unsaved_revocations: Mutex::new(HashMap::new()),
         }
     }
 
@@ -203,6 +276,9 @@ impl McpOAuthBroker {
 
     /// Returns `true` when `(server, account_id)` has no valid connection or is marked `needs_sign_in`.
     pub fn needs_sign_in(&self, server: &str, account_id: Option<&str>) -> bool {
+        if self.uses_static_header(server) {
+            return false;
+        }
         let settings = self.settings.get();
         let Some(url) = Self::http_url(&settings, server) else {
             return false;
@@ -221,6 +297,14 @@ impl McpOAuthBroker {
             .is_some_and(|s| s.allows(thread_id, server))
     }
 
+    /// The bindings of `thread_id`'s bot, or None when it may not use `server`. The permission is read after the
+    /// bindings: a bot deleted in between has no bindings, which alone would look like no limits.
+    pub(crate) fn limits_for(&self, thread_id: &str, server: &str) -> Option<SessionLimits> {
+        let bindings = self.bot_bindings_for(thread_id);
+        self.scope_allows(thread_id, server)
+            .then_some(SessionLimits { bindings })
+    }
+
     pub(crate) fn bot_bindings_for(
         &self,
         thread_id: &str,
@@ -230,6 +314,109 @@ impl McpOAuthBroker {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .and_then(|s| s.bot_bindings(thread_id))
+    }
+
+    pub(crate) fn workspace_transfer(
+        &self,
+        thread_id: &str,
+        connectors: &std::collections::BTreeSet<String>,
+        record: bool,
+    ) -> Result<(), TransferDenial> {
+        self.scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(TransferDenial::unavailable)?
+            .workspace_transfer(thread_id, connectors, record)
+    }
+
+    /// Record durably that `thread_id` is about to receive data from `server`, when that is a
+    /// Google Workspace connector. The caller must not send the request when this fails: a
+    /// disconnect could then not find what came back.
+    pub(crate) fn record_google_access(&self, server: &str, thread_id: &str) -> Result<(), String> {
+        let Some(svc) = self.connectors_service() else {
+            return Ok(());
+        };
+        let preset = svc.registry.get(server).and_then(|r| r.catalog_preset_id);
+        if svc.google_purges.blocks_sign_in(server, preset.as_deref()) {
+            return Err("this connector is being disconnected".to_owned());
+        }
+        let point = self
+            .scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|s| s.access_point(thread_id))
+            .unwrap_or_default();
+        svc.google_access.record(
+            preset.as_deref().unwrap_or(server),
+            &goat2_contracts::ThreadId::from(thread_id),
+            point,
+            &goat2_host_kit::util::now_rfc3339(),
+        )
+    }
+
+    /// An ordinary sign-out or removal of `server` deletes nothing. Record that its data stays, when it is a
+    /// Google Workspace connector that is installed or that a thread called. It is written before the
+    /// sign-out and stays when that fails half-way: only a confirmed disconnect clears it.
+    pub fn note_unpurged(&self, server: &str) -> Result<(), String> {
+        let Some(svc) = self.connectors_service() else {
+            return if self.connectors_init_failed()
+                && goat2_contracts::google_workspace_connector(server).is_some()
+            {
+                Err("the connector service is not available".to_owned())
+            } else {
+                Ok(())
+            };
+        };
+        let record = svc.registry.get(server);
+        let preset = record.as_ref().and_then(|r| r.catalog_preset_id.as_deref());
+        let Some(id) = goat2_contracts::google_workspace_connector(preset.unwrap_or(server)) else {
+            return Ok(());
+        };
+        if record.is_none() && svc.google_access.threads(id).is_empty() {
+            return Ok(());
+        }
+        svc.google_purges
+            .note_unpurged(id, &goat2_host_kit::util::now_rfc3339())
+    }
+
+    /// Whether `url` is a Google Workspace connector's server that `server` reaches under another name.
+    /// Its rows would not be recognised, so what they return would be stored and a disconnect would
+    /// not find it.
+    pub(crate) fn renamed_google_server(server: &str, url: &str) -> Option<&'static str> {
+        goat2_contracts::google_connector_of_url(url).filter(|id| *id != server)
+    }
+
+    /// Whether a confirmed disconnect of `server` has not finished: signing in again now would add
+    /// data to what it is removing.
+    pub(crate) fn disconnect_unfinished(&self, server: &str) -> bool {
+        self.connectors_service().is_some_and(|svc| {
+            let preset = svc.registry.get(server).and_then(|r| r.catalog_preset_id);
+            svc.google_purges.blocks_sign_in(server, preset.as_deref())
+        })
+    }
+
+    /// Whether Google refused to renew this connector's sign-in. Its answer (`invalid_grant`) does not
+    /// say whether the person revoked access or the sign-in ran out, so nothing is deleted: the person
+    /// signs in again, or disconnects and deletes the data. An access token that merely ran out does
+    /// not count.
+    pub fn needs_reauth_or_disconnect(&self, server: &str) -> bool {
+        let preset = self
+            .connectors_service()
+            .and_then(|svc| svc.registry.get(server))
+            .and_then(|r| r.catalog_preset_id);
+        if goat2_contracts::google_workspace_connector(preset.as_deref().unwrap_or(server))
+            .is_none()
+        {
+            return false;
+        }
+        let prefix = format!("{server}#account-");
+        let keys = self.store.indexed_servers().unwrap_or_default();
+        keys.iter()
+            .filter(|key| *key == server || key.starts_with(&prefix))
+            .filter_map(|key| self.store.load(key).ok().flatten())
+            .any(|rec| rec.needs_sign_in && rec.spent_refresh)
     }
 
     pub(crate) fn bot_id_for(&self, thread_id: &str) -> Option<String> {
@@ -339,6 +526,15 @@ impl McpOAuthBroker {
             .remove_server_all(server);
     }
 
+    /// Whether server is on, is reached over HTTP and has no Authorization header of its own.
+    pub fn takes_sign_in(&self, server: &str) -> bool {
+        !self.uses_static_header(server)
+            && matches!(
+                self.settings.get().mcp_servers.get(server),
+                Some(McpServerConfig::Http { enabled: true, .. })
+            )
+    }
+
     /// The configured URL of HTTP server `name`.
     pub(crate) fn http_url(settings: &HostSettings, name: &str) -> Option<String> {
         match settings.mcp_servers.get(name)? {
@@ -364,6 +560,9 @@ impl McpOAuthBroker {
         let Some(url) = Self::http_url(settings, name) else {
             return signed_out(Some(McpOAuthErrorCode::NotHttpServer));
         };
+        if self.uses_static_header(name) {
+            return signed_out(None);
+        }
         let pending = self.pending_for(name);
         let mut conn = match self.store.load(name) {
             Ok(Some(rec)) if rec.resource_for(&url) => rec.connection(),
@@ -394,8 +593,17 @@ impl McpOAuthBroker {
                 .filter(|(_, c)| matches!(c, McpServerConfig::Http { .. }))
                 .map(|(name, _)| self.connection(&settings, name))
                 .collect(),
+            google_data_pending_purge: self
+                .connectors_service()
+                .map(|svc| svc.google_purges.unpurged())
+                .unwrap_or_default(),
         }
     }
+}
+
+/// What limits a session on external servers: its bot's bindings, None for a thread without a bot.
+pub(crate) struct SessionLimits {
+    pub(crate) bindings: Option<goat2_contracts::BotConnectorBindings>,
 }
 
 /// Helper on stored records: a record is used only for the URL it was issued for.

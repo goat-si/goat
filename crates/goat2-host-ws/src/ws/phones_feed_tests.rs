@@ -23,7 +23,7 @@ async fn a_waiting_pairing_is_shown_on_subscribe_and_pairings_follow_live() {
         .start_pairing(INVITE, KEY_A, "123456".into(), "Pixel".into(), "android".into(), None)
         .unwrap();
     let (raw, mut rx) = mpsc::unbounded_channel();
-    let feed = tokio::spawn(phones_feed(phones.clone(), Tx::new(raw, 1 << 20), "p".into()));
+    let feed = tokio::spawn(phones_feed(phones.clone(), Tx::new(raw, 1 << 20), "p".into(), true));
 
     let list = next(&mut rx).await;
     assert_eq!((list["type"].as_str(), list["phones"].clone()), (Some("phones"), json!([])));
@@ -65,7 +65,7 @@ async fn a_cancelled_live_invite_is_sent_as_phone_invite_ended() {
     let phones = Arc::new(crate::phones::Phones::in_memory());
     phones.live_invite_for_test(INVITE);
     let (raw, mut rx) = mpsc::unbounded_channel();
-    let feed = tokio::spawn(phones_feed(phones.clone(), Tx::new(raw, 1 << 20), "p".into()));
+    let feed = tokio::spawn(phones_feed(phones.clone(), Tx::new(raw, 1 << 20), "p".into(), true));
     assert_eq!(next(&mut rx).await["type"], "phones");
 
     phones.cancel_invite(INVITE).await.unwrap();
@@ -84,7 +84,7 @@ async fn a_cancelled_live_invite_is_sent_as_phone_invite_ended() {
 async fn a_lagged_feed_sends_every_kept_invite_end_again() {
     let phones = Arc::new(crate::phones::Phones::in_memory());
     let (raw, mut rx) = mpsc::unbounded_channel();
-    let feed = tokio::spawn(phones_feed(phones.clone(), Tx::new(raw, 1 << 20), "p".into()));
+    let feed = tokio::spawn(phones_feed(phones.clone(), Tx::new(raw, 1 << 20), "p".into(), true));
     assert_eq!(next(&mut rx).await["type"], "phones");
 
     // no await in this loop: on the current-thread test runtime the feed runs only after it, and has fallen behind
@@ -108,4 +108,51 @@ async fn a_lagged_feed_sends_every_kept_invite_end_again() {
     assert_eq!(ended.into_iter().collect::<Vec<_>>(), invites);
     feed.abort();
 }
+/// The digits of a machine check reach the window of this computer. A browser with the UI token gets the same feed without
+/// them, and does not count as an open window.
+#[tokio::test]
+async fn only_the_local_window_is_shown_the_digits_of_a_machine_check() {
+    use goat2_host_mesh::machine_check::{MachineCheckError, MachineChecks};
+    use goat2_pen_proto::{identity::PenIdentity, machine_check::MachineKeys};
+    let phones = Arc::new(crate::phones::Phones::in_memory());
+    phones.serve_machine_checks(MachineChecks::new(Box::new(|| {
+        let id = PenIdentity::from_seeds([1; 32], [2; 32]).ok()?;
+        Some(MachineKeys { sign_pub: *id.sign_pub(), noise_pub: *id.noise_pub() })
+    })));
+    let feed = |local_window: bool| {
+        let (raw, rx) = mpsc::unbounded_channel();
+        (tokio::spawn(phones_feed(phones.clone(), Tx::new(raw, 1 << 20), "p".into(), local_window)), rx)
+    };
+    let checks = phones.machine_checks().unwrap();
 
+    let (browser, mut browser_rx) = feed(false);
+    assert_eq!(next(&mut browser_rx).await["type"], "phones");
+    assert_eq!(checks.start(KEY_A, "Pixel", 0), Err(MachineCheckError::NoWindow));
+
+    let (window, mut window_rx) = feed(true);
+    assert_eq!(next(&mut window_rx).await["type"], "phones");
+    let goat2_contracts::MachineCheckReply::Opened { run_id, .. } = checks.start(KEY_A, "Pixel", 0).unwrap() else {
+        panic!("not opened")
+    };
+    checks.reveal(KEY_A, &run_id, KEY_B).unwrap();
+    let shown = next(&mut window_rx).await;
+    assert_eq!((shown["type"].as_str(), shown["runId"].as_str()), (Some("machine_check_code"), Some(run_id.as_str())));
+    assert_eq!((shown["phoneName"].as_str(), shown["code"].as_str().map(str::len)), (Some("Pixel"), Some(6)));
+
+    // A window that opens now shows the same digits.
+    let (late, mut late_rx) = feed(true);
+    assert_eq!(next(&mut late_rx).await["type"], "phones");
+    assert_eq!(next(&mut late_rx).await["code"], shown["code"]);
+
+    checks.end(None, &run_id).unwrap();
+    for rx in [&mut window_rx, &mut late_rx] {
+        assert_eq!(next(rx).await, json!({ "type": "machine_check_ended", "subId": "p", "runId": run_id }));
+    }
+    // Something the browser does get, so its silence before it is proven.
+    phones.live_invite_for_test(INVITE);
+    phones.cancel_invite(INVITE).await.unwrap();
+    assert_eq!(next(&mut browser_rx).await["type"], "phone_invite_ended");
+    for feed in [browser, window, late] {
+        feed.abort();
+    }
+}

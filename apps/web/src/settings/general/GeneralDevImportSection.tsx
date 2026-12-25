@@ -1,6 +1,6 @@
 // Settings › General: re-runnable Dev-to-Nightly/Release settings import section (N10).
 import { useState } from "react";
-import { V1SettingsButton, V1SettingsRow, V1SettingsSection } from "../../surfaces.ts";
+import { V1SettingsButton, V1SettingsRow, V1SettingsSection } from "../../surfaces.settings.ts";
 import { useClient } from "../../host/HostProvider.tsx";
 import {
   formatDevImportSummary,
@@ -9,6 +9,7 @@ import {
 } from "../../host/devImport.ts";
 import type { DevImportReport } from "../../host/wire.ts";
 import { useWebT } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 
 export function GeneralDevImportSection() {
   const client = useClient();
@@ -63,7 +64,7 @@ export function GeneralDevImportSection() {
         >
           {error ? (
             <p role="alert" className="mt-2.5 text-xs text-destructive-foreground">
-              {error}
+              <HostErrorText message={error} />
             </p>
           ) : null}
 

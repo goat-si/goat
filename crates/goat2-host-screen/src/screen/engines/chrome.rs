@@ -955,6 +955,7 @@ fn is_effecting_request(request: &ScreenTabRequest) -> bool {
             | ScreenTabRequest::VerifyState { .. }
             | ScreenTabRequest::WaitFor { .. }
             | ScreenTabRequest::WaitForFunction { .. }
+            | ScreenTabRequest::DomSettle { .. }
             | ScreenTabRequest::WaitForDownload { .. }
             | ScreenTabRequest::Network { .. }
             | ScreenTabRequest::WsFrames { .. }

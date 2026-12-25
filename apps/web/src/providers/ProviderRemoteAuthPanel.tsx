@@ -1,5 +1,6 @@
 // Remote & headless provider sign-in helpers and UI components (extracted from ProviderDetail.tsx to
 // stay well under the file-size ratchet while matching GOAT 2's Recessed Precision surface tokens).
+import "../i18n/groups/providers.ts";
 import { hasDesktopOpener, openInDesktopBrowser } from "../auth/signInTab.ts";
 import { getWebLocale, useWebT } from "../i18n/index.ts";
 import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
@@ -87,7 +88,7 @@ export function RemoteAuthStatusCard({
         flexDirection: "column",
         gap: 6,
         padding: "10px 12px",
-        borderRadius: 10,
+        borderRadius: "var(--radius-control)",
         backgroundColor: "var(--goat2-surface-recessed, rgba(128, 128, 128, 0.06))",
         boxShadow: "var(--goat2-border-strong, rgba(128, 128, 128, 0.22)) 0px 0px 0px 1px inset",
       }}
@@ -194,7 +195,7 @@ export function CredentialsForm({ fields, values, onChange }: {
               width: "100%",
               height: 28,
               paddingInline: 8,
-              borderRadius: 8,
+              borderRadius: "calc(var(--radius-control) - 2px)",
               boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
               ...text(13),
             }}

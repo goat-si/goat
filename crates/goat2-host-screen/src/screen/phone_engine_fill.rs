@@ -77,6 +77,8 @@ impl Goat2PhoneEngine {
                     let reply_slot = &reply;
                     let secret_ref = &secret_ref;
                     async move {
+                        // An app can write what it is given into its log.
+                        self.filled_secrets.remember(value.expose());
                         let Ok(value) = typeable_secret(value.expose()) else {
                             *reply_slot.lock().unwrap_or_else(|p| p.into_inner()) =
                                 Some(Err(refusal("invalid_argument")));
@@ -159,6 +161,11 @@ impl Goat2PhoneEngine {
         self.check_explicit_privacy_curtain(&binding.device_id)?;
         let raw_handle = parse_secret_handle_arg(args)?;
         let secret_ref = crate::secrets::SecretRef::new(raw_handle.clone());
+        // The user name of a login goes into an ordinary field, and the companion bridge types vault
+        // values into password fields only.
+        if goat2_phone::is_companion_id(&binding.device_id) {
+            return Err(refusal("secret_fill_unsupported"));
+        }
         if !secret_ref.is_well_formed() {
             return Err(invalid_arg(
                 "fillLogin takes the secretRef returned by a login secret request.",
@@ -209,6 +216,8 @@ impl Goat2PhoneEngine {
                     let username_ref_id = username_ref_id.clone();
                     let password_ref_id = password_ref_id.clone();
                     async move {
+                        self.filled_secrets
+                            .remember(login_secret.password.as_str());
                         let Ok(user_val) = typeable_secret(login_secret.username.as_str()) else {
                             *reply_slot.lock().unwrap_or_else(|p| p.into_inner()) =
                                 Some(Err(refusal("invalid_argument")));

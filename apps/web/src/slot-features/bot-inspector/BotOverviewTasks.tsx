@@ -10,8 +10,8 @@ import { botTaskBucket, sortBotTasks, type BotTaskBucket } from "../../host/card
 import { threadKey } from "../../host/threadIdentity.ts";
 import type { BotWorkRow } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
-import { useWebT } from "../../i18n/index.ts";
-import { duration, shortTime } from "../../lib/format.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { localDuration, shortTime } from "../../lib/format.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
 import * as P from "../../paper/parts.tsx";
 import { ChevronRightIcon, ComputerChromeIcon } from "../../bot-home/BotChromeChips.tsx";
@@ -42,7 +42,7 @@ const SKELETON_ROWS = 3;
 /** Known structure, unknown content: rows shaped like task rows, static (no shimmer to stop under reduced motion). */
 function TasksSkeleton({ label }: { readonly label: string }) {
   const bar = (width: string, height: number) => (
-    <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, display: "block", height, width }} />
+    <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: "max(0px, calc(var(--radius-mark) - 2px))", display: "block", height, width }} />
   );
   return (
     <div className="bh-group-card" data-tasks-loading="" role="status" aria-label={label} aria-busy="true">
@@ -80,8 +80,8 @@ function TaskStatusGlyph({ bucket, still }: { readonly bucket: BotTaskBucket; re
         style={{ alignItems: "center", display: "inline-flex", flexShrink: 0, height: 14, justifyContent: "center", width: 14 }}
       >
         <svg width="14" height="14" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
-          <circle cx="8" cy="8" r="6" fill="none" stroke="var(--goat2-accent-blue, #0169CC)" strokeWidth="1.75" style={{ opacity: 0.3 }} />
-          <circle cx="8" cy="8" r="3.5" fill="var(--goat2-accent-blue, #0169CC)" />
+          <circle cx="8" cy="8" r="6" fill="none" stroke="var(--signal-needs)" strokeWidth="1.75" style={{ opacity: 0.3 }} />
+          <circle cx="8" cy="8" r="3.5" fill="var(--signal-needs)" />
         </svg>
       </span>
     );
@@ -127,12 +127,15 @@ export function BotOverviewTasks({
   onTaskMenu,
   handoffs, client, botThreadId,
   recoveryEnabled = false,
+  allDone = false,
 }: {
   readonly handoffs?: ReadonlyMap<string, string>;
   readonly client?: HostClient;
   readonly botThreadId?: string | null;
   /** True when this host keeps a deleted thread for 7 days, so a local task can also be removed for good. */
   readonly recoveryEnabled?: boolean | undefined;
+  /** Lists every finished task (the person filtered to Done) instead of the first two and a "show more". */
+  readonly allDone?: boolean | undefined;
   readonly tasks: ReadonlyArray<ThreadCard>;
   /** The bot's work ledger rows (goat2_p7_host_events S5), only when the host keeps the ledger (host_status.botWorkLedger):
    * they name states a card cannot (queued, no progress, waiting for a usage reset) and the deliverables done. */
@@ -151,6 +154,7 @@ export function BotOverviewTasks({
   readonly onTaskMenu?: TaskRowMenu | undefined;
 }) {
   const webT = useWebT();
+  const locale = useWebLocale();
   const copy = useBotHomeCopy();
   const titleId = useId();
   const [showAllDone, setShowAllDone] = useState(false);
@@ -187,8 +191,8 @@ export function BotOverviewTasks({
     return visibleInterval(() => setElapsedTickMs((prev) => prev + 1000), 1000, { onShow: () => undefined });
   }, [hasRunning, baseNowMs]);
 
-  const hiddenDoneCount = Math.max(0, doneRows.length - BOT_TASKS_DONE_LIMIT);
-  const visibleDone = showAllDone ? doneRows : doneRows.slice(0, BOT_TASKS_DONE_LIMIT);
+  const hiddenDoneCount = allDone ? 0 : Math.max(0, doneRows.length - BOT_TASKS_DONE_LIMIT);
+  const visibleDone = allDone || showAllDone ? doneRows : doneRows.slice(0, BOT_TASKS_DONE_LIMIT);
   const visibleRows: Array<{ card: ThreadCard; bucket: BotTaskBucket }> = [
     ...activeRows,
     ...visibleDone.map((card) => ({ card, bucket: "done" as const })),
@@ -215,7 +219,7 @@ export function BotOverviewTasks({
       case "queued":
         return webT("botHome.work.queued");
       case "no_progress":
-        return webT("botHome.work.noProgress", { duration: duration(row.since, nowIso) });
+        return webT("botHome.work.noProgress", { duration: localDuration(row.since, nowIso, webT) });
       case "waiting_reset":
         return row.resumeAt
           ? webT("botHome.work.waitingResetUntil", { time: shortTime(row.resumeAt, now).toLowerCase() })
@@ -244,7 +248,7 @@ export function BotOverviewTasks({
   const baseMeta = (card: ThreadCard, bucket: BotTaskBucket): string => {
     const label = statusLabel(bucket);
     if (bucket === "running") {
-      return card.activeRunStartedAt ? `${label} · ${duration(card.activeRunStartedAt, nowIso)}` : label;
+      return card.activeRunStartedAt ? `${label} · ${localDuration(card.activeRunStartedAt, nowIso, webT)}` : label;
     }
     if (bucket === "done") {
       const when = childTimes?.get(card.id) ?? shortTime(card.updatedAt, now).toLowerCase();
@@ -314,7 +318,7 @@ export function BotOverviewTasks({
             const label = [still ?? rowLabel(card, bucket), deliverablesText(card)].filter(Boolean).join(" · ");
             const metaColor =
               bucket === "needs_you"
-                ? "var(--goat2-accent-blue, #0169CC)"
+                ? "var(--signal-needs)"
                 : bucket === "failed"
                   ? "var(--goat2-danger, #D83A3A)"
                   : "var(--goat2-muted, #5D5D5D)";
@@ -326,7 +330,7 @@ export function BotOverviewTasks({
                   className="bh-group-row"
                   data-task={key}
                   data-task-status={bucket}
-                  aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests)].filter(Boolean).join(", ")}
+                  aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests, locale)].filter(Boolean).join(", ")}
                   onClick={() => onOpenTask(key)}
                   onContextMenu={onTaskMenu ? (e) => { e.preventDefault(); onTaskMenu(key, bucket === "running" || Boolean(card.activeRunId), { x: e.clientX, y: e.clientY }); } : undefined}
                   onKeyDown={onTaskMenu ? (e) => {
@@ -375,14 +379,12 @@ export function BotOverviewTasks({
                       {peerName ? (
                         <HintTooltip label={peerName}>
                         <span
-                            className="bh-chip"
-                            data-tone="compact"
-                            data-chrome-chip="machine"
+                            className="bh-fact"
                             data-task-peer=""
                             style={{ maxWidth: 124 }}
                           >
                             <ComputerChromeIcon size={12} />
-                            <span className="bh-chip-text">{peerName}</span>
+                            <span className="bh-fact-text">{peerName}</span>
                           </span>
                       </HintTooltip>
                       ) : null}

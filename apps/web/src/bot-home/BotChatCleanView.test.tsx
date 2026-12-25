@@ -5,7 +5,8 @@
 import { act, createElement } from "react";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
+import { DOCK_PANELS } from "../dock/deferredDockPanels.tsx";
 import { writeFoldLongBotAnswers } from "../ui-state/botAnswerFold.ts";
 
 // jsdom has no layout, so the virtualized list draws every row (as BotChatPolish.test.tsx does).
@@ -38,6 +39,9 @@ import { ThreadColumn } from "../threads/ThreadMode.tsx";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
 import { botRow, connectedClient, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId, type BotChatTestTransport } from "./botChatTestHarness.tsx";
+
+// Loaded ahead, as the idle page does (markdownPrewarm.ts).
+beforeAll(async () => { await Promise.all(DOCK_PANELS.map((part) => part.preload())); });
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -267,10 +271,9 @@ describe("web bot chat Show more / Show less (owner 2026-12-06 polish)", () => {
     expect(rule(".bot-fold-chevron")).toContain("transition: transform 120ms ease-out");
     expect(rule('.bot-fold-toggle[aria-expanded="true"] .bot-fold-chevron')).toContain("rotate(180deg)");
     expect(css).toMatch(/prefers-reduced-motion: reduce\) \{[^}]*\.bot-fold-chevron/s);
-    // The fade is the bubble's own surface token (both themes), with a solid strip under the toggle.
-    const surface = /background: (var\(--[\w-]+\));/.exec(rule('[data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]'))?.[1];
-    expect(surface).toBe("var(--goat2-bot-bubble-bot)");
-    expect(rule('[data-thread-find-text][data-bot-folded="true"]::after')).toContain("inset 0 -34px 0 0 " + surface);
+    // The answer has no surface of its own, so the fade is the canvas token (both themes), solid under the toggle.
+    expect(rule('[data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text]')).not.toMatch(/background|border:|border-radius|padding/);
+    expect(rule('[data-thread-find-text][data-bot-folded="true"]::after')).toContain("inset 0 -34px 0 0 var(--surface-well)");
   });
 });
 

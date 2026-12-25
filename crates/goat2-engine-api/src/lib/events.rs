@@ -167,6 +167,8 @@ pub enum EngineEvent {
     /// forwarding host (P3-R builds it; lane B emits this from Codex `item/started`; until then the host
     /// drops it): show it live as `HostFrame::ItemStarted` until [EngineEvent::ItemCompleted] with the same
     /// item id supersedes it. Output streams as [EngineEvent::ContentDelta] (`command_output`).
+    /// An `assistant_message` comes here only when the engine already knows that it is commentary or
+    /// a partial answer (Codex): it shows no row, and a bot thread leaves its live text out.
     ItemStarted {
         turn_id: String,
         item: Box<TurnItem>,
@@ -399,6 +401,11 @@ pub enum EngineError {
         reason: RefusalReason,
         message: String,
     },
+    /// The answer could not satisfy the required output schema
+    /// ([crate::SCHEMA_ENFORCEMENT_FAILED]). The driver already used its retries
+    /// ([crate::retry_schema_failures]), so callers do not add their own. Fixed, value-free text.
+    #[error("the answer did not match its schema: {message}")]
+    SchemaEnforcement { message: String },
 }
 
 /// Why a provider refused a request for good ([EngineError::Refused]).

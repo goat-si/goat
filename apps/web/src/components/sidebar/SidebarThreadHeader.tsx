@@ -94,8 +94,8 @@ export function SidebarThreadHeader({
             value={searchQuery}
             onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
             onKeyDown={onSearchKeyDown}
-            placeholder="Search"
-            aria-label="Search threads"
+            placeholder={t("sidebar.search.placeholder")}
+            aria-label={t("sidebar.search.inputAria")}
             role="combobox"
             aria-autocomplete="list"
             aria-expanded={resultsVisible}
@@ -113,7 +113,7 @@ export function SidebarThreadHeader({
               size="icon-micro"
               variant="ghost-muted"
               className="shrink-0"
-              aria-label="Clear thread search"
+              aria-label={t("sidebar.search.clearAria")}
               onClick={() => {
                 onClearSearch();
                 searchInputRef.current?.focus();
@@ -163,7 +163,7 @@ export function SidebarThreadHeader({
               <span className="flex flex-col gap-0.5">
                 <span>{newThreadLabel}</span>
                 <span className="text-muted-foreground">
-                  New thread in current project: Shift+click
+                  {t("sidebar.newChatInProjectHint")}
                   {newThreadInProjectShortcutLabel ? ` (${newThreadInProjectShortcutLabel})` : ""}
                 </span>
               </span>

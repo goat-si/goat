@@ -2,13 +2,17 @@
 // Mounts ToastProvider + AnchoredToastProvider + ConfirmDialogHost once inside a sibling [data-v1] boundary so v1 CSS
 // never leaks onto Paper surfaces, while wrapping children in a non-DOM context provider so sub-screens see
 // useHasAppRootToastProvider() === true on render 1 with zero fallback-provider remount flicker.
-import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
-import { AnchoredToastProvider, ToastProvider, toastManager } from "./components/ui/toast";
+import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
+import { toastManager } from "./components/ui/toast";
+import { AppAnchoredToastProvider, AppToastProvider } from "./popup/AppToasts.tsx";
 import { registerSettingsScopeToast } from "./settings/settingsScopeToast.ts";
 import { V1Boundary } from "./V1Boundary";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
-import { deferredDialog } from "./deferredDialog.ts";
+import { CloudDialogHost } from "./cloud-agents/CloudSlots.tsx";
+import { deferredDialog, deferredOverlay } from "./deferredDialog.ts";
 import { closeHistorySearch, useHistorySearchTarget, type HistoryTarget } from "./historySearch/historySearch.ts";
+import type { ThreadCleanup } from "./sidebar/threadCleanup.ts";
+import { showThreadCleanup, useOpenThreadCleanup } from "./sidebar/threadCleanupStore.ts";
 import { RenameThreadDialogHost } from "./RenameThreadDialog";
 import { ThemeCssRejectionNotice } from "./ThemeCssRejectionNotice";
 
@@ -21,6 +25,16 @@ const DeferredHistorySearchDialog = deferredDialog<{ readonly target: HistoryTar
 function LazyHistorySearchDialogHost() {
   const target = useHistorySearchTarget();
   return <DeferredHistorySearchDialog target={target} />;
+}
+
+const DeferredThreadCleanupDialog = deferredOverlay<{ readonly cleanup: ThreadCleanup }>(
+  () => import("./sidebar/ThreadCleanupDialog.tsx").then((m) => m.ThreadCleanupDialog),
+  () => showThreadCleanup(null),
+);
+
+function LazyThreadCleanupDialogHost() {
+  const cleanup = useOpenThreadCleanup();
+  return cleanup ? <DeferredThreadCleanupDialog cleanup={cleanup} /> : null;
 }
 
 registerSettingsScopeToast((type, title, description) => {
@@ -62,27 +76,32 @@ export function useHasAppRootToastProvider(): boolean {
   return fromContext || fromMount;
 }
 
+/** Counts the root overlay while its element is on the page. */
+function countRootToastProvider(overlay: HTMLDivElement | null) {
+  if (!overlay) return undefined;
+  mountedRootToastProviders += 1;
+  notifyRootOverlayListeners();
+  return () => {
+    mountedRootToastProviders = Math.max(0, mountedRootToastProviders - 1);
+    notifyRootOverlayListeners();
+  };
+}
+
 /** Mounts ToastProvider + AnchoredToastProvider + ConfirmDialogHost once for the whole app lifetime. */
 export function V1AppRootOverlay({ children }: { readonly children?: ReactNode }) {
-  useEffect(() => {
-    mountedRootToastProviders += 1;
-    notifyRootOverlayListeners();
-    return () => {
-      mountedRootToastProviders = Math.max(0, mountedRootToastProviders - 1);
-      notifyRootOverlayListeners();
-    };
-  }, []);
   return (
     <AppRootToastContext.Provider value={true}>
-      <V1Boundary data-app-overlays="" style={{ display: "contents" }}>
-        <ToastProvider>
-          <AnchoredToastProvider>
+      <V1Boundary ref={countRootToastProvider} data-app-overlays="" style={{ display: "contents" }}>
+        <AppToastProvider>
+          <AppAnchoredToastProvider>
             <ConfirmDialogHost />
             <RenameThreadDialogHost />
+            <CloudDialogHost />
             <LazyHistorySearchDialogHost />
+            <LazyThreadCleanupDialogHost />
             <ThemeCssRejectionNotice />
-          </AnchoredToastProvider>
-        </ToastProvider>
+          </AppAnchoredToastProvider>
+        </AppToastProvider>
       </V1Boundary>
       {children}
     </AppRootToastContext.Provider>
@@ -97,8 +116,8 @@ export function FallbackToastProviders({ children }: { readonly children: ReactN
   const hasRoot = useHasAppRootToastProvider();
   if (hasRoot) return <>{children}</>;
   return (
-    <ToastProvider>
-      <AnchoredToastProvider>{children}</AnchoredToastProvider>
-    </ToastProvider>
+    <AppToastProvider>
+      <AppAnchoredToastProvider>{children}</AppAnchoredToastProvider>
+    </AppToastProvider>
   );
 }

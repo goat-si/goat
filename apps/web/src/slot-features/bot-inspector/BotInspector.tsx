@@ -3,7 +3,9 @@
 // quiet bottom collapsible Suggested section (collapsed by default). Library lists the chat's files and mounts only
 // while its tab is open (D6). Settings renders inline Identity and Configuration cards wired to each bot flow.
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../../i18n/groups/botFace.ts";
 import "../../i18n/groups/bot.ts";
+import "../../i18n/groups/botChatTools.ts";
 import { lazy, Suspense, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import type { InspectorTab, TaskRowMenu } from "../../feature-sdk/slots.ts";
 import { useClient, useHostContext, useHostSelector, useThread } from "../../host/HostProvider.tsx";
@@ -11,7 +13,7 @@ import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { cardsSettled, workerThreads, type BotRowData } from "../../host/store.ts";
 import { threadKey } from "../../host/threadIdentity.ts";
 import { useLocalMachineName, useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
-import { duration } from "../../lib/format.ts";
+import { localDuration } from "../../lib/format.ts";
 import * as P from "../../paper/parts.tsx";
 import {
   ChannelChromeIcon,
@@ -23,10 +25,12 @@ import {
   SlackBadgeIcon,
   SlackLogo,
 } from "../../bot-home/BotChromeChips.tsx";
+import { DownloadIcon } from "../../components/solar";
 import { BotActivityBuckets } from "./BotActivityBuckets.tsx";
 import { CacheKeepWarmRow } from "./CacheKeepWarmRow.tsx";
-import { botActivityCounts, liveBotWorkRows, splitBotActivity } from "../../bot-home/botActivity.ts";
+import { botActivityCounts, filterBotActivity, liveBotWorkRows, type BotActivityBucket } from "../../bot-home/botActivity.ts";
 import { useWebT } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
 import { HostBotOverviewComputers } from "./BotOverviewComputers.tsx";
@@ -49,6 +53,7 @@ import { useBotSidebarCopy, type BotSidebarCopy } from "../../bot-home/sidebarCo
 import { taskListState } from "../../bot-home/taskListState.ts";
 import "../../bot-home/botHome.css";
 import { HintTooltip } from "../../HintTooltip.tsx";
+import { useStableCallback } from "../../hooks/useStableCallback.ts";
 
 const TAB_ORDER: readonly InspectorTab[] = ["activity", "library", "settings"];
 
@@ -62,6 +67,10 @@ export interface BotInspectorProps {
   /** A task row's context menu (#5893: Open, Archive, Delete), from the shell. */
   readonly onTaskMenu?: TaskRowMenu | undefined;
   readonly onEdit: () => void;
+  /** Edits the name of the chat on screen, in its tab; none for a bot whose host keeps no chat tabs. */
+  readonly onRenameChat?: (() => void) | null | undefined;
+  /** Exports the chat on screen as Markdown; same bots as onRenameChat. */
+  readonly onExportChat?: (() => void) | null | undefined;
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;
   readonly onOpenRoutines: () => void;
@@ -69,6 +78,8 @@ export interface BotInspectorProps {
   readonly onOpenMediaStudio?: (() => void) | undefined;
   readonly activeTab?: InspectorTab | undefined;
   readonly onTabChange?: ((tab: InspectorTab) => void) | undefined;
+  readonly activeBucket?: BotActivityBucket | null | undefined;
+  readonly onBucketChange?: ((bucket: BotActivityBucket | null) => void) | undefined;
   readonly focusWorkNonce?: number | undefined;
   /** "Open Work" for this bot, still waiting for its Tasks section to scroll into view (null when none is pending). The
    * panel can mount frames after the click (Workspace renders it in a deferred render), so the request waits here. */
@@ -142,6 +153,8 @@ export function BotInspector({
   onOpenTask,
   onTaskMenu,
   onEdit,
+  onRenameChat,
+  onExportChat,
   onOpenMemory,
   onOpenMachines,
   onOpenRoutines,
@@ -149,6 +162,8 @@ export function BotInspector({
   onOpenMediaStudio,
   activeTab,
   onTabChange,
+  activeBucket = null,
+  onBucketChange,
   focusWorkNonce = 0,
   focusWorkRequest = null,
   onFocusWorkHandled,
@@ -163,6 +178,7 @@ export function BotInspector({
     setUncontrolledTab(next);
     onTabChange?.(next);
   };
+  const [uncontrolledBucket, setUncontrolledBucket] = useState<BotActivityBucket | null>(null);
   const [suggestedOpen, setSuggestedOpen] = useState(false);
   const [faceEditorOpen, setFaceEditorOpen] = useState(false);
   const [faceSaving, setFaceSaving] = useState(false);
@@ -184,12 +200,6 @@ export function BotInspector({
   }
   const tasksRef = useRef<HTMLDivElement | null>(null);
   if (focusWorkRequest !== null && tab !== "activity") setTab("activity");
-  // oxlint-disable-next-line goat/react-effect-budget -- Scrolls the Tasks section into view once the panel that Open Work asked for has committed (it can mount frames after the click, in a deferred render).
-  useEffect(() => {
-    if (focusWorkRequest === null || tab !== "activity") return;
-    tasksRef.current?.scrollIntoView({ block: "nearest" });
-    onFocusWorkHandled?.();
-  }, [focusWorkRequest, tab, onFocusWorkHandled]);
   const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
     activity: null,
     library: null,
@@ -236,10 +246,32 @@ export function BotInspector({
       ? workerThreads(hostState, bot.threadId, localNodeId)
       : [];
   const childTimes = new Map<string, string>();
-  const activity = splitBotActivity(workers);
   const visibleWork = ledgerOn ? work : undefined;
   const counts = botActivityCounts(workers, visibleWork);
-  for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, duration(e.at, e.reported.at));
+  // A count that reached zero (its last task was answered) has nothing left to filter to: the full list is back at once,
+  // and the choice is dropped below, so a later task never brings the filter back on its own.
+  const chosenBucket = onBucketChange ? activeBucket : uncontrolledBucket;
+  const chosenCount = chosenBucket === null ? 0 : { needs_you: counts.needsYou, running: counts.running, slack: counts.slack, done: counts.done }[chosenBucket];
+  const bucket = chosenCount > 0 ? chosenBucket : null;
+  const spentBucket = chosenBucket !== null && bucket === null && listState === "ready";
+  const selectBucket = (next: BotActivityBucket | null) => {
+    setUncontrolledBucket(next);
+    onBucketChange?.(next);
+  };
+  const dropSpentBucket = useStableCallback(() => selectBucket(null));
+  const activity = filterBotActivity(workers, visibleWork, bucket);
+  // oxlint-disable-next-line goat/react-effect-budget -- Drops a spent filter, and scrolls the Tasks section into view once the panel that Open Work asked for has committed (it can mount frames after the click, in a deferred render).
+  useEffect(() => {
+    if (spentBucket) {
+      dropSpentBucket();
+      // The pressed count left with its focus: the keyboard goes on from the list it had filtered.
+      if (tab === "activity" && document.activeElement === document.body) tasksRef.current?.focus({ preventScroll: true });
+    }
+    if (focusWorkRequest === null || tab !== "activity") return;
+    tasksRef.current?.scrollIntoView({ block: "nearest" });
+    onFocusWorkHandled?.();
+  }, [spentBucket, dropSpentBucket, focusWorkRequest, tab, onFocusWorkHandled]);
+  for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, localDuration(e.at, e.reported.at, webT));
   const suggested = suggestions({ slack, channels, routineCount, hidden: hiddenSuggestions });
   const runSuggestion: Readonly<Record<SuggestionId, () => void>> = {
     "connect-slack": onOpenChannels,
@@ -308,7 +340,7 @@ export function BotInspector({
             }}
           >
             <span className="bh-inspector-hero-face">
-              <Face bot={bot} size={54} live />
+              <Face bot={bot} size={56} live />
             </span>
             <span className="bh-inspector-hero-edit-pill" aria-hidden="true">
               {webT("botFace.changeFace")}
@@ -344,20 +376,20 @@ export function BotInspector({
               />
               {faceSaveError ? (
                 <div role="alert" className="bh-face-picker-error">
-                  {faceSaveError}
+                  <HostErrorText message={faceSaveError} />
                 </div>
               ) : null}
             </div>
           ) : null}
         </header>
         <div className="bh-tabs-wrap">
-          <div role="tablist" aria-label={fillCopy(copy.tabsLabel, { name: bot.name })} className="bh-tabs">
+          <div role="tablist" aria-label={fillCopy(copy.tabsLabel, { name: bot.name })} className="goat2-segmented" data-size="lg">
             <button
               ref={(el) => { tabRefs.current.activity = el; }}
               type="button"
               role="tab"
               id={ids + "tab-activity"}
-              className="bh-tab"
+              className="bh-tab goat2-segment"
               aria-selected={tab === "activity"}
               aria-controls={ids + "panel-activity"}
               tabIndex={tab === "activity" ? 0 : -1}
@@ -381,7 +413,7 @@ export function BotInspector({
               type="button"
               role="tab"
               id={ids + "tab-library"}
-              className="bh-tab"
+              className="bh-tab goat2-segment"
               aria-selected={tab === "library"}
               aria-controls={ids + "panel-library"}
               tabIndex={tab === "library" ? 0 : -1}
@@ -397,7 +429,7 @@ export function BotInspector({
                 type="button"
                 role="tab"
                 id={ids + "tab-settings"}
-                className="bh-tab"
+                className="bh-tab goat2-segment"
                 data-icon-only="true"
                 aria-label={copy.tabSettings}
                 aria-selected={tab === "settings"}
@@ -422,15 +454,15 @@ export function BotInspector({
           <div role="tabpanel" id={ids + "panel-activity"} aria-labelledby={ids + "tab-activity"} data-inspector-panel="activity" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0 }}>
             <BotOverviewBody>
               <CacheKeepWarmRow status={bot.card?.cacheKeepWarm} />
-              <div data-inspector-section="buckets" style={{ display: "flex", flexDirection: "column" }}>
-                <BotActivityBuckets counts={counts} />
-              </div>
-              <div ref={tasksRef} data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
-                <BotOverviewTasks client={client} recoveryEnabled={recoveryEnabled} botThreadId={bot.threadId} handoffs={handoffs} key={bot.botId} tasks={activity.tasks} work={visibleWork} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} onTaskMenu={onTaskMenu} />
+              <BotActivityBuckets counts={counts} selected={bucket} onSelect={selectBucket} />
+              <div ref={tasksRef} tabIndex={-1} data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column", outline: "none" }}>
+                {bucket === null || activity.tasks.length > 0 || (activity.work?.length ?? 0) > 0 ? (
+                  <BotOverviewTasks client={client} recoveryEnabled={recoveryEnabled} botThreadId={bot.threadId} handoffs={handoffs} key={bot.botId} tasks={activity.tasks} work={activity.work} allDone={bucket === "done"} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} onTaskMenu={onTaskMenu} />
+                ) : null}
               </div>
               {activity.channels.length > 0 ? (
                 <div data-inspector-section="channels" style={{ display: "flex", flexDirection: "column" }}>
-                  <BotOverviewTasks key={bot.botId + ":slack"} tasks={activity.channels} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} heading={webT("botHome.activity.channelsTitle")} headingIcon={<SlackLogo size={12} />} />
+                  <BotOverviewTasks key={bot.botId + ":slack"} allDone={bucket === "done"} tasks={activity.channels} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} heading={webT("botHome.activity.channelsTitle")} headingIcon={<SlackLogo size={12} />} />
                 </div>
               ) : null}
               {!remoteMachine ? (
@@ -543,6 +575,19 @@ export function BotInspector({
                     <span className="bh-settings-row-label">{copy.settingsEditProfile}</span>
                     <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
                   </button>
+                  {/* A lone chat draws no tab to double-click, so its name is edited from here too. */}
+                  {onRenameChat ? (
+                    <button type="button" className="bh-group-row" data-divider="true" data-settings-row="rename-chat" onClick={onRenameChat}>
+                      <span className="bh-settings-icon"><EditChromeIcon size={14} /></span>
+                      <span className="bh-settings-row-label">{webT("app.botChatTabs.rename")}</span>
+                    </button>
+                  ) : null}
+                  {onExportChat ? (
+                    <button type="button" className="bh-group-row" data-divider="true" data-settings-row="export-chat" aria-haspopup="dialog" onClick={onExportChat}>
+                      <span className="bh-settings-icon"><DownloadIcon size={14} /></span>
+                      <span className="bh-settings-row-label">{webT("botChatTools.exportChat")}</span>
+                    </button>
+                  ) : null}
                 </div>
               </section>
               <section aria-labelledby={ids + "settings-config"} data-inspector-section="configuration" className="bh-inspector-section">

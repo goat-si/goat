@@ -1107,6 +1107,7 @@ async fn a_start_that_ends_before_its_turn_is_accepted_frees_the_critical_slot()
             req_id: "r".into(),
             client_request_id: "stop-first".into(),
             thread_id: first.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -1243,10 +1244,17 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         push: false,
         launch_pages: false,
         cross_machine_launch_pages: false,
+        descendant_pages: false,
         fleet_thread_pages: false,
+        archived_pages: false,
         remote_assets: false,
         remote_artifacts: false,
+        artifact_library: false,
+        remote_artifact_library: false,
+        artifact_shares: false,
+        artifact_ai: false,
         thread_groups: false,
+        external_jobs: false,
         codex_hooks: false,
         board_ws: false,
         board_ws_v2: false,
@@ -1267,6 +1275,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         workspace_files_thread_scope: false,
         remote_panels: false,
         remote_mark_read: false,
+        mark_read_many: false,
         remote_delete_archive: false,
         multi_folder_threads: false,
         remote_side_chat_fork: false,
@@ -1283,6 +1292,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_provider_setup: false,
         remote_provider_flows: false,
         secret_intake: false,
+        machine_check: false,
+        secret_providers: false,
         remote_storage: false,
         remote_skills_mcp: false,
         remote_mcp_edit: false,
@@ -1299,6 +1310,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         keybindings: false,
         appearance_sync: false,
         appearance_review: false,
+        theme_studio: false,
         storage_measure: false,
         storage_compact: false,
         keep_awake_while_agents_work: false,
@@ -1326,6 +1338,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         bot_channels: false,
         sidecars: false,
         remote_thread_context: false,
+        remote_vault: false,
         bot_stall_alerts: false,
         bot_stall_stop: false,
         bot_work_ledger: false,
@@ -1343,6 +1356,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         machine_identity: false,
         thread_find: false,
         multi_account_settings: false,
+        cloud_agents: false,
         conversation_branching: false,
         dev_import: None,
         pull_request_methods: Vec::new(),
@@ -1374,6 +1388,7 @@ async fn a_thread_stopped_while_held_by_pressure_no_longer_reads_as_waiting() {
             req_id: "r".into(),
             client_request_id: "stop-held".into(),
             thread_id: held.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -1475,6 +1490,7 @@ async fn a_stop_while_held_wakes_the_admission_feed_at_once() {
             req_id: "r".into(),
             client_request_id: "stop-held".into(),
             thread_id: held.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

@@ -1,5 +1,7 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { RAIL_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
+import { webT } from "../../i18n/index.ts";
+import { webRich } from "../../i18n/webRich.tsx";
 import { railSlotElement, railSlotEntries } from "../../ui-state/sidebarJump.ts";
 import { webThreadFollowPaletteItems } from "../../components/goatBot/goatBotThreadFollowMenu";
 import { browserClaimPaletteItem } from "../../components/preview/browserClaimPaletteItem";
@@ -7,6 +9,7 @@ import { stagePaletteItems } from "../stagePaletteItems";
 import { persistencePaletteItems } from "../persistencePaletteItems";
 import { diffPaletteItems } from "../diffPaletteItems";
 import { snapShotPaletteItems } from "../snapShotPaletteItems";
+import { topSectionPaletteItems } from "../topSectionPaletteItems";
 import { isCssHighlightSupported } from "../../privacy/privacyMaskController.ts";
 import { privacyMaskPaletteItem } from "../../privacy/privacyMaskPaletteItem.tsx";
 import { usePrivacyMaskEnabled } from "../../privacy/privacyMaskStore.ts";
@@ -62,7 +65,7 @@ import {
   type CommandPaletteSubmenuItem,
   ITEM_ICON_CLASS,
 } from "../../components/CommandPalette.logic";
-import { openLinkPullRequestDialog } from "../../components/pullRequest/LinkPullRequestDialog";
+import { openLinkPullRequestDialog } from "../../forge/deferredLinkPullRequestDialog.tsx";
 import { openGuestShareDialog } from "../../components/chat/guestShareDialogState";
 import { toastManager } from "../../components/ui/toast";
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
@@ -79,6 +82,7 @@ import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";
 import type { PaletteProjectRowsBag } from "./usePaletteProjectRows";
 import type { PaletteViewNavigationBag } from "./usePaletteViewNavigation";
+import "../../i18n/groups/palette.ts";
 
 /** The root command list (actions and submenus) in display order. */
 type PaletteActionItemsInput = Pick<
@@ -236,12 +240,13 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:toggle-sidebar-activity",
       searchTerms: ["sidebar", "activity", "projects", "view", "bell"],
-      title: activityActive ? "Turn off activity view" : "View activity",
+      title: activityActive ? tr("nav.turnOffActivityView") : tr("nav.viewActivity"),
       icon: <BellIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "sidebar.toggleActivity",
       run: toggleActivity,
     });
   }
+  actionItems.push(...topSectionPaletteItems());
   if (projects.length > 0) {
     const activeProjectTitle =
       projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
@@ -253,12 +258,10 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
         kind: "action",
         value: "action:new-thread",
         searchTerms: ["new thread", "chat", "create", "draft"],
-        title: (
-          <>
-            New thread in <span className="font-semibold">{activeProjectTitle}</span>
-          </>
-        ),
-        searchTitle: `New thread in ${activeProjectTitle}`,
+        title: webRich(tr("search.newThreadInProject"), {
+          project: <span className="font-semibold">{activeProjectTitle}</span>,
+        }),
+        searchTitle: tr("search.newThreadInProject", { project: activeProjectTitle }),
         icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
         shortcutCommand: "chat.newLocal",
         run: async () => {
@@ -276,10 +279,10 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "submenu",
       value: "action:new-thread-in",
       searchTerms: ["new thread", "project", "pick", "choose", "select"],
-      title: "New thread in...",
+      title: tr("palette.newThreadIn"),
       icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
       addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
-      groups: [{ value: "projects", label: "Projects", items: projectThreadItems }],
+      groups: [{ value: "projects", label: tr("search.palette.group.projects"), items: projectThreadItems }],
     });
   }
   if (scratchTargetEnvironmentId !== null) {
@@ -287,7 +290,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:new-thread-without-project",
       searchTerms: ["new thread", "no project", "without project", "none", "chat"],
-      title: "New thread without a project",
+      title: tr("palette.newThreadWithoutProject"),
       icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "chat.newWithoutProject",
       run: () => startScratchThread(scratchTargetEnvironmentId),
@@ -343,7 +346,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:copy-prompt-link",
       searchTerms: ["copy", "share", "prompt", "link"],
-      title: "Copy prompt link",
+      title: tr("palette.copyPromptLink"),
       icon: <LinkIcon className={ITEM_ICON_CLASS} />,
       run: () => copyPromptLink(plainPromptLink),
     });
@@ -354,7 +357,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
           kind: "action",
           value: "action:copy-prompt-link-with-context",
           searchTerms: ["copy", "share", "prompt", "link", "repository", "model"],
-          title: "Copy prompt link with repo and model",
+          title: tr("palette.copyPromptLinkContext"),
           icon: <LinkIcon className={ITEM_ICON_CLASS} />,
           run: () => copyPromptLink(contextLink),
         });
@@ -370,7 +373,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
           ? ["copy", "pull request", "link", "reference"]
           : ["copy", "thread", "reference"],
       title:
-        activeThreadReferenceCopyTarget.kind === "pull-request" ? "Copy PR link" : "Copy thread",
+        activeThreadReferenceCopyTarget.kind === "pull-request" ? tr("palette.copyPrLink") : tr("palette.copyThread"),
       description: activeThreadReferenceCopyTarget.value,
       icon: <LinkIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "thread.copyReference",
@@ -388,8 +391,8 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:continue-on-ssh",
       searchTerms: ["continue", "ssh", "host", "handoff", "remote"],
-      title: "Continue on SSH host…",
-      description: "Choose a saved SSH host and optional instructions",
+      title: tr("palette.continueOnSsh"),
+      description: tr("palette.continueOnSshDescription"),
       icon: <MonitorIcon className={ITEM_ICON_CLASS} />,
       run: async () => requestSshThreadHandoff(routeThreadRef),
     });
@@ -409,7 +412,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:link-pull-request",
       searchTerms: ["link", "pull request", "pr", "attach", "stack"],
-      title: "Link pull request to thread",
+      title: tr("palette.linkPullRequest"),
       icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
       run: async () => {
         openLinkPullRequestDialog(threadRef);
@@ -420,7 +423,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
         kind: "action",
         value: "action:open-thread-pull-requests",
         searchTerms: ["pull requests", "linked", "stack", "prs"],
-        title: "Show linked pull requests",
+        title: tr("palette.showPullRequests"),
         disabled: visibleThreadPullRequests(activeThread.pullRequests).length === 0,
         icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
         run: async () => {
@@ -435,8 +438,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:promote-thread",
       searchTerms: ["promote", "delegated", "task", "subagent", "top-level", "detach"],
-      title: "Promote to thread",
-      description: "Detach this delegated task into its own thread",
+      title: webT("sidebar.move.detach"),
       icon: <ArrowUpFromLineIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         await promoteThread(threadRef);
@@ -449,7 +451,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:share-thread-with-guest",
       searchTerms: ["share", "guest", "invite", "link", "teammate"],
-      title: "Share with guest",
+      title: tr("palette.shareGuest"),
       icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         openGuestShareDialog(threadRef);
@@ -465,7 +467,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:restart-agent-session",
       searchTerms: ["restart", "reset", "reload", "agent", "session", "skills", "plugins", "mcp"],
-      title: "Restart agent session",
+      title: tr("palette.restartSession"),
       icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         const { environmentId } = thread;
@@ -478,7 +480,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
         }
         toastManager.add({
           type: "success",
-          title: "Agent session will restart",
+          title: webT("palette.sessionWillRestart"),
           description: gt("Your next message restarts the agent. This conversation is kept."),
         });
         const project = projectByKey.get(`${environmentId}:${thread.projectId}`);
@@ -513,7 +515,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
     kind: "action",
     value: "action:search-project-contents",
     searchTerms: ["search project", "find in files", "grep", "content search", "text search"],
-    title: "Search project contents",
+    title: tr("palette.searchProject"),
     icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
     keepOpen: true,
     shortcutCommand: "projectSearch.toggle",
@@ -526,7 +528,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:new-project",
       searchTerms: ["new project", "create project", "empty", "repository", "repo", "git init"],
-      title: "New project",
+      title: tr("palette.newProject"),
       icon: <FolderGit2Icon className={ITEM_ICON_CLASS} />,
       keepOpen: true,
       run: async () => {
@@ -556,7 +558,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       "url",
       "environment",
     ],
-    title: "Add project",
+    title: tr("pulls.addProject"),
     icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
     keepOpen: true,
     run: async () => {
@@ -569,7 +571,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:add-project:wsl-folder",
       searchTerms: ["add project", "open", "wsl", "linux", "folder", "directory"],
-      title: "Open WSL folder",
+      title: tr("palette.openWslFolder"),
       description: wslAddProjectEnvironmentOption.label,
       icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
       keepOpen: true,
@@ -617,7 +619,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
         "merge",
         "branch",
       ],
-      title: "Open pull requests",
+      title: tr("palette.openPullRequests"),
       icon: <PullRequestGlyph.pullRequest className={ITEM_ICON_CLASS} />,
       run: async () => {
         await navigate({ to: "/pull-requests", search: readPullRequestListPreferences() });
@@ -628,7 +630,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
     kind: "action",
     value: "action:fleet",
     searchTerms: ["fleet", "running", "machines", "agents", "graph", "activity"],
-    title: "Open fleet",
+    title: tr("palette.openFleet"),
     icon: <ActivityIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
       await navigate({ to: "/fleet" });
@@ -645,7 +647,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
     kind: "action",
     value: "action:decisions",
     searchTerms: ["decisions", "waiting", "approval", "questions", "inbox"],
-    title: "Open decisions",
+    title: tr("palette.openDecisions"),
     icon: <MessageCircleQuestionIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
       await navigate({ to: "/decisions" });
@@ -655,7 +657,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
     kind: "action",
     value: "action:usage",
     searchTerms: ["usage", "use", "tokens", "cost", "spend", "limits", "stats", "analytics"],
-    title: "Open usage",
+    title: tr("palette.openUsage"),
     icon: <ChartNoAxesColumnIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "usage.open",
     run: async () => {
@@ -666,7 +668,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
     kind: "action",
     value: "action:settings",
     searchTerms: ["settings", "preferences", "configuration", "keybindings"],
-    title: "Open settings",
+    title: tr("palette.openSettings"),
     icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "settings.open",
     run: async () => {
@@ -717,7 +719,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:project-pin",
       searchTerms: ["pin", "unpin", "project", "favorite"],
-      title: currentProjectGroup.pinned ? "Unpin project" : "Pin project",
+      title: currentProjectGroup.pinned ? tr("palette.unpinProject") : tr("palette.pinProject"),
       description: currentProjectGroup.displayName,
       icon: currentProjectGroup.pinned ? (
         <PinOffIcon className={ITEM_ICON_CLASS} />
@@ -745,7 +747,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
         "remove",
         "t3.json",
       ],
-      title: "Project settings",
+      title: tr("palette.projectSettings"),
       description: contextualProjectGroup.displayName,
       icon: <FolderIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
@@ -768,7 +770,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:memory",
       searchTerms: ["memory", "forget", "conflict", "revert", "sync", "import"],
-      title: "Open memory",
+      title: tr("palette.openMemory"),
       icon: <BrainIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         setOpen(false);

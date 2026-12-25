@@ -1,4 +1,5 @@
 import ApplicationServices
+import Carbon.HIToolbox
 import CoreGraphics
 import Darwin
 import Foundation
@@ -10,7 +11,19 @@ func makeWindowSettleWatch(pid: Int32, windowID: UInt32, permitted: @escaping ()
     permitted: permitted)
 }
 
-private final class WindowAXRunLoop: WindowAXExecutor {
+func makeAXRevisionSource(pid: Int32) -> AXRevisionSource? {
+  WindowAXRevision(pid: pid, api: SystemWindowAX(), executor: WindowAXRunLoop(),
+    secureInput: { IsSecureEventInputEnabled() },
+    watchExit: { exited in
+      let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+      source.setEventHandler(handler: exited)
+      source.resume()
+      return { source.cancel() }
+    })
+}
+
+final class WindowAXRunLoop: WindowAXExecutor {
+  private static let maxDrainPasses = 32
   private let lock = NSLock()
   private var loop: CFRunLoop?
   private var pending: [() -> Void] = []
@@ -65,6 +78,19 @@ private final class WindowAXRunLoop: WindowAXExecutor {
       CFRunLoopStop(activeLoop)
       CFRunLoopWakeUp(activeLoop)
     }
+  }
+
+  func drainPending() -> Bool {
+    var drained = false
+    for _ in 0..<Self.maxDrainPasses {
+      if CFRunLoopRunInMode(.defaultMode, 0, true) != .handledSource { drained = true; break }
+    }
+    lock.lock()
+    let ended = finished
+    lock.unlock()
+    // A finish during a pass stopped only that pass. The thread's own loop must stop as well.
+    if ended { CFRunLoopStop(CFRunLoopGetCurrent()) }
+    return drained && !ended
   }
 }
 
@@ -147,6 +173,9 @@ private final class SystemWindowAX: WindowAXFunctions {
     guard let value else { return .failure }
     if CFGetTypeID(value) == AXUIElementGetTypeID() { return .element(WindowAXElement(value)) }
     if let string = value as? String { return .string(string) }
+    if CFGetTypeID(value) == CFBooleanGetTypeID() {
+      return .flag(CFBooleanGetValue(unsafeBitCast(value, to: CFBoolean.self)))
+    }
     if CFGetTypeID(value) == CFArrayGetTypeID(), let values = value as? [CFTypeRef] {
       guard values.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else { return .failure }
       return .elements(values.map(WindowAXElement.init))

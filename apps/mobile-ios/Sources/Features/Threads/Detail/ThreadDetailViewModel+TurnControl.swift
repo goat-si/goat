@@ -10,6 +10,8 @@ public final class ThreadTurnControlViewState {
     public internal(set) var control = ThreadTurnControlState()
     /// The run started, but its provider has not taken the message yet.
     public internal(set) var isProviderStarting = false
+    /// The thread's card says that a request waits for the person, here or in a worker the thread started.
+    var cardWaitsForPerson = false
     /// Where the feed puts each steer among the rows of its run.
     var steerOrder = ThreadSteerOrderFacts.empty
     /// Why the host refused a queued message's "Steer now", by input id.
@@ -49,6 +51,8 @@ extension ThreadDetailViewModel {
             if state.control != control { state.control = control }
             let starting = live.isThreadProviderStarting(threadID: threadID, machineID: machineID) && streamingTail.messageID == nil
             if state.isProviderStarting != starting { state.isProviderStarting = starting }
+            let waits = live.cardWaitsForPerson(threadID: threadID, machineID: machineID)
+            if state.cardWaitsForPerson != waits { state.cardWaitsForPerson = waits }
         }
         refreshSteerOrder()
         let queued = Set(hostQueuedInputs.map(\.inputID))
@@ -58,7 +62,8 @@ extension ThreadDetailViewModel {
         guard case .loaded(let detail) = loadState, detail.runState.phase == .running else { return }
         var next = detail.runState
         // A provider that has not started yet has no turn to steer; the message waits in the queue.
-        if state.isProviderStarting || isCompactingContext || activeRunStopState != nil || isStoppingRun { next.canSteer = false }
+        if state.isProviderStarting || isCompactingContext || activeRunStopState != nil || isStoppingRun
+            || state.control.canPromoteToSteer == false { next.canSteer = false }
         if runState != next { runState = next }
     }
 
@@ -100,11 +105,12 @@ extension ThreadDetailViewModel {
 
     /// What the live row says in place of "Thinking".
     func turnStatusLabel(locale: Locale) -> String? {
-        let isKorean = GoatL10n.isKoreanLocale(locale)
-        if isCompactingContext { return isKorean ? "컨텍스트 압축 중" : "Compacting context" }
+        if isCompactingContext { return GoatL10n.sourceText("Compacting context", locale: locale) }
         guard turnControl.isProviderStarting else { return nil }
-        guard let name = resolvedThreadProviderDriver.flatMap(ThreadProviderNames.name(driver:)) else { return isKorean ? "시작하는 중" : "Starting" }
-        return isKorean ? "\(name) 시작하는 중" : "Starting \(name)"
+        guard let name = resolvedThreadProviderDriver.flatMap(ThreadProviderNames.name(driver:)) else {
+            return GoatL10n.sourceText("Starting", locale: locale)
+        }
+        return GoatL10n.sourceText("Starting \(name)", locale: locale)
     }
 
     // MARK: Steer
@@ -146,6 +152,8 @@ extension ThreadDetailViewModel {
         guard case .loaded(let detail) = loadState, let wait = turnControl.control.providerWait else { return nil }
         if let latest = detail.feed?.latestRun?.runID, latest != wait.runID { return nil }
         guard wait.state == .silent else { return wait }
+        // The model is not silent, it waits for the person.
+        if waitsForPerson { return nil }
         let running = detail.feed?.entries.contains { entry in
             if case .activity(let activity) = entry { return activity.lifecycle == .inProgress && activity.runID == wait.runID }
             return false
@@ -154,6 +162,17 @@ extension ThreadDetailViewModel {
         let lastMessage = detail.messages.compactMap { $0.role == .assistant ? nil : $0.createdAt }.max()
         if let since = wait.since, let lastMessage, lastMessage > since.addingTimeInterval(5) { return nil }
         return wait
+    }
+
+    /// A secret, an approval, a question, a decision, a handoff or an unconfirmed message waits for an answer.
+    private var waitsForPerson: Bool {
+        !ThreadPendingRequests.approvals(in: messages).isEmpty
+            || !ThreadPendingRequests.questions(in: messages).isEmpty
+            || !ThreadPendingRequests.secretRequests(in: messages).isEmpty
+            // The list also holds approved grants that still last, and nobody waits for those.
+            || ThreadPendingRequests.humanHandoffs(in: messages).contains(where: \.isPending)
+            || !openResendRequests.isEmpty
+            || turnControl.cardWaitsForPerson
     }
 
     // MARK: Compact before send

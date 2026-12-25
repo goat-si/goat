@@ -766,8 +766,6 @@
       "src/toolOutput.ts",
       "src/turnCapabilities.test.ts",
       "src/turnCapabilities.ts",
-      "src/turnThreadTargets.test.ts",
-      "src/turnThreadTargets.ts",
       "src/urlCompatibility.test.ts",
       "src/usageAccounts.ts",
       "src/usageCreditSource.test.ts",

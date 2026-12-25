@@ -18,12 +18,17 @@ same_layer_deps = ["goat2-host-engines"]
 
 [dependencies]
 goat2-contracts.workspace = true
+goat2-host-kit.workspace = true
+# The spawn lock, child priority, home folder and Windows job helpers of the document worker.
+goat2-engine-api.workspace = true
 goat2-host-store.workspace = true
 goat2-repo-map.workspace = true
 # sqlite_space::JOURNAL_SIZE_LIMIT_BYTES, the workspace's WAL size limit (already a dependency of goat2-host-store).
 goat2-thread-store.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+# Unpacks PDF streams; also the deflate backend zip needs (as goat2-host-assets does).
+flate2 = "1"
 futures-util.workspace = true
 rusqlite = { workspace = true, features = ["hooks"] }
 serde.workspace = true
@@ -33,10 +38,22 @@ tokio.workspace = true
 tracing.workspace = true
 unicode-general-category.workspace = true
 unicode-normalization.workspace = true
+# DOCX, XLSX and PPTX files are zip files.
+zip.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 goat2-host-engines.workspace = true
+goat2-host-testkit.workspace = true
 tempfile.workspace = true
+
+# Starts itself as the document worker, as goat2-host does, so it needs its own main.
+[[test]]
+name = "document_worker"
+harness = false

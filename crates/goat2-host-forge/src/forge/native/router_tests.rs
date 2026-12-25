@@ -361,6 +361,7 @@ async fn every_dispatch_kind_follows_the_route() {
             involvement: goat2_contracts::PullRequestInvolvement::All,
             limit: 10,
             cursor: None,
+            refresh: false,
         };
         let repository = RepositoryRef {
             cwd: "/repo".into(),

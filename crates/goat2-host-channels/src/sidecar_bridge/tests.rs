@@ -26,7 +26,7 @@ use super::ledger::InboundBegin;
 use super::manifest::{SidecarSlotManifest, secret_ref};
 use super::pump::{EventOrigin, MAX_INBOUND_ATTEMPTS};
 use super::*;
-use crate::unified_runtime::{ChannelReplyItem, UnifiedInboundMessage};
+use crate::unified_runtime::{ChannelReplyItem, OnAccepted, UnifiedInboundMessage};
 
 const TOKEN: &str = "sc_tok_bridge_secret_4c3b2a19";
 const WAIT: Duration = Duration::from_secs(10);
@@ -60,7 +60,11 @@ impl FakeSink {
 
 #[async_trait]
 impl UnifiedChannelInboundSink for FakeSink {
-    async fn deliver_inbound(&self, msg: UnifiedInboundMessage) -> Result<ThreadId, String> {
+    async fn deliver_inbound(
+        &self,
+        msg: UnifiedInboundMessage,
+        _: OnAccepted<'_>,
+    ) -> Result<ThreadId, String> {
         self.entered.fetch_add(1, Ordering::SeqCst);
         let _held = self.hold.lock().await;
         if self.fail_deliver.load(Ordering::SeqCst) {
@@ -2765,4 +2769,12 @@ fn pages_freed_by_the_retention_prune_return_to_the_file_system() {
     }
     let db = SidecarStateDb::open(&path, super::ledger::INBOUND_RETENTION_MS + 1).unwrap();
     assert_eq!(db.pragma("freelist_count"), "0");
+}
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(dir.path(), "state.sqlite", |dir| {
+        SidecarStateDb::open(&dir.join("state.sqlite"), 0).unwrap();
+    });
 }

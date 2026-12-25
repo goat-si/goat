@@ -10,10 +10,11 @@ import {
   type CloudLoginStartPayload,
   type CloudRedeemPayload,
 } from "./cloudAccountCodec.ts";
+import { webT } from "../i18n/index.ts";
 
 export type FetchLike = typeof fetch;
 
-function authHeaders(token: string, jsonBody = false): Record<string, string> {
+export function authHeaders(token: string, jsonBody = false): Record<string, string> {
   const headers: Record<string, string> = {};
   if (token.length > 0) headers.Authorization = `Bearer ${token}`;
   if (jsonBody) headers["Content-Type"] = "application/json";
@@ -30,7 +31,7 @@ export class AccountHttpError extends Error {
   }
 }
 
-async function readErrorDetails(res: Response, fallback: string): Promise<{ message: string; code: string | null }> {
+export async function readErrorDetails(res: Response, fallback: string): Promise<{ message: string; code: string | null }> {
   try {
     const body = asRecord(await res.json());
     const code = asString(body?.error) ?? null;
@@ -56,7 +57,7 @@ export async function fetchCloudAccountStatus(
     headers: authHeaders(config.token),
   });
   if (!res.ok) {
-    const details = await readErrorDetails(res, `account status failed (${res.status})`);
+    const details = await readErrorDetails(res, webT("appError.accountStatusFailed", { status: res.status }));
     throw new AccountHttpError(details.message, res.status, details.code);
   }
   const parsed = parseCloudAccountStatus(await res.json());
@@ -77,27 +78,9 @@ function resolveLoopbackCallbackOrigin(baseUrl: string): string | null {
   return null;
 }
 
-export async function startCloudAccountLogin(
-  config: FleetHostHttpConfig,
-  provider: CloudAuthProvider,
-  loginUrl?: string,
-  fetchImpl: FetchLike = globalThis.fetch,
-): Promise<CloudLoginStartPayload> {
-  const localCallbackOrigin = resolveLoopbackCallbackOrigin(config.baseUrl);
-  const res = await fetchImpl(`${config.baseUrl}/api/account/login`, {
-    method: "POST",
-    cache: "no-store",
-    headers: authHeaders(config.token, true),
-    body: JSON.stringify({
-      provider,
-      ...(loginUrl ? { loginUrl } : {}),
-      ...(localCallbackOrigin ? { localCallbackOrigin } : {}),
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `sign-in start failed (${res.status})`));
-  }
-  const rec = asRecord(await res.json());
+/** The host's answer to a sign-in start; throws when it names no code or page. */
+export function parseLoginStart(raw: unknown, provider: CloudAuthProvider): CloudLoginStartPayload {
+  const rec = asRecord(raw);
   const deviceCode = asString(rec?.deviceCode);
   const userCode = asString(rec?.userCode);
   const verificationUri = asString(rec?.verificationUri) ?? asString(rec?.verificationUrl);
@@ -125,6 +108,29 @@ export async function startCloudAccountLogin(
   };
 }
 
+export async function startCloudAccountLogin(
+  config: FleetHostHttpConfig,
+  provider: CloudAuthProvider,
+  loginUrl?: string,
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<CloudLoginStartPayload> {
+  const localCallbackOrigin = resolveLoopbackCallbackOrigin(config.baseUrl);
+  const res = await fetchImpl(`${config.baseUrl}/api/account/login`, {
+    method: "POST",
+    cache: "no-store",
+    headers: authHeaders(config.token, true),
+    body: JSON.stringify({
+      provider,
+      ...(loginUrl ? { loginUrl } : {}),
+      ...(localCallbackOrigin ? { localCallbackOrigin } : {}),
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, webT("appError.signInStartFailedStatus", { status: res.status })));
+  }
+  return parseLoginStart(await res.json(), provider);
+}
+
 export async function redeemCloudLoginHandoff(
   config: FleetHostHttpConfig,
   payload: { readonly handoffCode: string; readonly deviceCode?: string },
@@ -137,7 +143,7 @@ export async function redeemCloudLoginHandoff(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `sign-in handoff failed (${res.status})`));
+    throw new Error(await readErrorMessage(res, webT("appError.signInHandoffFailed", { status: res.status })));
   }
   const raw: unknown = await res.json();
   return parseCloudAccountStatus(raw);
@@ -157,7 +163,7 @@ export async function completeCloudAccountLogin(
     ...(signal ? { signal } : {}),
   });
   if (!res.ok) {
-    const details = await readErrorDetails(res, `sign-in completion failed (${res.status})`);
+    const details = await readErrorDetails(res, webT("appError.signInCompletionFailed", { status: res.status }));
     throw new AccountHttpError(details.message, res.status, details.code);
   }
   const parsed = parseCloudAccountStatus(await res.json());
@@ -178,7 +184,7 @@ export async function redeemCloudInviteCode(
     body: JSON.stringify(loginUrl ? { code, loginUrl } : { code }),
   });
   if (!res.ok) {
-    throw new Error(await readErrorMessage(res, `invite redeem failed (${res.status})`));
+    throw new Error(await readErrorMessage(res, webT("appError.inviteRedeemFailed", { status: res.status })));
   }
   const rec = asRecord(await res.json());
   const earlyAccess = parseEarlyAccessInfo(rec?.earlyAccess ?? rec);
@@ -228,7 +234,7 @@ export async function refreshCloudAccountMeshJoinQr(
     body: "{}",
   });
   if (!res.ok) {
-    const details = await readErrorDetails(res, `QR refresh failed (${res.status})`);
+    const details = await readErrorDetails(res, webT("appError.qrRefreshFailedStatus", { status: res.status }));
     throw new AccountHttpError(details.message, res.status, details.code);
   }
   const rec = asRecord(await res.json());

@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use goat2_contracts::ARTIFACT_SCHEMA_VERSION;
+use goat2_host_kit::sqlite_journal::Journal;
 use rusqlite::{Connection, OpenFlags};
 
-use super::{ArtifactStoreError, Code};
+use super::{ArtifactStoreError, Code, FailPoint, schema_v5};
 
 /// Post-checkpoint WAL truncation target (not a live-WAL cap; design section 6).
 pub(super) const WAL_TARGET_BYTES: i64 = 64 * 1024 * 1024;
@@ -95,6 +96,8 @@ pub(super) fn open_raw(path: &Path, create: bool) -> Result<Connection, Artifact
     let conn = Connection::open_with_flags(path, flags).map_err(sql)?;
     conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))
         .map_err(sql)?;
+    // Before the version check reads the file; [configure] applies it.
+    let _journal = Journal::prepare(&conn, "artifacts").map_err(sql)?;
     Ok(conn)
 }
 
@@ -108,11 +111,10 @@ pub(super) fn user_version(conn: &Connection) -> Result<u32, ArtifactStoreError>
 
 /// Connection settings for every connection (after the version check).
 pub(super) fn configure(conn: &Connection) -> Result<(), ArtifactStoreError> {
-    conn.pragma_update(None, "journal_mode", "WAL")
+    Journal::prepare(conn, "artifacts")
+        .and_then(|journal| journal.apply(conn, "FULL"))
         .map_err(sql)?;
     conn.pragma_update(None, "journal_size_limit", WAL_TARGET_BYTES)
-        .map_err(sql)?;
-    conn.pragma_update(None, "synchronous", "FULL")
         .map_err(sql)?;
     conn.pragma_update(None, "secure_delete", "ON")
         .map_err(sql)?;
@@ -218,7 +220,20 @@ ALTER TABLE blobs ADD COLUMN unreferenced_at_ms INTEGER;
 /// Forward-only migrations, each in one transaction. Index `i` moves `user_version` from `i` to
 /// `i + 1`.
 const SCHEMA_V4: &str = "ALTER TABLE artifacts ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;";
-const MIGRATIONS: [&str; 4] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4];
+const MIGRATIONS: [Step; 5] = [
+    Step::Sql(SCHEMA_V1),
+    Step::Sql(SCHEMA_V2),
+    Step::Sql(SCHEMA_V3),
+    Step::Sql(SCHEMA_V4),
+    Step::V5,
+];
+
+#[derive(Clone, Copy)]
+enum Step {
+    Sql(&'static str),
+    /// [schema_v5::apply], which fills a column SQL cannot compute.
+    V5,
+}
 
 #[cfg(test)]
 mod migration_v4_tests {
@@ -231,7 +246,7 @@ mod migration_v4_tests {
             conn.execute_batch(step).unwrap();
         }
         conn.execute_batch("INSERT INTO artifacts (artifact_id, title, kind, status, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms) VALUES ('a', 'kept', 'html', 'active', 1, 'v1', '{}', 1, 1); PRAGMA user_version = 3;").unwrap();
-        migrate(&mut conn).unwrap();
+        migrate(&mut conn, &|_| Ok(())).unwrap();
         let row: (String, bool) = conn
             .query_row(
                 "SELECT title, starred FROM artifacts WHERE artifact_id = 'a'",
@@ -244,14 +259,21 @@ mod migration_v4_tests {
 }
 
 /// Brings the schema to [ARTIFACT_SCHEMA_VERSION]. A newer database was already refused.
-pub(super) fn migrate(conn: &mut Connection) -> Result<(), ArtifactStoreError> {
+pub(super) fn migrate(
+    conn: &mut Connection,
+    fail: &dyn Fn(FailPoint) -> Result<(), ArtifactStoreError>,
+) -> Result<(), ArtifactStoreError> {
     let _: [(); MIGRATIONS.len()] = [(); ARTIFACT_SCHEMA_VERSION as usize];
     let current = user_version(conn)?;
     for (from, step) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let tx = conn.transaction().map_err(sql)?;
-        tx.execute_batch(step).map_err(sql)?;
+        match step {
+            Step::Sql(text) => tx.execute_batch(text).map_err(sql)?,
+            Step::V5 => schema_v5::apply(&tx, fail)?,
+        }
         tx.pragma_update(None, "user_version", from as i64 + 1)
             .map_err(sql)?;
+        fail(FailPoint::BeforeMigrationCommit)?;
         tx.commit().map_err(sql)?;
     }
     Ok(())
@@ -309,7 +331,7 @@ pub(super) fn backup_if_migrating(conn: &Connection, db_path: &Path) {
     let tmp = parent.join("artifacts.sqlite.pre-migration.tmp");
     let _ = std::fs::remove_file(&tmp);
     let _ = std::fs::remove_file(&dest);
-    if goat2_thread_store::sqlite_space::clone_or_copy(db_path, &tmp).is_err() {
+    if goat2_thread_store::sqlite_space::clone_or_copy(db_path, &tmp, || true).is_err() {
         tracing::warn!("artifact migration backup failed; migration continues");
         let _ = std::fs::remove_file(&tmp);
         return;

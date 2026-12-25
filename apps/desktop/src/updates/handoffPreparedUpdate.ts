@@ -13,9 +13,10 @@ import {
   type PreparedUpdateHandle,
 } from "./prepareInPlaceUpdate.ts";
 import { acquireSwapLock, releaseSwapLock, SWAP_LOCK_TTL_MS, updateSwapLockHelper } from "./swapBootGuard.ts";
-import { helperEnvironment, relaunchIdentityArgs, SWAP_HELPER_MAX_WAIT_S, SWAP_HELPER_SCRIPT } from "./swapHelperScript.ts";
+import { helperEnvironment, relaunchCaArgs, relaunchIdentityArgs, SWAP_HELPER_MAX_WAIT_S, SWAP_HELPER_SCRIPT } from "./swapHelperScript.ts";
 import { HELPER_PID_FILENAME } from "./updateLeftovers.ts";
 import { startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
+import { findUpdateSupervisor } from "./updateSupervisor.ts";
 
 // Real files only: the Electron ASAR hook would turn app.asar into a folder (rawFs.ts).
 const { access, lstat, readFile, rm, writeFile } = rawFs;
@@ -90,6 +91,7 @@ async function waitForHelperReadyPid(
   stagingDir: string,
   swapGeneration: string,
   timeoutMs: number,
+  ended: () => boolean = () => false,
 ): Promise<number | null> {
   const readyPath = join(stagingDir, "helper.ready");
   const prefix = `${swapGeneration}:`;
@@ -104,9 +106,21 @@ async function waitForHelperReadyPid(
     } catch {
       // Not written yet.
     }
+    if (ended()) return null;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   return null;
+}
+
+/** Ends a helper that never reported ready. True once it is certainly gone, so another one may take its place. */
+async function endUnreadyHelper(pid: number, deps: InPlaceUpdateDeps): Promise<boolean> {
+  if (!deps.isProcessAlive) return false;
+  try { deps.killProcess?.(pid); } catch { /* Already gone. */ }
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (!deps.isProcessAlive(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
 }
 
 /**
@@ -215,17 +229,26 @@ export async function handoffPreparedUpdate(
       handle.oldRelaunchPath,
       // #5946: the active data folder and a custom host port survive the relaunch (the helper env has no GOAT2_ vars).
       ...relaunchIdentityArgs(request.relaunchDataDir, request.env["GOAT2_HOST_PORT"]),
+      ...relaunchCaArgs(request.env),
     ];
 
     const useSystemd = await shouldUseSystemdRun(request.platform, request.env, deps);
-    const spawnFile = useSystemd ? "systemd-run" : "/bin/sh";
+    const supervisor = request.platform === "darwin" ? await findUpdateSupervisor(request.execPath) : null;
+    const spawnFile = useSystemd ? "systemd-run" : supervisor ?? "/bin/sh";
     const spawnArgs = useSystemd
       ? ["--user", "--collect", "--quiet", "--property=KillMode=process", `--unit=goat2-desktop-update-${request.processId}`, "/bin/sh", ...shArgs]
-      : shArgs;
+      : supervisor !== null ? ["--handoff-v1", ...shArgs] : shArgs;
 
     let spawnedPid: number | undefined;
+    let supervised = supervisor !== null && !useSystemd;
     try {
-      spawnedPid = await deps.spawnDetached(spawnFile, spawnArgs, helperEnvironment(request.env));
+      try {
+        spawnedPid = await deps.spawnDetached(spawnFile, spawnArgs, helperEnvironment(request.env));
+      } catch (error) {
+        if (supervisor === null) throw error;
+        supervised = false;
+        spawnedPid = await deps.spawnDetached("/bin/sh", shArgs, helperEnvironment(request.env));
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "EROFS") {
         throw new UpdateDiagnostic("updateInstallReadOnlyVolume");
@@ -238,11 +261,18 @@ export async function handoffPreparedUpdate(
     const requireReady = useSystemd || deps.waitForHelperReady === true;
     let helperPid: number | undefined = spawnedPid;
     if (requireReady) {
-      const readyPid = await waitForHelperReadyPid(
-        handle.stagingDir,
-        swapGeneration,
-        request.helperReadyTimeoutMs ?? 5_000,
-      );
+      const readyTimeoutMs = request.helperReadyTimeoutMs ?? 5_000;
+      const supervisorPid = supervised ? spawnedPid : undefined;
+      let readyPid = await waitForHelperReadyPid(handle.stagingDir, swapGeneration, readyTimeoutMs, () =>
+        supervisorPid !== undefined && deps.isProcessAlive?.(supervisorPid) === false);
+      if (readyPid === null && supervisorPid !== undefined && await endUnreadyHelper(supervisorPid, deps)) {
+        // The supervisor only adds following a moved app: without it the script does its work as before. A report the
+        // supervisor wrote at the last moment names a helper that is gone.
+        await rm(join(handle.stagingDir, "helper.ready"), { force: true });
+        spawnedPid = await deps.spawnDetached("/bin/sh", shArgs, helperEnvironment(request.env));
+        readyPid = await waitForHelperReadyPid(handle.stagingDir, swapGeneration, readyTimeoutMs);
+        if (readyPid !== spawnedPid) readyPid = null;
+      }
       if (readyPid === null) {
         if (!useSystemd && spawnedPid !== undefined) {
           try { deps.killProcess?.(spawnedPid); } catch { /* best effort */ }

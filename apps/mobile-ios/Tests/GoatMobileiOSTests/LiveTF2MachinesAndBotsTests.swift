@@ -483,7 +483,7 @@ final class LiveTF2MachinesAndBotsTests: XCTestCase {
         XCTAssertNotNil(snap.bots[1].workingStartedAt)
 
         // BotsState classification must recognize snap.bots[0] as .main and snap.bots[1] as .member.
-        let entries = BotRosterEntry.entries(from: snap.bots)
+        let entries = BotRosterLayout(snap.bots).entries
         XCTAssertEqual(entries.first?.id, "goat")
         XCTAssertEqual(entries.first?.kind, .main)
 

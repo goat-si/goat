@@ -130,6 +130,49 @@ impl Providers {
         }
     }
 
+    /// The factory a thread's engine starts with (the factory registry: provider instance ->
+    /// its driver) and the instance it runs as, or why it cannot start (v1 refuses a provider
+    /// that is off or unknown).
+    pub fn factory_for_start(
+        &self,
+        instance_id: &str,
+    ) -> Result<(Arc<dyn EngineFactory>, ProviderTarget, String), String> {
+        let (factory, instance) = self.startable(instance_id)?;
+        // Folder work outside the providers lock.
+        Ok((factory, self.target_of(&instance)?, instance.driver))
+    }
+
+    /// Whether [Self::factory_for_start] would start this instance, by everything it checks before
+    /// it prepares the instance's home folder. For questions asked often (once per streamed event,
+    /// once per status feed and wake): preparing makes and re-protects folders on every call. A home
+    /// that cannot be prepared is found out by the start itself.
+    pub fn startable(
+        &self,
+        instance_id: &str,
+    ) -> Result<(Arc<dyn EngineFactory>, ProviderInstance), String> {
+        let instance = {
+            let state = self.state.lock().expect("providers");
+            state
+                .instances
+                .iter()
+                .find(|i| i.instance_id == instance_id && valid_instance_id(&i.instance_id))
+                .cloned()
+        };
+        let Some(instance) = instance else {
+            return Err(format!("provider {instance_id} is not set up in this host"));
+        };
+        if !instance.enabled {
+            return Err(format!("provider {instance_id} is turned off in settings"));
+        }
+        if let Err(violation) = self.check_instance_allowed(&instance) {
+            return Err(violation.message);
+        }
+        let factory = self
+            .factory_of(&instance)
+            .ok_or_else(|| format!("this host has no {} driver", instance.driver))?;
+        Ok((factory, instance))
+    }
+
     /// The instance as a driver runs it. A non-default instance gets its private home,
     /// created (mode 0700) before it is handed over; the default instance (id = driver kind)
     /// uses the driver's shared home. A home is never deleted here: credentials stay until the
@@ -238,6 +281,17 @@ impl Providers {
         } else {
             None
         };
+        if instance.own_data_home
+            && let Some(home) = &home
+        {
+            let data = home.join("data");
+            prepare_home(home, &data)
+                .map_err(|_| "Could not prepare this account's data folder.".to_owned())?;
+            env.insert(
+                cloud_accounts::DEVIN_DATA_HOME.to_owned(),
+                data.to_string_lossy().into_owned(),
+            );
+        }
         let binary = path_of(settings::BINARY_PATH);
         let args = instance
             .config

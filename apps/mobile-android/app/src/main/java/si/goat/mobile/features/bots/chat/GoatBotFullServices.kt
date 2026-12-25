@@ -68,6 +68,9 @@ interface GoatBotFullService {
     suspend fun selectChatTab(tabId: String, threadId: String): M4CResult<GoatBotFullSnapshot> =
         loadSnapshot()
 
+    /** Shows the chat a thread is, while the bot has that chat open. Else the current chat stays. */
+    suspend fun openChat(threadId: String): M4CResult<GoatBotFullSnapshot> = loadSnapshot()
+
     /** Proactive bot actions (`proactive_action`; `S3-08`). */
     suspend fun loadProactiveBriefings(limit: Int = 10): M4CResult<GoatBotProactiveState> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("proactive_action"))
@@ -172,6 +175,9 @@ interface GoatBotFullService {
 
     /** Emits ticks when live thread events, streaming deltas, bot profiles, or provider catalogs change. */
     fun observeUpdates(): kotlinx.coroutines.flow.Flow<Unit> = kotlinx.coroutines.flow.emptyFlow()
+
+    /** What a chat that could not load waits for. A service that says nothing here is not asked again by itself. */
+    fun observeLink(): kotlinx.coroutines.flow.Flow<GoatBotLink> = kotlinx.coroutines.flow.emptyFlow()
 
     /** Rebuilds the snapshot from live in-memory state (thread events, deltas, roster) with zero extra RPCs. */
     suspend fun refreshFromLocalState(): M4CResult<GoatBotFullSnapshot> = loadSnapshot()

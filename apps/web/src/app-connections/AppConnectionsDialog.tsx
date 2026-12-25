@@ -30,7 +30,7 @@ import { BackIcon, ChevronIcon, CloseIcon, SearchIcon, SkillIcon } from "./icons
 import "./appConnections.css";
 
 export interface AppConnectionsDialogProps {
-  /** Opens a channel's own setup (Slack, Discord, Telegram, GitHub) in Settings. */
+  /** Opens a channel's own setup (Slack, Discord, Telegram) in Settings. */
   readonly onOpenChannel: (platform: string) => void;
   /** Opens Settings > Skills & MCP, where approvals and fine-grained rules live. */
   readonly onOpenAdvanced: () => void;
@@ -102,7 +102,7 @@ function AppConnectionsContent({ onOpenChannel, onOpenAdvanced, onSwitchAi }: Ap
         </header>
         <DialogTitle className="ac-visually-hidden">{current.name}</DialogTitle>
         <AppConnectionPage key={current.id} entry={current} entries={entries} oauth={oauth} live={live} busy={busy}
-          tools={connectors.data?.connectorTools?.[current.id] ?? null} reviewTools={connectors.data?.reviewTools?.[current.id] ?? null}
+          tools={connectors.data?.connectorTools?.[current.id] ?? null} reviewTools={connectors.data?.reviewToolDetails?.[current.id] ?? null}
           onOpenChannel={onOpenChannel} onOpenAdvanced={onOpenAdvanced} onSwitchAi={onSwitchAi} />
       </>
     );
@@ -265,7 +265,7 @@ function RowAction({ entry, live, busy, ai, askFirst, onOpenChannel, onOpenAdvan
     case "needs_login":
       return button("appConnections.action.signInAgain", entry.isGoogle && askFirst ? open : () => void connectApp(entry, { ai }), { strong: true, waits: true });
     case "off":
-      return button("appConnections.action.turnOn", () => void turnOnApp(entry));
+      return button("appConnections.action.turnOn", entry.isGoogle && askFirst ? open : () => void turnOnApp(entry));
     case "approval":
     case "added":
       return button("appConnections.action.open", onOpenAdvanced);

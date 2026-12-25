@@ -1,5 +1,6 @@
 import { observeSidebarSpinner } from "./sidebarSpinner";
 import { useSidebarBranch, withoutRemovedCheckout } from "./useSidebarBranch";
+import { ROW_ACTIVE, ROW_CARD_BODY, ROW_CARD_RADIUS, ROW_DETAIL_LINE, ROW_FRAME, ROW_IDLE, ROW_LINE_1, ROW_LINE_2, ROW_SLIM, ROW_SLIM_RADIUS, rowCardHeight } from "../../sidebar/sidebarRowFrame.ts";
 import { JumpHintBadge } from "./SidebarJumpHintBadge";
 import { sidebarWorkingLabel } from "./sidebarWorkingLabel";
 import { ThreadHoverCard, ThreadHoverCardPopup } from "../ThreadHoverCard";
@@ -60,6 +61,8 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  lazy,
+  Suspense,
 } from "react";
 
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -130,6 +133,7 @@ import { MiddleTruncate } from "../ui/middle-truncate";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { PersistenceIcon } from "../../providers/PersistenceToggle.tsx";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import "../../i18n/groups/threadView.ts";
 
 // Retain each trigger's Base UI root; keep a popup mounted after its first open for exit transitions.
 function RowTooltip({ children, popup, disabled }: {
@@ -408,6 +412,8 @@ type SidebarThreadRowProps = {
   variant: "card" | "slim";
   // GOAT 2 appearance layout.sidebarRowLayout "card": a card row gets a third line (branch and model).
   detailLine?: boolean | undefined;
+  /** GOAT 2 layout.sidebarRowSlots: a card row's items in the person's arrangement. */
+  rowSlots?: unknown;
   navigationParent?: string | undefined;
   variantAction: SidebarSweepAction;
   settlementSupported: boolean;
@@ -462,6 +468,8 @@ type SidebarThreadRowProps = {
   onAcknowledgeWoke: (threadRef: ScopedThreadRef, visitedAt: string) => void;
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
 };
+
+const SidebarRowSlotLines = lazy(() => import("../../sidebar/SidebarRowSlotLines.tsx"));
 
 // Mounted only while renaming, so each rename starts uncommitted (also the top sections' rows, #6109).
 export function ThreadRenameInput(props: {
@@ -635,49 +643,49 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const topStatus =
     status === "working"
       ? {
-          label: sidebarWorkingLabel(thread.runtime?.status, thread.goal?.status === "active"),
+          label: sidebarWorkingLabel(thread.runtime?.status, thread.goal?.status === "active", translate),
           icon: "working" as const,
           className: "text-muted-foreground",
         }
       : status === "waiting"
         ? {
-            label: "Waiting",
+            label: translate("sidebar.sections.status.waiting"),
             icon: "waiting" as const,
             className: "text-muted-foreground",
           }
         : status === "approval"
           ? {
-              label: "Approval",
+              label: translate("threadView.rowApproval"),
               icon: "approval" as const,
               className: "text-(--fg-primary)",
             }
           : status === "input"
             ? {
-                label: "Input",
+                label: translate("threadView.rowInput"),
                 icon: "input" as const,
                 className: "text-(--fg-primary)",
               }
             : status === "request"
               ? {
-                  label: "Request",
+                  label: translate("threadView.rowRequest"),
                   icon: "request" as const,
                   className: "text-(--fg-primary)",
                 }
               : status === "limited"
                 ? {
-                    label: "Limited",
+                    label: translate("threadView.rowLimited"),
                     icon: "failed" as const,
                     className: "text-muted-foreground",
                   }
                 : status === "failed"
                   ? {
-                      label: "Failed",
+                      label: translate("sidebar.sections.status.failed"),
                       icon: "failed" as const,
                       className: "text-muted-foreground",
                     }
                   : isWoke
                     ? {
-                        label: "Woke",
+                        label: translate("sidebar.row.woke"),
                         icon: "woke" as const,
                         className: "text-warning-foreground",
                       }
@@ -853,47 +861,21 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     }
   };
 
-  // GOAT 2 PERF-P0-04 (docs/parity/sidebar-row-recede.md): v1 dims a receding working row with one opacity on the whole
-  // row. Its spinner is a composited animation, so that opacity made the compositor draw every such row through an
-  // offscreen surface each frame (5 rows: 20 of the threads screen's 83 GPU IOSurfaces on macOS). A card row whose
-  // drawn parts are only its text lines and status icons dims those parts instead (the first line's leading cluster,
-  // the spinner, the worktree mark, the second line), which draws the same pixels on its transparent surface. Rows that
-  // also draw something else (draft tint, file drop ring, jump hint, drag badges, a regenerating title, a snoozed row's
-  // wake label in the status slot) keep v1's.
-  const recedesWorking = shouldRecede && status === "working";
-  const recedeByParts =
-    recedesWorking &&
-    variant === "card" &&
-    variantAction !== "unsnooze" &&
-    !hasUnsentDraft &&
-    !isFileDragOver &&
-    !isRegeneratingTitle &&
-    !props.jumpLabel &&
-    props.sweepAction === null &&
-    !props.sortable?.isDragging;
-  const recedePartClassName = recedeByParts
-    ? "opacity-(--sidebar-row-recede) transition-opacity motion-reduce:transition-none"
-    : undefined;
+  // A running row steps back in ink and weight (400, muted), never in opacity: every line stays readable, and no group
+  // opacity sits over its turning spinner (PERF-P0-04, docs/parity/sidebar-row-recede.md).
   const isRowSelected = isSelected || props.sweepAction !== null;
   const rowSurfaceClassName = cn(
-    "group/sidebar-row @container/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-lg text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-    variantAction === "unsettle" &&
-      !props.isActive &&
-      "[&:not(:hover):not(:focus-within)_*]:text-secondary-label/70",
+    ROW_FRAME,
+    variant === "card" ? ROW_CARD_RADIUS : ROW_SLIM_RADIUS,
     props.isActive
-      ? "bg-sidebar-row-active text-sidebar-foreground"
+      ? ROW_ACTIVE
       : isRowSelected
         ? "bg-sidebar-row-selected text-sidebar-foreground"
         : hasUnsentDraft
           ? cn(draftSurfaceClassName, "text-sidebar-foreground")
           : shouldRecede
-            ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-            : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
-    recedesWorking &&
-      !recedeByParts &&
-      "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
-    recedeByParts &&
-      "[--sidebar-row-recede:0.7] hover:[--sidebar-row-recede:1] focus-within:[--sidebar-row-recede:1]",
+            ? "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+            : ROW_IDLE,
     "data-[thread-parent-over]:outline-2 data-[thread-parent-over]:-outline-offset-2 data-[thread-parent-over]:outline-(--fg-primary) data-[thread-parent-over]:bg-sidebar-row-selected",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
@@ -936,7 +918,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
-    statusLabel: topStatus?.label ?? (isUnread ? "Unread" : isCompletedDone ? "Done" : null),
+    statusLabel: topStatus?.label ?? (isUnread ? translate("threadView.rowUnread") : isCompletedDone ? translate("sidebar.sections.status.done") : null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
@@ -952,28 +934,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <span
       className={cn(
         "min-w-0 flex-1 text-start text-sm transition-opacity motion-reduce:transition-none",
-        isUnread ? "font-semibold" : shouldRecede ? "font-normal" : "font-medium",
-        variant === "card"
-          ? cn(
-              "truncate",
-              shouldRecede
-                ? "text-secondary-label"
-                : isUnread || isWoke || status === "input" || status === "request"
-                  ? "text-foreground"
-                  : status === "failed"
-                    ? "text-foreground/95"
-                    : "text-foreground/90",
-            )
-          : cn(
-              "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",
-              shouldRecede
-                ? "text-secondary-label/70"
-                : props.isActive || isWoke || status === "input" || status === "request"
-                  ? "text-foreground"
-                  : isUnread
-                    ? "text-muted-foreground"
-                    : "text-secondary-label/70",
-            ),
+        // Every title is 600. A running one is 400 and muted, and a settled one keeps the weight in muted ink; both
+        // return to full ink under the pointer. Unread is the dot in the status slot (sidebar.css).
+        "truncate",
+        isRunning ? "font-normal" : "font-semibold",
+        (isRunning || variantAction === "unsettle") && !props.isActive && !isRowSelected
+          ? "text-muted-foreground group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground"
+          : "text-foreground",
         isRegeneratingTitle && "opacity-55",
       )}
       dir={textDirection(thread.title)}
@@ -1106,7 +1073,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 aria-busy={isRegeneratingTitle || undefined}
                 className={cn(
                   rowSurfaceClassName,
-                  "flex h-9 items-center gap-2.5 px-2.5 [content-visibility:auto] [contain-intrinsic-size:auto_36px]",
+                  ROW_SLIM,
+                  "[content-visibility:auto] [contain-intrinsic-size:auto_36px]",
                 )}
                 onClick={handleClick}
                 onDoubleClick={handleDoubleClick}
@@ -1142,6 +1110,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               dragDestination
             ) : (
               <span
+                data-sidebar-status-slot=""
                 className={cn(
                   "relative ml-auto flex h-6 min-w-8 shrink-0 items-center justify-end",
                   props.sweepAction !== null && "hidden",
@@ -1312,6 +1281,290 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   }
 
   const shortDeviceName = sidebarShortDeviceName(props.environmentLabel);
+  const statusCluster = (
+    <>
+      {/* The title runs to the status cluster; hover or keyboard focus swaps the
+          cluster for the row actions, so no width sits reserved for them. */}
+        {sortable?.isDragging ? (
+          dragDestination
+        ) : (
+          <span
+            data-sidebar-status-slot=""
+            className={cn(
+              "group/sidebar-status-slot ml-auto flex h-5 shrink-0 items-center justify-end gap-1.5 text-xs",
+              props.sweepAction !== null && "hidden",
+            )}
+          >
+            {/* Stays put through hover so its path tooltip remains reachable. */}
+            {checkoutThread.worktreePath ? (
+              <ThreadWorktreeIndicator thread={checkoutThread} projectName={props.projectDisplayName} />
+            ) : null}
+            {needsYouDot}
+            <span
+              className={cn(
+                isWokeStatus
+                  ? "pointer-events-auto"
+                  : "pointer-events-none group-has-[:focus-visible]/sidebar-status-slot:hidden group-any-hover/sidebar-row:hidden",
+                "flex items-center gap-1.5 tabular-nums text-secondary-label empty:hidden",
+                snoozeMenuOpen && "hidden",
+              )}
+            >
+              {/* GOAT 2 (owner decision:04058a1b): GOAT 2 draws every row as the two-line card, also in the
+                Snoozed shelf, so the card's status slot carries the wake label v1's slim shelf row shows. */}
+              {variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
+                <span className="inline-flex items-center gap-1 text-info-foreground">
+                  <AlarmClockIcon aria-hidden className="size-3.5 shrink-0" />
+                  {props.snoozeWakeLabelText}
+                </span>
+              ) : topStatus ? (
+                isWokeStatus ? (
+                  <RowTooltip popup={<TooltipPopup side="top">{translate("sidebar.row.dismissWoke")}</TooltipPopup>}>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={translate("sidebar.row.dismissWoke")}
+                          onClick={handleAcknowledgeWokeClick}
+                          className={cn(
+                            "inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                            topStatus.className,
+                          )}
+                        >
+                          <AlarmClockIcon aria-hidden className="size-3.5 shrink-0" />
+                          <span role="status">{topStatus.label}</span>
+                        </button>
+                      }
+                    />
+                  </RowTooltip>
+                ) : (
+                  <RowTooltip popup={<TooltipPopup side="top">{topStatus.label}</TooltipPopup>}>
+                  <TooltipTrigger
+                    render={
+                      <span
+                        data-sidebar-row-status={topStatus.icon}
+                        className={cn(
+                          "inline-flex items-center gap-1 font-medium",
+                          topStatus.className,
+                        )}
+                      />
+                    }
+                  >
+                    {topStatus.icon === "working" ? (
+                      <svg
+                        ref={observeSidebarSpinner}
+                        data-sidebar-spinner=""
+                        aria-hidden
+                        viewBox="0 0 16 16"
+                        // GOAT 2 PERF-P0-04: turned in steps by observeSidebarSpinner (sidebarSpinner.ts), no compositor animation.
+                        className="block size-3.5 shrink-0 [contain:layout_paint]"
+                        fill="none"
+                      >
+                        <circle
+                          cx="8"
+                          cy="8"
+                          r="6"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          opacity="0.25"
+                        />
+                        <path
+                          d="M8 2a6 6 0 0 1 6 6"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    ) : topStatus.icon === "waiting" ? (
+                      <CircleDotIcon aria-hidden className="size-3.5 shrink-0" />
+                    ) : topStatus.icon === "input" ? (
+                      <MessageCircleQuestionIcon aria-hidden className="size-4 shrink-0" />
+                    ) : topStatus.icon === "request" ? (
+                      <UserRoundIcon aria-hidden className="size-4 shrink-0" />
+                    ) : topStatus.icon === "approval" ? (
+                      <ShieldQuestionIcon aria-hidden className="size-3.5 shrink-0" />
+                    ) : topStatus.icon === "failed" ? (
+                      <CircleAlertIcon aria-hidden className="size-3.5 shrink-0" />
+                    ) : (
+                      <CircleDashedIcon aria-hidden className="size-3.5 shrink-0" />
+                    )}
+                    {/* The open thread announces its own status, so its row
+                      stays quiet instead of saying everything twice. */}
+                    <span
+                      role={props.isRouteThread ? undefined : "status"}
+                      className={
+                        topStatus.icon === "approval" || topStatus.icon === "input"
+                          ? "@max-[17rem]/sidebar-row:sr-only"
+                          : "sr-only"
+                      }
+                    >
+                      {topStatus.label}
+                    </span>
+                  </TooltipTrigger>
+                  </RowTooltip>
+                )
+              ) : null}
+            </span>
+            {props.settlementSupported || showSnoozeButton || hasUnsentDraft ? (
+              <span
+                className={cn(
+                  // Collapsed rather than display:none so the buttons stay
+                  // reachable by Tab. focus-visible, not focus-within: a mouse
+                  // click leaves Settle focused and would pin the actions open.
+                  "pointer-events-none -ml-1.5 flex w-0 items-center gap-0.5 overflow-hidden opacity-0 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:ml-0 has-[:focus-visible]:w-auto has-[:focus-visible]:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:ml-0 group-any-hover/sidebar-row:w-auto group-any-hover/sidebar-row:opacity-100",
+                  snoozeMenuOpen && "pointer-events-auto ml-0 w-auto opacity-100",
+                )}
+              >
+                {hasUnsentDraft ? (
+                  <RowTooltip popup={<TooltipPopup side="top">{translate("sidebar.row.discardDraft")}</TooltipPopup>}>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={translate("sidebar.row.discardDraft")}
+                          onClick={handleDiscardDraftClick}
+                          className="inline-flex size-5 cursor-pointer items-center justify-center rounded-md bg-transparent text-muted-foreground hover:text-foreground"
+                        />
+                      }
+                    >
+                      <XIcon className="size-3.5" />
+                    </TooltipTrigger>
+                  </RowTooltip>
+                ) : null}
+                {showSnoozeButton ? (
+                  <SnoozeMenuButton
+                    open={snoozeMenuOpen}
+                    onOpenChange={setSnoozeMenuOpen}
+                    onSnooze={handleSnoozePreset}
+                    timestampFormat={props.timestampFormat}
+                    environmentId={thread.environmentId}
+                  />
+                ) : null}
+                {props.settlementSupported ? (
+                  <RowTooltip popup={<TooltipPopup side="right">
+                      {variantAction === "unsettle" ? translate("sidebar.row.reopen") : translate("sidebar.row.markDone")}
+                    </TooltipPopup>}>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={
+                            variantAction === "unsettle"
+                              ? translate("sidebar.row.reopen")
+                              : translate("sidebar.row.markDone")
+                          }
+                          onClick={
+                            variantAction === "unsettle"
+                              ? handleUnsettleClick
+                              : handleSettleClick
+                          }
+                          onPointerDown={handleActionPointerDown}
+                          className="inline-flex size-5 cursor-pointer items-center justify-center rounded-md bg-transparent text-muted-foreground hover:text-foreground"
+                        />
+                      }
+                    >
+                      {variantAction === "unsettle" ? (
+                        <Undo2Icon className="size-3.5" />
+                      ) : (
+                        <CheckIcon className="size-3.5" />
+                      )}
+                    </TooltipTrigger>
+                  </RowTooltip>
+                ) : null}
+              </span>
+            ) : null}
+          </span>
+        )}
+        {props.sweepAction !== null ? dragDestination : null}
+    </>
+  );
+  const providerIcon = providerEntry ? (
+    <ProviderInstanceIcon
+      driverKind={providerEntry.driverKind}
+      displayName={providerEntry.displayName}
+      accentColor={providerEntry.accentColor}
+      acpRegistryAgentId={providerEntry.acpRegistryAgentId}
+      acpRegistryIconUrl={providerEntry.acpRegistryIconUrl}
+      showBadge={showInstanceBadge}
+      badgeContent="none"
+      badgeClassName="h-2 min-w-2 px-0"
+      iconClassName="size-3.5 shrink-0 opacity-60"
+    />
+  ) : null;
+  const projectLabel =
+    checkoutThread.worktreePath && props.projectDisplayName
+    ? props.projectDisplayName
+    : sidebarFolderName(props.project?.workspaceRoot) ?? props.projectDisplayName;
+  const rowLines = (
+    <>
+      <div className={ROW_LINE_1}>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {providerIcon}
+          {draftIndicator}
+          {persistenceIndicator}
+          {title}
+          {historyArchiveHint}
+          {pinIndicator}
+          {terminalStatusIcon}
+          {isRegeneratingTitle ? (
+            <span role="status" className="sr-only">
+              {translate("sidebar.row.regeneratingTitle")}
+            </span>
+          ) : null}
+        </div>
+        {statusCluster}
+      </div>
+      <div className={ROW_LINE_2}>
+        <span className="min-w-0 flex-1 truncate">
+          {projectLabel}
+        </span>
+        {originLabel ? (
+          <span className="max-w-[40%] shrink-0 truncate">{originLabel}</span>
+        ) : null}
+        <ThreadHistoryArchiveHint
+          state={thread.source.historyArchive}
+          variant="text"
+          className="max-w-[40%] shrink-0 truncate"
+        />
+        <span className="ml-auto inline-flex min-w-0 max-w-[48%] shrink-0 items-center gap-1.5">
+          {prBadge}
+          <span className="inline-flex min-w-0 items-center gap-1">
+            {isRemote ? (
+              <>
+                <SidebarEnvironmentConnectionDot environmentId={thread.environmentId} />
+                <GlobeIcon
+                  aria-hidden
+                  className={cn("size-3 shrink-0", props.environmentHueClassName)}
+                />
+              </>
+            ) : null}
+            {shortDeviceName ? (
+              // oxlint-disable goat/no-native-title-tooltip -- The approved device abbreviation keeps the full label in a native title.
+              <span className="min-w-0 truncate" title={props.environmentLabel ?? undefined}>
+                {shortDeviceName}
+              </span>
+            ) : // oxlint-enable goat/no-native-title-tooltip
+            null}
+          </span>
+        </span>
+      </div>
+      {props.detailLine ? (
+        <div
+          data-sidebar-row-detail=""
+          className={ROW_DETAIL_LINE}
+        >
+          {thread.branch ? (
+            <>
+              <GitBranchIcon aria-hidden className="size-3 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{thread.branch}</span>
+              <span className="max-w-[45%] shrink-0 truncate">{modelLabel}</span>
+            </>
+          ) : (
+            <span className="min-w-0 flex-1 truncate">{modelLabel}</span>
+          )}
+        </div>
+      ) : null}
+    </>
+  );
 
   return (
     <li
@@ -1354,301 +1607,58 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           <div
             className={cn(
-              "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
-              props.detailLine ? "h-[4.625rem]" : "h-[3.375rem]",
+              ROW_CARD_BODY,
+              props.rowSlots ? "min-h-9" : rowCardHeight(props.detailLine),
             )}
           >
-            <div className="flex h-5 min-w-0 items-center gap-1.5">
-              {/* GOAT 2 PERF-P0-04: the leading cluster in one box (same flex layout: it grows like the title did),
-                so a receding row dims it as one part without the status slot's spinner. */}
-              <div className={cn("flex min-w-0 flex-1 items-center gap-1.5", recedePartClassName)}>
-                {providerEntry ? (
-                  <ProviderInstanceIcon
-                    driverKind={providerEntry.driverKind}
-                    displayName={providerEntry.displayName}
-                    accentColor={providerEntry.accentColor}
-                    acpRegistryAgentId={providerEntry.acpRegistryAgentId}
-                    acpRegistryIconUrl={providerEntry.acpRegistryIconUrl}
-                    showBadge={showInstanceBadge}
-                    badgeContent="none"
-                    badgeClassName="h-2 min-w-2 px-0"
-                    iconClassName="size-3.5 shrink-0 opacity-60"
-                  />
-                ) : null}
-                {draftIndicator}
-                {persistenceIndicator}
-                {title}
-                {historyArchiveHint}
-                {pinIndicator}
-                {terminalStatusIcon}
-                {isRegeneratingTitle ? (
-                  <span role="status" className="sr-only">
-                    {translate("sidebar.row.regeneratingTitle")}
-                  </span>
-                ) : null}
-              </div>
-              {/* The title runs to the status cluster; hover or keyboard focus swaps the
-                cluster for the row actions, so no width sits reserved for them. */}
-              {sortable?.isDragging ? (
-                dragDestination
-              ) : (
-                <span
-                  className={cn(
-                    "group/sidebar-status-slot ml-auto flex h-5 shrink-0 items-center justify-end gap-1.5 text-xs",
-                    props.sweepAction !== null && "hidden",
-                    // GOAT 2 PERF-P0-04: the worktree mark dims as its own part (the spinner beside it does too).
-                    recedeByParts &&
-                      "[&>[data-testid^=thread-worktree-]]:opacity-(--sidebar-row-recede) [&>[data-testid^=thread-worktree-]]:transition-opacity motion-reduce:[&>[data-testid^=thread-worktree-]]:transition-none",
-                  )}
-                >
-                  {/* Stays put through hover so its path tooltip remains reachable. */}
-                  {checkoutThread.worktreePath ? (
-                    <ThreadWorktreeIndicator thread={checkoutThread} projectName={props.projectDisplayName} />
-                  ) : null}
-                  {needsYouDot}
-                  <span
-                    className={cn(
-                      isWokeStatus
-                        ? "pointer-events-auto"
-                        : "pointer-events-none group-has-[:focus-visible]/sidebar-status-slot:hidden group-any-hover/sidebar-row:hidden",
-                      "flex items-center gap-1.5 tabular-nums text-secondary-label empty:hidden",
-                      snoozeMenuOpen && "hidden",
-                    )}
-                  >
-                    {/* GOAT 2 (owner decision:04058a1b): GOAT 2 draws every row as the two-line card, also in the
-                      Snoozed shelf, so the card's status slot carries the wake label v1's slim shelf row shows. */}
-                    {variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
-                      <span className="inline-flex items-center gap-1 text-info-foreground">
-                        <AlarmClockIcon aria-hidden className="size-3.5 shrink-0" />
-                        {props.snoozeWakeLabelText}
+            {props.rowSlots ? (
+              <Suspense fallback={rowLines}>
+                <SidebarRowSlotLines
+                  slots={props.rowSlots}
+                  status={statusCluster}
+                  fallback={rowLines}
+                  values={{
+                    projectIcon: () => props.project && <ProjectFavicon project={props.project} className="size-3.5" />,
+                    projectName: () => <span className="truncate">{projectLabel}</span>,
+                    title: () => (
+                      <>
+                        {draftIndicator}
+                        {persistenceIndicator}
+                        {title}
+                        {historyArchiveHint}
+                        {pinIndicator}
+                      </>
+                    ),
+                    environment: (option) =>
+                      isRemote ? (
+                        <>
+                          <SidebarEnvironmentConnectionDot environmentId={thread.environmentId} />
+                          <GlobeIcon aria-hidden className={cn("size-3 shrink-0", props.environmentHueClassName)} />
+                          <span className="truncate">{option === "compact" ? shortDeviceName : props.environmentLabel}</span>
+                        </>
+                      ) : null,
+                    branch: (option) =>
+                      thread.branch ? (
+                        <>
+                          <GitBranchIcon aria-hidden className="size-3 shrink-0" />
+                          <span className={cn("truncate", option === "compact" && "max-w-20")}>{thread.branch}</span>
+                        </>
+                      ) : null,
+                    terminals: () => terminalStatusIcon,
+                    subagents: () => props.openSubagent && <span className="truncate">{props.openSubagent.title}</span>,
+                    pullRequest: () => prBadge,
+                    agents: () => providerIcon,
+                    time: () => (
+                      <span className="shrink-0 tabular-nums">
+                        <RelativeTimeLabel timestamp={thread.updatedAt} />
                       </span>
-                    ) : topStatus ? (
-                      isWokeStatus ? (
-                        <RowTooltip popup={<TooltipPopup side="top">{translate("sidebar.row.dismissWoke")}</TooltipPopup>}>
-                          <TooltipTrigger
-                            render={
-                              <button
-                                type="button"
-                                aria-label={translate("sidebar.row.dismissWoke")}
-                                onClick={handleAcknowledgeWokeClick}
-                                className={cn(
-                                  "inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                                  topStatus.className,
-                                )}
-                              >
-                                <AlarmClockIcon aria-hidden className="size-3.5 shrink-0" />
-                                <span role="status">{topStatus.label}</span>
-                              </button>
-                            }
-                          />
-                        </RowTooltip>
-                      ) : (
-                        <RowTooltip popup={<TooltipPopup side="top">{topStatus.label}</TooltipPopup>}>
-                        <TooltipTrigger
-                          render={
-                            <span
-                              data-sidebar-row-status={topStatus.icon}
-                              className={cn(
-                                "inline-flex items-center gap-1 font-medium",
-                                topStatus.className,
-                                // GOAT 2 PERF-P0-04: the spinner's paint stays in this box (it never leaves it: a
-                                // circle), so the dimmed second line painted after it needs no layer of its own.
-                                recedeByParts && "contain-paint",
-                              )}
-                            />
-                          }
-                        >
-                          {topStatus.icon === "working" ? (
-                            <svg
-                              ref={observeSidebarSpinner}
-                              data-sidebar-spinner=""
-                              aria-hidden
-                              viewBox="0 0 16 16"
-                              // GOAT 2 PERF-P0-04: turned in steps by observeSidebarSpinner (sidebarSpinner.ts), no compositor animation.
-                              className="block size-3.5 shrink-0 [contain:layout_paint]"
-                              fill="none"
-                            >
-                              {/* GOAT 2 PERF-P0-04: dimmed inside the spinner's own drawing (raster once, then only
-                                rotated), not on the rotating element. */}
-                              <g className={recedePartClassName}>
-                                <circle
-                                  cx="8"
-                                  cy="8"
-                                  r="6"
-                                  stroke="currentColor"
-                                  strokeWidth="2"
-                                  opacity="0.25"
-                                />
-                                <path
-                                  d="M8 2a6 6 0 0 1 6 6"
-                                  stroke="currentColor"
-                                  strokeWidth="2"
-                                  strokeLinecap="round"
-                                />
-                              </g>
-                            </svg>
-                          ) : topStatus.icon === "waiting" ? (
-                            <CircleDotIcon aria-hidden className="size-3.5 shrink-0" />
-                          ) : topStatus.icon === "input" ? (
-                            <MessageCircleQuestionIcon aria-hidden className="size-4 shrink-0" />
-                          ) : topStatus.icon === "request" ? (
-                            <UserRoundIcon aria-hidden className="size-4 shrink-0" />
-                          ) : topStatus.icon === "approval" ? (
-                            <ShieldQuestionIcon aria-hidden className="size-3.5 shrink-0" />
-                          ) : topStatus.icon === "failed" ? (
-                            <CircleAlertIcon aria-hidden className="size-3.5 shrink-0" />
-                          ) : (
-                            <CircleDashedIcon aria-hidden className="size-3.5 shrink-0" />
-                          )}
-                          {/* The open thread announces its own status, so its row
-                            stays quiet instead of saying everything twice. */}
-                          <span
-                            role={props.isRouteThread ? undefined : "status"}
-                            className={
-                              topStatus.icon === "approval" || topStatus.icon === "input"
-                                ? "@max-[17rem]/sidebar-row:sr-only"
-                                : "sr-only"
-                            }
-                          >
-                            {topStatus.label}
-                          </span>
-                        </TooltipTrigger>
-                        </RowTooltip>
-                      )
-                    ) : null}
-                  </span>
-                  {props.settlementSupported || showSnoozeButton || hasUnsentDraft ? (
-                    <span
-                      className={cn(
-                        // Collapsed rather than display:none so the buttons stay
-                        // reachable by Tab. focus-visible, not focus-within: a mouse
-                        // click leaves Settle focused and would pin the actions open.
-                        "pointer-events-none -ml-1.5 flex w-0 items-center gap-0.5 overflow-hidden opacity-0 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:ml-0 has-[:focus-visible]:w-auto has-[:focus-visible]:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:ml-0 group-any-hover/sidebar-row:w-auto group-any-hover/sidebar-row:opacity-100",
-                        snoozeMenuOpen && "pointer-events-auto ml-0 w-auto opacity-100",
-                      )}
-                    >
-                      {hasUnsentDraft ? (
-                        <RowTooltip popup={<TooltipPopup side="top">{translate("sidebar.row.discardDraft")}</TooltipPopup>}>
-                          <TooltipTrigger
-                            render={
-                              <button
-                                type="button"
-                                aria-label={translate("sidebar.row.discardDraft")}
-                                onClick={handleDiscardDraftClick}
-                                className="inline-flex size-5 cursor-pointer items-center justify-center rounded-md bg-transparent text-muted-foreground hover:text-foreground"
-                              />
-                            }
-                          >
-                            <XIcon className="size-3.5" />
-                          </TooltipTrigger>
-                        </RowTooltip>
-                      ) : null}
-                      {showSnoozeButton ? (
-                        <SnoozeMenuButton
-                          open={snoozeMenuOpen}
-                          onOpenChange={setSnoozeMenuOpen}
-                          onSnooze={handleSnoozePreset}
-                          timestampFormat={props.timestampFormat}
-                          environmentId={thread.environmentId}
-                        />
-                      ) : null}
-                      {props.settlementSupported ? (
-                        <RowTooltip popup={<TooltipPopup side="right">
-                            {variantAction === "unsettle" ? translate("sidebar.row.reopen") : translate("sidebar.row.markDone")}
-                          </TooltipPopup>}>
-                          <TooltipTrigger
-                            render={
-                              <button
-                                type="button"
-                                aria-label={
-                                  variantAction === "unsettle"
-                                    ? translate("sidebar.row.reopen")
-                                    : translate("sidebar.row.markDone")
-                                }
-                                onClick={
-                                  variantAction === "unsettle"
-                                    ? handleUnsettleClick
-                                    : handleSettleClick
-                                }
-                                onPointerDown={handleActionPointerDown}
-                                className="inline-flex size-5 cursor-pointer items-center justify-center rounded-md bg-transparent text-muted-foreground hover:text-foreground"
-                              />
-                            }
-                          >
-                            {variantAction === "unsettle" ? (
-                              <Undo2Icon className="size-3.5" />
-                            ) : (
-                              <CheckIcon className="size-3.5" />
-                            )}
-                          </TooltipTrigger>
-                        </RowTooltip>
-                      ) : null}
-                    </span>
-                  ) : null}
-                </span>
-              )}
-              {props.sweepAction !== null ? dragDestination : null}
-            </div>
-            <div
-              className={cn(
-                "mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-secondary-label",
-                recedePartClassName,
-              )}
-            >
-              <span className="min-w-0 flex-1 truncate">
-                {checkoutThread.worktreePath && props.projectDisplayName
-                  ? props.projectDisplayName
-                  : sidebarFolderName(props.project?.workspaceRoot) ?? props.projectDisplayName}
-              </span>
-              {originLabel ? (
-                <span className="max-w-[40%] shrink-0 truncate">{originLabel}</span>
-              ) : null}
-              <ThreadHistoryArchiveHint
-                state={thread.source.historyArchive}
-                variant="text"
-                className="max-w-[40%] shrink-0 truncate"
-              />
-              <span className="ml-auto inline-flex min-w-0 max-w-[48%] shrink-0 items-center gap-1.5">
-                {prBadge}
-                <span className="inline-flex min-w-0 items-center gap-1">
-                  {isRemote ? (
-                    <>
-                      <SidebarEnvironmentConnectionDot environmentId={thread.environmentId} />
-                      <GlobeIcon
-                        aria-hidden
-                        className={cn("size-3 shrink-0", props.environmentHueClassName)}
-                      />
-                    </>
-                  ) : null}
-                  {shortDeviceName ? (
-                    // oxlint-disable goat/no-native-title-tooltip -- The approved device abbreviation keeps the full label in a native title.
-                    <span className="min-w-0 truncate" title={props.environmentLabel ?? undefined}>
-                      {shortDeviceName}
-                    </span>
-                  ) : // oxlint-enable goat/no-native-title-tooltip
-                  null}
-                </span>
-              </span>
-            </div>
-            {props.detailLine ? (
-              <div
-                data-sidebar-row-detail=""
-                className={cn(
-                  "mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-muted-foreground",
-                  recedePartClassName,
-                )}
-              >
-                {thread.branch ? (
-                  <>
-                    <GitBranchIcon aria-hidden className="size-3 shrink-0" />
-                    <span className="min-w-0 flex-1 truncate">{thread.branch}</span>
-                    <span className="max-w-[45%] shrink-0 truncate">{modelLabel}</span>
-                  </>
-                ) : (
-                  <span className="min-w-0 flex-1 truncate">{modelLabel}</span>
-                )}
-              </div>
-            ) : null}
+                    ),
+                  }}
+                />
+              </Suspense>
+            ) : (
+              rowLines
+            )}
           </div>
           {props.jumpLabel ? <JumpHintBadge label={props.jumpLabel} /> : null}
         </TooltipTrigger>
@@ -1783,10 +1793,10 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                 props.onContextMenu(threadRef, { x: event.clientX, y: event.clientY });
               }}
               className={cn(
-                "group/sidebar-row group/v2-row @container/sidebar-row flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1 text-left text-sm outline-none",
+                "group/sidebar-row group/v2-row @container/sidebar-row flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-(--radius-control) px-2.5 py-1 text-left text-sm outline-none",
                 props.isHighlighted || props.isRouteActive
                   ? "bg-sidebar-row-active text-sidebar-foreground"
-                  : "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                  : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
                 isFileDragOver && "ring-1 ring-inset ring-primary/70",
                 isFileDragOver && !props.isRouteActive && "bg-sidebar-row-hover",
               )}
@@ -1809,10 +1819,10 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
             <span className="flex min-w-0 items-center gap-2.5">
               <span
                 className={cn(
-                  "min-w-0 flex-1 truncate",
+                  "min-w-0 flex-1 truncate font-semibold",
                   props.isSettled
-                    ? "font-normal text-secondary-label/70 group-hover/sidebar-row:text-foreground"
-                    : "font-medium text-foreground",
+                    ? "text-muted-foreground group-hover/sidebar-row:text-foreground"
+                    : "text-foreground",
                   (props.isHighlighted || props.isRouteActive) && "text-foreground",
                   thread.titleRegeneration != null && "opacity-55",
                 )}
@@ -1827,7 +1837,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                   settled={props.isSettled}
                 />
               </span>
-              <span className="min-w-8 shrink-0 text-right text-xs text-muted-foreground/55 dark:text-muted-foreground/70 tabular-nums">
+              <span className="min-w-8 shrink-0 text-right text-xs text-secondary-label tabular-nums">
                 <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
               </span>
             </span>

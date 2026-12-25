@@ -10,6 +10,7 @@ import si.goat.mobile.BuildConfig
 import si.goat.mobile.features.pairing.pairing.PenPairingOutcome
 import si.goat.mobile.features.pairing.pairing.PenPairingView
 import si.goat.mobile.features.pairing.pairing.PullRequestRouting
+import si.goat.mobile.features.prs.EarlierPullRequestRouting
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
 import java.util.concurrent.ConcurrentHashMap
@@ -24,6 +25,8 @@ import si.goat.mobile.core.ffi.PenPairingDialRequest
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
 import si.goat.mobile.core.storage.hostStorage
 import si.goat.mobile.core.storage.saveHostValue
+import si.goat.mobile.features.library.projects.ApprovalSigner
+import si.goat.mobile.features.secrets.SecretVaultStrings
 
 /** A dial that failed on this phone: the bridge's error code (such as ERR_PEN_REFUSED) when it named one, never its raw message. */
 internal data class HostDialFailure(val code: String?, val phoneKeyMissing: Boolean)
@@ -45,12 +48,17 @@ internal class LiveGoatCoreClientPairing(
     private val onOpenManagedSocket: (PersistedPairedHost, PenPhoneIdentityRecord) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    /** Holds this phone's approval key. Null leaves the key out of the pairing. */
+    private val approvalSigner: () -> ApprovalSigner? = { null },
 ) {
     private val lock = Any()
+    private val confirmed = ConfirmedMachines(secretStore?.let(::MachinePinStore), clockMs)
     private val hostsByEnvId = LinkedHashMap<String, PersistedPairedHost>()
     private var hostsLoaded = false
     private val prRoutingByEnvId = LinkedHashMap<String, PullRequestRouting>()
     private var prRoutingLoaded = false
+    /** What Settings kept on its own until Beta .33. Each computer's choice moves over when it is first read. */
+    @Volatile internal var earlierRouting: EarlierPullRequestRouting? = null
     private val pairedInviteByNode = LinkedHashMap<String, String>()
     private val activePairingGeneration = AtomicLong(0L)
     private var activePairingIdLocked: String? = null
@@ -116,7 +124,12 @@ internal class LiveGoatCoreClientPairing(
 
     fun getPullRequestRouting(environmentId: String): PullRequestRouting = synchronized(lock) {
         if (!prRoutingLoaded) loadPrRoutingLocked()
-        prRoutingByEnvId[environmentId] ?: PullRequestRouting.OFF
+        val saved = prRoutingByEnvId[environmentId]
+        val earlier = earlierRouting?.choice(environmentId) ?: return saved ?: PullRequestRouting.OFF
+        // Off is saved as no entry, so without one the earlier choice is the only one known. Of two, the narrower one stays.
+        val kept = if (saved == null) earlier else minOf(earlier, saved)
+        runCatching { setPullRequestRouting(environmentId, kept) }
+        kept
     }
 
     fun setPullRequestRouting(environmentId: String, routing: PullRequestRouting) {
@@ -130,6 +143,7 @@ internal class LiveGoatCoreClientPairing(
             secretStore?.saveHostValue(KEY_PR_ROUTING, obj.toString())
             prRoutingByEnvId.clear()
             prRoutingByEnvId.putAll(next)
+            earlierRouting?.forget(environmentId)
         }
     }
 
@@ -220,10 +234,13 @@ internal class LiveGoatCoreClientPairing(
 
     fun removeHost(environmentId: String): Boolean {
         return synchronized(lock) {
-            if (!hostsByEnvId.containsKey(environmentId)) return false
+            val host = hostsByEnvId[environmentId] ?: return false
+            // The pin goes first: a record without a pin is safe, a pin without its record is not.
+            if (!confirmed.forget(host)) throw HostStorageFailure()
             persistHostsLocked(hostsByEnvId.filterKeys { it != environmentId }.values)
             hostsByEnvId.remove(environmentId)
             dialFailures.remove(environmentId)
+            earlierRouting?.forget(environmentId)
             if (prRoutingByEnvId.remove(environmentId) != null) {
                 val obj = JSONObject()
                 prRoutingByEnvId.forEach { (k, v) -> obj.put(k, v.wire) }
@@ -268,7 +285,7 @@ internal class LiveGoatCoreClientPairing(
                 is ParsedPairingPayload.PenQr -> pairWithPenQr(payload.qr)
 
                 is ParsedPairingPayload.ManualCode -> {
-                    val msg = "GOAT 2 pairs via QR code or goat2://pair link (the 6-digit code confirms an active pairing)."
+                    val msg = "GOAT2 pairs via QR code or goat2://pair link (the 6-digit code confirms an active pairing)."
                     onPairingState(PairingState.Failed(msg))
                     CoreActionResult.Rejected(msg)
                 }
@@ -280,7 +297,7 @@ internal class LiveGoatCoreClientPairing(
                 }
 
                 is ParsedPairingPayload.DirectHostUrl -> {
-                    val msg = "Direct HTTP/HTTPS pairing requires a GOAT 2 Pen QR payload from your MacBook Pro."
+                    val msg = "Direct HTTP/HTTPS pairing requires a GOAT2 Pen QR payload from your MacBook Pro."
                     onPairingState(PairingState.Failed(msg))
                     CoreActionResult.Rejected(msg)
                 }
@@ -349,23 +366,24 @@ internal class LiveGoatCoreClientPairing(
         runCatching { bridge.compiledRelays() }.getOrDefault(penChannel.compiledDefaultRelays())
 
     fun inspectPenInviteAddress(rawPayload: String): String? {
-        val compiledRelays = runCatching { bridge.compiledRelays() }
-            .getOrDefault(penChannel.compiledDefaultRelays())
-        val parsed = PairingLinkParser.parse(rawPayload, compiledRelays, clockMs() / 1000L)
-        val qr = ((parsed as? PairingParseResult.Valid)?.payload as? ParsedPairingPayload.PenQr)?.qr ?: return null
+        val qr = penInvite(rawPayload) ?: return null
         return qr.direct.firstOrNull()?.takeIf { it.isNotBlank() } ?: qr.nodeId.takeIf { it.isNotBlank() }
     }
 
-    fun inspectPenInviteNodeId(rawPayload: String): String? {
-        val compiledRelays = runCatching { bridge.compiledRelays() }
-            .getOrDefault(penChannel.compiledDefaultRelays())
-        val parsed = PairingLinkParser.parse(rawPayload, compiledRelays, clockMs() / 1000L)
-        val qr = ((parsed as? PairingParseResult.Valid)?.payload as? ParsedPairingPayload.PenQr)?.qr ?: return null
-        return qr.nodeId.takeIf { it.isNotBlank() }
+    fun inspectPenInviteNodeId(rawPayload: String): String? = penInvite(rawPayload)?.nodeId?.takeIf { it.isNotBlank() }
+
+    fun inspectPenInviteNoiseKey(rawPayload: String): String? = penInvite(rawPayload)?.serverNoisePubB64?.takeIf { it.isNotBlank() }
+
+    private fun penInvite(rawPayload: String): DecodedPenPairQr? {
+        val parsed = PairingLinkParser.parse(rawPayload, compiledRelaysForParsing(), clockMs() / 1000L)
+        return ((parsed as? PairingParseResult.Valid)?.payload as? ParsedPairingPayload.PenQr)?.qr
     }
 
+    /** [confirmNewKeys] is asked with the computer's name before a confirmed computer gets other keys. */
     suspend fun runPenPairingForHost(
         rawPayload: String,
+        source: PairingSource = PairingSource.LINK,
+        confirmNewKeys: suspend (String) -> Boolean = { false },
         onView: (PenPairingView) -> Unit,
     ): PenPairingOutcome {
         val compiledRelays = runCatching { bridge.compiledRelays() }
@@ -373,14 +391,14 @@ internal class LiveGoatCoreClientPairing(
         return when (val parsed = PairingLinkParser.parse(rawPayload, compiledRelays, clockMs() / 1000L)) {
             is PairingParseResult.Invalid -> PenPairingOutcome.Failed(parsed.reason)
             is PairingParseResult.Valid -> when (val payload = parsed.payload) {
-                is ParsedPairingPayload.PenQr -> pairWithPenQrOutcome(payload.qr, onView)
+                is ParsedPairingPayload.PenQr -> pairWithPenQrOutcome(payload.qr, source, confirmNewKeys, onView)
                 else -> PenPairingOutcome.Failed("Pairing link is missing a valid Pen QR payload.")
             }
         }
     }
 
     private suspend fun pairWithPenQr(qr: DecodedPenPairQr): CoreActionResult {
-        val outcome = pairWithPenQrOutcome(qr, onView = null)
+        val outcome = pairWithPenQrOutcome(qr, PairingSource.LINK, confirmNewKeys = { false }, onView = null)
         return when (outcome) {
             is PenPairingOutcome.Finished -> when (val view = outcome.view) {
                 is PenPairingView.Paired -> CoreActionResult.Accepted
@@ -396,6 +414,8 @@ internal class LiveGoatCoreClientPairing(
 
     private suspend fun pairWithPenQrOutcome(
         qr: DecodedPenPairQr,
+        source: PairingSource,
+        confirmNewKeys: suspend (String) -> Boolean,
         onView: ((PenPairingView) -> Unit)?,
     ): PenPairingOutcome =
         withContext(ioDispatcher) {
@@ -407,6 +427,7 @@ internal class LiveGoatCoreClientPairing(
                 }
             }
             if (existingHost != null) {
+                confirmed.scanned(existingHost, qr, source)
                 GoatCoreLog.i("Ignoring duplicate submit of already-paired Pen QR nodeId=${qr.nodeId} env=${existingHost.environmentId}")
                 lastPairedEnvironmentId = existingHost.environmentId
                 onPairingState(PairingState.Paired(existingHost.label, existingHost.routeKind))
@@ -419,12 +440,14 @@ internal class LiveGoatCoreClientPairing(
                 GoatCoreLog.i("Cancelling and closing superseded Pen pairing handle before starting new attempt")
                 cancelAndClosePairing(supersededPairingId)
             }
-            executePenQrPairing(qr, generation, onView)
+            executePenQrPairing(qr, generation, source, confirmNewKeys, onView)
         }
 
     private suspend fun executePenQrPairing(
         qr: DecodedPenPairQr,
         generation: Long,
+        source: PairingSource,
+        confirmNewKeys: suspend (String) -> Boolean,
         onView: ((PenPairingView) -> Unit)?,
     ): PenPairingOutcome {
         if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
@@ -483,10 +506,15 @@ internal class LiveGoatCoreClientPairing(
             GoatCoreLog.i("Pen pairing opened nodeId=${qr.nodeId} awaiting host confirmation")
             onView?.invoke(PenPairingView.Requesting)
             onPairingState(PairingState.Submitting("Confirm code ${opened.code} on your Mac"))
+            val keyProof = approvalSigner()?.let {
+                PairingKeyProof.create(it, identity.noisePubB64, opened.sasB64, SecretVaultStrings.of().pairingKeyReason)
+            }
+            if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
             val requestBody = JSONObject().apply {
                 put("name", PairingHostPersistence.sanitizeDeviceName(android.os.Build.MODEL))
                 put("platform", "android")
                 put("appVersion", BuildConfig.VERSION_NAME)
+                keyProof?.addTo(this)
             }.toString()
 
             pairSubmitted = true
@@ -538,14 +566,27 @@ internal class LiveGoatCoreClientPairing(
                         return PenPairingOutcome.Failed(msg)
                     }
 
+                    val replaced = synchronized(lock) {
+                        requireHostsLoadedLocked()
+                        confirmed.replacedBy(hostsByEnvId, environmentId, qr.nodeId, qr.serverNoisePubB64)
+                    }
+                    if (replaced != null && !confirmNewKeys(replaced.label)) {
+                        if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
+                        onPairingState(PairingState.Failed(KEYS_CHANGED_REASON))
+                        val kept = PenPairingView.NotPaired(KEYS_CHANGED_REASON)
+                        onView?.invoke(kept)
+                        return PenPairingOutcome.Finished(kept)
+                    }
+
                     // Atomic security gate: never persist or connect a superseded/cancelled pairing,
                     // and detach `activePairingIdLocked` inside the same lock so a post-commit cancel
                     // can never send `/api/pen/pair/cancel` for an already-committed pairing (#6752).
                     val committedHost = synchronized(lock) {
-                        if (!isAttemptCurrent(generation)) {
+                        val replacedNow = confirmed.replacedBy(hostsByEnvId, environmentId, qr.nodeId, qr.serverNoisePubB64)
+                        if (!isAttemptCurrent(generation) || replacedNow?.nodeId != replaced?.nodeId) {
                             null
                         } else {
-                            requireHostsLoadedLocked()
+                            if (replaced != null && !confirmed.forget(replaced)) throw HostStorageFailure()
                             val prior = hostsByEnvId[environmentId] ?: hostsByEnvId.values.firstOrNull { it.nodeId == qr.nodeId }
                             val mergedDirect = PairingHostPersistence.mergeDirectEndpoints(qr.direct, prior?.direct.orEmpty(), prior?.manualDirect.orEmpty())
                             val host = PersistedPairedHost(
@@ -576,6 +617,7 @@ internal class LiveGoatCoreClientPairing(
                             hostsByEnvId.putAll(nextMap)
                             pairedInviteByNode[qr.nodeId] = qr.inviteSecretB64
                             lastPairedEnvironmentId = environmentId
+                            confirmed.scanned(host, qr, source)
                             host
                         }
                     } ?: return PenPairingOutcome.Finished(null)
@@ -635,6 +677,7 @@ internal class LiveGoatCoreClientPairing(
         }
     }
 
+    /** Account data may change how a confirmed computer is reached, and never its keys or its name. */
     fun mergeCloudMachineMetadata(
         nodeId: String,
         label: String?,
@@ -644,15 +687,7 @@ internal class LiveGoatCoreClientPairing(
     ): PersistedPairedHost? = synchronized(lock) {
         val cleanNode = nodeId.trim().ifEmpty { return null }
         val existing = hostsByEnvId.values.firstOrNull { it.nodeId == cleanNode || it.environmentId == cleanNode } ?: return null
-        val mergedDirect = PairingHostPersistence.mergeDirectEndpoints(direct, existing.direct, existing.manualDirect)
-        val mergedRelays = relays.ifEmpty { existing.relays }
-        val updated = existing.copy(
-            label = label?.trim()?.takeIf { it.isNotEmpty() } ?: existing.label,
-            remoteNoisePubB64 = remoteNoisePubB64?.trim()?.takeIf { it.isNotEmpty() } ?: existing.remoteNoisePubB64,
-            relays = mergedRelays,
-            direct = mergedDirect,
-            routeKind = PairingHostPersistence.computeRouteKind(mergedDirect),
-        )
+        val updated = confirmed.withAccountData(existing, label, remoteNoisePubB64, relays, direct)
         if (updated == existing) return existing
         persistHostsLocked((hostsByEnvId + (existing.environmentId to updated)).values)
         hostsByEnvId[existing.environmentId] = updated
@@ -670,23 +705,10 @@ internal class LiveGoatCoreClientPairing(
     ): PersistedPairedHost {
         val committed = synchronized(lock) {
             requireHostsLoadedLocked()
-            val cleanNode = nodeId.trim()
-            val prior = hostsByEnvId[environmentId] ?: hostsByEnvId.values.firstOrNull { it.nodeId == cleanNode }
-            val effectiveEnv = environmentId.trim().ifEmpty { prior?.environmentId ?: cleanNode }
-            val mergedDirect = PairingHostPersistence.mergeDirectEndpoints(direct, prior?.direct.orEmpty(), prior?.manualDirect.orEmpty())
-            val effectiveRelays = relays.ifEmpty { prior?.relays.orEmpty().ifEmpty { compiledRelaysForParsing() } }
-            val host = PersistedPairedHost(
-                environmentId = effectiveEnv,
-                label = label.trim().ifEmpty { prior?.label ?: effectiveEnv },
-                nodeId = cleanNode.ifEmpty { prior?.nodeId ?: effectiveEnv },
-                remoteNoisePubB64 = remoteNoisePubB64.trim().ifEmpty { prior?.remoteNoisePubB64.orEmpty() },
-                deviceId = deviceId.trim().ifEmpty { prior?.deviceId.orEmpty() },
-                relays = effectiveRelays,
-                direct = mergedDirect,
-                routeKind = PairingHostPersistence.computeRouteKind(mergedDirect),
-                isEnabled = true,
-                manualDirect = prior?.manualDirect.orEmpty(),
+            val host = confirmed.admitted(
+                hostsByEnvId, environmentId, nodeId, label, remoteNoisePubB64, deviceId, relays, direct, ::compiledRelaysForParsing,
             )
+            val effectiveEnv = host.environmentId
             val nextMap = LinkedHashMap<String, PersistedPairedHost>(hostsByEnvId.size + 1)
             for ((k, v) in hostsByEnvId) {
                 if (k != effectiveEnv && v.nodeId != host.nodeId) nextMap[k] = v
@@ -752,6 +774,9 @@ internal class LiveGoatCoreClientPairing(
         const val KEY_PHONE_NOISE_KEY: String = "goat.pen.identity.v1"
         const val KEY_PAIRED_HOSTS: String = "goat.native.paired-hosts.v1"
         const val KEY_PR_ROUTING: String = "goat.native.pr-routing.v1"
+
+        /** Shown as it is and translated by PairingViewCard. */
+        const val KEYS_CHANGED_REASON: String = "This computer's keys changed. Scan the code on its screen to confirm it again."
         private val DIAL_ERROR_CODE = Regex("""ERR_[A-Z0-9_]{1,60}""")
         private const val PAIR_DIAL_TIMEOUT_MS: Long = 30_000L
         private const val PAIR_REQUEST_TIMEOUT_MS: Long = 30_000L

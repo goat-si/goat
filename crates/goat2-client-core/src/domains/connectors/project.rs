@@ -103,6 +103,8 @@ pub(super) fn project(
         sections,
         items: shown,
         google_ai_transfer: google.for_bot(query.bot_id.as_deref()).clone(),
+        google_ai_transfer_per_bot: google.per_bot.clone(),
+        google_ai_transfer_unlisted_bot: google.unlisted_bot.clone(),
         google_ai_transfer_per_provider: google.per_provider.clone(),
         google_ai_transfer_unlisted_provider: google.unlisted_provider.clone(),
         skipped_record_count: snapshot.map_or(0, |s| s.skipped),

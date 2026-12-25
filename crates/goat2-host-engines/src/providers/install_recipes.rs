@@ -24,7 +24,8 @@
 //!
 //! A missing prerequisite (no npm for an npm-distributed CLI, no curl) fails with a sentence naming
 //! it. The installer's raw output never leaves this process (GOAT 1 `describeInstallFailure`,
-//! ProviderHostSyncRecipes.ts:160-170): the state carries a summary.
+//! ProviderHostSyncRecipes.ts:160-170): the state carries a summary and a short tail without secrets,
+//! which the host log gets too (`installer_output.rs`, #7237).
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -36,10 +37,12 @@ use goat2_contracts::{ProviderInstallPhase, ProviderInstallState};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{Semaphore, mpsc, watch};
 
+use super::installer_output::{Failed, Output, drain, report};
+
 /// GOAT 1's installer bound (ProviderHostSyncRecipes.ts:161, "within 10 minutes").
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
-/// How long an npm install waits for the machine's npm lock: another GOAT's install or runtime
-/// update (both bounded) ends first.
+/// How long an install waits for the machine's lock: another GOAT's install or runtime update (both
+/// bounded) ends first.
 const NPM_LOCK_WAIT: Duration = Duration::from_secs(30 * 60);
 /// Finished installs remembered, so a late or repeated cancel answers how they ended.
 const FINISHED_KEPT: usize = 16;
@@ -47,8 +50,6 @@ const FINISHED_KEPT: usize = 16;
 pub const WAITING: &str = "Waiting for another install to finish.";
 /// How long removing a CLI with npm may take.
 pub const REMOVE_TIMEOUT: Duration = Duration::from_secs(300);
-/// The tail of the installer's output kept in memory to classify a failure (never sent).
-const OUTPUT_TAIL: usize = 16 * 1024;
 
 /// How a recipe installs its CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,6 +224,11 @@ pub fn recipe_for(driver: &str) -> Option<&'static Recipe> {
     }
 }
 
+/// The recipes of this OS.
+pub(super) fn all() -> impl Iterator<Item = &'static Recipe> {
+    RECIPES.iter().filter(|r| recipe_for(r.driver).is_some())
+}
+
 /// Why `recipe` is not run again over the CLI it installs, when it is `installed` here: a
 /// [Recipe::self_updating] installer would end at once and change nothing.
 pub fn reinstall_refusal(recipe: &Recipe, installed: bool) -> Option<String> {
@@ -233,63 +239,6 @@ pub fn reinstall_refusal(recipe: &Recipe, installed: bool) -> Option<String> {
             binary = recipe.binary,
         )
     })
-}
-
-/// Single-quote `value` for POSIX sh.
-fn sh_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-/// The POSIX sh script that installs `recipe`. Fixed text: nothing a person or a peer sends is
-/// part of it. Arguments: `$1` a private work folder, `$2` an npm prefix to repair into (or empty).
-/// Exit codes: 0 done, 90 a missing prerequisite (its name on the last line).
-pub fn script(recipe: &Recipe) -> String {
-    let mut out =
-        String::from("set -eu\nmissing() { printf 'GOAT2_MISSING\\t%s\\n' \"$1\"; exit 90; }\n");
-    match &recipe.method {
-        Method::Npm {
-            package,
-            extra_args,
-        } => {
-            let extra: String = extra_args
-                .iter()
-                .map(|a| format!(" {}", sh_quote(a)))
-                .collect();
-            let pkg = sh_quote(&format!("{package}@latest"));
-            out.push_str("command -v npm >/dev/null 2>&1 || missing npm\n");
-            // `$2`: the prefix of the install being repaired (see [npm_prefix_of]), else empty.
-            out.push_str(&format!(
-                "if [ -n \"${{2:-}}\" ]; then\n  npm install -g --prefix \"$2\" {pkg}{extra}\n  exit 0\nfi\n"
-            ));
-            out.push_str("prefix=$(npm prefix -g 2>/dev/null || true)\n");
-            // npm's own global prefix when this user can write it (nvm, fnm, Homebrew); else
-            // ~/.local, never sudo.
-            out.push_str(&format!(
-                "if [ -n \"$prefix\" ] && [ -w \"$prefix\" ] && {{ [ ! -e \"$prefix/lib\" ] || [ -w \"$prefix/lib\" ]; }}; then\n  npm install -g {pkg}{extra}\nelse\n  mkdir -p \"$HOME/.local/bin\"\n  npm install -g --prefix \"$HOME/.local\" {pkg}{extra}\nfi\n"
-            ));
-        }
-        Method::VendorScript { url } => {
-            out.push_str("command -v curl >/dev/null 2>&1 || missing curl\n");
-            out.push_str("command -v bash >/dev/null 2>&1 || missing bash\n");
-            // Downloaded whole to a private file first, run only when curl succeeded: a failed
-            // or cut-off download never runs (a pipe would report bash's status, review R1 P1).
-            // `$1` is a private folder the host made for this install and removes when it ends,
-            // also after a cancel or a timeout (review R2 P2).
-            out.push_str("tmp=\"${1:?}/installer.sh\"\n");
-            out.push_str(&format!(
-                "curl -fsSL --proto '=https' --tlsv1.2 -o \"$tmp\" {}\n",
-                sh_quote(url)
-            ));
-            out.push_str("bash \"$tmp\"\n");
-        }
-    }
-    if let Some(dir) = recipe.vendor_bin_dir {
-        let bin = sh_quote(recipe.binary);
-        out.push_str(&format!(
-            "if [ -x \"$HOME/{dir}/\"{bin} ] && [ ! -e \"$HOME/.local/bin/\"{bin} ]; then mkdir -p \"$HOME/.local/bin\" && ln -s \"$HOME/{dir}/\"{bin} \"$HOME/.local/bin/\"{bin}; fi\n"
-        ));
-    }
-    out
 }
 
 /// The prefix of the npm global install of `package` that `found` (the executable the check found)
@@ -315,9 +264,7 @@ pub fn npm_prefix_of(found: &Path, package: &str) -> Option<PathBuf> {
 
 /// The repair prefix for `recipe` when the check found its CLI at `found` ([npm_prefix_of]).
 pub fn repair_prefix(recipe: &Recipe, found: Option<&str>) -> Option<PathBuf> {
-    let Method::Npm { package, .. } = &recipe.method else {
-        return None;
-    };
+    let package = support::npm_package(recipe)?;
     let found = Path::new(found?);
     found
         .is_absolute()
@@ -325,24 +272,12 @@ pub fn repair_prefix(recipe: &Recipe, found: Option<&str>) -> Option<PathBuf> {
         .flatten()
 }
 
-/// The POSIX sh script that removes `recipe`'s npm package from the global prefix `$1` (an install
-/// this host made, see providers/lifecycle.rs). Fixed text, as [script]; None for a vendor installer.
-pub fn remove_script(recipe: &Recipe) -> Option<String> {
-    let Method::Npm { package, .. } = &recipe.method else {
-        return None;
-    };
-    Some(format!(
-        "set -eu\ncommand -v npm >/dev/null 2>&1 || {{ printf 'GOAT2_MISSING\\tnpm\\n'; exit 90; }}\nnpm uninstall -g --prefix \"${{1:?}}\" {}\n",
-        sh_quote(package)
-    ))
-}
-
 // `describe_remove_failure` and `describe_failure` live in `install_recipes_windows.rs` and are
 // re-exported at the bottom of this module to keep this file under the 1,000-line ratchet.
 
 /// The folders searched for the installed binary after an install: the host's PATH, then the user
 /// folders the installers above write to and those of the Node managers a person may use
-/// ([goat2_engine_acp::probe::support::USER_BIN_DIRS]).
+/// ([goat2_engine_api::cli_dirs]).
 pub fn search_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -361,13 +296,12 @@ pub fn search_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<P
             .map(|p| goat2_engine_api::path_env::executable_folders(p).collect())
             .unwrap_or_default();
         if let Some(home) = home {
-            let user = goat2_engine_acp::probe::support::USER_BIN_DIRS;
-            for extra in user.iter().chain(&[".opencode/bin"]) {
-                let dir = home.join(extra);
-                if !dirs.contains(&dir) {
-                    dirs.push(dir);
-                }
-            }
+            let var = |name: &str| std::env::var_os(name);
+            let macos = cfg!(target_os = "macos");
+            let mut user = goat2_engine_api::cli_dirs::posix_dirs(Some(home), macos, &var);
+            user.push(home.join(".opencode/bin"));
+            user.retain(|dir| !dirs.contains(dir));
+            dirs.append(&mut user);
         }
         dirs
     }
@@ -380,7 +314,7 @@ pub fn find_installed(recipe: &Recipe, dirs: &[PathBuf]) -> Option<PathBuf> {
 
 // Ownership uses presence before installation, even if every shim is broken.
 // A successful repair must never make a pre-existing install removable.
-fn installed_files<'a>(
+pub(super) fn installed_files<'a>(
     recipe: &'a Recipe,
     dirs: &'a [PathBuf],
 ) -> impl Iterator<Item = PathBuf> + 'a {
@@ -414,7 +348,8 @@ pub struct RecipeInstalls {
     /// One npm install at a time on this host.
     npm: Arc<Semaphore>,
     /// The machine's npm install lock, shared with the fleet updater and every other GOAT on this
-    /// machine (goat2_engine_api::install_lock, #4769). None when there is no home folder.
+    /// machine (goat2_engine_api::install_lock, #4769). A vendor installer's lock is beside it.
+    /// None when there is no home folder.
     npm_lock: Option<PathBuf>,
 }
 
@@ -502,7 +437,7 @@ impl RecipeInstalls {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        goat2_engine_api::process::scrub_host_runtime_env(&mut command);
+        support::prepare_env(&mut command);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -513,26 +448,29 @@ impl RecipeInstalls {
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
         let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
-            .map_err(|_| format!("Could not start removing {name}."))?;
+            .map_err(|e| format!("Could not start removing {name}: {e}."))?;
         #[cfg(windows)]
         let _job = windows::windows_own_and_resume(&mut child, name).await?;
         #[cfg(unix)]
         let mut group = child.id().map(group::Group::new);
         let mut stderr = child.stderr.take();
+        let mut output = Output::default();
         let ran = tokio::time::timeout(timeout, async {
             let read = async {
-                let mut out = Vec::new();
-                if let Some(pipe) = stderr.as_mut() {
-                    let _ = pipe.read_to_end(&mut out).await;
+                let mut buf = [0u8; 4096];
+                while let Some(pipe) = stderr.as_mut()
+                    && let Ok(n) = pipe.read(&mut buf).await
+                    && n > 0
+                {
+                    output.stderr.push(&buf[..n]);
                 }
-                out
             };
-            tokio::join!(child.wait(), read)
+            tokio::join!(child.wait(), read).0
         })
         .await;
         let ended = match ran {
-            Ok((Ok(status), out)) => Ok((status.code(), out)),
-            Ok((Err(_), _)) => Err(format!("Could not remove {name}.")),
+            Ok(Ok(status)) => Ok(status.code()),
+            Ok(Err(e)) => Err(format!("Could not remove {name}: {e}.")),
             Err(_) => {
                 #[cfg(unix)]
                 if let Some(group) = &group {
@@ -543,7 +481,7 @@ impl RecipeInstalls {
                     let _ = child.start_kill();
                 }
                 let _ = child.wait().await;
-                Ok((None, Vec::new()))
+                Ok(None)
             }
         };
         #[cfg(unix)]
@@ -551,11 +489,16 @@ impl RecipeInstalls {
             group.reaped();
         }
         match ended? {
-            (Some(0), _) => Ok(()),
-            (code, out) => Err(describe_remove_failure(
-                recipe,
-                code,
-                &String::from_utf8_lossy(&out),
+            Some(0) => Ok(()),
+            code => Err(report(
+                &Failed {
+                    driver: recipe.driver,
+                    operation: None,
+                    action: "remove",
+                    exit: code,
+                },
+                describe_remove_failure(recipe, code, &output.raw()),
+                &output,
             )),
         }
     }
@@ -584,9 +527,12 @@ impl RecipeInstalls {
                 use std::os::unix::fs::DirBuilderExt;
                 builder.mode(0o700);
             }
-            builder
-                .create(&work)
-                .map_err(|_| format!("Could not start the {} installer.", recipe.display_name))?;
+            builder.create(&work).map_err(|e| {
+                format!(
+                    "Could not start the {} installer: {e}.",
+                    recipe.display_name
+                )
+            })?;
         }
         let (cancel_tx, cancel_rx) = watch::channel(false);
         self.running
@@ -626,10 +572,13 @@ impl RecipeInstalls {
             timeout,
             cancel: cancel_rx,
             updates: updates.clone(),
+            ended_itself: false,
         };
         let first_message = first.message.clone();
         tokio::spawn(async move {
-            let next = run.go(&installs, &state, first_message).await;
+            let next = run
+                .go(&installs, &state, first_message, &operation_id)
+                .await;
             let mut finished = installs.finished.lock().unwrap_or_else(|p| p.into_inner());
             finished.push_back(next.clone());
             while finished.len() > FINISHED_KEPT {
@@ -657,6 +606,8 @@ struct Run {
     timeout: Duration,
     cancel: watch::Receiver<bool>,
     updates: mpsc::UnboundedSender<ProviderInstallState>,
+    /// The installer ended by itself, when GOAT asked it to too, and was not killed.
+    ended_itself: bool,
 }
 
 impl Run {
@@ -665,8 +616,21 @@ impl Run {
         installs: &RecipeInstalls,
         state: &(impl Fn(ProviderInstallPhase, Option<String>) -> ProviderInstallState + Sync),
         first_message: Option<String>,
+        operation_id: &str,
     ) -> ProviderInstallState {
         let recipe = self.recipe;
+        let failed = |exit: Option<i32>, summary: String, output: &Output| {
+            let run = Failed {
+                driver: recipe.driver,
+                operation: Some(operation_id),
+                action: "install",
+                exit,
+            };
+            state(
+                ProviderInstallPhase::Failed,
+                Some(report(&run, summary, output)),
+            )
+        };
         // GOAT owns only a CLI it put on a machine that had none: a repair or update of an existing
         // install (any copy the search finds before) never becomes GOAT's to remove.
         let fresh = self.repair_prefix.is_none()
@@ -686,18 +650,17 @@ impl Run {
                 ProviderInstallPhase::Cancelled,
                 Some("Install cancelled.".into()),
             ),
-            Ended::TimedOut => state(
-                ProviderInstallPhase::Failed,
-                Some(describe_failure(recipe, None, "")),
-            ),
-            Ended::NotStarted => state(
-                ProviderInstallPhase::Failed,
-                Some(format!(
-                    "Could not start the {} installer.",
+            Ended::TimedOut(output) => failed(None, describe_failure(recipe, None, ""), &output),
+            Ended::NotStarted(why) => failed(
+                None,
+                format!(
+                    "Could not start the {} installer: {why}.",
                     recipe.display_name
-                )),
+                ),
+                &Output::default(),
             ),
-            Ended::Exited(Some(0), _) => {
+            Ended::Refused(why) => failed(None, why, &Output::default()),
+            Ended::Exited(Some(0), output) => {
                 let _ = self.updates.send(state(
                     ProviderInstallPhase::Verifying,
                     Some(format!("Checking {}.", recipe.display_name)),
@@ -707,14 +670,16 @@ impl Run {
                     goat2_engine_api::home::home_dir().as_deref(),
                 );
                 if let Some(prefix) = &self.repair_prefix {
-                    dirs.push(prefix.join("bin"));
+                    // npm links its programs in `<prefix>/bin`, on Windows in the prefix itself.
+                    dirs.push(prefix.join(if cfg!(windows) { "" } else { "bin" }));
                 }
                 match find_installed(recipe, &dirs) {
                     // A fresh npm install this host made is recorded as its own (`source: managed`),
                     // so it may later remove it (`provider_install_remove`, providers/lifecycle.rs).
                     Some(found) => {
-                        let mut done = state(ProviderInstallPhase::Succeeded, None);
-                        if let Method::Npm { package, .. } = &recipe.method
+                        let note = support::restart_note(recipe, &found);
+                        let mut done = state(ProviderInstallPhase::Succeeded, note);
+                        if let Some(package) = support::npm_package(recipe)
                             && fresh
                             && npm_prefix_of(&found, package).is_some()
                         {
@@ -725,22 +690,20 @@ impl Run {
                         }
                         done
                     }
-                    None => state(
-                        ProviderInstallPhase::Failed,
-                        Some(format!(
+                    None => failed(
+                        Some(0),
+                        format!(
                             "The installer finished, but GOAT cannot find {} on its PATH here. Add the install folder to PATH and restart GOAT.",
                             recipe.binary
-                        )),
+                        ),
+                        &output,
                     ),
                 }
             }
-            Ended::Exited(code, tail) => state(
-                ProviderInstallPhase::Failed,
-                Some(describe_failure(
-                    recipe,
-                    Some(code.unwrap_or(-1)),
-                    &String::from_utf8_lossy(&tail),
-                )),
+            Ended::Exited(code, output) => failed(
+                code,
+                describe_failure(recipe, Some(code.unwrap_or(-1)), &output.raw()),
+                &output,
             ),
         }
     }
@@ -752,8 +715,9 @@ impl Run {
         first_message: Option<String>,
     ) -> Ended {
         // npm installs take turns: two `npm install -g` into one prefix at once can corrupt it.
-        let _turn = match self.recipe.method {
-            Method::Npm { .. } => {
+        let npm = support::npm_package(self.recipe).is_some();
+        let _turn = match npm {
+            true => {
                 let gate = installs.npm.clone();
                 let permit = match gate.clone().try_acquire_owned() {
                     Ok(permit) => permit,
@@ -766,63 +730,53 @@ impl Run {
                         let permit = tokio::select! {
                             permit = gate.acquire_owned() => match permit {
                                 Ok(permit) => permit,
-                                Err(_) => return Ended::NotStarted,
+                                Err(e) => return Ended::NotStarted(e.to_string()),
                             },
                             _ = cancel.wait_for(|c| *c) => return Ended::Cancelled,
                         };
                         // Its turn came: it installs now.
-                        let _ = self
-                            .updates
-                            .send(state(ProviderInstallPhase::Downloading, first_message));
+                        let _ = self.updates.send(state(
+                            ProviderInstallPhase::Downloading,
+                            first_message.clone(),
+                        ));
                         permit
                     }
                 };
                 Some(permit)
             }
-            Method::VendorScript { .. } => None,
+            false => None,
         };
-        // Then the machine's npm lock, which the fleet updater and other GOATs on this machine
-        // take too (#4769): held until the installer ends.
-        let _machine = match (&self.recipe.method, installs.npm_lock.as_deref()) {
-            (Method::Npm { .. }, Some(path)) => match self.machine_npm_lock(path, state).await {
-                Ok(held) => Some(held),
+        // Then the machine's lock, which the fleet updater and other GOATs on this machine take too
+        // (#4769): the npm one, or a vendor installer's own. Held until the installer ends.
+        let binary = self.recipe.binary;
+        let lock = installs.npm_lock.as_deref().map(|path| match npm {
+            true => path.to_path_buf(),
+            false => path.with_file_name(goat2_engine_api::install_lock::cli_lock_name(binary)),
+        });
+        let _machine = match lock.as_deref() {
+            Some(path) => match self.machine_lock(path, state, first_message).await {
+                Ok(held) => held,
                 Err(ended) => return ended,
             },
-            _ => None,
+            None => None,
         };
         if *self.cancel.borrow() {
             return Ended::Cancelled;
         }
-        self.spawn_and_wait().await
+        if !npm {
+            return self.spawn_and_wait(false).await;
+        }
+        let (unfinished, before) = support::Unfinished::begin(lock.as_deref(), binary);
+        let ended = self.spawn_and_wait(before).await;
+        if self.ended_itself {
+            unfinished.ended();
+        }
+        ended
     }
 
-    async fn machine_npm_lock(
-        &mut self,
-        path: &Path,
-        state: &(impl Fn(ProviderInstallPhase, Option<String>) -> ProviderInstallState + Sync),
-    ) -> Result<goat2_engine_api::install_lock::InstallLock, Ended> {
-        use goat2_engine_api::install_lock::{InstallLockError, acquire};
-        let failed = |e: InstallLockError| {
-            tracing::warn!(error = %e, "npm install lock not taken");
-            Ended::NotStarted
-        };
-        match acquire(path, Duration::ZERO).await {
-            Ok(held) => return Ok(held),
-            Err(InstallLockError::TimedOut(_)) => {}
-            Err(e) => return Err(failed(e)),
-        }
-        let _ = self.updates.send(state(
-            ProviderInstallPhase::Downloading,
-            Some(WAITING.into()),
-        ));
-        let mut cancel = self.cancel.clone();
-        tokio::select! {
-            held = acquire(path, NPM_LOCK_WAIT) => held.map_err(failed),
-            _ = cancel.wait_for(|c| *c) => Err(Ended::Cancelled),
-        }
-    }
-
-    async fn spawn_and_wait(&mut self) -> Ended {
+    /// `after_stop`: the last npm install of this CLI never ended by itself.
+    async fn spawn_and_wait(&mut self, after_stop: bool) -> Ended {
+        let after_stop = if after_stop { "stopped" } else { "" };
         let mut command = std::process::Command::new(&self.program);
         {
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
@@ -834,8 +788,8 @@ impl Run {
             let mut ps_args = self.args.clone();
             if ps_args.len() >= 2 && ps_args[ps_args.len() - 2] == "-File" {
                 let wrapper = self.work.join("wrapper.ps1");
-                if std::fs::write(&wrapper, &ps_args[ps_args.len() - 1]).is_err() {
-                    return Ended::NotStarted;
+                if let Err(e) = std::fs::write(&wrapper, &ps_args[ps_args.len() - 1]) {
+                    return Ended::NotStarted(e.to_string());
                 }
                 let last = ps_args.len() - 1;
                 ps_args[last] = wrapper.display().to_string();
@@ -845,7 +799,9 @@ impl Run {
                 .arg("-WorkDir")
                 .arg(&self.work)
                 .arg("-RepairPrefix")
-                .arg(&repair);
+                .arg(&repair)
+                .arg("-AfterStop")
+                .arg(after_stop);
             use std::os::windows::process::CommandExt;
             const CREATE_SUSPENDED: u32 = 0x0000_0004;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -856,12 +812,13 @@ impl Run {
             .args(&self.args)
             .arg("goat2-install")
             .arg(&self.work)
-            .arg(repair);
+            .arg(repair)
+            .arg(after_stop);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        goat2_engine_api::process::scrub_host_runtime_env(&mut command);
+        support::prepare_env(&mut command);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -870,56 +827,29 @@ impl Run {
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
         // Spawned under the guard every host child uses (no pipe end leaks into another child).
-        let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) else {
-            return Ended::NotStarted;
+        let mut child = match goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) {
+            Ok(child) => child,
+            Err(e) => return Ended::NotStarted(e.to_string()),
         };
         #[cfg(windows)]
         let _win_job = match goat2_engine_api::windows_job::own(&child)
             .and_then(|job| goat2_engine_api::windows_job::resume_suspended(&child).map(|()| job))
         {
             Ok(job) => job,
-            Err(_) => {
+            Err(e) => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
-                return Ended::NotStarted;
+                return Ended::NotStarted(e.to_string());
             }
         };
         #[cfg(unix)]
         let mut group = child.id().map(group::Group::new);
-        // Both pipes drain at once into one bounded tail, so an installer that fills one pipe
+        // Both pipes drain at once into bounded tails, so an installer that fills one pipe
         // while the other stays open never blocks (review R1 P1).
-        let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let drain = |pipe: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
-            let tail = tail.clone();
-            tokio::spawn(async move {
-                let Some(mut pipe) = pipe else { return };
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = pipe.read(&mut buf).await {
-                    if n == 0 {
-                        break;
-                    }
-                    let mut out = tail.lock().unwrap_or_else(|p| p.into_inner());
-                    out.extend_from_slice(&buf[..n]);
-                    if out.len() > OUTPUT_TAIL * 2 {
-                        let cut = out.len() - OUTPUT_TAIL;
-                        out.drain(..cut);
-                    }
-                }
-            })
-        };
+        let output = Arc::new(Mutex::new(Output::default()));
         let readers = [
-            drain(
-                child
-                    .stdout
-                    .take()
-                    .map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
-            ),
-            drain(
-                child
-                    .stderr
-                    .take()
-                    .map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
-            ),
+            drain(child.stdout.take(), &output, |o| &mut o.stdout),
+            drain(child.stderr.take(), &output, |o| &mut o.stderr),
         ];
         let deadline = tokio::time::sleep(self.timeout);
         tokio::pin!(deadline);
@@ -936,10 +866,24 @@ impl Run {
             }
             tokio::select! {
                 _ = tokio::time::sleep(POLL) => {}
-                _ = &mut deadline => break Some(Ended::TimedOut),
-                _ = cancel.wait_for(|c| *c) => break Some(Ended::Cancelled),
+                _ = &mut deadline => break Some(Stopped::TimedOut),
+                _ = cancel.wait_for(|c| *c) => break Some(Stopped::Cancelled),
             }
         };
+        // An installer GOAT stops is asked first: npm then puts back the copy it was replacing.
+        #[cfg(unix)]
+        if let Some(group) = group.as_mut().filter(|_| stopped.is_some()) {
+            group.ask_to_end();
+            let grace = tokio::time::Instant::now() + STOP_GRACE;
+            while !group.leader_exited() && tokio::time::Instant::now() < grace {
+                tokio::time::sleep(POLL).await;
+            }
+        }
+        self.ended_itself = stopped.is_none();
+        #[cfg(unix)]
+        if let Some(group) = group.as_mut() {
+            self.ended_itself = group.leader_exited();
+        }
         // Cancelled, past its deadline, or ended with something it started still running
         // (npm lifecycle scripts, a vendor helper): nothing of the install outlives it.
         #[cfg(unix)]
@@ -965,23 +909,50 @@ impl Run {
                 let _ = reader.await;
             }
         }
-        let tail = std::mem::take(&mut *tail.lock().unwrap_or_else(|p| p.into_inner()));
-        stopped.unwrap_or_else(|| Ended::Exited(status.ok().and_then(|s| s.code()), tail))
+        let output = std::mem::take(&mut *output.lock().unwrap_or_else(|p| p.into_inner()));
+        match stopped {
+            Some(Stopped::Cancelled) => Ended::Cancelled,
+            Some(Stopped::TimedOut) => Ended::TimedOut(output),
+            None => Ended::Exited(status.ok().and_then(|s| s.code()), output),
+        }
     }
 }
 
 /// How often an installer's exit is looked for.
 const POLL: Duration = Duration::from_millis(50);
 
+/// How long an installer GOAT stops may take to clean up before it is killed.
+#[cfg(unix)]
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
 /// How an installer ended.
 enum Ended {
-    Exited(Option<i32>, Vec<u8>),
+    Exited(Option<i32>, Output),
+    Cancelled,
+    TimedOut(Output),
+    /// The system's reason.
+    NotStarted(String),
+    /// Not started, with what a person can do about it.
+    Refused(String),
+}
+
+/// Why this host ended an installer that still ran.
+enum Stopped {
     Cancelled,
     TimedOut,
-    NotStarted,
 }
 
 pub use windows::{describe_failure, describe_remove_failure, remove_for_host, start_for_host};
+
+pub use posix::{remove_script, script};
+pub use support::manager_command;
+pub(super) use support::{is_on_host_path, npm_package};
+
+#[path = "install_recipes_posix.rs"]
+mod posix;
+
+#[path = "install_support.rs"]
+mod support;
 
 #[path = "install_recipes_windows.rs"]
 pub mod windows;

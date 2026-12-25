@@ -5,7 +5,7 @@ use super::*;
 use goat2_host_ports::mcp::secret_fetch::{
     SECRET_FETCH_RECEIPT_EXTRA_MS, secret_fetch_receipt, secret_fetch_sent_nothing,
 };
-use goat2_host_ports::unshipped::Unshipped;
+use goat2_host_ports::source_point::selected_run;
 
 fn decode_arg<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, serde_json::Error> {
     serde_json::from_value(args)
@@ -165,10 +165,9 @@ impl Service {
         if let Some(error) = safety_gate::enforce_mcp_call_safety_gate(&args) {
             return error;
         }
-        if let Some(error) = decode::validate_decoding(path, args.clone(), e) {
-            return error;
-        }
-        if let Some(error) = validate::validate_args(path, args.clone(), e) {
+        let refused = decode::validate_decoding(path, args.clone(), e)
+            .or_else(|| validate::validate_args(path, args.clone(), e));
+        if let Some(error) = check_input_loop(breaker, &grant.thread_id, path, &args, refused) {
             return error;
         }
         if let Some(error) = outbound_upload_guard::check_mcp_call_outbound_upload(path, &args) {
@@ -365,24 +364,30 @@ impl Service {
             path,
             "schedule.create" | "schedule.update" | "schedule.delete" | "schedule.run"
         ) {
-            let (target_task_id, mutates_execution) = match path {
+            let from_outside = |t: &schedule::ScheduleTriggerInput| t.kind.is_event_driven();
+            let (target_task_id, mutates_execution, event_driven) = match path {
                 "schedule.update" => {
                     let decoded: schedule::ScheduleUpdateArgs =
                         decode_or_invalid!(args.clone(), e, std::convert::identity);
                     let mutates = decoded.mutates_execution();
-                    (Some(decoded.scheduled_task_id), mutates)
+                    let event_driven = decoded.schedule.as_ref().is_some_and(from_outside);
+                    (Some(decoded.scheduled_task_id), mutates, event_driven)
                 }
                 "schedule.delete" => {
                     let decoded: schedule::ScheduleDeleteArgs =
                         decode_or_invalid!(args.clone(), e, std::convert::identity);
-                    (Some(decoded.scheduled_task_id), true)
+                    (Some(decoded.scheduled_task_id), true, false)
                 }
                 "schedule.run" => {
                     let decoded: schedule::ScheduleRunArgs =
                         decode_or_invalid!(args.clone(), e, std::convert::identity);
-                    (Some(decoded.task_id), true)
+                    (Some(decoded.task_id), true, false)
                 }
-                _ => (None, true),
+                _ => {
+                    let decoded: schedule::ScheduleCreateArgs =
+                        decode_or_invalid!(args.clone(), e, std::convert::identity);
+                    (None, true, from_outside(&decoded.schedule))
+                }
             };
             // With host the task may live on another machine, which checks it there; a host naming
             // this machine reaches the local handler, which runs this gate again with the task id.
@@ -393,6 +398,7 @@ impl Service {
                 path,
                 target_task_id.as_deref(),
                 mutates_execution,
+                event_driven,
             );
             // A person asked to approve the write sees the machine it names.
             let gated = goat2_host_ports::remote_symmetry::with_schedule_machine(machine, gate);
@@ -596,7 +602,7 @@ impl Service {
                     } else if path == "secret.fetch" {
                         secret_fetch_settlement(&result)
                     } else {
-                        if (path == "thread.delete"
+                        if (matches!(path, "thread.delete" | "thread.delete_finished")
                             && matches!(&result, SurfaceResult::NeedsHuman { .. }))
                             || (path == "worktree.remove"
                                 && matches!(&result, SurfaceResult::Error { error } if matches!(error.reason.as_str(), "busy" | "main_checkout" | "project_folder" | "unsaved_work" | "default_branch" | "in_use" | "not_a_worktree" | "not_available" | "no_active_run" | "not_allowed" | "thread_not_found")))

@@ -72,6 +72,11 @@ function builtInShortcutRows(sendShortcut: ClientSettings["sendShortcut"]): Read
     { id: "builtin.resetZoom", labelKey: "shortcuts.help.builtin.resetZoom", chords: ["mod+0"] },
     { id: "builtin.reload", labelKey: "shortcuts.help.builtin.reload", chords: ["mod+r"] },
     { id: "builtin.forceReload", labelKey: "shortcuts.help.builtin.forceReload", chords: ["mod+shift+r"] },
+    // Split panes (split/paneChords.ts): the bot home, a thread Space and the Terminals workspace.
+    { id: "builtin.splitThread", labelKey: "shortcuts.help.builtin.splitThread", chords: ["mod+alt+\\"] },
+    { id: "builtin.focusPane", labelKey: "shortcuts.help.builtin.focusPane", chords: ["mod+alt+arrowleft", "mod+alt+arrowright", "mod+alt+arrowup", "mod+alt+arrowdown"] },
+    { id: "builtin.swapPane", labelKey: "shortcuts.help.builtin.swapPane", chords: ["mod+alt+shift+arrowleft", "mod+alt+shift+arrowright", "mod+alt+shift+arrowup", "mod+alt+shift+arrowdown"] },
+    { id: "builtin.equalizePanes", labelKey: "shortcuts.help.builtin.equalizePanes", chords: ["mod+shift+="] },
     // While the Browser panel has focus the same chord hard-reloads its page (ui-state/browserReloadShortcut.ts).
     { id: "builtin.browserHardReload", labelKey: "shortcuts.help.builtin.browserHardReload", chords: ["mod+shift+r"] },
   ];
@@ -87,7 +92,7 @@ function ShortcutRowView({
   return (
     <div
       data-cheatsheet-command={row.command}
-      className="flex items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-sm transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none"
+      className="flex items-center justify-between gap-3 rounded-[calc(var(--radius-mark)+1px)] px-2.5 py-1.5 text-sm transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none"
     >
       <div className="min-w-0 flex-1">
         <div className="truncate text-foreground">{label}</div>
@@ -194,7 +199,7 @@ function KeyboardShortcutsDialogBody({
                       <h3 className="px-2.5 text-xs font-medium text-muted-foreground">
                         {t(titleKey)}
                       </h3>
-                      <div className="divide-y divide-[var(--goat2-overlay-divider)] rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)]">
+                      <div className="divide-y divide-[var(--goat2-overlay-divider)] rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)]">
                         {group.rows.map((row) => (
                           <ShortcutRowView
                             key={row.id}
@@ -211,12 +216,12 @@ function KeyboardShortcutsDialogBody({
                     <h3 className="px-2.5 text-xs font-medium text-muted-foreground">
                       {t("shortcuts.help.group.builtin")}
                     </h3>
-                    <div className="divide-y divide-[var(--goat2-overlay-divider)] rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)]">
+                    <div className="divide-y divide-[var(--goat2-overlay-divider)] rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)]">
                       {builtIns.map((item) => (
                         <div
                           key={item.id}
                           data-cheatsheet-builtin={item.id}
-                          className="flex items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 text-sm transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none"
+                          className="flex items-center justify-between gap-3 rounded-[calc(var(--radius-mark)+1px)] px-2.5 py-1.5 text-sm transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none"
                         >
                           <span className="truncate text-foreground">{t(item.labelKey)}</span>
                           <span className="flex shrink-0 items-center gap-1.5">

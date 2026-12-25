@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use goat2_sandbox::{FenceDataDir, FenceInputs, FenceUnavailable, VaultFencePolicy};
+use goat2_sandbox::{
+    FenceDataDir, FenceInputs, FenceUnavailable, VaultFencePolicy, prepare_terminal_folders,
+};
 
 #[path = "support/userns.rs"]
 mod userns;
@@ -71,6 +73,7 @@ impl Fixture {
             .arg(install.join("goat2-sandbox-exec"))
             .status();
         assert!(copied.unwrap().success());
+        write(&install.join("goat2-host"), "program");
         let runtime = home.join("run");
         for file in [
             "secrets/a.bin",
@@ -111,6 +114,9 @@ impl Fixture {
         VaultFencePolicy::for_host(&FenceInputs {
             data_dirs: &self.recorded,
             install_paths: std::slice::from_ref(&self.install),
+            host_program: &self.install.join("goat2-host"),
+            terminal_folders: &prepare_terminal_folders(&self.home, Some(&self.runtime), None)
+                .unwrap(),
             home: Some(&self.home),
             runtime_dir: Some(&self.runtime),
             state_home: None,
@@ -290,8 +296,7 @@ fn what_cannot_be_fenced_is_refused_before_anything_runs() {
 fn links_planted_at_unused_names_do_not_stop_a_session() {
     let fixture = Fixture::new();
     let release = fixture.home.join(".goat2-release");
-    let socket = fixture.home.join(".local/state/herdr-core");
-    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let socket = fixture.runtime.join("keyring");
     symlink("nowhere", &release).unwrap();
     symlink(&socket, &socket).unwrap();
     let mut attacks = Vec::new();
@@ -304,13 +309,25 @@ fn links_planted_at_unused_names_do_not_stop_a_session() {
         attacks.push(format!("mkdir -p {link}/x"));
     }
     attacks.push(format!(
-        "mv {home}/.local {home}/x",
-        home = fixture.home.display()
+        "mv {runtime} {runtime}-moved",
+        runtime = fixture.runtime.display()
     ));
     fixture.all_fail(&attacks);
     for link in [release, socket] {
         assert!(link.symlink_metadata().unwrap().is_symlink());
     }
+}
+
+/// SV-6A: `.local/state/herdr-core` is a required terminal folder, so a symlink planted there must
+/// be refused rather than silently accepted.
+#[test]
+fn link_planted_at_required_terminal_folder_is_refused() {
+    let fixture = Fixture::new();
+    let required = fixture.home.join(".local/state/herdr-core");
+    std::fs::create_dir_all(required.parent().unwrap()).unwrap();
+    symlink(&required, &required).unwrap();
+    let err = prepare_terminal_folders(&fixture.home, Some(&fixture.runtime), None).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
 }
 
 /// Reads its own state and tries one closed and one open port. Not a test of its own.

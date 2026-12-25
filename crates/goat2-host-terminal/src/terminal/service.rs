@@ -39,18 +39,27 @@ use super::paths;
 mod attach;
 mod close;
 mod connect;
+mod guarded;
 mod hc_process;
 mod io;
+mod launch;
+mod leased;
 mod open;
+mod record;
 mod resize;
+use record::Owner;
+pub use record::{TerminalActivity, TerminalForeground, TerminalInfo};
 use resize::queue_resize_frame;
+mod screen;
 mod sessions;
 mod suspend;
 
 pub use close::normalize_path_for_match;
 #[cfg(test)]
 pub use close::path_within;
+pub use guarded::{CheckedPaste, CheckedWrite, MAX_ENTER_DELAY, PendingEnter, StaleInput};
 use hc_process::{ADOPTION_RECHECK, HOLDER_RESTART_WINDOW};
+pub use screen::{ScreenRead, ScreenRevision, StableScreen};
 use suspend::{SuspendPolicy, SuspendState};
 
 pub const LABEL_THREAD: &str = "goat2.thread";
@@ -59,8 +68,7 @@ pub const LABEL_ROLE: &str = "goat2.role";
 /// Opener identity for an agent-opened terminal (`thread:<threadId>`): only that opener may
 /// mutate the terminal via MCP; person-opened drawer and TUI terminals leave this label absent.
 pub const LABEL_AGENT_OWNER: &str = "goat2.agent_owner";
-const TUI_ROLE: &str = "tui";
-/// A terminal UI's shown arguments after its program (JSON array of strings): the resume
+/// A session TUI's shown arguments after its program (JSON array of strings): the resume
 /// subcommand or flag and the session id. The CLI's real arguments never reach hc.
 const LABEL_TUI_ARGS: &str = "goat2.tui_args";
 
@@ -163,28 +171,6 @@ fn brain_holds() -> Result<(), TerminalError> {
         return Err(TerminalError::BrainDeadline);
     }
     Ok(())
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TerminalInfo {
-    /// herdr-core's address (`t7`), never reused by that core.
-    pub address: String,
-    pub thread_id: String,
-    pub cwd: String,
-    pub argv: Vec<String>,
-    pub cols: u16,
-    pub rows: u16,
-    pub live: bool,
-    pub title: String,
-    /// Why the program ended or is pending (herdr-core `reason`), when it did.
-    pub reason: Option<String>,
-    pub exit_code: Option<i32>,
-    pub signal: Option<i32>,
-    /// Agent opener identity (`goat2.agent_owner` label) when opened via MCP; `None` for person
-    /// drawer and TUI terminals.
-    pub agent_owner: Option<String>,
-    /// True when this terminal is a session TUI hand-off (`goat2.role=tui`).
-    pub is_tui: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -315,6 +301,8 @@ struct AttachedState {
     last_seq: u64,
     /// The number of the newest output event.
     output_seq: u64,
+    /// Stream events of the core taken in so far, against [`HcClient::delivered`].
+    handled: u64,
     /// Resize writes still queued, in the writer's order (registered and enqueued under
     /// `Attached::resize_order`): id, grid, and whether nothing can drop it unwritten (no guard).
     /// Each entry leaves when its frame is written or dropped (see `resize`).
@@ -351,6 +339,8 @@ struct Attached {
     suspend_wake: Arc<tokio::sync::Notify>,
     thread_id: String,
     cwd: String,
+    /// A mirrored CLI (`goat2.role=mirror`): agents never read or write it.
+    mirror: bool,
     channel: u32,
     /// Legacy cores can decline resize notifications for writable attaches.
     resize_notifications: bool,
@@ -417,6 +407,10 @@ impl Attached {
 pub(super) struct PaneControl {
     pub(super) lease: Arc<Mutex<PaneLeaseState>>,
     pub(super) input_order: Arc<tokio::sync::Mutex<()>>,
+    /// Inputs sent to the terminal so far (see [leased]).
+    pub(super) inputs: AtomicU64,
+    /// Interrupts that arrived so far, written or not.
+    pub(super) interrupts: AtomicU64,
     pub(super) program_state: Arc<Mutex<ProgramStateStore>>,
     pub(super) dec9001: Arc<Mutex<super::conpty_dec9001::Dec9001Tracker>>,
 }
@@ -426,6 +420,8 @@ impl PaneControl {
         Self {
             lease: Arc::new(Mutex::new(PaneLeaseState::new(initial_lease_epoch))),
             input_order: Arc::new(tokio::sync::Mutex::new(())),
+            inputs: AtomicU64::new(0),
+            interrupts: AtomicU64::new(0),
             program_state: Arc::new(Mutex::new(ProgramStateStore::new())),
             dec9001: Arc::new(Mutex::new(super::conpty_dec9001::Dec9001Tracker::new())),
         }
@@ -530,101 +526,6 @@ impl Registry {
             }
         }
     }
-}
-
-/// What owns a terminal: shared by the service and its tasks.
-#[derive(Clone)]
-struct Owner {
-    data_label: Arc<str>,
-}
-
-impl Owner {
-    fn thread_of_labels(&self, labels: Option<&Value>) -> Option<String> {
-        let labels = labels?;
-        if labels.get(LABEL_DATA).and_then(Value::as_str) != Some(&*self.data_label) {
-            return None;
-        }
-        labels
-            .get(LABEL_THREAD)
-            .and_then(Value::as_str)
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-    }
-
-    fn info(&self, record: &Value) -> Option<TerminalInfo> {
-        let thread_id = self.thread_of_labels(record.get("labels"))?;
-        let str_of = |k: &str| {
-            record
-                .get(k)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        };
-        let u16_of = |k: &str| {
-            record
-                .get(k)
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                .min(u16::MAX.into()) as u16
-        };
-        let mut argv: Vec<String> = record
-            .get("argv")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|arg| arg.as_str().map(str::to_owned))
-            .collect();
-        if tui_record(record)
-            && argv
-                .get(1)
-                .is_some_and(|arg| arg == super::tui::LAUNCH_FLAG)
-        {
-            // [launcher, --terminal-tui, program]: show the program and its display arguments.
-            argv.drain(..2);
-            argv.truncate(1);
-            argv.extend(
-                record["labels"][LABEL_TUI_ARGS]
-                    .as_str()
-                    .and_then(|args| serde_json::from_str::<Vec<String>>(args).ok())
-                    .unwrap_or_default(),
-            );
-        }
-        let is_tui = tui_record(record);
-        let agent_owner = record
-            .get("labels")
-            .and_then(|labels| labels.get(LABEL_AGENT_OWNER))
-            .and_then(Value::as_str)
-            .filter(|owner| !owner.is_empty())
-            .map(str::to_owned);
-        Some(TerminalInfo {
-            address: str_of("address"),
-            thread_id,
-            cwd: str_of("cwd"),
-            argv,
-            cols: u16_of("cols"),
-            rows: u16_of("rows"),
-            live: record.get("state").and_then(Value::as_str) == Some("live"),
-            title: str_of("title"),
-            reason: record
-                .get("reason")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            exit_code: record
-                .get("exit_code")
-                .and_then(Value::as_i64)
-                .and_then(|c| i32::try_from(c).ok()),
-            signal: record
-                .get("signal")
-                .and_then(Value::as_i64)
-                .and_then(|c| i32::try_from(c).ok()),
-            agent_owner,
-            is_tui,
-        })
-    }
-}
-
-fn tui_record(record: &Value) -> bool {
-    record["labels"][LABEL_ROLE].as_str() == Some(TUI_ROLE)
 }
 
 /// After `t` and a first digit 1-9, core ids count in these 30 symbols (herdr-core
@@ -988,3 +889,12 @@ mod core_placement_tests;
 
 #[cfg(all(test, unix))]
 mod lease_service_tests;
+
+#[cfg(all(test, unix))]
+mod guarded_tests;
+
+#[cfg(all(test, unix))]
+mod mirror_tests;
+
+#[cfg(all(test, unix))]
+mod real_hc_mirror_tests;

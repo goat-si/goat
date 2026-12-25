@@ -3,9 +3,10 @@ package si.goat.mobile.features.bots
 import java.util.Locale
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
-import si.goat.mobile.features.bots.chat.GoatBotReplySanitizer
+import si.goat.mobile.features.bots.chat.GoatBotReplyText
 import si.goat.mobile.features.bots.face.BotFaceInput
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 /** RN features/workspace/BotsTabScreen.tsx:480-510 and BotsTabScreen.rosterStatus.ts:105-133. */
 data class BotRosterEntry(
@@ -29,6 +30,8 @@ data class BotRosterEntry(
     val unread: Boolean = false,
     /** What the bot's face reads. Null when only [waiting] and [working] are known. */
     val face: BotFaceInput? = null,
+    /** When its session or an open chat last had a message or a run. Bots are listed by it, newest first. */
+    val lastActivityAtMs: Long? = null,
 )
 
 enum class BotRosterPhase { PENDING, READY, FAILED, REFUSED }
@@ -105,19 +108,13 @@ data class RosterSections(
     val canPinMore: Boolean,
     val collapsible: Boolean,
     val hidden: List<BotRosterEntry> = emptyList(),
-)
-
-/** RN modules/goat-bot-roster/src/layout.ts:32-58 and MobileBotRosterView.tsx:270-296. */
-fun rosterSections(entries: List<BotRosterEntry>, customPinnedIds: List<String>?, showAll: Boolean): RosterSections {
-    val hidden = entries.filter { it.hidden && !it.isMain }
-    val activeEntries = entries.filterNot { it.hidden && !it.isMain }
-    val defaults = activeEntries.take(3).map { it.id }
-    val active = (customPinnedIds ?: defaults).toSet()
-    val pinned = activeEntries.filter { it.isMain || it.id in active }.take(6)
-    val ids = pinned.map { it.id }.toSet()
-    val unpinned = activeEntries.filterNot { it.id in ids }
-    val visible = if (showAll) unpinned else unpinned.take(6)
-    return RosterSections(defaults, pinned, unpinned, visible, unpinned.size - visible.size, pinned.size < 6, unpinned.size > 6, hidden)
+) {
+    /** The same places with what [entries] say now. */
+    fun showing(entries: List<BotRosterEntry>): RosterSections {
+        val byId = entries.associateBy { it.id }
+        fun List<BotRosterEntry>.now() = mapNotNull { byId[it.id] }
+        return copy(pinned = pinned.now(), unpinned = unpinned.now(), visibleUnpinned = visibleUnpinned.now(), hidden = hidden.now())
+    }
 }
 
 data class BotStatusLine(val needsYou: Boolean, val working: Boolean, val subtitle: String)
@@ -209,13 +206,13 @@ private val SILENT_WORDS = setOf("NO_REPLY", "NOTHING_TO_DO", "SILENT")
 fun botRosterExcerpt(answer: String?): String? {
     val text = answer?.trim().orEmpty()
     if (isSilentAnswer(text)) return null
-    return botPlainLine(GoatBotReplySanitizer.sanitizeBotAssistantText(text)).takeUnless(::isSilentAnswer)
+    return GoatBotReplyText.shown(text)?.let(::botPlainLine)?.takeUnless(::isSilentAnswer)
 }
 
 private fun isSilentAnswer(text: String): Boolean {
     val words = text.trim { it.isWhitespace() || it in SILENT_WRAPPING }
     return words.isEmpty() || words.uppercase(Locale.US) in SILENT_WORDS || text.startsWith(SILENT_MARKER, ignoreCase = true) ||
-        GoatBotReplySanitizer.isSuppressedBotReply(text) || GoatBotReplySanitizer.isSuppressedBotReply(words)
+        GoatBotReplyText.shown(text) == null || GoatBotReplyText.shown(words) == null
 }
 
 private val BOT_PLAIN_FENCE_REGEX = Regex("```[^\\n]*\\n?")
@@ -228,7 +225,7 @@ private val BOT_PLAIN_INLINE_RULE_REGEX = Regex("(?:^|\\s):?-{3,}:?(?:\\s+:?-{3,
 private val BOT_PLAIN_WHITESPACE_REGEX = Regex("\\s+")
 
 /** RN features/goat-bot/goatBotPlainLine.ts:5-13 + markdown table separator / pipe cleanup. */
-fun botPlainLine(markdown: String): String = markdown
+fun botPlainLine(markdown: String): String = InlineMarkScanner.strip(markdown)
     .replace(BOT_PLAIN_FENCE_REGEX, " ")
     .replace(BOT_PLAIN_TABLE_SEP_LINE_REGEX, " ")
     .replace(BOT_PLAIN_HR_LINE_REGEX, " ")
@@ -241,11 +238,11 @@ fun botPlainLine(markdown: String): String = markdown
     .trim()
 
 /** RN packages/goat2-client/src/shared/goatBotNames.ts:3-12. */
-fun generatedBotName(names: List<String>): String {
+fun generatedBotName(names: List<String>, base: String = "New bot"): String {
     val used = names.toSet()
     var index = 1
     while (true) {
-        val candidate = if (index == 1) "New bot" else "New bot $index"
+        val candidate = if (index == 1) base else "$base $index"
         if (candidate !in used) return candidate
         index++
     }

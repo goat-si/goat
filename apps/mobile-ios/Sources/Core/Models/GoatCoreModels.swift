@@ -329,8 +329,16 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
     public let latestAnswerExcerpt: String?
     /// The bot's configured face preset, color, emoji, or custom avatar image (`BotProfile.face`).
     public let face: BotFaceDescriptor?
+    /// Every chat of the bot by raw thread id, its session thread first.
+    public var chatThreadIDs: [String] = []
+    /// Its closed chats that the computer still lists. Bot Chat cannot show them.
+    var closedChatThreadIDs: [String] = []
     /// What the face says about the bot's conversation and workers. Nil when the computer did not send it.
     public internal(set) var faceFacts: BotFaceFacts?
+    /// Whether its computer calls it the main bot. Nil when a saved roster does not say.
+    public var isMain: Bool?
+    /// When its session or an open chat last had a message or a run. Bots are listed by it, newest first.
+    public var lastActivityAt: Date?
 
     public init(
         id: String,
@@ -400,6 +408,8 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
     public let canOperate: Bool
     /// RN `isItemPaused`: the request is being re-checked before it can be answered (InboxTabScreen.tsx:1306).
     public let isPaused: Bool
+    /// The computer sent only a part of the request, or did not say what an approval is for.
+    public let isIncomplete: Bool
     /// When the request opened (RN `DecisionItem.createdAt`); the queue is ordered by it.
     public let createdAt: Date?
 
@@ -422,6 +432,7 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
         secret: InboxSecretRequest? = nil,
         canOperate: Bool = true,
         isPaused: Bool = false,
+        isIncomplete: Bool = false,
         createdAt: Date? = nil
     ) {
         self.id = id
@@ -442,6 +453,7 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
         self.secret = secret
         self.canOperate = canOperate
         self.isPaused = isPaused
+        self.isIncomplete = isIncomplete
         self.createdAt = createdAt
     }
 }
@@ -521,6 +533,9 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
     /// True while at least one connected host has not yet finished its initial bot roster sync
     /// (`cards_caught_up` / remote Pool Hub `list_bots`) and `bots` is still empty.
     public let isBotsSyncing: Bool
+    /// Computers of the last launch that no hub has listed yet in this one, while a hub still has to answer. They are not in
+    /// `machines`, and they are not gone.
+    public let awaitedMachineIDs: Set<String>
 
     /// Header capsule and dock dot. RN person-routed queue (`inboxBadge.ts` waiting count).
     public var needsYouCount: Int {
@@ -537,7 +552,8 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
         librarySections: [LibrarySectionSummary],
         hasMoreThreads: Bool = false,
         nextThreadsCursor: String? = nil,
-        isBotsSyncing: Bool = false
+        isBotsSyncing: Bool = false,
+        awaitedMachineIDs: Set<String> = []
     ) {
         self.accountInitials = accountInitials
         self.activeMachine = activeMachine
@@ -549,6 +565,7 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
         self.hasMoreThreads = hasMoreThreads
         self.nextThreadsCursor = nextThreadsCursor
         self.isBotsSyncing = isBotsSyncing
+        self.awaitedMachineIDs = awaitedMachineIDs
     }
 }
 

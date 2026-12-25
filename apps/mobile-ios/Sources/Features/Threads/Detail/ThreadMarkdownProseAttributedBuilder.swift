@@ -14,6 +14,8 @@ extension NSAttributedString.Key {
 extension ThreadMarkdownProseGroupBuilder {
     /// Builds (or retrieves from the bounded LRU cache) a single unified `NSAttributedString`
     /// representing every prose entry in `entries`, along with per-link context menus and menu-only hrefs.
+    /// With `live`, the text belongs to a reply that is still being written: the caches are read but not filled, and the
+    /// blocks that did not change are taken from the last build.
     @MainActor
     static func buildProseResult(
         entries: [ThreadMarkdownProseEntry],
@@ -25,9 +27,11 @@ extension ThreadMarkdownProseGroupBuilder {
         maxWidth: CGFloat = 0,
         workspaceRoot: String? = nil,
         canOpenFeedFile: Bool = true,
-        canOpenFeedMedia: Bool = false
+        canOpenFeedMedia: Bool = false,
+        live: ThreadMarkdownLiveProse? = nil,
+        ink: GoatHexColor? = nil
     ) -> ThreadMarkdownProseRenderResult {
-        let paletteKey = ThreadMarkdownPaletteKey(palette: palette, insideBorderedSurface: insideBorderedSurface)
+        let paletteKey = ThreadMarkdownPaletteKey(palette: palette, insideBorderedSurface: insideBorderedSurface, ink: ink)
         let segmentHash = computeSegmentHash(entries: entries)
         let precomputedDigest = computePrecomputedDigest(entries: entries, rustDoc: rustDoc)
         let widthBucket = (maxWidth.isFinite && maxWidth > 0) ? Int(maxWidth.rounded()) : 0
@@ -44,6 +48,8 @@ extension ThreadMarkdownProseGroupBuilder {
             canOpenFeedMedia: canOpenFeedMedia,
             workspaceRoot: workspaceRoot
         )
+        live?.forgetIfMathChanged()
+        if let last = live?.result, last.cacheKey == cacheKey { return last }
         if let cached = cache.get(cacheKey) {
             return cached
         }
@@ -55,14 +61,21 @@ extension ThreadMarkdownProseGroupBuilder {
             bodyFontSize: fontSize,
             workspaceRoot: workspaceRoot,
             canOpenFeedFile: canOpenFeedFile,
-            canOpenFeedMedia: canOpenFeedMedia
+            canOpenFeedMedia: canOpenFeedMedia,
+            live: live,
+            ink: ink ?? palette.foreground
         )
 
+        let shared = live?.sharedBlockCount(with: cacheKey) ?? 0
+        var stops = Array(live?.stops.prefix(shared) ?? [])
         let output = NSMutableAttributedString()
-        var menusByKey: [String: ThreadFeedLinkMenu] = [:]
-        var menuOnlyLinks = Set<String>()
+        if let stop = stops.last, let last = live?.result {
+            output.append(last.attributedString.attributedSubstring(from: NSRange(location: 0, length: stop.length)))
+        }
+        var menusByKey = stops.last?.menusByKey ?? [:]
+        var menuOnlyLinks = stops.last?.menuOnlyLinks ?? []
 
-        for (entryIndex, entry) in entries.enumerated() {
+        for (entryIndex, entry) in entries.enumerated().dropFirst(shared) {
             let isFirstEntry = entryIndex == 0
             let isLastEntry = entryIndex == entries.count - 1
             let previousWasQuote: Bool = if entryIndex > 0, case .block(.blockquote) = entries[entryIndex - 1] {
@@ -81,6 +94,7 @@ extension ThreadMarkdownProseGroupBuilder {
                 menusByKey: &menusByKey,
                 menuOnlyLinks: &menuOnlyLinks
             )
+            if live != nil { stops.append(.init(length: output.length, menusByKey: menusByKey, menuOnlyLinks: menuOnlyLinks)) }
         }
 
         let immutable = NSAttributedString(attributedString: output)
@@ -90,7 +104,7 @@ extension ThreadMarkdownProseGroupBuilder {
             menuOnlyLinks: menuOnlyLinks,
             cacheKey: cacheKey
         )
-        cache.set(cacheKey, value: result)
+        if let live { live.keep(result, stops: stops) } else { cache.set(cacheKey, value: result) }
         return result
     }
 
@@ -104,14 +118,35 @@ extension ThreadMarkdownProseGroupBuilder {
         let workspaceRoot: String?
         let canOpenFeedFile: Bool
         let canOpenFeedMedia: Bool
+        let live: ThreadMarkdownLiveProse?
+        let ink: GoatHexColor
+
+        @MainActor
+        func spans(for source: String) -> [MarkdownInlineSpan] {
+            live?.spans(for: source) ?? RustRichMarkdownBridge.parseInlineSpansCached(source)
+        }
+
+        /// The styles that belong to `spans(for:)`.
+        @MainActor
+        func styles(for source: String) -> MarkdownSpanStyles {
+            guard InlineMarkScanner.mayContain(source) else { return [:] }
+            return RustRichMarkdownBridge.parseInlineTextCached(source, transient: live != nil).styles
+        }
+
+        /// A block's spans with their styles, both from the parsed document or both read here.
+        @MainActor
+        func inline(_ id: Int, _ source: String, in document: RustRichMarkdownParsedDocument?) -> (spans: [MarkdownInlineSpan], styles: MarkdownSpanStyles) {
+            if let spans = document?.inlineSpansByBlockID[id] { return (spans, document?.inlineStylesByBlockID[id] ?? [:]) }
+            return (spans(for: source), styles(for: source))
+        }
 
         var baseColor: ThreadMarkdownPlatformColor {
-            platformColor(isMutedProse ? palette.foregroundMuted.color : palette.foreground.color)
+            platformColor(isMutedProse ? palette.foregroundMuted.color : ink.color)
         }
 
         var mutedColor: ThreadMarkdownPlatformColor { platformColor(palette.foregroundMuted.color) }
         var focusColor: ThreadMarkdownPlatformColor { platformColor(palette.focus.color) }
-        var foregroundColor: ThreadMarkdownPlatformColor { platformColor(palette.foreground.color) }
+        var foregroundColor: ThreadMarkdownPlatformColor { platformColor(ink.color) }
         var iconMutedColor: ThreadMarkdownPlatformColor { platformColor(palette.iconMuted.color) }
 
         var inlineCodeBackground: ThreadMarkdownPlatformColor {
@@ -172,8 +207,8 @@ extension ThreadMarkdownProseGroupBuilder {
                     marker: markers[offset],
                     columnMarker: offset < columns.count ? columns[offset] : markers[offset],
                     indentLevel: item.level,
-                    spans: offset < itemSpans.count ? itemSpans[offset] : RustRichMarkdownBridge.parseInlineSpansCached(item.text),
-                    styles: offset < itemStyles.count ? itemStyles[offset] : [:],
+                    spans: offset < itemSpans.count ? itemSpans[offset] : context.spans(for: item.text),
+                    styles: offset < itemSpans.count ? (offset < itemStyles.count ? itemStyles[offset] : [:]) : context.styles(for: item.text),
                     spacingBefore: offset == 0 ? leadingGap : 4,
                     appendTrailingNewline: offset < items.count - 1 || !isLastEntry,
                     context: context,
@@ -184,11 +219,11 @@ extension ThreadMarkdownProseGroupBuilder {
 
         switch entry {
         case .syntheticParagraph(_, let text):
-            let spans = RustRichMarkdownBridge.parseInlineSpansCached(text)
+            let spans = context.spans(for: text)
             let firstStyle = makeProseParagraphStyle(lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, spacingBefore: leadingGap)
             let contStyle = makeProseParagraphStyle(lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, spacingBefore: 0)
             let lastStyle = appendInlineSpans(
-                spans, baseFont: context.bodyFont, boldFont: context.bodyBoldFont, baseColor: context.baseColor,
+                spans, styles: context.styles(for: text), baseFont: context.bodyFont, boldFont: context.bodyBoldFont, baseColor: context.baseColor,
                 paragraphStyle: firstStyle, continuationStyle: contStyle, extraAttributes: [:], context: context,
                 to: output, menusByKey: &menusByKey, menuOnlyLinks: &menuOnlyLinks
             )
@@ -199,8 +234,7 @@ extension ThreadMarkdownProseGroupBuilder {
         case .block(let block):
             switch block {
             case .heading(let id, let level, let text):
-                let spans = rustDoc?.inlineSpansByBlockID[id] ?? RustRichMarkdownBridge.parseInlineSpansCached(text)
-                let styles = rustDoc?.inlineStylesByBlockID[id] ?? [:]
+                let (spans, styles) = context.inline(id, text, in: rustDoc)
                 let font = context.headingFont(level: level)
                 let headingBump: CGFloat = isFirstEntry ? 0 : (level <= 2 ? 4 : 2)
                 let firstStyle = makeProseParagraphStyle(lineSpacing: 3, spacingBefore: leadingGap + headingBump)
@@ -215,8 +249,7 @@ extension ThreadMarkdownProseGroupBuilder {
                 }
 
             case .paragraph(let id, let text):
-                let spans = rustDoc?.inlineSpansByBlockID[id] ?? RustRichMarkdownBridge.parseInlineSpansCached(text)
-                let styles = rustDoc?.inlineStylesByBlockID[id] ?? [:]
+                let (spans, styles) = context.inline(id, text, in: rustDoc)
                 let firstStyle = makeProseParagraphStyle(lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, spacingBefore: leadingGap)
                 let contStyle = makeProseParagraphStyle(lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, spacingBefore: 0)
                 let lastStyle = appendInlineSpans(
@@ -244,8 +277,7 @@ extension ThreadMarkdownProseGroupBuilder {
 
             case .blockquote(let id, let text):
                 let alert = rustDoc?.blockquoteAlertByBlockID[id]
-                let spans = rustDoc?.inlineSpansByBlockID[id] ?? RustRichMarkdownBridge.parseInlineSpansCached(text)
-                let styles = rustDoc?.inlineStylesByBlockID[id] ?? [:]
+                let (spans, styles) = context.inline(id, text, in: rustDoc)
                 let quoteTag: [NSAttributedString.Key: Any] = [.goatBlockquoteSurface: true]
                 let quoteLeadingGap: CGFloat = isFirstEntry ? 6 : 14
                 var lastQuoteStyle = makeQuoteParagraphStyle(spacingBefore: quoteLeadingGap)
@@ -420,6 +452,10 @@ extension ThreadMarkdownProseGroupBuilder {
 
         for (index, span) in spans.enumerated() {
             let style = styles[index] ?? 0
+            let mark = InlineMark(styleBits: style)
+            let baseFont = mark.flatMap(context.palette.look)?.isBold == true ? boldFont : baseFont
+            let start = output.length
+            defer { mark?.apply(to: output, range: NSRange(location: start, length: output.length - start), palette: context.palette) }
             let isStruck = style & RustRichMarkdownStyle.strikethrough != 0
             switch span {
             case .text(let value):

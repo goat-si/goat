@@ -55,7 +55,7 @@ function PageBody(props: PageProps) {
   const t = useWebT();
   switch (entry.state) {
     case "unavailable":
-      return <Block body={t(entry.unavailable === "not_released" ? "appConnections.unavailable.notReleased" : "appConnections.unavailable.approval", { name: entry.name })} />;
+      return <Block body={t(entry.unavailable === "not_released" ? "appConnections.unavailable.notReleased" : entry.unavailable === "needs_provider_approval" ? "appConnections.unavailable.approval" : "appConnections.state.unavailable", { name: entry.name })} />;
     case "connecting":
       return <Connecting {...props} />;
     case "review":
@@ -78,6 +78,7 @@ function PageBody(props: PageProps) {
         </>
       );
     case "off":
+      if (entry.isGoogle) return <GoogleTurnOn {...props} />;
       return (
         <Block body={t("appConnections.off.body")}>
           <Button variant="outline" disabled={!live} data-app-primary="" onClick={() => void turnOnApp(entry)}>{t("appConnections.action.turnOn")}</Button>
@@ -100,8 +101,15 @@ function PageBody(props: PageProps) {
           </Block>
         );
       }
-      if (entry.needsClient) return <GoogleSetup {...props} onBack={null} />;
-      if (entry.isGoogle) return <GoogleConnect {...props} />;
+      if (entry.isGoogle) return entry.needsClient ? <GoogleSetup {...props} onBack={null} /> : <GoogleConnect {...props} />;
+      // Another service's client (Microsoft 365) is saved in Settings. The setup page here is Google's.
+      if (entry.needsClient) {
+        return (
+          <Block body={t("appConnections.channel.body")}>
+            <Button disabled={!live} data-app-primary="" onClick={onOpenAdvanced}>{t("appConnections.action.openSettings")}</Button>
+          </Block>
+        );
+      }
       return (
         <Block title={entry.state === "cancelled" ? t("appConnections.state.cancelled") : null} body={t("appConnections.connect.body", { name: entry.name })} note={t("appConnections.privacy.any")}>
           <Button disabled={!live || busy} data-app-primary="" onClick={() => void connectApp(entry)}>
@@ -263,9 +271,23 @@ function Disconnect({ entry, live, busy }: Pick<PageProps, "entry" | "live" | "b
 function ChangeClient({ entry, onChange }: { readonly entry: AppEntry; readonly onChange: () => void }) {
   const t = useWebT();
   const { ai } = useGoogleAi(entry.id);
-  // With an AI that may not get the data there is no sign-in the client could be wrong for.
-  if (!entry.ownClient || ai.blocked !== null) return null;
+  // With an AI that may not get the data there is no sign-in the client could be wrong for. Only Google's client is set here.
+  if (!entry.isGoogle || !entry.ownClient || ai.blocked !== null) return null;
   return <Button variant="ghost-muted" className="ac-text-action" data-app-change-client="" onClick={onChange}>{t("appConnections.setup.change")}</Button>;
+}
+
+/** The host switches a Google app on only with an agreement for the AI that answers now. */
+function GoogleTurnOn({ entry, live, busy, onSwitchAi }: PageProps) {
+  const t = useWebT();
+  const { ai, askFirst } = useGoogleAi(entry.id);
+  return (
+    <>
+      <Block body={t("appConnections.off.body")}>
+        {askFirst ? null : <Button variant="outline" disabled={!live} data-app-primary="" onClick={() => void turnOnApp(entry)}>{t("appConnections.action.turnOn")}</Button>}
+      </Block>
+      {askFirst ? <GoogleConsent entry={entry} ai={ai} onSwitchAi={onSwitchAi} disabled={!live || busy} agreeLabel="appConnections.google.confirm" onAgree={() => void turnOnApp(entry, ai)} onCancel={() => showApp(null)} /> : null}
+    </>
+  );
 }
 
 function GoogleConnect(props: PageProps) {

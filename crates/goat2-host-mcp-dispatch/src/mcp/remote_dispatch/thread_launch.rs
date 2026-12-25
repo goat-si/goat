@@ -10,6 +10,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let launch_fingerprint = {
         let mut unkeyed = args.clone();
         unkeyed.client_request_id = None;
+        // Display only, so it never makes a retry another launch.
+        unkeyed.agent = None;
         args_fingerprint(&unkeyed)
     };
     if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
@@ -78,10 +80,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         }
         let is_plan = host.is_thread_in_plan_mode(&caller.thread_id);
         if is_plan
-            && matches!(
-                args.workspace_strategy,
-                Some(WorkspaceStrategy::Worktree { .. })
-            )
+            && (args.workspace_strategy.as_ref()).is_some_and(WorkspaceStrategy::makes_worktree)
         {
             return crate::core::plan_mode_read_only_error("thread.launch (worktree)");
         }
@@ -140,9 +139,18 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Ok(h) => h,
         Err(e) => return e,
     };
+    // Without a calling thread there is nothing to link: an outside client's launch is as asked.
+    let unlinked = args.linked == Some(false);
+    if unlinked
+        && outside_client.is_none()
+        && let Some(refused) =
+            unlinked_launch_refusal(host, caller, &args, remote_host.is_some()).await
+    {
+        return refused;
+    }
     let requires_session_caps =
         requires_remote_session_capabilities(host, caller_card.as_ref(), args.capabilities);
-    let notify_on_completion = if outside_client.is_some() {
+    let notify_on_completion = if outside_client.is_some() || unlinked {
         false
     } else {
         args.notify_on_completion.unwrap_or(true)
@@ -156,10 +164,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     // S1b: what a bot launched this for (an outside client is never a bot's thread). A worktree
     // in Scratch runs in its root, so it is not coding by GOAT 1's rule.
     let launches_worktree = args.scratch != Some(true)
-        && matches!(
-            args.workspace_strategy,
-            Some(WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::ExistingWorktree { .. })
-        );
+        && (args.workspace_strategy.as_ref()).is_some_and(|s| {
+            s.makes_worktree() || matches!(s, WorkspaceStrategy::ExistingWorktree { .. })
+        });
     let bot_work_kind = match crate::core::commands::bot_work_kind_for(
         caller_card
             .as_ref()
@@ -187,6 +194,11 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         ) {
             Ok(sent) => sent,
             Err(answer) => return answer,
+        };
+        let job_plan = match crate::mcp::external_jobs::plan(host, caller, &args, true, false).await
+        {
+            Ok(plan) => plan,
+            Err(refused) => return refused,
         };
         // Attachments (lane AT): this machine's files, admitted against this thread's boundary
         // and carried to the peer before the launch.
@@ -265,7 +277,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 Ok(strategy) => strategy,
                 Err(refused) => return refused,
             };
-        let result = launch_on_remote_peer(
+        let mut result = launch_on_remote_peer(
             host,
             caller,
             caller_card.as_ref(),
@@ -292,6 +304,16 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             admitted,
         )
         .await;
+        if let SurfaceResult::Ok { value, .. } = &mut result {
+            // Jobs are this host's own: what the peer says of one is not passed on.
+            if let Some(answer) = value.as_object_mut() {
+                answer.remove("job");
+                answer.remove("parentRefused");
+            }
+            if let Some(plan) = &job_plan {
+                plan.place_remote(host, value).describe(value);
+            }
+        }
         if let Some(sent) = &sent {
             sent.record(host, &result);
         }
@@ -365,6 +387,22 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let admitted = match admitted {
         Ok(admitted) => admitted,
         Err(refusal) => return refusal,
+    };
+    // A keyed launch has a thread id of its key: a retry after a crash, a lost answer or a refused first input finds
+    // the same thread and finishes what is missing, never a second thread (PR 1 review r2), on the account it has.
+    let launch_id = launch_key.as_ref().map(|key| {
+        let digest: String = Sha256::digest(format!("local-launch\n{key}").as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        ThreadId::new(format!("thr_{}", &digest[..32]))
+    });
+    let made = launch_id
+        .as_ref()
+        .is_some_and(|id| host.store().card(id).is_some());
+    let job_plan = match crate::mcp::external_jobs::plan(host, caller, &args, false, made).await {
+        Ok(plan) => plan,
+        Err(refused) => return refused,
     };
     // Uploaded before the thread exists (drafts its first input binds), so a failed upload makes
     // no thread.
@@ -482,15 +520,6 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             None => host.options().default_cwd.clone(),
         },
     };
-    // A keyed launch has a thread id of its key: a retry after a crash, a lost answer or a refused first input finds
-    // the same thread and finishes what is missing, never a second thread (PR 1 review r2), on the account it has.
-    let launch_id = launch_key.as_ref().map(|key| {
-        let digest: String = Sha256::digest(format!("local-launch\n{key}").as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        ThreadId::new(format!("thr_{}", &digest[..32]))
-    });
     let started = launch_id
         .as_ref()
         .and_then(|id| host.store().card(id))
@@ -528,7 +557,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let runtime_mode = effective_runtime_mode;
 
     let correlation_id = new_id("corr");
-    let launched_by = caller_card.as_ref().and_then(|card| {
+    let launched_by = caller_card.as_ref().filter(|_| !unlinked).and_then(|card| {
         ProjectText::parse(caller.thread_id.as_str())
             .ok()
             .map(|thread_id| LaunchLineage {
@@ -542,10 +571,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 run_id: ProjectText::parse(caller.run_id.as_str()).ok(),
             })
     });
-    if matches!(
-        args.workspace_strategy,
-        Some(WorkspaceStrategy::Worktree { .. })
-    ) && !has_managed_repo
+    if (args.workspace_strategy.as_ref()).is_some_and(WorkspaceStrategy::makes_worktree)
+        && !has_managed_repo
         && launch_id
             .as_ref()
             .and_then(|id| host.store().card(id))
@@ -636,6 +663,15 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         }
     };
     drop(capability_fence);
+    // A retried launch whose thread was detached since (also while this call waited) stays detached.
+    let card = (host.store().card(&card.id).filter(|_| is_recovered)).unwrap_or(card);
+    let unlinked =
+        unlinked || (is_recovered && outside_client.is_none() && card.launched_by.is_none());
+    let notify_on_completion = notify_on_completion && !unlinked;
+    // Without a link to follow, the launcher's private connector mark goes along by itself.
+    if unlinked && outside_client.is_none() {
+        host.carry_private_output(&caller.thread_id, &card.id);
+    }
 
     // A recovered launch keeps the binding (and correlation id) its first attempt made.
     let bound = is_recovered
@@ -656,7 +692,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let correlation_id = bound.clone().unwrap_or(correlation_id);
     // Bind local launcher relationship BEFORE starting the initial message so completion/reports
     // can never race ahead of the binding. Outside clients have no calling thread to notify.
-    if outside_client.is_none() && bound.is_none() {
+    if outside_client.is_none() && !unlinked && bound.is_none() {
         // An explicit request to be woken keeps waking the launcher on a board_only board (P0-01),
         // durable before the binding, so a recovered launch keeps it.
         let (o, t) = (caller.thread_id.clone(), card.id.clone());
@@ -679,32 +715,38 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 return SurfaceResult::err(ErrorCode::Internal, "internal", message, true);
             }
         }
-        {
+        let linked = {
             let mut guard = host
                 .mesh_state()
                 .remote_dispatch()
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            guard.persisted.local_launches.insert(
-                card.id.as_str().to_owned(),
-                LocalLaunchBinding {
-                    thread_id: card.id.clone(),
-                    launcher_thread_id: caller.thread_id.clone(),
-                    correlation_id: correlation_id.clone(),
-                    notify_on_completion,
-                    report_delivery,
-                    next_report_seq: 0,
-                    report_receipts: HashMap::new(),
-                    created_at: now_rfc3339(),
-                    completion_seq: None,
-                },
-            );
-            host.mesh_state()
-                .remote_dispatch()
-                .persist_locked(&guard.persisted);
-        }
-        if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
+            // Checked under the lock a detach cuts the launch in.
+            let linked = !is_recovered
+                || (host.store().card(&card.id)).is_some_and(|c| c.launched_by.is_some());
+            if linked {
+                guard.persisted.local_launches.insert(
+                    card.id.as_str().to_owned(),
+                    LocalLaunchBinding {
+                        thread_id: card.id.clone(),
+                        launcher_thread_id: caller.thread_id.clone(),
+                        correlation_id: correlation_id.clone(),
+                        notify_on_completion,
+                        report_delivery,
+                        next_report_seq: 0,
+                        report_receipts: HashMap::new(),
+                        created_at: now_rfc3339(),
+                        completion_seq: None,
+                    },
+                );
+                host.mesh_state()
+                    .remote_dispatch()
+                    .persist_locked(&guard.persisted);
+            }
+            linked
+        };
+        if linked && notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
             host.mesh_state().remote_dispatch().await_result(
                 host,
                 &correlation_id,
@@ -734,6 +776,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             None,
         );
     }
+
+    // Before the first input, so the thread never runs outside its job.
+    let job_placed = job_plan.as_ref().map(|plan| plan.place(host, &card));
 
     let mut run_id: Option<RunId> = None;
     let mut launch_status: Option<&'static str> = None;
@@ -838,8 +883,15 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         "standingInstructionsVersion": Value::Null,
         "report": { "correlationId": correlation_id },
     });
+    if unlinked {
+        out["linked"] = json!(false);
+        out["report"] = Value::Null;
+    }
     if let Some(pid) = project_id {
         out["projectId"] = json!(pid);
+    }
+    if let Some(placed) = &job_placed {
+        placed.describe(&mut out);
     }
     launch_cwds(host, &card, &mut out).await;
     if let Some(key) = launch_key {
@@ -862,4 +914,55 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             .persist_locked(&guard.persisted);
     }
     SurfaceResult::ok(out)
+}
+
+/// Whether `caller`'s run comes from a scheduled firing. A log that cannot be read counts as yes.
+pub async fn is_scheduled_run(host: &Host, caller: &Caller) -> bool {
+    host.bot_state()
+        .scheduled_tasks()
+        .is_scheduled_task_origin(host, &caller.thread_id, &caller.run_id)
+        .await
+        .unwrap_or(true)
+}
+
+/// Why this launch cannot be `linked: false` (#7242). The launch link is how a thread keeps its
+/// starter's limits, so a caller that has any always links.
+async fn unlinked_launch_refusal(
+    host: &Host,
+    caller: &Caller,
+    args: &ThreadLaunchArgs,
+    remote: bool,
+) -> Option<SurfaceResult> {
+    let refuse = |code, reason: &str, why: &str| Some(SurfaceResult::err(code, reason, why, false));
+    if args.notify_on_completion == Some(true) || args.report_delivery.is_some() {
+        return refuse(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "linked: false makes a thread that never reports back; leave out notifyOnCompletion and reportDelivery.",
+        );
+    }
+    // Local only: the other machine reads the launch link to keep its own history and memory from
+    // a thread it did not start, so an unlinked thread there would have its owner's full access.
+    if remote {
+        return refuse(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "linked: false works on this machine only. For another machine use notifyOnCompletion: false.",
+        );
+    }
+    if crate::bot::capabilities::passes_limits_on(host, &caller.thread_id) {
+        return refuse(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "A bot's thread or one with limited access cannot launch an unlinked thread: its limits apply through the link.",
+        );
+    }
+    if is_scheduled_run(host, caller).await {
+        return refuse(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "A scheduled run cannot launch an unlinked thread: the link says who started its work.",
+        );
+    }
+    None
 }

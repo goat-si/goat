@@ -13,7 +13,9 @@ import {
   ipcMain,
   MessageChannelMain,
   nativeImage,
+  net,
   powerMonitor,
+  screen,
   session,
   shell,
   systemPreferences,
@@ -22,6 +24,7 @@ import {
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
+import { guardBackgroundPointer, isBackgroundWindow } from "./preview/backgroundPointerGuard.ts";
 import {
   PREVIEW_AGENT_TAB_READY_CHANNEL,
   PREVIEW_PERMISSION_REQUEST_CHANNEL,
@@ -33,7 +36,9 @@ import type { DocViewerContentsLike, DocViewerSessionLike } from "./security/doc
 import { performForceQuitAndRelaunch } from "./updates/forceQuitRelaunch.ts";
 import { registerUpdateReadinessSources } from "./updates/updateReadinessGate.ts";
 import { isPermissionGuideOpen } from "./permissions/showPermissionGuide.ts";
-import type { InstallChoice } from "./updates/DesktopUpdates.ts";
+import { IPC_CHANNELS } from "./ipcChannels.ts";
+import { createWindowPrivateBytesReader } from "./runtime/lowMemoryWatchdog.ts";
+import type { InstallChoice, InstallQuestion } from "./updates/desktopUpdatesHelpers.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 
 type Subsystems = typeof import("./mainSubsystems.ts");
@@ -71,15 +76,21 @@ export interface DesktopSubsystemInstallDeps {
   readonly popupPreload: string;
 }
 
+/** Whether the window that holds this guest (or this popup's own window) is behind another one. */
+const guestWindowInBackground = (contents: Electron.WebContents): boolean =>
+  isBackgroundWindow(BrowserWindow.fromWebContents(contents.hostWebContents ?? contents));
+
 export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsystemInstallDeps) {
   const {
     connectRelayWebSocket,
     createAgentTabHost,
     createCuaSafetyBridge,
+    withAutoStage,
     createExternalLauncher,
     createHostRunningWorkAdapter,
     createPreviewManager,
     createScreenRelay,
+    createUpdateFetch,
     DesktopShellEnvironment,
     isRetryableDevelopmentRendererLoadFailure,
     MacPasskeyExecutor,
@@ -143,10 +154,17 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     }
     agentTabHost.onRendererReady(sender, active);
   });
+  // Only a Linux run without Chromium's sandbox has a gate (docs/design/devlog/2026-12-24-linux-desktop-sandbox.md).
+  const pageGate = m.createChromiumSandboxPageGate({
+    log,
+    mainWindow,
+    notice: (webContentsId, message) => previewManager.recordPageNotice(webContentsId, message),
+  });
   const previewManager = createPreviewManager(
     {
       fromId: (id) => webContents.fromId(id),
       platform: process.platform,
+      windowInBackground: guestWindowInBackground,
       now: () => Date.now(),
       setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
       clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -158,6 +176,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
       popupPreload: deps.popupPreload,
       agentTabHost,
       onGuestPromptReset: (webContentsId) => getPromptBridge().cancelForWebContents(webContentsId),
+      onGuestRegistered: (webContentsId) => pageGate?.guestRegistered(webContentsId),
       // Browser 4.1: agent profile tabs read their guest's partition back; download waits read the agent tab's records.
       browserPartitions: {
         partitionOf: (guestSession) => getBrowserSessions()?.partitionOfSession(guestSession),
@@ -255,7 +274,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
     openPath: (filePath) => shell.openPath(filePath),
   });
-  const cuaSafetyBridge = createCuaSafetyBridge({
+  const cuaSafetyBridge = withAutoStage(createCuaSafetyBridge({
     powerMonitor,
     globalShortcut,
     powerGuard,
@@ -264,6 +283,12 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     env: process.env,
     onActivityChange: () => syncTrayComputerUseFromSafety?.(),
     onEscapeCapabilityChange: () => syncTrayComputerUseFromSafety?.(),
+    log,
+  }), {
+    platform: process.platform,
+    settingsFile: join(app.getPath("userData"), "auto-stage.json"),
+    mainWindow,
+    workAreaFor: (bounds) => screen.getDisplayMatching(bounds).workArea,
     log,
   });
   const passkeyExecutor = new MacPasskeyExecutor({
@@ -302,27 +327,41 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     arch: process.arch,
     runningUnderARM64Translation: app.runningUnderARM64Translation,
     env: process.env,
+    // hostEnv, unlike process.env, also has the proxy variables of the person's login shell.
+    fetch: createUpdateFetch({
+      request: (options) => net.request(options),
+      fromPartition: (partition, options) => session.fromPartition(partition, options),
+      env: () => hostEnv,
+      ready: () => shellEnvironment.firstAnswer(),
+      log,
+    }),
     runningWork: runningWorkAdapterRef,
     // An automatic update quits only after this computer has been idle a while (updatePresence.ts).
     presence: { awaySeconds: () => powerMonitor.getSystemIdleTime() },
+    updateWindowDate: () => m.openWindowDate(m.readUpdateWindow(deps.dataDir), new Date()),
     ipcMain,
     isTrustedInvoke: trustedInvoke,
     getBroadcastTargets: appUpdateTargets,
-    askInstall: async (): Promise<InstallChoice> => {
+    askInstall: async ({ uiOnlyAvailable }: InstallQuestion): Promise<InstallChoice> => {
       const win = mainWindow();
+      const choices: ReadonlyArray<readonly [InstallChoice, string]> = [
+        ["now", desktopText("updateStopWorkAndRestart")],
+        ["when-work-finishes", desktopText("installAfterWork")],
+        ...(uiOnlyAvailable ? [["ui-only", desktopText("updateAppOnly")] as const] : []),
+        ["later", desktopText("cancel")],
+      ];
       const options: Electron.MessageBoxOptions = {
         type: "question",
         message: desktopText("installUpdatePrompt"),
-        detail:
-          desktopText("installUpdateDetail"),
-        buttons: [desktopText("restartNow"), desktopText("installAfterWork"), desktopText("later")],
+        detail: [desktopText("installUpdateDetail"), ...(uiOnlyAvailable ? [desktopText("updateAppOnlyDetail")] : [])].join("\n\n"),
+        buttons: choices.map(([, label]) => label),
         defaultId: 1,
-        cancelId: 2,
+        cancelId: choices.length - 1,
       };
       const { response } = await (win && !win.isDestroyed()
         ? dialog.showMessageBox(win, options)
         : dialog.showMessageBox(options));
-      return response === 0 ? "now" : response === 1 ? "when-work-finishes" : "later";
+      return choices[response]?.[0] ?? "later";
     },
     openVerifiedArtifact: (filePath: string) => shell.openPath(filePath),
     openUpdateLog: async (logPath: string) => {
@@ -346,6 +385,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
         log,
       }),
     quitApp: () => app.quit(),
+    quitLimit: m.createUpdateQuitLimit({ exitApp: () => app.exit(0), log }),
     // Windows & Unix: wait for the host this app started (or owns inside the app bundle).
     hostProcessId: () => (supervisor.state.mode === "owned" ? supervisor.state.pid : null),
     hostHandoff: {
@@ -357,11 +397,15 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
         return compatibleHostForStagedApp({ stagedPath, platform: process.platform, dataDir, expectedPid, targetVersion });
       },
       release: (identity: { pid: number; instance: string }) => supervisor.releaseForUpdate(identity),
-      stopIfIdle: async (version: string) => {
-        if (supervisor.state.mode === "owned") return supervisor.stopOwnedIfIdleForUpdate(version);
-        if (supervisor.state.mode === "attached") return (await supervisor.attachedWorkStatus())?.busyThreads === 0;
-        return supervisor.state.phase === "stopped";
+      stop: (version: string, force: boolean, unattended: boolean) => supervisor.stopForUpdate(version, force, unattended),
+      resume: () => supervisor.resumeAfterUpdateStop(),
+    },
+    hostCore: {
+      stale: () => {
+        const { mode, stale, replaceQueued } = supervisor.state;
+        return mode === "attached" && stale ? { ...stale, replaceQueued } : null;
       },
+      restart: (force: boolean) => supervisor.restartStaleHost(force),
     },
     log,
   };
@@ -404,6 +448,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
   };
   return {
     agentTabHost,
+    pageGate,
     previewManager,
     screenRelay,
     shellEnvironment,
@@ -421,6 +466,7 @@ export function buildLateDesktopSubsystems(
   m: Subsystems,
   deps: DesktopSubsystemInstallDeps,
   previewManager: PreviewManager,
+  pageGate: ReturnType<Subsystems["createChromiumSandboxPageGate"]>,
 ) {
   const {
     AGENT_DOWNLOADS_DIR_NAME,
@@ -525,7 +571,7 @@ export function buildLateDesktopSubsystems(
       // v1 BrowserSession.ts:845-870: client hints on page loads (Electron sends them on subresources only).
       installBrowserClientHints(browserSession);
       browserDownloads.installOnSession(browserSession);
-      return { clearOriginDecisions: () => permissions.clearOriginDecisions() };
+      return { clearOriginDecisions: () => permissions.clearOriginDecisions(), ready: pageGate?.guardSession(browserSession) };
     },
     log,
   });
@@ -538,6 +584,7 @@ export function buildLateDesktopSubsystems(
     downloads: browserDownloads,
     prompts: promptBridge,
     isTrustedAppFrame: trustedInvoke,
+    onPersonNavigate: () => pageGate?.personNavigated(),
     log,
   };
   const forwardEvents: Parameters<Subsystems["installPreviewEventForwarding"]>[1] = (channel, ...args) => {
@@ -560,19 +607,28 @@ export function buildLateDesktopSubsystems(
     dataDir: deps.dataDir,
   });
   const crashRecorder = m.createDesktopCrashRecorder();
+  // Electron's metrics carry private bytes on Windows only: elsewhere main and every app window read their own.
+  const windowPrivateBytes = createWindowPrivateBytesReader<Electron.IpcMainEvent>({
+    windows: () => liveAppWindows().map(({ webContents: contents }) => ({
+      sender: contents,
+      pid: contents.getOSProcessId(),
+      send: (request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request),
+    })),
+    trusted: trustedInvoke,
+  });
+  const onRendererMemorySample = (event: Electron.IpcMainEvent, payload: unknown): void => windowPrivateBytes.answer(event, payload);
+  ipcMain.on(IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, onRendererMemorySample);
   const watchdog = m.createLowMemoryWatchdog({
     enabled: m.lowMemoryWatchdogEnabled(process.env),
-    readAppWorkingSetBytes: () => {
-      try {
-        return app.getAppMetrics().reduce((sum, metric) => sum + (metric.memory?.workingSetSize ?? 0) * 1024, 0);
-      } catch {
-        return null;
-      }
-    },
+    readAppMetrics: () => app.getAppMetrics(),
+    readPrivateBytes: (report) => Promise.allSettled([
+      process.getProcessMemoryInfo().then((memory) => report(process.pid, memory.private * 1024)),
+      windowPrivateBytes.read(report),
+    ]),
     reclaimMainHeap: (reason) => idleHeapReclaim.reclaimUnderPressure(reason),
     reclaimRenderers: deps.reclaimRenderersOnPressure,
-    publishEvent: (event) => {
-      desktopMemtrace.recordEvent(`watchdog:${event.severity}`, event.reason);
+    publishEvent: (event, kind) => {
+      desktopMemtrace.recordEvent(`${kind === "trigger" ? "watchdog" : "watchdog-level"}:${event.severity}`, event.reason);
       rpc.publish("memory:watchdog", event);
     },
     log,
@@ -626,6 +682,7 @@ export function buildLateDesktopSubsystems(
       app.removeListener("browser-window-focus", onWindowFocus);
       app.removeListener("child-process-gone", onChildProcessGone);
       powerMonitor.removeListener("resume", onPowerResume);
+      ipcMain.removeListener(IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, onRendererMemorySample);
       watchdog.dispose();
       desktopMemtrace.dispose();
       idleHeapReclaim.dispose();
@@ -636,6 +693,10 @@ export function buildLateDesktopSubsystems(
   const docViewerIsolation = createDocViewerIsolation({
     fromPartition: (partition) => session.fromPartition(partition) as unknown as DocViewerSessionLike,
     fromId: (id) => (webContents.fromId(id) ?? undefined) as DocViewerContentsLike | undefined,
+    onGuest: (guest) => {
+      const contents = guest as unknown as Electron.WebContents;
+      guardBackgroundPointer(contents, { platform: process.platform, inBackground: () => guestWindowInBackground(contents) });
+    },
     log,
   });
   installDocViewerIpc({

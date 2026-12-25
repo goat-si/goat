@@ -38,8 +38,8 @@ pub use remote::{
 };
 pub use wait_auths::{ActivePhoneWaitAuth, PhoneWaitAuthBoard, WaitAuthSlot};
 
-/// Receives `(blockSensitiveApps, phoneSecureScreenCurtain)`, the person's Phone Use guard choices.
-pub type PhoneGuardSink = Arc<dyn Fn(bool, bool) + Send + Sync>;
+/// Receives the person's Phone Use guard choices.
+pub type PhoneGuardSink = Arc<dyn Fn(&goat2_contracts::DeviceSettings) + Send + Sync>;
 
 /// Bytes the screen cell adds around a phone reply value before it checks the cell's
 /// `return_bytes` limit: a successful reply goes out as `{"result":{"v":<value>}}`
@@ -48,6 +48,15 @@ const PHONE_RESULT_WRAPPER_BYTES: usize = r#"{"result":{"v":}}"#.len();
 
 /// Next step on a phone `image_too_large` refusal; the cell adds `limit.imageBytesRemaining`.
 pub(crate) const PHONE_IMAGE_BUDGET_NEXT_STEP: &str = "Take the next screenshot in a new cell, which starts with a fresh image budget, or raise the cell's imageBytes limit; limit.imageBytesRemaining shows what this cell has left.";
+
+/// An observation that kept the caller's snapshot instead of returning a new one.
+///
+/// An observation that only leaves out an unchanged picture (`skipUnchanged`) says `unchanged` too,
+/// but carries its own elements and snapshot, and counts as an observation.
+pub(crate) fn is_unchanged(value: &Value) -> bool {
+    value.get("unchanged") == Some(&Value::Bool(true))
+        && !value.get("elements").is_some_and(Value::is_array)
+}
 
 /// Every `screen.phone()` wire method sent by `goat2-screen-cell`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -78,10 +87,17 @@ pub enum PhoneMethod {
     PhoneRotate,
     PhoneOpenUrl,
     PhoneClipboard,
+    PhoneListApps,
+    PhoneAssert,
+    PhoneSyslog,
+    PhoneRecord,
+    PhoneDnd,
+    PhoneVoiceover,
+    PhoneFiles,
 }
 
 impl PhoneMethod {
-    pub const ALL: [PhoneMethod; 25] = [
+    pub const ALL: [PhoneMethod; 32] = [
         PhoneMethod::PhoneBind,
         PhoneMethod::PhoneDescribe,
         PhoneMethod::PhoneObserve,
@@ -107,6 +123,13 @@ impl PhoneMethod {
         PhoneMethod::PhoneRotate,
         PhoneMethod::PhoneOpenUrl,
         PhoneMethod::PhoneClipboard,
+        PhoneMethod::PhoneListApps,
+        PhoneMethod::PhoneAssert,
+        PhoneMethod::PhoneSyslog,
+        PhoneMethod::PhoneRecord,
+        PhoneMethod::PhoneDnd,
+        PhoneMethod::PhoneVoiceover,
+        PhoneMethod::PhoneFiles,
     ];
 
     pub fn wire_name(self) -> &'static str {
@@ -136,6 +159,13 @@ impl PhoneMethod {
             PhoneMethod::PhoneRotate => "phone_rotate",
             PhoneMethod::PhoneOpenUrl => "phone_open_url",
             PhoneMethod::PhoneClipboard => "phone_clipboard",
+            PhoneMethod::PhoneListApps => "phone_list_apps",
+            PhoneMethod::PhoneAssert => "phone_assert",
+            PhoneMethod::PhoneSyslog => "phone_syslog",
+            PhoneMethod::PhoneRecord => "phone_record",
+            PhoneMethod::PhoneDnd => "phone_dnd",
+            PhoneMethod::PhoneVoiceover => "phone_voiceover",
+            PhoneMethod::PhoneFiles => "phone_files",
         }
     }
 
@@ -169,6 +199,10 @@ impl PhoneMethod {
                 | PhoneMethod::PhoneRotate
                 | PhoneMethod::PhoneOpenUrl
                 | PhoneMethod::PhoneClipboard
+                | PhoneMethod::PhoneRecord
+                | PhoneMethod::PhoneDnd
+                | PhoneMethod::PhoneVoiceover
+                | PhoneMethod::PhoneFiles
         )
     }
 }
@@ -249,6 +283,8 @@ pub struct PhoneCallCtx {
     pub secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
     /// Optional per-step cursor hook for local `phone_batch` live mirroring (`None` on remote phones).
     pub cursor_batch_hook: Option<PhoneCursorBatchHook>,
+    /// The folders this cell may send files from. Empty: none.
+    pub upload_roots: std::sync::Arc<[std::path::PathBuf]>,
 }
 
 /// Successful reply returned by a [`PhoneEngine`].
@@ -266,6 +302,14 @@ pub struct PhoneCandidateHint {
     pub ref_id: String,
     pub role: String,
     pub label: String,
+}
+
+/// An installed app offered with an `ambiguous_app` or `app_not_found` refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneAppCandidate {
+    pub bundle_id: String,
+    pub name: String,
 }
 
 /// PII-safe refusal or failure returned by a [`PhoneEngine`].
@@ -290,6 +334,7 @@ struct PhoneErrorExtra {
     recovery_action: Option<&'static str>,
     retry_after_ms: Option<std::num::NonZeroU32>,
     candidates: Vec<PhoneCandidateHint>,
+    app_candidates: Vec<PhoneAppCandidate>,
 }
 
 impl PhoneError {
@@ -411,6 +456,19 @@ impl PhoneError {
         self.extra.as_ref().map_or(&[], |e| e.candidates.as_slice())
     }
 
+    pub fn with_app_candidates(mut self, apps: Vec<PhoneAppCandidate>) -> Self {
+        if !apps.is_empty() {
+            self.extra_mut().app_candidates = apps;
+        }
+        self
+    }
+
+    pub fn app_candidates(&self) -> &[PhoneAppCandidate] {
+        self.extra
+            .as_ref()
+            .map_or(&[], |e| e.app_candidates.as_slice())
+    }
+
     /// True only when the engine is certain nothing reached the phone.
     pub fn nothing_sent(&self) -> bool {
         !self.effect.may_have_landed()
@@ -454,6 +512,16 @@ pub trait PhoneAccessPolicy: Send + Sync {
     async fn resolve_device_alias(&self, _requested: &str) -> Option<String> {
         None
     }
+
+    /// Whether the host knows this physical Android phone (listed, open in a thread, or gone only moments ago), so a
+    /// bind that does not find it waits a moment for it. An unknown id is refused at once.
+    async fn expects_android_phone(&self, _device_id: &str) -> bool {
+        false
+    }
+
+    /// Has the host list a physical Android phone it knows but misses in its list, before the bind reads what the
+    /// thread may do with it.
+    async fn ensure_android_phone_listed(&self, _device_id: &str) {}
 
     /// Returns `true` when `thread` holds an open `DeviceSession` for `device_id` (or when the
     /// policy does not track device sessions, e.g. isolated unit-test policies).
@@ -518,6 +586,9 @@ pub trait PhoneEngine: Send + Sync {
         args: Value,
     ) -> Result<PhoneReply, PhoneError>;
 
+    /// A run of this host ended: forget what was kept to compare its screenshots with.
+    fn finish_run(&self, _run_id: &str) {}
+
     async fn emergency_stop_all(&self) -> Value;
 
     /// Attaches the host's live [`PhoneAccessPolicy`]. Default no-op for stub/test engines.
@@ -543,6 +614,22 @@ pub trait PhoneEngine: Send + Sync {
     /// global emergency stop so `device_id` can observe and re-claim control again).
     async fn resume_device(&self, _device_id: &str) {}
 
+    /// Follows a resume seen in the device list. It may be older than the latest stop, so an engine
+    /// with stops of its own must not end one here.
+    async fn follow_device_resume(&self, device_id: &str) {
+        self.resume_device(device_id).await;
+    }
+
+    /// Stops every device because device support was turned off.
+    async fn stop_for_device_support_off(&self) -> Value {
+        self.emergency_stop_all().await
+    }
+
+    /// Device support is on again: ends the stop from turning it off, and no other.
+    async fn resume_after_device_support_on(&self) {
+        let _ = self.resume_all().await;
+    }
+
     /// Propagates a host-side global emergency-stop resume across all managed phone devices.
     async fn resume_all(&self) -> Value {
         serde_json::json!({ "resumed": false })
@@ -564,6 +651,27 @@ pub trait PhoneEngine: Send + Sync {
         None
     }
 
+    /// Where the host registers phones that connect to it themselves (the Android companion app).
+    /// None for engines that hold no drivers.
+    fn companion_registrar(
+        &self,
+    ) -> Option<std::sync::Arc<dyn goat2_phone::CompanionDriverRegistrar>> {
+        None
+    }
+
+    /// Attaches what the host does with a phone beside its screen. Engines without phones ignore it.
+    fn attach_device_tools(&self, _tools: std::sync::Arc<dyn goat2_phone::PhoneDeviceTools>) {}
+
+    /// The control epoch `thread_id` holds on a companion phone, when this engine would let that
+    /// thread act on it right now; otherwise a refusal code.
+    async fn admit_companion_control(
+        &self,
+        _device_id: &str,
+        _thread_id: &str,
+    ) -> Result<u64, &'static str> {
+        Err("phone_engine_unavailable")
+    }
+
     /// Propagates a host-side control-disabled / read-only toggle (revoking control).
     async fn revoke_device_control(&self, _device_id: &str) {}
 
@@ -575,6 +683,17 @@ pub trait PhoneEngine: Send + Sync {
     /// Clears only ephemeral transition pause state after an emulator/simulator session closes or
     /// shuts down (#6793), never clearing operator pause, human takeover, or emergency stop.
     async fn clear_ephemeral_pause(&self, _device_id: &str) {}
+
+    /// Why `device_id` is paused, as [goat2_phone::PauseSource] names it.
+    fn pause_source(&self, _device_id: &str) -> Option<&'static str> {
+        None
+    }
+
+    /// Ends the pause of an emulator or simulator that works, when no person is known to have paused
+    /// it. Never that of a physical phone. True when it ended. `may_start` allows starting the sidecar for it.
+    async fn recover_transition_pause(&self, _device_id: &str, _may_start: bool) -> bool {
+        false
+    }
 
     /// A person touched or typed on `device_id` (live preview or its input socket). Agent
     /// mutations on that phone then yield (see [crate::screen::collab]). Returns true when the
@@ -618,6 +737,10 @@ mod tap_cover_tests;
 #[path = "phone_ios_field_tests.rs"]
 mod ios_field_tests;
 
+#[cfg(all(test, unix))]
+#[path = "phone_build31_tests.rs"]
+mod build31_tests;
+
 #[cfg(test)]
 #[path = "phone_frontier_tests.rs"]
 mod frontier_tests;
@@ -629,6 +752,10 @@ mod surface_security_tests;
 #[cfg(all(test, unix))]
 #[path = "phone_batch_regression_tests.rs"]
 mod batch_regression_tests;
+
+#[cfg(all(test, unix))]
+#[path = "phone_rebind_tests.rs"]
+mod rebind_tests;
 
 #[cfg(all(test, unix))]
 #[path = "phone_contract_tests.rs"]

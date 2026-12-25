@@ -12,9 +12,11 @@ pub mod agent_memory_limit;
 pub mod audio;
 pub mod brain_deadline;
 pub mod cli;
+pub mod cli_dirs;
 #[cfg(windows)]
 pub mod conpty;
 pub mod fs_gate;
+pub mod gemini_api;
 pub mod headless_auth;
 pub mod home;
 pub mod image_tokens;
@@ -31,6 +33,7 @@ pub mod private_fs;
 pub mod process;
 pub mod retired_switch;
 pub mod spawn_guard;
+pub mod tagged_section;
 pub mod terminal_text;
 pub mod time;
 pub mod tool_assembler;
@@ -43,6 +46,7 @@ pub mod windows_installs;
 #[cfg(windows)]
 pub mod windows_job;
 pub mod windows_junction;
+pub mod windows_path;
 #[cfg(windows)]
 pub mod windows_process;
 pub mod windows_shim;
@@ -81,12 +85,21 @@ pub use events::*;
 #[path = "lib/call_guard.rs"]
 mod call_guard;
 pub use call_guard::*;
+#[path = "lib/schema_failure.rs"]
+mod schema_failure;
+pub use schema_failure::*;
+#[path = "lib/thinking_beta.rs"]
+mod thinking_beta;
+pub use thinking_beta::*;
 #[path = "lib/factory.rs"]
 mod factory;
 pub use factory::*;
 #[path = "lib/session.rs"]
 mod session;
 pub use session::*;
+#[path = "lib/session_removal.rs"]
+mod session_removal;
+pub use session_removal::*;
 
 #[cfg(test)]
 mod launch_spec_tests {

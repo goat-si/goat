@@ -1,5 +1,5 @@
-import { Autocomplete as AutocompletePrimitive } from "~/popup/base-ui/autocomplete.ts";
-import { ChevronsUpDownIcon, XIcon } from "~/components/solar";
+import { Autocomplete as AutocompletePrimitive } from "~/lib/base-ui/autocomplete.ts";
+import { ChevronsUpDownIcon, XIcon } from "~/lib/solar";
 
 import { cn } from "~/lib/utils";
 import { Input } from "~/components/ui/input";

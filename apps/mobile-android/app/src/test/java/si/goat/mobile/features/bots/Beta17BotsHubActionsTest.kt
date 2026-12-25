@@ -413,13 +413,14 @@ class Beta17BotsHubActionsTest {
 
     @Test
     fun b18Bot03_messageActionsResolverMatchesBotAndUserDeliveryStates() {
-        // Settled bot reply -> Copy, Select text, Share, Quote reply
+        // Settled bot reply -> Copy, Select text, Share, Quote reply, Report
         assertEquals(
             listOf(
                 GoatBotMessageActionKind.COPY,
                 GoatBotMessageActionKind.SELECT_TEXT,
                 GoatBotMessageActionKind.SHARE,
                 GoatBotMessageActionKind.QUOTE_REPLY,
+                GoatBotMessageActionKind.REPORT,
             ),
             GoatBotMessageActionsResolver.actionsForBotMessage(
                 text = "Ship it today.",
@@ -433,6 +434,7 @@ class Beta17BotsHubActionsTest {
                 GoatBotMessageActionKind.COPY,
                 GoatBotMessageActionKind.SELECT_TEXT,
                 GoatBotMessageActionKind.SHARE,
+                GoatBotMessageActionKind.REPORT,
             ),
             GoatBotMessageActionsResolver.actionsForBotMessage(
                 text = "Half a reply",
@@ -504,7 +506,7 @@ class Beta17BotsHubActionsTest {
             GoatBotMessageActionsResolver.formatQuotedReply("Line one\nLine two"),
         )
         val longText = "a".repeat(GoatBotMessageActionsCopy.MAX_QUOTE_CHARS + 50)
-        val quotedLong = GoatBotMessageActionsResolver.formatQuotedReply(longText)
+        val quotedLong = GoatBotMessageActionsResolver.formatQuotedReply(GoatBotMessageActionsResolver.quoteExcerpt(longText))
         assertTrue(quotedLong.startsWith("> "))
         assertTrue(quotedLong.endsWith("…\n\n"))
 

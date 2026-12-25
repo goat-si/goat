@@ -1,6 +1,8 @@
 //! Serializes host commands and exposes a payload-free snapshot of the current holder.
 use std::sync::Mutex;
 
+use crate::api::Command;
+
 #[derive(Default)]
 pub struct CommandLock {
     lock: tokio::sync::Mutex<()>,
@@ -96,6 +98,12 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::QueryUsage { .. } => "QueryUsage",
         crate::api::Command::SubscribeThreadGroups { .. } => "SubscribeThreadGroups",
         crate::api::Command::OrchestrationChange { .. } => "OrchestrationChange",
+        crate::api::Command::SubscribeExternalJobs { .. } => "SubscribeExternalJobs",
+        crate::api::Command::ExternalJobList { .. } => "ExternalJobList",
+        crate::api::Command::ExternalJobDetail { .. } => "ExternalJobDetail",
+        crate::api::Command::ExternalJobMarkRead { .. } => "ExternalJobMarkRead",
+        crate::api::Command::ExternalJobStopRunning { .. } => "ExternalJobStopRunning",
+        crate::api::Command::ExternalJobArchive { .. } => "ExternalJobArchive",
         crate::api::Command::CodexHooks { .. } => "CodexHooks",
         crate::api::Command::SubscribeBoard { .. } => "SubscribeBoard",
         crate::api::Command::UnsubscribeBoard { .. } => "UnsubscribeBoard",
@@ -127,6 +135,9 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::AnswerSecretRequest { .. } => "AnswerSecretRequest",
         crate::api::Command::OpenSecretIntake { .. } => "OpenSecretIntake",
         crate::api::Command::AnswerSecretEnvelope { .. } => "AnswerSecretEnvelope",
+        crate::api::Command::RemoteVault { .. } => "RemoteVault",
+        crate::api::Command::MachineCheck { .. } => "MachineCheck",
+        crate::api::Command::SecretProviders { .. } => "SecretProviders",
         crate::api::Command::ListSecrets { .. } => "ListSecrets",
         crate::api::Command::CreateSecret { .. } => "CreateSecret",
         crate::api::Command::RotateSecret { .. } => "RotateSecret",
@@ -144,10 +155,18 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ResolveBotProposal { .. } => "ResolveBotProposal",
         crate::api::Command::WriteBotNotes { .. } => "WriteBotNotes",
         crate::api::Command::MarkRead { .. } => "MarkRead",
+        crate::api::Command::MarkReadMany { .. } => "MarkReadMany",
         crate::api::Command::GetTurnItem { .. } => "GetTurnItem",
         crate::api::Command::CreateAssetUrl { .. } => "CreateAssetUrl",
         crate::api::Command::ArtifactList { .. } => "ArtifactList",
         crate::api::Command::ArtifactGet { .. } => "ArtifactGet",
+        crate::api::Command::ArtifactQuery { .. } => "ArtifactQuery",
+        crate::api::Command::ArtifactFacets { .. } => "ArtifactFacets",
+        crate::api::Command::ArtifactPreviews { .. } => "ArtifactPreviews",
+        crate::api::Command::ArtifactSetArchived { .. } => "ArtifactSetArchived",
+        crate::api::Command::ArtifactSetPurpose { .. } => "ArtifactSetPurpose",
+        crate::api::Command::ArtifactMarkOpened { .. } => "ArtifactMarkOpened",
+        crate::api::Command::ArtifactShare { .. } => "ArtifactShare",
         crate::api::Command::ArtifactReadText { .. } => "ArtifactReadText",
         crate::api::Command::ArtifactCreate { .. } => "ArtifactCreate",
         crate::api::Command::ArtifactPromote { .. } => "ArtifactPromote",
@@ -320,6 +339,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ComputerUsePermissions { .. } => "ComputerUsePermissions",
         crate::api::Command::ListComputerUseApps { .. } => "ListComputerUseApps",
         crate::api::Command::DeviceSettings { .. } => "DeviceSettings",
+        crate::api::Command::CloudAgent { .. } => "CloudAgent",
         crate::api::Command::FleetRouting { .. } => "FleetRouting",
         crate::api::Command::ListBots { .. } => "ListBots",
         crate::api::Command::ListDesktopApps { .. } => "ListDesktopApps",
@@ -338,6 +358,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ChangeThreadWorkspace { .. } => "ChangeThreadWorkspace",
         crate::api::Command::HandoffWorktree { .. } => "HandoffWorktree",
         crate::api::Command::OffloadThread { .. } => "OffloadThread",
+        crate::api::Command::DeleteFinishedThreads { .. } => "DeleteFinishedThreads",
         crate::api::Command::EditQueued { .. } => "EditQueued",
         crate::api::Command::CancelQueued { .. } => "CancelQueued",
         crate::api::Command::ReorderQueued { .. } => "ReorderQueued",
@@ -383,6 +404,8 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         }
         crate::api::Command::ListWebhookDeliveries { .. } => "ListWebhookDeliveries",
         crate::api::Command::TestWebhookTask { .. } => "TestWebhookTask",
+        crate::api::Command::TestGateScript { .. } => "TestGateScript",
+        crate::api::Command::PauseThreadAutomations { .. } => "PauseThreadAutomations",
         crate::api::Command::ReplayWebhookDelivery { .. } => "ReplayWebhookDelivery",
         crate::api::Command::RotateWebhookToken { .. } => "RotateWebhookToken",
         crate::api::Command::ListAppEventCatalog { .. } => "ListAppEventCatalog",
@@ -424,6 +447,99 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::CreateSideChat { .. } => "CreateSideChat",
         crate::api::Command::PreCompactFork { .. } => "PreCompactFork",
     }
+}
+
+/// A command that runs without the command lock: it waits on work outside this host (a peer, git,
+/// a download, a person) or serializes itself, so other commands proceed meanwhile.
+pub fn runs_off_the_command_lock(frame: &Command) -> bool {
+    matches!(
+        frame,
+        Command::FleetUpdateCheck { .. }
+        // The thread actor serializes pause/resume. A native interrupt may wait on the engine.
+        | Command::PersistenceControl { .. }
+        // Marks only move forward and the attention lock orders them; a cold unread scan reads logs.
+        | Command::MarkReadMany { .. }
+        | Command::IdentityRead { .. }
+        | Command::IdentitySet { .. }
+        // Commits through the Pool record's leader (a quorum round trip): never under the command lock.
+        | Command::PoolPrimarySet { .. }
+        // Reads Tailscale, Pen (up to 5 s) and probes devices (1.5 s each): never under the command lock.
+        | Command::TailnetPeersList { .. }
+        // A code join waits on another machine and its person (up to 10 minutes): never under the command lock.
+        | Command::CodeJoinStart { .. }
+        | Command::CodeJoinFinish { .. }
+        | Command::CodeJoinAnswer { .. }
+        | Command::AccountJoinAnswer { .. }
+        | Command::MachineJoinInvite { .. }
+        // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
+        // lan_lease changes the in-memory switch only (docs/design/pen-lan-off.md rule 4 B).
+        | Command::LanLease { .. }
+        | Command::OpencodexSync { .. }
+        | Command::SearchAcpRegistry { .. }
+        | Command::PrepareAcpRegistryAgent { .. }
+        // Starts the agent and waits up to 25 s for its session/list: never under the command lock.
+        | Command::ListAcpRegistrySessions { .. }
+        | Command::RescanGlobalSkills { .. }
+        | Command::TerminalOpenTui { .. }
+        | Command::WorkspaceWriteFile { .. }
+        | Command::WorkspaceCreateDirectory { .. }
+        | Command::CreateDirectory { .. }
+        | Command::GetTurnItem { .. }
+        | Command::CreateAssetUrl { .. }
+        // Runs a person's script for up to two minutes; the scheduler takes one per routine.
+        | Command::TestGateScript { .. }
+        // Waits up to stop_agents_wait for runs to end: never under the command lock.
+        | Command::StopAgents { .. }
+        | Command::CloudAgent { .. } // waits on a provider
+        // git, a snapshot and a folder move (P5-W): never under the command lock.
+        | Command::RemoveWorktree { .. }
+        | Command::CleanWorktreeBuildArtifacts { .. }
+        | Command::RestoreThreadWorkspace { .. }
+        | Command::HandoffWorktree { .. }
+        | Command::ChangeThreadWorkspace { .. }
+        | Command::RevertCheckpoint { .. }
+        // A provider fork and a file restore; the thread's actor serializes them per thread.
+        | Command::RewindBranch { .. }
+        | Command::SwitchBranch { .. }
+        // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
+        | Command::GitRunAction { .. }
+        | Command::GitPull { .. }
+        | Command::IssueWrite { .. }
+        | Command::PullRequestRunAction { .. }
+        | Command::PullRequestUpdate { .. }
+        | Command::PullRequestComment { .. }
+        | Command::PullRequestUpdateComment { .. }
+        | Command::PullRequestSubmitReview { .. }
+        | Command::PullRequestReplyThread { .. }
+        | Command::PullRequestSetThreadResolution { .. }
+        | Command::PullRequestSetReaction { .. }
+        | Command::PullRequestSetFileViewed { .. }
+        | Command::PullRequestRequestReviewers { .. }
+        | Command::PullRequestSetLabels { .. }
+        | Command::PullRequestSetMilestone { .. }
+        | Command::PullRequestSetAssignees { .. }
+        | Command::GitCreateBranch { .. }
+        | Command::GitCheckoutBranch { .. }
+        | Command::GitPreparePullRequestThread { .. }
+        | Command::GitInit { .. }
+        | Command::GitApplyPatch { .. }
+        | Command::PublishRepository { .. }
+        | Command::GitDeleteBranch { .. }
+        | Command::LinkThreadPullRequest { .. }
+        | Command::UnlinkThreadPullRequest { .. }
+        | Command::WatchThreadPullRequest { .. }
+        | Command::RunStorageCleanup { .. }
+        | Command::RespondWorktreeCleanupPreview { .. }
+        // Downloads and verifies the pinned driver (up to minutes on a slow link); the install
+        // runs one at a time on its own lock, never under the command lock.
+        | Command::ComputerUseInstallDriver { .. }
+        // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
+        | Command::OpenMachine { .. }
+        | Command::RetryMachine { .. }
+        | Command::SetMachineInterest { .. }
+        | Command::SetMachineEnabled { .. }
+        | Command::StartThread { machine: Some(_), .. }
+    )
 }
 
 #[cfg(test)]
@@ -494,6 +610,7 @@ mod tests {
             client_request_id: "private-key".into(),
             thread_id: goat2_contracts::ThreadId::new("private-thread"),
             machine: None,
+            expected_run_id: None,
         };
         assert_eq!(command_label(&frame), "StopThread");
     }

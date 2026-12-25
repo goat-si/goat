@@ -37,16 +37,21 @@ struct FrameCx<'a> {
     conn_alive: &'a Arc<AtomicBool>,
     conn_id: u64,
     phone: &'a Option<phone::PhoneSession>,
+    /// The window of this computer, and not a browser that this host cannot place.
+    local_window: bool,
 }
 
 pub(super) async fn connection(
     socket: WebSocket,
+    probe: Option<tcp_drain::Probe>,
     app: App,
     mut phone: Option<phone::PhoneSession>,
     sealed_sender: crate::api::SealedSender,
 ) {
     let conn_id = NEXT_UI_CONN_ID.fetch_add(1, Ordering::Relaxed);
+    let local_window = matches!(sealed_sender, crate::api::SealedSender::LocalWindow);
     let conn_alive = Arc::new(AtomicBool::new(true));
+    let own_device = sealed_sender.may_pick_saved_item();
     let _ui_conn_guard = UiConnGuard {
         host: app.host.clone(),
         conn_id,
@@ -57,7 +62,15 @@ pub(super) async fn connection(
         .as_ref()
         .filter(|session| session.allows_keep_awake_lease())
         .and_then(|_| app.host.acquire_remote_keep_awake_lease());
-    let (mut sink, mut stream) = socket.split();
+    let (sink, mut stream) = socket.split();
+    let silence_limit = app.options.ping_interval.saturating_mul(3);
+    let stalled_host = app.host.clone();
+    let mut sink = tcp_drain::DrainGuard::new(
+        sink,
+        probe,
+        silence_limit,
+        Box::new(move |since| Duration::from_millis(stalled_host.stalled_ms_since(since))),
+    );
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
     let live_view_queue = Arc::new(LiveViewControlQueue::spawn(
@@ -381,6 +394,15 @@ pub(super) async fn connection(
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
                             continue;
                         }
+                        // A test can bring up a 1Password prompt, so this is for the person's own devices, also when it
+                        // is about another machine.
+                        if let ClientFrame::SecretProviders { req_id, .. } = &frame
+                            && !own_device
+                        {
+                            let error = crate::api::command_error(crate::api::Reason::NotAllowed, "open GOAT on this computer or a paired phone to change its accounts");
+                            send(&tx, HostFrame::command_err(req_id.clone(), error));
+                            continue;
+                        }
                         // Lane W2-B12: a chat approval from a phone needs a listed owner-trust pairing.
                         if let Some(ref p) = phone
                             && matches!(frame, ClientFrame::SendChatApproval { .. })
@@ -647,6 +669,11 @@ pub(super) async fn connection(
                             Ok(taken) => { let (tx, tools) = (tx.clone(), app.options.orchestration.clone()); tokio::spawn(async move { send(&tx, thread_groups::serve(tools.as_deref(), taken).await) }); continue; }
                             Err(frame) => frame,
                         };
+                        // External job reads (external_jobs/1): from the job store and the cards, outside the command lock.
+                        let frame = match external_jobs::take_frame(frame) {
+                            Ok(read) => { let (tx, host, ui) = (tx.clone(), app.host.clone(), app.options.orchestration.clone()); tokio::spawn(async move { send(&tx, external_jobs::serve(&*host, ui.as_deref(), read).await) }); continue; }
+                            Err(frame) => frame,
+                        };
                         // Thread boards run outside the command lock. Scope new peer links to the phone.
                         let mut taken = Some(frame);
                         let Some(frame) = with_authority(&mut || remote_boards.route(taken.take()?, &app.host, &tx, &mut board_conn)) else { continue };
@@ -697,15 +724,26 @@ pub(super) async fn connection(
                             let conn_alive = conn_alive.clone();
                             let authority = phone.as_ref().map(phone::PhoneSession::authority);
                             let from_phone = phone.is_some();
-                            let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. })
+                            let job_ui = app.options.orchestration.clone();
+                            // Removing the phone later has to find the answer it sent.
+                            let answered_by = phone.as_ref().filter(|_| matches!(frame, ClientFrame::AnswerSecretRequest { .. })).and_then(phone::PhoneSession::plain_sender);
+                            let machine_check_sender = matches!(frame, ClientFrame::MachineCheck { .. }).then(|| sealed_sender.clone());
+                            let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. } | ClientFrame::RemoteVault { .. })
                                 .then(|| sealed_sender.clone());
+                            let refused_pick = !own_device && matches!(&frame, ClientFrame::AnswerSecretRequest { answer, .. } if answer.picks_saved_item());
                             tokio::spawn(async move {
                                 let run_cmd = async {
                                     let execute = async {
                                         // B-08: Settings > Bots > API is answered here (keys never reach the command path).
                                         if matches!(frame, ClientFrame::BotApi { .. }) { Box::pin(crate::bot_api_ws::command(&*host, frame)).await }
+                                        else if external_jobs::is_action(&frame) { Box::pin(external_jobs::command(&*host, job_ui.as_deref(), external_jobs::From { conn_id, conn_alive, phone: from_phone }, frame)).await }
+                                        else if let Some(sender) = machine_check_sender { crate::machine_check_ws::command(host.phones().as_deref(), &sender, frame) }
+                                        else if refused_pick { Err(crate::api::command_error(crate::api::Reason::NotAllowed, "a saved item can only be chosen in GOAT on this computer or on your own phone")) }
                                         else if let Some(sender) = sealed_sender { Box::pin(host.sealed_secret_command(sender, frame)).await }
-                                        else if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
+                                        else if from_phone {
+                                            let command = Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame));
+                                            match answered_by { Some(sender) => sender.scope(command).await, None => command.await }
+                                        }
                                         else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await }
                                     };
                                     if let Some(trace) = send_trace {
@@ -745,7 +783,7 @@ pub(super) async fn connection(
                             });
                             continue;
                         }
-                        dispatch::dispatch(frame, FrameCx { app: &app, tx: &tx, subs: &mut subs, push_policy: &push_policy, preview_sub_counts: &preview_sub_counts, live_view_queue: &live_view_queue, vcs_slots: &vcs_slots, find_slots: &find_slots, find_cancels: &mut find_cancels, relay_seq, providers_subs: &providers_subs, dismiss_forwarder: &mut dismiss_forwarder, conn_alive: &conn_alive, conn_id, phone: &phone }).await;
+                        dispatch::dispatch(frame, FrameCx { app: &app, tx: &tx, subs: &mut subs, push_policy: &push_policy, preview_sub_counts: &preview_sub_counts, live_view_queue: &live_view_queue, vcs_slots: &vcs_slots, find_slots: &find_slots, find_cancels: &mut find_cancels, relay_seq, providers_subs: &providers_subs, dismiss_forwarder: &mut dismiss_forwarder, conn_alive: &conn_alive, conn_id, phone: &phone, local_window }).await;
                     }
                     Message::Close(_) => break,
                     _ => {}
@@ -845,7 +883,7 @@ pub(super) async fn connection(
             }
             _ = timer.tick() => {
                 let silence=last_seen.elapsed().saturating_sub(Duration::from_millis(app.host.stalled_ms_since(last_seen)));
-                if silence >= app.options.ping_interval.saturating_mul(3) { break; }
+                if silence >= silence_limit { break; }
                 send(&tx,HostFrame::Ping {at:util::now_rfc3339()});
             }
         }

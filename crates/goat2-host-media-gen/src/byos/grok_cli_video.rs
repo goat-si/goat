@@ -81,11 +81,18 @@ pub static GROK_CLI_VIDEO_PROFILE: ModelProfile = ModelProfile {
     durations_seconds: GROK_VIDEO_DURATIONS,
     max_two_frame_duration_seconds: None,
     r2v_max_resolution: Some("720p"),
+    qualities: &[],
+    output_formats: &[],
+    output_sizes: &[],
 };
 
 /// Wire capability record for the `grok` CLI BYOS video model.
 pub fn capability(configured: bool) -> MediaModelCapability {
     MediaModelCapability {
+        output_formats: Vec::new(),
+        qualities: Vec::new(),
+        output_sizes: Vec::new(),
+        output_sizes_approximate: false,
         provider: GROK_CLI_PROVIDER.to_owned(),
         model_id: GROK_CLI_VIDEO_MODEL_ID.to_owned(),
         display_name: GROK_CLI_VIDEO_DISPLAY_NAME.to_owned(),

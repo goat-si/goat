@@ -2,6 +2,7 @@ package si.goat.mobile.core.rpc
 
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectMobileWireUniFfi
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.threads.InlineApprovalPayload
 import si.goat.mobile.features.threads.InlineAskPayload
 import si.goat.mobile.features.threads.InlineDecisionState
@@ -516,7 +517,7 @@ internal object LiveGoatCoreClientFeedParser {
     /** Reduces markdown and inline HTML to plain words on one line (`N13-306`). */
     fun plainLine(markdown: String): String {
         if (markdown.isBlank()) return ""
-        return markdown
+        return InlineMarkScanner.strip(markdown)
             .replace(CODE_FENCE_REGEX, " ")
             .replace(HTML_BLOCK_TAG_REGEX, " ")
             .replace(HTML_TAG_REGEX, "")
@@ -525,6 +526,23 @@ internal object LiveGoatCoreClientFeedParser {
             .replace(LINK_IMAGE_REGEX, "$1").replace(UNCLOSED_LINK_IMAGE_REGEX, "$1")
             .replace(BLOCK_PREFIX_REGEX, "").replace(EMPHASIS_CODE_REGEX, "")
             .replace('|', ' ').replace(WHITESPACE_REGEX, " ").trim()
+    }
+
+    /**
+     * The line that stands for a thought: the first [THOUGHT_LINE_CHARS] characters of [plainLine]. Every piece of a running thought asks for
+     * it, so only the start of a long [text] is read, and only once. When that gives too little, for example because it is all markup, the
+     * whole text is read.
+     */
+    fun thoughtLine(text: String): String {
+        if (text.length > THOUGHT_HEAD_CHARS) {
+            lastThought?.let { (head, line) -> if (text.startsWith(head)) return line }
+            val head = text.substring(0, THOUGHT_HEAD_CHARS)
+            // An open "[" can be a link whose end was cut off.
+            val open = head.lastIndexOf('[')
+            val line = plainLine(if (open > head.lastIndexOf(']')) head.substring(0, open) else head)
+            if (line.length >= THOUGHT_LINE_CHARS + THOUGHT_CUT_CHARS) return line.take(THOUGHT_LINE_CHARS).also { lastThought = head to it }
+        }
+        return plainLine(text).take(THOUGHT_LINE_CHARS)
     }
 
     fun extractTimestampMs(obj: JSONObject): Long? {
@@ -554,6 +572,12 @@ internal object LiveGoatCoreClientFeedParser {
         else -> formatDurationMs(durationMs)
     }
 
+    private const val THOUGHT_LINE_CHARS = 120
+    private const val THOUGHT_HEAD_CHARS = 2_000
+    /** The longest start of a tag, an entity or a heading that shows as text when the rest is cut off. */
+    private const val THOUGHT_CUT_CHARS = 8
+    /** The start of the thought that was read last, and its line. */
+    @Volatile private var lastThought: Pair<String, String>? = null
     private val CODE_FENCE_REGEX = Regex("```[^\\n]*\\n?")
     private val HTML_BLOCK_TAG_REGEX = Regex("</?(?:div|p|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|blockquote|pre|hr)\\b[^>]*>", RegexOption.IGNORE_CASE)
     private val HTML_TAG_REGEX = Regex("</?[a-zA-Z!][^>]*>")

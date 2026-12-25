@@ -32,6 +32,7 @@ fn item(seq: u64, body: TurnItemBody, blob: Option<BlobRef>) -> LogLine {
             },
             engine_locator: None,
             blob,
+            full_item: None,
         })),
     )
 }
@@ -89,6 +90,7 @@ fn create_thread(
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

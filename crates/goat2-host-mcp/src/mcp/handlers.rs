@@ -3,7 +3,9 @@
 
 use super::*;
 
-pub(super) fn compact_signature(e: &Value, max_optional: usize) -> String {
+/// The path with its required arguments and some optional ones: the `pinned` ones when given, else the
+/// first `max_optional`. "..." says there are more.
+pub(super) fn compact_signature(e: &Value, max_optional: usize, pinned: Option<&[&str]>) -> String {
     let schema = &e["inputSchema"];
     let required = schema["required"].as_array();
     let mut s = format!("({}", e["path"].as_str().unwrap_or(""));
@@ -12,7 +14,10 @@ pub(super) fn compact_signature(e: &Value, max_optional: usize) -> String {
         let mut optional_omitted = false;
         for k in props.keys() {
             let needed = required.is_some_and(|r| r.contains(&json!(k)));
-            if needed || optional_shown < max_optional {
+            let listed = pinned.map_or(optional_shown < max_optional, |keys| {
+                keys.contains(&k.as_str())
+            });
+            if needed || listed {
                 s.push_str(&format!(" :{k}{}", if needed { "" } else { "?" }));
                 if !needed {
                     optional_shown += 1;
@@ -82,6 +87,36 @@ pub fn brain_fenced_path(path: &str, entry: &Value) -> bool {
 /// Runs one handler: the brain fence again right before it (after authorization, which may wait
 /// on a person, and key reservation), and a gated handler inside its brain deadline.
 pub(super) async fn dispatch(
+    service: &Service,
+    caller: &api::Caller,
+    screen_capable: bool,
+    code_mode_exposed: bool,
+    path: &str,
+    args: Value,
+    e: &Value,
+) -> SurfaceResult {
+    let result = dispatch_fenced(
+        service,
+        caller,
+        screen_capable,
+        code_mode_exposed,
+        path,
+        args,
+        e,
+    )
+    .await;
+    // Reads of threads and tasks return their answers. Other reads may name a thread and show none
+    // of its content.
+    if (path.starts_with("thread.") || path.starts_with("task."))
+        && e.get("effect").and_then(Value::as_str) == Some("read")
+        && let SurfaceResult::Ok { value, .. } = &result
+    {
+        service.host.note_read_result(caller, value);
+    }
+    result
+}
+
+async fn dispatch_fenced(
     service: &Service,
     caller: &api::Caller,
     screen_capable: bool,

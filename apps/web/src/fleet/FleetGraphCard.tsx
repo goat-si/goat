@@ -12,24 +12,25 @@ import { fleetConnectionLegend } from "../components/fleet/fleetConnection";
 import { MaximizeIcon, MinimizeIcon, XIcon } from "../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { isMacDesktop } from "../lib/windowControlsOverlay";
-import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { hasBlockingShortcutOverlay } from "../keybindingsStore";
 import type { Goat2FleetView } from "./fleetAdapter";
 import { fleetText as text } from "./fleetType.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
-const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
+const NEEDS_YOU = "var(--signal-needs)";
 
 const LEGEND_DOT: CSSProperties = { borderRadius: 4, boxSizing: "border-box", flexShrink: 0, height: 8, width: 8 };
 
 const GRAPH_ACTION_BUTTON: CSSProperties = {
   alignItems: "center",
   border: "none",
-  borderRadius: 7,
+  borderRadius: "calc(var(--radius-mark) + 1px)",
   boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
   boxSizing: "border-box",
   color: MUTED,
@@ -50,7 +51,7 @@ const FOCUSABLE_SELECTOR =
 
 const KBD_HINT: CSSProperties = {
   backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-  borderRadius: 4,
+  borderRadius: "max(0px, calc(var(--radius-mark) - 2px))",
   boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
   color: MUTED,
   fontFamily: "var(--font-mono, ui-monospace, monospace)",
@@ -327,12 +328,8 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
           <span
             data-fleet-graph-count=""
             style={{
-              ...text(12, 16, MUTED, 500),
-              backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-              borderRadius: 999,
+              ...text(12, 16, MUTED),
               fontVariantNumeric: "tabular-nums",
-              paddingBlock: 2,
-              paddingInline: 8,
               whiteSpace: "nowrap",
             }}
           >
@@ -376,7 +373,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
               <span style={{ ...text(12, 16, INK, 500), maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 {selectedMachine.label}
               </span>
-              {selectedMachine.id !== view.currentMachineId && props.onNewThread ? <button type="button" className="bg-transparent transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ border: "none", borderRadius: 6, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", cursor: "pointer", paddingBlock: 2, paddingInline: 7, whiteSpace: "nowrap", ...text(12, 16, MUTED, 500) }} onClick={() => { closeFullscreen(false); props.onNewThread?.(selectedMachine.id); }}>{webT("sidebar.projects.newThreadIn", { name: selectedMachine.label })}</button> : null}
+              {selectedMachine.id !== view.currentMachineId && props.onNewThread ? <button type="button" className="bg-transparent transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ border: "none", borderRadius: "var(--radius-mark)", boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", cursor: "pointer", paddingBlock: 2, paddingInline: 7, whiteSpace: "nowrap", ...text(12, 16, MUTED, 500) }} onClick={() => { closeFullscreen(false); props.onNewThread?.(selectedMachine.id); }}>{webT("sidebar.projects.newThreadIn", { name: selectedMachine.label })}</button> : null}
               <button
                 type="button"
                 onClick={() => {
@@ -386,7 +383,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
                 className="bg-transparent transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 style={{
                   border: "none",
-                  borderRadius: 6,
+                  borderRadius: "var(--radius-mark)",
                   boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                   boxSizing: "border-box",
                   cursor: "pointer",
@@ -481,9 +478,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
         data-fleet-graph-card=""
         className="@container/fleet-graph"
         style={{
-          backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          borderRadius: 14,
-          boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+          ...CARD_SURFACE,
           boxSizing: "border-box",
           display: "flex",
           flexDirection: "column",

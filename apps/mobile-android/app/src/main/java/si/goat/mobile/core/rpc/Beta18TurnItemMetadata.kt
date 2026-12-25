@@ -538,6 +538,9 @@ internal object Beta18NoReplySuppression {
         "[goat runtime note:", "[goat: the agent in goat thread",
         "[goat: this message came through goat's tools",
     )
+    private val ECHO_BLOCK_RE = Regex(
+        """^\s*(?:(?:user|assistant|model|system)\s*\n\s*)?<(USER_REQUEST|ADDITIONAL_METADATA|remote_reports)>[\s\S]*?</\1>""", RegexOption.IGNORE_CASE,
+    )
     private val FENCE_START_RE = Regex("^(`{3,}|~{3,})([^\\r\\n]*)")
     private val PROTOCOL_TAG_RE = Regex("<(?:USER_REQUEST|ADDITIONAL_METADATA|remote_reports)\\b", RegexOption.IGNORE_CASE)
 
@@ -555,7 +558,29 @@ internal object Beta18NoReplySuppression {
     fun isSuppressedStreamingAssistant(text: String): Boolean =
         rustDecision(text, streaming = true) ?: streamingWithoutRust(text)
 
-    private fun settledWithoutRust(text: String): Boolean {
+    /** The answer behind a silent marker and the closed blocks that leaked after it, or null. */
+    private fun answerAfterEcho(text: String): String? {
+        val (first, rest) = splitFirstLine(text.trimStart())
+        if (!MobileWireFfi.isNoReplySuppressed(first)) return null
+        var answer = rest
+        while (true) answer = answer.substring((ECHO_BLOCK_RE.find(answer) ?: break).range.last + 1)
+        return answer.trim().takeIf { it.isNotEmpty() && answer.length < rest.length }
+    }
+
+    /** Stands in for Rust `sanitize_assistant_reply`: what leaked before the answer or as a block, and while [streaming] the start of a block. */
+    fun visibleWithoutRust(raw: String, streaming: Boolean): String {
+        val text = LeafDirectives.strip(raw, streaming)
+        val shown = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(answerAfterEcho(text) ?: text)
+        val lines = shown.lines()
+        val last = lines.last().trim()
+        if (!streaming || last.length < 2 || !last.startsWith('<') || STREAM_INTERNAL_TAIL_PREFIXES.none { it.startsWith(last, ignoreCase = true) }) return shown
+        return lines.dropLast(1).dropLastWhile { it.isBlank() }.let { if (it.lastOrNull()?.trim() == "user") it.dropLast(1) else it }.joinToString("\n").trimEnd()
+    }
+
+    private fun settledWithoutRust(raw: String): Boolean {
+        val text = LeafDirectives.strip(raw, streaming = false)
+        if (text.isBlank() && raw.isNotBlank()) return true
+        answerAfterEcho(text)?.let { return settledWithoutRust(it) }
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
         if (MobileWireFfi.isNoReplySuppressed(trimmed)) return true
@@ -578,7 +603,10 @@ internal object Beta18NoReplySuppression {
         return false
     }
 
-    private fun streamingWithoutRust(text: String): Boolean {
+    private fun streamingWithoutRust(raw: String): Boolean {
+        val text = LeafDirectives.strip(raw, streaming = true)
+        if (text.isBlank() && raw.isNotBlank()) return true
+        answerAfterEcho(text)?.let { return streamingWithoutRust(it) }
         val trimmed = text.trimStart()
         if (trimmed.isEmpty()) return false
         if (isStreamingNonPlaintextCodeFence(trimmed)) return false

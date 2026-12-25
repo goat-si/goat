@@ -16,7 +16,6 @@ import si.goat.mobile.features.threads.detail.ComposerProviderMarks
 import si.goat.mobile.features.threads.detail.ModelPickerStage
 import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.detail.PersistenceSource
-import si.goat.mobile.features.threads.detail.composerChipAccessibilityLabel
 import si.goat.mobile.features.threads.detail.composerChipIndicators
 import si.goat.mobile.features.threads.detail.composerProviderGlyph
 import si.goat.mobile.features.threads.detail.modelRowColors
@@ -177,9 +176,6 @@ class OptionAModelPickerTest {
         val plan = composerChipIndicators(initial.copy(mode = "Plan"), sonnet)
         assertEquals("Plan", plan.modeLabel)
         assertEquals(0, plan.speedBolts)
-
-        val label = composerChipAccessibilityLabel(astraSelection.copy(mode = "Fast"), fast)
-        assertTrue(label.startsWith("Model GPT-6.3 Astra, Fast, Effort High"))
     }
 
     @Test
@@ -205,9 +201,9 @@ class OptionAModelPickerTest {
         assertFalse("model rows carry no border (PHIL-01)", rowBody.contains("BorderStroke") || rowBody.contains(".border("))
 
         val components = source("ThreadComposerComponents.kt")
-        val chipBody = functionBody(components, "internal fun ComposerModelChip(")
+        val chipBody = functionBody(components, "internal fun ComposerCompactModelTrigger(")
         assertFalse("composer chip is borderless (INV-03)", chipBody.contains("BorderStroke"))
-        assertTrue("composer chip keeps the 48dp target", chipBody.contains("GoatTokens.MinTouchTarget"))
+        assertTrue("composer chip keeps the 48dp target", chipBody.contains("GoatLayout.MinTouchTarget"))
         assertFalse("the bar no longer uses the outlined button chip", components.contains("OutlinedButton("))
     }
 

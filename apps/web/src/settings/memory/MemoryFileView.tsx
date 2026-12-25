@@ -57,19 +57,13 @@ export interface MemoryFileViewProps {
 
 const REMARK_PLUGINS = [remarkGfm, remarkCjkEmphasis, remarkMemoryMetadata];
 
-const FACT_BADGE_STYLE: CSSProperties = {
+const FACT_STYLE: CSSProperties = {
   ...text(12, FAINT),
-  display: "inline-flex",
-  alignItems: "center",
-  height: 18,
-  paddingInline: 6,
-  marginLeft: 6,
-  borderRadius: 999,
-  border: "1px solid var(--goat2-border)",
-  backgroundColor: "var(--goat2-surface-subtle)",
+  display: "inline-block",
+  marginLeft: 8,
   fontVariantNumeric: "tabular-nums",
   whiteSpace: "nowrap",
-  verticalAlign: "1px",
+  verticalAlign: "bottom",
   maxWidth: "22ch",
   overflow: "hidden",
   textOverflow: "ellipsis",
@@ -92,13 +86,13 @@ function MemoryFactBadges({ node }: { readonly node: Element | undefined }) {
         <span
           data-memory-fact-observed={observed}
           aria-label={webT("settings.memory.file.factObserved", { date: observed })}
-          style={FACT_BADGE_STYLE}
+          style={FACT_STYLE}
         >
           {observed}
         </span>
       ) : null}
       {superseded !== null ? (
-        <span data-memory-fact-superseded={superseded} style={FACT_BADGE_STYLE}>
+        <span data-memory-fact-superseded={superseded} style={FACT_STYLE}>
           {webT("settings.memory.file.factSuperseded", { date: superseded })}
         </span>
       ) : null}
@@ -106,7 +100,7 @@ function MemoryFactBadges({ node }: { readonly node: Element | undefined }) {
         <span
           data-memory-fact-source={source}
           aria-label={webT("settings.memory.file.factSource", { source })}
-          style={FACT_BADGE_STYLE}
+          style={FACT_STYLE}
         >
           {source}
         </span>
@@ -159,7 +153,7 @@ const MARKDOWN_COMPONENTS: Components = {
       style={{
         margin: "0 0 12px",
         padding: "10px 12px",
-        borderRadius: 8,
+        borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
         backgroundColor: "var(--goat2-surface-subtle)",
         border: "1px solid var(--goat2-border)",
         color: MUTED,
@@ -182,7 +176,7 @@ const MARKDOWN_COMPONENTS: Components = {
             : {
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
                 padding: "1px 5px",
-                borderRadius: 4,
+                borderRadius: "max(1px, calc(var(--radius-mark) - 2px))",
               }),
         }}
       >
@@ -195,9 +189,8 @@ const MARKDOWN_COMPONENTS: Components = {
       style={{
         margin: "0 0 10px",
         padding: "10px 12px",
-        borderRadius: 8,
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
+        borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
+        backgroundColor: "var(--surface-code-well)",
         overflowX: "auto",
       }}
     >
@@ -209,7 +202,7 @@ const MARKDOWN_COMPONENTS: Components = {
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      style={{ color: "var(--goat2-accent-blue, #0169CC)", textDecoration: "underline" }}
+      style={{ color: "var(--fg-link)", textDecoration: "underline" }}
     >
       {children}
     </a>
@@ -264,17 +257,14 @@ const ACTION_CHIP_STYLE: CSSProperties = {
   gap: 5,
   height: 28,
   paddingInline: 10,
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   cursor: "pointer",
   boxShadow: "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
   flexShrink: 0,
 };
 
-const COUNT_PILL_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 999,
-  padding: "0 6px",
+const COUNT_STYLE: CSSProperties = {
+  ...text(12, FAINT, 500),
   fontVariantNumeric: "tabular-nums",
 };
 
@@ -310,10 +300,10 @@ function SectionLineList({
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
+        <span style={text(12, FAINT, 600)}>
           {title}
         </span>
-        <span style={{ ...text(12, MUTED, 600), ...COUNT_PILL_STYLE }}>{lines.length}</span>
+        <span style={COUNT_STYLE}>{lines.length}</span>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
         {lines.map((line) => (
@@ -327,9 +317,9 @@ function SectionLineList({
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: 10,
-                padding: "7px 10px",
-                borderRadius: 8,
-                border: "1px solid var(--goat2-border, #ECECEC)",
+                borderRadius: "var(--radius-control)",
+                marginInline: -8,
+                padding: "4px 8px",
               }}
             >
               <span style={{ ...text(12, INK), overflowWrap: "anywhere", minWidth: 0 }}>{line.text}</span>
@@ -351,7 +341,7 @@ function SectionLineList({
                   margin: 0,
                   paddingBlock: 0,
                   paddingInline: 8,
-                  borderRadius: 6,
+                  borderRadius: "var(--radius-mark)",
                   cursor: "pointer",
                   flexShrink: 0,
                   boxShadow: "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
@@ -514,7 +504,7 @@ export function MemoryFileView({
           )}
           <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
             {scopeLabel ? <>{scopeLabel} · </> : null}
-            {webT("settings.memory.file.updated", { time: updatedLabel })} ·{" "}
+            {webT("common.memoryFileUpdated", { time: updatedLabel })} ·{" "}
             {formatMemoryBytes(file.bytes)} ·{" "}
             {file.synced
               ? webT("settings.memory.file.synced")
@@ -525,7 +515,7 @@ export function MemoryFileView({
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flex: "0 1 auto", minWidth: 0 }}>
           {canEdit ? <Button onClick={onEdit}>
             <EditIcon size={13} />
-            {webT("settings.memory.file.edit")}
+            {webT("common.memoryFileEdit")}
           </Button> : null}
           {onOpenEffectivePrompt ? (
             <button
@@ -634,7 +624,7 @@ export function MemoryFileView({
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             padding: "8px 10px",
             display: "flex",
             alignItems: "center",
@@ -656,7 +646,7 @@ export function MemoryFileView({
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-border-strong, #DADADA)",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             padding: "10px 12px",
             display: "flex",
             alignItems: "center",
@@ -685,7 +675,7 @@ export function MemoryFileView({
                 alignItems: "center",
                 height: 28,
                 paddingInline: 10,
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 backgroundColor: INK,
                 cursor: removing ? "default" : "pointer",
                 opacity: removing ? 0.55 : 1,
@@ -728,7 +718,7 @@ export function MemoryFileView({
                 style={{
                   backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                   border: "1px solid var(--goat2-status-warn, #C27A0E)",
-                  borderRadius: 8,
+                  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                   padding: "8px 10px",
                   display: "flex",
                   alignItems: "center",
@@ -805,11 +795,11 @@ export function MemoryFileView({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
+            <span style={text(12, FAINT, 600)}>
               {webT("settings.memory.file.savedChanges")}
             </span>
             {savedHistoryEntries.length > 0 ? (
-              <span style={{ ...text(12, MUTED, 600), ...COUNT_PILL_STYLE }}>
+              <span style={COUNT_STYLE}>
                 {savedHistoryEntries.length}
               </span>
             ) : null}
@@ -831,9 +821,8 @@ export function MemoryFileView({
                       flexDirection: "column",
                       gap: 3,
                       padding: "7px 10px",
-                      borderRadius: 8,
-                      border: "1px solid var(--goat2-border, #ECECEC)",
-                      backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
+                      backgroundColor: "var(--surface-code-well)",
                     }}
                   >
                     <div

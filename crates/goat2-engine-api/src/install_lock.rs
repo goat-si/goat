@@ -7,6 +7,10 @@
 //! [npm_global_path] is the lock every `npm install -g` GOAT starts on a machine takes: the host's
 //! provider installs, the fleet updater's local updates, and (through `flock`/`perl` in the update
 //! script) its updates over SSH, which hold it in the installer process itself.
+//!
+//! A CLI's own installer or updater writes only that CLI's files, so those take one lock per program
+//! ([cli_path]): two of them never run at once for one CLI, whichever GOAT started them, and an
+//! install of another CLI does not wait.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,6 +26,9 @@ pub const RETRY: Duration = Duration::from_millis(100);
 /// GOAT on the machine, and the one the fleet updater's shell scripts name as
 /// `"$HOME/.cache/goat2/locks/npm-global.lock"`.
 pub const NPM_GLOBAL_LOCK: &str = ".cache/goat2/locks/npm-global.lock";
+
+/// The folder of the machine's install locks, relative to the user's home directory.
+pub const LOCKS_DIR: &str = ".cache/goat2/locks";
 
 static TURNS: LazyLock<Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -60,6 +67,18 @@ pub enum InstallLockError {
 #[must_use]
 pub fn npm_global_path(home: &Path) -> PathBuf {
     home.join(NPM_GLOBAL_LOCK)
+}
+
+/// The file name of the lock around `program`'s own installer and updater (`claude`, `agent`, `agy`).
+#[must_use]
+pub fn cli_lock_name(program: &str) -> String {
+    format!("cli-{program}.lock")
+}
+
+/// The lock around `program`'s own installer and updater under `home` ([cli_lock_name]).
+#[must_use]
+pub fn cli_path(home: &Path, program: &str) -> PathBuf {
+    home.join(LOCKS_DIR).join(cli_lock_name(program))
 }
 
 /// This user's home directory (`HOME`, on Windows `USERPROFILE`), when set and absolute.
@@ -168,6 +187,10 @@ mod tests {
         assert_eq!(
             npm_global_path(Path::new("/home/u")),
             Path::new("/home/u/.cache/goat2/locks/npm-global.lock")
+        );
+        assert_eq!(
+            cli_path(Path::new("/home/u"), "claude"),
+            Path::new("/home/u/.cache/goat2/locks/cli-claude.lock")
         );
     }
 }

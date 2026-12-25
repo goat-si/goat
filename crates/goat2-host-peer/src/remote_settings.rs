@@ -46,6 +46,8 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "computer_use_install_driver",
     // Settings > Devices on the target (MESH_CAP_UI_REMOTE_DEVICES): one step of its device service.
     "device_settings",
+    // Cloud agents on the target (MESH_CAP_CLOUD_AGENTS): its accounts, sessions, starts and controls, with thread-control trust.
+    "cloud_agent",
     // Fleet > Routing on the target (MESH_CAP_UI_REMOTE_FLEET_ROUTING): its Remote MCP Connect, with
     // thread-control trust (a client token gives an MCP client its threads).
     "fleet_routing",
@@ -91,6 +93,8 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "create_secret",
     "rotate_secret",
     "revoke_secret",
+    // The 1Password accounts there (MESH_CAP_UI_SECRET_PROVIDERS).
+    "secret_providers",
     // Settings > Providers > Codex hooks on the target (MESH_CAP_UI_REMOTE_CODEX_HOOKS):
     // global/provider-level hooks only (cwd and threadId are refused by skills_mcp_refusal).
     "codex_hooks",
@@ -206,6 +210,7 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::RevokeComputerUseApp { machine, .. }
         | ClientFrame::ComputerUseInstallDriver { machine, .. }
         | ClientFrame::DeviceSettings { machine, .. }
+        | ClientFrame::CloudAgent { machine, .. }
         | ClientFrame::FleetRouting { machine, .. }
         | ClientFrame::SubscribeMemory { machine, .. }
         | ClientFrame::MemoryListFiles { machine, .. }
@@ -243,6 +248,7 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::CreateSecret { machine, .. }
         | ClientFrame::RotateSecret { machine, .. }
         | ClientFrame::RevokeSecret { machine, .. }
+        | ClientFrame::SecretProviders { machine, .. }
         | ClientFrame::CodexHooks {
             machine,
             request:
@@ -294,6 +300,7 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::RevokeComputerUseApp { machine, .. }
         | ClientFrame::ComputerUseInstallDriver { machine, .. }
         | ClientFrame::DeviceSettings { machine, .. }
+        | ClientFrame::CloudAgent { machine, .. }
         | ClientFrame::FleetRouting { machine, .. }
         | ClientFrame::SubscribeMemory { machine, .. }
         | ClientFrame::MemoryListFiles { machine, .. }
@@ -331,6 +338,7 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::CreateSecret { machine, .. }
         | ClientFrame::RotateSecret { machine, .. }
         | ClientFrame::RevokeSecret { machine, .. }
+        | ClientFrame::SecretProviders { machine, .. }
         | ClientFrame::CodexHooks {
             machine,
             request:
@@ -452,6 +460,12 @@ pub fn is_phone_relay_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::DeviceSettings { request, .. } if request.is_phone_relay())
 }
 
+/// True for a cloud agent step, which only a peer advertising [crate::peer::MESH_CAP_CLOUD_AGENTS] accepts (older peers
+/// decode the allowlist closed).
+pub fn is_cloud_agent_frame(frame: &ClientFrame) -> bool {
+    matches!(frame, ClientFrame::CloudAgent { .. })
+}
+
 /// True for the Fleet > Routing frame that only a peer advertising
 /// [crate::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING] accepts (older peers decode the allowlist closed).
 pub fn is_fleet_routing_frame(frame: &ClientFrame) -> bool {
@@ -492,6 +506,9 @@ pub fn needs_thread_control(frame: &ClientFrame) -> bool {
             request.changes_setup() || request.is_phone_relay()
         }
         ClientFrame::FleetRouting { .. } => true,
+        ClientFrame::SecretProviders { .. } => true,
+        // A start runs an agent on an account there, and every answer names its accounts and repositories.
+        ClientFrame::CloudAgent { .. } => true,
         _ => is_memory_frame(frame) || is_bots_frame(frame) || is_secrets_frame(frame),
     }
 }
@@ -626,6 +643,9 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
     ) || matches!(
         frame,
         ClientFrame::DeviceSettings { request, .. } if request.changes_setup()
+    ) || matches!(
+        frame,
+        ClientFrame::CloudAgent { request, .. } if request.is_write()
     ) || matches!(
         frame,
         ClientFrame::CodexHooks {

@@ -138,6 +138,19 @@ extension GoatBotPageProjection {
         let oldest = LiveGoatCoreClientProjections.uint64Value(pageObj?["nextBefore"])
             ?? LiveGoatCoreClientProjections.uint64Value(root?["nextBefore"])
             ?? sorted.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }.min()
+        return prepared(sorted, hasMore: hasMore, oldest: oldest)
+    }
+
+    /// The lines this phone holds of a chat, without those of an opened turn far above.
+    static func preparePage(window: ThreadParsedPage) -> PreparedPage {
+        let lines = window.lines.filter { line in
+            guard let start = window.oldestSeq, let seq = LiveGoatCoreClientProjections.uint64Value(line["seq"]) else { return true }
+            return seq >= start
+        }
+        return prepared(lines, hasMore: window.hasMore, oldest: window.oldestSeq)
+    }
+
+    private static func prepared(_ sorted: [[String: Any]], hasMore: Bool, oldest: UInt64?) -> PreparedPage {
         let now = Date()
         var dates: [Date] = []; dates.reserveCapacity(sorted.count); var running = now
         for entry in sorted {
@@ -205,6 +218,11 @@ extension GoatBotPageProjection {
         #endif
     }
 
+    /// Whether a message is a bot's note to itself between its work. An engine that names no phase writes answers.
+    static func isWorkingNote(_ item: [String: Any]) -> Bool {
+        ["commentary", "partial_answer"].contains(((item["phase"] as? String) ?? "").lowercased())
+    }
+
     static func sanitizeBotReplyText(_ text: String) -> String {
         guard !text.isEmpty else { return "" }
         #if canImport(GoatClientCore)
@@ -220,7 +238,7 @@ extension GoatBotPageProjection {
         #if canImport(GoatClientCore)
         return GoatClientCore.isSuppressedAssistantMessage(text: trimmed, streaming: true) || isPlaceholder(trimmed)
         #else
-        if isPlaceholder(trimmed) { return true }
+        if isPlaceholder(trimmed) || ThreadLeafDirectives.strip(trimmed, streaming: true).isEmpty { return true }
         if isStreamingNonPlaintextCodeFence(trimmed) { return false }
         if MobileWireFeedBridge.couldBeNoReplySuppressedPrefix(trimmed) { return true }
         let normalized = trimmed.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
@@ -381,4 +399,19 @@ extension GoatBotPageProjection {
         regex.map { $0.firstMatch(in: text, options: [], range: NSRange(text.startIndex..., in: text)) != nil } ?? false
     }
     #endif
+
+    /// The reply being written: it takes the open bot row, or a new one at the end.
+    static func appendStreamingTail(_ text: String, trimmed: String, now: Date, to rows: inout [GoatBotChatRow]) {
+        let lastBotMatches = rows.last(where: { $0.kind == .bot })?.text
+            .trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        if let lastStreamingIdx = rows.lastIndex(where: { $0.kind == .bot && $0.isStreaming }) {
+            rows[lastStreamingIdx].text = text
+        } else if !lastBotMatches {
+            let anchoredDate = rows.last?.createdAt ?? now
+            rows.append(GoatBotChatRow(
+                id: "streaming-tail", kind: .bot, text: text,
+                createdAt: anchoredDate, isStreaming: true
+            ))
+        }
+    }
 }

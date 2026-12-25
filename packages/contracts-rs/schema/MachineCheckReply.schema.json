@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "commit": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "hostNoisePub": {
+          "type": "string"
+        },
+        "hostSignPub": {
+          "description": "The machine's Pen signing key. Its node id is derived from it.",
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "step": {
+          "const": "opened",
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "runId",
+        "hostSignPub",
+        "hostNoisePub",
+        "commit",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "nonce": {
+          "type": "string"
+        },
+        "step": {
+          "const": "revealed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "nonce"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "step": {
+          "const": "ended",
+          "type": "string"
+        }
+      },
+      "required": [
+        "step"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "MachineCheckReply"
+}

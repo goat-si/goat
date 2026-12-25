@@ -30,7 +30,6 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ChatApprovalBinding
 import si.goat.mobile.features.threads.ComposerAttachment
-import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
@@ -38,9 +37,9 @@ import si.goat.mobile.features.threads.detail.PICKER_RUNTIME_MODES
 import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.ThreadUiState
-import si.goat.mobile.features.threads.detail.composerChipAccessibilityLabel
 import si.goat.mobile.features.threads.detail.composerChipIndicators
-import si.goat.mobile.features.threads.detail.composerPlaceholderText
+import si.goat.mobile.features.threads.detail.ComposerPlaceholder
+import si.goat.mobile.features.threads.detail.composerPlaceholder
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import java.io.ByteArrayInputStream
 import java.util.Locale
@@ -832,19 +831,10 @@ class Beta19ComposerQueueOutboxTest {
     @Test
     fun s2_p1_14_composerCopyLocalizesInKorean() {
         Locale.setDefault(Locale.KOREAN)
-        val readyPlaceholder = composerPlaceholderText(ThreadUiState(hasSnapshot = true))
-        val offlinePlaceholder = composerPlaceholderText(ThreadUiState(hasSnapshot = false))
-        val declinePlaceholder = composerPlaceholderText(ThreadUiState(hasSnapshot = true), hasPendingApproval = true)
-        assertFalse("Ready placeholder must localize in KO, got '$readyPlaceholder'", readyPlaceholder == "Ask anything")
-        assertFalse("Offline placeholder must localize in KO, got '$offlinePlaceholder'", offlinePlaceholder == "Connect a host to message")
-        assertFalse("Pending-approval placeholder must localize in KO, got '$declinePlaceholder'", declinePlaceholder == "Decline with feedback")
-
-        val sel = ComposerSelection(modelId = "gpt-5.4", modelLabel = "GPT-5.4", effort = "High", mode = "Fast")
-        val model = ComposerModelOption("gpt-5.4", "GPT-5.4", "Codex", efforts = listOf("High"), modes = listOf("Standard", "Fast"))
-        val a11y = composerChipAccessibilityLabel(sel, composerChipIndicators(sel, model))
-        assertFalse("Chip accessibility label must localize in KO, got '$a11y'", a11y.contains("Change model and effort"))
-        assertTrue(a11y.contains("모델 GPT-5.4"))
-        assertTrue(a11y.contains("빠름"))
+        // The three sentences of the empty field are string resources: Beta29LocalizationTest reads them in every language.
+        assertEquals(ComposerPlaceholder.ASK_ANYTHING, composerPlaceholder(ThreadUiState(hasSnapshot = true)))
+        assertEquals(ComposerPlaceholder.CONNECT_HOST, composerPlaceholder(ThreadUiState(hasSnapshot = false)))
+        assertEquals(ComposerPlaceholder.DECLINE_WITH_FEEDBACK, composerPlaceholder(ThreadUiState(hasSnapshot = true), hasPendingApproval = true))
     }
 
     // ---- S1-P1-12: ThreadWorkspaceStrategy.ExistingWorktree closed-schema codec ----

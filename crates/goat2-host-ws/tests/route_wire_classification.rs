@@ -53,6 +53,8 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/ws", Wire::Stream),
     ("/ws/control/media", Wire::Stream),
     ("/ws/device-stream", Wire::Stream),
+    // The Android companion app, on the local server and on the paired-phone router.
+    ("/android-bridge/v1", Wire::Stream),
     ("/api/device-hub/vendor/serve-emu/ws", Wire::Stream),
     ("/ws/speech/{session_id}", Wire::Stream),
     ("/ws/speech/live/{session_id}", Wire::Stream),
@@ -70,6 +72,7 @@ const ROUTES: &[(&str, Wire)] = &[
     // Server-sent events and NDJSON streams.
     ("/api/device/events", Wire::Stream),
     ("/lifecycle/cua/events", Wire::Stream),
+    ("/api/computer-use/stage/foreground", Wire::Stream),
     // MCP streamable HTTP for engines on loopback: GET is the event stream.
     ("/mcp", Wire::Stream),
     // Physical iOS video and input sockets (the proxy answers no-store on every response).
@@ -83,10 +86,18 @@ const ROUTES: &[(&str, Wire)] = &[
     // Asset files: strong ETag, 304 and Range (wire_budget media rows); content-addressed sources (thread
     // blobs, icons) answer immutable, workspace and host files revalidate (P14-2).
     ("/api/assets/{token}/{name}", Wire::Media),
+    // A theme's picture: immutable by its random key, no-store with the token alone.
+    ("/api/appearance/themes/{theme_id}/background", Wire::Media),
+    ("/api/appearance/themes/open-vsx/search", Wire::NoStore),
     // Write-once `av_<uuid>` names: immutable (P14-2).
     ("/api/bots/avatars/{filename}", Wire::Immutable),
     // no-store: secrets, tokens, per-request state, one-shot reads (snapshot passes them through).
     ("/api/artifacts/render/{token}/{slug}", Wire::NoStore),
+    // The listener guests of a shared artifact reach (artifact_shares/listener.rs): its three routes
+    // answer no-store, refusals too, because a link can end at any time.
+    ("/share/artifact", Wire::NoStore),
+    ("/api/artifacts/shared/open", Wire::NoStore),
+    ("/api/artifacts/shared/view/{ticket}", Wire::NoStore),
     ("/api/browser/chrome-bridge/status", Wire::NoStore),
     ("/api/connectors/snapshot", Wire::NoStore),
     ("/api/gateway/outbound-webhooks", Wire::NoStore),
@@ -95,6 +106,7 @@ const ROUTES: &[(&str, Wire)] = &[
         Wire::NoStore,
     ),
     ("/api/connectors/bots", Wire::NoStore),
+    ("/api/connectors/templates", Wire::NoStore),
     ("/peer/connectors/snapshot", Wire::NoStore),
     (
         "/api/threads/{thread_id}/code-cell-scripts/{blob_id}",
@@ -104,6 +116,10 @@ const ROUTES: &[(&str, Wire)] = &[
     // B-08 external bot API: replies and refusals per caller, never cached.
     ("/v1/bots/{bot_id}/messages", Wire::NoStore),
     ("/api/device/state", Wire::NoStore),
+    (
+        "/api/threads/{thread_id}/computer-use/final-frame",
+        Wire::NoStore,
+    ),
     ("/api/device/physical-ios/devices", Wire::NoStore),
     ("/api/device/physical-ios/{udid}/screenshot", Wire::NoStore),
     (
@@ -118,6 +134,8 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/device/physical-ios/input-ticket", Wire::NoStore),
     ("/api/account/status", Wire::NoStore),
     ("/api/account/pending", Wire::NoStore),
+    ("/api/account/denied", Wire::NoStore),
+    ("/api/account/replace-device/status", Wire::NoStore),
     ("/api/account/web-sessions", Wire::NoStore),
     ("/api/account/phone/bind-sign-key/pending", Wire::NoStore),
     ("/api/account/phone-admits", Wire::NoStore),

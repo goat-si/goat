@@ -4,16 +4,19 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import si.goat.mobile.features.pairing.pairing.SavedEnvironment
 
-/** RN `resolveConnectHubIntent` (connectHubIntent.ts:6-16). */
+/**
+ * What the pairing page is for. Without an intent it only ever adds a computer: replacing one deletes the unsent work it has on this
+ * phone, so that needs the explicit `change-hub` (RN chose it for every opening with a saved computer, connectHubIntent.ts:6-16).
+ */
 fun resolveConnectHubIntent(intent: String?, routeFor: String?, savedEnvironmentCount: Int): ConnectHubIntent {
     if (!routeFor.isNullOrEmpty()) return ConnectHubIntent.ADD_ROUTE
     ConnectHubIntent.entries.firstOrNull { it != ConnectHubIntent.ADD_ROUTE && it.wire == intent }?.let { return it }
-    return if (savedEnvironmentCount == 0) ConnectHubIntent.HUB else ConnectHubIntent.CHANGE_HUB
+    return if (savedEnvironmentCount == 0) ConnectHubIntent.HUB else ConnectHubIntent.ADD_SERVER
 }
 
-/** RN `selectHubEnvironmentId` (connectHubIntent.ts:37-47). */
+/** The computer in use, which "Change machine" replaces. Null when several are saved and none is known to be the one: no guess is made. */
 fun selectHubEnvironmentId(environments: List<SavedEnvironment>, storedHubId: String?): String? =
-    environments.firstOrNull { it.environmentId == storedHubId }?.environmentId ?: environments.firstOrNull()?.environmentId
+    environments.firstOrNull { it.environmentId == storedHubId }?.environmentId ?: environments.singleOrNull()?.environmentId
 
 /** RN `pairingScreenCopy` (connectionsNewRouteHelpers.ts:57-83). */
 data class PairingScreenCopy(val title: String, val scanHint: String)
@@ -23,10 +26,8 @@ private const val HUB_SCAN_HINT =
 
 fun pairingScreenCopy(intent: ConnectHubIntent): PairingScreenCopy = when (intent) {
     ConnectHubIntent.HUB -> PairingScreenCopy("Pair a machine", HUB_SCAN_HINT)
-    ConnectHubIntent.CHANGE_HUB -> PairingScreenCopy(
-        "Change machine",
-        "$HUB_SCAN_HINT Your current machine is removed from this phone after the new one connects.",
-    )
+    // The page asks before the old machine goes (PairingDialog.RemoveOldHub), so the hint promises no removal.
+    ConnectHubIntent.CHANGE_HUB -> PairingScreenCopy("Change machine", HUB_SCAN_HINT)
     ConnectHubIntent.ADD_SERVER -> PairingScreenCopy("Pair another machine", HUB_SCAN_HINT)
     ConnectHubIntent.ADD_ROUTE -> PairingScreenCopy(
         "Add route",
@@ -34,16 +35,12 @@ fun pairingScreenCopy(intent: ConnectHubIntent): PairingScreenCopy = when (inten
     )
 }
 
-/** RN `useConnectHubEntryLabel`: the entry label of a pairing screen opened without an intent. */
-fun connectHubEntryLabel(savedEnvironmentCount: Int): String =
-    if (savedEnvironmentCount == 0) "Connect hub" else "Change hub"
-
 /** RN `formatPenChannelMismatch` (pairingErrorCopy.ts). */
 fun formatPenChannelMismatch(mismatch: PenChannelMismatch): String =
     if (mismatch.scanned == PenChannel.DEV) {
-        "This pairing code is for GOAT 2 Dev, not GOAT 2. Open GOAT 2 on your computer, or scan with GOAT 2 Dev on this phone."
+        "This pairing code is for GOAT 2 Dev, not GOAT2. Open GOAT2 on your computer, or scan with GOAT 2 Dev on this phone."
     } else {
-        "This pairing code is for GOAT 2, not GOAT 2 Dev. Open GOAT 2 Dev on your computer, or scan with GOAT 2 on this phone."
+        "This pairing code is for GOAT2, not GOAT 2 Dev. Open GOAT 2 Dev on your computer, or scan with GOAT2 on this phone."
     }
 
 /** RN `formatRejectedPairingInput` (pairingErrorCopy.ts), for every input the page does not act on. */

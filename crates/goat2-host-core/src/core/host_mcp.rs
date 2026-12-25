@@ -9,6 +9,7 @@ use super::*;
 /// them. The rest of the crate goes through the accessors.
 pub struct McpState {
     mcp_url: OnceLock<String>,
+    agent_mcp_url: OnceLock<String>,
     tokens: Mutex<HashMap<String, McpGrant>>,
     /// Opt-in Remote MCP Connect (`mcp.trygoat.ai`) controller and outbound WS bridge.
     remote_mcp: Arc<remote_mcp_tunnel::RemoteMcpController>,
@@ -62,6 +63,7 @@ impl McpState {
         Self {
             outbound,
             mcp_url: OnceLock::new(),
+            agent_mcp_url: OnceLock::new(),
             tokens: Mutex::new(HashMap::new()),
             remote_mcp,
             code_mode_probes: Arc::new(crate::mcp::code_mode::CodeModeProbeStore::new()),
@@ -97,6 +99,16 @@ impl McpState {
     /// This host's MCP endpoint URL, set once when the server starts.
     pub(super) fn mcp_url(&self) -> &OnceLock<String> {
         &self.mcp_url
+    }
+
+    /// The MCP endpoint of agent sessions: the listener that serves only agents. Tests without one get the main one.
+    pub(super) fn agent_mcp_url(&self) -> &str {
+        let url = self.agent_mcp_url.get().or_else(|| self.mcp_url.get());
+        url.map_or("", String::as_str)
+    }
+
+    pub(super) fn set_agent_mcp_url(&self, url: String) {
+        let _ = self.agent_mcp_url.set(url);
     }
 
     /// Replaces the thread's MCP grants with `grant`, filed under `token`.
@@ -213,7 +225,7 @@ impl McpState {
         spec_url: &'a str,
     ) -> goat2_host_mcp::oauth::GatewaySession<'a> {
         let mcp_url = if spec_url.is_empty() {
-            self.mcp_url.get().map(String::as_str).unwrap_or("")
+            self.agent_mcp_url()
         } else {
             spec_url
         };

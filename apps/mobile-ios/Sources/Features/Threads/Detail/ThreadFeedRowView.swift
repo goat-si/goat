@@ -54,14 +54,14 @@ struct ThreadFeedOlderHistoryHeader: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Loading earlier messages…")
+                    Text(GoatL10n.sourceText("Loading earlier messages…"))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 .padding(.vertical, 10)
             } else if errorMessage != nil {
                 Button(action: onLoadEarlier) {
-                    Text("Couldn't load earlier messages · Tap to retry")
+                    Text(GoatL10n.sourceText("Couldn't load earlier messages · Tap to retry"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.danger.color)
                         .padding(.horizontal, 12)
@@ -70,7 +70,7 @@ struct ThreadFeedOlderHistoryHeader: View {
                 .buttonStyle(.plain)
             } else {
                 Button(action: onLoadEarlier) {
-                    Text("Load earlier messages")
+                    Text(GoatL10n.sourceText("Load earlier messages"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .padding(.horizontal, 12)
@@ -121,6 +121,7 @@ public struct ThreadFeedRowView: View {
     private var feedState: ThreadFeedState { viewModel.feedState }
 
     public var body: some View {
+        let _ = ThreadFeedRowProbe.note(row.id)
         switch row {
         case .message(let model):
             messageRow(model)
@@ -157,7 +158,7 @@ public struct ThreadFeedRowView: View {
         case .thinking(_, let label):
             ThreadThinkingRowView(
                 label: (label == "Thinking" ? viewModel.turnStatusLabel(locale: GoatL10n.activeLocale) : nil)
-                    ?? ThreadToolVisibilityPreference.liveLabel(label, streaming: viewModel.streamingTail.text)
+                    ?? ThreadWorkLogL10n.liveRow(ThreadToolVisibilityPreference.liveLabel(label, streaming: viewModel.streamingTail.text))
             )
         case .item(let item):
             ThreadFeedMcpItemRowView(item: item, viewModel: viewModel)
@@ -537,22 +538,25 @@ public struct ThreadFeedRowView: View {
                     },
                     onRetryQueued: retryQueuedAction(for: displayMessage),
                     isFoldedRowExpanded: isFoldedExpanded,
-                    onToggleFoldedRow: onToggleFolded
+                    onToggleFoldedRow: onToggleFolded,
+                    senderBot: senderBot(of: displayMessage)
                 )
                 .equatable()
                 .environment(\.threadMessageForkAction, forkState.action)
                 .environment(\.threadMessageForkBusy, forkState.isBusy)
-                .confirmationDialog(
-                    ThreadLiveFeedL10n.forkFromHere,
-                    isPresented: Binding(get: { forkChoiceRunID != nil }, set: { if !$0 { forkChoiceRunID = nil } }),
-                    titleVisibility: .visible, presenting: forkChoiceRunID
-                ) { runID in
-                    Button(ThreadLiveFeedL10n.forkInPlace) { Task { await viewModel.forkThread(runID: runID) } }
-                    Button(ThreadLiveFeedL10n.forkInWorktree) {
-                        Task { await viewModel.forkThread(runID: runID, worktree: ThreadForkWorktreeOptions()) }
+                .modifier(ThreadPresentsOnDemand(isPresented: forkChoiceRunID != nil) {
+                    Color.clear.confirmationDialog(
+                        ThreadLiveFeedL10n.forkFromHere,
+                        isPresented: Binding(get: { forkChoiceRunID != nil }, set: { if !$0 { forkChoiceRunID = nil } }),
+                        titleVisibility: .visible, presenting: forkChoiceRunID
+                    ) { runID in
+                        Button(ThreadLiveFeedL10n.forkInPlace) { Task { await viewModel.forkThread(runID: runID) } }
+                        Button(ThreadLiveFeedL10n.forkInWorktree) {
+                            Task { await viewModel.forkThread(runID: runID, worktree: ThreadForkWorktreeOptions()) }
+                        }
+                        Button(ThreadLiveFeedL10n.cancel, role: .cancel) {}
                     }
-                    Button(ThreadLiveFeedL10n.cancel, role: .cancel) {}
-                }
+                })
                 .environment(\.threadMessageEditQueuedAction, Self.resolveEditQueuedAction(for: displayMessage, viewModel: viewModel))
                 .environment(\.threadMessageCancelQueuedAction, cancelQueuedAction(for: displayMessage))
                 .environment(\.threadMessageCheckDeliveryAction, viewModel.checkDeliveryAction(for: displayMessage))
@@ -601,40 +605,61 @@ public struct ThreadFeedRowView: View {
             viewModel.feedDetail?.feed.map { TurnThreadCardsProjector.targets(in: $0.entries, forRunID: runID) }
         } ?? []
         let liveThreads = workspace?.untrackedThreads ?? []
-        let cards = TurnThreadCardsExtractor.cards(model.turnThreadCards, covering: targets).map { card in
-            card.title?.isEmpty == false
-                ? card : card.titled(TurnThreadCardsExtractor.listedTitle(of: card.threadID, in: liveThreads))
-        }
-        if !cards.isEmpty {
+        let held = TurnThreadCardsExtractor.cards(model.turnThreadCards, covering: targets)
+        if !held.isEmpty {
             let client = viewModel.client
             let runID = model.message.runID
             let scopedThreadID = viewModel.inlineDiffScopedThreadID
             let environmentID = HostScopedThreadID.environmentID(from: viewModel.threadID)
                 ?? viewModel.machineID ?? viewModel.feedDetail?.summary.machineID
-            TurnThreadCardsStackView(
-                cards: cards,
-                onOpenThread: onOpenThread,
-                context: TurnThreadCardsContext(
-                    threadID: viewModel.threadID,
-                    environmentID: environmentID,
-                    machineNodeID: environmentID.flatMap {
-                        (client as? any GoatCoreTurnItemDetailClient)?.localMachineNodeID(forEnvironmentID: $0)
-                    },
-                    machineName: viewModel.feedDetail?.summary.machineName
-                ),
-                resolveLiveThread: liveThreads.isEmpty ? nil : { card in
-                    TurnThreadCardsExtractor.matchLiveThread(for: card, in: liveThreads)
+            let context = TurnThreadCardsContext(
+                threadID: viewModel.threadID,
+                environmentID: environmentID,
+                machineNodeID: environmentID.flatMap {
+                    (client as? any GoatCoreTurnItemDetailClient)?.localMachineNodeID(forEnvironmentID: $0)
                 },
-                resolveKeptOutput: { itemID in
-                    guard let details = client as? any GoatCoreTurnItemDetailClient else {
-                        return try? await client.loadKeptItemOutput(threadID: scopedThreadID, itemID: itemID)
-                    }
-                    // Item ids can repeat across runs, so the run goes with it.
-                    let item = try? await details.loadTurnItemRawJSON(threadID: scopedThreadID, itemID: itemID, runID: runID)
-                    return item.flatMap(TurnThreadCardsExtractor.keptOutput(ofTurnItem:))
-                }
+                machineName: viewModel.feedDetail?.summary.machineName
             )
+            let reported = held.contains(where: \.saysNothing)
+                ? TurnThreadCardsExtractor.threadsReported(after: model.message.id, in: viewModel.feedDetail?.feed?.entries ?? []) : []
+            let cards = TurnThreadCardsExtractor.withoutRepeats(held, in: context, reported: reported).map { card in
+                card.title?.isEmpty == false
+                    ? card : card.titled(viewModel.title(of: card, listed: liveThreads))
+            }
+            if !cards.isEmpty {
+                // A roster that arrives after the feed draws the card again.
+                let rosterArrived = cards.contains { $0.via == .send } && workspace?.bots.isEmpty == false
+                TurnThreadCardsStackView(
+                    cards: cards,
+                    onOpenThread: onOpenThread,
+                    context: context,
+                    resolveLiveThread: liveThreads.isEmpty ? nil : { card in
+                        TurnThreadCardsExtractor.matchLiveThread(for: card, in: liveThreads)
+                    },
+                    resolveKeptOutput: { itemID in
+                        guard let details = client as? any GoatCoreTurnItemDetailClient else {
+                            return try? await client.loadKeptItemOutput(threadID: scopedThreadID, itemID: itemID)
+                        }
+                        // Item ids can repeat across runs, so the run goes with it.
+                        let item = try? await details.loadTurnItemRawJSON(threadID: scopedThreadID, itemID: itemID, runID: runID)
+                        return item.flatMap(TurnThreadCardsExtractor.keptOutput(ofTurnItem:))
+                    },
+                    bots: TurnThreadCardBots(
+                        resolve: rosterArrived ? { card in
+                            card.machineHints(in: context).lazy.compactMap { viewModel.resolveDeliveryThread?(card.threadID, $0)?.bot }.first
+                        } : nil,
+                        open: workspace.map { workspace in { workspace.openBotChat($0, threadID: $1) } },
+                        loadAvatar: workspace?.botAvatarLoader
+                    )
+                )
+            }
         }
+    }
+
+    /// The bot whose chat the host recorded as the sender of an agent's message.
+    private func senderBot(of message: ThreadMessageItem) -> CrossThreadBot? {
+        guard message.inputAttribution == .agent, let sender = message.senderThreadID, workspace?.bots.isEmpty == false else { return nil }
+        return viewModel.resolveDeliveryThread?(sender, nil)?.bot
     }
 }
 

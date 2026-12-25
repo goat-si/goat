@@ -1,7 +1,10 @@
 // Renders automatic Pen 2 mesh join progress inside CloudAuthGate (and Settings > Account):
 // joining, pending_approval (with 90s mobile QR + independent 6-digit verification code + desktop fallback),
-// waiting_for_online_member, conflict_non_solo (fail-closed T2 protection), refused, and expired.
+// waiting_for_online_member, conflict_non_solo (fail-closed T2 protection), refused, and expired. Every state that
+// waits for or lost another computer also offers the ways on without it (MeshJoinRecoveryLadder.tsx).
+import "./recessedOnboarding.css";
 import { useState, useSyncExternalStore } from "react";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { QRCodeSvg } from "../components/ui/qr-code.tsx";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "../solarEntry.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
@@ -23,7 +26,16 @@ import {
   SUCCESS_BOX,
 } from "./authGateStyles.ts";
 import { hasDesktopOpener, openInDesktopBrowser } from "./browserTab.ts";
-import { FLEET_RESET_HELP_URL, type CloudAccountMeshJoinInfo, type CloudAuthProvider } from "./cloudAccountCodec.ts";
+import {
+  FLEET_RESET_HELP_URL,
+  type CloudAccountMeshJoinInfo,
+  type CloudAuthProvider,
+  type CloudMeshJoinRefusalCode,
+} from "./cloudAccountCodec.ts";
+import { isReplaceRunning, useDeviceReplacement, withdrawDeviceReplacement } from "./deviceReplacementStore.ts";
+import { FleetResetRung, HubChoice, MeshJoinRecoveryLadder } from "./MeshJoinRecoveryLadder.tsx";
+import { ReplaceProgressCard } from "./ReplaceProgressCard.tsx";
+import { formatRemaining, useSecond } from "./recoveryTime.ts";
 import { buildSafeMeshJoinQrUri } from "./meshJoinQrUri.ts";
 
 export interface AccountMeshJoinPanelProps {
@@ -41,22 +53,22 @@ export interface AccountMeshJoinPanelProps {
 
 let fallbackClockNowMs = Date.now();
 const fallbackClockListeners = new Set<() => void>();
-let fallbackClockTimer: ReturnType<typeof setInterval> | null = null;
+let stopFallbackClock: (() => void) | null = null;
 
 function subscribeFallbackClock(listener: () => void): () => void {
   fallbackClockListeners.add(listener);
   if (fallbackClockListeners.size === 1) {
     fallbackClockNowMs = Date.now();
-    fallbackClockTimer = setInterval(() => {
+    stopFallbackClock = visibleInterval(() => {
       fallbackClockNowMs = Date.now();
       for (const l of fallbackClockListeners) l();
     }, 1000);
   }
   return () => {
     fallbackClockListeners.delete(listener);
-    if (fallbackClockListeners.size === 0 && fallbackClockTimer !== null) {
-      clearInterval(fallbackClockTimer);
-      fallbackClockTimer = null;
+    if (fallbackClockListeners.size === 0) {
+      stopFallbackClock?.();
+      stopFallbackClock = null;
     }
   };
 }
@@ -103,7 +115,83 @@ function blockerCopyKey(blocker: string | null): WebTranslationKey {
   }
 }
 
-export function AccountMeshJoinPanel({
+function refusalCopyKey(code: CloudMeshJoinRefusalCode | undefined): WebTranslationKey | null {
+  switch (code) {
+    case "denied_by_member":
+      return "authGate.recovery.deniedHint";
+    case "revoked":
+      return "authGate.recovery.revokedHint";
+    case "not_member":
+      return "authGate.recovery.notMemberHint";
+    case "binding_mismatch":
+      return "authGate.recovery.bindingHint";
+    case "account_deleting":
+      return "authGate.recovery.deletingHint";
+    default:
+      return null;
+  }
+}
+
+/** After a denial: why the wait is that long, and how the computer that declined can end it. */
+function DenialHelp({ untilMs }: { readonly untilMs: number | undefined }) {
+  const tr = useWebT();
+  const nowMs = useSecond();
+  if (untilMs !== undefined && untilMs <= nowMs) return null;
+  return (
+    <div data-mesh-join-denied-help="" className="goat2-onb-well" style={SUBTLE_BOX}>
+      <p style={HELP_TEXT}>{tr(untilMs === undefined ? "authGate.recovery.deniedNoTime" : "authGate.recovery.deniedRule")}</p>
+      <p style={HELP_TEXT}>
+        {tr("authGate.recovery.deniedUnblock", {
+          section: tr("settings.account.recovery.blockedTitle"),
+          action: tr("settings.account.recovery.unblock"),
+        })}
+      </p>
+    </div>
+  );
+}
+
+/** How long the denial still lasts. Its own clock: nowMs stands still while no sign-in is pending. */
+function DenialCountdown({ untilMs }: { readonly untilMs: number }) {
+  const tr = useWebT();
+  const remainingMs = untilMs - useSecond();
+  return (
+    <div role="timer" aria-live="off" data-mesh-join-denied-timer="" style={{ marginTop: 6, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+      {remainingMs > 0
+        ? tr("authGate.recovery.deniedWait", { time: formatRemaining(tr, remainingMs, true) })
+        : tr("authGate.recovery.deniedOver")}
+    </div>
+  );
+}
+
+const HELP_TEXT = { margin: 0, fontFamily: FONT, fontSize: 12.5, lineHeight: "18px", color: MUTED } as const;
+const STATE_STACK = { display: "flex", flexDirection: "column", gap: 20 } as const;
+
+export function AccountMeshJoinPanel(props: AccountMeshJoinPanelProps) {
+  const tr = useWebT();
+  const replacement = useDeviceReplacement();
+  const moving = isReplaceRunning(replacement.status) && replacement.status?.phase !== "armed";
+  // The choice to move the Hub here belongs to this join: leaving the join withdraws it first.
+  const cancel = () => {
+    if (replacement.busy === null && !isReplaceRunning(replacement.status)) {
+      props.onCancel();
+      return;
+    }
+    void withdrawDeviceReplacement().then((withdrawn) => {
+      if (withdrawn) props.onCancel();
+    });
+  };
+  return (
+    <div data-mesh-join-surface="" className="goat2-onb-copy" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {moving ? <ReplaceProgressCard fleet={null} hideArmed /> : null}
+      {replacement.actionError !== null && !moving ? (
+        <div role="alert" data-mesh-join-hub-error="" style={ALERT_BOX}>{tr("authGate.recovery.hubSaveFailed")}</div>
+      ) : null}
+      <MeshJoinState {...props} onCancel={cancel} />
+    </div>
+  );
+}
+
+function MeshJoinState({
   meshJoin,
   busy = false,
   nowMs,
@@ -117,6 +205,7 @@ export function AccountMeshJoinPanel({
 }: AccountMeshJoinPanelProps) {
   const tr = useWebT();
   const [copiedId, setCopiedId] = useState(false);
+  const [showOtherWays, setShowOtherWays] = useState(false);
   const fallbackNowMs = useSyncExternalStore(
     nowMs === undefined ? subscribeFallbackClock : noopSubscribeClock,
     getFallbackClockNowMs,
@@ -186,11 +275,8 @@ export function AccountMeshJoinPanel({
     const showQrRefreshCta =
       onRefreshQr !== undefined && (qrExpired || (qrRemainingSec !== null && qrRemainingSec <= 25) || hasQrSection);
     return (
-      <div
-        data-auth-gate-mesh-join="pending_approval"
-        className="goat2-onb-well"
-        style={SUBTLE_BOX}
-      >
+      <div data-auth-gate-mesh-join="pending_approval" style={{ ...STATE_STACK, gap: 12 }}>
+      <div className="goat2-onb-well" style={SUBTLE_BOX}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
           <span style={{ fontFamily: FONT, fontSize: 13, fontWeight: 600, color: INK }}>
             {tr("authGate.meshJoinPendingTitle")}
@@ -212,7 +298,7 @@ export function AccountMeshJoinPanel({
             style={{
               backgroundColor: CODE_WELL,
               border: `1px solid ${BORDER}`,
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               padding: 14,
               display: "flex",
               flexDirection: "column",
@@ -226,7 +312,7 @@ export function AccountMeshJoinPanel({
                 style={{
                   backgroundColor: "#FFFFFF",
                   border: `1px solid ${BORDER}`,
-                  borderRadius: 10,
+                  borderRadius: "var(--radius-control)",
                   padding: 10,
                   lineHeight: 0,
                 }}
@@ -246,7 +332,7 @@ export function AccountMeshJoinPanel({
                 style={{
                   width: 184,
                   height: 184,
-                  borderRadius: 10,
+                  borderRadius: "var(--radius-control)",
                   border: `1px dashed ${BORDER}`,
                   display: "flex",
                   alignItems: "center",
@@ -319,7 +405,7 @@ export function AccountMeshJoinPanel({
             style={{
               backgroundColor: CODE_WELL,
               border: `1px solid ${BORDER}`,
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               padding: "12px 14px",
               display: "flex",
               flexDirection: "column",
@@ -352,7 +438,7 @@ export function AccountMeshJoinPanel({
             style={{
               backgroundColor: CODE_WELL,
               border: `1px solid ${BORDER}`,
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               padding: "12px 14px",
               display: "flex",
               flexDirection: "column",
@@ -371,7 +457,7 @@ export function AccountMeshJoinPanel({
                 style={{ ...COMPACT_BTN, minHeight: 32, padding: "4px 10px" }}
               >
                 {copiedId ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                <span>{copiedId ? tr("settings.account.copiedAction") : tr("settings.account.copyCodeAction")}</span>
+                <span>{copiedId ? tr("common.accountCopiedAction") : tr("common.accountCopyCodeAction")}</span>
               </button>
             </div>
             <output
@@ -451,17 +537,27 @@ export function AccountMeshJoinPanel({
             {tr("onboarding.action.cancel")}
           </button>
         </div>
+        </div>
+        <HubChoice />
+        <button
+          type="button"
+          className="goat2-onb-btn-quiet"
+          data-mesh-join-other-ways=""
+          aria-expanded={showOtherWays}
+          onClick={() => setShowOtherWays((shown) => !shown)}
+          style={{ ...QUIET_BTN, fontSize: 12, minHeight: 32, alignSelf: "center" }}
+        >
+          {tr("authGate.recovery.pendingToggle")}
+        </button>
+        {showOtherWays ? <MeshJoinRecoveryLadder meshJoin={meshJoin} provider={preferredProvider} hubChoice={false} /> : null}
       </div>
     );
   }
 
   if (meshJoin.state === "waiting_for_online_member") {
     return (
-      <div
-        data-auth-gate-mesh-join="waiting_for_online_member"
-        className="goat2-onb-well"
-        style={SUBTLE_BOX}
-      >
+      <div data-auth-gate-mesh-join="waiting_for_online_member" style={STATE_STACK}>
+      <div className="goat2-onb-well" style={SUBTLE_BOX}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
           <span style={{ fontFamily: FONT, fontSize: 13, fontWeight: 600, color: INK }}>
             {tr("authGate.meshJoinWaitingTitle")}
@@ -469,8 +565,14 @@ export function AccountMeshJoinPanel({
           <StatusPill label={tr("authGate.meshJoinStatusWaiting")} tone="warn" dot />
         </div>
         <p style={{ margin: 0, fontFamily: FONT, fontSize: 12.5, lineHeight: "18px", color: MUTED }}>
-          {tr("authGate.meshJoinWaitingHint")}
+          {tr(meshJoin.listedHostCount === 0 ? "authGate.recovery.listedNone" : "authGate.meshJoinWaitingHint")}
         </p>
+        {meshJoin.listedHostCount ? (
+          <p data-mesh-join-listed-hosts="" style={{ margin: 0, fontFamily: FONT, fontSize: 12, lineHeight: "18px", color: MUTED }}>
+            {tr("authGate.recovery.listed", { count: meshJoin.listedHostCount })}
+          </p>
+        ) : null}
+        {meshJoin.listedHostCount === 0 ? null : <p data-mesh-join-phone-note="" style={{ ...HELP_TEXT, fontSize: 12 }}>{tr("authGate.recovery.waitingPhone")}</p>}
         {onUseLocalWhileWaiting ? (
           <button
             type="button"
@@ -507,13 +609,19 @@ export function AccountMeshJoinPanel({
           </button>
         </div>
       </div>
+        <MeshJoinRecoveryLadder meshJoin={meshJoin} provider={preferredProvider} />
+      </div>
     );
   }
 
   if (meshJoin.state === "conflict_non_solo") {
-    // #6233: a fleet of several machines while the account holds another fleet. The login service keeps one fleet
-    // per account and has no reset page, so the way to keep this fleet is a support request, then signing in again.
-    const registeredFleet = meshJoin.blocker === "multi_member_mesh" ? meshJoin.targetMeshId : null;
+    // #6233: a fleet of several machines while the account holds another fleet. The way to keep this fleet is a fleet
+    // reset where the login service has it (#7089), else a support request, then signing in again.
+    const canReset = meshJoin.fleetResetSupported === true && meshJoin.blocker !== "multi_member_mesh_bound" && meshJoin.blocker !== "already_account_bound";
+    const registeredFleet = meshJoin.blocker === "multi_member_mesh" && !canReset ? meshJoin.targetMeshId : null;
+    const unknownBlocker = blockerCopyKey(meshJoin.blocker) === "authGate.meshJoinBlockerGeneric";
+    // A bound fleet of several machines has to be left first; every other blocker can be cleared and tried again.
+    const canSignInAgain = meshJoin.blocker !== "multi_member_mesh_bound";
     return (
       <div
         data-auth-gate-mesh-join="conflict_non_solo"
@@ -537,7 +645,7 @@ export function AccountMeshJoinPanel({
               style={{
                 backgroundColor: CODE_WELL,
                 border: `1px solid ${BORDER}`,
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 padding: "10px 12px",
                 display: "flex",
                 flexDirection: "column",
@@ -556,7 +664,7 @@ export function AccountMeshJoinPanel({
                   style={{ ...COMPACT_BTN, minHeight: 32, padding: "4px 10px" }}
                 >
                   {copiedId ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                  <span>{copiedId ? tr("settings.account.copiedAction") : tr("settings.account.copyIdShort")}</span>
+                  <span>{copiedId ? tr("common.accountCopiedAction") : tr("common.accountCopyIdShort")}</span>
                 </button>
               </div>
               <output
@@ -584,8 +692,15 @@ export function AccountMeshJoinPanel({
             </a>
           </div>
         ) : null}
+        {canReset || (unknownBlocker && meshJoin.targetMeshId !== null) ? (
+          <FleetResetRung
+            meshJoin={meshJoin}
+            provider={preferredProvider}
+            title={tr(meshJoin.blocker === "multi_member_mesh" ? "authGate.meshJoinKeepFleetTitle" : "authGate.recovery.resetHeading")}
+          />
+        ) : null}
         <div style={{ display: "flex", gap: 8 }}>
-          {registeredFleet !== null ? (
+          {canSignInAgain ? (
             <button
               type="button"
               className="goat2-onb-btn-primary"
@@ -613,48 +728,57 @@ export function AccountMeshJoinPanel({
   }
 
   // refused | expired
+  const refusalKey = meshJoin.state === "refused" ? refusalCopyKey(meshJoin.refusalCode) : null;
+  const deniedUntilMs = meshJoin.refusalCode === "denied_by_member" ? meshJoin.deniedUntilMs : undefined;
   return (
-    <div
-      data-auth-gate-mesh-join={meshJoin.state}
-      style={{ display: "flex", flexDirection: "column", gap: 12 }}
-    >
-      <div role="alert" style={ALERT_BOX}>
-        <div style={{ fontWeight: 600, marginBottom: 4 }}>
-          {meshJoin.state === "expired"
-            ? tr("authGate.meshJoinExpiredTitle")
-            : tr("authGate.meshJoinRefusedTitle")}
+    <div data-auth-gate-mesh-join={meshJoin.state} style={STATE_STACK}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div role="alert" style={ALERT_BOX}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>
+            {meshJoin.state === "expired"
+              ? tr("authGate.meshJoinExpiredTitle")
+              : tr("authGate.meshJoinRefusedTitle")}
+          </div>
+          <div>
+            {refusalKey !== null
+              ? tr(refusalKey)
+              : (meshJoin.reason ??
+                (meshJoin.state === "expired"
+                  ? tr("authGate.meshJoinExpiredHint")
+                  : tr("authGate.meshJoinRefusedHint")))}
+          </div>
+          {deniedUntilMs !== undefined ? <DenialCountdown untilMs={deniedUntilMs} /> : null}
         </div>
-        <div>
-          {meshJoin.reason ??
-            (meshJoin.state === "expired"
-              ? tr("authGate.meshJoinExpiredHint")
-              : tr("authGate.meshJoinRefusedHint"))}
-        </div>
-      </div>
-      <div style={{ display: "flex", gap: 8 }}>
-        {meshJoin.requiresSignIn || meshJoin.canRetry ? (
+        {meshJoin.refusalCode === "denied_by_member" ? <DenialHelp untilMs={deniedUntilMs} /> : null}
+        <div style={{ display: "flex", gap: 8 }}>
+          {meshJoin.requiresSignIn || meshJoin.canRetry ? (
+            <button
+              type="button"
+              // Asking again under a denial is refused, so it does not lead; the invite code below gets past it.
+              className={deniedUntilMs === undefined ? "goat2-onb-btn-primary" : "goat2-onb-btn-secondary"}
+              data-mesh-join-retry-signin=""
+              disabled={busy}
+              onClick={() => onRetrySignIn(preferredProvider)}
+              style={deniedUntilMs === undefined ? PRIMARY_BTN : SECONDARY_BTN}
+            >
+              {tr("authGate.meshJoinSignInAgain")}
+            </button>
+          ) : null}
           <button
             type="button"
-            className="goat2-onb-btn-primary"
-            data-mesh-join-retry-signin=""
+            className="goat2-onb-btn-secondary"
+            data-mesh-join-cancel=""
             disabled={busy}
-            onClick={() => onRetrySignIn(preferredProvider)}
-            style={PRIMARY_BTN}
+            onClick={onCancel}
+            style={SECONDARY_BTN}
           >
-            {tr("authGate.meshJoinSignInAgain")}
+            {tr("authGate.meshJoinDismiss")}
           </button>
-        ) : null}
-        <button
-          type="button"
-          className="goat2-onb-btn-secondary"
-          data-mesh-join-cancel=""
-          disabled={busy}
-          onClick={onCancel}
-          style={SECONDARY_BTN}
-        >
-          {tr("authGate.meshJoinDismiss")}
-        </button>
+        </div>
       </div>
+      {meshJoin.refusalCode !== "account_deleting" ? (
+        <MeshJoinRecoveryLadder meshJoin={meshJoin} provider={preferredProvider} />
+      ) : null}
     </div>
   );
 }

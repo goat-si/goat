@@ -12,7 +12,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.transport.fleetMachines
 import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import si.goat.mobile.designsystem.components.fleet.FleetSwitcherSheet
-import si.goat.mobile.designsystem.components.fleet.MachinePill
+import si.goat.mobile.features.bots.tab.BotsTabHeaderTitle
 import si.goat.mobile.features.pairing.flow.openAddEnvironment
 
 /** Lane A2's fleet selection (RN fleetModel.ts:523-812), observable by the shell. */
@@ -40,11 +40,11 @@ internal fun rememberWorkspaceFleet(): WorkspaceFleet {
 
 /**
  * RN's pairing entry, Add Environment (`openSettings(navigation, "SettingsEnvironmentNew")`), through lane A5's
- * `openAddEnvironment`; null while the page is unregistered. The tab and header Pair buttons pass no intent,
- * so with a saved machine RN shows Change machine (connectHubIntent.ts:6-16).
+ * `openAddEnvironment`; null while the page is unregistered. With [hasSavedMachine] it says that another machine is
+ * added. Without it the page chooses from the saved machines, and never replaces one (resolveConnectHubIntent).
  */
-internal fun pairingEntry(navigator: GoatNavigator): (() -> Unit)? =
-    pairingEntryWithIntent(navigator)?.let { open -> { open(null) } }
+internal fun pairingEntry(navigator: GoatNavigator, hasSavedMachine: Boolean = false): (() -> Unit)? =
+    pairingEntryWithIntent(navigator)?.let { open -> { open(if (hasSavedMachine) ConnectHubIntent.ADD_SERVER else null) } }
 
 /**
  * The same entry taking RN's `intent` param: "Pair another machine" passes [ConnectHubIntent.ADD_SERVER]
@@ -59,7 +59,7 @@ internal fun pairingEntryWithIntent(navigator: GoatNavigator): ((ConnectHubInten
 
 /**
  * Unified RN-parity person-routed waiting count (`!routedToAgent` across all connected hosts)
- * for the Bots header [MachinePill], matching `workspace.needsYouCount` and `InboxQueueState.count`.
+ * for the Bots header pill, matching `workspace.needsYouCount` and `InboxQueueState.count`.
  */
 internal fun resolveFleetHeaderNeedsYouCount(snapshot: WorkspaceSnapshot): Int =
     snapshot.needsYouCount.coerceAtLeast(0)
@@ -76,16 +76,17 @@ internal fun botsMachinePillTitle(
     onOpenFleetSheet: () -> Unit,
 ): (@Composable () -> Unit)? {
     val hosts = snapshot.hosts
-    val pair = pairingEntry(navigator)
+    val pair = pairingEntry(navigator, hasSavedMachine = hosts.isNotEmpty())
     if (hosts.isEmpty() && pair == null) return null
     val selected = hosts.firstOrNull { it.id == fleet.selection.selectedMachineId }
     return {
-        MachinePill(
+        BotsTabHeaderTitle(
             machineName = selected?.name,
-            onlineCount = hosts.count { it.isOnline },
-            totalCount = hosts.size,
-            needsYouCount = resolveFleetHeaderNeedsYouCount(snapshot),
+            online = hosts.count { it.isOnline },
+            total = hosts.size,
+            needsYou = resolveFleetHeaderNeedsYouCount(snapshot),
             active = selected != null,
+            machineOnline = selected?.isOnline ?: hosts.any { it.isOnline },
             onClick = { if (hosts.isNotEmpty()) onOpenFleetSheet() else pair?.invoke() },
         )
     }
@@ -106,7 +107,7 @@ internal fun WorkspaceFleetSheet(
         machines = snapshot.fleetMachines(),
         onClose = onClose,
         onSelect = { fleet.select(it) },
-        onPair = pairingEntry(navigator),
+        onPair = pairingEntry(navigator, hasSavedMachine = snapshot.hosts.isNotEmpty()),
         selectedId = selection.selectedMachineId,
         pinnedIds = selection.pinnedIds,
         recentIds = selection.recentIds,

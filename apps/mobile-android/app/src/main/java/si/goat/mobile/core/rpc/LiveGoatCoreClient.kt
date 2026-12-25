@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.library.projects.signing.AndroidBiometricApprovalSigner
 import si.goat.mobile.features.bots.LiveGoatBotOutbox
 import android.content.Context
 import android.net.Uri
@@ -92,10 +93,13 @@ import si.goat.mobile.features.notes.LiveNotesHostCalls
 import si.goat.mobile.features.notes.NotesHostCalls
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.prs.LivePullRequestCoreCalls
+import si.goat.mobile.features.prs.PullRequestRoutingPermissions
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.earlierPullRequestRoutingImpl
+import si.goat.mobile.features.settings.provideraccounts.ProviderAccentPreferences
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
@@ -237,7 +241,7 @@ class LiveGoatCoreClient private constructor(
                 ctx.applicationContext.getSharedPreferences(CARDS_CURSORS_PREFS_NAME, Context.MODE_PRIVATE),
             )
         },
-    )
+    ).also { it.frames.usageAndCatalog.accentPreferences = ProviderAccentPreferences(alertContext ?: applicationContext) }
 
     private val penHttp = LiveGoatCoreClientHostConnector.createPenHttp(
         penChannel, runtime, { pairingController }, ioDispatcher, penHttpExecute ?: penHttpExecutorOverride,
@@ -326,6 +330,12 @@ class LiveGoatCoreClient private constructor(
             },
             onOpenManagedSocket = { host, identity -> runtime.openManagedSocket(host, identity) },
             ioDispatcher = ioDispatcher, clockMs = clockMs,
+            approvalSigner = { applicationContext?.let(::AndroidBiometricApprovalSigner) },
+        )
+        pairingController.earlierRouting = liveSettingsSuite.earlierPullRequestRoutingImpl()
+        runtime.pullRequestRouting = PullRequestRoutingPermissions(
+            read = pairingController::getPullRequestRouting,
+            write = { id, routing -> pairingHost.setPullRequestRouting(id, routing) },
         )
         hostDelegates.roster = roster; hostDelegates.actions = actions
         hostDelegates.push = pushController; hostDelegates.liveView = LiveGoatCoreClientLiveViewRpc(runtime, penHttp)
@@ -422,8 +432,8 @@ class LiveGoatCoreClient private constructor(
     override suspend fun toggleThreadPin(threadId: String) = actions.toggleThreadPin(threadId)
     override suspend fun setThreadArchived(threadId: String, archived: Boolean) = actions.setThreadArchived(threadId, archived)
     override suspend fun loadMoreThreads() = actions.loadMoreThreads()
-    override suspend fun respondToInboxItem(itemId: String, approve: Boolean) = actions.respondToInboxItem(itemId, approve)
-    override suspend fun answerInboxQuestion(itemId: String, answer: String) = actions.answerInboxQuestion(itemId, answer)
+    override suspend fun respondToInboxItem(itemId: String, approve: Boolean) = surfaces.inboxAndThreads.respondToInboxItem(itemId, approve)
+    override suspend fun answerInboxQuestion(itemId: String, answer: String) = surfaces.inboxAndThreads.answerInboxText(itemId, answer.trim())
     override suspend fun snoozeInboxItem(itemId: String, durationLabel: String) = actions.snoozeInboxItem(itemId, durationLabel)
     override suspend fun unsnoozeInboxItem(itemId: String) = actions.unsnoozeInboxItem(itemId)
     override suspend fun markInboxItemRead(itemId: String) = actions.markInboxItemRead(itemId)
@@ -641,7 +651,7 @@ class LiveGoatCoreClient private constructor(
     override fun willResignActive() { if (!bridgeLifecycleOwnedByDriver) runCatching { bridge.willResignActive(clockMs()) } }
 
     override fun didEnterBackground() {
-        visible = false; runtime.markBackgrounded(); runtime.reportVisibility(false); runtime.reconnect.setForeground(false)
+        visible = false; runtime.markBackgrounded(); runtime.reportVisibility(false); runtime.setForeground(false)
         if (quiescedInBackground.compareAndSet(false, true)) {
             runCatching {
                 bridge.setActiveSurface(NativeClientSurface.Background, clockMs())
@@ -656,7 +666,7 @@ class LiveGoatCoreClient private constructor(
     }
 
     override fun didBecomeActive() {
-        visible = true; quiescedInBackground.set(false); runtime.reportVisibility(true); runtime.reconnect.setForeground(true)
+        visible = true; quiescedInBackground.set(false); runtime.reportVisibility(true); runtime.setForeground(true)
         runCatching {
             if (!bridgeLifecycleOwnedByDriver) bridge.resumeWrites(clockMs())
             bridge.setActiveSurface(lastForegroundSurface, clockMs())
@@ -668,8 +678,9 @@ class LiveGoatCoreClient private constructor(
 
     /** Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer. */
     fun onNetworkAvailable() {
+        runtime.fastRecovery.onNetworkChanged()
         runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
-        if (visible) runtime.probeConnectedSockets()
+        if (visible) runtime.fastRecovery.probeAll()
     }
 
     override fun onUiHidden() {
@@ -711,5 +722,6 @@ class LiveGoatCoreClient private constructor(
         const val METHOD_SNOOZE_THREAD: String = "snooze_thread"
         const val METHOD_UNSNOOZE_THREAD: String = "unsnooze_thread"
         const val METHOD_MARK_READ: String = "mark_read"
+        const val METHOD_MARK_READ_MANY: String = "mark_read_many"
     }
 }

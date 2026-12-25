@@ -7,8 +7,9 @@ import { use } from "react";
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import type { InlineToolOutputImageRef } from "./MessagesTimeline.logic.ts";
 import { TimelineRowCtx } from "./timelineRowContext.ts";
-import { MediaGenCard } from "../../media-gen/MediaGenCard.tsx";
+import { MediaGenCard } from "../../timeline/deferredTimelineParts.tsx";
 import { openMediaInThreadPanel } from "../../rightPanel/mediaPanel.ts";
+import { usePanelThreadId } from "../../rightPanel/panelThreadContext.ts";
 import { useAssetUrlState } from "../../assets/assetUrls.ts";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia.tsx";
 
@@ -42,6 +43,7 @@ function ViewedMediaGenRow({
   readonly workspaceRoot: string | undefined;
 }) {
   const { onImageExpand } = use(TimelineRowCtx);
+  const panelThreadId = usePanelThreadId(img.threadId) ?? img.threadId;
   const mg = img.mediaGen;
   const resource = resolveMediaGenAssetResource(img);
   const resolved = useAssetUrlState(
@@ -52,7 +54,7 @@ function ViewedMediaGenRow({
 
   if (mg.kind === "video") {
     const mediaSrc = resolved._tag === "Success" ? resolved.url : null;
-    return <MediaGenCard threadId={img.threadId} data={mg} mediaSrc={mediaSrc} onInspect={(tab) => openMediaInThreadPanel(img.threadId, tab)} />;
+    return <MediaGenCard threadId={img.threadId} data={mg} mediaSrc={mediaSrc} onInspect={(tab) => openMediaInThreadPanel(panelThreadId, img.threadId, tab)} />;
   }
 
   const mediaSlot =
@@ -67,7 +69,7 @@ function ViewedMediaGenRow({
       />
     ) : undefined;
 
-  return <MediaGenCard threadId={img.threadId} data={mg} mediaSlot={mediaSlot} onInspect={(tab) => openMediaInThreadPanel(img.threadId, tab)} />;
+  return <MediaGenCard threadId={img.threadId} data={mg} mediaSlot={mediaSlot} onInspect={(tab) => openMediaInThreadPanel(panelThreadId, img.threadId, tab)} />;
 }
 
 export function ViewedToolImages({

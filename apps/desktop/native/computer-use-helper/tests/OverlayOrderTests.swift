@@ -354,6 +354,20 @@ struct OverlayOrderTests {
           false)
       }
 
+      // A staged window's border stays while the agent thinks; any other one still fades after 2 s.
+      for (hold, expected) in [(true, OverlayFollowPhase.active), (false, .resting)] {
+        var holdReducer = OverlayCommandReducer()
+        let held = holdReducer.apply([
+          "op": "show", "windowId": 7, "phase": "resting", "identity": ownerDict(gen: 1, seq: 1),
+          "showBorder": true, "hold": hold,
+        ])
+        if case let .show(plan) = held {
+          check("a resting show with hold \(hold) follows as \(expected)", plan.followPhase == expected)
+        } else {
+          check("a resting show with hold \(hold) is drawn", false)
+        }
+      }
+
       // 8. Unscoped host safety hides (human_input / screen_locked) hide immediately and reset
       //    the reducer so a fresh session/generation can draw after resume.
       var safetyReducer = OverlayCommandReducer()
@@ -1021,6 +1035,22 @@ struct OverlayOrderTests {
       check(
         "overlay fd fails closed on \(bad.1)",
         OverlayChannelFd.resolve(arguments: bad.0) == nil)
+    }
+
+    // How long a resting cursor stays parked (--rest-ms <n> / --rest-ms=<n>).
+    for good: ([String], Double) in [
+      (["--mcp"], 2), (["--rest-ms", "250"], 0.25), (["--rest-ms=10000"], 10),
+      (["--mcp", "--overlay-fd", "9", "--rest-ms", "4000", "--compact"], 4),
+      (["--mcp", "--", "--rest-ms", "4000"], 2),
+    ] {
+      check("rest delay of \(good.0) is \(good.1) s", OverlayRestDelay.resolve(arguments: good.0) == good.1)
+    }
+    for bad in [
+      ["--rest-ms"], ["--rest-ms="], ["--rest-ms", "249"], ["--rest-ms", "10001"], ["--rest-ms", "0"], ["--rest-ms", "-500"],
+      ["--rest-ms", "+500"], ["--rest-ms", "0500"], ["--rest-ms", "1e3"], ["--rest-ms", "99999999999999999999"], ["--rest-ms", "٣٠٠"],
+      ["--rest-ms", "500", "--rest-ms", "600"], ["--rest-ms=500", "--rest-ms", "500"],
+    ] {
+      check("rest delay falls back to 2 s on \(bad)", OverlayRestDelay.resolve(arguments: bad) == 2)
     }
 
     // Resting dim and click ring (TS cursor parity, v1 agentBrowserCursorLogic.ts:3-6 and

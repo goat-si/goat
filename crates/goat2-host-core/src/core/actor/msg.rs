@@ -31,7 +31,7 @@ pub struct NewInput {
 
 impl NewInput {
     /// A host-generated message with the thread's normal follow-up mode and no caller attribution.
-    pub(crate) fn system(text: String, client_request_id: String) -> Self {
+    pub fn system(text: String, client_request_id: String) -> Self {
         Self {
             from: InputSource::System,
             text,
@@ -63,6 +63,18 @@ pub type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
 pub struct InputAck {
     pub input_id: InputId,
     pub run_id: Option<RunId>,
+    /// The thread already had this input: a redelivery, answered from its log.
+    pub repeated: bool,
+}
+
+impl InputAck {
+    pub(super) fn prior(input_id: InputId) -> Self {
+        Self {
+            input_id,
+            run_id: None,
+            repeated: true,
+        }
+    }
 }
 
 /// Queue edits (`input.changed`).
@@ -194,6 +206,10 @@ pub enum Msg {
         follow_up_mode: Option<goat2_contracts::FollowUpMode>,
         reply: Reply<()>,
     },
+    /// The host moves this thread to another account of its provider, where it goes on ([account_move]).
+    MoveAccount(goat2_contracts::ModelSelection, Reply<()>),
+    /// The thread that stopped at its limit does not go on by itself: whoever waits for it is told.
+    TellUntold,
     /// A bot provider reconciliation decided outside the command lock: switches (deferring while
     /// busy, as [Msg::SwitchProvider] with `defer_if_busy`) only if, when it reaches the mailbox,
     /// the host is not shutting down, the bot still owns this thread with `expected_profile` as
@@ -258,6 +274,7 @@ pub enum Msg {
     /// `hold`: the Stop button (holds the queue). Without hold: `thread.stop` from a parent.
     Stop {
         hold: bool,
+        fence: Option<StopFence>,
         reply: Option<Reply<Option<RunId>>>,
     },
     /// Internal cascading stop from `stop_agents`: stops the thread and propagates `hold`
@@ -305,8 +322,11 @@ pub enum Msg {
     /// actor so it cannot race with an in-flight `InterruptWithCeiling` / `InputWithCeiling` /
     /// `OrganizeWithCeiling`.
     ChangeThread(Box<goat2_contracts::ThreadChanged>, Reply<()>),
-    /// Promote a child thread by detaching it from its parent into a top-level thread.
-    Promote(Reply<goat2_contracts::ThreadCard>),
+    /// Cut the thread off its parent or launcher, never above the ceiling ([Host::detach_thread]).
+    Detach(
+        Option<goat2_contracts::RuntimeMode>,
+        Reply<goat2_contracts::ThreadCard>,
+    ),
     /// The thread's own agent settles it during its turn: arm a settle for when `run_id` ends
     /// (v1 ThreadManagementService.ts:1661-1673). Answers false when that run is not active.
     ArmSettleAfter {
@@ -316,14 +336,22 @@ pub enum Msg {
     /// The thread is being deleted (v1 ThreadDeletion.ts:57-88): its run ends, its engine stops,
     /// and from here the actor refuses everything (the store delete follows, [Host::delete_thread]).
     Delete(Reply<()>),
-    /// Person or MCP deletion: refuse while work is live.
-    DeleteIdle(Reply<()>),
+    /// Person or MCP deletion: refuse while work is live, or once the thread changed.
+    DeleteIdle(crate::thread_actions::IdleDelete, Reply<()>),
+    /// A confirmed connector disconnect rewrites this thread next: end its run and its engine
+    /// session. With `clear` the thread no longer names that session.
+    StopForPurge {
+        clear: bool,
+        reply: Reply<()>,
+    },
     /// After [Msg::Delete]: the store delete is done (or failed) and the host forgets this actor;
     /// it ends once no engine start is still to be answered.
     Forget,
     ChildResult {
         outcome: ChildOutcome,
-        delivered_in_wait: bool,
+        /// Found by a restart or a recovery, not sent by the child: dropped when the parent's log
+        /// has the child's result by the time this is taken.
+        only_if_running: bool,
     },
     Permit(RunPermit),
     DiskPermit {
@@ -454,6 +482,7 @@ pub enum Msg {
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Msg::StopForPurge { .. } => "stop_for_purge",
             Msg::AcquireForkHead { .. } => "acquire_fork_head",
             Msg::ReleaseForkHead { .. } => "release_fork_head",
             Msg::Input(..)
@@ -473,6 +502,8 @@ impl std::fmt::Debug for Msg {
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",
+            Msg::MoveAccount(..) => "move_account",
+            Msg::TellUntold => "tell_untold",
             Msg::ReconcileBotProvider { .. } => "reconcile_bot_provider",
             Msg::Stop { .. } | Msg::StopCascade { .. } | Msg::StopStalled { .. } => "stop",
             Msg::PersistenceControl { .. } => "persistence_control",
@@ -487,9 +518,9 @@ impl std::fmt::Debug for Msg {
             Msg::Queue(..) => "queue",
             Msg::Organize(..) | Msg::OrganizeWithCeiling(..) => "organize",
             Msg::ChangeThread(..) => "change_thread",
-            Msg::Promote(..) => "promote",
+            Msg::Detach(..) => "detach",
             Msg::ArmSettleAfter { .. } => "arm_settle_after",
-            Msg::Delete(_) | Msg::DeleteIdle(_) => "delete",
+            Msg::Delete(_) | Msg::DeleteIdle(..) => "delete",
             Msg::Forget => "forget",
             Msg::ChildResult { .. } => "child_result",
             Msg::Permit(_) => "permit",

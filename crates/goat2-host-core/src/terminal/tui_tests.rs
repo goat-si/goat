@@ -376,7 +376,10 @@ async fn exercise_handoff(
     ] {
         assert!(!run.env.contains_key(OsStr::new(name)));
     }
-    assert_eq!(run.params["env"].as_object().unwrap().len(), 1);
+    // Every terminal gets an empty HC_SOCKET.
+    let mut hc_env = run.params["env"].as_object().unwrap().clone();
+    hc_env.remove("HC_SOCKET");
+    assert_eq!(hc_env.keys().collect::<Vec<_>>(), [LAUNCH_SOCKET]);
     let used_socket = run.params["env"][LAUNCH_SOCKET].as_str().unwrap();
     assert!(tokio::net::UnixStream::connect(used_socket).await.is_err());
     let raw = run.params.to_string();
@@ -921,6 +924,7 @@ async fn merge_back_refused_by_tui_hold_can_retry_same_key() {
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -1063,7 +1067,7 @@ async fn a_child_report_queued_while_the_tui_holds_the_parent_runs_when_it_exits
                 summary: "child done".into(),
                 cursor: ThreadCursor { epoch, seq: 1 },
             },
-            delivered_in_wait: false,
+            only_if_running: false,
         },
     ));
     line(&mut events, |event| {

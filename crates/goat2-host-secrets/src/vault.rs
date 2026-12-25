@@ -97,6 +97,11 @@ pub enum VaultError {
     Unavailable,
     #[error("Failed to persist secret changes.")]
     Storage,
+    /// Only from a master key rotation: sealed values exist that the metadata index does not list.
+    #[error(
+        "The vault holds secret values that its list does not name. This rotation changed nothing."
+    )]
+    UnlistedValues,
 }
 
 impl VaultError {
@@ -114,6 +119,7 @@ impl VaultError {
             Self::CapacityReached => "capacity_reached",
             Self::Unavailable => "unavailable",
             Self::Storage => "storage",
+            Self::UnlistedValues => "unlisted_values",
         }
     }
 }
@@ -297,6 +303,17 @@ impl ManagedSecretsVault {
             .ok_or(ResolveSecretError::Vault(VaultError::NotFound))
     }
 
+    /// The metadata of every secret saved for exactly this site, by the rule of [Self::resolve_for_origin].
+    /// Reads no value.
+    pub fn items_for_origin(
+        &self,
+        canonical_origin: &str,
+    ) -> Result<Vec<ManagedSecretEntry>, VaultError> {
+        let mut entries = self.list()?;
+        entries.retain(|entry| saved_for_origin(entry.domain.as_deref(), canonical_origin));
+        Ok(entries)
+    }
+
     /// The backend and key in use. Reads no key.
     pub fn status(&self) -> Result<VaultStatus, VaultError> {
         let state = self.core.read_state()?;
@@ -314,7 +331,11 @@ impl ManagedSecretsVault {
     }
 
     /// Seals every record under a new master key and deletes the old one. Interrupted, it is
-    /// finished by the next open; every value stays readable meanwhile.
+    /// finished by the next open; every listed value stays readable meanwhile. Records that open
+    /// cannot move, such as one missing from the metadata index, keep it unfinished.
+    ///
+    /// Fails with [VaultError::UnlistedValues], before it changes any file or key, when a sealed
+    /// value is missing from the metadata index.
     pub fn rotate_master_key(&self) -> Result<(), VaultError> {
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         self.core.rotate_master_key()
@@ -370,6 +391,7 @@ impl ManagedSecretsVault {
                 created_at: goat2_engine_api::rfc3339_ms((self.clock)()),
                 rotated_at: None,
                 last_used_at: None,
+                allow_cross_machine_auto_transfer: false,
             };
             let before = index.clone();
             index.entries.push(entry.clone());
@@ -479,10 +501,6 @@ pub(crate) fn read_index_entries(dir: &Path) -> Result<Vec<ManagedSecretEntry>, 
     Ok(read_index_file(&dir.join(INDEX_FILENAME))?.entries)
 }
 
-pub(crate) fn index_exists(dir: &Path) -> bool {
-    dir.join(INDEX_FILENAME).exists()
-}
-
 /// The origin or host text a record is bound to. This text is part of every stored envelope: a
 /// change here makes existing records unreadable.
 pub(crate) fn normalized_binding_origin(domain: Option<&str>) -> String {
@@ -496,7 +514,7 @@ pub(crate) fn normalized_binding_origin(domain: Option<&str>) -> String {
 }
 
 /// See [ManagedSecretsVault::resolve_for_origin].
-fn saved_for_origin(domain: Option<&str>, canonical_origin: &str) -> bool {
+pub(crate) fn saved_for_origin(domain: Option<&str>, canonical_origin: &str) -> bool {
     if normalize_secret_origin(canonical_origin).as_deref() != Some(canonical_origin) {
         return false;
     }

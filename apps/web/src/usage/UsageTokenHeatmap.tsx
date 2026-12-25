@@ -103,7 +103,7 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
   const gridHeight = 7 * step - gap;
 
   return (
-    <div data-usage-heatmap="" className="relative flex flex-col gap-3 rounded-xl border border-border bg-card px-4 pt-3.5 pb-3">
+    <div data-usage-heatmap="" className="relative flex flex-col gap-3 rounded-(--radius-card) bg-(--surface-card) px-4 pt-3.5 pb-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted-foreground tabular-nums">
         <span data-usage-heatmap-summary="">
           {t(heatmap.activeDays === 1 ? "usage.heatmap.activeDayOne" : "usage.heatmap.activeDayOther", { count: formatCount(heatmap.activeDays) })}

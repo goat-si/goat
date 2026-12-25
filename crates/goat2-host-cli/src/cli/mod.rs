@@ -10,9 +10,11 @@ pub mod client;
 pub mod computer_use_cmd;
 pub mod domains;
 mod entry;
+pub mod host_cmd;
 pub mod output;
 pub mod service_cmd;
 pub mod slot;
+pub mod uninstall_cmd;
 pub mod update_cmd;
 
 pub use entry::{CLI_STACK_BYTES, run_main};
@@ -152,8 +154,20 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         return domains::wait_cmd::execute_output(&data_dir, wait_args, parsed.json).await;
     }
 
+    if let args::CliCommand::ThreadDeleteFinished(cleanup) = &parsed.command {
+        return domains::thread_cleanup_cmd::execute_output(&data_dir, cleanup, parsed.json).await;
+    }
+
     if let args::CliCommand::Board(board_cmd) = &parsed.command {
         return domains::board_cmd::execute_output(&data_dir, board_cmd, parsed.json).await;
+    }
+
+    if let args::CliCommand::Cloud(cloud_cmd) = &parsed.command {
+        return domains::cloud_cmd::execute_output(&data_dir, cloud_cmd, parsed.json).await;
+    }
+
+    if let args::CliCommand::Uninstall(uninstall) = &parsed.command {
+        return uninstall_cmd::execute_output(&data_dir, uninstall, parsed.json).await;
     }
 
     let outcome = match &parsed.command {
@@ -165,6 +179,9 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         | args::CliCommand::ServiceUninstall { .. }
         | args::CliCommand::ServiceStatus { .. } => {
             service_cmd::execute(&data_dir, &parsed.command).await
+        }
+        args::CliCommand::HostRestart { force } => {
+            host_cmd::execute_restart(&data_dir, *force).await
         }
         args::CliCommand::UpdateCheck { .. } | args::CliCommand::UpdateApply { .. } => {
             update_cmd::execute(&data_dir, &parsed.command).await

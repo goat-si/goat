@@ -27,6 +27,7 @@ fn html_csp_blocks_external_egress_and_forbids_allow_same_origin() {
         "object-src 'none'",
         "base-uri 'none'",
         "form-action 'none'",
+        "webrtc 'block'",
         "sandbox allow-scripts allow-forms",
     ] {
         assert!(
@@ -276,6 +277,14 @@ fn local_image_inlining_preserves_magic_byte_and_internal_dir_and_nofollow_guard
     assert!(from_file.contains(r#"<div id="goat-viz-root">"#));
 
     let env_as_html = dir.path().join("leaked.html");
+    // A second name for a file somewhere else is refused: its real location cannot be checked.
+    let linked = dir.path().join("linked.html");
+    std::fs::hard_link(&frag_file, &linked).expect("hard link");
+    assert!(
+        render(Source::Path(linked.to_string_lossy().into_owned()), None).is_err(),
+        "a hard link must be refused"
+    );
+
     std::fs::write(&env_as_html, "OPENAI_API_KEY=sk-secret\n").expect("write env");
     assert!(
         render(
@@ -458,6 +467,27 @@ fn non_canonical_document_with_leading_script_gets_egress_lockdown_first() {
         lockdown_pos < author_pos,
         "egress lockdown ({lockdown_pos}) must precede author script ({author_pos})"
     );
+}
+
+#[test]
+fn prepared_pages_have_the_frame_guard_first_and_no_declarative_shadow_root() {
+    let root = "<div><template shadowrootmode=\"closed\"><p>x</p></template></div>";
+    for page in [
+        root.to_owned(),
+        format!("<!doctype html>{root}"),
+        format!("<html><body>{root}</body></html>"),
+        format!("<!doctype html><html><head><title>t</title></head><body>{root}</body></html>"),
+    ] {
+        let prepared = prepare(&page, None).expect("prepare should succeed");
+        let guard = prepared
+            .find("__goatSandboxFrameGuard")
+            .expect("frame guard must be injected");
+        let author = prepared
+            .find("<template shadowrootmodx=\"closed\">")
+            .expect("author markup is renamed");
+        assert!(guard < author);
+        assert!(!prepared.contains("<template shadowrootmode"));
+    }
 }
 
 #[test]

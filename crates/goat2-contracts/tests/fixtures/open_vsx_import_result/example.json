@@ -1,0 +1,30 @@
+{
+  "theme": {
+    "id": "custom-ovx-0123456789-theme-0123456789ab",
+    "label": "Dusk",
+    "appearance": "dark",
+    "colors": {
+      "canvas": "#101010",
+      "text": "#f0f0f0"
+    },
+    "updatedAt": "2026-12-24T00:00:00.000Z"
+  },
+  "themes": [
+    {
+      "id": "custom-ovx-0123456789-theme-0123456789ab",
+      "label": "Dusk",
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#101010",
+        "text": "#f0f0f0"
+      },
+      "updatedAt": "2026-12-24T00:00:00.000Z"
+    }
+  ],
+  "skipped": [
+    {
+      "label": "Dusk Contrast",
+      "reason": "its file is missing"
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import { useSyncExternalStore } from "react";
 import type { BotRoom } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useClient } from "../host/HostProvider.tsx";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 
 /** The host reads every board to answer, and new shared conversations are rare. Previews come from the cards at once. */
 const BOT_ROOMS_REFRESH_MS = 120_000;
@@ -33,10 +34,12 @@ export function botRoomStore(client: HostClient): RoomStore {
   let quietUntil = 0;
   let wasOpen = false;
   let stop: (() => void) | null = null;
-  let timer: ReturnType<typeof setInterval> | null = null;
+  let stopRefresh: (() => void) | null = null;
+  let readAt = 0;
   const listeners = new Set<() => void>();
   const read = () => {
     if (Date.now() < quietUntil) return;
+    readAt = Date.now();
     client.boardAction({ action: "list_bot_rooms" }).then((result) => {
       const answer = result.ok ? result.value?.boardAction : undefined;
       if (answer?.action === "list_bot_rooms") {
@@ -59,15 +62,17 @@ export function botRoomStore(client: HostClient): RoomStore {
           if (open && !wasOpen) { quietUntil = 0; read(); }
           wasOpen = open;
         });
-        timer = setInterval(() => { if (wasOpen && document.visibilityState === "visible") read(); }, BOT_ROOMS_REFRESH_MS);
+        // Coming back to the window reads again only when a read was due meanwhile.
+        const refresh = () => { if (wasOpen) read(); };
+        stopRefresh = visibleInterval(refresh, BOT_ROOMS_REFRESH_MS, { onShow: () => { if (Date.now() - readAt >= BOT_ROOMS_REFRESH_MS) refresh(); } });
       }
       return () => {
         listeners.delete(listener);
         if (listeners.size > 0) return;
         stop?.();
         stop = null;
-        if (timer !== null) clearInterval(timer);
-        timer = null;
+        stopRefresh?.();
+        stopRefresh = null;
       };
     },
   };

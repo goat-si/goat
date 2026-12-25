@@ -29,7 +29,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.isHistoryGapId
 import si.goat.mobile.core.transport.FleetKeyValueStore
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -155,7 +157,7 @@ fun goatBotNewBelowIds(entries: List<GoatBotEntry>): List<String> = entries.flat
     when (entry) {
         is GoatBotEntry.Bot, is GoatBotEntry.Artifact, is GoatBotEntry.HtmlRender -> listOf(entry.id)
         is GoatBotEntry.WorkResult -> entry.results.map { it.id }
-        is GoatBotEntry.Event -> if (entry.isNotice) listOf(entry.id) else emptyList()
+        is GoatBotEntry.Event -> if (entry.isNotice && !isHistoryGapId(entry.id)) listOf(entry.id) else emptyList()
         else -> emptyList()
     }
 }
@@ -231,12 +233,14 @@ internal fun newMessagesPillText(count: Int): String =
 @Composable
 internal fun GoatBotUnreadDividerRow(modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
+    val copy = threadCopy()
+    val heading = copy("New messages")
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 12.dp)
             .testTag("goat-bot-unread-divider")
-            .semantics(mergeDescendants = true) { contentDescription = "New messages" },
+            .semantics(mergeDescendants = true) { contentDescription = heading },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -246,7 +250,7 @@ internal fun GoatBotUnreadDividerRow(modifier: Modifier = Modifier) {
             color = colors.border,
         )
         Text(
-            text = "New",
+            text = copy("New"),
             style = MaterialTheme.typography.labelMedium,
             color = colors.foregroundMuted,
         )
@@ -269,7 +273,8 @@ internal fun GoatBotUnreadAbovePill(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val label = newMessagesPillText(count)
+    val copy = threadCopy()
+    val label = copy(newMessagesPillText(count))
     Surface(
         modifier = modifier.testTag("goat-bot-unread-above-pill"),
         shape = CircleShape,
@@ -284,7 +289,7 @@ internal fun GoatBotUnreadAbovePill(
                     .heightIn(min = GoatTokens.MinTouchTarget)
                     .clickable(role = Role.Button, onClick = onJump)
                     .semantics(mergeDescendants = true) {
-                        contentDescription = "$label, scrolls to the first"
+                        contentDescription = copy("$label, scrolls to the first")
                     }
                     .padding(start = 16.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -306,7 +311,7 @@ internal fun GoatBotUnreadAbovePill(
                 modifier = Modifier
                     .size(GoatTokens.MinTouchTarget)
                     .clickable(role = Role.Button, onClick = onDismiss)
-                    .semantics { contentDescription = "Hide new messages" },
+                    .semantics { contentDescription = copy("Hide new messages") },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -330,7 +335,8 @@ internal fun GoatBotNewBelowPill(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val label = newMessagesPillText(count)
+    val copy = threadCopy()
+    val label = copy(newMessagesPillText(count))
     Surface(
         modifier = modifier.testTag("goat-bot-new-below-pill"),
         shape = CircleShape,
@@ -344,7 +350,7 @@ internal fun GoatBotNewBelowPill(
                 .heightIn(min = GoatTokens.MinTouchTarget)
                 .clickable(role = Role.Button, onClick = onJumpToNewest)
                 .semantics(mergeDescendants = true) {
-                    contentDescription = "$label, scrolls to the newest"
+                    contentDescription = copy("$label, scrolls to the newest")
                 }
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,

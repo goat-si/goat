@@ -55,6 +55,7 @@ public final class ArtifactRecordCache {
 
     public func remember(_ record: ArtifactRecord, machineID: String) {
         records[machineID + "/" + record.artifactId] = record
+        KnownArtifacts.shared.remember([record])
     }
 
     public func record(machineID: String, artifactID: String) -> ArtifactRecord? {
@@ -63,6 +64,7 @@ public final class ArtifactRecordCache {
 
     public func remove(machineID: String, artifactID: String) {
         records.removeValue(forKey: machineID + "/" + artifactID)
+        KnownArtifacts.shared.forget(artifactID)
     }
 
     public func clear(machineID: String) {
@@ -99,7 +101,7 @@ struct ArtifactViewerScreen: View {
             connected: machine.map(LibraryTabModel.isConnected) ?? false,
             connecting: machine.map(LibraryTabModel.isConnecting) ?? false,
             onDeleted: {
-                ArtifactNoticeCenter.shared.message = "Artifact deleted"
+                ArtifactNoticeCenter.shared.message = GoatL10n.sourceText("Artifact deleted")
                 workspace.navigator.goBack()
             }
         )

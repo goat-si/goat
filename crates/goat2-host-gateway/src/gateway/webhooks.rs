@@ -23,10 +23,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::engine::general_purpose::{
+    STANDARD as BASE64_STANDARD, STANDARD_NO_PAD as BASE64_STANDARD_NO_PAD,
+    URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
+};
 use goat2_contracts::{
     WebhookIngressConfig, WebhookIngressDecision, WebhookIngressVerdict, WebhookSignatureEncoding,
 };
+use goat2_secret_redaction::live::{LiveSecretGroup, register_live_secret_variants};
 use goat2_secret_redaction::redact_text;
 use hmac::Mac;
 use sha2::{Digest, Sha256};
@@ -35,6 +39,7 @@ use super::share_links::ClockFn;
 use super::store::{GatewayStore, PendingWebhook};
 use crate::secrets::approval_values::{ApprovalValueRegistration, ApprovalValues};
 
+mod endpoint;
 mod registration;
 mod signing;
 mod url_secret;
@@ -43,6 +48,8 @@ mod verify;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use endpoint::validate_endpoint;
+pub use endpoint::{WebhookEndpoint, WebhookEndpointSpec};
 pub use registration::{RegistrationScheme, parse_registration};
 pub use signing::{
     REDACTED_WEBHOOK_CREDENTIAL, compute_github_signature, compute_slack_signature,
@@ -82,13 +89,21 @@ fn system_clock_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Redacted wrapper around a raw webhook HMAC signing secret.
+/// Shorter secrets are not registered for redaction: every text of the process passes it, and a short word
+/// would be cut out of unrelated text.
+const MIN_REGISTERED_SECRET_BYTES: usize = 16;
+
+/// Redacted wrapper around a raw webhook HMAC signing secret. While a copy is in memory, every redaction call in
+/// the process removes the value, raw, JSON-escaped, URL-encoded or as base64 (the form of a `whsec_` secret).
 #[derive(Clone)]
-pub struct WebhookSecret(Vec<u8>);
+pub struct WebhookSecret {
+    bytes: Vec<u8>,
+    _live: Arc<Vec<LiveSecretGroup>>,
+}
 
 impl Drop for WebhookSecret {
     fn drop(&mut self) {
-        for byte in &mut self.0 {
+        for byte in &mut self.bytes {
             // Volatile writes keep the wipe observable to the compiler.
             unsafe { std::ptr::write_volatile(byte, 0) };
         }
@@ -96,19 +111,52 @@ impl Drop for WebhookSecret {
     }
 }
 
+fn register_for_redaction(bytes: &[u8]) -> Vec<LiveSecretGroup> {
+    if bytes.len() < MIN_REGISTERED_SECRET_BYTES {
+        return Vec::new();
+    }
+    register_credential(bytes)
+}
+
+/// Registers a credential for as long as the result lives: raw, JSON-escaped, URL-encoded, as base64, and as the
+/// part it becomes inside a longer text that was encoded as base64.
+pub fn register_credential(bytes: &[u8]) -> Vec<LiveSecretGroup> {
+    let mut forms = vec![BASE64_STANDARD.encode(bytes)];
+    // Three input bytes make four characters, so where the longer text puts it decides between three forms. The
+    // characters at the edges also hold bits of the neighbours and are left out.
+    for (shift, shared) in [(0, 0), (1, 2), (2, 3)] {
+        let mut padded = vec![0u8; shift];
+        padded.extend_from_slice(bytes);
+        for alphabet in [&BASE64_STANDARD_NO_PAD, &BASE64_URL_SAFE_NO_PAD] {
+            let mut encoded = alphabet.encode(&padded);
+            let end = encoded.len() - usize::from(!padded.len().is_multiple_of(3));
+            forms.extend(encoded.get(shared..end).map(str::to_owned));
+            zeroize::Zeroize::zeroize(&mut encoded);
+        }
+        zeroize::Zeroize::zeroize(&mut padded);
+    }
+    let live = (std::str::from_utf8(bytes).ok().into_iter())
+        .chain(forms.iter().map(String::as_str))
+        .filter_map(register_live_secret_variants)
+        .collect();
+    zeroize::Zeroize::zeroize(&mut forms);
+    live
+}
+
 impl WebhookSecret {
     /// Construct a signing secret, rejecting empty byte slices fail-closed.
     pub fn new(bytes: impl Into<Vec<u8>>) -> Result<Self, WebhookGatewayError> {
-        let secret = Self(bytes.into());
-        if secret.0.is_empty() {
+        let bytes = bytes.into();
+        if bytes.is_empty() {
             return Err(WebhookGatewayError::EmptySecret);
         }
-        Ok(secret)
+        let _live = Arc::new(register_for_redaction(&bytes));
+        Ok(Self { bytes, _live })
     }
 
     /// Borrow the raw signing secret bytes.
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 }
 
@@ -168,190 +216,6 @@ impl WebhookAuthScheme {
             Self::StandardWebhooks => 4,
             Self::BearerOrPathSecret => 5,
         }
-    }
-}
-
-/// Wire-safe endpoint fields accepted by [`WebhookIngressGateway::sync_endpoint`].
-#[derive(Debug, Clone)]
-pub struct WebhookEndpointSpec {
-    pub config: WebhookIngressConfig,
-    pub scheme: WebhookAuthScheme,
-    pub timestamp_in_signed_payload: bool,
-}
-
-/// Registered webhook endpoint pairing wire-safe metadata with its redacted signing secret.
-#[derive(Debug, Clone)]
-pub struct WebhookEndpoint {
-    pub config: WebhookIngressConfig,
-    pub secret: WebhookSecret,
-    /// When `true` (default for `Standard`, always `true` for `Slack`), HMAC binds the replay
-    /// timestamp cryptographically. When `false` under `Standard`, HMAC signs `{raw_body}`
-    /// directly while still enforcing the replay-window timestamp header check. Ignored for
-    /// `GitHub` (which always signs `{raw_body}` without a timestamp header).
-    pub timestamp_in_signed_payload: bool,
-    /// Signature verification scheme (`Standard`, `GitHub`, or `Slack`).
-    pub scheme: WebhookAuthScheme,
-    /// The secret path segment every sender must use, when the endpoint declares one ([Self::with_url_secret]).
-    pub url_secret: Option<WebhookUrlSecret>,
-}
-
-impl WebhookEndpoint {
-    /// Create a webhook endpoint using the configurable `Standard` timestamp-bound HMAC scheme.
-    pub fn new(config: WebhookIngressConfig, secret: WebhookSecret) -> Self {
-        Self {
-            config,
-            secret,
-            timestamp_in_signed_payload: true,
-            scheme: WebhookAuthScheme::Standard,
-            url_secret: None,
-        }
-    }
-
-    /// Create a GitHub webhook endpoint (`X-Hub-Signature-256: sha256=<hex>` over raw body).
-    pub fn github(webhook_id: impl Into<String>, secret: WebhookSecret) -> Self {
-        Self {
-            config: WebhookIngressConfig {
-                webhook_id: webhook_id.into(),
-                signature_header: "X-Hub-Signature-256".to_owned(),
-                timestamp_header: "X-GitHub-Delivery".to_owned(),
-                signature_prefix: Some("sha256=".to_owned()),
-                encoding: WebhookSignatureEncoding::Hex,
-                replay_window_secs: 300,
-                max_payload_bytes: 1_048_576,
-                rate_limit_per_minute: 60,
-                held: false,
-                url_secret_required: false,
-            },
-            secret,
-            timestamp_in_signed_payload: false,
-            scheme: WebhookAuthScheme::GitHub,
-            url_secret: None,
-        }
-    }
-
-    /// Create a Slack webhook endpoint (`X-Slack-Signature: v0=<hex>` + `X-Slack-Request-Timestamp`,
-    /// HMAC-SHA256 over `"v0:{ts}:{raw_body}"`).
-    pub fn slack(webhook_id: impl Into<String>, secret: WebhookSecret) -> Self {
-        Self {
-            config: WebhookIngressConfig {
-                webhook_id: webhook_id.into(),
-                signature_header: "X-Slack-Signature".to_owned(),
-                timestamp_header: "X-Slack-Request-Timestamp".to_owned(),
-                signature_prefix: Some("v0=".to_owned()),
-                encoding: WebhookSignatureEncoding::Hex,
-                replay_window_secs: 300,
-                max_payload_bytes: 1_048_576,
-                rate_limit_per_minute: 60,
-                held: false,
-                url_secret_required: false,
-            },
-            secret,
-            timestamp_in_signed_payload: true,
-            scheme: WebhookAuthScheme::Slack,
-            url_secret: None,
-        }
-    }
-
-    /// Create an endpoint that authenticates an HMAC-SHA256 signature over the raw body.
-    pub fn body_hmac(
-        webhook_id: impl Into<String>,
-        secret: WebhookSecret,
-        header: String,
-        prefix: Option<String>,
-        encoding: WebhookSignatureEncoding,
-    ) -> Self {
-        Self {
-            config: WebhookIngressConfig {
-                webhook_id: webhook_id.into(),
-                signature_header: header,
-                timestamp_header: "x-webhook-timestamp".to_owned(),
-                signature_prefix: prefix,
-                encoding,
-                replay_window_secs: 300,
-                max_payload_bytes: 1_048_576,
-                rate_limit_per_minute: 60,
-                held: false,
-                url_secret_required: false,
-            },
-            secret,
-            timestamp_in_signed_payload: false,
-            scheme: WebhookAuthScheme::BodyHmac,
-            url_secret: None,
-        }
-    }
-
-    /// Create a Standard Webhooks endpoint. Use [`decode_standard_webhooks_secret`] for `whsec_`
-    /// encoded secrets.
-    pub fn standard_webhooks(webhook_id: impl Into<String>, secret: WebhookSecret) -> Self {
-        Self {
-            config: WebhookIngressConfig {
-                webhook_id: webhook_id.into(),
-                signature_header: "webhook-signature".to_owned(),
-                timestamp_header: "webhook-timestamp".to_owned(),
-                signature_prefix: None,
-                encoding: WebhookSignatureEncoding::Base64,
-                replay_window_secs: 300,
-                max_payload_bytes: 1_048_576,
-                rate_limit_per_minute: 60,
-                held: false,
-                url_secret_required: false,
-            },
-            secret,
-            timestamp_in_signed_payload: true,
-            scheme: WebhookAuthScheme::StandardWebhooks,
-            url_secret: None,
-        }
-    }
-
-    /// Create an endpoint authenticated by a path, Bearer, or `X-Webhook-Secret` shared secret.
-    pub fn bearer_or_path_secret(webhook_id: impl Into<String>, secret: WebhookSecret) -> Self {
-        Self {
-            config: WebhookIngressConfig {
-                webhook_id: webhook_id.into(),
-                signature_header: "authorization".to_owned(),
-                timestamp_header: "x-webhook-timestamp".to_owned(),
-                signature_prefix: None,
-                encoding: WebhookSignatureEncoding::Hex,
-                replay_window_secs: 300,
-                max_payload_bytes: 1_048_576,
-                rate_limit_per_minute: 60,
-                held: false,
-                url_secret_required: false,
-            },
-            secret,
-            timestamp_in_signed_payload: false,
-            scheme: WebhookAuthScheme::BearerOrPathSecret,
-            url_secret: None,
-        }
-    }
-
-    /// Declare (or with None drop) the secret path segment of this endpoint.
-    pub fn with_url_secret(mut self, url_secret: Option<WebhookUrlSecret>) -> Self {
-        self.config.url_secret_required = url_secret.is_some();
-        self.url_secret = url_secret;
-        self
-    }
-
-    /// Configure the verification scheme for this endpoint.
-    pub fn with_scheme(mut self, scheme: WebhookAuthScheme) -> Self {
-        self.scheme = scheme;
-        match scheme {
-            WebhookAuthScheme::GitHub => self.timestamp_in_signed_payload = false,
-            WebhookAuthScheme::Slack => self.timestamp_in_signed_payload = true,
-            WebhookAuthScheme::Standard => {}
-            WebhookAuthScheme::BodyHmac | WebhookAuthScheme::BearerOrPathSecret => {
-                self.timestamp_in_signed_payload = false;
-            }
-            WebhookAuthScheme::StandardWebhooks => self.timestamp_in_signed_payload = true,
-        }
-        self
-    }
-
-    /// Configure whether the timestamp header value is prepended (`"{timestamp}.{body}"`) to the
-    /// HMAC input (applies to `WebhookAuthScheme::Standard`).
-    pub fn with_timestamp_in_signed_payload(mut self, enabled: bool) -> Self {
-        self.timestamp_in_signed_payload = enabled;
-        self
     }
 }
 
@@ -1064,6 +928,13 @@ impl WebhookIngressGateway {
             .map(|entry| entry.endpoint.config.clone())
     }
 
+    /// The signing secret of an endpoint, to take it out of what its own sender wrote.
+    pub fn signing_secret(&self, webhook_id: &str) -> Option<WebhookSecret> {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = state.endpoints.get(webhook_id)?;
+        Some(entry.endpoint.secret.clone())
+    }
+
     /// Fetch the configured authentication scheme for a registered webhook endpoint.
     pub fn get_scheme(&self, webhook_id: &str) -> Option<WebhookAuthScheme> {
         self.refresh_for_lookup(webhook_id);
@@ -1076,104 +947,6 @@ impl WebhookIngressGateway {
             .get(webhook_id)
             .map(|entry| entry.endpoint.scheme)
     }
-}
-
-pub(crate) fn validate_endpoint(endpoint: &WebhookEndpoint) -> Result<(), WebhookGatewayError> {
-    if endpoint.secret.as_bytes().is_empty() {
-        return Err(WebhookGatewayError::EmptySecret);
-    }
-    let cfg = &endpoint.config;
-    if cfg.webhook_id.trim().is_empty() || cfg.webhook_id.trim() != cfg.webhook_id {
-        return Err(WebhookGatewayError::InvalidConfig(
-            "webhook_id must be a non-empty trimmed identifier",
-        ));
-    }
-    if cfg.signature_header.trim().is_empty() || cfg.signature_header.trim() != cfg.signature_header
-    {
-        return Err(WebhookGatewayError::InvalidConfig(
-            "signature_header must be a non-empty trimmed header name",
-        ));
-    }
-    if cfg.timestamp_header.trim().is_empty() || cfg.timestamp_header.trim() != cfg.timestamp_header
-    {
-        return Err(WebhookGatewayError::InvalidConfig(
-            "timestamp_header must be a non-empty trimmed header name",
-        ));
-    }
-    if let Some(prefix) = &cfg.signature_prefix
-        && prefix.is_empty()
-    {
-        return Err(WebhookGatewayError::InvalidConfig(
-            "signature_prefix must not be empty when set",
-        ));
-    }
-    if cfg.url_secret_required != endpoint.url_secret.is_some() {
-        return Err(WebhookGatewayError::InvalidConfig(
-            "url_secret_required and a url secret must be set together",
-        ));
-    }
-    if cfg.url_secret_required && endpoint.scheme == WebhookAuthScheme::BearerOrPathSecret {
-        return Err(WebhookGatewayError::InvalidConfig(
-            "an endpoint authenticated by its path secret takes no second url secret",
-        ));
-    }
-    match endpoint.scheme {
-        WebhookAuthScheme::Standard => {}
-        WebhookAuthScheme::GitHub => {
-            if cfg.encoding != WebhookSignatureEncoding::Hex {
-                return Err(WebhookGatewayError::InvalidConfig(
-                    "GitHub webhook scheme requires hex signature encoding",
-                ));
-            }
-            if cfg.signature_prefix.as_deref() != Some("sha256=") {
-                return Err(WebhookGatewayError::InvalidConfig(
-                    "GitHub webhook scheme requires signature_prefix 'sha256='",
-                ));
-            }
-        }
-        WebhookAuthScheme::Slack => {
-            if cfg.encoding != WebhookSignatureEncoding::Hex {
-                return Err(WebhookGatewayError::InvalidConfig(
-                    "Slack webhook scheme requires hex signature encoding",
-                ));
-            }
-            if cfg.signature_prefix.as_deref() != Some("v0=") {
-                return Err(WebhookGatewayError::InvalidConfig(
-                    "Slack webhook scheme requires signature_prefix 'v0='",
-                ));
-            }
-        }
-        WebhookAuthScheme::BodyHmac => {}
-        WebhookAuthScheme::StandardWebhooks => {
-            if cfg.encoding != WebhookSignatureEncoding::Base64 {
-                return Err(WebhookGatewayError::InvalidConfig(
-                    "Standard Webhooks scheme requires base64 signature encoding",
-                ));
-            }
-            if cfg.signature_prefix.is_some() {
-                return Err(WebhookGatewayError::InvalidConfig(
-                    "Standard Webhooks scheme requires no signature prefix",
-                ));
-            }
-        }
-        WebhookAuthScheme::BearerOrPathSecret => {}
-    }
-    if !(MIN_REPLAY_WINDOW_SECS..=MAX_REPLAY_WINDOW_SECS).contains(&cfg.replay_window_secs) {
-        return Err(WebhookGatewayError::InvalidConfig(
-            "replay_window_secs must be between 10 and 3600",
-        ));
-    }
-    if !(1..=MAX_PAYLOAD_BYTES_CAP).contains(&cfg.max_payload_bytes) {
-        return Err(WebhookGatewayError::InvalidConfig(
-            "max_payload_bytes must be between 1 and 10485760",
-        ));
-    }
-    if !(1..=MAX_RATE_LIMIT_PER_MINUTE).contains(&cfg.rate_limit_per_minute) {
-        return Err(WebhookGatewayError::InvalidConfig(
-            "rate_limit_per_minute must be between 1 and 10000",
-        ));
-    }
-    Ok(())
 }
 
 fn prune_sliding_window(window: &mut VecDeque<u64>, now_ms: u64) {

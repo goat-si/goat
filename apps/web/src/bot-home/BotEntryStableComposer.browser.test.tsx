@@ -112,6 +112,8 @@ it("keeps the composer in place, focused and holding the draft while the bot's h
   expect(typed()).toContain("draft typed while loading");
   expect(focused()).toBe(true);
 
+  // Until the first line arrives the column says the conversation is loading, it is not blank.
+  expect(mounted.host.querySelector("[data-bot-transcript-pending]"), "the held history shows a blank column").not.toBeNull();
   const subId = threadSubId(transport);
   const lines = history();
   const steps: Array<[string, () => void]> = [
@@ -131,3 +133,49 @@ it("keeps the composer in place, focused and holding the draft while the bot's h
   expect(mounted.host.querySelector("[data-bot-transcript-pending]")).toBeNull();
 });
 
+
+it.each([1200, 742])("draws the loading chat where the loaded one stands, answers as lines and only the person in a bubble (%i px)", async (width) => {
+  await page.viewport(1400, 760);
+  act(() => setWebLocaleForTest("en"));
+  const card = makeBotCard(THREAD);
+  const { transport, client } = connectedClient(card);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  cleanup.push(() => { act(() => root.unmount()); host.remove(); });
+  await act(async () => root.render(
+    createElement(HostProvider, {
+      value: { client, now: () => new Date("2026-12-11T03:00:00Z"), desktop: false, build: null },
+      children: createElement(ProvidersProvider, {
+        port: null,
+        children: createElement(
+          "div",
+          { "data-bot-chat-column": "", style: { display: "flex", flexDirection: "column", width: width + "px", height: "640px", minHeight: 0 } },
+          createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn(), onOpenWork: vi.fn() }),
+        ),
+      }),
+    }),
+  ));
+  await vi.waitFor(() => expect(host.querySelector("[data-bot-timeline] [data-bot-transcript-pending]")).not.toBeNull());
+  const all = (selector: string) => [...host.querySelectorAll<HTMLElement>("[data-bot-transcript-pending] " + selector)].map((el) => el.getBoundingClientRect());
+  const bubbles = all(".bot-skeleton-bubble");
+  const bars = all(".bot-skeleton-answer > .goat2-skeleton-bar");
+  expect(bubbles).toHaveLength(2);
+  expect(bars.length).toBeGreaterThan(2);
+
+  const subId = threadSubId(transport);
+  const lines = history();
+  act(() => {
+    for (const line of lines) transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, ...line } as never });
+    transport.emit({ type: "thread_caught_up", subId, threadId: THREAD, cursor: { epoch: "e1", seq: lines.length } });
+  });
+  const last = (selector: string) => [...host.querySelectorAll<HTMLElement>('[data-timeline-row-kind="message"]' + selector)].at(-1);
+  await vi.waitFor(() => { expect(last('[data-message-role="user"] .bg-message')).toBeTruthy(); expect(last('[data-message-role="assistant"] .chat-markdown p')).toBeTruthy(); }, { timeout: 5_000 });
+  await frames(4);
+  expect(host.querySelector("[data-bot-transcript-pending]")).toBeNull();
+  const answer = last('[data-message-role="assistant"] .chat-markdown p')!;
+  const person = last('[data-message-role="user"] .bg-message')!.getBoundingClientRect();
+  for (const bubble of bubbles) expect(Math.abs(bubble.right - person.right), "right edge of the person's bubble").toBeLessThan(1);
+  for (const bar of bars) expect(Math.abs(bar.left - answer.getBoundingClientRect().left), "left edge of the answer").toBeLessThan(1);
+  expect(Math.abs(bars[1]!.top - bars[0]!.top - parseFloat(getComputedStyle(answer).lineHeight)), "from line to line").toBeLessThan(0.5);
+});

@@ -5,10 +5,13 @@ import SwiftUI
 public struct SettingsMachineDetailPage: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.dismiss) private var dismiss
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Bindable private var model: SettingsMachineDetailViewModel
     @State private var showPermissions = false
     @State private var showComputerUseAdvanced = false
     @State private var worktrees: WorktreeInventoryViewModel?
+    @State private var cloudAgents: CloudAgentsModel?
 
     public init(model: SettingsMachineDetailViewModel) {
         self.model = model
@@ -55,7 +58,7 @@ public struct SettingsMachineDetailPage: View {
                                 .listRowBackground(palette.card.color)
                         }
                     } header: {
-                        sectionHeader("Providers")
+                        sectionHeader(localized("Providers"))
                     }
                 }
 
@@ -75,6 +78,14 @@ public struct SettingsMachineDetailPage: View {
 
                 if model.showsWorktrees {
                     worktreesSection
+                }
+
+                if model.showsCloudAgents {
+                    Section {
+                        SettingsMachineActionRow(title: CloudAgentsText.title(), systemImage: "cloud",
+                                                 accessibilityLabel: CloudAgentsText.title()) { cloudAgents = model.makeCloudAgents() }
+                            .listRowBackground(palette.card.color)
+                    }
                 }
 
                 if model.canCheckForUpdates || model.showsGoatVersion {
@@ -99,13 +110,38 @@ public struct SettingsMachineDetailPage: View {
                                     .font(.body)
                                     .foregroundStyle(palette.icon.color)
                                     .frame(width: 24)
-                                Text("Memory · \(model.title)")
+                                Text(localized("Memory · \(model.title)"))
                                     .font(.body)
                                     .foregroundStyle(palette.foreground.color)
                                 Spacer()
                                 Image(systemName: "chevron.right")
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(palette.iconMuted.color)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(palette.card.color)
+                    }
+                }
+
+                if model.showsSecretProviders {
+                    Section {
+                        Button { model.openSecretProviders() } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "key")
+                                    .font(.body)
+                                    .foregroundStyle(palette.icon.color)
+                                    .frame(width: 24)
+                                    .accessibilityHidden(true)
+                                Text(SecretProvidersL10n.title)
+                                    .font(.body)
+                                    .foregroundStyle(palette.foreground.color)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(palette.iconMuted.color)
+                                    .accessibilityHidden(true)
                             }
                             .contentShape(Rectangle())
                         }
@@ -151,24 +187,38 @@ public struct SettingsMachineDetailPage: View {
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)
         .navigationTitle(model.title)
-        .alert(model.removePrompt?.title ?? "", isPresented: promptPresented) {
-            Button(model.removePrompt?.cancelTitle ?? "Cancel", role: .cancel) { model.cancelRemove() }
-            Button(model.removePrompt?.confirmTitle ?? "Remove", role: .destructive) { Task { await model.confirmRemove() } }
-        } message: {
-            Text(model.removePrompt?.message ?? "")
+        .alert(model.removePrompt?.title ?? "", isPresented: promptPresented, presenting: model.removePrompt) { prompt in
+            Button(prompt.cancelTitle, role: .cancel) { model.cancelRemove() }
+            Button(prompt.confirmTitle, role: .destructive) { Task { if await model.confirmRemove(prompt), navigator?.closeMachinePage(environmentID: prompt.machineID) != true { dismiss() } } }
+        } message: { prompt in
+            Text(prompt.message)
         }
         .alert(model.setAsHubPrompt?.title ?? "", isPresented: setAsHubPresented) {
-            Button("Cancel", role: .cancel) { model.cancelSetAsHub() }
-            Button("Set as Hub") { Task { await model.confirmSetAsHub() } }
+            Button(localized("Cancel"), role: .cancel) { model.cancelSetAsHub() }
+            Button(localized("Set as Hub")) { Task { await model.confirmSetAsHub() } }
         } message: {
             Text(model.setAsHubPrompt?.message ?? "")
         }
         .sheet(item: $worktrees) { WorktreeInventorySheetView(viewModel: $0) }
+        .sheet(item: $cloudAgents) { CloudAgentsSheet(model: $0) }
+        .onReceive(NotificationCenter.default.publisher(for: .goatCloudAgentsDidChange)) { change in
+            guard change.object as? String == model.environmentID else { return }
+            Task {
+                await model.loadCloudAgents()
+                if model.showsCloudAgents { await cloudAgents?.load() }
+            }
+        }
         .task(id: model.providerConnected) {
             await model.load()
+            // After a reconnect the open page shows what the computer says now.
+            if !Task.isCancelled, model.showsCloudAgents { await cloudAgents?.load() }
             if !Task.isCancelled { await model.observeProviders() }
         }
     }
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
+    private func localized(_ english: GoatL10nSourceText) -> String { GoatL10n.sourceText(english, locale: effectiveLocale) }
 
     private func sectionHeader(_ text: String) -> some View {
         Text(text)
@@ -185,7 +235,7 @@ public struct SettingsMachineDetailPage: View {
                 .foregroundStyle(palette.foreground.color)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            Text(row.statusText(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+            Text(row.statusText(locale: effectiveLocale))
                 .font(.subheadline)
                 .foregroundStyle((needsAttention ? palette.danger : palette.foregroundMuted).color)
         }
@@ -243,7 +293,7 @@ public struct SettingsMachineDetailPage: View {
                             .frame(width: 24)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Check for updates now")
+                            Text(localized("Check for updates now"))
                                 .font(.body)
                                 .foregroundStyle(palette.foreground.color)
                             if let text = model.updateCheckText {
@@ -263,7 +313,7 @@ public struct SettingsMachineDetailPage: View {
                 .listRowBackground(palette.card.color)
             }
         } header: {
-            sectionHeader("Updates")
+            sectionHeader(localized("Updates"))
         }
     }
 
@@ -273,7 +323,7 @@ public struct SettingsMachineDetailPage: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill((connection.statusText == "Connected" ? palette.statusOnline : palette.iconMuted).color)
+                            .fill((connection.isConnected ? palette.statusOnline : palette.iconMuted).color)
                             .frame(width: 8, height: 8)
                             .accessibilityHidden(true)
                         Image(systemName: connection.machineSymbol)
@@ -311,7 +361,7 @@ public struct SettingsMachineDetailPage: View {
                 ))
                 .labelsHidden()
                 .tint(palette.primary.color)
-                .accessibilityLabel("Enable \(connection.label)")
+                .accessibilityLabel(localized("Enable \(connection.label)"))
 
                 Button(action: model.toggleConnection) {
                     Image(systemName: "chevron.down")
@@ -335,7 +385,7 @@ public struct SettingsMachineDetailPage: View {
                     .listRowBackground(palette.card.color)
 
                 SettingsMachineActionRow(
-                    title: "Remove",
+                    title: localized("Remove"),
                     systemImage: "trash",
                     destructive: true,
                     accessibilityLabel: model.removeAccessibility
@@ -343,7 +393,7 @@ public struct SettingsMachineDetailPage: View {
                     .listRowBackground(palette.card.color)
             }
         } header: {
-            sectionHeader("Connection")
+            sectionHeader(localized("Connection"))
         }
     }
 
@@ -384,7 +434,7 @@ public struct SettingsMachineDetailPage: View {
                     Button {
                         model.requestSetAsHub()
                     } label: {
-                        Text("Set as Hub")
+                        Text(localized("Set as Hub"))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.screen.color)
                             .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -399,7 +449,7 @@ public struct SettingsMachineDetailPage: View {
             .padding(.vertical, 4)
             .listRowBackground(palette.card.color)
         } header: {
-            sectionHeader("Hub role")
+            sectionHeader(localized("Hub role"))
         }
     }
 
@@ -425,16 +475,16 @@ public struct SettingsMachineDetailPage: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let cause = direct.causeCode {
-                    Text("Cause: \(cause)")
+                    Text(localized("Cause: \(cause)"))
                         .font(.caption.monospaced())
                         .foregroundStyle(palette.foregroundMuted.color)
                         .textSelection(.enabled)
                 }
-                Text("Active path: \(direct.activePathLabel)")
+                Text(localized("Active path: \(direct.activePathLabel)"))
                     .font(.subheadline)
                     .foregroundStyle(palette.foreground.color)
                 if let relays = direct.relaysSummary {
-                    Text("Relays this phone dials: \(relays)")
+                    Text(localized("Relays this phone dials: \(relays)"))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .textSelection(.enabled)
@@ -448,7 +498,7 @@ public struct SettingsMachineDetailPage: View {
                         } else {
                             Image(systemName: "bolt")
                         }
-                        Text(model.tryingDirect ? "Trying direct connection…" : "Try direct connection")
+                        Text(model.tryingDirect ? localized("Trying direct connection…") : localized("Try direct connection"))
                             .font(.subheadline.weight(.medium))
                     }
                     .foregroundStyle(palette.screen.color)
@@ -463,7 +513,7 @@ public struct SettingsMachineDetailPage: View {
             .padding(.vertical, 4)
             .listRowBackground(palette.card.color)
         } header: {
-            sectionHeader("Direct connection")
+            sectionHeader(localized("Direct connection"))
         }
     }
 
@@ -495,7 +545,7 @@ public struct SettingsMachineDetailPage: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    Text("Change this on \(model.title): Settings › Machines › Direct connections.")
+                    Text(localized("Change this on \(model.title): Settings › Machines › Direct connections."))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 } else if let unavailable = direct.directModeUnavailableText {
@@ -507,7 +557,7 @@ public struct SettingsMachineDetailPage: View {
             .padding(.vertical, 4)
             .listRowBackground(palette.card.color)
         } header: {
-            sectionHeader("This computer's direct mode")
+            sectionHeader(localized("This computer's direct mode"))
         }
     }
 
@@ -515,7 +565,7 @@ public struct SettingsMachineDetailPage: View {
         Section {
             let addresses = model.allDirectAddresses
             if addresses.isEmpty {
-                Text("No direct addresses saved for \(model.title).")
+                Text(localized("No direct addresses saved for \(model.title)."))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .listRowBackground(palette.card.color)
@@ -526,7 +576,7 @@ public struct SettingsMachineDetailPage: View {
                             Text(entry.address)
                                 .font(.caption.monospaced())
                                 .foregroundStyle(palette.foreground.color)
-                            Text(entry.subtitle)
+                            Text(entry.displaySubtitle(locale: effectiveLocale))
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -540,7 +590,7 @@ public struct SettingsMachineDetailPage: View {
                                     .frame(width: 44, height: 44)
                             }
                             .buttonStyle(.settingsRowAction)
-                            .accessibilityLabel("Remove \(entry.address)")
+                            .accessibilityLabel(localized("Remove \(entry.address)"))
                         }
                     }
                     .listRowBackground(palette.card.color)
@@ -554,7 +604,7 @@ public struct SettingsMachineDetailPage: View {
                         .foregroundStyle(palette.danger.color)
                 }
                 HStack(spacing: 8) {
-                    TextField("IP address or name.ts.net, with an optional port", text: $model.directAddressInput)
+                    TextField(localized("IP address or name.ts.net, with an optional port"), text: $model.directAddressInput)
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -564,14 +614,14 @@ public struct SettingsMachineDetailPage: View {
                     Button {
                         model.addDirectAddress()
                     } label: {
-                        SettingsPrimaryPillLabel(title: "+ Add", compact: true)
+                        SettingsPrimaryPillLabel(title: localized("+ Add"), compact: true)
                     }
                     .buttonStyle(.settingsRowAction)
                 }
             }
             .listRowBackground(palette.card.color)
         } header: {
-            sectionHeader("Direct addresses")
+            sectionHeader(localized("Direct addresses"))
         }
     }
 
@@ -585,7 +635,7 @@ public struct SettingsMachineDetailPage: View {
                     Button {
                         showComputerUseAdvanced.toggle()
                     } label: {
-                        Text(showComputerUseAdvanced ? "Hide advanced" : "Advanced")
+                        Text(showComputerUseAdvanced ? localized("Hide advanced") : localized("Advanced"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                     }
@@ -596,7 +646,7 @@ public struct SettingsMachineDetailPage: View {
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
-                        Text("Permissions must be granted on this host's desktop.")
+                        Text(localized("Permissions must be granted on this host's desktop."))
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -610,7 +660,7 @@ public struct SettingsMachineDetailPage: View {
             .padding(.vertical, 4)
             .listRowBackground(palette.card.color)
         } header: {
-            sectionHeader("Computer use")
+            sectionHeader(localized("Computer use"))
         }
     }
 
@@ -626,7 +676,7 @@ public struct SettingsMachineDetailPage: View {
                             .foregroundStyle(palette.icon.color)
                             .frame(width: 24)
                             .accessibilityHidden(true)
-                        Text(item.route.title)
+                        Text(item.route.localizedTitle(locale: effectiveLocale))
                             .font(.body)
                             .foregroundStyle(palette.foreground.color)
                         Spacer()
@@ -641,21 +691,21 @@ public struct SettingsMachineDetailPage: View {
                 .listRowBackground(palette.card.color)
             }
         } header: {
-            sectionHeader("Host controls")
+            sectionHeader(localized("Host controls"))
         }
     }
 
     private var routesSection: some View {
         Section {
             if !model.permissionScopes.isEmpty {
-                DisclosureGroup("Your permissions", isExpanded: $showPermissions) {
+                DisclosureGroup(localized("Your permissions"), isExpanded: $showPermissions) {
                     ForEach(model.permissionScopes) { scope in
                         HStack {
                             Text(scope.label)
                                 .font(.subheadline)
                                 .foregroundStyle(palette.foreground.color)
                             Spacer()
-                            Text(scope.granted ? "Allowed" : "Not granted")
+                            Text(scope.granted ? localized("Allowed") : localized("Not granted"))
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -676,7 +726,7 @@ public struct SettingsMachineDetailPage: View {
                                 .foregroundStyle(palette.foreground.color)
                                 .lineLimit(1)
                             if route.inUse {
-                                Text("In use")
+                                Text(localized("In use"))
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(palette.statusOnline.color)
                                     .padding(.horizontal, 6)
@@ -706,7 +756,7 @@ public struct SettingsMachineDetailPage: View {
                 .listRowBackground(palette.card.color)
             }
         } header: {
-            sectionHeader("Routes")
+            sectionHeader(localized("Routes"))
         }
     }
 

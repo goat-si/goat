@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.detail.CrossThreadBotFace
@@ -57,11 +58,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import java.util.Locale
 import si.goat.mobile.core.auth.NewTaskContextWireRecord
+import si.goat.mobile.core.ffi.DirectCrossThreadUniFfi
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.components.goatDropShadow
 import si.goat.mobile.designsystem.theme.GoatComposerStyle
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.threads.agents.composerMenuHeading
+import si.goat.mobile.features.threads.detail.threadLine
 
 /** Sectioned floating `$` / `@` / `/` popover above `GoatBotComposerBar` (`W5-P1-1`). */
 @Composable
@@ -73,6 +77,8 @@ internal fun GoatBotTriggerPopover(
 ) {
     if (sections.isEmpty()) return
     val colors = GoatTheme.colors
+    val copy = threadCopy()
+    val dismiss = copy("Dismiss suggestions")
     val shape = RoundedCornerShape(16.dp)
     val shadowAlpha = if (colors.isDark) GoatComposerStyle.ShadowAlphaDark else GoatComposerStyle.ShadowAlphaLight
     val shadowRadius = if (colors.isDark) GoatComposerStyle.ShadowRadiusDark else GoatComposerStyle.ShadowRadiusLight
@@ -107,7 +113,7 @@ internal fun GoatBotTriggerPopover(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = section.title.uppercase(Locale.ROOT),
+                        text = composerMenuHeading(section.title).uppercase(Locale.ROOT),
                         color = colors.foregroundMuted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -122,7 +128,7 @@ internal fun GoatBotTriggerPopover(
                                 .size(GoatTokens.MinTouchTarget)
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button, onClick = onDismiss)
-                                .semantics { contentDescription = "Dismiss suggestions" },
+                                .semantics { contentDescription = dismiss },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -163,7 +169,11 @@ internal fun GoatBotTriggerPopover(
                         )
                         if (row.description.isNotBlank()) {
                             Text(
-                                text = row.description,
+                                text = when (row.kind) {
+                                    GoatBotSuggestionKind.COMMAND, GoatBotSuggestionKind.SKILL -> copy.message(row.description)
+                                    GoatBotSuggestionKind.MACHINE -> copy.phrase(row.description)
+                                    else -> copy.threadLine(row.description)
+                                },
                                 color = colors.foregroundMuted,
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -281,7 +291,7 @@ internal fun rememberGoatBotComposerTriggerController(
             cursor = GoatBotTriggerEngine.caretAfterEdit(slice.composerText, updated)
             lastObservedText = updated
             dismissedTriggerKey = null
-            viewModel.updateComposer(updated)
+            viewModel.updateComposerOf(slice.draftKey, updated)
         },
         onSelectRow = select@{ row ->
             val trigger = activeTrigger ?: return@select
@@ -292,7 +302,7 @@ internal fun rememberGoatBotComposerTriggerController(
                     cursor = nextCursor
                     lastObservedText = nextText
                     triggerRevision += 1L
-                    viewModel.updateComposer(nextText)
+                    viewModel.updateComposerOf(slice.draftKey, nextText)
                     viewModel.resetSession()
                 }
                 GoatBotSuggestionAction.MODEL -> {
@@ -300,7 +310,7 @@ internal fun rememberGoatBotComposerTriggerController(
                     cursor = nextCursor
                     lastObservedText = nextText
                     triggerRevision += 1L
-                    viewModel.updateComposer(nextText)
+                    viewModel.updateComposerOf(slice.draftKey, nextText)
                     viewModel.openModelPicker()
                 }
                 null -> {
@@ -315,7 +325,7 @@ internal fun rememberGoatBotComposerTriggerController(
                     lastObservedText = nextText
                     triggerRevision += 1L
                     dismissedTriggerKey = null
-                    viewModel.updateComposer(nextText)
+                    viewModel.updateComposerOf(slice.draftKey, nextText)
                 }
             }
         },
@@ -336,6 +346,11 @@ internal fun rememberGoatBotComposerTriggerController(
             }
             if (typed is GoatBotTypedAddress.Unknown) {
                 viewModel.reportAttachmentError("No active bot or machine matches ${typed.handle}.")
+                return@send
+            }
+            if (typed is GoatBotTypedAddress.Ambiguous) {
+                val name = DirectCrossThreadUniFfi.koreanAddress(typed.handle)?.name ?: typed.handle
+                viewModel.reportAttachmentError(resources.getString(R.string.b28_bot_address_ambiguous, name))
                 return@send
             }
             val effectiveTarget = targetBot ?: (typed as? GoatBotTypedAddress.Bot)?.target

@@ -29,14 +29,20 @@ pub mod cloud_auth_ffi;
 pub mod composer_outbox_ffi;
 pub mod composer_subagent_ffi;
 pub use composer_subagent_ffi::*;
+pub mod cross_thread_ffi;
+pub use cross_thread_ffi::*;
 pub mod core_platform_ffi;
 pub mod domains_mvp_ffi;
 pub mod domains_parity_ffi;
 pub mod dpop_signer_ffi;
 mod engine;
 mod error;
+mod external_jobs_ffi;
 mod fleet_ffi;
+pub mod inbox_requests_ffi;
 mod indexes;
+pub mod inline_marks_ffi;
+pub use inline_marks_ffi::*;
 pub mod internal_delivery_ffi;
 mod listener;
 pub mod markdown_ffi;
@@ -58,6 +64,7 @@ pub mod remote_catalog_ffi;
 pub use remote_catalog_ffi::*;
 mod row_batch_ffi;
 pub mod rpc_ffi;
+pub mod secret_seal_ffi;
 pub mod secret_store_ffi;
 mod shell_store_ffi;
 mod shell_store_methods;
@@ -66,6 +73,7 @@ pub use steer_order_ffi::*;
 pub mod supervisor_ffi;
 pub mod thread_control_ffi;
 pub use thread_control_ffi::*;
+mod thread_groups_ffi;
 pub mod thread_session_ffi;
 pub mod thread_window_ffi;
 pub use thread_window_ffi::*;
@@ -111,7 +119,9 @@ pub use dpop_signer_ffi::{
 };
 pub use engine::ClientCoreEngine;
 pub use error::ClientCoreError;
+pub use external_jobs_ffi::*;
 pub use fleet_ffi::*;
+pub use inbox_requests_ffi::*;
 pub use indexes::{CardIndexes, child_list_key};
 pub use listener::{ActivityListener, ChangeListener, ListenerError};
 pub use pen_outbox_ffi::*;
@@ -141,6 +151,7 @@ pub use shell_store_ffi::{
     FfiLauncherCardSummary, FfiMachineCardSummary, FfiProjectRootSummary, FfiShellCardRecord,
     FfiShellCardsPage, FfiShellSummary,
 };
+pub use thread_groups_ffi::*;
 
 /// The default limits (see [EngineConfig]).
 #[uniffi::export]
@@ -149,7 +160,6 @@ pub fn default_engine_config() -> EngineConfig {
 }
 
 /// Budget units each change or snapshot entry costs besides its text bytes.
-#[uniffi::export]
 pub fn change_overhead_bytes() -> u64 {
     goat2_client_core::CHANGE_OVERHEAD_BYTES
 }

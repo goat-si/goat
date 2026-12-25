@@ -1,19 +1,55 @@
-/* Bot chat tab bar (#4246): flat borderless tabs on the well; the active tab takes the selected-row fill, hover a flat
-   tint (0ms enter, 90ms leave); monochrome ink only, the running dot uses the muted ink (FE-COLOR-RESTRAINT-01). */
+/* Bot chat tab bar (#4246): the 36px tab bar of the Terminals workspace and the pane strip. Flat tabs on the well, the
+   active one raised by a bevel rim and catchlight (KEYCAP-DEPTH-01); hover a flat tint (0ms enter, 90ms leave);
+   monochrome ink, the running dot is muted, and only the unread dot has a colour (DESIGN.md 4.3). */
 .bct-bar {
   align-items: center;
+  border-bottom: 1px solid var(--border-subtle);
+  box-sizing: border-box;
   display: flex;
   flex-shrink: 0;
-  gap: 2px;
-  min-height: 32px;
+  gap: var(--chrome-gap-pane);
+  height: var(--chrome-tabbar-h);
   overflow-x: auto;
-  padding: 4px 12px 0;
+  padding: 0 8px 0 12px;
   scrollbar-width: none;
 }
 .bct-bar::-webkit-scrollbar { display: none; }
+.bct-actions { display: contents; }
+/* One chat, no strip: the buttons stand in the margin beside the messages and take no height. A pane too narrow for that
+   margin gives them a row of their own, so they never cover a message. */
+.bct-bar[data-solo] {
+  border-bottom: 0;
+  container: bct-solo / inline-size;
+  display: block;
+  height: auto;
+  overflow: visible;
+  padding: 0;
+  position: relative;
+  z-index: 2;
+}
+.bct-bar[data-solo] .bct-actions {
+  align-items: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: var(--chrome-gap-pane);
+  height: 0;
+  padding: 0 0 0 12px;
+  translate: 0 6px;
+  width: max-content;
+}
+@container bct-solo (max-width: 800px) {
+  .bct-bar[data-solo] .bct-actions {
+    align-items: center;
+    flex-direction: row;
+    height: var(--chrome-tabbar-h);
+    translate: none;
+  }
+}
 .bct-tab {
   align-items: center;
-  border-radius: 8px;
+  border: 1px solid transparent;
+  border-radius: var(--chrome-radius-tab);
+  box-sizing: border-box;
   color: var(--fg-muted);
   cursor: pointer;
   display: inline-flex;
@@ -22,15 +58,45 @@
   gap: 6px;
   height: 26px;
   max-width: 200px;
-  padding: 0 6px 0 10px;
+  padding: 0 3px 0 9px;
   transition: background-color 90ms ease-out, color 90ms ease-out;
   user-select: none;
 }
 .bct-tab:hover { background-color: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
-.bct-tab[data-active] { background-color: var(--surface-row-selected); color: var(--fg-primary); }
-.bct-tab:not(:has(.bct-close)) { padding-right: 10px; }
-.bct-tab:focus-visible, .bct-icon:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -2px; }
+.bct-tab[data-active] {
+  background-color: var(--surface-bevel-inner);
+  border-color: var(--border-bevel-inner);
+  box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
+  color: var(--fg-primary);
+}
+.bct-tab:not(:has(.bct-close)) { padding-right: 9px; }
+.bct-tab:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -2px; }
 .bct-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The colour a person gave a tab (#6571): a small square before the title, also in the tab's menu and the closed chats list.
+   Each shade keeps 3:1 against the tab it stands on, at rest, hovered and raised. */
+.bct-mark {
+  --bct-red: #dc2626; --bct-orange: #c2570c; --bct-yellow: #946800; --bct-green: #15803d;
+  --bct-teal: #0f766e; --bct-blue: #2563eb; --bct-purple: #9333ea; --bct-pink: #db2777;
+  background-color: currentColor;
+  border-radius: 2px;
+  display: block;
+  flex-shrink: 0;
+  height: 8px;
+  width: 8px;
+}
+html.dark .bct-mark {
+  --bct-red: #f87171; --bct-orange: #fb923c; --bct-yellow: #facc15; --bct-green: #4ade80;
+  --bct-teal: #2dd4bf; --bct-blue: #60a5fa; --bct-purple: #c084fc; --bct-pink: #f472b6;
+}
+.bct-mark[data-size="swatch"] { border-radius: 4px; height: 16px; width: 16px; }
+.bct-mark[data-color="red"] { background-color: var(--bct-red); }
+.bct-mark[data-color="orange"] { background-color: var(--bct-orange); }
+.bct-mark[data-color="yellow"] { background-color: var(--bct-yellow); }
+.bct-mark[data-color="green"] { background-color: var(--bct-green); }
+.bct-mark[data-color="teal"] { background-color: var(--bct-teal); }
+.bct-mark[data-color="blue"] { background-color: var(--bct-blue); }
+.bct-mark[data-color="purple"] { background-color: var(--bct-purple); }
+.bct-mark[data-color="pink"] { background-color: var(--bct-pink); }
 .bct-rename {
   background: transparent;
   border: 0;
@@ -42,28 +108,14 @@
   width: 140px;
 }
 .bct-dot { background-color: var(--fg-muted); border-radius: 50%; flex-shrink: 0; height: 6px; width: 6px; }
-.bct-dot[data-state="unread"] { background-color: var(--fg-primary); }
-.bct-icon {
-  align-items: center;
-  appearance: none;
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  color: var(--fg-muted);
-  cursor: pointer;
-  display: inline-flex;
-  flex-shrink: 0;
-  height: 22px;
-  justify-content: center;
-  padding: 0;
-  transition: background-color 90ms ease-out, color 90ms ease-out, opacity 90ms ease-out;
-  width: 22px;
-}
-.bct-icon:hover:not(:disabled) { background-color: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
-.bct-icon:disabled { cursor: default; opacity: 0.5; }
-.bct-close { height: 18px; opacity: 0; width: 18px; }
-.bct-tab:hover .bct-close, .bct-tab[data-active] .bct-close, .bct-close:focus-visible { opacity: 1; }
+.bct-dot[data-state="unread"] { background-color: var(--signal-unread); }
+/* Not drawn means not there: a tap on an inactive tab must open it, and a tap turns :hover on before its click lands. */
+.bct-close { opacity: 0; pointer-events: none; }
+.bct-tab[data-active] .bct-close, .bct-close:focus-visible { opacity: 1; pointer-events: auto; }
+@media (hover: hover) { .bct-tab:hover .bct-close { opacity: 1; pointer-events: auto; } }
 @media (prefers-reduced-motion: reduce) {
-  .bct-tab, .bct-icon { transition: none; }
+  .bct-tab { transition: none; }
 }
 .bct-error { color: var(--fg-muted); font-size: 12px; padding: 2px 16px 0; }
+/* Without a strip the buttons stand at this corner; the reason starts beside them. */
+.bct-bar[data-solo] + .bct-error { padding-inline-start: 44px; }

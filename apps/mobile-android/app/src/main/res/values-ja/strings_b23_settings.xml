@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">取り消し</string>
     <string name="b23_mem_kind_revert">取り消し</string>
     <string name="b23_mem_kind_edit">編集</string>
-    <string name="b23_mem_retention_never">なし</string>
+    <string name="b23_mem_retention_never">削除しない</string>
     <string name="b23_mem_retention_30">30日</string>
     <string name="b23_mem_retention_90">90日</string>
     <string name="b23_mem_group_core">コア</string>
@@ -232,13 +232,12 @@
     <string name="b23_conn_scope_header">ボットのコネクタ適用範囲</string>
     <string name="b23_conn_pending_header">所有者の承認待ち</string>
     <string name="b23_conn_installed_header">インストール済みコネクタ (%1$s)</string>
-    <string name="b23_conn_none_installed">このコンピューターにはまだコネクタがインストールされていません。GOAT Desktop から公式の MCP または Google Workspace コネクタを追加してください。</string>
+    <string name="b23_conn_none_installed">このコンピューターにはまだコネクタがインストールされていません。GOAT Desktop から公式の MCP コネクタを追加してください。</string>
     <string name="b23_conn_builtin_header">組み込みの連携</string>
     <string name="b23_conn_manual_oauth">OAuth コールバックの手動入力（予備の方法）</string>
     <string name="b23_conn_oauth_state">OAuth の state 値</string>
     <string name="b23_conn_auth_code">認可コード</string>
     <string name="b23_conn_complete_sign_in">サインインを完了</string>
-    <string name="b23_conn_cta_source_control">ソース管理を開く</string>
     <string name="b23_conn_cta_channels">チャンネルを開く</string>
     <string name="b23_conn_built_in">組み込み</string>
     <string name="b23_conn_not_connected">未接続</string>
@@ -346,7 +345,6 @@
     <string name="b23_mach_secondary">セカンダリマシン</string>
     <string name="b23_mach_always_on">フリート、モバイル同期、ボットを調整する常時稼働のプライマリマシンです。</string>
     <string name="b23_mach_update_goat_machine">このマシンの GOAT をアップデートしてください。</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · 近日公開。当面は Tailscale で接続してください。</string>
     <string name="b23_mach_connect_to_manage">管理するには、この環境を接続してください。</string>
     <string name="b23_mach_no_manage_permission">この接続には環境を管理する権限がありません。</string>
     <string name="b23_mach_keep_recent">最新のワークツリーを保持</string>
@@ -498,8 +496,6 @@
     <string name="b23_acct_waitlist">早期アクセスの順番待ち</string>
     <string name="b23_acct_relay_active">マネージド E2EE リレーが有効</string>
     <string name="b23_acct_local_direct">ローカルと Tailscale 直接接続</string>
-    <string name="b23_acct_billing_paid">サブスクリプション、支払い方法、請求書は、デスクトップ版または Web 版の GOAT Cloud 設定で管理します。</string>
-    <string name="b23_acct_billing_free">ローカルおよびペアリング済みマシンの利用は無料です。プランのアップグレードと請求は GOAT Desktop または Web で管理します。</string>
     <string name="b23_acct_billing_waitlist">クラウドリレーの利用は順番待ちです。ローカルと Tailscale でのペアリングは引き続きすぐに使えます。</string>
     <string name="b23_acct_runs_paired">ペアリング済みマシンで実行中のエージェント: %1$s 件</string>
     <string name="b23_acct_relay_hold">削除保留のため、再びサインインするまでクラウドリレーは一時停止されます。</string>
@@ -1012,7 +1008,7 @@
     <string name="b23_set_fleet_value">%1$s · 全体で %2$s 台</string>
     <string name="b23_set_unknown_device">不明なデバイス</string>
     <string name="b23_set_memory_on_device">メモリ · %1$s</string>
-    <string name="b23_set_goat_connect_unavailable">GOAT Connect · 利用不可</string>
+    <string name="b23_set_goat_connect_unavailable">リモート接続は利用できません</string>
     <string name="b23_set_connect_tailscale_for_now">当面は Tailscale で接続してください。</string>
     <string name="b23_set_no_results">結果がありません</string>
     <string name="b23_set_no_settings_match">「%1$s」に一致する設定はありません。</string>

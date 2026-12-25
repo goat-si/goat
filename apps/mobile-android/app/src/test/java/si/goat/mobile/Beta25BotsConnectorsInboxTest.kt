@@ -134,6 +134,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.navigation.GoatWorkspaceApp
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.features.bots.chat.GoatBotOnScreenTracker
 
@@ -886,13 +887,14 @@ class Beta25BotsConnectorsInboxTest {
     }
 
     @Test
-    fun d3new14_gitHubIsConnectedWhenTheComputerSaysSo() = runTest {
+    fun d3new14_gitHubIsNoConnectorEvenWhenAnOlderComputerListsIt() = runTest {
         val live = attachLive()
         live.showConnector()
         val ui = renderPage(live, SettingsRoute.CONNECTORS)
         ui.await("the connector") { ui.has("INSTALLED CONNECTORS (1)") }
-        ui.scrollTo("Open Source Control")
-        assertEquals("GitHub is connected, the other built-ins are not", 3, ui.texts().count { it == "Not connected" })
+        ui.scrollTo("Telegram")
+        assertEquals("Slack, Discord and Telegram", 3, ui.texts().count { it == "Not connected" })
+        assertFalse("${ui.texts()}", ui.has("GitHub") || ui.has("Open Source Control"))
     }
 
     @Test
@@ -1216,6 +1218,7 @@ class Beta25BotsConnectorsInboxTest {
         val live = attachLive()
         val ui = renderBots(live)
         ui.await("the roster") { ui.has("Scout") && ui.has("Archivist") }
+        assertFalse("No search row until it is asked for", ui.has("Clear bot search") || ui.fieldExists("Search bots"))
         ui.click("Search bots")
         assertTrue("The button closes the search now", ui.has("Cancel search"))
         ui.type("Search bots", "sco")
@@ -1224,6 +1227,43 @@ class Beta25BotsConnectorsInboxTest {
         ui.await("the empty result") { ui.has("No bots match") }
         ui.click("Cancel search")
         ui.await("the whole roster again") { ui.has("Scout") && ui.has("Archivist") && !ui.has("Cancel search") }
+    }
+
+    @Test
+    fun connectAppsOpensFromTheHeaderAndHasNoCardUnderTheBots() = runTest {
+        val live = attachLive()
+        live.snapshot.put("connectors", JSONArray().put(connector("linear", "connected")).put(connector("notion", "connected"))).put("catalog", JSONArray())
+        val ui = renderShell(live)
+        ui.await("the roster") { ui.has("Scout") }
+        assertFalse("A card under the bots: ${ui.texts()}", ui.has("Let your bots work with mail, calendars and documents."))
+        assertEquals("One way in: ${ui.texts()}", 1, ui.texts().count { it.startsWith("Connect apps") })
+        assertFalse("The sheet is closed: ${ui.texts()}", ui.has("2 connected"))
+        ui.click("Connect apps")
+        ui.await("the sheet") { ui.has("2 connected") }
+        ui.click("Close")
+        assertFalse(ui.has("2 connected"))
+    }
+
+    @Test
+    fun anAppThatNeedsASignInMarksTheHeaderAndAddsNoCard() = runTest {
+        val live = attachLive()
+        val signedOut = JSONObject().put("id", "work").put("label", "Work").put("isDefault", true).put("needsSignIn", true)
+        live.snapshot.put("machineId", ENV)
+        live.snapshot.put("connectors", JSONArray().put(connector("linear", "connected").put("accounts", JSONArray().put(signedOut)))).put("catalog", JSONArray())
+        val ui = renderShell(live)
+        ui.await("the mark on the plug") { ui.isEnabled("Connect apps, sign-in needed") }
+        assertTrue("${ui.texts()}", ui.has("Scout"))
+        assertEquals("One way in: ${ui.texts()}", 1, ui.texts().count { it.startsWith("Connect apps") })
+        ui.click("Connect apps, sign-in needed")
+        ui.await("the sheet") { ui.has("0 connected") }
+    }
+
+    @Test
+    fun aConnectedComputerWithoutBotsSaysSoAndOffersARefresh() = runTest {
+        val live = attachLive()
+        val ui = renderShell(live, bots = emptyList())
+        ui.await("the empty roster") { ui.has("No bots available yet.") }
+        assertTrue("${ui.texts()}", ui.isEnabled("Refresh") && ui.isEnabled("Connect apps"))
     }
 
     // ---- GP-08: a command card with text in the composer ----
@@ -1355,20 +1395,32 @@ class Beta25BotsConnectorsInboxTest {
         }
     }
 
-    private fun TestScope.renderBots(live: Live): Ui {
+    private val threeBots = listOf("goat" to "GOAT", "scout" to "Scout", "arch" to "Archivist")
+
+    private fun emitBots(live: Live, bots: List<Pair<String, String>> = threeBots) {
         live.emit("""{"type":"cards_reset","subId":"sub-cards"}""")
-        for ((id, name) in listOf("goat" to "GOAT", "scout" to "Scout", "arch" to "Archivist")) {
+        for ((id, name) in bots) {
             val bot = JSONObject().put("botId", id).put("role", if (id == "goat") "main" else "member").put("name", name)
                 .put("purpose", "").put("sessionThreadId", "thr-$id")
                 .put("defaultModelSelection", JSONObject().put("instanceId", "claude").put("model", "claude-opus"))
             live.emit(JSONObject().put("type", "bot_changed").put("subId", "sub-cards").put("bot", bot).toString())
         }
         live.emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
-        val state = BotsTabState(live.client, InMemoryFleetKeyValueStore(), backgroundScope, {}, { _, _ -> }, { true })
-        // The shell puts the button and the field into the header of the tab.
+    }
+
+    /** The whole app, so the header, its dot and the sheet are wired as on a phone. */
+    private fun renderShell(live: Live, bots: List<Pair<String, String>> = threeBots): Ui {
+        emitBots(live, bots)
+        return render { GoatWorkspaceApp(coreClient = live.client) }
+    }
+
+    private fun TestScope.renderBots(live: Live): Ui {
+        emitBots(live)
+        val state = BotsTabState(live.client, InMemoryFleetKeyValueStore(), CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)), {}, { _, _ -> }, { true })
+        // The shell puts the buttons and the field into the header of the tab.
         return render {
             Column {
-                BotsTabHeaderTrailing(state.searchOpen, botsSearchToggle(live.client, state)) {}
+                BotsTabHeaderTrailing(searchOpen = state.searchOpen, onSearch = botsSearchToggle(live.client, state), onConnectApps = { state.connectAppsOpen = true }) { }
                 if (state.searchOpen) BotsInlineSearchRow(state)
                 BotsScreen(live.client, state, onOpenPairing = null, onManageMachines = null)
             }
@@ -1694,6 +1746,9 @@ class Beta25BotsConnectorsInboxTest {
             }
             throw AssertionError("No '$label' after scrolling; saw ${texts()}")
         }
+
+        fun fieldExists(label: String): Boolean =
+            nodes().any { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.SetText) != null }
 
         fun type(fieldLabel: String, text: String) {
             val field = nodes().lastOrNull { node -> textsOf(node).any { it == fieldLabel } && node.config.getOrNull(SemanticsActions.SetText) != null }

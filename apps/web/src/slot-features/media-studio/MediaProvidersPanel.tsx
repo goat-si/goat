@@ -6,8 +6,10 @@ import { mediaProviderCliAuth, type MediaProviderStatus } from "@goat2/client";
 import { useWebT } from "../../i18n/index.ts";
 import { CloseSmallIcon } from "../../media-gen/icons.tsx";
 import { sanitizeMediaErrorMessage } from "../../media-gen/studio.ts";
+import { deleteMediaProviderKey, saveMediaProviderKey, toggleMediaProvider } from "./mediaProviderActions.ts";
 import { MediaProviderMark } from "./MediaStudioOptions.tsx";
 import type { MediaStudioController } from "./useMediaStudioController.ts";
+import { MediaButton } from "../../media-gen/HintButton.tsx";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 export function MediaProvidersPanel({
@@ -37,18 +39,18 @@ export function MediaProvidersPanel({
     setBusyProvider(null);
   }
 
-  const onToggle = (p: MediaProviderStatus) => runAction(p.provider, () => studio.toggleProvider(p.provider, !p.enabled));
+  const onToggle = (p: MediaProviderStatus) => runAction(p.provider, () => toggleMediaProvider(p.provider, !p.enabled, studio.model));
 
   function onSaveKey(provider: string) {
     const raw = (draftKeys[provider] ?? "").trim();
     if (!raw) return;
     void runAction(provider, async () => {
-      await studio.saveProviderKey(provider, raw);
+      await saveMediaProviderKey(provider, raw);
       setDraftKeys((prev) => ({ ...prev, [provider]: "" }));
     });
   }
 
-  const onDeleteKey = (provider: string) => runAction(provider, () => studio.deleteProviderKey(provider));
+  const onDeleteKey = (provider: string) => runAction(provider, () => deleteMediaProviderKey(provider, studio.model));
 
   function statusLabel(p: MediaProviderStatus): string {
     if (p.routeKind === "byok") {
@@ -116,24 +118,21 @@ export function MediaProvidersPanel({
               data-media-key-input={p.provider}
               onChange={(e) => setDraftKeys((prev) => ({ ...prev, [p.provider]: e.target.value }))}
             />
-            <button
+            <MediaButton
               type="submit"
-              className="ms-pill"
               disabled={busy || keyValue.trim().length === 0}
               data-media-key-save={p.provider}
             >
               {t("mediaGen.action.save")}
-            </button>
+            </MediaButton>
             {p.hasStoredKey ? (
-              <button
-                type="button"
-                className="ms-pill"
+              <MediaButton
                 disabled={busy}
                 data-media-key-remove={p.provider}
                 onClick={() => void onDeleteKey(p.provider)}
               >
                 {t("mediaGen.studio.removeReference")}
-              </button>
+              </MediaButton>
             ) : null}
           </form>
         ) : null}

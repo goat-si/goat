@@ -42,6 +42,14 @@ pub trait McpOAuthApi: Send + Sync + 'static {
         req: McpOAuthLoginRequest,
         redirect_uri: &str,
     ) -> Result<McpOAuthLoginResponse, McpOAuthErrorCode>;
+    /// Why nobody may sign in to this Google Workspace server now: the AI-transfer policy, which
+    /// begin_login applies too. None for every other server.
+    fn connect_refusal(
+        &self,
+        _server: &str,
+    ) -> Option<crate::core::google_ai_transfer::TransferRefusal> {
+        None
+    }
     /// Finishes a sign-in from the callback; returns the server name.
     async fn complete_login(&self, callback: McpOAuthCallback)
     -> Result<String, McpOAuthErrorCode>;
@@ -58,6 +66,11 @@ pub trait McpOAuthApi: Send + Sync + 'static {
         _dispatch: &crate::connectors::PendingDraftSendDispatch,
     ) -> Result<serde_json::Value, String> {
         Err("Draft-to-Send dispatch is not supported by this OAuth broker.".to_owned())
+    }
+    /// Whether a Google Workspace connector's renewal was refused: the person signs in again, or
+    /// disconnects and deletes the data. Nothing is deleted without that choice.
+    fn needs_reauth_or_disconnect(&self, _server: &str) -> bool {
+        false
     }
     /// Signs out of a server (all accounts).
     async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode>;
@@ -84,6 +97,26 @@ pub trait McpOAuthApi: Send + Sync + 'static {
         false
     }
     /// Resolves a live upstream Gmail draft via the executing peer's OAuth broker + NetGuard.
+    /// Deletes every saved secret of a removed declarative connector.
+    fn remove_connector_install_secrets(&self, _server: &str) -> Result<(), McpOAuthErrorCode> {
+        Err(McpOAuthErrorCode::Store)
+    }
+    /// Keeps other changes through a declarative connector waiting while the guard lives, so an approved draft is
+    /// checked and sent without an edit in between. `None` when there is nothing to hold.
+    async fn hold_connector_changes(
+        &self,
+        _server: &str,
+        _payload: &serde_json::Value,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        None
+    }
+    /// Checks a connector after an install or a saved secret and records its tools, which connects it once a person
+    /// agreed to them. The error says what is still missing.
+    async fn verify_connector(&self, _server: &str) -> Result<(), String> {
+        Err("Connectors cannot be checked on this host.".to_owned())
+    }
+    /// Resolves a live upstream draft via the executing peer's OAuth broker + NetGuard. `mailbox` is the shared Outlook
+    /// mailbox the draft is in.
     async fn resolve_peer_draft(
         &self,
         _server: &str,
@@ -91,6 +124,7 @@ pub trait McpOAuthApi: Send + Sync + 'static {
         _allow_legacy_fallback: bool,
         _upstream_url: &str,
         _draft_id: &str,
+        _mailbox: Option<&str>,
     ) -> Option<serde_json::Value> {
         None
     }

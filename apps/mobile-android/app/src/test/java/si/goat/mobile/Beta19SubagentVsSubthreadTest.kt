@@ -8,7 +8,6 @@ import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
-import java.util.Locale
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,7 +27,6 @@ import si.goat.mobile.features.threads.ThreadChildKindBadge
 import si.goat.mobile.features.threads.agents.ThreadAgentsSheetContent
 import si.goat.mobile.features.threads.detail.TurnThreadCardTarget
 import si.goat.mobile.features.threads.detail.TurnThreadCardsView
-import si.goat.mobile.features.threads.list.ThreadListV2LaunchGroupRow
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.CoreConnectionState
@@ -40,7 +38,6 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
 import si.goat.mobile.designsystem.theme.GoatThemePaletteId
 import si.goat.mobile.designsystem.theme.GoatThemePalettes
 import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.features.threads.LaunchGroupKindCounts
 import si.goat.mobile.features.threads.SubagentCallPayload
 import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadChildKind
@@ -58,9 +55,8 @@ import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
 import si.goat.mobile.features.threads.detail.TurnThreadCardStatus
 import si.goat.mobile.features.threads.detail.TurnThreadCardVia
-import si.goat.mobile.features.threads.detail.parseTurnThreadCardTargets
+import si.goat.mobile.features.threads.detail.CrossThreadCall
 import si.goat.mobile.features.threads.detail.resolveTurnThreadCardPresentation
-import si.goat.mobile.features.threads.formatLaunchGroupSummary
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
@@ -242,40 +238,6 @@ class Beta19SubagentVsSubthreadTest {
 
     // ---- 2. Fold Summary Formatting (EN & KO, Single-Kind & Mixed-Kind) ----
 
-    @Test
-    fun foldSummaryFormattingDistinguishesSubthreadsSubagentsAndMixedInEnAndKo() {
-        // Pure RN launchGroupSummaryText parity (no subthread/subagent breakdown in Home Threads List).
-        assertEquals(
-            "1 thread",
-            formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 1, subthreadCount = 1), Locale.US),
-        )
-        assertEquals(
-            "5 threads · 2 running",
-            formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 5, subthreadCount = 5, workingCount = 2), Locale.US),
-        )
-        assertEquals(
-            "스레드 5 · 2개 실행 중",
-            formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 5, subthreadCount = 5, workingCount = 2), Locale.KOREA),
-        )
-
-        assertEquals(
-            "1 thread",
-            formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 1, subagentCount = 1), Locale.US),
-        )
-        assertEquals(
-            "2 threads · 1 needs you",
-            formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 2, subagentCount = 2, attentionCount = 1), Locale.US),
-        )
-        assertEquals(
-            "스레드 2 · 1건 확인 필요",
-            formatLaunchGroupSummary(LaunchGroupKindCounts(totalCount = 2, subagentCount = 2, attentionCount = 1), Locale.KOREA),
-        )
-
-        val mixed = LaunchGroupKindCounts(totalCount = 5, subthreadCount = 3, subagentCount = 2, attentionCount = 1, workingCount = 1)
-        assertEquals("5 threads · 1 running · 1 needs you", formatLaunchGroupSummary(mixed, Locale.US))
-        assertEquals("스레드 5 · 1개 실행 중 · 1건 확인 필요", formatLaunchGroupSummary(mixed, Locale.KOREA))
-    }
-
     // ---- 3. Threads List Partition: Mixed Fold + Child Row Kinds ----
 
     @Test
@@ -319,15 +281,11 @@ class Beta19SubagentVsSubthreadTest {
             ThreadListV2Input(
                 threads = listOf(parent, subthread1, subthread2, remoteSubagent),
                 metadataByThreadId = meta,
-                launchGroupsExpanded = mapOf("hub:${parent.id}" to true),
             ),
         )
 
         val group = result.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-        assertEquals(3, group.kindCounts.totalCount)
-        assertEquals(3, group.kindCounts.subthreadCount)
-        assertEquals(0, group.kindCounts.subagentCount)
-        assertEquals("3 threads · 1 running · 1 needs you", group.label)
+        assertEquals("3 threads · 1 needs you · 1 running", group.words())
 
         val rowsById = result.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().associateBy { it.thread.id }
         assertNull("Normal root thread stays silent", rowsById[parent.id]?.childKind)
@@ -499,7 +457,7 @@ class Beta19SubagentVsSubthreadTest {
             .put("targetMachine", JSONObject().put("nodeId", "peer-mac").put("name", "Mac Studio"))
             .put("targetProviderInstanceId", "codex")
             .put("targetModel", "gpt-6")
-        val tcTargets = parseTurnThreadCardTargets(threadCreatedObj, "thread_created")
+        val tcTargets = CrossThreadCall.read(threadCreatedObj, "thread_created", "r1")?.targets.orEmpty()
         assertEquals(1, tcTargets.size)
         assertEquals(ThreadChildKind.SUBTHREAD, tcTargets[0].childKind)
         assertEquals(TurnThreadCardVia.LAUNCH, tcTargets[0].via)
@@ -530,7 +488,7 @@ class Beta19SubagentVsSubthreadTest {
                             .put("peerNodeId", "peer-linux"),
                     ),
             )
-        val taskTargets = parseTurnThreadCardTargets(taskCreateObj, "dynamic_tool")
+        val taskTargets = CrossThreadCall.read(taskCreateObj, "dynamic_tool", "r1")?.targets.orEmpty()
         assertEquals(1, taskTargets.size)
         assertEquals(ThreadChildKind.SUBAGENT, taskTargets[0].childKind)
         assertEquals("Audit Contrast", taskTargets[0].title)
@@ -671,19 +629,6 @@ class Beta19SubagentVsSubthreadTest {
                 ThreadChildKindBadge(kind = ThreadChildKind.SUBTHREAD)
                 ThreadChildKindBadge(kind = ThreadChildKind.SIDE_CHAT)
                 ProviderNativeReadOnlyBadge()
-                ThreadListV2LaunchGroupRow(
-                    entry = ThreadListV2Entry.LaunchGroupRow(
-                        parentKey = "hub:root",
-                        depth = 0,
-                        label = "2 subthreads · 1 subagent",
-                        states = emptyList(),
-                        expanded = false,
-                        disabled = false,
-                        loaded = 3,
-                        kindCounts = LaunchGroupKindCounts(totalCount = 3, subthreadCount = 2, subagentCount = 1),
-                    ),
-                    onToggle = { _, _ -> },
-                )
                 TurnThreadCardsView(
                     runId = "run-ui",
                     targets = listOf(

@@ -5,6 +5,10 @@
  *
  * @module ScreenCellRow
  */
+import { localizeDurationText } from "../durationText.ts";
+import { webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
+import "../i18n/groups/workerSteps.ts";
+
 // Facts must come from host receipts, not from the cell's source or an input summary.
 type ScreenMethod = string;
 type ScreenEffectReceipt = {
@@ -92,30 +96,31 @@ const SECOND_LEVEL_TLDS = new Set(
 );
 
 /** The page a tab showed, as its registrable domain; anything not provably one is a "web page". */
-export function siteSubject(pageUrl: string): string {
+export function siteSubject(pageUrl: string, locale?: WebLocale): string {
+  const webPage = webT("workerSteps.screen.webPage", undefined, locale);
   let host: string;
   try {
     host = new URL(pageUrl).hostname.toLowerCase().replace(/^\[|\]$/gu, "");
   } catch {
-    return "web page";
+    return webPage;
   }
   if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return "localhost";
   if (/^127(?:\.\d{1,3}){3}$/u.test(host)) return "localhost";
-  if (host.includes(":") || /^\d{1,3}(?:\.\d{1,3}){3}$/u.test(host)) return "web page";
+  if (host.includes(":") || /^\d{1,3}(?:\.\d{1,3}){3}$/u.test(host)) return webPage;
   const labels = host.split(".").filter((label) => label.length > 0);
   const tld = labels.at(-1);
   return labels.length >= 2 && tld !== undefined && SECOND_LEVEL_TLDS.has(tld)
     ? labels.slice(-2).join(".")
-    : "web page";
+    : webPage;
 }
 
 /** An app as its row names it: its display name on one line, or "app". */
 export function appSubject(label: {
   readonly bundleId?: string | undefined;
   readonly name?: string | undefined;
-}): string {
+}, locale?: WebLocale): string {
   const name = (label.name ?? label.bundleId ?? "").replace(/\s+/gu, " ").trim();
-  if (name.length === 0 || /[\u0000-\u001f\u007f-\u009f\\/]/u.test(name)) return "app";
+  if (name.length === 0 || /[\u0000-\u001f\u007f-\u009f\\/]/u.test(name)) return webT("workerSteps.screen.app", undefined, locale);
   return name.length > APP_NAME_MAX ? `${name.slice(0, APP_NAME_MAX - 1)}…` : name;
 }
 
@@ -134,8 +139,47 @@ export function inputTitle(value: unknown): string | undefined {
     : undefined;
 }
 
-type Verb = string | "observe" | null;
-const VERBS: Readonly<Record<ScreenMethod, Verb>> = {
+/** The fixed words for what a screen call did, by the host's own English word (goat2-contracts screen_call_verb). */
+const ACTION_KEYS = {
+  observe: "workerSteps.screen.action.observe",
+  click: "workerSteps.screen.action.click",
+  "right-click": "workerSteps.screen.action.rightClick",
+  hover: "workerSteps.screen.action.hover",
+  drag: "workerSteps.screen.action.drag",
+  scroll: "workerSteps.screen.action.scroll",
+  type: "workerSteps.screen.action.type",
+  "press key": "workerSteps.screen.action.pressKey",
+  "set value": "workerSteps.screen.action.setValue",
+  focus: "workerSteps.screen.action.focus",
+  launch: "workerSteps.screen.action.launch",
+  open: "workerSteps.screen.action.open",
+  reload: "workerSteps.screen.action.reload",
+  back: "workerSteps.screen.action.back",
+  forward: "workerSteps.screen.action.forward",
+  "close tab": "workerSteps.screen.action.closeTab",
+  select: "workerSteps.screen.action.select",
+  "select text": "workerSteps.screen.action.selectText",
+  menu: "workerSteps.screen.action.menu",
+  fetch: "workerSteps.screen.action.fetch",
+  dialog: "workerSteps.screen.action.dialog",
+  upload: "workerSteps.screen.action.upload",
+  evaluate: "workerSteps.screen.action.evaluate",
+  "fill secret": "workerSteps.screen.action.fillSecret",
+  emulate: "workerSteps.screen.action.emulate",
+  tap: "workerSteps.screen.action.tap",
+  swipe: "workerSteps.screen.action.swipe",
+  press: "workerSteps.screen.action.press",
+  "open app": "workerSteps.screen.action.openApp",
+  "claim control": "workerSteps.screen.action.claimControl",
+  "release control": "workerSteps.screen.action.releaseControl",
+  stop: "workerSteps.screen.action.stop",
+  "release input": "workerSteps.screen.action.releaseInput",
+  "select option": "workerSteps.screen.action.selectOption",
+  batch: "workerSteps.screen.action.batch",
+} as const satisfies Readonly<Record<string, WebTranslationKey>>;
+
+type ScreenAction = keyof typeof ACTION_KEYS;
+const METHOD_ACTIONS: Readonly<Record<ScreenMethod, ScreenAction | null>> = {
   list_apps: "observe",
   list_windows: "observe",
   list_menu_bar_extras: "observe",
@@ -171,6 +215,7 @@ const VERBS: Readonly<Record<ScreenMethod, Verb>> = {
   select: "select",
   select_text: "select text",
   wait_for: "observe",
+  find_text: "observe",
   invoke_menu: "menu",
   fetch_tab: "fetch",
   tab_dialog: "dialog",
@@ -205,17 +250,53 @@ const VERBS: Readonly<Record<ScreenMethod, Verb>> = {
   phone_wait_auth: "observe",
 };
 
-const CATEGORIES: ReadonlyArray<readonly [ScreenEffectReceipt["category"], string]> = [
-  ["confirmed", "confirmed"],
-  ["partial", "partial"],
-  ["unverifiable", "unverifiable"],
-  ["suspected_noop", "no-op"],
-  ["refused", "refused"],
-  ["unknown_outcome", "unknown"],
+/** A screen action word in the person's language; a word outside the fixed vocabulary stays as the host sent it. */
+export function screenActionLabel(action: string, locale?: WebLocale): string {
+  return Object.hasOwn(ACTION_KEYS, action) ? webT(ACTION_KEYS[action as ScreenAction], undefined, locale) : action;
+}
+
+const CATEGORIES: ReadonlyArray<readonly [ScreenEffectReceipt["category"], WebTranslationKey]> = [
+  ["confirmed", "workerSteps.screen.count.confirmed"],
+  ["partial", "workerSteps.screen.count.partial"],
+  ["unverifiable", "workerSteps.screen.count.unverifiable"],
+  ["suspected_noop", "workerSteps.screen.count.noop"],
+  ["refused", "workerSteps.screen.count.refused"],
+  ["unknown_outcome", "workerSteps.screen.count.unknown"],
 ];
 
-const seconds = (ms: number) => `${Number((ms / 1000).toFixed(1))} s`;
-const duration = (ms: number) => (ms < 1000 ? `${Math.max(0, Math.round(ms))} ms` : seconds(ms));
+const OUTCOME_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  confirmed: "workerSteps.screen.outcome.confirmed",
+  partial: "workerSteps.screen.outcome.partial",
+  unverifiable: "workerSteps.screen.outcome.unverifiable",
+  "suspected no-op": "workerSteps.screen.outcome.noop",
+  suspected_noop: "workerSteps.screen.outcome.noopCode",
+  refused: "workerSteps.screen.outcome.refused",
+  unknown: "workerSteps.screen.outcome.unknown",
+  unknown_outcome: "workerSteps.screen.outcome.unknownCode",
+  failed: "workerSteps.screen.outcome.failed",
+  stopped: "workerSteps.screen.outcome.stopped",
+  deadline: "workerSteps.screen.outcome.deadline",
+  limit: "workerSteps.screen.outcome.limit",
+  resource_exhausted: "workerSteps.screen.outcome.limitCode",
+  completed: "workerSteps.screen.outcome.completed",
+  running: "workerSteps.screen.outcome.running",
+  pending: "workerSteps.screen.outcome.pending",
+};
+
+/** An outcome or status word in the person's language; an unlisted one stays as the host sent it. */
+export function screenOutcomeLabel(outcome: string, locale?: WebLocale): string {
+  const key = Object.hasOwn(OUTCOME_KEYS, outcome) ? OUTCOME_KEYS[outcome] : undefined;
+  return key === undefined ? outcome : webT(key, undefined, locale);
+}
+
+/** A bound target as its row names it: the host's "web page" for an unnameable site in the person's language. */
+export function screenSubjectLabel(label: string, locale?: WebLocale): string {
+  return label === "web page" ? webT("workerSteps.screen.webPage", undefined, locale) : label;
+}
+
+const seconds = (ms: number, locale?: WebLocale) => localizeDurationText(`${Number((ms / 1000).toFixed(1))} s`, locale);
+const duration = (ms: number, locale?: WebLocale) =>
+  ms < 1000 ? localizeDurationText(`${Math.max(0, Math.round(ms))} ms`, locale) : seconds(ms, locale);
 
 export interface ScreenCellFacts {
   readonly receipts: ReadonlyArray<
@@ -231,40 +312,40 @@ export interface ScreenCellFacts {
   readonly durationMs: number;
 }
 
-const endTag = (facts: ScreenCellFacts) => {
+const endTag = (facts: ScreenCellFacts, locale: WebLocale | undefined) => {
   switch (facts.end) {
     case "completed":
       return undefined;
     case "deadline":
-      return `deadline ${seconds(facts.wallMs)}`;
+      return webT("workerSteps.screen.deadlineAfter", { duration: seconds(facts.wallMs, locale) }, locale);
     case "unknown":
-      return "unknown outcome";
+      return webT("workerSteps.screen.unknownOutcome", undefined, locale);
     default:
-      return facts.end;
+      return screenOutcomeLabel(facts.end, locale);
   }
 };
 
 /** A cell's row title, `<subjects> · <actions>[ · <tags>]`, or none when it named nothing. */
-export function screenCellTitle(facts: ScreenCellFacts): string | undefined {
+export function screenCellTitle(facts: ScreenCellFacts, locale?: WebLocale): string | undefined {
   const counts = new Map<string, number>();
   let observed = false;
   for (const receipt of facts.receipts) {
-    const verb =
-      receipt.method === "press_key"
-        ? (() => {
-            const label = facts.keys.get(receipt.callId);
-            return label === undefined ? "press key" : `press ${label}`;
-          })()
-        : Object.hasOwn(VERBS, receipt.method)
-          ? VERBS[receipt.method]
-          : null;
-    if (verb === "observe") observed = true;
-    else if (verb != null) counts.set(verb, (counts.get(verb) ?? 0) + 1);
+    const action = Object.hasOwn(METHOD_ACTIONS, receipt.method) ? METHOD_ACTIONS[receipt.method] : null;
+    if (action === "observe") observed = true;
+    else if (action != null) {
+      const key = receipt.method === "press_key" ? facts.keys.get(receipt.callId) : undefined;
+      const verb =
+        key === undefined ? screenActionLabel(action, locale) : webT("workerSteps.screen.pressNamed", { key }, locale);
+      counts.set(verb, (counts.get(verb) ?? 0) + 1);
+    }
   }
   const verbs = [...counts].slice(0, 3).map(([verb, n]) => (n > 1 ? `${verb} ×${n}` : verb));
-  const actions = verbs.length > 0 ? verbs.join(", ") : observed ? "observe" : undefined;
+  const actions = verbs.length > 0 ? verbs.join(", ") : observed ? screenActionLabel("observe", locale) : undefined;
   const refused = facts.receipts.filter((receipt) => receipt.category === "refused").length;
-  const tags = [endTag(facts), refused > 0 ? `${refused} refused` : undefined].filter(
+  const tags = [
+    endTag(facts, locale),
+    refused > 0 ? webT("workerSteps.screen.count.refused", { count: refused }, locale) : undefined,
+  ].filter(
     (tag) => tag !== undefined,
   );
   const compose = (subjects: string | undefined) =>
@@ -285,36 +366,40 @@ export function screenCellTitle(facts: ScreenCellFacts): string | undefined {
 }
 
 /** Every receipt by outcome, zeros left out, then how long the cell took. */
-export function screenCellSummary(facts: ScreenCellFacts): string {
-  const parts = CATEGORIES.flatMap(([category, label]) => {
+export function screenCellSummary(facts: ScreenCellFacts, locale?: WebLocale): string {
+  const parts = CATEGORIES.flatMap(([category, key]) => {
     const n = facts.receipts.filter((receipt) => receipt.category === category).length;
-    return n > 0 ? [`${n} ${label}`] : [];
+    return n > 0 ? [webT(key, { count: n }, locale)] : [];
   });
-  for (const [state, label] of [
-    ["change_seen", "window change seen"],
-    ["no_change_seen", "no window change seen"],
+  for (const [state, key] of [
+    ["change_seen", "workerSteps.screen.count.changeSeen"],
+    ["no_change_seen", "workerSteps.screen.count.noChangeSeen"],
   ] as const) {
     const n = facts.receipts.filter((receipt) => receipt.observedEffect?.state === state).length;
-    if (n > 0) parts.push(`${n} ${label}`);
+    if (n > 0) parts.push(webT(key, { count: n }, locale));
   }
-  return [...parts, duration(facts.durationMs)].join(" · ");
+  return [...parts, duration(facts.durationMs, locale)].join(" · ");
 }
 
-/** Project trusted host receipts to the v1 title, outcome summary and an honest compact status. */
-export function screenRunPresentation(meta: import("@goat2/contracts-rs").ScreenRunMeta): { title: string; outcome: string | undefined; summary: string; duration: string } {
+/**
+ * Project trusted host receipts to the v1 title, outcome summary and an honest compact status. `outcome` is the host's
+ * word (screenOutcomeLabel names it); the texts are in the interface language, or in `locale` when a render passes it.
+ */
+export function screenRunPresentation(meta: import("@goat2/contracts-rs").ScreenRunMeta, locale?: WebLocale): { title: string; outcome: string | undefined; summary: string; duration: string } {
   const calls = meta.calls ?? [];
   const end: ScreenCellEnd = meta.status === "resource_exhausted" ? "limit" :
     meta.status === "completed" || meta.status === "failed" || meta.status === "stopped" || meta.status === "deadline" ? meta.status : "unknown";
-  const subjects = [...new Set(calls.flatMap((call) => call.subject ? [call.subject.label] : []))];
-  if (subjects.length === 0) subjects.push(...(meta.targets ?? []).map((target) => target.label));
+  const subjects = [...new Set(calls.flatMap((call) => call.subject ? [screenSubjectLabel(call.subject.label, locale)] : []))];
+  if (subjects.length === 0) subjects.push(...(meta.targets ?? []).map((target) => screenSubjectLabel(target.label, locale)));
   const facts: ScreenCellFacts = {
     receipts: calls.map((call, callId) => ({ callId, method: call.method, category:
       call.outcome === "confirmed" || call.outcome === "partial" || call.outcome === "unverifiable" || call.outcome === "suspected_noop" || call.outcome === "refused" || call.outcome === "unknown_outcome" ? call.outcome : "unknown_outcome" })),
     keys: new Map(calls.flatMap((call, index) => call.shortcut ? [[index, call.shortcut] as const] : [])),
     subjects, subjectCount: subjects.length, end, wallMs: meta.durationMs ?? 0, durationMs: meta.durationMs ?? 0,
   };
-  const computed = calls.length ? screenCellTitle(facts) : undefined;
-  const title = inputTitle(meta.title) ?? computed ?? meta.steps?.join(", ") ?? "Screen tool";
+  const computed = calls.length ? screenCellTitle(facts, locale) : undefined;
+  const named = inputTitle(meta.title) ?? computed ?? meta.steps?.join(", ") ?? "Screen tool";
+  const title = named === "Screen tool" ? webT("workerSteps.screen.tool", undefined, locale) : named;
   const outcome = meta.errorCode ?? (meta.status && meta.status !== "completed" && meta.status !== "running" ? meta.status :
     calls.some((c) => c.outcome === "unknown" || c.outcome === "unknown_outcome") ? "unknown" :
     calls.some((c) => c.outcome === "partial") ? "partial" :
@@ -323,6 +408,6 @@ export function screenRunPresentation(meta: import("@goat2/contracts-rs").Screen
     calls.some((c) => c.outcome === "suspected_noop") ? "suspected no-op" :
     calls.some((c) => c.outcome === "unverifiable") ? "unverifiable" :
     calls.length ? "confirmed" : meta.status === "completed" ? "unknown" : undefined);
-  const summary = calls.length > 0 || meta.status === "completed" ? screenCellSummary(facts) : "";
-  return { title, outcome, summary, duration: meta.durationMs === undefined ? "" : duration(meta.durationMs) };
+  const summary = calls.length > 0 || meta.status === "completed" ? screenCellSummary(facts, locale) : "";
+  return { title, outcome, summary, duration: meta.durationMs === undefined ? "" : duration(meta.durationMs, locale) };
 }

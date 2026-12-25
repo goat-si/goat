@@ -17,8 +17,9 @@
 //   reconnect resumes after the newest sequence seen, and the history a cursorless subscription replays alerts only for
 //   events that happened after the coordinator started. What the host feed does not cover keeps the card rules: relayed
 //   bots on other machines, deeper workers, a bot's own failed run, and every bot alert on a host without the feed.
-import { DEFAULT_HOST_NOTIFICATION_SETTINGS, REDACTED_NOTIFICATION_PREVIEW, isMutedByQuietHours } from "@goat2/client";
+import { agentAlertScopeOf, DEFAULT_HOST_NOTIFICATION_SETTINGS, isMutedByQuietHours, ownedAlertLineage } from "@goat2/client";
 import type { HostNotificationSettings } from "@goat2/contracts-rs";
+import { webT } from "../i18n/index.ts";
 import { cardsSettled } from "../host/store.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
@@ -41,6 +42,8 @@ import {
   cardSnoozedForNotification,
   notificationRoute,
   observeCard,
+  resultsNotificationBody,
+  resultsNotificationTitle,
   threadNotificationTitle,
   type BotAlerts,
   type BotAttentionKind,
@@ -51,6 +54,7 @@ import {
   type ThreadAlerts,
 } from "./cards.ts";
 import { notificationPrefs, type NotificationSoundPresets } from "./prefs.ts";
+import { alertBursts, botAlertSource, threadAlertSource, type AlertSource } from "./alertBurst.ts";
 import { playPresetNotificationSound } from "./soundPresets.ts";
 
 export type NotificationKit = Pick<
@@ -214,27 +218,6 @@ const NO_ATTENTION_EVENT: ReadonlySet<string> = new Set(["resend", "usage_limit"
 const ATTENTION_KINDS: ReadonlySet<string> = new Set<BotAttentionKind>(["question", "approval", "sign_in", "failed", "finished"]);
 const isAttentionKind = (kind: string): kind is BotAttentionKind => ATTENTION_KINDS.has(kind);
 
-export function ownedNotificationLineage(id: string, cards: Readonly<Record<string, ThreadCard>>, bots: Readonly<Record<string, BotProfile>>): boolean {
-  const pending = [id];
-  const seen = new Set<string>();
-  while (pending.length) {
-    const current = pending.pop();
-    if (current === undefined) return false;
-    if (seen.has(current)) continue;
-    seen.add(current);
-    if (seen.size > 1024 || /^thr_(slack|discord|telegram)_/.test(current)) return false;
-    const card = cards[current];
-    if (!card || card.machine || (card.launchedBy && card.launchedBy.environmentId !== null)) return false;
-    const bot = card.botId != null ? bots[card.botId] : Object.values(bots).find((b) => b.sessionThreadId === current || b.chatTabs?.some((tab) => tab.threadId === current));
-    if (bot ? (bot.trustOrigin !== undefined && bot.trustOrigin !== "local_owner") || bot.archivedAt != null : card.botId != null || card.kind === "bot") return false;
-    if (card.parent) pending.push(card.parent.threadId);
-    if (card.launchedBy) pending.push(card.launchedBy.threadId);
-    if (card.sideChatOf != null) pending.push(card.sideChatOf);
-    if (card.forkedFrom) pending.push(card.forkedFrom.threadId);
-  }
-  return true;
-}
-
 /**
  * #5671: a card the coordinator sees for the first time is a thread it watched being born when this host made it after
  * the coordinator's first live look (one clock on the desktop; a remote host's clock behind ours only keeps the old
@@ -249,18 +232,22 @@ function bornWhileWatching(card: ThreadCard, liveSince: number | null): boolean 
   return !Number.isFinite(completed) || completed >= created;
 }
 
+const alertSourceOf = ({ key, card, route }: State): AlertSource =>
+  route.kind === "bot" ? botAlertSource(route.botId, route.botName, card.machine?.nodeId) : threadAlertSource(key, card.title);
+
 export function startThreadNotifications(deps: NotificationDeps): () => void {
   const { kit, source, env } = deps;
   const startedAt = env.now();
   // v1 trackNotification (:124-133): one system notification per tag; all close when the window gains focus.
   const pending = new Map<string, NotificationHandle>();
-  const track = (tag: string, handle: NotificationHandle) => {
+  /** Before a banner takes its tag: the desktop closes banners by an id made from the tag, so closing the old one after
+   * the new one is up would close the new one. */
+  const closeReplaced = (tag: string) => {
     const replaced = pending.get(tag);
-    if (replaced) {
-      replaced.close();
-      dropAsk(replaced);
-    }
-    pending.set(tag, handle);
+    if (!replaced) return;
+    pending.delete(tag);
+    replaced.close();
+    dropAsk(replaced);
   };
   const clearPending = () => {
     for (const handle of pending.values()) {
@@ -297,11 +284,14 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       if (!oldest.done) dropAsk(oldest.value);
     }
   };
-  const closeAsks = (threadId: string) => {
+  /** Closes the thread's request banners, all but `keep`. */
+  const closeAsks = (threadId: string, keep?: NotificationHandle) => {
     const set = askBanners.get(threadId);
     if (!set) return;
-    askBanners.delete(threadId);
+    if (keep && set.has(keep)) askBanners.set(threadId, new Set([keep]));
+    else askBanners.delete(threadId);
     for (const handle of set) {
+      if (handle === keep) continue;
       const tag = askOwner.get(handle)?.tag;
       askOwner.delete(handle);
       handle.close();
@@ -365,6 +355,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     }
   };
   const show = (title: string, options: Parameters<NotificationEnv["show"]>[1], threadId: string, tracked: boolean) => {
+    if (tracked) closeReplaced(options.tag);
     const handle = env.show(title, { ...options, threadId }, () => {
       handle?.close();
       pending.delete(options.tag);
@@ -373,7 +364,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       deps.open(threadId);
     });
     if (handle && tracked) {
-      track(options.tag, handle);
+      pending.set(options.tag, handle);
       tagThread.set(options.tag, threadId);
     }
     return handle;
@@ -384,9 +375,9 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   const lastRunDurationMs = new Map<string, number>();
   const readHostNotifications = () => deps.hostNotifications?.() ?? DEFAULT_HOST_NOTIFICATION_SETTINGS;
   const scopeAllows = (id: string) => {
-    if (readHostNotifications().agentScope !== "owned_agents_only") return true;
+    if (agentAlertScopeOf(readHostNotifications()) === "all") return true;
     const { cards, bots } = source.getSnapshot().state;
-    return ownedNotificationLineage(id, cards, bots);
+    return ownedAlertLineage(id, cards, bots);
   };
   const quietMuted = (kind: "needs_you" | "bot_reply" | "turn_completed" | "turn_failed") =>
     isMutedByQuietHours(readHostNotifications(), kind, new Date(env.now()));
@@ -416,10 +407,11 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   const botBannerOk = () => !viewingInbox() && env.permission() === "granted";
 
   const readSoundPresets = deps.soundPresets ?? (() => notificationPrefs.soundPresets());
-  const playSound = (kind: "input" | "completion") => {
+  /** False when the person turned this sound off. */
+  const playSound = (kind: "input" | "completion"): boolean => {
     const presets = readSoundPresets();
     const preset = kind === "completion" ? presets.completed : presets.needsInput;
-    if (preset === "none") return;
+    if (preset === "none") return false;
     const shouldPlay = () => {
       if (stopped || !kit.hasNotificationSound(kit.mode())) return false;
       const current = readSoundPresets();
@@ -429,6 +421,16 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       preferFallbackForDefault: true,
       deduplicate: true,
     });
+    return true;
+  };
+
+  // A source the person muted (alertBurst.ts): results stay silent. A request that waits for the person keeps a silent
+  // banner, one per waiting thread, and keeps its sound when no banner came up (window in front, Inbox open, banners off,
+  // refused), so none is lost.
+  const muted = (from: AlertSource) => alertBursts.isMuted(from.key, env.now());
+  /** Counts what the person really got: a sound, a banner or both. */
+  const delivered = (from: AlertSource, got: boolean) => {
+    if (got && !muted(from)) alertBursts.record(from, env.now());
   };
 
   // v1 present (:396-504), GOAT 2 rules above.
@@ -444,18 +446,20 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
           ? "turn_failed"
           : "turn_completed";
     if (quietMuted(quietKind)) return;
+    const from = alertSourceOf(state);
+    const quiet = muted(from);
+    if (quiet && quietKind !== "needs_you") return;
     const mode: V1NotificationMode = kit.mode();
-    if (kit.hasNotificationSound(mode) && !(kind === "completion" && viewingInbox())) {
-      playSound(kind);
-    }
-    if (threadBannerOk(kind)) threadBanner(state, kind);
+    const seen = threadBannerOk(kind) && threadBanner(state, kind) !== null;
+    const heard = kit.hasNotificationSound(mode) && !(kind === "completion" && viewingInbox()) && !(quiet && seen) && playSound(kind);
+    delivered(from, heard || seen);
   };
-  const threadBanner = (state: State, kind: "input" | "completion") => {
+  const threadBanner = (state: State, kind: "input" | "completion"): NotificationHandle | null => {
     const { card, status } = state;
     const hidePreviews = readHostNotifications().hidePreviews === true;
     // A usage limit shown as the newest request is not the ask this alert is about: its text is left out.
     const summary = (status === "approval" || status === "input") && card.needsYou?.kind !== "usage_limit" ? card.needsYou?.summary : undefined;
-    const body = hidePreviews ? REDACTED_NOTIFICATION_PREVIEW : summary ? summary + " · " + card.title : card.title;
+    const body = hidePreviews ? webT("appError.hiddenPreview") : summary ? summary + " · " + card.title : card.title;
     const tag = kit.tag(state.key);
     const handle = show(
       threadNotificationTitle(kind, status),
@@ -470,6 +474,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       true,
     );
     if (kind === "input" && asking(state)) rememberAsk(state.key, tag, handle);
+    return handle;
   };
 
   // v1 createGoatBotAttentionPresenter (GoatBotAttentionNotifier.tsx:23-58): silent OS banner under botAlerts,
@@ -482,16 +487,22 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (event === null || !allowsBotAlert(deps.botAlerts(), event) || viewing(state.key)) return;
     const quietKind = kind === "input" && asking(state) ? "needs_you" : "bot_reply";
     if (quietMuted(quietKind)) return;
+    const from = alertSourceOf(state);
+    const quiet = muted(from);
+    if (quiet && quietKind !== "needs_you") return;
     // v1 let the OS play its default sound on bot banners; GOAT plays its own sound under the person's sound mode instead,
     // and the banner stays silent (OS-SOUND, docs/design/os-side-effects.md).
-    if (kit.hasNotificationSound(kit.mode()) && !(kind === "completion" && viewingInbox())) playSound(kind);
-    if (botBannerOk()) botBanner(state, kind);
+    const banner = botBannerOk() ? botBanner(state, kind) : null;
+    // Each request has its own tag, so a muted thread's earlier banner makes way once the new one is up: one per thread.
+    if (quiet && banner) closeAsks(state.key, banner);
+    const heard = kit.hasNotificationSound(kit.mode()) && !(kind === "completion" && viewingInbox()) && !(quiet && banner) && playSound(kind);
+    delivered(from, heard || banner !== null);
   };
-  const botBanner = (state: State, kind: "input" | "completion") => {
+  const botBanner = (state: State, kind: "input" | "completion"): NotificationHandle | null => {
     const { card, status, route } = state;
-    if (route.kind !== "bot") return;
+    if (route.kind !== "bot") return null;
     const event = botAttentionKind(route, card, kind, status);
-    if (event === null) return;
+    if (event === null) return null;
     const identity = kind === "completion" ? String(state.completedAt) : (state.attention ?? "");
     const tag = kit.tag("goat2:" + state.key + ":" + event + ":" + identity);
     // silent: the OS sound would bypass the person's sound setting (OS-SOUND); presentBot plays GOAT's own sound.
@@ -503,6 +514,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       true,
     );
     if (kind === "input" && asking(state)) rememberAsk(state.key, tag, handle);
+    return handle;
   };
 
   // Results (finished, failed, usage limit; a bot's finished or failed) the first pass after an outage finds are held
@@ -516,7 +528,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   // Would this result be shown on its own right now (alert settings, the thread on screen)? Mirrors present*.
   const resultAllowed = ({ state, kind }: { readonly state: State; readonly kind: "input" | "completion" }) => {
     if (!scopeAllows(state.key)) return false;
-    if (viewing(state.key)) return false;
+    if (viewing(state.key) || muted(alertSourceOf(state))) return false;
     if (state.route.kind === "bot") {
       if (quietMuted("bot_reply")) return false;
       const event = botAttentionKind(state.route, state.card, kind, state.status);
@@ -530,37 +542,39 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const allowed = held.filter(resultAllowed);
     // Sound: one completion sound for the results allowed (thread or bot), as one result would play (review P1 on fa50473:
     // sound and banners are decided separately). Suppressed while triaging Inbox.
-    if (allowed.length > 0 && !viewingInbox() && kit.hasNotificationSound(kit.mode())) {
-      playSound("completion");
-    }
+    const heard = allowed.length > 0 && !viewingInbox() && kit.hasNotificationSound(kit.mode()) && playSound("completion");
     // Banners: each result by its own rule (thread: banners on, window not in front; bot: permission); the summary
     // counts, names and opens only those.
     const threadOk = threadBannerOk();
     const botOk = botBannerOk();
     const banners = allowed.filter(({ state }) => (state.route.kind === "bot" ? botOk : threadOk));
+    // One alert for each source in it, however many of its results it holds.
+    const countOnce = (items: typeof allowed) => {
+      for (const from of new Map(items.map(({ state }) => { const own = alertSourceOf(state); return [own.key, own]; })).values()) delivered(from, true);
+    };
+    if (heard) countOnce(allowed);
     const first = banners[0];
     if (first === undefined) return;
     if (banners.length === 1) {
-      (first.state.route.kind === "bot" ? botBanner : threadBanner)(first.state, first.kind);
+      const banner = (first.state.route.kind === "bot" ? botBanner : threadBanner)(first.state, first.kind);
+      if (!heard && banner) countOnce(banners);
       return;
     }
-    // Each kind counted on its own (review P2 on ef7fe8a): "3 threads finished, 1 failed", "2 threads hit a usage limit".
     const count = (match: (item: { readonly state: State; readonly kind: "input" | "completion" }) => boolean) => banners.filter(match).length;
-    const parts = [
-      { n: count(({ kind }) => kind === "completion"), verb: "finished" },
-      { n: count(({ state, kind }) => kind !== "completion" && state.status === "failed"), verb: "failed" },
-      { n: count(({ state, kind }) => kind !== "completion" && state.status === "limited"), verb: "hit a usage limit" },
-    ].filter((part) => part.n > 0);
-    const summaryTitle = parts.map((part, i) => (i === 0 ? part.n + (part.n === 1 ? " thread " : " threads ") : part.n + " ") + part.verb).join(", ");
+    const summaryTitle = resultsNotificationTitle(
+      count(({ kind }) => kind === "completion"),
+      count(({ state, kind }) => kind !== "completion" && state.status === "failed"),
+      count(({ state, kind }) => kind !== "completion" && state.status === "limited"),
+    );
     const titles = banners.map(({ state }) => state.card.title);
-    const shown = titles.slice(0, 3).join(", ");
     const hidePreviews = readHostNotifications().hidePreviews === true;
-    show(
+    const summary = show(
       summaryTitle,
-      { body: hidePreviews ? REDACTED_NOTIFICATION_PREVIEW : titles.length > 3 ? shown + " and " + (titles.length - 3) + " more" : shown, tag: "goat2:results:" + env.now(), silent: true },
+      { body: hidePreviews ? webT("appError.hiddenPreview") : resultsNotificationBody(titles), tag: "goat2:results:" + env.now(), silent: true },
       first.state.key,
       true,
     );
+    if (!heard && summary) countOnce(banners);
   };
 
   /** Whether the host's attention feed alerts this card change itself (see the header), so the card rules stay quiet. */
@@ -594,11 +608,11 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const mode = deps.botAlerts();
     const now = env.now();
     const cards = source.getSnapshot().state.cards;
-    const asks: Array<{ readonly event: AttentionBatch["events"][number]; readonly kind: BotAttentionKind }> = [];
+    const asks: Array<{ readonly event: AttentionBatch["events"][number]; readonly kind: BotAttentionKind; readonly quiet: boolean }> = [];
     const results: Array<{ readonly event: AttentionBatch["events"][number]; readonly kind: BotAttentionKind }> = [];
     for (const event of batch.events) {
       if (!scopeAllows(event.threadId)) continue;
-      if (readHostNotifications().agentScope === "owned_agents_only") {
+      if (agentAlertScopeOf(readHostNotifications()) === "owned_only") {
         const bot = source.getSnapshot().state.bots[event.botId];
         if (!bot || (bot.trustOrigin !== undefined && bot.trustOrigin !== "local_owner") || bot.archivedAt != null) continue;
       }
@@ -617,7 +631,9 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       if (card && (card.archivedAt !== null || (result && cardSnoozed(card, now)))) continue;
       if (!isAttentionKind(event.kind) || !allowsBotAlert(mode, event.kind) || viewing(event.threadId)) continue;
       if (quietMuted(result ? "bot_reply" : "needs_you")) continue;
-      (result ? results : asks).push({ event, kind: event.kind });
+      const quiet = muted(botAlertSource(event.botId, event.botName));
+      if (!result) asks.push({ event, kind: event.kind, quiet });
+      else if (!quiet) results.push({ event, kind: event.kind });
     }
     // Events the host lost: what the card rules left to them is shown from the cards, once the pages after the gap have
     // all arrived (an ask whose event is on a later page is covered by it).
@@ -626,42 +642,49 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       gapPending = false;
       flushDeferred();
     }
-    if (asks.length > 0 && kit.hasNotificationSound(kit.mode())) playSound("input");
-    if (results.length > 0 && !viewingInbox() && kit.hasNotificationSound(kit.mode())) playSound("completion");
-    if (!botBannerOk()) return;
-    for (const { event, kind } of asks) {
+    const sound = kit.hasNotificationSound(kit.mode());
+    const bannerOk = botBannerOk();
+    const bannered = new Set<string>();
+    let askSound = false;
+    for (const { event, kind, quiet } of asks) {
       const tag = kit.tag("goat2:attention:" + event.eventId);
-      rememberAsk(
-        event.threadId,
-        tag,
-        show(botAttentionTitle(event.botName, kind), { tag, silent: true, requireInteraction: env.windows(), ask: true }, event.threadId, true),
-      );
+      const banner = bannerOk ? show(botAttentionTitle(event.botName, kind), { tag, silent: true, requireInteraction: env.windows(), ask: true }, event.threadId, true) : null;
+      rememberAsk(event.threadId, tag, banner);
+      if (quiet && banner) closeAsks(event.threadId, banner);
+      if (!quiet || !banner) askSound = true;
+      if (!banner) continue;
+      bannered.add(event.botId);
+      delivered(botAlertSource(event.botId, event.botName), true);
     }
+    // The one sound of a batch is one alert for each bot in it that got no banner.
+    const countHeard = (events: typeof results) => {
+      for (const [botId, botName] of new Map(events.map(({ event }) => [event.botId, event.botName]))) if (!bannered.has(botId)) delivered(botAlertSource(botId, botName), true);
+    };
+    if (sound && askSound && playSound("input")) countHeard(asks);
+    bannered.clear();
+    const resultHeard = sound && results.length > 0 && !viewingInbox() && playSound("completion");
+    if (resultHeard) countHeard(results);
     const first = results[0];
-    if (first === undefined) return;
+    if (first === undefined || !bannerOk) return;
     if (results.length === 1) {
-      show(
+      const banner = show(
         botAttentionTitle(first.event.botName, first.kind),
         { tag: kit.tag("goat2:attention:" + first.event.eventId), silent: true, requireInteraction: env.windows() },
         first.event.threadId,
         true,
       );
+      if (!resultHeard && banner) countHeard(results);
       return;
     }
     const finished = results.filter((r) => r.kind === "finished").length;
     const failed = results.length - finished;
-    const parts = [
-      { n: finished, verb: "finished" },
-      { n: failed, verb: "failed" },
-    ].filter((part) => part.n > 0);
-    const title = parts.map((part, i) => (i === 0 ? part.n + (part.n === 1 ? " thread " : " threads ") : part.n + " ") + part.verb).join(", ");
+    const title = resultsNotificationTitle(finished, failed, 0);
     const titles = results.map((r) => cards[r.event.threadId]?.title ?? r.event.botName);
-    const shown = titles.slice(0, 3).join(", ");
     const hidePreviews = readHostNotifications().hidePreviews === true;
-    show(
+    const summary = show(
       title,
       {
-        body: hidePreviews ? REDACTED_NOTIFICATION_PREVIEW : titles.length > 3 ? shown + " and " + (titles.length - 3) + " more" : shown,
+        body: hidePreviews ? webT("appError.hiddenPreview") : resultsNotificationBody(titles),
         tag: kit.tag("goat2:attention:results:" + env.now()),
         silent: true,
         requireInteraction: env.windows(),
@@ -669,6 +692,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       first.event.threadId,
       true,
     );
+    if (!resultHeard && summary) countHeard(results);
   };
 
   // One v1 gate per thread (review P1/P2 on 99350ad): v1's gate forgets threads only through retain(keys), which walks
@@ -827,7 +851,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
         const memory = announced.has(key) ? new Map([[key, announced.get(key)]]) : new Map<string, unknown>();
         const step = kit.nextBackgroundAnnouncement(memory, [announcerSnapshot(state, open, now)], null);
         announced.set(key, step.memory.get(key));
-        if (step.announcement !== null) spoken.push(step.announcement);
+        if (step.announcement !== null && (asking(state) || !muted(alertSourceOf(state)))) spoken.push(step.announcement);
       }
       return state;
     };

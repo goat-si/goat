@@ -448,6 +448,25 @@ export abstract class SurfacePointer extends SurfaceInput {
     this.setHoveredLink(link && this.activatableLink(link));
   }
 
+  /** Where the link last reported to onLinkHover is drawn, in the window. */
+  linkHoverRect(): { left: number; top: number; right: number; bottom: number } | null {
+    const range = this.linkHoverCandidate?.range;
+    if (!range) return null;
+    const { start, end } = range;
+    const bounds = this.canvas.getBoundingClientRect();
+    const { width, height } = this.metrics;
+    const left = bounds.left + CONTENT_PADDING;
+    const top = bounds.top + this.originY;
+    // A wrapped link covers whole rows.
+    const wrapped = start.y !== end.y;
+    return {
+      left: left + (wrapped ? 0 : start.x) * width,
+      top: top + start.y * height,
+      right: left + (wrapped ? this.cols : end.x + 1) * width,
+      bottom: top + (end.y + 1) * height,
+    };
+  }
+
   private updateLinkHover(link: TerminalLinkWithRange | null): void {
     if (!this.options.onLinkHover) return;
     if (

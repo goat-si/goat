@@ -6,10 +6,11 @@
 //! The `artifacts/1` capability and `artifact.*` tools follow the open store.
 
 use std::collections::HashSet;
-use std::path::Path;
 
-use goat2_contracts::ThreadId;
-use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreConfig};
+use goat2_contracts::{ModelSelection, ThreadId};
+use goat2_host_ports::artifact_host;
+pub(crate) use goat2_host_ports::artifact_host::{open_store, render_error};
+use goat2_host_store::artifacts::ArtifactStore;
 
 use crate::core::Host;
 
@@ -27,30 +28,6 @@ pub fn enabled_from_env() -> bool {
     })
 }
 
-/// Opens the store when the switch is on. A store that cannot open (another process owns it, a
-/// newer schema, an I/O error) leaves the host running without it.
-pub(crate) fn open_store(enabled: bool, data_dir: &Path, host_id: &str) -> Option<ArtifactStore> {
-    if !enabled {
-        return None;
-    }
-    match ArtifactStore::open(ArtifactStoreConfig::new(data_dir, host_id)) {
-        Ok((store, report)) => {
-            if report != Default::default() {
-                tracing::info!(?report, "artifact store recovered at open");
-            }
-            Some(store)
-        }
-        Err(error) => {
-            tracing::warn!(
-                code = error.code.as_str(),
-                detail = error.detail,
-                "artifact store is not available"
-            );
-            None
-        }
-    }
-}
-
 /// Artifact changes a slow `subscribe_artifacts` client may fall behind by before it skips ahead
 /// (it can re-list; the frames are metadata hints).
 pub(crate) const UPDATES_CAPACITY: usize = 256;
@@ -60,27 +37,52 @@ pub(crate) const UPDATES_CAPACITY: usize = 256;
 /// while nothing was written.
 pub const MAINTENANCE_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Starts the periodic maintenance pass when the store is open. Called from [Host::start].
+/// How often the whole store is checked again after the pass that follows a start.
+const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Starts the integrity sweep and the periodic maintenance pass when the store is open. Called
+/// from [Host::start].
 pub(crate) fn start_maintenance(host: &Host) {
     if host.artifact_store().is_none() {
         return;
     }
+    let inner = &host.inner;
+    if let Some(render) = inner.files.artifact_render() {
+        let data = &inner.opts.data_dir;
+        let weak = host.downgrade();
+        let may_send = move |holder: &ThreadId, model: &ModelSelection| {
+            (weak.upgrade()).is_some_and(|host| host.may_send_artifact_to(holder, model))
+        };
+        let may_send = Box::new(may_send);
+        artifact_host::install_ai(render, data, &inner.providers, &inner.settings, may_send);
+    }
     let weak = std::sync::Arc::downgrade(&host.inner);
+    let store = move || weak.upgrade()?.files.artifacts().clone();
     let task = tokio::spawn(async move {
         loop {
-            tokio::time::sleep(MAINTENANCE_EVERY).await;
-            let Some(inner) = weak.upgrade() else { return };
-            let Some(store) = inner.files.artifacts().clone() else {
-                return;
-            };
-            drop(inner);
-            let _ = tokio::task::spawn_blocking(move || store.maintain()).await;
+            let Some(swept) = store() else { return };
+            // Its own small steps with pauses, so writers never wait for a whole pass.
+            let _ = tokio::task::spawn_blocking(move || swept.sweep_in_background()).await;
+            let next = tokio::time::Instant::now() + SWEEP_EVERY;
+            while tokio::time::Instant::now() < next {
+                tokio::time::sleep(MAINTENANCE_EVERY).await;
+                let Some(store) = store() else { return };
+                let _ = tokio::task::spawn_blocking(move || store.maintain()).await;
+            }
         }
     });
     host.track(&task);
 }
 
 impl Host {
+    /// Whether an artifact's page may send what the artifact holds to `model`: what its chat holds, or
+    /// the mark kept for a chat that is gone or for an artifact without one. No mark means it held none.
+    pub(crate) fn may_send_artifact_to(&self, holder: &ThreadId, model: &ModelSelection) -> bool {
+        let gone = self.inner.store.card(holder).is_none();
+        (gone && self.left_workspace_data(holder).is_none())
+            || self.may_send_thread_to(holder, model)
+    }
+
     /// `artifact_render_open` (GOAT Artifacts P1-C) from one UI connection: a frame URL for one
     /// version and, when a bridge was asked for, a handle bound to that connection. A caller
     /// without a connection (an agent, a peer) gets `not_allowed`: a bridge handle belongs to a
@@ -170,11 +172,16 @@ impl Host {
     }
 
     /// Tells `subscribe_artifacts` clients about a committed artifact change (none listening is fine).
+    /// A deleted artifact's links and AI consent end first.
     pub(crate) fn publish_artifact_update(
         &self,
         artifact: goat2_contracts::ArtifactRecord,
         deleted: bool,
     ) {
+        if deleted {
+            let (files, id) = (&self.inner.files, &artifact.artifact_id);
+            artifact_host::forget(files.artifact_shares(), files.artifact_render(), id);
+        }
         let _ = self
             .inner
             .files
@@ -230,7 +237,18 @@ impl Host {
         let mut detached = 0;
         for thread_id in linked {
             if self.inner.store.card(&thread_id).is_none() && !recoverable.contains(&thread_id) {
-                detached += store.detach_thread(&thread_id).unwrap_or(0);
+                // Without its chat an artifact is known by its own id only. Not saved, it stays linked.
+                let marked = self.left_workspace_data(&thread_id).is_none_or(|left| {
+                    store.artifacts_of(&thread_id).is_ok_and(|ids| {
+                        ids.iter().all(|id| {
+                            let id = ThreadId::new(id.as_str());
+                            self.leave_workspace_data(&id, Ok(left.clone())).is_ok()
+                        })
+                    })
+                });
+                if marked {
+                    detached += store.detach_thread(&thread_id).unwrap_or(0);
+                }
             }
         }
         detached
@@ -243,41 +261,5 @@ impl Host {
         }
         let host = self.clone();
         let _ = tokio::task::spawn_blocking(move || host.detach_gone_artifact_threads()).await;
-    }
-}
-
-/// A render refusal as a command error (value-free).
-pub(crate) fn render_error(
-    error: goat2_host_assets::artifact_render::RenderError,
-) -> goat2_contracts::CommandError {
-    use goat2_host_assets::artifact_render::RenderError;
-    let (code, reason, message) = match error {
-        RenderError::InvalidShell => (
-            crate::api::ErrorCode::InvalidRequest,
-            "invalid_shell",
-            "This window's origin may not show artifacts",
-        ),
-        RenderError::NotRenderable => (
-            crate::api::ErrorCode::FailedPrecondition,
-            "not_renderable",
-            "Only HTML artifacts open in a frame",
-        ),
-        RenderError::NotFound => (
-            crate::api::ErrorCode::NotFound,
-            "artifact_not_found",
-            "This artifact or version is no longer available",
-        ),
-        RenderError::Store(_) => (
-            crate::api::ErrorCode::Internal,
-            "internal",
-            "The artifact could not be opened",
-        ),
-    };
-    goat2_contracts::CommandError {
-        code,
-        reason: reason.into(),
-        message: message.into(),
-        retryable: false,
-        details: None,
     }
 }

@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">Zurücksetzungen</string>
     <string name="b23_mem_kind_revert">Zurücksetzung</string>
     <string name="b23_mem_kind_edit">Bearbeitung</string>
-    <string name="b23_mem_retention_never">Nie</string>
+    <string name="b23_mem_retention_never">Nie löschen</string>
     <string name="b23_mem_retention_30">30 Tage</string>
     <string name="b23_mem_retention_90">90 Tage</string>
     <string name="b23_mem_group_core">Kern</string>
@@ -232,13 +232,12 @@
     <string name="b23_conn_scope_header">CONNECTOR-BEREICH DES BOTS</string>
     <string name="b23_conn_pending_header">AUSSTEHENDE FREIGABEN DES INHABERS</string>
     <string name="b23_conn_installed_header">INSTALLIERTE CONNECTORS (%1$s)</string>
-    <string name="b23_conn_none_installed">Auf diesem Computer sind noch keine Connectors installiert. Füge offizielle MCP- oder Google-Workspace-Connectors in GOAT Desktop hinzu.</string>
+    <string name="b23_conn_none_installed">Auf diesem Computer sind noch keine Connectors installiert. Füge offizielle MCP-Connectors in GOAT Desktop hinzu.</string>
     <string name="b23_conn_builtin_header">INTEGRIERTE INTEGRATIONEN</string>
     <string name="b23_conn_manual_oauth">OAuth-Callback manuell nachholen</string>
     <string name="b23_conn_oauth_state">OAuth-State</string>
     <string name="b23_conn_auth_code">Autorisierungscode</string>
     <string name="b23_conn_complete_sign_in">Anmeldung abschließen</string>
-    <string name="b23_conn_cta_source_control">Versionsverwaltung öffnen</string>
     <string name="b23_conn_cta_channels">Kanäle öffnen</string>
     <string name="b23_conn_built_in">Integriert</string>
     <string name="b23_conn_not_connected">Nicht verbunden</string>
@@ -346,7 +345,6 @@
     <string name="b23_mach_secondary">Sekundäres Gerät</string>
     <string name="b23_mach_always_on">Dauerhaft eingeschaltetes Hauptgerät, das deine Flotte, die mobile Synchronisierung und deine Bots koordiniert.</string>
     <string name="b23_mach_update_goat_machine">Aktualisiere GOAT auf diesem Gerät.</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · Demnächst verfügbar. Verbinde dich vorerst mit Tailscale.</string>
     <string name="b23_mach_connect_to_manage">Verbinde diese Umgebung, um sie zu verwalten.</string>
     <string name="b23_mach_no_manage_permission">Diese Verbindung darf die Umgebung nicht verwalten.</string>
     <string name="b23_mach_keep_recent">Neueste Worktrees behalten</string>
@@ -498,8 +496,6 @@
     <string name="b23_acct_waitlist">Early-Access-Warteliste</string>
     <string name="b23_acct_relay_active">Verwaltetes E2EE-Relay aktiv</string>
     <string name="b23_acct_local_direct">Lokal und direkt über Tailscale</string>
-    <string name="b23_acct_billing_paid">Abo, Zahlungsmethoden und Rechnungen verwaltest du in den GOAT-Cloud-Einstellungen auf Desktop oder Web.</string>
-    <string name="b23_acct_billing_free">Die Nutzung lokaler und gekoppelter Geräte ist kostenlos. Tarif-Upgrades und Abrechnung verwaltest du in GOAT Desktop oder im Web.</string>
     <string name="b23_acct_billing_waitlist">Der Zugang zum Cloud-Relay steht auf der Warteliste. Lokales Koppeln und Koppeln über Tailscale sind weiterhin sofort möglich.</string>
     <string name="b23_acct_runs_paired">%1$s aktive Agentenläufe auf dem gekoppelten Gerät</string>
     <string name="b23_acct_relay_hold">Das Cloud-Relay ist wegen der Löschsperre pausiert, bis du dich erneut anmeldest.</string>
@@ -1012,7 +1008,7 @@
     <string name="b23_set_fleet_value">%1$s · %2$s in der Flotte</string>
     <string name="b23_set_unknown_device">Unbekanntes Gerät</string>
     <string name="b23_set_memory_on_device">Speicher · %1$s</string>
-    <string name="b23_set_goat_connect_unavailable">GOAT Connect · Nicht verfügbar</string>
+    <string name="b23_set_goat_connect_unavailable">Fernverbindung nicht verfügbar</string>
     <string name="b23_set_connect_tailscale_for_now">Verbinde dich vorerst über Tailscale.</string>
     <string name="b23_set_no_results">Keine Ergebnisse</string>
     <string name="b23_set_no_settings_match">Keine Einstellung passt zu „%1$s“.</string>

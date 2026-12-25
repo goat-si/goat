@@ -10,7 +10,7 @@ struct ComposerEffortStageView: View {
 
     private var title: String {
         if let previewIndex, state.displayedSliderSteps.indices.contains(previewIndex) {
-            return state.displayedSliderSteps[previewIndex].label
+            return ComposerPickerL10n.hostLabel(state.displayedSliderSteps[previewIndex].label)
         }
         return state.effortTitle
     }
@@ -39,6 +39,16 @@ struct ComposerEffortStageView: View {
         }
     }
 
+    /// The running account, when the provider has more than one.
+    private var namedAccount: ComposerProviderAccount? {
+        state.selectedAccount.flatMap { state.namesAccount($0) ? $0 : nil }
+    }
+
+    private var changeModelLabel: String {
+        let label = ComposerPickerL10n.changeModel(state.selectedModel?.displayName ?? state.config.modelLabel)
+        return namedAccount.map { "\(label), \($0.fullLabel)" } ?? label
+    }
+
     private var header: some View {
         HStack(alignment: .top, spacing: 0) {
             speedCorner
@@ -49,7 +59,7 @@ struct ComposerEffortStageView: View {
                         .foregroundStyle(palette.foreground.color)
                         .accessibilityAddTraits(.isHeader)
                     if state.showsDefaultTag(previewIndex: previewIndex) {
-                        Text("Default")
+                        Text(ComposerPickerL10n.defaultTag())
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .padding(.horizontal, 6)
@@ -60,7 +70,14 @@ struct ComposerEffortStageView: View {
                 .frame(minHeight: 28)
                 Button(action: onExpand) {
                     HStack(spacing: 6) {
-                        ComposerProviderMark(providerLabel: state.selectedModel?.providerLabel, size: 15)
+                        ComposerProviderMark(account: state.selectedAccount, size: 15)
+                        if let namedAccount {
+                            Text(namedAccount.name)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(palette.foreground.color)
+                                .lineLimit(1)
+                            Text("·").font(.system(size: 14)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
+                        }
                         Text(state.selectedModel?.displayName ?? state.config.modelLabel)
                             .font(.system(size: 14))
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -75,7 +92,7 @@ struct ComposerEffortStageView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Change model, current \(state.selectedModel?.displayName ?? state.config.modelLabel)")
+                .accessibilityLabel(changeModelLabel)
             }
             .frame(maxWidth: .infinity)
             optionsCorner
@@ -94,7 +111,7 @@ struct ComposerEffortStageView: View {
                             .frame(width: 36, height: 36)
                     )
                     .contentShape(Rectangle())
-                    .accessibilityLabel("Speed, \(state.speedLevel.rawValue.capitalized)")
+                    .accessibilityLabel(ComposerPickerL10n.speed(ComposerPickerL10n.hostLabel(state.speedLevel.rawValue.capitalized)))
             }
         } else {
             // Keeps the title centred when the model has no speed choices (PHIL-04).
@@ -119,7 +136,7 @@ struct ComposerEffortStageView: View {
                         }
                     }
                     .contentShape(Rectangle())
-                    .accessibilityLabel("Options")
+                    .accessibilityLabel(ComposerPickerL10n.options())
             }
         } else {
             Color.clear.frame(width: ComposerPickerLayout.cornerSlot, height: ComposerPickerLayout.cornerSlot)

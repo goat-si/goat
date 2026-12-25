@@ -380,14 +380,14 @@ pub fn get_health(port: u16) -> Option<serde_json::Value> {
 /// One keep-alive HTTP/1.1 connection to 127.0.0.1 with one overall deadline: requests sent on
 /// it reach the same peer, so a check and the request it authorizes cannot be split across two
 /// servers. Responses must carry Content-Length (axum's do).
-struct LocalConn {
+pub(crate) struct LocalConn {
     stream: std::net::TcpStream,
     deadline: std::time::Instant,
     buf: Vec<u8>,
 }
 
 impl LocalConn {
-    fn open(port: u16, budget: std::time::Duration) -> Option<Self> {
+    pub(crate) fn open(port: u16, budget: std::time::Duration) -> Option<Self> {
         let deadline = std::time::Instant::now() + budget;
         let left = deadline.checked_duration_since(std::time::Instant::now())?;
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -407,16 +407,27 @@ impl LocalConn {
 
     /// Sends one request and reads its whole response; None when the peer closes or the deadline
     /// passes (the caller fails closed).
-    fn request(
+    pub(crate) fn request(
         &mut self,
         method: &str,
         path: &str,
         token: Option<&str>,
     ) -> Option<(u16, serde_json::Value)> {
+        self.request_with(method, path, token, "")
+    }
+
+    /// [Self::request] with more header lines, each ended by CR LF.
+    pub(crate) fn request_with(
+        &mut self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        headers: &str,
+    ) -> Option<(u16, serde_json::Value)> {
         use std::io::{Read, Write};
         let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}{headers}Content-Length: 0\r\nConnection: keep-alive\r\n\r\n"
         );
         self.stream.set_write_timeout(Some(self.left()?)).ok()?;
         self.stream.write_all(request.as_bytes()).ok()?;
@@ -595,11 +606,11 @@ pub fn record_gone(record: &HostJson) -> bool {
 /// A handle to a process, held before the stop is sent, so its exit can be waited on (Windows has
 /// no pid probe that survives reuse).
 #[cfg(windows)]
-struct ProcessHandle(windows_sys::Win32::Foundation::HANDLE);
+pub(crate) struct ProcessHandle(windows_sys::Win32::Foundation::HANDLE);
 
 #[cfg(windows)]
 impl ProcessHandle {
-    fn open(pid: u32) -> Option<Self> {
+    pub(crate) fn open(pid: u32) -> Option<Self> {
         use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
         // SAFETY: OpenProcess with a pid; a null handle means it could not be opened.
         let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
@@ -607,7 +618,7 @@ impl ProcessHandle {
     }
 
     /// True once the process has exited within `timeout`.
-    fn wait(&self, timeout: std::time::Duration) -> bool {
+    pub(crate) fn wait(&self, timeout: std::time::Duration) -> bool {
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         use windows_sys::Win32::System::Threading::WaitForSingleObject;
         let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);

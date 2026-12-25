@@ -38,6 +38,7 @@ pub(super) async fn execute_settings_get(data_dir: &Path, key: Option<&str>) -> 
             );
         }
     };
+    settings_val["storageCleanup"] = settings.storage_cleanup.shown();
     crate::control::redact_value(&mut settings_val, &secrets);
 
     if let Some(k) = key {
@@ -220,6 +221,7 @@ pub(super) fn update_settings_frame(
         sidebar_auto_settle_keep_pull_requests: None,
         keep_awake_while_agents_work: None,
         keep_awake_display: None,
+        artifact_storage_limit_gib: None,
         hub_standby_replication: None,
         hub_standby_machines: None,
         lan_connections: None,
@@ -228,6 +230,7 @@ pub(super) fn update_settings_frame(
         pen_impl: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
+        automatic_update_window: None,
         computer_use_enabled,
         cua_strict_input_guards: None,
         enable_computer_screen_capture: None,

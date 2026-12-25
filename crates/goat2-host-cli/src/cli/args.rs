@@ -18,32 +18,40 @@ use super::service_cmd::{ServicePlatform, validate_label};
 mod access;
 mod accounts;
 mod board;
+mod cloud;
 mod connect;
 mod domains;
 mod history;
+mod host;
 mod provider;
 mod repl;
 mod service;
 mod slot;
 mod storage;
 mod thread;
+mod uninstall;
 
 use access::*;
 use accounts::parse_provider_accounts;
 pub use accounts::{PolicyChange, ProviderCommand, SignInHandoff, provider_help};
 pub use board::BoardCommand;
 use board::*;
+pub use cloud::CloudCommand;
+use cloud::*;
 use connect::*;
 use domains::*;
 use history::*;
+use host::*;
 use provider::*;
 use repl::*;
 use service::*;
 use slot::*;
 pub use storage::StorageCommand;
 use storage::*;
-pub use thread::ThreadWaitArgs;
 use thread::*;
+pub use thread::{ThreadDeleteFinishedArgs, ThreadWaitArgs};
+pub use uninstall::UninstallArgs;
+use uninstall::*;
 /// Top-level usage text printed for `-h` / `--help`.
 pub const HELP_TEXT: &str = "\
 Usage: goat2 [GLOBAL OPTIONS] <COMMAND>
@@ -79,7 +87,7 @@ Commands:
   provider add <driver> --alias <name> [--login] [--host <host>]
   provider login <id|driver:alias> [--handoff browser|aside] [--host <host>]
   provider logout <id|driver:alias> [--host <host>]
-  provider use <driver> <id|alias> [--host <host>]
+  provider use <driver> <id|alias> [--move-threads] [--host <host>]
   provider pause <id|driver:alias> --on|--off [--host <host>]
   provider rename <id|driver:alias> <new-name> [--host <host>]
   provider order <driver> <id1,id2,...> [--host <host>]
@@ -103,6 +111,8 @@ Commands:
   service install [--dry-run] [--platform launchd|systemd] [--host-bin <path>] [--label <label>]
   service uninstall [--dry-run] [--platform launchd|systemd] [--label <label>]
   service status [--platform launchd|systemd] [--label <label>]
+  uninstall [--dry-run | --yes] [--purge-data]    (shows what goes first; keeps your data folder unless --purge-data)
+  host restart [--force]    (stops this machine's host and waits for the next one; refuses while threads work, --force interrupts them)
   update [check] [--version <ver>] [--base-url <url>] [--prefix <path>]
   update apply [--archive <path>] [--sha256 <hex>] [--base-url <url>] [--version <ver>] [--prefix <path>] [--stage-only] [--yes]
   mcp list
@@ -130,18 +140,33 @@ Commands:
   ssh forget <alias>
   channel list
   channel status
+  cloud capabilities
+  cloud preflight --provider <id> --repo <url> [--branch <name>]... [--account <id>] [--refresh] [--alternatives]
+  cloud start --provider <id> (--prompt <text> | --prompt-file <path>) [--repo <url> [--branch <name>]]... [--account <id>] [--title <text>] [--model <id>] [--effort <level>] [--vm <id>] [--os <name>] [--max-cost-cents <n>] [--request-id <id>]
+  cloud list [--limit <n>] [--cursor <cursor>]
+  cloud status [<session_id> [--refresh]]
+  cloud sleep|stop <session_id> [--request-id <id>]
+  cloud wake <session_id> --allow-wake [--request-id <id>]
+  cloud keep-awake <session_id> [--off] [--request-id <id>]
+  cloud raise-budget <session_id> --max-cost-cents <n> --allow-wake [--request-id <id>]
+  doctor    (checks GOAT, its databases, the provider CLIs and this machine, and says how to fix what is wrong; exit 1 when something failed)
+  doctor prompt-audit [--cwd <path>]    (what an agent session reads before its first message: GOAT's prompt, instruction files, skills)
+  doctor hook-footprint [--cwd <path>]    (the hooks your agent CLIs run, and what they add to a start; runs none of them)
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
   doctor --storage [--dry-run] [--days <n>]
   storage audit [--days <n>] [--cache-dir <path>]
   storage breakdown [--cache-dir <path>]
   storage reclaim [--days <n>] [--cache-dir <path>] [--dry-run | --yes]
+  storage reclaim --build-outputs [--dry-run | --yes]
   import goat1 [--from <dir>] [--dry-run]
   repl \"<code>\" [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl --file <path> [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl - [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl guide
+  dispatch <message> [--title <text>] [--cwd <dir>] [--host <machine>] [--agent <name>] [--session <id>] [--key <id>]    (starts a thread as the client whose token is in GOAT_CLIENT_TOKEN)
   wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   thread wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
+  thread delete-finished <thread_id> [--include-unsaved] [--yes]    (lists the finished threads below it, deletes them with --yes)
   board status <board_id> [--machine <node_id_or_name>]
   board watch <board_id> [--machine <node_id_or_name>] [--after-seq <n>] [--timeout <secs>]
   board wake <board_id> [--member <id_or_alias>] [--urgent] [--machine <node_id_or_name>]
@@ -305,11 +330,27 @@ pub enum ChannelCommand {
 /// Subcommands for `goat2 doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DoctorCommand {
+    /// Look at everything and change nothing.
+    Check,
+    /// `goat2 doctor prompt-audit` and `goat2 doctor hook-footprint`, for sessions in `cwd` (None: this folder).
+    Audit {
+        audit: DoctorAudit,
+        cwd: Option<PathBuf>,
+    },
     /// Rebuild `cards.sqlite` from the thread folders (#5518).
     ReindexThreads,
     /// Move threads idle for `days` days (default 7) into cold storage: through the running host
     /// (`compact_storage`) or, when none runs on the data folder, on the store directly.
     Storage { dry_run: bool, days: Option<u32> },
+}
+
+/// What an agent session costs before its first message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoctorAudit {
+    /// The prompt: GOAT's own, instruction files and skills.
+    Prompt,
+    /// The hooks of the agent CLIs.
+    Hooks,
 }
 
 /// Subcommands for `goat2 import` (alias `goat2 migrate`).
@@ -440,12 +481,18 @@ pub enum CliCommand {
         window: UsageLedgerWindow,
         refresh: bool,
     },
+    /// `goat2 host restart` (#7237).
+    HostRestart {
+        force: bool,
+    },
     ServiceInstall {
         dry_run: bool,
         platform: Option<ServicePlatform>,
         host_bin: Option<PathBuf>,
         label: Option<String>,
     },
+    /// `goat2 uninstall`.
+    Uninstall(UninstallArgs),
     ServiceUninstall {
         dry_run: bool,
         platform: Option<ServicePlatform>,
@@ -478,9 +525,14 @@ pub enum CliCommand {
     Schedule(ScheduleCommand),
     Ssh(SshCommand),
     Channel(ChannelCommand),
+    /// `goat2 cloud`: agents on a provider's machines.
+    Cloud(CloudCommand),
     Auth(AuthCommand),
     Repl(ReplCommand),
     ThreadWait(ThreadWaitArgs),
+    /// `goat2 dispatch`: a thread started by a client outside GOAT.
+    Dispatch(crate::cli::domains::dispatch_cmd::DispatchCli),
+    ThreadDeleteFinished(ThreadDeleteFinishedArgs),
     Board(BoardCommand),
     Doctor(DoctorCommand),
     Storage(StorageCommand),
@@ -686,6 +738,8 @@ fn parse_command(
         "computer-use" => parse_computer_use(tail, json),
         "usage" => parse_usage(tail, json),
         "service" => parse_service(tail, json),
+        "uninstall" => parse_uninstall(tail, json),
+        "host" => parse_host(tail, json),
         "update" => parse_update(tail, json),
         "slot" => parse_slot(tail, None, json),
         "mcp" => parse_mcp(tail, json),
@@ -694,11 +748,15 @@ fn parse_command(
         "schedule" | "schedules" => parse_schedule(tail, json),
         "ssh" => parse_ssh(tail, json),
         "channel" | "channels" => parse_channel(tail, json),
+        "dispatch" => Ok(CliCommand::Dispatch(
+            crate::cli::domains::dispatch_cmd::parse(tail, json)?,
+        )),
         "wait" => parse_wait(tail, json),
         "thread" | "threads" => parse_thread(tail, json),
         "board" | "boards" => parse_board(tail, json),
         "doctor" => parse_doctor(tail, json),
         "storage" => parse_storage(tail, json),
+        "cloud" => parse_cloud(tail, json),
         "import" | "migrate" => parse_import(tail, json),
         other if other.starts_with('-') => Err(ParseError::new(
             "invalid_arguments",

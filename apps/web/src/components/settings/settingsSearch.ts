@@ -6,7 +6,12 @@ import { msg } from "gt-react";
 import { webT, type WebTranslationKey } from "../../i18n/index.ts";
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
-import { isMacPlatform, normalizeSearchText } from "../../lib/utils";
+import { normalizeSearchText } from "../../lib/utils";
+import {
+  certTrustSettingsAvailable,
+  isMacSettingsPlatform,
+  osPermissionsSettingsAvailable,
+} from "../../settings/SettingsMode.tsx";
 import { validateSettingsScopeSearch, type SettingsScopeSearch } from "./settingsScope";
 
 // Copied from v1 settingsSearch.ts lines 34–120.
@@ -61,6 +66,8 @@ export interface SettingsSearchItem {
   readonly isVisible?: () => boolean;
   readonly desktopOnly?: boolean;
   readonly macOnly?: boolean;
+  readonly permissionsOnly?: boolean;
+  readonly certTrustOnly?: boolean;
   readonly windowsOnly?: boolean;
   readonly releaseChannelOnly?: boolean;
   readonly cloudOnly?: boolean;
@@ -125,18 +132,26 @@ const SETTINGS_SECTION_LABELS_EN: Readonly<Record<SettingsPath, string>> = {
   "/settings/security-system": "Security & System",
 };
 
-// Section names as gt-react's m() shows them. GOAT 1's catalog has no "Developer", so that one comes from GOAT 2's
-// catalog, read on each access so a language switch shows it (m() passes a plain string through unchanged).
-export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = Object.defineProperty(
+// Section names as gt-react's m() shows them. GOAT 1's catalog lacks these, so they come from GOAT 2's catalog, read on
+// each access so a language switch shows it (m() passes a plain string through unchanged).
+const CATALOG_SECTION_KEYS: Readonly<Partial<Record<SettingsPath, WebTranslationKey>>> = {
+  "/settings/developer": "settings.section.developer",
+  "/settings/projects-git": "settings.section.projectsGit",
+  "/settings/memory-storage": "settings.section.memoryStorage",
+  "/settings/skills-mcp": "settings.section.skillsMcp",
+  "/settings/bots-channels": "settings.section.botsChannels",
+  "/settings/security-system": "settings.section.securitySystem",
+};
+export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = Object.defineProperties(
   { ...SETTINGS_SECTION_LABELS_EN },
-  "/settings/developer",
-  { enumerable: true, get: () => webT("settings.section.developer") },
+  Object.fromEntries(
+    Object.entries(CATALOG_SECTION_KEYS).map(([path, key]) => [path, { enumerable: true, get: () => webT(key) }]),
+  ),
 );
 
 // Plain registry titles GOAT 1's catalog lacks, by their English text. They show from GOAT 2's catalog, read on each
 // access (m() passes the shown text through), and search keeps matching the English.
 const CATALOG_TITLE_KEYS: Readonly<Record<string, WebTranslationKey>> = {
-  "Provider health checks": "settings.search.providerHealthChecks.title",
   "Math rendering": "settings.general.reading.mathTitle",
   "Privacy mask": "settings.general.reading.privacyMaskTitle",
   "Panel animation speed": "settings.general.reading.animationTitle",
@@ -154,6 +169,7 @@ const CATALOG_TITLE_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   Fleet: "settings.section.fleet",
   Devices: "settings.section.devices",
   Updates: "settings.about.updatesTitle",
+  "Trusted local HTTPS certificates": "settings.certTrust.title",
 };
 
 const ENGLISH_TITLES = new WeakMap<object, string>();
@@ -185,7 +201,6 @@ function withCatalogTitle<Item extends { readonly title: string; readonly search
 
 const PROVIDER_ROWS = {
   providers: { id: "providers", title: "Providers" },
-  "provider-health-interval": { id: "provider-health-interval", title: "Provider health checks" },
 } as const;
 
 // P5-N: the Thread notifications row (v1 settingsSearch.ts:531-536), routed to live /settings/notifications.
@@ -217,10 +232,6 @@ const KEYBINDINGS_ROWS = {
 const STORAGE_ROWS = {
   "storage-worktrees": { id: "storage-worktrees", title: msg("Worktree cleanup") },
   "storage-worktrees-location": { id: "storage-worktrees-location", title: msg("Worktree location") },
-  "storage-worktree-keep-when": {
-    id: "storage-worktree-keep-when",
-    title: msg("Keep worktrees with local changes"),
-  },
   "storage-artifacts": { id: "storage-artifacts", title: msg("Artifacts and logs") },
   "storage-delete-now": { id: "storage-delete-now", title: msg("Delete now") },
 } as const;
@@ -250,14 +261,12 @@ export function searchableSetting(id: SettingsSearchItemId): { readonly id: stri
   return row === undefined ? { id, title: id } : withCatalogTitle(row);
 }
 
-// The seam indexes the two rows exposed to the provider settings page.
+// The seam indexes the row exposed to the provider settings page.
 export const PROVIDER_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = Object.values(PROVIDER_ROWS).map(
   (row) => withCatalogTitle({
     ...row,
     to: "/settings/providers" as const,
-    searchTerms: row.id === "providers"
-      ? ["agents cli codex claude cursor grok fx opencode antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume", "opencodex home model route connect to home"]
-      : ["refresh availability versions auth state models background probes seconds off"],
+    searchTerms: ["agents cli codex claude cursor grok fx opencode antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume", "opencodex home model route connect to home"],
   }),
 );
 
@@ -351,9 +360,16 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = ([
     id: "permissions",
     title: "Permissions",
     to: "/settings/permissions",
-    macOnly: true,
-    isVisible: () => typeof window !== "undefined" && window.goat2Desktop?.platform === "darwin",
-    searchTerms: ["permissions", "macos", "accessibility", "screen recording", "notifications", "automation", "input monitoring", "full disk access", "microphone", "system settings", "tcc"],
+    permissionsOnly: true,
+    searchTerms: ["permissions", "macos", "windows", "linux", "권한", "accessibility", "screen recording", "notifications", "automation", "input monitoring", "full disk access", "microphone", "system settings", "tcc"],
+  },
+  {
+    id: "cert-trust",
+    title: "Trusted local HTTPS certificates",
+    to: "/settings/security-system",
+    targetId: "certificates",
+    certTrustOnly: true,
+    searchTerms: ["certificate", "certificates", "https", "ssl", "tls", "self-signed", "localhost", "인증서"],
   },
   {
     id: "goat-bot",
@@ -451,7 +467,7 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = ([
     id: "devices",
     title: "Devices",
     to: "/settings/devices",
-    searchTerms: ["devices", "simulator", "iphone", "ios", "android", "pairing", "phone", "qr", "agent device access"],
+    searchTerms: ["devices", "simulator", "iphone", "ios", "android", "pairing", "phone", "qr", "agent device access", "폰", "휴대폰"],
   },
   {
     id: "memory",
@@ -522,9 +538,15 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = ([
   },
 ] satisfies ReadonlyArray<SettingsSearchItem>).map((item) => withCatalogTitle(item));
 
-// These rows have no platform restrictions unless an item supplies isVisible.
+// Each restriction is the condition its row renders under, so no result opens a row that is not there.
 export function settingsForThisPlatform(items: ReadonlyArray<SettingsSearchItem>): ReadonlyArray<SettingsSearchItem> {
-  return items.filter((item) => item.isVisible?.() ?? true);
+  return items.filter(
+    (item) =>
+      (!item.macOnly || isMacSettingsPlatform()) &&
+      (!item.permissionsOnly || osPermissionsSettingsAvailable()) &&
+      (!item.certTrustOnly || certTrustSettingsAvailable()) &&
+      (item.isVisible?.() ?? true),
+  );
 }
 
 function titleMatchRank(title: string, query: string, queryTokens: ReadonlyArray<string>): number {
@@ -576,9 +598,7 @@ export function searchSettings(
 const ADVANCED_TYPOGRAPHY_TARGET_IDS: ReadonlySet<string> = new Set([
   "prompt-font",
   "terminal-font",
-  ...(typeof navigator !== "undefined" && isMacPlatform(navigator.platform)
-    ? ["font-smoothing"]
-    : []),
+  ...(isMacSettingsPlatform() ? ["font-smoothing"] : []),
 ]);
 
 export function isAdvancedTypographyTarget(targetId: string): boolean {

@@ -121,6 +121,8 @@ export interface ThreadView {
   nativeAgents?: NativeAgentSummary[] | undefined;
   nativeAgentsTruncated?: number | undefined;
   nativeAgentsFrom?: number | undefined;
+  /** The newest turn that finished: from its line, a checkpoint or thread_caught_up. Absent = none known. */
+  lastSettledTurnId?: string | undefined;
   /** The host's replay rule from the last thread_caught_up (absent = 0, or lines restored from a cache saved before it
    * was kept). HostClient drops lines kept under another rule (G28). */
   replayRule?: number | undefined;
@@ -534,6 +536,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           next.nativeAgents = line.fold.nativeAgents;
           next.nativeAgentsTruncated = line.fold.nativeAgentsTruncated;
           next.nativeAgentsFrom = line.fold.nativeAgentsFrom;
+          if (line.fold.lastSettledTurnId !== undefined) next.lastSettledTurnId = line.fold.lastSettledTurnId;
         }
         // Items are (runId, itemId): an engine may reuse an id in a later run (owner P1 2026-11-30, ACP ids), so a
         // completion ends only its own run's live row and stream.
@@ -567,6 +570,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
             if (removed) next.running = kept;
           }
           if (!lateFinish) {
+            next.lastSettledTurnId = line.runId;
             if (hasKeys(next.streaming)) next.streaming = {};
             if (hasKeys(next.streamKinds)) next.streamKinds = {};
           }
@@ -601,6 +605,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       let nativeAgents = t.nativeAgents;
       let nativeAgentsTruncated = t.nativeAgentsTruncated;
       let nativeAgentsFrom = t.nativeAgentsFrom;
+      let lastSettledTurnId = t.lastSettledTurnId;
       let botResultSeed = t.botResultSeed;
       let running = t.running;
       let runningOwned = false;
@@ -643,6 +648,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           nativeAgents = line.fold.nativeAgents;
           nativeAgentsTruncated = line.fold.nativeAgentsTruncated;
           nativeAgentsFrom = line.fold.nativeAgentsFrom;
+          lastSettledTurnId = line.fold.lastSettledTurnId ?? lastSettledTurnId;
         }
         if (line.type === "item.completed") {
           const runningItem = running[line.item.id];
@@ -690,6 +696,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
             }
           }
           if (!lateFinish) {
+            lastSettledTurnId = line.runId;
             if (hasKeys(streaming)) {
               streaming = {};
               streamingOwned = true;
@@ -713,6 +720,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         ...(nativeAgents !== undefined || t.nativeAgents !== undefined ? { nativeAgents } : {}),
         ...(nativeAgentsTruncated !== undefined || t.nativeAgentsTruncated !== undefined ? { nativeAgentsTruncated } : {}),
         ...(nativeAgentsFrom !== undefined || t.nativeAgentsFrom !== undefined ? { nativeAgentsFrom } : {}),
+        ...(lastSettledTurnId !== undefined ? { lastSettledTurnId } : {}),
         ...(botResultSeed !== undefined ? { botResultSeed } : {}),
         running,
         streaming,
@@ -741,6 +749,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           nativeAgents: frame.nativeAgents ?? v.checkpointFold?.nativeAgents,
           nativeAgentsTruncated: frame.nativeAgentsTruncated ?? v.checkpointFold?.nativeAgentsTruncated,
           nativeAgentsFrom: frame.nativeAgentsFrom ?? v.checkpointFold?.nativeAgentsFrom,
+          ...(frame.lastSettledTurnId !== undefined ? { lastSettledTurnId: frame.lastSettledTurnId } : {}),
           replayRule: frame.replayRule ?? 0,
           // Only a fresh or reset replay folds; a cursor resume sends no digests and the held ones still stand.
           ...(frame.foldedTurns !== undefined && frame.foldedTurns.length > 0 ? { foldedTurns: frame.foldedTurns } : {}),

@@ -1641,6 +1641,48 @@ fn switch_launchers_atomically_syncs_bundled_goat2_pen_without_clobbering_unmana
     );
 }
 
+/// The Linux desktop app links goat2 to its own CLI: a server update takes that slot, and a rollback gives it back.
+#[cfg(unix)]
+#[test]
+fn a_server_update_takes_goat2_from_the_desktop_app_only() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let (prefix, bin) = (dir.path().join("prefix"), dir.path().join("bin"));
+    let version = prefix.join("versions/v1");
+    let app = dir.path().join("app");
+    for folder in [&version, &bin, &app.join("resources/bin")] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    for name in ["goat2-host", "goat2"] {
+        fs::write(version.join(name), "v1").unwrap();
+        fs::write(app.join("resources/bin").join(name), "app").unwrap();
+    }
+    let slot = bin.join("goat2");
+    let desktop = app.join("resources/bin/goat2");
+    symlink(&desktop, &slot).unwrap();
+    // No desktop program in that folder: it only looks like one.
+    assert!(check_launchers(&prefix, &bin).is_err());
+    assert!(switch_launchers(&prefix, &bin, &version).is_err());
+    assert_eq!(fs::read_link(&slot).unwrap(), desktop);
+
+    fs::write(app.join("goat2-desktop"), "electron").unwrap();
+    let before = super::activation::snapshot_launchers(&bin).unwrap();
+    for gone in [false, true] {
+        super::activation::restore_launchers(&before).unwrap();
+        assert_eq!(fs::read_link(&slot).unwrap(), desktop);
+        if gone {
+            fs::remove_dir_all(&app).unwrap();
+        }
+        check_launchers(&prefix, &bin).unwrap();
+        switch_launchers(&prefix, &bin, &version).unwrap();
+        assert_eq!(fs::read_to_string(&slot).unwrap(), "v1", "{gone}");
+    }
+    // Only that one name: a goat2-host outside versions is another install.
+    fs::remove_file(bin.join("goat2-host")).unwrap();
+    symlink(app.join("resources/bin/goat2-host"), bin.join("goat2-host")).unwrap();
+    assert!(check_launchers(&prefix, &bin).is_err());
+}
+
 #[test]
 fn tar_program_resolves_system32_on_windows_and_bare_tar_on_unix() {
     assert_eq!(tar_program_for(false, None), "tar");

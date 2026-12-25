@@ -13,6 +13,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatMarkTheme
+import si.goat.mobile.features.richcontent.markdown.parseArtifactLinkHref
+import si.goat.mobile.features.richcontent.marks.InlineMark
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
+import si.goat.mobile.features.richcontent.marks.withInlineMarks
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenPalette
 import si.goat.mobile.features.threads.composer.ComposerInlineTokenType
 import si.goat.mobile.features.threads.composer.ComposerInlineTokens
@@ -167,6 +172,7 @@ internal fun parseInlineMarkdownTokens(
                         threadId != null -> tokens += InlineMarkdownToken.ThreadRef(label, dest, threadId)
                         SAFE_EXTERNAL_URL_REGEX.matches(dest) ->
                             tokens += InlineMarkdownToken.Link(label, dest, parseChildren(label, allowNestedLinks = false))
+                        parseArtifactLinkHref(dest) != null -> tokens += InlineMarkdownToken.Link(label, dest, parseChildren(label, allowNestedLinks = false))
                         fileMentionPath != null -> tokens += InlineMarkdownToken.FileMention(label, fileMentionPath)
                         // The address of a mention means nothing to a reader, so only its name shows.
                         ComposerMentionLinks.isMentionTarget(dest) ->
@@ -301,8 +307,9 @@ internal fun buildInlineMarkdownPresentation(
     allowLeadingSlashCommand: Boolean = false,
     /** Where a web address opens. Without it the system browser does. */
     onOpenUrl: ((String) -> Unit)? = null,
+    markLook: (InlineMark) -> GoatMarkTheme.Look? = { null },
 ): InlineMarkdownPresentation {
-    val tokens = parseInlineMarkdownTokens(raw)
+    val tokens = parseInlineMarkdownTokens(InlineMarkScanner.guardingEscapes(raw))
     val externalLinkStyles = TextLinkStyles(
         style = SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline),
     )
@@ -328,7 +335,7 @@ internal fun buildInlineMarkdownPresentation(
             onOpenUrl = onOpenUrl,
         )
     }
-    return InlineMarkdownPresentation(annotated = annotated, threadChips = chips)
+    return InlineMarkdownPresentation(annotated = annotated.withInlineMarks(markLook, drawsShapes = false), threadChips = chips)
 }
 
 internal fun AnnotatedString.Builder.appendInlineTokens(

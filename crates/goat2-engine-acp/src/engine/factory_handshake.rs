@@ -10,6 +10,22 @@ fn locked<T>(reason: &Mutex<T>) -> MutexGuard<'_, T> {
     reason.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether an agent could not read a version 2 `initialize`: invalid params (-32602) that name the
+/// `info` or `protocolVersion` field.
+fn refuses_offered_version(error: &agent_client_protocol::Error) -> bool {
+    const INVALID_PARAMS: i32 = -32602;
+    let names_version_field = |text: &str| {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| matches!(word, "info" | "protocolVersion"))
+    };
+    i32::from(error.code) == INVALID_PARAMS
+        && (names_version_field(&error.message)
+            || error
+                .data
+                .as_ref()
+                .is_some_and(|data| names_version_field(&data.to_string())))
+}
+
 impl AcpEngineFactory {
     pub(super) async fn handshake(
         &self,
@@ -68,6 +84,7 @@ impl AcpEngineFactory {
                 .read_text_file(caps.read_text_file)
                 .write_text_file(caps.write_text_file))
             .terminal(caps.terminal || shared.terminals.is_some());
+        let offered_version = flavor.offered_protocol_version();
         let mut init_params = {
             let mut request = InitializeRequest::new(ProtocolVersion::V1).client_info(
                 Implementation::new("goat", self.client_version.clone()).title("GOAT".to_owned()),
@@ -80,7 +97,7 @@ impl AcpEngineFactory {
             // v1 AcpSessionRuntime.ts:1427 offers ACP v2; the agent answers the version it speaks
             // (1 or 2) and [InitializeInfo::protocol_version] keeps that answer. The crate's
             // `ProtocolVersion::V2` needs its preview feature, so the number is written here.
-            params["protocolVersion"] = json!(OFFERED_PROTOCOL_VERSION);
+            params["protocolVersion"] = json!(offered_version);
             params
         };
         // v1 clientCapabilitiesMeta (adapter.ts:1018): agent-specific opt-ins (Devin, Copilot).
@@ -111,14 +128,15 @@ impl AcpEngineFactory {
                 caps.insert("auth".into(), json!({"terminal": cfg!(any(unix, windows))}));
             }
         }
-        let init_value = match shared
-            .request(
-                "initialize",
-                init_params,
-                deadline.saturating_duration_since(tokio::time::Instant::now()),
-            )
-            .await
-        {
+        let time_left = || deadline.saturating_duration_since(tokio::time::Instant::now());
+        let mut answer = shared
+            .request("initialize", init_params.clone(), time_left())
+            .await;
+        if offered_version > 1 && answer.as_ref().is_err_and(refuses_offered_version) {
+            init_params["protocolVersion"] = json!(1);
+            answer = shared.request("initialize", init_params, time_left()).await;
+        }
+        let init_value = match answer {
             Ok(value) => value,
             Err(error) => {
                 if let Some(run) = &self.sign_in {
@@ -302,7 +320,7 @@ impl AcpEngineFactory {
                 append.clone().unwrap_or_default(),
             ))])
         });
-        let mcp_servers =
+        let mut mcp_servers =
             crate::mcp::mcp_servers_for(&init, spec, flavor.as_ref(), self.mcp_bridge.as_ref())?;
         if mcp_servers
             .iter()
@@ -318,6 +336,11 @@ impl AcpEngineFactory {
         if let Some(run) = &self.fork {
             return self.fork_session(run, shared, spec, &mcp_servers).await;
         }
+        // Before the first setup: every setup of this process must send the same servers.
+        let mcp_ready =
+            (flavor.may_open_without_mcp_tools() && !self.probe && self.sign_in.is_none())
+                .then(|| mcp_ready::McpReady::arm(&mut mcp_servers))
+                .flatten();
 
         // P0-01.8: the session/new, load or resume that carries the instructions (a system prompt
         // or the flavor's session meta) is written only under a permit of the session's gate,
@@ -592,7 +615,27 @@ impl AcpEngineFactory {
             }
         };
         let session_id = setup.session_id.clone();
+        // Before the session id is recorded: a refused repeat then leaves the idle-reclaim marker for the
+        // start that follows, as a refused first setup does.
+        let goat_tools = match &mcp_ready {
+            Some(ready) => {
+                let repeat = (init.session_resume && !session_id.is_empty())
+                    .then_some(|| setup_once(Some(session_id.clone())));
+                ready.load(shared, repeat).await
+            }
+            None => mcp_ready::ToolsLoad::Loaded,
+        };
+        if goat_tools == mcp_ready::ToolsLoad::Refused {
+            return Err(HandshakeFailure::permanent(refused()));
+        }
         let _ = shared.session_id.set(session_id.clone());
+        if let Some(owner) = self.disposable.clone().filter(|_| resume_id.is_none()) {
+            let (flavor, session) = (Arc::clone(flavor), session_id.clone());
+            let _ = tokio::task::spawn_blocking(move || {
+                flavor.disposable_session_opened(&session, &owner);
+            })
+            .await;
+        }
         let eligible_for_idle_resume_clarification = resume_id.as_deref()
             == Some(session_id.as_str())
             && flavor.engine_driver() == goat2_contracts::EngineDriver::Antigravity
@@ -618,6 +661,7 @@ impl AcpEngineFactory {
                 ..setup.clone()
             };
             state.setup = setup;
+            state.goat_tools_missing = goat_tools == mcp_ready::ToolsLoad::Missing;
             // A resumed session already holds what its first prompt carried.
             state.preamble = (resume_id.is_none() && !preamble_parts.is_empty())
                 .then(|| preamble_parts.join("\n\n"));

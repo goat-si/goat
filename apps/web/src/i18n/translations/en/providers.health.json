@@ -1,0 +1,16 @@
+{
+  "providers.health.accountDeactivated": "The provider closed this account or its subscription.",
+  "providers.health.appeal": "Appeal",
+  "providers.health.atLimit": "At its limit",
+  "providers.health.billingRefused": "The provider refused a request for billing reasons.",
+  "providers.health.creditsActive": "The plan limit is used up. This account is spending extra credits.",
+  "providers.health.creditsProtected": "The plan limit is used up. GOAT doesn't choose this account for its extra credits unless you allow it.",
+  "providers.health.duplicate": "Signed in to the same account as {account}.",
+  "providers.health.modelLimit": "{model} models are at their limit. The others still work.",
+  "providers.health.needsReauth": "The provider no longer accepts this sign-in. Sign in again.",
+  "providers.health.onCredits": "Extra credits",
+  "providers.health.orgDisabled": "The provider disabled this account's organization.",
+  "providers.health.quotaExhausted": "This account's limit is used up.",
+  "providers.health.rateLimited": "The provider is limiting requests on this account.",
+  "providers.health.someModelsLimit": "Some models are at their limit. The others still work."
+}

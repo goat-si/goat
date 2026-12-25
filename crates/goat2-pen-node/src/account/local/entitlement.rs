@@ -468,10 +468,12 @@ impl Account {
             self.mark_entitlement_counts_tried(&account_id);
             let ctx = Ctx::background().with_timeout(REFRESH_REQUEST_TIMEOUT);
             let client = Client::new(&login_url);
+            let mark = self.refresh_mark();
             let res = tokio::select! {
                 _ = stop.stopped() => return,
                 r = client.refresh_entitlement(&ctx, Some(&self.id), &account_id, now()) => r,
             };
+            self.note_refresh(&mark, &account_id, res.as_ref().err());
             if let Some(cb) = &self.opts.local.on_entitlement_refresh {
                 (cb.0)(res.as_ref().err().map(ToString::to_string));
             }

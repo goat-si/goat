@@ -30,6 +30,34 @@ const OUTER_GRACE: Duration = Duration::from_millis(250);
 const MAX_WAIT_TEXT_CHARS: usize = 256;
 const MAX_KEY_CHARS: usize = 64;
 
+/// Checks a wait's arguments without starting it, so a batch refuses them before its first step.
+pub(super) fn check_wait_args(args: &Value, stable: bool) -> Result<(), PhoneError> {
+    let timeout = parse_ms(
+        args,
+        "timeoutMs",
+        DEFAULT_WAIT_TIMEOUT_MS,
+        1,
+        MAX_WAIT_TIMEOUT_MS,
+    )?;
+    if stable {
+        let quiet = parse_ms(
+            args,
+            "stableMs",
+            DEFAULT_STABLE_MS,
+            MIN_STABLE_MS,
+            MAX_STABLE_MS,
+        )?;
+        if quiet > timeout {
+            return Err(invalid_arg(
+                "waitStable stableMs must not exceed timeoutMs.",
+            ));
+        }
+    } else if parse_nonempty_str(args, "text", "text")?.chars().count() > MAX_WAIT_TEXT_CHARS {
+        return Err(invalid_arg("Wait text must be at most 256 characters."));
+    }
+    Ok(())
+}
+
 impl Goat2PhoneEngine {
     pub(super) async fn handle_press_key(
         &self,
@@ -224,7 +252,7 @@ pub(super) fn map_wait_receipt(receipt: CommandReceipt) -> Result<PhoneReply, Ph
                 Some(code) => code,
                 None => "phone_refused",
             };
-            Err(refusal(raw))
+            Err(super::refusals::surface_refusal(raw, &receipt.detail))
         }
     }
 }

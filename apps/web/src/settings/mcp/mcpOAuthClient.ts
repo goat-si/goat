@@ -52,16 +52,22 @@ export interface McpOAuthSnapshot {
   readonly authorization: McpOAuthAuthorization | null;
 }
 
+export interface McpSignInSteps {
+  readonly prepare?: () => Promise<McpOAuthFailure | null>;
+  readonly wanted?: () => boolean;
+}
+
 export interface McpOAuthStore {
   subscribe(listener: () => void): () => void;
   getSnapshot(): McpOAuthSnapshot;
   refresh(): Promise<void>;
   /**
-   * Starts a sign-in. `prepare` runs after the browser tab is reserved (a plain browser opens one only during the click)
-   * and before the login request: App Connections installs the app there. A failure it returns ends the sign-in.
-   * `wanted` is asked once more before the page opens: the person may have cancelled while the host prepared it.
+   * Starts a sign-in. accountId: the connector account to sign in, when the server has more than one.
+   * `prepare` runs after the browser tab is reserved (a plain browser opens one only during the click) and before the login
+   * request: App Connections installs the app there. A failure it returns ends the sign-in. `wanted` is asked once more
+   * before the page opens: the person may have cancelled while the host prepared it.
    */
-  signIn(server: string, clientId?: string, prepare?: () => Promise<McpOAuthFailure | null>, wanted?: () => boolean): Promise<boolean>;
+  signIn(server: string, clientId?: string, accountId?: string, steps?: McpSignInSteps): Promise<boolean>;
   signOut(server: string): Promise<boolean>;
 }
 
@@ -237,7 +243,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
     }
   }
 
-  async function signIn(server: string, clientId?: string, prepare?: () => Promise<McpOAuthFailure | null>, wanted: () => boolean = () => true): Promise<boolean> {
+  async function signIn(server: string, clientId?: string, accountId?: string, { prepare, wanted = () => true }: McpSignInSteps = {}): Promise<boolean> {
     const config = deps.config();
     if (!config || snapshot.busy) return false;
     // Before any await: a plain browser opens its tab only during the click.
@@ -251,9 +257,10 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
         set({ busy: null, failure: { server, code: refused } });
         return false;
       }
-      const body: { server: string; clientId?: string } = { server };
+      const body: { server: string; clientId?: string; accountId?: string } = { server };
       const trimmed = clientId?.trim();
       if (trimmed) body.clientId = trimmed;
+      if (accountId) body.accountId = accountId;
       const resp = await deps.fetch(route(config.baseUrl, "login"), {
         method: "POST",
         headers: headers(config.token, true),

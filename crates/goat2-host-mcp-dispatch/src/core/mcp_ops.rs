@@ -48,6 +48,7 @@ mod child_wait;
 mod connectors;
 mod decisions_tasks;
 mod environment;
+pub(crate) mod event_routines;
 mod handoffs;
 mod inbox_watch;
 mod long_output;
@@ -56,6 +57,7 @@ mod organize;
 mod peer_search;
 mod projects;
 mod provider_list;
+mod provider_list_compact;
 mod providers_worktrees;
 mod repo_map;
 mod schedules;
@@ -157,6 +159,17 @@ fn isolated_memory_denial(host: &Host, caller: &Caller) -> Option<SurfaceResult>
     })
 }
 
+/// Memory reaches every later chat, on any provider, and does not say where a line came from.
+fn workspace_memory_denial(host: &Host, caller: &Caller) -> Option<SurfaceResult> {
+    host.may_hold_workspace_data(&caller.thread_id).then(|| {
+        err(
+            ErrorCode::PermissionDenied,
+            goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
+            "This chat holds Google Workspace data, so it cannot write to memory that other chats read.",
+        )
+    })
+}
+
 fn history_denial(host: &Host, caller: &Caller, target: &ThreadId) -> Option<SurfaceError> {
     (outside_client_for_caller(caller).is_none()
         && &caller.thread_id != target
@@ -248,8 +261,24 @@ impl McpHost for McpSurface {
     fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
         Some(Box::new(self.stall_recorder().busy()))
     }
+    fn note_read_result(&self, caller: &Caller, value: &serde_json::Value) {
+        self.note_private_output_read(&caller.thread_id, value);
+    }
     fn bot_proposals_enabled(&self) -> bool {
         self.options().bot_proposals_enabled
+    }
+    fn may_send_thread_to(&self, thread: &ThreadId, receiver: &str) -> bool {
+        self.may_send_thread_to_id(thread, receiver)
+    }
+    async fn screen_tool_result(
+        &self,
+        grant: &McpGrant,
+        path: &str,
+        args: &Value,
+        value: Value,
+    ) -> Value {
+        let reader = crate::core::workspace_relay::ResultReader::Thread(&grant.thread_id);
+        Host::screen_tool_result(self, reader, path, args, value).await
     }
     async fn screen_tools_enabled(&self) -> bool {
         let settings = self.settings_store().get();
@@ -334,7 +363,8 @@ impl McpHost for McpSurface {
         caller: &Caller,
         args: crate::api::TerminalListArgs,
     ) -> SurfaceResult {
-        super::mcp_terminal::list(self, caller, args).await
+        let listed = super::mcp_terminal::list(self, caller, args).await;
+        super::mcp_terminal_activity::add(self, caller, listed).await
     }
 
     async fn terminal_read(
@@ -707,7 +737,11 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult {
-        self.mcp_thread_send(caller, args).await
+        // A waited reply can hold private connector content.
+        let target = args.thread_id.clone();
+        let sent = self.mcp_thread_send(caller, args).await;
+        self.carry_private_output(&target, &caller.thread_id);
+        sent
     }
 
     async fn thread_replies_read(&self, caller: &Caller, thread_id: ThreadId) -> SurfaceResult {
@@ -728,6 +762,8 @@ impl McpHost for McpSurface {
             .store()
             .card_and_fold(&card.id)
             .is_some_and(|(_, fold)| fold.active_run_id.is_some());
+        // Also read as a resource, which does not pass the tool dispatcher.
+        self.carry_private_output(&card.id, &caller.thread_id);
         match serde_json::to_value(crate::api::replies_snapshot(&card.id, &lines, running)) {
             Ok(value) => SurfaceResult::ok(value),
             Err(e) => internal(e),
@@ -839,7 +875,10 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult {
-        self.mcp_thread_read(caller, args).await
+        let source = args.thread_id.clone();
+        let read = self.mcp_thread_read(caller, args).await;
+        self.carry_private_output(&source, &caller.thread_id);
+        read
     }
 
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult {
@@ -858,7 +897,10 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult {
-        self.mcp_thread_wait(caller, args).await
+        let source = args.thread_id.clone();
+        let waited = self.mcp_thread_wait(caller, args).await;
+        self.carry_private_output(&source, &caller.thread_id);
+        waited
     }
 
     fn thread_wait_uses_remote_host(&self, caller: &Caller, thread_id: &ThreadId) -> bool {
@@ -924,11 +966,16 @@ impl McpHost for McpSurface {
         self.mcp_report_result(caller, args).await
     }
 
-    async fn offload_thread(
+    async fn person_thread_command(
         &self,
         frame: goat2_contracts::ClientFrame,
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
-        crate::mcp::offload::offload_thread(self, frame).await
+        match frame {
+            goat2_contracts::ClientFrame::DeleteFinishedThreads { .. } => {
+                crate::mcp::thread_cleanup::command(self, frame).await
+            }
+            frame => crate::mcp::offload::offload_thread(self, frame).await,
+        }
     }
 
     fn resume_thread_moves(&self) {
@@ -1050,7 +1097,9 @@ impl McpHost for McpSurface {
         caller: &Caller,
         args: crate::api::MemoryEditArgs,
     ) -> SurfaceResult {
-        if let Some(denied) = isolated_memory_denial(self, caller) {
+        if let Some(denied) =
+            isolated_memory_denial(self, caller).or_else(|| workspace_memory_denial(self, caller))
+        {
             return denied;
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
@@ -1068,7 +1117,9 @@ impl McpHost for McpSurface {
         caller: &Caller,
         args: crate::api::MemoryRememberArgs,
     ) -> SurfaceResult {
-        if let Some(denied) = isolated_memory_denial(self, caller) {
+        if let Some(denied) =
+            isolated_memory_denial(self, caller).or_else(|| workspace_memory_denial(self, caller))
+        {
             return denied;
         }
         let card = self.store().card(&caller.thread_id);
@@ -1148,6 +1199,7 @@ impl McpHost for McpSurface {
         path: &str,
         target_task_id: Option<&str>,
         mutates_execution: bool,
+        event_driven: bool,
     ) -> Result<(), SurfaceResult> {
         crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
             self,
@@ -1155,6 +1207,7 @@ impl McpHost for McpSurface {
             path,
             target_task_id,
             mutates_execution,
+            event_driven,
         )
         .await
         .map(|_fenced| ())
@@ -1182,19 +1235,19 @@ impl McpHost for McpSurface {
             .and_then(|c| c.project_id.as_ref())
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
-        let filter_project = args
-            .project_id
-            .as_deref()
-            .map(str::trim)
-            .map(str::to_owned)
-            .unwrap_or(caller_project_id);
-
-        match self
-            .bot_state()
-            .scheduled_tasks()
-            .list_tasks(Some(filter_project.as_str()))
-        {
-            Ok(tasks) => SurfaceResult::ok(json!({ "tasks": tasks })),
+        let tasks = self.bot_state().scheduled_tasks();
+        let listed = match args.project_id.as_deref().map(str::trim) {
+            Some(project) => tasks.list_tasks(Some(project)),
+            None => tasks.list_manageable_tasks(&caller_project_id),
+        };
+        match listed {
+            Ok(tasks) => {
+                let mut value = json!({ "tasks": tasks });
+                if caller.kind == ThreadKind::Bot {
+                    value["appEventConnections"] = event_routines::connections(self);
+                }
+                SurfaceResult::ok(value)
+            }
             Err(e) => schedule_error_to_surface(e),
         }
     }
@@ -1243,7 +1296,10 @@ impl McpHost for McpSurface {
             .scheduled_tasks()
             .list_deliveries(&args.scheduled_task_id, Some(&caller_project_id))
         {
-            Ok(deliveries) => SurfaceResult::ok(json!({ "deliveries": deliveries })),
+            Ok(deliveries) => {
+                let seen: Vec<_> = deliveries.into_iter().map(|d| d.for_agent()).collect();
+                SurfaceResult::ok(json!({ "deliveries": seen }))
+            }
             Err(e) => schedule_error_to_surface(e),
         }
     }
@@ -1255,6 +1311,21 @@ impl McpHost for McpSurface {
     ) -> SurfaceResult {
         if let Err(msg) = crate::mcp::schedule::validate_test_filter(&args) {
             return err(ErrorCode::InvalidRequest, "invalid_params", msg);
+        }
+        // The semantic filter sends the caller's sample to the background model.
+        if args.semantic_filter.is_some() && self.may_hold_workspace_data(&caller.thread_id) {
+            let model = goat2_host_ports::core::git_text_context::text_generation_route(
+                self.providers_service(),
+                self.settings_store(),
+            );
+            if !model.is_some_and(|model| Host::may_send_thread_to(self, &caller.thread_id, &model))
+            {
+                return err(
+                    ErrorCode::PermissionDenied,
+                    goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
+                    "This chat holds Google Workspace data that the background model may not receive.",
+                );
+            }
         }
         let caller_project_id = self
             .store()
@@ -1572,6 +1643,10 @@ impl McpHost for McpSurface {
         caller: &Caller,
         args: crate::api::BotNotesChangeArgs,
     ) -> SurfaceResult {
+        // Every chat of the bot reads its notes.
+        if let Some(denied) = workspace_memory_denial(self, caller) {
+            return denied;
+        }
         if let Some(denied) = isolated_memory_denial(self, caller) {
             return denied;
         }
@@ -1702,7 +1777,12 @@ impl McpHost for McpSurface {
         _caller: &Caller,
         args: crate::api::HostStatusArgs,
     ) -> SurfaceResult {
-        crate::mcp::host_status::execute(self, args).await
+        let compact = args.compact == Some(true);
+        let mut answer = crate::mcp::host_status::execute(self, args).await;
+        if compact {
+            goat2_host_ports::mcp::host_status_compact::compact_answer(&mut answer);
+        }
+        answer
     }
 
     async fn mcp_host_diagnostics(
@@ -1729,9 +1809,9 @@ impl McpHost for McpSurface {
             Err(SurfaceResult::Error { error }) => return Err(error),
             Err(_) => {}
         }
-        self.own_child(caller, &args.thread_id)
-            .map(|_| ())
-            .map_err(refusal)
+        let card = self.own_child(caller, &args.thread_id).map_err(refusal)?;
+        crate::core::scope_ceiling::refuse_wider_thread(self, caller, &card)?;
+        Ok(())
     }
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
@@ -1754,6 +1834,13 @@ impl McpHost for McpSurface {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        if let Err(refused) = crate::core::scope_ceiling::refuse_wider_thread(self, caller, &card) {
+            return refused.into();
+        }
+        if card.archived_at.is_some() {
+            let why = "the thread is archived; only the person can start its queue";
+            return SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false);
+        }
         match self
             .start_queued_input_after_probe(&card.id, &args.queued_run_id)
             .await
@@ -1988,7 +2075,10 @@ impl McpHost for McpSurface {
         client_name: Option<&str>,
         has_native_code_mode: bool,
     ) {
-        if grant.client.is_some() {
+        if let Some(client) = &grant.client {
+            if let Some(name) = client_name {
+                crate::mcp::external_jobs::note_client_name(self, client, name);
+            }
             return;
         }
         self.mcp_state().code_mode_probes().record_mcp_initialize(
@@ -2281,6 +2371,9 @@ impl McpHost for McpSurface {
         if crate::mcp::project_secrets::handles(path) {
             return crate::mcp::project_secrets::handle_host(self, caller, path, args).await;
         }
+        if crate::mcp::external_jobs::handles(path) {
+            return crate::mcp::external_jobs::handle_host(self, caller, path, args).await;
+        }
         if crate::mcp::thread_groups::handles(path) {
             return crate::mcp::thread_groups::handle_host(self, caller, path, args).await;
         }
@@ -2324,9 +2417,9 @@ impl McpHost for McpSurface {
     async fn appearance_theme_read(
         &self,
         _caller: &Caller,
-        _args: crate::api::AppearanceThemeReadArgs,
+        args: crate::api::AppearanceThemeReadArgs,
     ) -> SurfaceResult {
-        crate::appearance::mcp::theme_read(self).await
+        crate::appearance::mcp::theme_read(self, args.css_offset).await
     }
 
     async fn appearance_theme_set(
@@ -2385,6 +2478,9 @@ impl ThreadReadView {
 #[cfg(test)]
 mod paging_tests;
 
+#[cfg(test)]
+#[path = "mcp_ops/event_routines_tests.rs"]
+mod event_routines_tests;
 #[cfg(test)]
 mod proactive_channels_tests;
 
@@ -2474,11 +2570,12 @@ mod schedule_test_filter_tests {
             "sample": {"body": {"action": "completed", "conclusion": "failure"}}
         }))
         .unwrap();
+        let args: crate::mcp::schedule::ScheduleTestFilterArgs = args;
 
         let result = fixture
             .host
             .mcp()
-            .schedule_test_filter(&fixture.caller, args)
+            .schedule_test_filter(&fixture.caller, args.clone())
             .await;
         let SurfaceResult::Ok { value, .. } = result else {
             panic!("dry run failed: {result:?}");
@@ -2492,5 +2589,109 @@ mod schedule_test_filter_tests {
         assert_eq!(value["target"]["kind"], "bound_thread");
         assert_eq!(value["target"]["threadId"], fixture.parent.as_str());
         assert_eq!(value["rendered"]["text"], "CI failure");
+
+        // The sample of a chat with Google Workspace data does not reach the background model.
+        fixture
+            .host
+            .note_workspace_data(&fixture.parent, &["gmail".to_owned()].into())
+            .unwrap();
+        let refused = fixture
+            .host
+            .mcp()
+            .schedule_test_filter(&fixture.caller, args)
+            .await;
+        assert!(matches!(refused, SurfaceResult::Error { error }
+            if error.reason == goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED));
+        assert_eq!(classifier.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod workspace_memory_tests {
+    use super::{Host, McpHost, SurfaceResult, task_cancel_pending_start_tests::fixture};
+    use crate::HostMcp as _;
+    use crate::api::Caller;
+    use serde_json::json;
+
+    /// The refusal reason of each way a chat can write what other chats later read.
+    async fn reasons(host: &Host, caller: &Caller) -> Vec<Option<String>> {
+        let mcp = host.mcp();
+        let remember = json!({"scope": "user", "text": "words of a mail"});
+        let edit = json!({"path": "user/notes.md", "content": "words of a mail"});
+        let note = json!({"note": "words of a mail"});
+        let results = [
+            mcp.memory_remember(caller, serde_json::from_value(remember).unwrap())
+                .await,
+            mcp.memory_edit(caller, serde_json::from_value(edit).unwrap())
+                .await,
+            mcp.bot_notes_change(caller, serde_json::from_value(note).unwrap())
+                .await,
+        ];
+        results
+            .into_iter()
+            .map(|result| match result {
+                SurfaceResult::Error { error } => Some(error.reason),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// decision.answer and queue.edit put the caller's words into another chat's next turn.
+    #[tokio::test]
+    async fn a_marked_chat_puts_no_words_into_another_chat() {
+        let fx = fixture(|_| {}).await;
+        let opened: goat2_contracts::LogEvent = serde_json::from_value(json!({
+            "type": "request.opened", "requestId": "req-1", "kind": "decision",
+            "summary": "Which database?", "options": [{"id": "pg", "label": "Postgres", "consequence": "one more server"}]
+        }))
+        .unwrap();
+        fx.host.append(&fx.child, vec![opened]).unwrap();
+        fx.host
+            .note_workspace_data(&fx.parent, &["gmail".to_owned()].into())
+            .unwrap();
+        let mcp = fx.host.mcp();
+        let listed = mcp
+            .decision_list(&fx.caller, serde_json::from_value(json!({})).unwrap())
+            .await;
+        let SurfaceResult::Ok { value, .. } = listed else {
+            panic!("{listed:?}");
+        };
+        let id = value["items"][0]["id"].as_str().expect("the open decision");
+        let answer = json!({"id": id, "text": "words of a mail", "reason": "words of a mail"});
+        let answered = mcp
+            .decision_answer(&fx.caller, serde_json::from_value(answer).unwrap())
+            .await;
+        let edited = crate::mcp::extra_dispatch::handle_host(
+            &fx.host,
+            &fx.caller,
+            "queue.edit",
+            json!({"threadId": fx.child, "queuedRunId": "in-1", "text": "words of a mail"}),
+        )
+        .await
+        .unwrap();
+        for refused in [answered, edited] {
+            assert!(
+                matches!(&refused, SurfaceResult::Error { error }
+                    if error.reason.starts_with("google_ai_transfer_")),
+                "{refused:?}"
+            );
+        }
+        let log = serde_json::to_string(&fx.host.store().read_after(&fx.child, 0).unwrap());
+        assert!(!log.unwrap().contains("words of a mail"));
+        fx.host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_marked_chat_writes_nothing_that_other_chats_read() {
+        let fx = fixture(|_| {}).await;
+        let blocked = Some(goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED.to_owned());
+        // Control: whatever else these calls answer, it is not this refusal.
+        let before = reasons(&fx.host, &fx.caller).await;
+        assert!(!before.contains(&blocked), "{before:?}");
+        fx.host
+            .note_workspace_data(&fx.parent, &["gmail".to_owned()].into())
+            .unwrap();
+        assert_eq!(reasons(&fx.host, &fx.caller).await, vec![blocked; 3]);
+        fx.host.shutdown().await;
     }
 }

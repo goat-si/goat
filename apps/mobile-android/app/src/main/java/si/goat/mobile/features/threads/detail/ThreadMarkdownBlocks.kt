@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.designsystem.theme.LocalGoatMarks
 import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Forum
@@ -62,6 +64,12 @@ import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.richcontent.markdown.RichListLayout
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.features.richcontent.markdown.richBlocksToMarkdown
+import si.goat.mobile.features.richcontent.markdown.listMarker
+import si.goat.mobile.features.richcontent.selection.LinkPress
+import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
+import si.goat.mobile.features.richcontent.selection.SelectionBlock
+import si.goat.mobile.features.richcontent.selection.asSelectionBlock
+import si.goat.mobile.features.richcontent.selection.watchLinkPress
 import si.goat.mobile.features.threads.composer.ComposerInlineTokens
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import kotlin.math.min
@@ -263,12 +271,18 @@ internal fun UserMessageMarkdown(
     onOpenThreadLink: ((String) -> Unit)?,
     foldDepth: Int = 0,
 ) {
+    if (!LocalInsideSelectionContainer.current) {
+        // One selection for the whole message, whichever of its blocks are drawn here.
+        MessageSelectionContainer {
+            CompositionLocalProvider(LocalInsideSelectionContainer provides true) { UserMessageMarkdown(text, messageId, onCopyCode, onOpenThreadLink, foldDepth) }
+        }
+        return
+    }
     val markdown = remember(text) { withoutFrontMatter(text) }
     val blocks = remember(markdown) { userMessageBlocks(markdown) }
     val colors = GoatTheme.colors
     val inBubble = remember(colors) { bubbleColors(colors) }
-    // A long press on the bubble opens the message actions. Selectable text would take that press for itself.
-    CompositionLocalProvider(LocalInsideSelectionContainer provides true, LocalGoatColors provides inBubble) {
+    CompositionLocalProvider(LocalGoatColors provides inBubble) {
         // Dollar signs in a message are mostly shell variables and prices, so only a display formula is typeset.
         if (blocks.none { it.drawnHere || it.block is RichBlock.MathDisplay }) {
             RichMarkdownDocument(markdown = markdown, visualScopeId = messageId, mathRenderingEnabled = false)
@@ -300,6 +314,8 @@ private fun UserMessageBlockView(
     onOpenThreadLink: ((String) -> Unit)?,
     foldDepth: Int,
     listDepth: Int = 0,
+    /** The marker of the list item that starts with this block. */
+    marker: String? = null,
 ) {
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
@@ -307,13 +323,14 @@ private fun UserMessageBlockView(
     when (val block = part.block) {
         is RichBlock.Heading -> {
             val size = readerTextStyle(TextStyle(fontSize = HEADING_SIZES[(block.level - 1).coerceIn(HEADING_SIZES.indices)])).fontSize
-            UserMessageText(block.text, body.copy(fontSize = size, lineHeight = size * 1.32f, fontWeight = FontWeight.Bold), onOpenThreadLink)
+            UserMessageText(block.text, body.copy(fontSize = size, lineHeight = size * 1.32f, fontWeight = FontWeight.Bold), onOpenThreadLink, marker = marker)
         }
         is RichBlock.ListBlock -> RichListLayout(block, body, listDepth) { index, item ->
             item.blocks.forEachIndexed { at, child ->
                 key(at) {
                     val nested = UserMessageBlock(child, richBlocksToMarkdown(listOf(child)), drawnHere = true)
-                    UserMessageBlockView(nested, "$messageId:$index.$at", atStart = false, onCopyCode, onOpenThreadLink, foldDepth, listDepth + 1)
+                    val itemMarker = if (at == 0) listMarker(block, index, listDepth) else null
+                    UserMessageBlockView(nested, "$messageId:$index.$at", atStart = false, onCopyCode, onOpenThreadLink, foldDepth, listDepth + 1, itemMarker)
                 }
             }
         }
@@ -349,7 +366,7 @@ private fun UserMessageBlockView(
         } else {
             Text(part.source, style = body)
         }
-        is RichBlock.Paragraph -> UserMessageText(block.text, body, onOpenThreadLink, allowSlashCommand = atStart && foldDepth == 0)
+        is RichBlock.Paragraph -> UserMessageText(block.text, body, onOpenThreadLink, allowSlashCommand = atStart && foldDepth == 0, marker = marker)
         is RichBlock.ArtifactTemplate -> UserMessageText(part.source, body, onOpenThreadLink)
         is RichBlock.Rule, is RichBlock.Table, is RichBlock.MathDisplay ->
             RichMarkdownDocument(part.source, visualScopeId = messageId, mathRenderingEnabled = block is RichBlock.MathDisplay)
@@ -366,16 +383,22 @@ private fun UserMessageText(
     onOpenThreadLink: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
     allowSlashCommand: Boolean = false,
+    marker: String? = null,
 ) {
     val colors = GoatTheme.colors
+    val linkPress = remember { LinkPress() }
     val presentation = styleInlineMarkdownPresentation(
         raw = text,
         onOpenThreadLink = onOpenThreadLink,
+        linkPress = linkPress,
         highlightComposerTokens = true,
         allowLeadingSlashCommand = allowSlashCommand,
     )
     val inlineContent = remember(presentation.threadChips, colors) { threadRefInlineContent(presentation.threadChips, colors) }
-    Text(text = presentation.annotated, inlineContent = inlineContent, style = style, modifier = modifier)
+    val words = remember(presentation.annotated, marker) {
+        presentation.annotated.asSelectionBlock(marker?.let(SelectionBlock::ListItem) ?: SelectionBlock.Paragraph)
+    }
+    Text(text = words, inlineContent = inlineContent, style = style, modifier = modifier.watchLinkPress(linkPress))
 }
 
 @Composable
@@ -396,11 +419,13 @@ internal fun CodeBlockCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.foregroundMuted,
-                )
+                DisableSelection {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.foregroundMuted,
+                    )
+                }
                 var copied by remember { mutableStateOf(false) }
                 LaunchedEffect(copied) {
                     if (copied) {
@@ -408,7 +433,7 @@ internal fun CodeBlockCard(
                         copied = false
                     }
                 }
-                GoatChip(
+                DisableSelection { GoatChip(
                     label = stringResource(if (copied) R.string.common_copied else R.string.action_copy),
                     leading = {
                         Icon(
@@ -423,11 +448,11 @@ internal fun CodeBlockCard(
                         copied = true
                     },
                     modifier = Modifier.padding(vertical = 4.dp),
-                )
+                ) }
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
             Text(
-                text = code,
+                text = remember(code) { AnnotatedString(code).asSelectionBlock() },
                 style = GoatTokens.MonoStyle,
                 color = colors.foreground,
                 modifier = Modifier
@@ -464,17 +489,20 @@ internal fun styleInlineMarkdownPresentation(
     onOpenThreadLink: ((String) -> Unit)? = null,
     highlightComposerTokens: Boolean = false,
     allowLeadingSlashCommand: Boolean = false,
+    linkPress: LinkPress? = null,
 ): InlineMarkdownPresentation {
     val colors = GoatTheme.colors
+    val marks = LocalGoatMarks.current
     val links = rememberMessageLinkHandler()
-    return remember(raw, colors, onOpenThreadLink, highlightComposerTokens, allowLeadingSlashCommand, links) {
+    return remember(raw, colors, marks, onOpenThreadLink, highlightComposerTokens, allowLeadingSlashCommand, links, linkPress) {
         buildInlineMarkdownPresentation(
             raw = raw,
             colors = colors,
-            onOpenThreadLink = onOpenThreadLink,
+            onOpenThreadLink = onOpenThreadLink?.let { open -> { id -> if (linkPress?.wasHeld != true) open(id) } },
             highlightComposerTokens = highlightComposerTokens,
             allowLeadingSlashCommand = allowLeadingSlashCommand,
-            onOpenUrl = links::openUri,
+            onOpenUrl = { url -> if (linkPress?.wasHeld != true) links.openUri(url) },
+            markLook = { marks.look(it, colors) },
         )
     }
 }

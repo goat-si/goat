@@ -254,8 +254,7 @@ class M3IntAndroidE2EFixesTest {
             bridge.emitInboundFrame("env-demo-mac", "pen-env-demo-mac-1", inboxFrame)
             assertEquals("Expected 2 open inbox items from HostFrame::Inbox", 2, client.workspace.value.inboxItems.size)
             assertEquals("Expected needsYouCount=2", 2, client.workspace.value.needsYouCount)
-            assertEquals("Expected first inbox item kind APPROVAL", InboxItemKind.APPROVAL, client.workspace.value.inboxItems[0].kind)
-            assertEquals("Expected second inbox item kind QUESTION", InboxItemKind.QUESTION, client.workspace.value.inboxItems[1].kind)
+            assertEquals("The newest first", listOf(InboxItemKind.QUESTION, InboxItemKind.APPROVAL), client.workspace.value.inboxItems.map { it.kind })
 
             val approveRes = client.respondToInboxItem("dec-approve-1", true)
             assertEquals("Expected respondToInboxItem to succeed online (not QueuedOffline)", CoreActionResult.Accepted, approveRes)

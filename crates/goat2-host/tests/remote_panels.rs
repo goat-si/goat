@@ -1708,6 +1708,7 @@ async fn remote_preparing_worktree_refuses_writes_git_and_terminal() {
                 },
                 follow_up_mode: FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -2062,6 +2063,7 @@ async fn workspaceless_bot_thread_refuses_remote_read_terminal_and_git() {
                 },
                 follow_up_mode: FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -2225,6 +2227,7 @@ async fn workspaceless_bot_thread_allows_only_referenced_media_assets_over_peer_
         },
         follow_up_mode: FollowUpMode::Followup,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
 
     mesh.b
@@ -2262,6 +2265,7 @@ async fn workspaceless_bot_thread_allows_only_referenced_media_assets_over_peer_
             },
             engine_locator: None,
             blob: None,
+            full_item: None,
         }))
     };
 

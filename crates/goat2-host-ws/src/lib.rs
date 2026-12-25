@@ -15,9 +15,14 @@ pub mod channel_oauth_http;
 pub mod chrome_bridge_http;
 pub mod connectors_http;
 pub mod fleet_routing_http;
+pub mod google_disconnect_http;
+#[cfg(test)]
+mod google_disconnect_http_tests;
 pub mod http_wire;
+mod machine_check_ws;
 pub mod mcp_oauth_http;
 pub(crate) mod mcp_oauth_loopback;
+pub(crate) mod mcp_oauth_loopback_socket;
 pub mod mcp_oauth_relay;
 pub mod media_gen_http;
 pub(crate) mod peer_http_proxy;
@@ -26,7 +31,9 @@ pub mod phone_pairing;
 pub mod problem_report_zip_http;
 pub mod provider_oauth_relay;
 pub mod remote_mcp_http;
+pub mod stage_http;
 pub mod support_share_http;
+pub mod theme_studio_http;
 pub mod ws;
 pub mod ws_remote;
 pub use ws_remote::WsRemoteDispatch;
@@ -94,6 +101,11 @@ pub fn auth_routing_router(
         auth.1.clone(),
         auth.2.clone(),
     ))
+    .merge(google_disconnect_http::router(
+        host.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
     .merge(connectors_http::router(
         host.0.clone(),
         auth.0,
@@ -101,6 +113,11 @@ pub fn auth_routing_router(
         auth.2.clone(),
     ))
     .merge(problem_report_zip_http::router(
+        host.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(theme_studio_http::router(
         host.0.clone(),
         auth.1.clone(),
         auth.2.clone(),

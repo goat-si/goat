@@ -32,8 +32,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -75,6 +77,11 @@ import si.goat.mobile.features.devtools.worktrees.LiveWorktreeInventoryCalls
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryScreen
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryStrings
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryViewModel
+import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsHeldSteps
+import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsScreen
+import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsViewModel
+import si.goat.mobile.features.settings.machines.cloudagents.rememberCloudAgentsStrings
+import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.settings.SettingsActions
@@ -84,6 +91,8 @@ import si.goat.mobile.features.settings.SettingsTarget
 import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.routeFor
 import si.goat.mobile.features.settings.pages.SettingsSwitch
+import si.goat.mobile.features.settings.secretproviders.offersSecretProviders
+import si.goat.mobile.features.settings.secretproviders.rememberSecretProvidersText
 
 /**
  * Environment detail route screen (RN features/settings/SettingsEnvironmentDetailRouteScreen.tsx:55-598).
@@ -109,7 +118,11 @@ fun SettingsEnvironmentDetailScreen(
     val worktrees = rememberWorktreeInventory(environmentId, coreClient)
     val computerUse = rememberComputerUseReadiness(environmentId, coreClient)
     var worktreesOpen by rememberSaveable(environmentId) { mutableStateOf(false) }
-    if (worktrees != null && worktreesOpen) {
+    val cloudAgents = rememberCloudAgents(environmentId, coreClient)
+    var cloudAgentsOpen by rememberSaveable(environmentId) { mutableStateOf(false) }
+    if (cloudAgents != null && cloudAgentsOpen) {
+        CloudAgentsScreen(viewModel = cloudAgents, onNavigateBack = { cloudAgentsOpen = false }, modifier = modifier)
+    } else if (worktrees != null && worktreesOpen) {
         BackHandler { worktreesOpen = false }
         WorktreeInventoryScreen(viewModel = worktrees, onNavigateBack = { worktreesOpen = false }, modifier = modifier)
     } else {
@@ -118,12 +131,14 @@ fun SettingsEnvironmentDetailScreen(
             actions = actions,
             modifier = modifier,
             computerUse = computerUse,
+            offersSecretProviders = { offersSecretProviders(coreClient, environmentId) },
             onOpenWorktrees = worktrees?.let { inventory ->
                 {
                     if (inventory.uiState.value.inventory != null) inventory.load()
                     worktreesOpen = true
                 }
             },
+            onOpenCloudAgents = cloudAgents?.let { { cloudAgentsOpen = true } },
         )
     }
 }
@@ -151,6 +166,24 @@ private fun rememberComputerUseReadiness(environmentId: String, coreClient: Goat
     )
 }
 
+/** Null for a machine that does not run cloud agents, and for one this phone does not reach itself. */
+@Composable
+private fun rememberCloudAgents(environmentId: String, coreClient: GoatCoreClient): CloudAgentsViewModel? {
+    val hosts by ThreadHostAccessStore.snapshot.collectAsStateWithLifecycle()
+    val hostRpc = directHostRpc(environmentId, coreClient) ?: return null
+    if (hosts.byEnvironment[environmentId]?.runsCloudAgents != true) return null
+    return viewModel(
+        key = "cloud-agents-$environmentId",
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") // Builds only CloudAgentsViewModel.
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = CloudAgentsViewModel(
+                send = { method, params, requestId -> hostRpc.performLiveViewRpc(environmentId, method, params, requestId) },
+                held = CloudAgentsHeldSteps.of(environmentId),
+            ) as T
+        },
+    )
+}
+
 @Composable
 private fun rememberWorktreeInventory(environmentId: String, coreClient: GoatCoreClient): WorktreeInventoryViewModel? {
     val hostRpc = directHostRpc(environmentId, coreClient) ?: return null
@@ -171,14 +204,18 @@ internal fun SettingsEnvironmentDetailContent(
     modifier: Modifier = Modifier,
     computerUse: ComputerUseReadinessViewModel? = null,
     onOpenWorktrees: (() -> Unit)? = null,
+    onOpenCloudAgents: (() -> Unit)? = null,
+    offersSecretProviders: suspend () -> Boolean = { false },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     LaunchedEffect(viewModel) { if (!state.loaded && !state.loading) viewModel.load() }
-    LaunchedEffect(state.removed) { if (state.removed) actions.back() }
+    LaunchedEffect(state.removed) { if (state.removed) actions.machineRemoved() }
     // Asked on opening and again on every reconnect: a restarted machine may have changed its answer.
     val canAskReadiness = state.isConnected && state.detail?.canRead == true
     LaunchedEffect(computerUse, canAskReadiness) { if (canAskReadiness) computerUse?.load() }
+    var showsSecretProviders by remember(viewModel) { mutableStateOf(false) }
+    LaunchedEffect(viewModel, canAskReadiness) { if (canAskReadiness) showsSecretProviders = offersSecretProviders() }
 
     Column(
         modifier
@@ -302,8 +339,19 @@ internal fun SettingsEnvironmentDetailContent(
                                 }
                             }
                         }
+                        val accountsTarget = SettingsTarget.SecretProviders(detail.environmentId)
+                        if (showsSecretProviders && actions.canOpen(accountsTarget)) {
+                            item(key = "secret-providers") {
+                                DetailSectionCard(rememberSecretProvidersText().title) {
+                                    DetailActionRow(rememberSecretProvidersText().manage, leadingIcon = Icons.Outlined.Key) { actions.open(accountsTarget) }
+                                }
+                            }
+                        }
                         if (onOpenWorktrees != null && detail.connected && detail.canRead) {
                             item { EnvironmentWorktreesSection(onOpenWorktrees) }
+                        }
+                        if (onOpenCloudAgents != null && detail.connected && detail.canRead) {
+                            item(key = "cloud-agents") { EnvironmentCloudAgentsSection(onOpenCloudAgents) }
                         }
                         if (detail.capabilities.storageCleanup) {
                             item { WorktreeCleanupSectionContent(detail, viewModel) }
@@ -540,6 +588,27 @@ private fun EnvironmentWorktreesSection(onOpen: () -> Unit) {
 }
 
 @Composable
+private fun EnvironmentCloudAgentsSection(onOpen: () -> Unit) {
+    val colors = GoatTheme.colors
+    val title = rememberCloudAgentsStrings().title
+    DetailSectionCard(title) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clickable(role = Role.Button, onClick = onOpen)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(Icons.Outlined.Cloud, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(20.dp))
+            Text(rememberCloudAgentsStrings().sessions, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary)
+        }
+    }
+}
+
+@Composable
 private fun EnvironmentRoutesCard(
     detail: EnvironmentDetailData,
     actions: SettingsActions,
@@ -706,11 +775,7 @@ private fun EnvironmentStatusCopy(
     detail: EnvironmentDetailData,
 ): String? = when {
     detail.outdated -> "Update GOAT on this machine."
-    !state.isConnected -> if (detail.connectUnavailable) {
-        "GOAT Connect \u00b7 Coming soon. Connect with Tailscale for now."
-    } else {
-        "Connect this environment to manage it."
-    }
+    !state.isConnected -> "Connect this environment to manage it."
     !state.isAllowed -> if (detail.sessionFailed || !detail.sessionAuthenticated) {
         sessionPermissionsUnavailableMessage(
             connected = state.isConnected,

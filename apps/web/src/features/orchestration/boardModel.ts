@@ -8,7 +8,11 @@ export interface BoardClient {
   readonly watchThreadGroups: (cb: (feed: ThreadGroupsFeed) => void) => () => void;
   /** The client's state (its cards), read while a board is open. */
   readonly subscribe: (cb: () => void) => () => void;
+  readonly subscribeCards?: (cb: () => void) => () => void;
   readonly getSnapshot: () => { readonly state: { readonly cards: Readonly<Record<string, ThreadCard>> } };
+  /** Loads members' cards the host held back (projectPages.ts); a host without pages sent them all. */
+  readonly lookupProjectCards?: (keys: readonly string[]) => Promise<boolean>;
+  readonly projectPages?: { readonly partial: boolean };
   readonly changeOrchestration: (request: OrchestrationRequest) => Promise<{ readonly ok: boolean; readonly error?: { readonly message?: string }; readonly value?: { readonly forceStop?: { readonly status: string } } }>;
   readonly command: (body: Extract<ClientFrame, { type: "stop_thread" }> extends infer F ? Omit<F, "reqId" | "clientRequestId"> : never) => Promise<{ readonly ok: boolean; readonly error?: { readonly message?: string } }>;
 }
@@ -69,6 +73,10 @@ export function boardView(group: ThreadGroup, cards: Readonly<Record<string, Thr
     openPullRequests: resolved.pullRequests.length,
   };
 }
+
+/** The members whose cards this client does not have. */
+export const missingMembers = (group: ThreadGroup, cards: Readonly<Record<string, ThreadCard>>): readonly string[] =>
+  boardView(group, cards).machines.flatMap((m) => m.members).flatMap((member) => (member.card ? [] : [member.key]));
 
 /** A cost in its currency (an engine may report one Intl does not know: then the code and the amount). */
 export function formatCost(amount: number, currency: string): string {

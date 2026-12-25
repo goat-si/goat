@@ -451,7 +451,7 @@ class CloudAndProjectsViewModel(
         }
         val host = qr.web.computers.firstOrNull { it.environmentId == qr.selectedHostId }
         if (host == null) {
-            updateQr { copy(error = "Connect a paired GOAT 2 computer first.") }
+            updateQr { copy(error = "Connect a paired GOAT2 computer first.") }
             return
         }
         submit(qr) { signing.approveWeb(qr, payload, host) }
@@ -493,7 +493,7 @@ class CloudAndProjectsViewModel(
             if (qr.phase != QrApprovalPhase.REVIEW || !qr.needsSignKeyBind || qr.bindingKey) return@launch
             val host = qrBindHost(qr)
             if (host == null) {
-                updateQr { copy(error = "Connect a paired GOAT 2 computer first.") }
+                updateQr { copy(error = "Connect a paired GOAT2 computer first.") }
                 return@launch
             }
             updateQr { copy(bindingKey = true, error = null) }

@@ -186,49 +186,34 @@ internal class LiveBotRoster(
                 canCreate = canCreateOnEffective,
             )
         }
-        val sessionByBotId = HashMap<String, String>(profiles.size * 2)
-        val wantedSessions = HashSet<String>(profiles.size * 2)
-        for (profile in profiles) {
-            val session = HostScopedThreadId.format(effectiveEnvId, profile.session)
-            sessionByBotId[profile.entry.id] = session
-            wantedSessions.add(session)
-        }
-        val bySessionId = HashMap<String, ThreadSummary>(wantedSessions.size * 2)
-        val ownedAsksByBotId = HashMap<String, Int>()
-        for (card in ws.threads) {
-            if (card.environmentId != effectiveEnvId) continue
-            if (card.id in wantedSessions) bySessionId[card.id] = card
-            val ownerBotId = card.botId
-            if (ownerBotId != null && card.needsAttention && !card.isArchived && card.id != sessionByBotId[ownerBotId]) {
-                ownedAsksByBotId[ownerBotId] = (ownedAsksByBotId[ownerBotId] ?: 0) + 1
-            }
-        }
-        val workers = workersBySession(ws.threads, wantedSessions)
-        val entries = profiles.sortedByDescending { it.entry.isMain }.map { profile ->
-            val session = sessionByBotId.getValue(profile.entry.id)
-            val card = bySessionId[session]
-            val ownedAsks = ownedAsksByBotId[profile.entry.id] ?: 0
-            val openThreadIds = buildList {
-                add(profile.session)
-                profile.chatTabs.filter { it.closedAt.isNullOrBlank() }.forEach { add(it.threadId) }
-            }
-            val suppressedOnScreen = openThreadIds.any { tid ->
-                GoatBotOnScreenTracker.shouldSuppressUnreadBadge(effectiveEnvId, tid) ||
-                    GoatBotOnScreenTracker.shouldSuppressForegroundNotification(effectiveEnvId, tid)
-            }
-            profile.entry.copy(
+        val sessionByBotId = profiles.associate { it.entry.id to HostScopedThreadId.format(effectiveEnvId, it.session) }
+        val chats = profiles.flatMapTo(HashSet()) { profile -> (profile.chatTabs.map { it.threadId } + profile.session).map { HostScopedThreadId.format(effectiveEnvId, it) } }
+        val cards = ws.threads.filter { it.environmentId == effectiveEnvId && (it.botId != null || it.id in chats) }
+        val cardById = cards.associateBy { it.id }
+        val workers = workersBySession(ws.threads, sessionByBotId.values.toSet())
+        // The core trims ids.
+        val profileById = profiles.associateBy { it.entry.id.trim() }
+        // At launch the bots arrive before their cards. Until then each keeps its saved time, and with it its place.
+        val savedTimes = cached?.entries.orEmpty().associate { it.id to it.lastActivityAtMs }
+        val entries = rowsOf(effectiveEnvId, profiles.toList(), cards).mapNotNull { row ->
+            val entry = profileById[row.botId]?.entry ?: return@mapNotNull null
+            val session = sessionByBotId.getValue(entry.id)
+            val card = cardById[session]
+            entry.copy(
                 hasSession = true,
-                sessionArchived = card?.isArchived == true,
-                waiting = card?.needsAttention == true,
-                working = card?.isRunning == true,
-                startedAtMs = card?.activeRunStartedAtMs,
-                latestAnswer = card?.lastMessagePreview,
-                ownedAsks = ownedAsks,
-                unread = !suppressedOnScreen && (card?.unreadCount ?: 0) > 0,
+                sessionArchived = row.sessionArchived,
+                // The core counts a request of another chat as waiting too. The line under the name says how many of those there are.
+                waiting = row.waiting && (row.ownedAsks == 0 || card?.needsAttention == true),
+                working = row.working,
+                startedAtMs = row.startedAtMs,
+                latestAnswer = row.latestAnswer,
+                lastActivityAtMs = row.lastActivityAtMs ?: savedTimes[entry.id],
+                ownedAsks = row.ownedAsks,
+                unread = row.unreadCount > 0,
                 face = botFaceInput(
                     card = card?.takeUnless { it.isArchived },
                     workers = workers[session].orEmpty(),
-                    waitingCount = ownedAsks,
+                    waitingCount = row.ownedAsks,
                 ),
             )
         }
@@ -245,6 +230,16 @@ internal class LiveBotRoster(
             supportsMembers = true,
             canCreate = canCreateOnEffective,
         )
+    }
+
+    /** The last rows. The roster is read for every change of the workspace, and most of them are about other threads. */
+    @Volatile
+    private var latestRows: Pair<List<Any?>, List<BotRosterCore.Row>>? = null
+
+    private fun rowsOf(environmentId: String, profiles: List<LiveBotProfile>, cards: List<ThreadSummary>): List<BotRosterCore.Row> {
+        val onScreen = GoatBotOnScreenTracker.current.value
+        val asked = listOf(environmentId, profiles, cards, onScreen)
+        return latestRows?.takeIf { it.first == asked }?.second ?: BotRosterCore.rows(environmentId, profiles, cards, onScreen).also { latestRows = asked to it }
     }
 
     /** What the faces of a computer that is not reached say: that it connects, or nothing new. */
@@ -719,7 +714,7 @@ internal class LiveBotRoster(
         ) return CoreValueResult.Failure("Invalid bot profile.")
         val face = JSONObject().apply {
             put("shape", profile.avatar.trim().ifEmpty { "circle" })
-            put("color", profile.color ?: "#64748B") // botMethods.ts DEFAULT_FACE_COLOR
+            put("color", profile.color ?: BOT_NEUTRAL_COLOR)
             put("goat", profile.avatar == "goat")
             put("imageUrl", profile.avatarImageUrl)
             put("imageCrop", profile.avatarCrop)

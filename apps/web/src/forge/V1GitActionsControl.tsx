@@ -48,7 +48,7 @@ import { Group, GroupSeparator } from "../components/ui/group";
 import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { ScrollArea } from "../components/ui/scroll-area";
-import { Spinner } from "../components/ui/spinner";
+import { GitStatusLoadingRow } from "./GitStatusLoadingRow.tsx";
 import { Textarea } from "../components/ui/textarea";
 import { toastManager } from "../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
@@ -382,10 +382,7 @@ function LocalGitActionsControl({
   if (isPanel && statusError) return <div role="alert" className="my-2 flex min-w-0 w-full items-center gap-2 px-2 text-xs text-muted-foreground">
     <span className="min-w-0 flex-1 break-words">{localizeHostError(statusError, undefined, remoteTimeoutContext)}</span><ThreadDetailsControl part="meta" className="w-auto shrink-0" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>{t("status.action.retry")}</ThreadDetailsControl>
   </div>;
-  if (isPanel && !compact && gitStatus === null) return <div role="status" data-git-status-loading="" className="mx-2 my-2 flex items-center gap-2 text-xs text-muted-foreground">
-    <Spinner aria-hidden className="size-3.5 shrink-0" />
-    <span>{t("forge.statusLoading")}</span>
-  </div>;
+  if (isPanel && !compact && gitStatus === null) return <GitStatusLoadingRow />;
   if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <InitializeGitRow disabled={draftWriteBlocked || (!resolvedThreadId && !draftId)} run={async () => { await port.initGit({ cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: "local_draft" as const }) }); notifyWorkspaceMutation(gitCwd, resolvedThreadId && client ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine?.nodeId : undefined); setReloadTick((tick) => tick + 1); }} /> : null;
   const activeActionProgress = actionProgress?.scope === currentScope ? actionProgress : null;
   const gitActionProgress = resolveGitActionProgressPresentation({
@@ -496,7 +493,7 @@ function LocalGitActionsControl({
       toastManager.add({
         type: "error",
         title: t("forge.actionFailed"),
-        description: error instanceof Error ? error.message : t("forge.actionFailedDescription"),
+        description: error instanceof Error ? localizeHostError(error.message) : t("forge.actionFailedDescription"),
       });
     } }, () => {
       setActionProgress((prev) => (prev?.scope === actionScope ? null : prev));
@@ -615,7 +612,7 @@ function LocalGitActionsControl({
                 isRunning={isBusy}
                 className={isPanel ? THREAD_DETAILS_PANEL_ICON_CLASS : undefined}
               />
-              <span className={cn("ml-1 truncate", isPanel && THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+              <span className={cn("truncate", isPanel ? THREAD_DETAILS_PANEL_LABEL_CLASS : "ml-1")}>
                 {quickAction.label}
               </span>
             </PopoverTrigger>
@@ -643,7 +640,7 @@ function LocalGitActionsControl({
                 isRunning={isBusy}
                 className={isPanel ? THREAD_DETAILS_PANEL_ICON_CLASS : undefined}
               />
-              <span className={cn("ml-1 truncate", isPanel && THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+              <span className={cn("truncate", isPanel ? THREAD_DETAILS_PANEL_LABEL_CLASS : "ml-1")}>
                 {quickAction.label}
               </span>
             </TooltipTrigger>
@@ -801,7 +798,7 @@ function LocalGitActionsControl({
           <DialogPanel>
             <div className="space-y-3 rounded-xl bg-muted/40 p-3 text-sm ring-1 ring-border/60">
               <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1">
-                <span className="text-muted-foreground">{t("settings.developer.branch")}</span>
+                <span className="text-muted-foreground">{t("common.developerBranch")}</span>
                 <span className="flex items-center justify-between gap-2">
                   <span className="font-medium font-mono text-xs">
                     {gitStatus?.refName ?? t("forge.detachedHead")}
@@ -838,7 +835,7 @@ function LocalGitActionsControl({
                         size="xs"
                         onClick={() => setIsEditingFiles((prev) => !prev)}
                       >
-                        {isEditingFiles ? t("devImport.done") : t("settings.memory.file.edit")}
+                        {isEditingFiles ? t("devImport.done") : t("common.memoryFileEdit")}
                       </Button>
                     ) : null}
                   </div>
@@ -873,7 +870,7 @@ function LocalGitActionsControl({
                                   <CommitFileOpenButton path={file.path} rootPath={gitStatus?.workingTree.rootPath ?? null} threadId={resolvedThreadId} excluded={isExcluded} />
                                   <span className="shrink-0 tabular-nums">
                                     {isExcluded ? (
-                                      <span className="text-muted-foreground">{t("settings.memory.prompt.excluded")}</span>
+                                      <span className="text-muted-foreground">{t("common.memoryPromptExcluded")}</span>
                                     ) : (
                                       <>
                                         <span className="text-diff-addition">+{file.insertions}</span>
@@ -921,7 +918,7 @@ function LocalGitActionsControl({
                   <Textarea aria-label={t("forge.pullRequestTitle")} value={prTitle} onChange={(event) => setPrTitle(event.target.value)} placeholder={gitTextGeneration ? t("forge.autoFromCommits") : t("forge.describeChanges")} rows={1} size="sm" />
                 </div>
                 <div className="space-y-1">
-                  <p className="text-sm font-medium">{t("settings.secrets.descriptionLabel")}</p>
+                  <p className="text-sm font-medium">{t("common.secretsDescriptionLabel")}</p>
                   <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => { setPrBody(event.target.value); setPrBodyEdited(true); }} placeholder={t("forge.summarizeChanges")} size="sm" />
                 </div>
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
@@ -954,7 +951,7 @@ function LocalGitActionsControl({
                   disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(false)}
                 >
-                  {t("settings.developer.commit")}
+                  {t("common.developerCommit")}
                 </Button>
               </>
             ) : activeDialog === "push" ? (

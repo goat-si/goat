@@ -8,7 +8,7 @@ import { executionMachineBlocksStart } from "@goat2/client";
 import { ExecutionMachineNotice, useExecutionMachine } from "../executionMachine.tsx";
 import { beginNewThreadDraft } from "../newThreadDraft.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";
-import { useHostSelector } from "../host/HostProvider.tsx";
+import { useCardsSelector } from "../host/HostProvider.tsx";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -35,7 +35,7 @@ export function TerminalLauncher({ variant, running, localName, onOpenTerminal, 
   const t = useWebT();
   const [query, setQuery] = useState("");
   const list = useRef<HTMLDivElement | null>(null);
-  const locations = useHostSelector((s) => terminalLocations(s.state.cards, (key) => {
+  const locations = useCardsSelector((s) => terminalLocations(s.state.cards, (key) => {
     const nodeId = threadKeyParts(key)?.nodeId ?? null;
     return nodeId === null ? { id: "local", name: localName } : { id: nodeId, name: s.state.cards[key]?.machine?.name || nodeId };
   }), sameLocations);

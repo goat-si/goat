@@ -31,13 +31,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
-import java.util.Locale
-import si.goat.mobile.features.threads.formatLaunchGroupSummary
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -50,9 +46,7 @@ import si.goat.mobile.designsystem.components.GoatListSectionHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.chat.GoatBotFaceMark
-
-private const val LAUNCH_GROUP_INDENT_DP = 16
-private const val LAUNCH_LINE_HEIGHT_DP = 30
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** The icon's own margin leaves a chevron of about RN's 10. */
 private const val FOLD_CHEVRON_DP = 14
@@ -248,6 +242,7 @@ internal fun ThreadListV2ShelfHeader(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val localizedKind = when (entry.kind) {
         ThreadListV2ShelfKind.WORKING -> stringResource(R.string.threads_section_working)
         ThreadListV2ShelfKind.SNOOZED -> stringResource(R.string.threads_section_snoozed)
@@ -265,99 +260,11 @@ internal fun ThreadListV2ShelfHeader(
         accessibilityLabel = if (ko) "$localizedKind 스레드 ${entry.count}개" else "${entry.count} $kindName $noun",
         accessibilityHint = when {
             ko -> if (entry.expanded) "$localizedKind 스레드 접기" else "$localizedKind 스레드 펼치기"
-            entry.expanded -> "Collapses the $kindName threads."
-            else -> "Expands the $kindName threads."
+            entry.expanded -> tr("Collapses the $kindName threads.")
+            else -> tr("Expands the $kindName threads.")
         },
         onToggle = onToggle,
     )
-}
-
-/**
- * The threads a row launched, folded to one thin line under it: their count, how many run and need you, and a dot per
- * thread at the right edge (RN `thread-list-v2-group-rows.tsx:46-90`, web `Goat2SidebarLaunchGroup.tsx:158-207`). Open, they
- * list in place as ordinary rows one step deeper. The line is 30 dp tall as in RN, less than the 48 dp of other rows.
- */
-@Composable
-internal fun ThreadListV2LaunchGroupRow(
-    entry: ThreadListV2Entry.LaunchGroupRow,
-    onToggle: (parentKey: String, expanded: Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    val config = LocalConfiguration.current
-    val activeLocale = if (!config.locales.isEmpty) config.locales[0] ?: Locale.getDefault() else Locale.getDefault()
-    val displayLabel = remember(entry.kindCounts, entry.label, activeLocale) {
-        if (entry.kindCounts.totalCount > 0) formatLaunchGroupSummary(entry.kindCounts, activeLocale) else entry.label
-    }
-    val stateDesc = stringResource(if (entry.expanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = LAUNCH_LINE_HEIGHT_DP.dp)
-            .alpha(if (entry.disabled) 0.5f else 1f)
-            .clickable(
-                enabled = !entry.disabled,
-                role = Role.Button,
-                onClick = { onToggle(entry.parentKey, entry.expanded) },
-            )
-            .semantics(mergeDescendants = true) {
-                contentDescription = displayLabel
-                stateDescription = stateDesc
-            }
-            .padding(start = ((entry.depth + 1) * LAUNCH_GROUP_INDENT_DP + 4).dp, end = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        ThreadsFoldChevron(entry.expanded)
-        Text(
-            text = displayLabel,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.foregroundMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-            entry.states.forEach { state ->
-                FoldDot(
-                    when (state) {
-                        ThreadListV2LaunchChildState.WORKING -> colors.foregroundMuted
-                        ThreadListV2LaunchChildState.ATTENTION -> colors.focus
-                        ThreadListV2LaunchChildState.FINISHED -> colors.statusOnline
-                    },
-                )
-            }
-        }
-    }
-}
-
-/** Adds the next page of an open child-thread fold (RN `thread-list-v2-group-rows.tsx:92-115`). */
-@Composable
-internal fun ThreadListV2LaunchMoreRow(
-    entry: ThreadListV2Entry.LaunchMoreRow,
-    onShowMore: (parentKey: String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val ko = rememberGroupsKorean()
-    val next = minOf(THREAD_LIST_V2_LAUNCH_PAGE, entry.hidden)
-    val spoken = if (ko) "시작된 스레드 ${entry.hidden}개 중 ${next}개 더 보기" else "Show $next more of ${entry.hidden} launched threads"
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = LAUNCH_LINE_HEIGHT_DP.dp)
-            .clickable(role = Role.Button, onClick = { onShowMore(entry.parentKey) })
-            .semantics(mergeDescendants = true) { contentDescription = spoken }
-            .padding(start = ((entry.depth + 1) * LAUNCH_GROUP_INDENT_DP + 18).dp, end = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            // The words of web's `sidebar.launch.more`.
-            text = if (ko) "${next}개 더 보기" else "+$next more",
-            style = MaterialTheme.typography.bodySmall,
-            color = GoatTheme.colors.foregroundMuted,
-            maxLines = 1,
-        )
-    }
 }
 
 /**
@@ -371,6 +278,7 @@ internal fun ThreadListV2ShowMoreFooter(
     onShowLess: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     if (!paging.isVisible) return
     Column(
         modifier = modifier
@@ -380,7 +288,7 @@ internal fun ThreadListV2ShowMoreFooter(
     ) {
         paging.primaryLabel?.let { label ->
             GoatDashedFooterButton(
-                label = label,
+                label = tr(label),
                 busy = paging.isLoading,
                 accessibilityHint = paging.primaryAccessibilityHint,
                 onClick = onLoadMore,
@@ -388,7 +296,7 @@ internal fun ThreadListV2ShowMoreFooter(
         }
         if (paging.canShowLess) {
             GoatDashedFooterButton(
-                label = "Show less",
+                label = tr("Show less"),
                 onClick = onShowLess,
             )
         }

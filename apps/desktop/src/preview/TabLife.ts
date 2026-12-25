@@ -111,7 +111,7 @@ export const createTabLife = (deps: {
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
   readonly popupRegistry?: ManagedPopupRegistry;
   readonly createManagedPopupHost?: PreviewPopupLifecycleOptions["createManagedHost"]; readonly popupPreload?: string | undefined;
-  readonly isAgentTab?: (tabId: string) => boolean;
+  readonly isAgentTab?: (tabId: string) => boolean; /** A person's tab the agent claimed, and a popup the person had open under it: both keep the person's own rules while the person uses them. */ readonly isClaimedPersonTab?: (tabId: string) => boolean; readonly isPrivatePopup?: (popupTabId: string) => boolean;
   readonly isAgentActive?: (tabId: string) => boolean;
   /** A tab that must keep running while hidden (agent-owned or agent-driven, or showing a dialog): unthrottled, and never idle-closed unless keepFromIdleClose says otherwise. */ readonly mustStayAwake?: (tabId: string) => boolean; /** Whether a tab must not hibernate (an idle agent tab may; AutomationAgentTabSleep.ts), and the hook run right before an idle close. */ readonly keepFromIdleClose?: (tabId: string) => boolean; readonly onIdleClose?: (tabId: string) => void;
   readonly authorizedLoopbackOrigin?: (tabId: string) => string | null;
@@ -475,8 +475,8 @@ export const createTabLife = (deps: {
         detachSchemeGuard = installGuestNavigationSchemeGuard(wc, { allowLocalPreview: true, onBlocked: (kind) => port.log(`Blocked guest ${kind} to disallowed scheme. tabId=${tabId}`) });
         const isAgentOrBackground = (): boolean => isAgentOrBackgroundFor(tabId, wc);
         const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts, {
-          openerTabId: tabId, isAgentOrBackground, isAgent: () => isAgentOwnedTab(tabId), getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, popupPreload: deps.popupPreload, ...(createManagedHost ? { createManagedHost } : {}), isAgentDriven: (sourceTabId) => input.isHumanControlling?.(sourceTabId) !== true && isAgentDrivenFor(tabId) === true,
-          onLimitRefused: noticePopupLimit((sourceTabId) => dialogWcId(sourceTabId), jsDialogs, port.log), onAttachWebContents: (popupWc, meta) => { alignUserAgentWithRequests(popupWc); return composePopupAttachCleanup(jsDialogs.install(popupWc, { tabId: meta.tabId, isAgentOrBackground: () => (input.isHumanControlling?.(meta.tabId) === true ? false : isAgentOrBackgroundFor(tabId, popupWc)), isAgentDriven: () => input.isHumanControlling?.(meta.tabId) !== true && isAgentDrivenFor(tabId) === true, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) }), control, popupWc.id, input.attach(meta.tabId, popupWc)); },
+          openerTabId: tabId, isAgentOrBackground, isAgent: (id) => isAgentOwnedTab(tabId) && deps.isPrivatePopup?.(id) !== true, getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, popupPreload: deps.popupPreload, ...(createManagedHost ? { createManagedHost } : {}), isAgentDriven: (sourceTabId) => input.isHumanControlling?.(sourceTabId) !== true && deps.isPrivatePopup?.(sourceTabId) !== true && isAgentDrivenFor(tabId) === true,
+          onLimitRefused: noticePopupLimit((sourceTabId) => dialogWcId(sourceTabId), jsDialogs, port.log), onAttachWebContents: (popupWc, meta) => { alignUserAgentWithRequests(popupWc); return composePopupAttachCleanup(jsDialogs.install(popupWc, { tabId: meta.tabId, isAgentOrBackground: () => (input.isHumanControlling?.(meta.tabId) === true || deps.isPrivatePopup?.(meta.tabId) === true ? false : isAgentOrBackgroundFor(tabId, popupWc)), isAgentDriven: () => input.isHumanControlling?.(meta.tabId) !== true && deps.isPrivatePopup?.(meta.tabId) !== true && isAgentDrivenFor(tabId) === true, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) }), control, popupWc.id, input.attach(meta.tabId, popupWc)); },
         });
         popups = popupLifecycle;
         popupLifecycles.set(tabId, popupLifecycle);
@@ -500,7 +500,7 @@ export const createTabLife = (deps: {
             if (!verdict.allowed) { port.log(`Blocked agent window.open egress. tabId=${tabId} reason=${verdict.reason}`); return { action: "deny" }; }
           }
           const action = previewWindowOpenAction(details);
-          if (action === "popup" || (action === "new-tab" && isAgentOwnedTab(tabId))) return popupLifecycle.open(details);
+          if (action === "popup" || (action === "new-tab" && isAgentOwnedTab(tabId) && !(deps.isClaimedPersonTab?.(tabId) === true && isAgentDrivenFor(tabId) === false))) return popupLifecycle.open(details);
           if (action === "new-tab") { emitOpenLink({ tabId, url: stripPreviewUrlUserinfo(details.url), background: details.disposition === "background-tab" || isAgentOrBackground() }); return { action: "deny" }; }
           return { action: "deny" };
         });
@@ -843,7 +843,7 @@ export const createTabLife = (deps: {
 
   /** A caller's deadline (P3-S relay) that has passed: nothing is sent to the page. */
   const expired = (deadlineAt: number | undefined): boolean => deadlineAt !== undefined && deadlineClock() >= deadlineAt;
-  const navigate = async (tabId: string, rawUrl: string, deadlineAt?: number): Promise<void> => {
+  const navigate = async (tabId: string, rawUrl: string, deadlineAt?: number, held?: () => boolean): Promise<void> => {
     if (closingTabIds.has(tabId)) throw new PreviewTabNotFoundError({ tabId });
     const url = attempt({ operation: "navigate.normalizeUrl", tabId }, () => normalizePreviewUrl(rawUrl));
     if (expired(deadlineAt)) throw new DispatchExpiredError();
@@ -891,7 +891,7 @@ export const createTabLife = (deps: {
     await control.leaveBusyPage(wc, deadlineAt);
     // Waiting for a busy page can outlast the caller's deadline: then the page is left alone and the pending
     // Loading state goes back to what it was.
-    if (expired(deadlineAt)) {
+    if (expired(deadlineAt) || held?.() === false) {
       if (current && store.get().get(tabId) === pending) {
         store.set(tabId, current);
         store.emitIfCurrent(tabId, current);
@@ -912,12 +912,13 @@ export const createTabLife = (deps: {
     tabId: string,
     use: (wc: Electron.WebContents) => void | Promise<void>,
     deadlineAt?: number,
+    held?: () => boolean,
   ): Promise<void> => {
     const wc = requireWebContents(tabId);
     if (expired(deadlineAt)) throw new DispatchExpiredError();
     if (PreviewNavigation.needsNavigationProbe(operation)) await control.leaveBusyPage(wc, deadlineAt);
     else await control.resumeIfFrozen(wc);
-    if (expired(deadlineAt)) throw new DispatchExpiredError();
+    if (expired(deadlineAt) || held?.() === false) throw new DispatchExpiredError();
     await attemptPromise({ operation, tabId, webContentsId: wc.id }, async () => { await use(wc); });
   };
 
@@ -966,10 +967,11 @@ export const createTabLife = (deps: {
     reserveIdleTabClose, beginIdleTabCleanup, requestIdleTabCloseCancel, finishIdleTabClose, cancelIdleTabClose, activeIdleCloseGuest,
     registerWebview, prepareWebview, navigate, requireWebContents,
     isClosing: (tabId: string): boolean => closingTabIds.has(tabId),
-    goBack: (tabId: string, deadlineAt?: number) => withWebContents("goBack", tabId, (wc) => navigateHistoryAndWait(wc, "back", deadlineAt, deadlineClock), deadlineAt),
-    goForward: (tabId: string, deadlineAt?: number) => withWebContents("goForward", tabId, (wc) => navigateHistoryAndWait(wc, "forward", deadlineAt, deadlineClock), deadlineAt),
+    recordPageNotice: (webContentsId: number, message: string): void => jsDialogs.recordNotice(webContentsId, message),
+    goBack: (tabId: string, deadlineAt?: number, held?: () => boolean) => withWebContents("goBack", tabId, (wc) => navigateHistoryAndWait(wc, "back", deadlineAt, deadlineClock), deadlineAt, held),
+    goForward: (tabId: string, deadlineAt?: number, held?: () => boolean) => withWebContents("goForward", tabId, (wc) => navigateHistoryAndWait(wc, "forward", deadlineAt, deadlineClock), deadlineAt, held),
     refresh: (tabId: string) => withWebContents("refresh", tabId, (wc) => wc.reload()),
-    reloadAndWait: (tabId: string, ignoreCache: boolean, deadlineAt?: number) => withWebContents(ignoreCache ? "hardReload" : "refresh", tabId, (wc) => reloadAndWait(wc, ignoreCache, deadlineAt, deadlineClock), deadlineAt),
+    reloadAndWait: (tabId: string, ignoreCache: boolean, deadlineAt?: number, held?: () => boolean) => withWebContents(ignoreCache ? "hardReload" : "refresh", tabId, (wc) => reloadAndWait(wc, ignoreCache, deadlineAt, deadlineClock), deadlineAt, held),
     stopLoading: (tabId: string) => withWebContents("stopLoading", tabId, (wc) => { stopLoad(wc); paintWatches.get(wc.id)?.cancel(); }),
     hardReload: (tabId: string) => withWebContents("hardReload", tabId, (wc) => wc.reloadIgnoringCache()),
     zoomIn: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "in")),
@@ -978,6 +980,8 @@ export const createTabLife = (deps: {
     setZoomFactor: (tabId: string, zoomFactor: number) => applyZoom(tabId, () => normalizeZoomFactor(zoomFactor)),
     setAudioMuted, setColorScheme,
     answerJavaScriptDialog: (tabId: string, answer: JavaScriptDialogAnswer): boolean => { const id = dialogWcId(tabId); return id != null ? jsDialogs.answer(id, answer) : false; },
+    giveDialogsBack: (tabId: string): void => { const id = dialogWcId(tabId); if (id != null) jsDialogs.giveToPerson(id); },
+    restoreForPerson: (tabId: string): void => { assertTabZoom(tabId); const id = store.get().get(tabId)?.webContentsId; const wc = id == null ? undefined : port.fromId(id); if (wc) control.settleHidden(tabId, wc); },
     hasOpenDialog: (tabId: string): boolean => { const id = dialogWcId(tabId); return id != null ? jsDialogs.hasOpen(id) : false; },
     waitForDialogOpen: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.waitForOpen(id) : { promise: new Promise<never>(() => undefined), cancel: () => undefined }; },
     waitForDialogClosed: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.waitForClose(id) : { promise: Promise.resolve(), cancel: () => undefined }; },

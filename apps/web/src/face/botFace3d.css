@@ -13,6 +13,7 @@
   --g3d-near: #30333A;
   --g3d-member-highlight: rgb(255 255 255);
   --g3d-member-shade: rgb(0 0 0);
+  --g3d-edge: rgb(255 255 255 / 0);
 }
 
 html.dark {
@@ -24,6 +25,7 @@ html.dark {
   --g3d-ground: rgb(0 0 0 / 0.48);
   --g3d-eye: #0E1014;
   --g3d-near: #C3C9D4;
+  --g3d-edge: rgb(255 255 255 / 0.24);
 }
 
 /* The canvas of the moving face covers the still one (face/liveFace.ts). */

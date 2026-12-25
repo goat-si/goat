@@ -1,6 +1,6 @@
 // Quiet monochrome Proactive Briefing & Contextual Nudge card mounted above the composer in BotChat.
-// Renders only when the active main bot has an unread briefing. Pure neutral controls with chromatic
-// --signal-needs strictly reserved for the live unread dot and external links (DESIGN.md FE-COLOR-RESTRAINT-01).
+// Renders only when the active main bot has an unread briefing. Neutral controls. Colour is only the
+// unread dot (--signal-unread) and external links (--fg-link) (DESIGN.md FE-COLOR-RESTRAINT-01).
 import { SummaryPreview } from "../CardPreview.tsx";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type {
@@ -12,6 +12,8 @@ import type {
 import { computeProactiveSnoozeUntilMs, type ProactiveSnoozePreset } from "@goat2/client";
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
+import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { ProactiveControlRow } from "./ProactiveControls.tsx";
 import {
   proactiveSourceLabelKey,
@@ -32,6 +34,13 @@ function isSafeHttpUrl(url: string | undefined): url is string {
   return typeof url === "string" && /^https?:\/\//iu.test(url.trim());
 }
 
+/** The settings page and section a host's link names, or null for anything else. */
+function settingsTarget(link: string | undefined): { readonly to: string; readonly hash?: string } | null {
+  const [, to, hash] = /^(\/settings\/[a-z-]+)(?:#([a-z-]+))?$/u.exec(link ?? "") ?? [];
+  if (to === undefined) return null;
+  return hash === undefined ? { to } : { to, hash };
+}
+
 function isPullRequestUrl(url: string): boolean {
   return /\/(?:pull|merge_requests|pull-requests)\/\d+/iu.test(url);
 }
@@ -40,6 +49,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
   const tr = useWebT();
   const client = useClient();
   const { now } = useHostContext();
+  const navigate = useNavigate();
   const connection = useHostSelector((s) => s.connection, Object.is);
   const proactiveStatus = useHostSelector((s) => s.state.proactiveStatus, Object.is);
 
@@ -116,7 +126,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
       const res = await runProactiveAction(client, { action: "mark_briefing_read", briefingId: briefing.id });
       if (!res.ok) setError(res.errorMessage ?? tr("botHome.proactive.actionFailed"));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : tr("botHome.proactive.actionFailed"));
+      setError(err instanceof Error ? localizeHostError(err.message) : tr("botHome.proactive.actionFailed"));
     }
   };
 
@@ -139,7 +149,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
       setOpenedBriefing(null);
     } catch (err: unknown) {
       setBusyKey(null);
-      setError(err instanceof Error ? err.message : tr("botHome.proactive.actionFailed"));
+      setError(err instanceof Error ? localizeHostError(err.message) : tr("botHome.proactive.actionFailed"));
     }
   };
 
@@ -163,7 +173,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
       setHiddenCauses((prev) => new Set(prev).add(item.causeKey));
     } catch (err: unknown) {
       setBusyKey(null);
-      setError(err instanceof Error ? err.message : tr("botHome.proactive.actionFailed"));
+      setError(err instanceof Error ? localizeHostError(err.message) : tr("botHome.proactive.actionFailed"));
     }
   };
 
@@ -192,7 +202,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
       });
     } catch (err: unknown) {
       setBusyKey(null);
-      setError(err instanceof Error ? err.message : tr("botHome.proactive.actionFailed"));
+      setError(err instanceof Error ? localizeHostError(err.message) : tr("botHome.proactive.actionFailed"));
     }
   };
 
@@ -224,7 +234,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
       setActiveDraft(found);
     } catch (err: unknown) {
       setBusyKey(null);
-      setError(err instanceof Error ? err.message : tr("botHome.proactive.actionFailed"));
+      setError(err instanceof Error ? localizeHostError(err.message) : tr("botHome.proactive.actionFailed"));
     }
   };
 
@@ -245,20 +255,15 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
   return (
     <div
       data-proactive-briefing-card={briefing.id}
-      style={{
-        boxSizing: "border-box",
-        margin: "0 auto",
-        maxWidth: 700,
-        padding: "0 24px 8px",
-        width: "100%",
-      }}
+      data-composer-lane=""
+      style={{ paddingBottom: 8 }}
     >
       <section
         aria-label={briefing.title}
         style={{
           backgroundColor: "var(--surface-code-well)",
           border: "1px solid var(--border-subtle)",
-          borderRadius: 16,
+          borderRadius: "var(--radius-card)",
           boxSizing: "border-box",
           color: "var(--fg-primary)",
           display: "flex",
@@ -284,7 +289,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                   aria-hidden="true"
                   data-proactive-unread-dot=""
                   style={{
-                    backgroundColor: "var(--blue, var(--goat2-accent-blue, #0169CC))",
+                    backgroundColor: "var(--signal-unread)",
                     borderRadius: 999,
                     flexShrink: 0,
                     height: 7,
@@ -391,6 +396,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
               item.draftId !== undefined &&
               (draft === undefined || draft.status === "pending");
             const snoozeExpanded = snoozeOpenKey === item.causeKey;
+            const ruleSettings = settingsTarget(item.watch?.settingsDeepLink);
             return (
               <div
                 key={item.causeKey}
@@ -409,7 +415,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                     data-tone="compact"
                     data-proactive-source={item.sourceKind}
                   >
-                    {tr(proactiveSourceLabelKey(item.sourceKind))}
+                    {tr(item.watch?.kind === "web" ? "botHome.proactive.source.web" : proactiveSourceLabelKey(item.sourceKind))}
                   </span>
                   <span
                     style={{
@@ -478,12 +484,24 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                       data-proactive-open-pr=""
                       onClick={() => void markRead()}
                       style={{
-                        color: "var(--blue, var(--goat2-accent-blue, #0169CC))",
+                        color: "var(--fg-link)",
                         textDecoration: "none",
                       }}
                     >
                       {tr(isPullRequestUrl(item.externalUrl) ? "botHome.proactive.openPr" : "botHome.proactive.openLink")}
                     </a>
+                  ) : null}
+
+                  {ruleSettings ? (
+                    <button
+                      type="button"
+                      className="bh-button"
+                      data-variant="quiet"
+                      data-proactive-rule-settings=""
+                      onClick={() => void navigate(ruleSettings)}
+                    >
+                      {tr("botHome.proactive.openRule")}
+                    </button>
                   ) : null}
 
                   {draftActionable && item.draftId ? (
@@ -497,7 +515,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                         appearance: "none",
                         backgroundColor: "var(--fg-primary)",
                         border: "1px solid var(--fg-primary)",
-                        borderRadius: 8,
+                        borderRadius: "calc(var(--radius-control) - 2px)",
                         color: "var(--fg-on-primary)",
                         cursor: busyKey === null ? "pointer" : "default",
                         display: "inline-flex",

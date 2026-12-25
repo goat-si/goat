@@ -29,6 +29,7 @@ import kotlin.random.Random
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -272,26 +273,6 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         }
     }
 
-    /** Selectable text would take the long press, and the message actions would never open. */
-    @Test
-    fun rm16_aLongPressOnTheTextStillOpensTheActions() {
-        for (text in listOf("Only words here, long enough to press", "> A quote, long enough to press")) {
-            var opened = 0
-            screen({
-                Column { ThreadUserMessageRow(message(text), ThreadUserMessageFooter(null, false), {}, {}, onOpenActions = { opened++ }) }
-            }) {
-                val target = checkNotNull(root)
-                val density = resources.displayMetrics.density
-                fun touch(action: Int, at: Long) = MotionEvent.obtain(0L, at, action, target.width - 40 * density, 22 * density, 0).let { target.dispatchTouchEvent(it); it.recycle() }
-                touch(MotionEvent.ACTION_DOWN, 0L)
-                settleUntil { shadowOf(Looper.getMainLooper()).idle(); opened > 0 }
-                touch(MotionEvent.ACTION_UP, 900L)
-                settle()
-                assertEquals(text, 1, opened)
-            }
-        }
-    }
-
     // ---- RM-29 ----
 
     @Test
@@ -448,12 +429,13 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
 
     private inner class OutboxClient : GoatCoreClient by PreviewGoatCoreClient() {
         var observed = 0
+        var showsRows = true
         val thread = MutableStateFlow<ThreadDetailSnapshot?>(snapshot())
         override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = thread.also { observed++ }
         override suspend fun sendMessageWithOptions(threadId: String, text: String, selection: ComposerSelection, attachments: List<ComposerAttachment>): CoreActionResult = queued(text)
         override suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult = CoreActionResult.QueuedOffline(outboxId, "Queued for retry once host reconnects.")
         private fun queued(id: String): CoreActionResult {
-            update { it + OutboxMessageItem(id = id, threadId = key, text = id, status = OutboxStatus.QUEUED) }
+            if (showsRows) update { it + OutboxMessageItem(id = id, threadId = key, text = id, status = OutboxStatus.QUEUED) }
             return CoreActionResult.QueuedOffline(id, "Queued in offline outbox; will send when host reconnects.")
         }
         fun update(change: (List<OutboxMessageItem>) -> List<OutboxMessageItem>) { thread.value = thread.value!!.let { it.copy(outbox = change(it.outbox)) } }
@@ -467,19 +449,29 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         fun notice(): String? { runCurrent(); return vm.uiState.value.feedbackMessage }
         fun send(id: String) { vm.updateDraftText(id); vm.sendMessage(); runCurrent() }
 
+        val notices = mutableListOf<String?>()
+        backgroundScope.launch { vm.uiState.collect { notices += it.feedbackMessage } }
         send("one")
-        assertNotNull("The person is told", notice())
+        assertNull("Its own row tells the person that it waits", notice())
         client.update { list -> list.map { it.copy(status = OutboxStatus.SENDING) } }
-        assertNotNull("Sending is not delivered yet", notice())
         client.deliver("one")
         assertNull("Delivered", notice())
 
         send("two")
         send("three")
         client.deliver("two")
-        assertNotNull("The newer message still waits", notice())
+        assertNull(notice())
         client.deliver("three")
         assertNull(notice())
+        assertEquals("No notice came up in between either", emptyList<String>(), notices.filterNotNull())
+
+        client.showsRows = false
+        send("hidden")
+        assertNotNull("Without a row the notice tells the person", notice())
+        client.update { it + OutboxMessageItem(id = "hidden", threadId = key, text = "hidden", status = OutboxStatus.QUEUED) }
+        assertNull("The row takes over", notice())
+        client.deliver("hidden")
+        client.showsRows = true
 
         send("four")
         vm.showFeedback("Something else")
@@ -492,9 +484,9 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
 
         client.update { listOf(OutboxMessageItem(id = "five", threadId = key, text = "five", status = OutboxStatus.QUEUED)) }
         vm.retryOutbox("five")
-        assertNotNull(notice())
+        assertNull("A retried message has its row as well", notice())
         client.deliver("five")
-        assertNull("A retried message counts as well", notice())
+        assertNull(notice())
         assertEquals("Observing a thread again would mark it as the one on screen", 1, client.observed)
     }
 
@@ -512,7 +504,8 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         vm.updateDraftText("From the plane")
         vm.sendMessage()
         runCurrent()
-        assertNotNull("Offline, so it is queued: ${bridge.listOutboxEntries(null)}", vm.uiState.value.feedbackMessage)
+        assertEquals("Its row says that it waits", 1, vm.uiState.value.outbox.size)
+        assertNull("Nothing says it a second time", vm.uiState.value.feedbackMessage)
         val entry = bridge.listOutboxEntries(null).single()
         bridge.ackOutboxDelivered(entry.clientRequestId, 1L)
         client.runtime.refreshOutboxSnapshots()

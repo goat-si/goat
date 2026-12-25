@@ -99,7 +99,7 @@ public enum ThreadRemoteReportsParser {
     }
 
     public static func previewText(for body: String, maxChars: Int = 160) -> String {
-        let plain = body.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n").map { raw -> String in
+        let plain = InlineMarkScanner.strip(body).replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n").map { raw -> String in
             var line = String(raw)
             if let r = markdownMarkerRegex { line = r.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "") }
             if let r = markdownLinkRegex { line = r.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "$1") }
@@ -213,6 +213,8 @@ public struct ThreadInternalDeliveryPresentation: Sendable, Equatable {
     public let senderThreadID: String?, senderMachine: String?, summary: String, body: String
     /// Raw host status of a `.childWake` (`completed`, `failed`, `interrupted`, ...); nil for every other kind.
     public let childStatus: String?
+    /// The bot that wrote it. Set only when the host recorded the sending thread and the roster holds that thread's bot.
+    public internal(set) var senderBot: CrossThreadBot?
 
     public init(
         kind: ThreadInternalDeliveryKind, watchdogCode: String? = nil, senderLabel: String? = nil,
@@ -221,6 +223,20 @@ public struct ThreadInternalDeliveryPresentation: Sendable, Equatable {
         self.kind = kind; self.watchdogCode = watchdogCode; self.senderLabel = senderLabel
         self.senderThreadID = senderThreadID; self.senderMachine = senderMachine; self.summary = summary; self.body = body
         self.childStatus = childStatus
+    }
+
+    /// The rule of `classify_internal_delivery`: a note in the text that names another thread is the sender's own words, so
+    /// nothing it says about the sender counts.
+    func recorded(sender: String?, bot: CrossThreadBot?) -> ThreadInternalDeliveryPresentation {
+        guard let sender = CrossThreadText.trimmed(sender) else { return self }
+        let agrees = senderThreadID == nil || senderThreadID == sender
+        var delivery = ThreadInternalDeliveryPresentation(
+            kind: kind, watchdogCode: watchdogCode,
+            senderLabel: (agrees ? senderLabel : nil) ?? ThreadRemoteReportsParser.shortThreadIDLabel(sender),
+            senderThreadID: sender, senderMachine: agrees ? senderMachine : nil, summary: summary, body: body, childStatus: childStatus
+        )
+        delivery.senderBot = bot
+        return delivery
     }
 }
 
@@ -327,24 +343,35 @@ public enum ThreadInternalDeliveryClassifier {
         #endif
     }
 
-    public static func classify(message: ThreadMessageItem, locale: Locale = GoatL10n.activeLocale) -> ThreadInternalDeliveryPresentation? {
+    public static func classify(
+        message: ThreadMessageItem, locale: Locale = GoatL10n.activeLocale, senderBot: CrossThreadBot? = nil
+    ) -> ThreadInternalDeliveryPresentation? {
         // An agent-attributed input is never a person's message, whatever role it was projected with.
         if message.role == .user, message.inputAttribution == .agent, ThreadChildWakeParser.mayStartWithHeader(message.body) {
             return childWakePresentation(message.body)
         }
+        let sender = message.inputAttribution == .agent ? message.senderThreadID : nil
         guard message.role == .system,
-              let presentation = classify(rawText: message.body, isSystemRole: true, locale: locale) else { return nil }
+              let presentation = classify(
+                  rawText: message.body, isSystemRole: true, locale: locale, senderThreadID: sender, senderBot: senderBot
+              ) else { return nil }
         if message.inputAttribution == .agent, presentation.kind == .systemNotice {
-            return ThreadInternalDeliveryPresentation(
+            var delivery = ThreadInternalDeliveryPresentation(
                 kind: .crossThread, watchdogCode: presentation.watchdogCode, senderLabel: presentation.senderLabel,
                 senderThreadID: presentation.senderThreadID, senderMachine: presentation.senderMachine,
                 summary: presentation.summary, body: presentation.body
             )
+            delivery.senderBot = presentation.senderBot
+            return delivery
         }
         return presentation
     }
 
-    public static func classify(rawText: String, isSystemRole: Bool, locale: Locale = GoatL10n.activeLocale) -> ThreadInternalDeliveryPresentation? {
+    /// `senderThreadID` is the thread the host recorded as the sender and `senderBot` that thread's bot, looked up by the caller.
+    public static func classify(
+        rawText: String, isSystemRole: Bool, locale: Locale = GoatL10n.activeLocale,
+        senderThreadID: String? = nil, senderBot: CrossThreadBot? = nil
+    ) -> ThreadInternalDeliveryPresentation? {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         // Before the Rust classifier, which reports the header as a generic cross-thread delivery and keeps it in the body.
@@ -353,7 +380,8 @@ public enum ThreadInternalDeliveryClassifier {
         #if canImport(GoatClientCore)
         let input = FfiInternalDeliveryInput(
             text: trimmed, messageId: nil, createdBy: isSystemRole ? "system" : nil,
-            senderThreadId: nil, creationSource: nil, scheduledTaskId: nil, hasGuest: false
+            senderThreadId: senderThreadID, creationSource: nil, scheduledTaskId: nil, hasGuest: false,
+            senderBotId: senderBot?.botID, senderBotName: senderBot?.name
         )
         guard let ffi = GoatClientCore.classifyInternalDelivery(input: input) else { return nil }
         if isSystemRole && ffi.kind == .runtimeNote {
@@ -391,7 +419,9 @@ public enum ThreadInternalDeliveryClassifier {
         case .decision:
             return ThreadInternalDeliveryPresentation(kind: .decision, senderLabel: ffi.senderLabel, senderThreadID: ffi.senderThreadId, senderMachine: ffi.senderMachine, summary: ffi.summary, body: ffi.body)
         case .crossThread:
-            return ThreadInternalDeliveryPresentation(kind: .crossThread, senderLabel: ffi.senderLabel, senderThreadID: ffi.senderThreadId, senderMachine: ffi.senderMachine, summary: ffi.summary, body: ffi.body)
+            var delivery = ThreadInternalDeliveryPresentation(kind: .crossThread, senderLabel: ffi.senderLabel, senderThreadID: ffi.senderThreadId, senderMachine: ffi.senderMachine, summary: ffi.summary, body: ffi.body)
+            delivery.senderBot = ffi.senderIsBot ? senderBot : nil
+            return delivery
         case .systemNotice, .automation:
             let kind: ThreadInternalDeliveryKind = (extractBotRouteSender(from: ffi.body) != nil) ? .crossThread : .systemNotice
             return ThreadInternalDeliveryPresentation(kind: kind, senderLabel: ffi.senderLabel, senderThreadID: ffi.senderThreadId, senderMachine: ffi.senderMachine, summary: ffi.summary, body: ffi.body)
@@ -420,8 +450,9 @@ public enum ThreadInternalDeliveryClassifier {
         if let regex = runtimeNoteRegex, firstMatch(regex, in: trimmed) != nil {
             return ThreadInternalDeliveryPresentation(kind: .runtimeNote, senderLabel: stripped.senderLabel, summary: stripped.summary, body: stripped.body)
         }
-        if matchesAny([agentSenderRegex, toolsSenderRegex, localParentRegex], in: afterRuntime) || trimmed.contains("<goat_skill") {
+        if senderThreadID != nil || matchesAny([agentSenderRegex, toolsSenderRegex, localParentRegex], in: afterRuntime) || trimmed.contains("<goat_skill") {
             return ThreadInternalDeliveryPresentation(kind: .crossThread, senderLabel: stripped.senderLabel, senderThreadID: stripped.senderThreadID, senderMachine: stripped.senderMachine, summary: stripped.summary, body: stripped.body)
+                .recorded(sender: senderThreadID, bot: senderBot)
         }
         guard isSystemRole else { return nil }
         if let botSender = extractBotRouteSender(from: stripped.body) {
@@ -467,7 +498,9 @@ public enum ThreadInternalDeliveryClassifier {
             }
             break
         }
-        let rawBody = remaining.isEmpty ? (runtimeNoteInner ?? text.trimmingCharacters(in: .whitespacesAndNewlines)) : remaining
+        // An attachment with no text: the note says who sent it and is not the message.
+        let whole = senderThreadID == nil ? text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let rawBody = remaining.isEmpty ? (runtimeNoteInner ?? whole) : remaining
         let cleanBody = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(rawBody)
         let effectiveBody = cleanBody.isEmpty ? rawBody : cleanBody
         if let botSender = extractBotRouteSender(from: effectiveBody) { senderLabel = botSender }

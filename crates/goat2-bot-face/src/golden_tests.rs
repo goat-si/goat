@@ -21,6 +21,7 @@ const DEGREES: f64 = 0.1;
 #[serde(rename_all = "camelCase")]
 struct Frames {
     tolerance: Tolerance,
+    parts_every: usize,
     pose_fields: Vec<String>,
     cases: Vec<Case>,
 }
@@ -184,7 +185,8 @@ fn frames_match_the_typescript_engine() {
                         face.rest()
                     };
                     let (i, expected) = drawn.next().expect("a picture");
-                    check_picture(frame, expected, &format!("{} picture {i}", case.name));
+                    let name = format!("{} picture {i}", case.name);
+                    check_picture(frame, expected, file.parts_every, &name);
                     pictures += 1;
                 }
                 other => panic!("{other} is not a call"),
@@ -210,7 +212,7 @@ fn frames_match_the_typescript_engine() {
     );
 }
 
-fn check_picture(actual: &FaceFrame, expected: &Picture, name: &str) {
+fn check_picture(actual: &FaceFrame, expected: &Picture, parts_every: usize, name: &str) {
     let near = |a: f64, b: f64| (a - b).abs() <= UNITS;
     assert!(near(actual.lift, expected.lift), "{name} lift");
     for (a, b) in actual.transform.iter().zip(expected.transform) {
@@ -235,8 +237,20 @@ fn check_picture(actual: &FaceFrame, expected: &Picture, name: &str) {
             actual.opacity
         );
         assert_eq!(actual.ends, expected.ends, "{name} ends");
-        assert_eq!(actual.points.len(), expected.points.len(), "{name} points");
-        for (i, (a, b)) in actual.points.iter().zip(&expected.points).enumerate() {
+        // Horns and ears have so many points that the file holds only some of them.
+        let every = match expected.role.as_str() {
+            "body" | "eyes" => 1,
+            _ => parts_every,
+        };
+        let points: Vec<f32> = actual
+            .points
+            .chunks(2)
+            .step_by(every)
+            .flatten()
+            .copied()
+            .collect();
+        assert_eq!(points.len(), expected.points.len(), "{name} points");
+        for (i, (a, b)) in points.iter().zip(&expected.points).enumerate() {
             assert!(
                 near(f64::from(*a), *b),
                 "{name} number {i}: {a} should be {b}"

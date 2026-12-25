@@ -19,7 +19,7 @@ import {
 } from "../components/solar";
 import { Dialog, DialogPopup, DialogTitle } from "../components/ui/dialog";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { isMacPlatform } from "../lib/utils";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { formatLargePasteLabel, revisePastedTextChip, type LargePasteChip } from "./largePaste.ts";
@@ -44,7 +44,7 @@ export interface PastedTextViewerProps {
 /** Revisions kept for undo and redo while the viewer is open, by total characters (always at least one step). */
 const HISTORY_MAX_CHARS = 32_000_000;
 const ICON_BUTTON =
-  "inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40";
+  "inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40";
 
 interface RevisionHistory {
   readonly past: ReadonlyArray<LargePasteChip>;
@@ -97,6 +97,7 @@ function PastedTextViewerBody(props: {
   readonly onReplace: (id: string, next: LargePasteChip) => boolean;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const { chip, editable, onClose, onReplace } = props;
   // One model per open viewer: it follows the chip through its revisions (the chip id changes, the viewer stays).
   // Its scroll element's ref callback is taken here once (stable, and the compiler never sees the model as a ref).
@@ -194,8 +195,8 @@ function PastedTextViewerBody(props: {
           ? t("composer.pastedTextNoMatches")
           : t("composer.pastedTextSearching")
         : t("composer.pastedTextMatchCount", {
-            current: (search.current + 1).toLocaleString(),
-            total: search.count.toLocaleString() + (search.capped ? "+" : ""),
+            current: (search.current + 1).toLocaleString(locale),
+            total: search.count.toLocaleString(locale) + (search.capped ? "+" : ""),
           });
 
   const rows = [];
@@ -233,7 +234,7 @@ function PastedTextViewerBody(props: {
         <FileTextIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <DialogTitle className="min-w-0 truncate font-mono text-sm font-medium leading-5">{chip.fileName}</DialogTitle>
         <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-          {formatLargePasteLabel(chip.byteLength, chip.lineCount)} · {t("composer.pastedTextTokens", { tokens })}
+          {formatLargePasteLabel(chip.byteLength, chip.lineCount, t)} · {t("composer.pastedTextTokens", { tokens })}
         </span>
         <div className="ms-auto flex min-w-0 items-center gap-1">
           <div className="flex h-7 min-w-0 items-center gap-1 rounded-md border border-border/80 px-2 focus-within:ring-1 focus-within:ring-ring">
@@ -290,7 +291,7 @@ function PastedTextViewerBody(props: {
           <button
             type="button"
             data-pasted-text-copy=""
-            className="inline-flex h-7 items-center gap-1 rounded px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="inline-flex h-7 items-center gap-1 rounded-sm px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             onClick={copy}
           >
             <CopyIcon className="size-3.5" aria-hidden="true" />
@@ -331,7 +332,7 @@ function PastedTextViewerBody(props: {
         <div className="flex items-center gap-2 border-t border-border/60 px-3 py-1.5 text-xs text-muted-foreground">
           <span id={hintId} className="min-w-0 truncate">{t("composer.pastedTextEditHint")}</span>
           {history.past.length > 0 ? (
-            <span data-pasted-text-edited="" className="shrink-0 rounded border border-border/80 px-1">
+            <span data-pasted-text-edited="" className="shrink-0 rounded-sm border border-border/80 px-1">
               {t("composer.pastedTextEdited")}
             </span>
           ) : null}

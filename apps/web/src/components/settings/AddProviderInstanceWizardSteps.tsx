@@ -1,9 +1,30 @@
-import { WizardSteps } from "../ui/wizard";
+import "../../i18n/groups/providerSetup.ts";
+import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { WizardSteps, type WizardStepsText } from "../ui/wizard";
 import {
   ADD_PROVIDER_WIZARD_STEPS,
   resolveWizardNavigation,
   type WizardNavigation,
 } from "./AddProviderInstanceDialog.logic";
+
+const STEP_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  Provider: "providerSetup.provider",
+  Identity: "providerSetup.stepIdentity",
+  Config: "providerSetup.stepConfig",
+  "Set up": "providerSetup.stepSetUp",
+};
+
+/** The accessible names of WizardSteps in the interface language. components/ui does not import the catalogs. */
+export function useWizardStepsText(): WizardStepsText {
+  const t = useWebT();
+  return {
+    progress: t("providerSetup.wizardProgress"),
+    step: (step, number, summary) =>
+      summary
+        ? t("providerSetup.wizardStepSummary", { step, number, summary })
+        : t("providerSetup.wizardStep", { step, number }),
+  };
+}
 
 interface AddProviderInstanceWizardStepsProps {
   readonly currentStep: number;
@@ -29,9 +50,12 @@ export function AddProviderInstanceWizardSteps({
   onNavigation,
   disabled = false,
 }: AddProviderInstanceWizardStepsProps) {
+  const t = useWebT();
+  const text = useWizardStepsText();
   return (
     <WizardSteps
-      steps={steps}
+      steps={steps.map((step) => (STEP_LABEL_KEYS[step] ? t(STEP_LABEL_KEYS[step]) : step))}
+      text={text}
       currentStep={currentStep}
       summaries={summaries}
       isStepDisabled={() => disabled}

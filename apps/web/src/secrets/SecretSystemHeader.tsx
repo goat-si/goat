@@ -6,6 +6,7 @@ import { cn } from "../lib/utils";
 import type { SecretRequestActions } from "../dock/useSecretRequestActions.ts";
 import { CircleAlertIcon, LockIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
+import { QUIET_CARD_BUTTON } from "../dock/requestCardStyles.ts";
 
 const ROUTE_KEYS: Readonly<Record<SecretRequestActions["badge"]["tier"], WebTranslationKey>> = {
   checking: "secret.route.checking",
@@ -45,7 +46,8 @@ export function SecretSystemHeader({
       data-secret-system-header=""
       data-secret-route={badge.tier}
       aria-label={t("secret.header.aria")}
-      className="flex min-w-0 flex-col gap-1 border-b-[length:var(--hairline-width,1px)] border-(--border-subtle) pb-2.5 text-xs text-muted-foreground"
+      className="flex min-w-0 flex-col gap-1 border-b border-(--border-subtle) pb-2.5 text-xs text-muted-foreground"
+      style={{ borderBottomWidth: "var(--hairline-width, 1px)" }}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
         <span data-secret-machine="" className="min-w-0 truncate font-medium text-foreground">
@@ -85,12 +87,12 @@ export function SecretSystemHeader({
         </p>
       ) : null}
       {badge.canUnlock === true && actions.inputLocked ? (
-        <Button type="button" size="xs" variant="outline" className="self-start" data-secret-trust-hub="" onClick={actions.trustHub}>
+        <Button type="button" size="xs" variant="secondary" className={cn(QUIET_CARD_BUTTON, "self-start")} data-secret-trust-hub="" onClick={actions.trustHub}>
           {t("secret.route.trustHub")}
         </Button>
       ) : null}
       {actions.retryRoute ? (
-        <Button type="button" size="xs" variant="outline" className="self-start" data-secret-route-retry="" onClick={actions.retryRoute}>
+        <Button type="button" size="xs" variant="secondary" className={cn(QUIET_CARD_BUTTON, "self-start")} data-secret-route-retry="" onClick={actions.retryRoute}>
           {t("secret.route.retry")}
         </Button>
       ) : null}

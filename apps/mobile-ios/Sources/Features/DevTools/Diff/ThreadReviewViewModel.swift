@@ -23,7 +23,7 @@ public final class ThreadReviewViewModel {
     public private(set) var mergeBackTarget: ThreadMergeBackTarget?
     public internal(set) var pendingReviewCommentCount: Int = 0
     public private(set) var isEnvironmentConnected: Bool = true
-    public private(set) var environmentLabel: String = "Environment"
+    public private(set) var environmentLabel: String = GoatL10n.sourceText("Environment")
     public private(set) var isLoading: Bool = false
     public private(set) var isRefreshing: Bool = false
     public internal(set) var isRunningGitAction: Bool = false
@@ -160,7 +160,7 @@ public final class ThreadReviewViewModel {
     }
 
     public var headerTitle: String {
-        selectedSection?.title ?? "Review changes"
+        selectedSection?.title ?? GoatL10n.sourceText("Review changes")
     }
 
     public var headerSubtitle: String {
@@ -211,10 +211,10 @@ public final class ThreadReviewViewModel {
 
     public var selectionActionTitle: String? {
         if let target = activeCommentTarget, target.isRange {
-            return "Comment on \(ReviewCommentFormatter.formatSelectedRangeLabel(target))"
+            return GoatL10n.sourceText("Comment on \(ReviewCommentFormatter.formatSelectedRangeLabel(target))")
         }
         if pendingCommentRange != nil {
-            return "Select range end"
+            return GoatL10n.sourceText("Select range end")
         }
         return nil
     }
@@ -267,10 +267,10 @@ public final class ThreadReviewViewModel {
     public var quickGitAction: GitSheetQuickAction {
         guard isGitRepo else {
             return GitSheetQuickAction(
-                label: "Git unavailable",
+                label: GoatL10n.sourceText("Git unavailable"),
                 disabled: true,
                 kind: .showHint,
-                hint: "This workspace is not a git repository."
+                hint: GoatL10n.sourceText("This workspace is not a git repository.")
             )
         }
         var action = ThreadGitActionsLogic.resolveQuickAction(
@@ -344,20 +344,20 @@ public final class ThreadReviewViewModel {
     }
 
     public var gitBranchLabel: String {
-        ThreadGitMenuLogic.compactMenuBranchLabel(gitStatus?.refName ?? "Detached HEAD")
+        ThreadGitMenuLogic.compactMenuBranchLabel(gitStatus?.refName ?? GitL10n.detachedHead())
     }
 
     public var gitStatusSummary: String {
-        guard let status = gitStatus else { return "Checking status" }
-        guard status.isRepo else { return "Not a repo" }
+        guard let status = gitStatus else { return GoatL10n.sourceText("Checking status") }
+        guard status.isRepo else { return GoatL10n.sourceText("Not a repo") }
         var parts: [String] = []
         if status.hasWorkingTreeChanges {
-            parts.append("\(status.workingTreeFiles.count) changed")
+            parts.append(GoatL10n.sourceText("\(status.workingTreeFiles.count) changed"))
         } else if status.aheadCount == 0 && status.behindCount == 0 {
-            parts.append("Clean")
+            parts.append(GoatL10n.sourceText("Clean"))
         }
-        if status.aheadCount > 0 { parts.append("\(status.aheadCount) ahead") }
-        if status.behindCount > 0 { parts.append("\(status.behindCount) behind") }
+        if status.aheadCount > 0 { parts.append(GoatL10n.sourceText("\(status.aheadCount) ahead")) }
+        if status.behindCount > 0 { parts.append(GoatL10n.sourceText("\(status.behindCount) behind")) }
         if status.pr?.state == "open", let number = status.pr?.number {
             let term = ThreadGitActionsLogic.changeRequestTerminology(for: status)
             parts.append("\(term.shortLabel) #\(number)")

@@ -84,12 +84,15 @@ final class ThreadFeedScrollTracker {
     var settleTask: Task<Void, Never>?
     var bottomFollowTask: Task<Void, Never>?
     var olderHistoryRecheck: Task<Void, Never>?
-    /// Rows changed while a follow was already under way; that follow scrolls once more.
-    var grewWhileFollowing = false
     /// Where the feed's last row really is.
     let tail = ChatFeedTail()
     /// Where the rows on screen are.
     let places = ThreadFeedRowPlaces()
+    /// Moves the feed, and tells which rows are laid out.
+    let keeper = ThreadFeedOffsetKeeper()
+    let rowActions = ThreadFeedRowActionsStore()
+    /// Used by the split of Build 29 only, which this feed no longer asks for.
+    var eagerRows = ThreadFeedEagerRows()
     /// A fold opens or closes, or older rows take their place: at most about 400 ms. Never a wait for the network.
     var foldSettling = false
     var hasRows = false
@@ -148,7 +151,8 @@ final class ThreadFeedScrollTracker {
         isOnScreen = false
         userScrolling = false
         foldSettling = false
-        places.onEmpty = nil
+        keeper.onRows = nil
+        keeper.rest()
         cancelAllTasks()
     }
 
@@ -172,9 +176,21 @@ final class ThreadFeedScrollTracker {
     func handleGeometryChange(_ new: ThreadFeedCoarseScrollState) -> Bool {
         let wasSettling = endFollow.isSettling
         lastState = new
-        if mayMoveReadingPlace { endFollow.geometryChanged(nearBottom: new.nearBottom || new.contentFits, userScrolling: userScrolling) }
+        noteReader()
         return endFollow.isSettling != wasSettling
     }
+
+    /// The reader's own scroll follows the end only once it is there, and leaves it with the first few points.
+    func noteReader() {
+        guard mayMoveReadingPlace, let lastState else { return }
+        let atEnd = userScrolling ? lastState.atBottom || lastState.pastEnd : lastState.nearBottom
+        // A reply that grows under the finger, or during a fling that has arrived, moves the end away. The reader did not leave it.
+        if userScrolling, !atEnd, endFollow.isFollowing, keeper.isAttached, !keeper.readerWentUp { return }
+        endFollow.geometryChanged(nearBottom: atEnd || lastState.contentFits, userScrolling: userScrolling)
+    }
+
+    /// Whether new rows and a new screen size leave the feed at its end.
+    var staysAtEnd: Bool { endFollow.isFollowing && !userScrolling && !foldSettling && blankRescue == nil }
 
     /// The rescue is over. Where it left the feed counts again, also when nothing moves any more.
     func rescueEnded() {

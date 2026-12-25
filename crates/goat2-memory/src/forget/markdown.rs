@@ -159,4 +159,13 @@ pub fn op_matches_tombstone(path: &str, body: Option<&str>, tombstone: &ForgetTo
     }
     let body_text = body.unwrap_or("");
     tombstone.matches_item(Some(path), None, None, body_text)
+        // An appended note names its id in its own form (JSON, or an `e:` marker) and not as `mem:`.
+        || parse_shard_records(body_text, path).iter().any(|record| {
+            tombstone.matches_item(
+                Some(path),
+                Some(&record.id),
+                record.source_id.as_deref(),
+                &record.text,
+            )
+        })
 }

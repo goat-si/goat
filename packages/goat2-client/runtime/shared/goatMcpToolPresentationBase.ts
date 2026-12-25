@@ -1,12 +1,12 @@
 // Parity-Pair: crates/goat2-client-core/src/thread_control/tool_failure.rs
 // Parity-Pair: crates/goat2-client-core/src/composer_subagent/turn_thread_cards.rs
 // The registered GOAT MCP tools (GOAT 1's table) and their presentation. Clients import
-// goatMcpToolPresentation.ts, which adds Universal Code Mode on top. toolOutput.ts here and @goat2/shared's
-// turnThreadTargets.ts and orchestrationV2PendingBackgroundWork.ts read this table alone.
+// goatMcpToolPresentation.ts, which adds Universal Code Mode on top. toolOutput.ts, turnThreadTargets.ts and
+// orchestrationV2PendingBackgroundWork.ts here read this table alone.
 import { pullRequestToolDefinitions } from "./goatMcpPullRequestToolPresentation.ts";
 import { lifecycleToolDefinitions } from "./goatMcpLifecycleToolPresentation.ts";
 import { goatCallTarget } from "@goat2/contracts/agentSurface/callArguments";
-import { resolveAgentSurfaceEntry } from "@goat2/contracts/agentSurface/resolve";
+import { resolveAgentSurfaceName } from "@goat2/contracts/agentSurface/names";
 
 import { type GoatMcpToolDefinition, tool } from "@goat2/client/goat-mcp-tool-definition";
 import { normalizeGoatMcpToolLabel } from "@goat2/client/goat-mcp-tool-label";
@@ -664,6 +664,27 @@ const GOAT_MCP_TOOLS: Readonly<Record<string, GoatMcpToolDefinition>> = {
   ),
   goat_cloud_run_list: tool(["List", "Listing", "Listed", "cloud runs"], "thread-list"),
   goat_cloud_run_forget: tool(["Forget", "Forgetting", "Forgot", "a cloud run"], "thread-update"),
+  goat_cloud_capabilities: tool(
+    ["List", "Listing", "Listed", "cloud agent providers"],
+    "capabilities",
+  ),
+  goat_cloud_preflight: tool(
+    ["Check", "Checking", "Checked", "cloud access to repositories"],
+    "capabilities",
+  ),
+  goat_cloud_status: tool(["Read", "Reading", "Read", "cloud sessions"], "thread-read"),
+  goat_cloud_start: tool(["Start", "Starting", "Started", "a cloud session"], "thread-create"),
+  goat_cloud_sleep: tool(["Let", "Letting", "Let", "a cloud session sleep"], "thread-update"),
+  goat_cloud_wake: tool(["Wake", "Waking", "Woke", "a cloud session"], "thread-update"),
+  goat_cloud_keep_awake: tool(
+    ["Keep", "Keeping", "Kept", "a cloud session awake"],
+    "thread-update",
+  ),
+  goat_cloud_raise_budget: tool(
+    ["Raise", "Raising", "Raised", "a cloud session's cost limit"],
+    "thread-update",
+  ),
+  goat_cloud_stop: tool(["Stop", "Stopping", "Stopped", "a cloud session"], "thread-interrupt"),
   goat_connection_list: tool(["List", "Listing", "Listed", "saved connections"], "connection-list"),
   goat_connection_add_ssh: tool(["Add", "Adding", "Added", "an SSH device"], "connection-add"),
   goat_connection_remove: tool(
@@ -865,7 +886,7 @@ export function resolveGoatMcpItemCall(item: {
   const target =
     resolveGoatMcpShippedToolId(item.toolName) === "goat_call" ? goatCallTarget(input) : {};
   const path = target.path;
-  const entry = typeof path === "string" ? resolveAgentSurfaceEntry(path) : undefined;
+  const entry = typeof path === "string" ? resolveAgentSurfaceName(path) : undefined;
   const args = isRecord(target.args) ? target.args : {};
   const call =
     entry === undefined || entry.resource === "surface"

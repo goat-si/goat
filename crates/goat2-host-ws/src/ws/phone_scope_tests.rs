@@ -14,6 +14,9 @@ use goat2_contracts::{
 };
 use serde_json::json;
 
+/// The host refuses a session description without a SHA-256 DTLS fingerprint.
+const SDP: &str = "v=0\r\na=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF\r\n";
+
 const OWNER: (&str, &str) = (
     "aaaaaaaaaaaaaaaaaaaaaaaaaa",
     "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY",
@@ -601,7 +604,7 @@ impl ByokRealtimeBroker for PhoneLiveBroker {
         _request: ByokSessionRequest,
     ) -> Result<LiveVoiceByokHandshake, ByokRealtimeError> {
         Ok(LiveVoiceByokHandshake::WebrtcSdp {
-            sdp_answer: "v=0\r\na=phone-answer\r\n".into(),
+            sdp_answer: format!("{SDP}a=phone-answer\r\n"),
         })
     }
 }
@@ -613,7 +616,7 @@ impl PhoneSpeechServer {
             .header("x-test-phone", who)
             .json(&json!({
                 "targetRef": "thread:thr-mobile-live",
-                "media": {"kind":"openai_webrtc", "offer":"v=0\r\na=phone-offer\r\n"}
+                "media": {"kind":"openai_webrtc", "offer":SDP}
             }))
             .send()
             .await
@@ -1196,6 +1199,11 @@ fn phones_read_the_appearance_and_answer_a_review_only_under_their_scopes() {
         json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c", "themeId": "grove",
             "themeAction": {"kind": "resetToDefault"}}),
         json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c"}),
+        json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c",
+            "layout": {"sidebarRowSlots": {"top": ["title"]}}}),
+        json!({"type": "update_appearance", "reqId": "r", "clientRequestId": "c",
+            "layout": {"sidebarRowSlots": {"top": ["title"]}},
+            "themeAction": {"kind": "keep", "generation": 1}}),
     ] {
         let desktop_only = frame(desktop_only);
         assert_eq!(
@@ -1235,6 +1243,9 @@ mod live_port {
     }
     #[async_trait::async_trait]
     impl LiveActionPort for TestPort {
+        fn may_send_page_text(&self, _: &str, _: bool) -> bool {
+            true
+        }
         async fn resolve(
             &self,
             principal: &LivePrincipal,
@@ -1294,6 +1305,7 @@ mod live_port {
                 summary: None,
                 links: vec![],
                 request_id: None,
+                approval: None,
                 actions: vec![],
                 notice_id: None,
                 result_code: None,
@@ -1304,7 +1316,7 @@ mod live_port {
             _: &LiveScope,
             _: &LiveV2Id,
             _: &LiveV2Id,
-            _: bool,
+            _: LiveDecision,
         ) -> LiveResult<LiveV2Work> {
             Err(LiveV2Code::NotAllowed)
         }
@@ -1335,7 +1347,7 @@ mod live_port {
             .header("x-test-phone", "verified")
             .json(&json!({
                 "targetRef": "thread:thr-mobile-live",
-                "media": {"kind":"openai_webrtc","offer":"v=0"}
+                "media": {"kind":"openai_webrtc","offer":SDP}
             }))
             .send()
             .await
@@ -1457,4 +1469,77 @@ mod live_port {
         server.phones.add_phone_for_test(OWNER.0, OWNER.1);
         assert!(!authority.sync_scope(caller_authority::still_allowed));
     }
+}
+
+/// `window.goat.ai` spends the owner's model budget: a device that may only read sees its state and
+/// nothing more.
+#[tokio::test]
+async fn artifact_ai_needs_the_right_to_act_and_only_its_state_is_open_to_a_reader() {
+    use axum::routing::post;
+    let phones = Arc::new(Phones::in_memory());
+    for (who, scopes) in [
+        (READER, vec!["orchestration:read".into()]),
+        (
+            OPERATOR,
+            vec!["orchestration:read".into(), "orchestration:operate".into()],
+        ),
+    ] {
+        let owner = goat2_contracts::PhoneTrustLevel::Owner;
+        phones.add_phone_with_grant_for_test(who.0, who.1, owner, scopes);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
+        crate::store::LaneAStore::open_unsynced(tmp.path())
+            .unwrap()
+            .0,
+    );
+    let host: Arc<dyn WsHost> = Arc::new(NullWsHost {
+        store,
+        cards_tx: tokio::sync::broadcast::channel(4).0,
+        thread_tx: tokio::sync::broadcast::channel(4).0,
+    });
+    let artifacts = Router::new()
+        .route("/api/artifacts/ai/{op}", post(|| async { "reached" }))
+        .route("/api/artifacts/storage/{op}", post(|| async { "reached" }));
+    let services = PhoneServices {
+        artifacts: Some(artifacts),
+        ..PhoneServices::default()
+    };
+    let gate = PhoneGate::new();
+    let router = phone_router_with_services(host, phones, gate, WsOptions::default(), services)
+        .layer(axum::middleware::from_fn(
+            |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                let reads = req
+                    .headers()
+                    .get("x-test-phone")
+                    .is_some_and(|v| v == "reader");
+                let who = if reads { READER } else { OPERATOR };
+                req.extensions_mut()
+                    .insert(ConnectInfo(PhoneAddr(client(who.0, who.1, false))));
+                next.run(req).await
+            },
+        ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let ask = async |who: &str, route: &str| {
+        reqwest::Client::new()
+            .post(format!("http://{addr}/api/artifacts/{route}"))
+            .header("x-test-phone", who)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    for op in [
+        "allow", "stop", "pause", "resume", "complete", "json", "anything",
+    ] {
+        assert_eq!(ask("reader", &format!("ai/{op}")).await, 403, "{op}");
+        assert_eq!(ask("operator", &format!("ai/{op}")).await, 200, "{op}");
+    }
+    for route in ["ai/status", "ai/limits", "storage/get"] {
+        assert_eq!(ask("reader", route).await, 200, "{route}");
+    }
+    server.abort();
 }

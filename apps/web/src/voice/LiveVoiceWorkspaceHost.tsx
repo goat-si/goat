@@ -5,9 +5,10 @@
 import { lazy, Suspense, useRef, useState } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useClient } from "../host/HostProvider.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 import { threadSendTarget } from "../bot-home/poolMainBot.ts";
 import { webT } from "../i18n/index.ts";
-import { buildLiveVoiceContextDelta, redactVoiceContextText } from "./liveVoiceContext.ts";
+import { buildLiveVoiceContextDelta, liveVoiceFinishedNotice, redactVoiceContextText } from "./liveVoiceContext.ts";
 import {
   followLiveVoiceThread,
   getLiveVoiceSnapshot,
@@ -53,6 +54,7 @@ export function LiveVoiceWorkspaceHost({
   const lastPushedKeyRef = useRef<string>("");
   const lastObservedThreadRef = useRef<string | null>(null);
   const runningCardsRef = useRef<Set<string>>(new Set());
+  const walkedCardsRef = useRef<object | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const schedulePush = (reason: "thread_switched" | "turn_updated") => {
@@ -124,22 +126,27 @@ export function LiveVoiceWorkspaceHost({
       const cur = propsRef.current;
       const threadId = live.activeThreadId;
       const cards = cur.client.getSnapshot().state.cards;
-      const prevRunning = runningCardsRef.current;
-      const nextRunning = new Set<string>();
-      for (const card of Object.values(cards)) {
-        if (card.status === "running") {
-          nextRunning.add(card.id);
-        } else if (prevRunning.has(card.id) && card.id !== threadId) {
-          // A sibling thread finished: one card in the transcript, spoken when the line is quiet.
-          noteLiveVoiceThreadFinished({
-            id: card.id,
-            title: redactVoiceContextText(card.title || card.id).slice(0, 64),
-            status: card.status,
-            seq: card.appliedSeq,
-          });
+      // Streamed text wakes this too: only a new card map can hold a run that started or ended.
+      if (cards !== walkedCardsRef.current) {
+        walkedCardsRef.current = cards;
+        const prevRunning = runningCardsRef.current;
+        const nextRunning = new Set<string>();
+        for (const card of Object.values(cards)) {
+          const key = threadKey(card.id, card.machine);
+          if (card.status === "running") {
+            nextRunning.add(key);
+          } else if (prevRunning.has(key) && key !== threadId) {
+            // A sibling thread finished: one card in the transcript, spoken when the line is quiet.
+            noteLiveVoiceThreadFinished({
+              id: key,
+              title: redactVoiceContextText(card.title || card.id).slice(0, 64),
+              notice: () => liveVoiceFinishedNotice(card),
+              seq: card.appliedSeq,
+            });
+          }
         }
+        runningCardsRef.current = nextRunning;
       }
-      runningCardsRef.current = nextRunning;
       if (!threadId) return;
       const seq = cards[threadId]?.appliedSeq ?? 0;
       const key = `${live.sessionId ?? ""}:${threadId}:${seq}`;

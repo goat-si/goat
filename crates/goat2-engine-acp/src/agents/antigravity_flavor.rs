@@ -1,6 +1,12 @@
 use super::*;
 
 impl AcpFlavor for Antigravity {
+    fn remove_session(
+        &self,
+        removal: &goat2_engine_api::SessionRemoval,
+    ) -> Result<goat2_engine_api::SessionRemoved, EngineError> {
+        super::super::antigravity_removal::remove(&self.profile_key(), removal)
+    }
     fn driver(&self) -> &str {
         "antigravity"
     }
@@ -62,7 +68,35 @@ impl AcpFlavor for Antigravity {
             .join(goat2_engine_api::ONE_OFF_SESSIONS_DIR);
         // Only beside a profile that exists: create_dir, not create_dir_all.
         let _ = std::fs::create_dir(&marks);
-        let _ = std::fs::write(marks.join(session_id), b"");
+        // A mark that names its owner stays as it is.
+        let _ = antigravity_disposable::create_private(&marks.join(session_id), b"");
+    }
+    fn disposable_session_opened(
+        &self,
+        session_id: &str,
+        owner: &crate::disposable::DisposableOwner,
+    ) {
+        antigravity_disposable::opened(&self.profile_key(), session_id, owner);
+    }
+    fn disposable_session_ended(
+        &self,
+        session_id: &str,
+        owner: &crate::disposable::DisposableOwner,
+    ) {
+        let profile = self.profile_key();
+        antigravity_disposable::ended(&profile, session_id, owner);
+        antigravity_disposable::sweep_in_background(&profile, self.unused_temp_folders());
+    }
+    fn import_fork_source(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<Box<dyn std::any::Any + Send>>, &'static str> {
+        let copy = antigravity_fork_source::import(
+            &self.accounts.known_profiles(),
+            &self.profile_key(),
+            session_id,
+        )?;
+        Ok(copy.map(|copy| Box::new(copy) as Box<dyn std::any::Any + Send>))
     }
     /// A second account's profile lives in the instance's private home (v1 keeps one profile per
     /// instance, `instance_directories`; GOAT 2's host owns the folder): the same runtime, the
@@ -331,6 +365,10 @@ impl AcpFlavor for Antigravity {
     fn resume_method(&self) -> Option<ResumeMethod> {
         Some(ResumeMethod::Resume)
     }
+    /// 1.6.3 stops an MCP server that needs more than about 5 s and answers the setup all the same.
+    fn may_open_without_mcp_tools(&self) -> bool {
+        true
+    }
     /// v1 `antigravitySessionMeta` (:132-145), plus disabling Antigravity's native `schedule` tool
     /// so in-process timers/crons cannot hold `session/prompt` open past assistant reply end and
     /// starve GOAT's async message queue.
@@ -472,6 +510,40 @@ impl AcpFlavor for Antigravity {
     }
     fn is_session_retired(&self, session_id: &str) -> bool {
         self.retired_sessions.is_retired(session_id)
+    }
+    fn prompt_replay_id(
+        &self,
+        thread: &str,
+        inputs: &[goat2_engine_api::EngineInput],
+    ) -> Option<String> {
+        Some(antigravity_recovery::history::replay_id(thread, inputs))
+    }
+    fn prompt_answered(&self, replay_id: &str) {
+        self.retired_sessions.message_answered(replay_id);
+    }
+    fn replayed_prompt_message(
+        &self,
+        error: &crate::flavor::PromptError,
+        replay_id: &str,
+    ) -> Option<String> {
+        let plan = antigravity_recovery::classify_prompt_error_for(error, Some(replay_id), &[])?;
+        match plan.failure {
+            antigravity_recovery::AntigravityMidTurnFailure::ContextOverflow {
+                replay_id: Some(id),
+            } if self.retired_sessions.has_overflowed(&id) => {
+                Some(antigravity_recovery::history::replay_message())
+            }
+            _ => None,
+        }
+    }
+    fn prompt_retired(&self, error: &crate::flavor::PromptError, replay_id: &str) {
+        if let Some(antigravity_recovery::AntigravityMidTurnFailure::ContextOverflow {
+            replay_id: Some(id),
+        }) = antigravity_recovery::classify_prompt_error_for(error, Some(replay_id), &[])
+            .map(|plan| plan.failure)
+        {
+            self.retired_sessions.message_overflowed(&id);
+        }
     }
     fn is_prompt_auth_error(&self, error: &crate::flavor::PromptError) -> Option<String> {
         antigravity_auth::is_sign_in_required(error.code, &error.message)
@@ -691,6 +763,10 @@ impl AcpFlavor for Antigravity {
                         "Antigravity hit a corrupted thinking signature in this session. The poisoned session was retired; send your message again to continue in a fresh session."
                             .to_owned(),
                     )
+                } else if let Some(message) =
+                    antigravity_recovery::history::fatal_line_message(line)
+                {
+                    StderrLine::FailAndRetire(message.to_owned())
                 } else {
                     StderrLine::Fail(crate::stderr::sanitize_error_text(&msg, extra_secrets))
                 }

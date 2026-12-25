@@ -14,12 +14,19 @@ import type { KeyboardShortcutsDialogProps } from "./KeyboardShortcutsDialog.tsx
 import { closeShortcutsHelp as closeShortcutsHelpFn } from "./shortcutsHelpStore.ts";
 import { ExpandedImageDialog as DeferredExpandedImageDialog } from "./deferredExpandedImageDialog.ts";
 import { HelpDocsDialog as DeferredHelpDocsDialog, ReportProblemDialog as DeferredReportProblemDialog } from "./help/deferredHelpDialogs.ts";
+import { RouteSuspenseFallback } from "./components/RouteSuspenseFallback.tsx";
+import { FleetScreenPending } from "./fleet/FleetScreenPending.tsx";
+import { InboxSidebarPending } from "./inbox/InboxSidebarLoading.tsx";
 import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
 import { featureSlotHost } from "./feature-slots/FeatureSlot.tsx";
 import { OpenCommandPaletteDialog } from "./components/CommandPalette.tsx";
 import { DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel } from "./terminal/deferredThreadTerminals.tsx";
+import { SidebarOrganizePanel } from "./sidebar/deferredOrganizePanel.ts";
 import { ProjectScriptEditorDialog as DeferredProjectScriptEditorDialog } from "./deferredProjectScriptEditorDialog.ts";
+import { DeferredLinkPullRequestDialog } from "./forge/deferredLinkPullRequestDialog.tsx";
 import { ModelPicker as DeferredModelPicker } from "./providers/deferredModelPicker.ts";
+import { ThreadRateLimitRecovery as DeferredRateLimitBar } from "./providers/deferredRateLimitRecovery.ts";
+import { SecretRequestCard } from "./secrets/deferredSecretRequestCard.tsx";
 import { DeferredPreviewSessionStack } from "./preview-sessions/deferredPreviewSessionStack.ts";
 import { composerDraftKeyForThread, setComposerDraftText } from "./composer/composerDraftStore.ts";
 import { toastManager } from "./components/ui/toast";
@@ -72,7 +79,7 @@ import { getClientSettings } from "./hooks/useSettings.ts";
 import { DeviceSystemCoordinator as DeviceSystemCoordinatorComp } from "./device/DeviceSystemCoordinator.tsx";
 import { ComputerUseEmergencyStopCoordinator as ComputerUseEmergencyStopCoordinatorComp } from "./preview-sessions/ComputerUseEmergencyStopCoordinator.tsx";
 import { RemoteViewerIndicator as RemoteViewerIndicatorComp } from "./preview-sessions/RemoteViewerIndicator.tsx";
-import { ProviderUpdatesAction as ProviderUpdatesActionComp } from "./components/ProviderUpdatesAction.tsx";
+import { ProviderUpdatesTriggerCore as ProviderUpdatesSidebarActionComp } from "./updates/ProviderUpdatesTrigger.tsx";
 import { HostPressureAgents, RailHostPressureWarning as RailHostPressureWarningComp } from "./RailHostPressureWarning.tsx";
 import { openPaletteProject as openPaletteProjectFn } from "./palette/openPaletteProject.ts";
 import {
@@ -82,6 +89,7 @@ import {
   UpdateRecoveryBanner as UpdateRecoveryBannerComp,
   showUpdateAppliedToast as showUpdateAppliedToastFn,
 } from "./updates/RestartCoordinators.tsx";
+import { webT } from "./i18n/index.ts";
 export { Alert as V1Alert, AlertDescription as V1AlertDescription } from "./components/ui/alert.tsx";
 
 export const appendArtifactRevisionDraft: typeof Api.appendArtifactRevisionDraft = (threadId, text) => {
@@ -95,8 +103,8 @@ export const copyThreadReferenceMarkdown: typeof Api.copyThreadReferenceMarkdown
     kind: "thread",
     value: threadLinkMarkdown(safeCard),
     clipboardTarget: "thread",
-    successTitle: "Thread copied",
-    failureTitle: "Failed to copy thread",
+    successTitle: webT("sidebar.copied.thread"),
+    failureTitle: webT("sidebar.copied.threadFailed"),
   });
 };
 export const hasFavoriteEditorBridge: typeof Api.hasFavoriteEditorBridge = hasFavoriteEditorBridgeFn;
@@ -119,11 +127,11 @@ export const openExternalUrl: typeof Api.openExternalUrl = async (url) => {
 // its own Suspense; preloadDeferredSurfaces fetches them once the page is idle after the first frame.
 // The right panel mounts in every thread view: a chunk that failed to load shows in the panel, never in the thread.
 const ThreadRightPanel = deferredSurface(() => import("./rightPanel/V1ThreadRightPanel.tsx").then((m) => m.V1ThreadRightPanel), { failed: RightPanelLoadFailed });
-const FleetScreen = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetScreen), { reloadGuard: "fleet-screen" });
+const FleetScreen = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetScreen), { pending: FleetScreenPending, reloadGuard: "fleet-screen" });
 const FleetSidebar = deferredSurface(() => import("./fleet/FleetScreen.tsx").then((m) => m.FleetSidebar), { reloadGuard: "fleet-sidebar" });
 const InboxScreen = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxScreen), { reloadGuard: "inbox-screen" });
-const InboxSidebar = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxSidebar), { reloadGuard: "inbox-sidebar" });
-const InboxDetail = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxDetail), { reloadGuard: "inbox-detail" });
+const InboxSidebar = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxSidebar), { pending: InboxSidebarPending, reloadGuard: "inbox-sidebar" });
+const InboxDetail = deferredSurface(() => import("./inbox/InboxScreen.tsx").then((m) => m.InboxDetail), { pending: RouteSuspenseFallback, reloadGuard: "inbox-detail" });
 const GeneralScreen = deferredSurface(() => import("./GeneralSettingsScreen").then((m) => m.GeneralSettingsScreen), { reloadGuard: "general-settings" });
 const StorageScreen = deferredSurface(() => import("./StorageSettingsScreen").then((m) => m.StorageSettingsScreen), { reloadGuard: "storage-settings" });
 const DiskUsageSection = deferredSurface(() => import("./DiskUsageSection").then((m) => m.V1DiskUsageSection), { reloadGuard: "disk-usage" });
@@ -140,7 +148,8 @@ const ShortcutsDialog = deferredDialog<KeyboardShortcutsDialogProps>(
 // P14-4a: so do the dialogs every workspace mounts closed, so a first open finds them loaded.
 // P14-4b: and the terminal drawer and panel (terminal/deferredThreadTerminals.tsx), so a first Cmd+J finds them loaded.
 // P15-10: and the feature slot host. P14-5: and the project script editor a thread's details card mounts closed.
-// Entry headroom (devlog 2026-12-19-bot-sprint-web-entry-bundle-headroom): and the model chip's picker panel.
+// Entry headroom (devlog 2026-12-19-bot-sprint-web-entry-bundle-headroom): and the model chip's picker panel,
+// the bar of a thread at its limit, the card of a secret request, and the panel of the sidebar's organize popover.
 // Workspace mounts the rail menu only while open. Preload after the first
 // frame, with the same retry and dismiss behavior as other shell dialogs.
 const MorePopover = deferredDialog<RailMorePopoverProps>(
@@ -148,7 +157,7 @@ const MorePopover = deferredDialog<RailMorePopoverProps>(
   () => true,
   props => props.onClose(),
 );
-const DEFERRED_SURFACES = [MorePopover, HostPressureAgents, ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog, DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel, featureSlotHost, DeferredProjectScriptEditorDialog, DeferredModelPicker, DeferredPreviewSessionStack];
+const DEFERRED_SURFACES = [MorePopover, HostPressureAgents, ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog, DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel, featureSlotHost, DeferredProjectScriptEditorDialog, DeferredLinkPullRequestDialog, DeferredModelPicker, DeferredPreviewSessionStack, DeferredRateLimitBar, SecretRequestCard, SidebarOrganizePanel];
 export const preloadDeferredSurfaces: typeof Api.preloadDeferredSurfaces = () => preloadWhenIdle(DEFERRED_SURFACES);
 /** Resolves once every deferred surface can render without suspending (tests that render them synchronously). */
 export const loadDeferredSurfaces: typeof Api.loadDeferredSurfaces = async () => { await Promise.all(DEFERRED_SURFACES.map((surface) => surface.preload())); };
@@ -267,7 +276,7 @@ export { useForgeCapability } from "./forge/forgePort.ts";
 export const DeviceSystemCoordinator: typeof Api.DeviceSystemCoordinator = DeviceSystemCoordinatorComp;
 export const ComputerUseEmergencyStopCoordinator: typeof Api.ComputerUseEmergencyStopCoordinator = ComputerUseEmergencyStopCoordinatorComp;
 export const RemoteViewerIndicator: typeof Api.RemoteViewerIndicator = RemoteViewerIndicatorComp;
-export const ProviderUpdatesAction: typeof Api.ProviderUpdatesAction = ProviderUpdatesActionComp;
+export const ProviderUpdatesSidebarAction: typeof Api.ProviderUpdatesSidebarAction = ProviderUpdatesSidebarActionComp;
 export const RailHostPressureWarning: typeof Api.RailHostPressureWarning = RailHostPressureWarningComp;
 
 export { startWorkspaceFocus, moveWorkspaceFocus } from "./lib/workspaceFocus";

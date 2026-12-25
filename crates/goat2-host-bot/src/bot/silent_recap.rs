@@ -6,6 +6,7 @@
 //! and live/static secrets never leave this module.
 
 use goat2_contracts::{LogEvent, LogLine, RunOutcome, ThreadId, TurnItemBody};
+use goat2_host_kit::inline_marks::strip_inline_marks;
 use goat2_host_kit::push::silence::{is_no_reply_placeholder, strip_leaked_turn_echo};
 use goat2_host_ports::bot::watchdog::{Notice, WatchdogAlert};
 use goat2_secret_redaction::redact_text;
@@ -162,6 +163,7 @@ pub fn build_silent_recap_from_lines(
                 TurnItemBody::AssistantMessage { text, .. } => {
                     // A turn echo the agent leaked after its text is never part of a recap.
                     let stripped = strip_leaked_turn_echo(text.trim());
+                    let stripped = strip_inline_marks(&stripped);
                     let trimmed = stripped.trim();
                     if !trimmed.is_empty() && !is_no_reply_placeholder(trimmed) {
                         let clean = double_redact(trimmed, MAX_SNIPPET_CHARS);
@@ -238,11 +240,13 @@ pub fn build_silent_recap(host: &Host, worker_thread_id: &ThreadId) -> Option<Si
         )
         .ok()?;
     let values = host.approval_values();
-    Some(build_silent_recap_from_lines(
-        worker_thread_id,
-        &lines,
-        |s| values.redact(s),
-    ))
+    let mut recap = build_silent_recap_from_lines(worker_thread_id, &lines, |s| values.redact(s));
+    if host.may_hold_workspace_data(worker_thread_id) {
+        // The bot may run on an AI account that may not receive the worker's words.
+        recap.last_assistant_snippet = None;
+        recap.stop_reason = None;
+    }
+    Some(recap)
 }
 
 /// Enriches a watchdog wake notice (`SilentDeath`) with a factual redacted silent worker recap.
@@ -311,7 +315,7 @@ mod tests {
             &tid,
             &"it_2".into(),
             "turn",
-            "Verified 3 tests using SUPER_SECRET_VALUE and ghp_123456789012345678901234567890123456.",
+            "Verified :mark[3 tests]{rank=1 tone=good} using SUPER_SECRET_VALUE and ghp_123456789012345678901234567890123456.",
         );
         let lines = vec![
             make_line(
@@ -330,6 +334,7 @@ mod tests {
                     item: cmd_item,
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                 })),
             ),
             make_line(
@@ -339,6 +344,7 @@ mod tests {
                     item: msg_item,
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                 })),
             ),
             make_line(
@@ -392,6 +398,7 @@ mod tests {
                     item: placeholder,
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                 })),
             ),
             make_line(

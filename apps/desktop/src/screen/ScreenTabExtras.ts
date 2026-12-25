@@ -32,17 +32,38 @@ export interface ExtraOpInput {
   readonly maxReplyBytes: number;
 }
 
-/** Handles tabless ops (`list_tabs`, `select_tab`). Returns null if op requires a `tabRef`. */
+/** Handles tabless ops (`list_tabs`, `select_tab`, claims of the person's tabs). Returns null if op requires a `tabRef`. */
 export async function serveTablessOp(
   port: AutomationPort,
   op: string,
   request: Record<string, unknown>,
   maxReplyBytes: number,
+  call?: { readonly id: string; readonly deadline: number },
 ): Promise<ScreenTabOutcome | null> {
+  if (op === "claim_external_tab") {
+    const { engine, tabId, mentionId, expectedOrigin, expectedUrl } = request;
+    const optional = [mentionId, expectedOrigin, expectedUrl];
+    if (engine !== "builtin" || !port.claimPersonTab || !call) return refused("unsupported_op");
+    if (typeof tabId !== "string" || optional.some((value) => value !== undefined && typeof value !== "string")) return refused("params_not_allowed");
+    const claimed = await port.claimPersonTab(call.id, {
+      tabId,
+      mentioned: mentionId !== undefined,
+      ...(typeof expectedOrigin === "string" ? { expectedOrigin } : {}),
+      ...(typeof expectedUrl === "string" ? { expectedUrl } : {}),
+      deadlineAt: call.deadline,
+    });
+    if (isRefusal(claimed)) return refused(claimed.reason);
+    return { kind: "ok", tabRef: claimed.tabRef, value: { owner: claimed.owner, url: claimed.url, title: claimed.title } };
+  }
+  if (op === "release_claimed_tabs") {
+    const through = request["through"];
+    if (!port.releaseClaimedTabs) return refused("unsupported_op");
+    return typeof through === "string" && port.releaseClaimedTabs(through) ? { kind: "ok" } : refused("params_not_allowed");
+  }
   if (op === "list_tabs") {
     const listed = await port.listTabs();
     if (isRefusal(listed)) return refused(listed.reason);
-    const value = { tabs: listed.tabs };
+    const value = { tabs: [...listed.tabs, ...(listed.unclaimed ?? [])] };
     return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("unavailable");
   }
   if (op === "select_tab") {

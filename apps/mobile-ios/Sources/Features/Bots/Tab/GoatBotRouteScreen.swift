@@ -136,6 +136,7 @@ public struct GoatBotRouteScreen: View {
             openURL: Self.openExternal
         )
         model.deferHomeLoad = true
+        model.draftStore = .live
         model.seed(from: workspace.snapshot)
         model.loadAvatar = { [client = workspace.client] env, path in
             if let botCalls = client as? any GoatBotClientCalls {
@@ -393,7 +394,10 @@ public struct GoatBotRouteScreen: View {
                 isOnScreen = true
                 models.sync(from: workspace.snapshot)
             }
-            .onDisappear { isOnScreen = false }
+            .onDisappear {
+                isOnScreen = false
+                ComposerDraftLifecycle.handleComposerDisappear(store: viewModel.draftStore)
+            }
             // A page pushed over the chat hides it; it catches up when it shows again.
             .onChange(of: isOnScreen ? workspace.snapshotRevision : 0) { _, _ in
                 guard isOnScreen else { return }

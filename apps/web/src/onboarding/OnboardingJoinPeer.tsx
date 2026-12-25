@@ -48,7 +48,7 @@ const peerRowButtonStyle: CSSProperties = {
   justifyContent: "space-between",
   gap: 12,
   padding: "11px 12px",
-  borderRadius: 10,
+  borderRadius: "var(--radius-control)",
   border: "1px solid var(--goat2-border)",
   backgroundColor: "var(--goat2-surface-subtle)",
   color: "inherit",
@@ -217,12 +217,7 @@ export function OnboardingJoinPeer({
                         style={{
                           fontSize: 12,
                           lineHeight: "16px",
-                          fontWeight: 500,
                           color: "var(--goat2-muted)",
-                          backgroundColor: "var(--goat2-surface-muted)",
-                          border: "1px solid var(--goat2-border)",
-                          borderRadius: 999,
-                          paddingInline: 7,
                           flexShrink: 0,
                         }}
                       >
@@ -320,7 +315,7 @@ export function OnboardingJoinPeer({
               width: 8,
               height: 8,
               borderRadius: 999,
-              backgroundColor: "var(--goat2-accent-blue)",
+              backgroundColor: "var(--goat2-status-info)",
               flexShrink: 0,
             }}
           />

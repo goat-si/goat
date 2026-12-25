@@ -184,20 +184,31 @@ struct GoatBotTargetChipView: View {
     @Environment(\.locale) private var locale
     let target: GoatBotComposerTarget?
     let unknownHandle: String?
+    var isAmbiguousHandle = false
+    var bot: GoatBotFullBot?
+    var refusedCommandTarget: GoatBotComposerTarget?
+    var loadAvatar: BotAvatarImageLoader?
     let onClear: () -> Void
 
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
-        if target != nil || unknownHandle != nil {
+        if target != nil || unknownHandle != nil || refusedCommandTarget != nil {
             VStack(alignment: .leading, spacing: 4) {
                 if let target {
-                    HStack(spacing: 4) {
-                        Text(BotL10n.toBot(target.name, copyLocale))
+                    let name = bot.flatMap { CrossThreadText.trimmed($0.name) } ?? target.name
+                    HStack(spacing: 6) {
+                        BotFaceAvatarView(
+                            face: bot?.face, botID: HostScopedThreadID.rawThreadID(from: target.botID),
+                            isMain: bot?.isMain ?? CrossThreadBot.isMainID(HostScopedThreadID.rawThreadID(from: target.botID)),
+                            machineID: bot?.machineID, size: 20, eyeColor: palette.screen.color, loadAvatar: loadAvatar
+                        )
+                        .accessibilityHidden(true)
+                        Text(BotL10n.toBot(name, copyLocale))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .lineLimit(1)
-                            .accessibilityLabel(BotL10n.sendingTo(target.name, copyLocale))
+                            .accessibilityLabel(BotL10n.sendingTo(name, copyLocale))
                         Button(action: onClear) {
                             Image(systemName: "xmark")
                                 .font(.system(size: 11, weight: .semibold))
@@ -209,14 +220,17 @@ struct GoatBotTargetChipView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(BotL10n.stopSendingTo(target.name, copyLocale))
+                        .accessibilityLabel(BotL10n.stopSendingTo(name, copyLocale))
                     }
                     .padding(.leading, 12)
                     .background(palette.card.color, in: Capsule())
                     .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
                 }
-                if let unknownHandle {
-                    Text(BotL10n.noActiveBot(named: unknownHandle, copyLocale))
+                if let refusal = refusedCommandTarget.map({ CrossThreadCopy.commandRefused($0.name, copyLocale) })
+                    ?? unknownHandle.map({
+                        isAmbiguousHandle ? BotL10n.severalBots(named: $0, copyLocale) : BotL10n.noActiveBot(named: $0, copyLocale)
+                    }) {
+                    Text(refusal)
                         .font(.caption)
                         .foregroundStyle(palette.danger.color)
                         .fixedSize(horizontal: false, vertical: true)

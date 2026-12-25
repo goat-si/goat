@@ -368,6 +368,7 @@ public struct GoatAppRootView: View {
         // The computer's colors are laid over the phone's own choice, which stays as it was saved.
         let document = SettingsPreferences.app.document
         let palette = document.rootPalette(host: hostThemes.palette(for: resolvedScheme, document: document), scheme: resolvedScheme)
+            .drawingMarks(hostThemes.marks(for: resolvedScheme, document: document))
         let activeLocale = GoatL10n.resolveAppLocale(preference: SettingsPreferences.app.document.resolvedLanguage)
         let _ = GoatL10n.syncActiveLocaleIfNeeded(activeLocale)
         WorkspaceShellView(viewModel: workspaceViewModel)
@@ -376,6 +377,7 @@ public struct GoatAppRootView: View {
             .modifier(GoatInAppLinks(workspace: workspaceViewModel))
             .modifier(GoatHomeScreenSync(workspace: workspaceViewModel))
             .environment(\.goatPalette, palette)
+            .environment(\.threadRowSlots, hostThemes.rowSlots(document: document))
             .environment(\.locale, activeLocale)
             .modifier(GoatRootHapticsModifier(
                 haptics: haptics,
@@ -521,12 +523,13 @@ public struct GoatAppRootView: View {
         )
     }
 
-    /// A paired computer is connected, the app is in front, and bot alerts on this device are on.
+    /// A paired computer is connected, the app is in front, bot alerts on this device are on, and no first pairing is running.
     private var mayAskForNotifications: Bool {
         scenePhase == .active && SettingsPreferences.app.isHydrated
             && SettingsPreferences.app.document.resolvedGoatBotLocalAlerts
             && workspaceViewModel.client is any LiveReconnectLifecycleClient
             && workspaceViewModel.machines.contains { $0.status == .online }
+            && !FirstPairingGreeting.shared.isRunning
     }
 
     @ViewBuilder
@@ -573,23 +576,25 @@ public struct GoatAppRootView: View {
     private func openAppLink(_ url: URL) {
         workspaceViewModel.markColdStartUserInteraction()
         guard let link = workspaceViewModel.navigator.link(from: url) else { return }
-        if GoatDeepLink.namesMachine(url) { return openNotificationLink(link) }
-        workspaceViewModel.navigator.openFromOutside(link)
+        openNotificationLink(link, namesMachine: GoatDeepLink.namesMachine(url))
     }
 
     private func openUniversalLink(_ userActivity: NSUserActivity) {
         _ = UniversalLinkActivityRouter.handle(userActivity: userActivity) { link in
-            if let url = userActivity.webpageURL, GoatDeepLink.namesMachine(url) { return openNotificationLink(link) }
-            workspaceViewModel.markColdStartUserInteraction()
-            workspaceViewModel.navigator.openFromOutside(link)
+            openNotificationLink(link, namesMachine: userActivity.webpageURL.map(GoatDeepLink.namesMachine) ?? false)
         }
     }
 
     /// A push or a copied thread link names its machine by another id than the app does, so the link is translated before it opens.
-    private func openNotificationLink(_ link: GoatDeepLink) {
+    private func openNotificationLink(_ link: GoatDeepLink, namesMachine: Bool = true) {
         workspaceViewModel.markColdStartUserInteraction()
+        guard namesMachine || workspaceViewModel.awaitsBots(of: link) else {
+            workspaceViewModel.navigator.openFromOutside(link)
+            return
+        }
         Task { @MainActor in
             let resolved = await link.resolvingPushMachine(with: workspaceViewModel.client)
+            guard await workspaceViewModel.waitForBots(of: resolved) else { return }
             workspaceViewModel.navigator.openFromOutside(resolved)
         }
     }

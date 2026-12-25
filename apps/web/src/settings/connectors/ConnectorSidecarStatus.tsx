@@ -1,5 +1,6 @@
 // Live status for a Connectors Hub card whose spec is a sidecar slot. The slot is not a messenger connection.
 import { useWebT } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { text } from "../../providers/ui.tsx";
 import { useBotChannelsHost, type BotChannelHostPort } from "../botChannelHostAdapter.ts";
 import { SidecarSlotSummaryRow } from "../SidecarSlotSummaryRow.tsx";
@@ -19,7 +20,7 @@ export function ConnectorSidecarStatus({
     <div data-connector-sidecar={slotId} style={{ minWidth: 0 }}>
       {slot ? <SidecarSlotSummaryRow slot={slot} /> : null}
       {sidecars.kind === "error" ? (
-        <p role="alert" data-connector-sidecar-error style={{ ...text(12, "var(--signal-danger)"), margin: 0 }}>{sidecars.message}</p>
+        <p role="alert" data-connector-sidecar-error style={{ ...text(12, "var(--signal-danger)"), margin: 0 }}><HostErrorText message={sidecars.message} /></p>
       ) : null}
       {sidecars.kind === "ready" && slot === undefined ? (
         <p data-connector-sidecar-missing style={{ ...text(12, "var(--fg-secondary)"), margin: 0 }}>{t("settings.channels.sidecars.connectorMissing")}</p>

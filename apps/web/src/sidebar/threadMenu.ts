@@ -34,7 +34,7 @@ import { loadThreadSectionMenu } from "../orchestration/lazy.ts";
 import type { SectionCommandPort } from "../orchestration/sectionMenu.ts";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialogHost.tsx";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
-import type { ThreadGroup } from "@goat2/contracts-rs";
+import type { RepositoryIdentity, ThreadGroup } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { forkOperation } from "../forkOperation.ts";
 import { remoteCardGroupOf } from "./sidebarProjects.ts";
@@ -47,7 +47,9 @@ import { getSnoozeSettings } from "../generalSnoozePrefs.ts";
 import { webT } from "../i18n/index.ts";
 import { shortcutLabelForCommand } from "../keybindings.ts";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
+import { cloudAgentsOn } from "../cloud-agents/cloudAgentsFlag.ts";
 import { popOutThread, threadPopoutRefOf, threadPopoutsBridge } from "../desktop/threadPopouts.ts";
+import "../i18n/groups/threadMenu.ts";
 
 function activeThreadShortcutLabels(): Partial<Record<ThreadActionMenuId, string | null>> {
   const keybindings = getResolvedKeybindings();
@@ -65,7 +67,7 @@ function activeThreadShortcutLabels(): Partial<Record<ThreadActionMenuId, string
 }
 
 /** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
-export const LATER_UPDATE = "Comes with a later update";
+const laterUpdate = () => webT("threadMenu.laterUpdate");
 
 // "project-settings": no host forwards it, so on a remote card it is always disabled and its pick does nothing (this
 // machine's Settings would open with another machine's project id).
@@ -110,7 +112,7 @@ function disableRemoteActions(items: ReadonlyArray<ContextMenuItem<ThreadActionM
 const LATER: ReadonlySet<ThreadActionMenuId> = new Set();
 
 function laterDisabled(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>): ContextMenuItem<ThreadActionMenuId>[] {
-  return items.map((item) => (LATER.has(item.id) ? { ...item, disabled: true, detail: LATER_UPDATE } : item));
+  return items.map((item) => (LATER.has(item.id) ? { ...item, disabled: true, detail: laterUpdate() } : item));
 }
 
 /** A snoozed card: the one rule every screen uses (host/cardSnooze.ts, the host's rules.rs is_snoozed, v1
@@ -224,6 +226,8 @@ export function threadMenuItems(
     readonly remoteSideChatFork?: boolean | null;
     /** True when the menu belongs to the currently active thread, so active-thread keyboard shortcuts apply. */
     readonly isActiveThread?: boolean;
+    /** Workers or launched threads belong to this one: offers to delete the finished ones. */
+    readonly threadsBelow?: boolean;
   } = {},
 ): { readonly items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>; readonly snoozePresets: ReadonlyArray<SnoozePreset> } {
   const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;
@@ -269,7 +273,10 @@ export function threadMenuItems(
   const popOutItem: ContextMenuItem<ThreadActionMenuId> | null = threadPopoutsBridge()
     ? { id: THREAD_MENU_POP_OUT_ID, label: webT("popout.menu.popOut"), icon: "external-link" }
     : null;
-  return { items: arrangeThreadMenu([...served, clearItem, ...(popOutItem ? [popOutItem] : [])]), snoozePresets };
+  const below: ContextMenuItem<ThreadActionMenuId>[] = options.threadsBelow
+    ? [{ id: "delete-finished", label: webT("sidebar.menu.deleteFinished"), icon: "trash", destructive: true }]
+    : [];
+  return { items: arrangeThreadMenu([...served, clearItem, ...(popOutItem ? [popOutItem] : []), ...below]), snoozePresets };
 }
 
 /** The id of the row menu's "Move" submenu (a container merging section + parent actions). */
@@ -444,6 +451,7 @@ export interface ThreadMenuActions {
   readonly clearSession?: (() => void) | undefined;
   readonly archive: () => void;
   readonly delete: () => void;
+  readonly deleteFinished?: (() => void) | undefined;
   readonly copy: (text: string, what: string) => void;
   readonly openProjectSettings: (projectId: string | null) => void;
   readonly fork?: ((mode: "current" | "worktree") => void) | undefined;
@@ -520,6 +528,7 @@ export function runThreadMenuPick(
       return;
     case "archive": return actions.archive();
     case "delete": return actions.delete();
+    case "delete-finished": return actions.deleteFinished?.();
     case "copy-path": {
       const cwd = effectiveThreadCwd(card);
       if (cwd) actions.copy(cwd, "path");
@@ -537,9 +546,24 @@ export function runThreadMenuPick(
   }
 }
 
+function copyFailedMessage(what: string): string {
+  switch (what) {
+    case "path":
+      return webT("thread.copy.couldNot.path");
+    case "branch":
+      return webT("thread.copy.couldNot.branch");
+    case "thread link":
+      return webT("thread.copy.couldNot.threadLink");
+    case "thread ID":
+      return webT("thread.copy.couldNot.threadId");
+    default:
+      return webT("thread.copy.clipboardUnavailable");
+  }
+}
+
 /** Copies text to the clipboard and shows a confirmation toast (or notifies onError when unavailable). */
 export function copySidebarText(text: string, what: string, onError: (message: string) => void): void {
-  const failed = () => onError(`Could not copy the ${what}: the clipboard is not available.`);
+  const failed = () => onError(copyFailedMessage(what));
   if (typeof navigator === "undefined" || !navigator.clipboard) {
     failed();
     return;
@@ -650,7 +674,7 @@ export async function stopDelegatedChildThread(input: {
   }
 }
 
-const MOVE_PARENT_IDS = new Set<string>(["move-under-thread", "move-to-top-level"]);
+const MOVE_PARENT_IDS = new Set<string>(["move-under-thread", "move-to-top-level", "detach-thread"]);
 
 /**
  * Merges a section or hierarchy move action into the single `Move▸` submenu at the start of the Organise group
@@ -729,6 +753,30 @@ function runTopSectionPick(picked: string, member: string, create: (member: stri
   return true;
 }
 
+/** A person's own thread with a folder, on a host with a cloud provider that works. */
+function canContinueInCloud(card: ThreadCard, client: MenuClient | null): boolean {
+  return cloudAgentsOn(client) && card.kind === "user" && !card.sideChatOf && Boolean(effectiveThreadCwd(card));
+}
+
+/** Opens the handoff dialog. Its chunk loads now, because few threads go to a cloud. */
+function continueInCloud(card: ThreadCard, identity: RepositoryIdentity | null, client: MenuClient | null, onError: (message: string) => void): void {
+  void import("../cloud-agents/threadHandoff.ts").then(
+    (chunk) => { if (client) chunk.openThreadHandoff(client as HostClient, card, identity); },
+    () => onError(webT("app.chunkLoadFailed")),
+  );
+}
+
+/** The dialog of "Delete finished threads below", with its own chunk. */
+export function openFinishedThreadsBelow(client: Pick<HostClient, "command" | "getSnapshot"> | null, card: ThreadCard, onError: (message: string) => void): void {
+  if (!client || client.getSnapshot().connection !== "open") return onError(webT("sidebar.toast.notConnected"));
+  void import("./threadCleanup.ts").then(
+    (chunk) => chunk.openThreadCleanup(client, card),
+    () => onError(webT("app.chunkLoadFailed")),
+  );
+}
+
+type MenuClient = Pick<HostClient, "command" | "getSnapshot"> & Partial<Pick<HostClient, "remoteThreadCommands" | "remoteSideChatFork">>;
+
 /** Shows the sidebar thread context menu for a card and executes the picked action (v1 Sidebar.tsx:2436-2690). */
 export function openSidebarThreadMenu(input: {
   readonly card: ThreadCard;
@@ -736,10 +784,12 @@ export function openSidebarThreadMenu(input: {
   readonly fromSearch?: boolean;
   /** True when the row is the currently selected active thread, enabling shortcut hints on the menu. */
   readonly isActiveThread?: boolean;
+  /** Workers or launched threads belong to this one (threadCleanupStore.ts hasThreadsBelow). */
+  readonly threadsBelow?: boolean;
   readonly projectGroups: ReadonlyArray<SidebarProjectSnapshot>;
   readonly scopeKeys: ReadonlyArray<string>;
   readonly setScopeKeys: (keys: ReadonlyArray<string>) => void;
-  readonly hostClient: Pick<HostClient, "command" | "getSnapshot"> & Partial<Pick<HostClient, "remoteThreadCommands" | "remoteSideChatFork">> | null;
+  readonly hostClient: MenuClient | null;
   readonly forkingRef: { current: boolean };
   readonly onOpenThread: (threadId: string) => void;
   readonly pinOrderKey: () => string | null;
@@ -757,7 +807,7 @@ export function openSidebarThreadMenu(input: {
   readonly onArchive: (threadId: string) => void;
   readonly onError: (message: string) => void;
   readonly onOpenProjectSettings: (projectId: string | null) => void;
-  readonly threadParent?: { choose: () => void; top: () => void } | undefined;
+  readonly threadParent?: { choose: () => void; top: () => void; detach?: () => void } | undefined;
   readonly onNewTopSection?: (member: string) => void;
   /** P15-6 (#5498): the host's thread groups, for "Move to section"; null when the host keeps none. */
   readonly threadSections?: { readonly groups: ReadonlyArray<ThreadGroup>; readonly port: SectionCommandPort } | null;
@@ -782,6 +832,7 @@ export function openSidebarThreadMenu(input: {
     fork,
     remoteThreadCommands,
     remoteSideChatFork,
+    threadsBelow: input.threadsBelow === true,
   });
   // The machine-scoped key for a remote card: HostClient sends it to that machine (a local same-id thread never wins).
   const id = card.machine ? threadKey(card.id, card.machine) : card.id;
@@ -797,10 +848,19 @@ export function openSidebarThreadMenu(input: {
       if (hasDisplayParent(card)) {
         entries = withSectionItem(entries, { id: "move-to-top-level", icon: "arrow-up-from-line", label: webT("sidebar.move.top") });
       }
+      if (input.threadParent.detach) {
+        entries = withSectionItem(entries, { id: "detach-thread", icon: "unlink", label: webT("sidebar.move.detach") });
+      }
+    }
+    if (canContinueInCloud(card, hostClient)) {
+      const busy = card.status === "running" || card.status === "queued";
+      entries = withSectionItem(entries, { id: "continue-in-cloud", label: webT("sidebar.cloud.continue"), ...(busy ? { disabled: true, detail: webT("sidebar.cloud.busy") } : {}) });
     }
     const picked = await showContextMenuFallback(entries, position);
+    if (picked === "continue-in-cloud") return continueInCloud(card, threadProjectGroup?.repositoryIdentity ?? null, hostClient, input.onError);
     if (picked === "move-under-thread") return input.threadParent?.choose();
     if (picked === "move-to-top-level") return input.threadParent?.top();
+    if (picked === "detach-thread") return input.threadParent?.detach?.();
     if (picked === null) return;
     if (input.onNewTopSection && runTopSectionPick(picked, id, input.onNewTopSection)) return;
     if (menu && sections && menu.runThreadSectionPick(picked, card, sections.groups, sections.port, input.onError)) return;
@@ -859,6 +919,7 @@ export function openSidebarThreadMenu(input: {
           );
       },
       delete: () => input.onDelete(id),
+      deleteFinished: () => openFinishedThreadsBelow(hostClient, card, input.onError),
       archive: () => input.onArchive(id),
       copy: (text, what) => copySidebarText(text, what, input.onError),
       openProjectSettings: input.onOpenProjectSettings,

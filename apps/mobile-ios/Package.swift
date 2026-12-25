@@ -48,6 +48,7 @@ var coreExcludes: [String] = [
     "Extensions",
     "README.md",
     "Resources/Assets.xcassets",
+    "Resources/PrivacyInfo.xcprivacy",
     "Sources/AppEntry",
     "SupportingFiles",
     "Tests",

@@ -87,6 +87,7 @@ pub(super) struct Projection {
     texts: HashMap<String, TextState>,
     seen: HashSet<String>,
     last_usage: Option<Value>,
+    step: StepEnd,
     compaction_id: Option<String>,
     compaction_native_id: Option<String>,
     compaction_count: u64,
@@ -122,6 +123,7 @@ impl Projection {
             texts: HashMap::new(),
             seen: HashSet::new(),
             last_usage: None,
+            step: StepEnd::default(),
             compaction_id: None,
             compaction_native_id: None,
             compaction_count: 0,
@@ -354,6 +356,7 @@ impl Projection {
         self.seen.insert(event_id);
         match kind {
             "session.step.ended" | "session.step.failed" => {
+                self.step.ended(kind, data);
                 if let Some(usage) = data
                     .get("tokens")
                     .and_then(|tokens| context_usage_with_cost(tokens, data.get("cost")))
@@ -421,6 +424,7 @@ impl Projection {
         );
         let sink = self.sink.clone();
         let turn_id = self.turn_id.clone();
+        self.step.active(&message);
         let state = self.state(&id, text_kind, &message);
         if state.completed {
             if let Some(text) = data.get("text")
@@ -444,6 +448,10 @@ impl Projection {
         }
         state.text = next;
         Self::emit_text(sink.as_ref(), &turn_id, &id, state)?;
+        // An empty reasoning delta says nothing, but it shows the model is still thinking.
+        if kind == "session.reasoning.delta" && data_str(data, "delta") == Some("") {
+            sink.content_delta(&turn_id, &id, ContentStreamKind::ReasoningText, "");
+        }
         if kind.ends_with(".ended") {
             Self::complete_text(sink.as_ref(), &turn_id, &id, state)?;
         }
@@ -502,6 +510,9 @@ fn base<'a>(id: &'a str, turn_id: &'a str, now: &'a str) -> ItemBase<'a> {
         now,
     }
 }
+
+mod step_end;
+use step_end::StepEnd;
 
 #[cfg(test)]
 #[path = "events_tests.rs"]

@@ -1,6 +1,6 @@
 // GOAT 2 seam (lane F, needs-you dock): the composer's top drawer for GOAT 2's open requests,
 // with v1's own panels and answer helpers. The drawer markup is v1 ChatComposer.tsx's top drawer @916b5cc
-// (ComposerBanner.Attachment / Root / Row, warning + spacious for an approval, info for questions); the answer state is
+// (ComposerBanner.Attachment / Root / Row, spacious for an approval, whose sign and label carry the warning color, info for questions); the answer state is
 // v1 usePendingThreadRequests.ts's (drafts per request, question index, responding ids), without v1's draft store:
 // - one request at a time, approvals first, then questions oldest first (v1 pendingApprovals[0] / pendingUserInputs);
 // - while a question is active the composer input is that question's free-text answer (v1
@@ -43,10 +43,18 @@ import { useNavigate } from "../npm-shims/tanstack-react-router";
 import { derivePendingUserInputProgress } from "../pendingUserInput.ts";
 import { composerPlaceholder } from "../composerPlaceholder.ts";
 import { keptDocks, type DockDrafts } from "./keptDocks.ts";
+import { DockArrivalRegion, DockNewMark, DockPendingList } from "./DockPendingList.tsx";
+import { NO_ARRIVALS, nextArrivals } from "./pendingArrivals.ts";
 import { ComposerBanner } from "../components/chat/ComposerBanner.tsx";
-import { ComposerPendingApprovalPanel } from "../components/chat/ComposerPendingApprovalPanel.tsx";
-import { ComposerPendingApprovalActions } from "../components/chat/ComposerPendingApprovalActions.tsx";
-import { ComposerPendingUserInputPanel } from "../components/chat/ComposerPendingUserInputPanel.tsx";
+import {
+  ComposerPendingApprovalActions,
+  ComposerPendingApprovalPanel,
+  ComposerPendingUserInputPanel,
+  ComputerUseApprovalDock,
+  ComputerUsePermissionDock,
+  ComputerUseResumeDock,
+  HandoffCard,
+} from "./deferredDockPanels.tsx";
 import { ComposerPrimaryActions } from "../components/chat/ComposerPrimaryActions.tsx";
 import { ShieldIcon } from "../components/solar/index.tsx";
 import {
@@ -56,20 +64,16 @@ import {
   DockExpandedStack,
   DockQueueHeader,
   DockSigninDrawer,
+  dockQueueSummary,
   openDefaultComputerUseSettings,
   type DockQueueEntry,
 } from "./DockQueueChrome.tsx";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { HandoffCard, type HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
-import { SecretRequestCard } from "../components/chat/SecretRequestCard.tsx";
+import type { HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
+import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { CodeCellApprovalMeta } from "@goat2/contracts-rs";
-import {
-  ComputerUseApprovalDock,
-  ComputerUsePermissionDock,
-  ComputerUseResumeDock,
-  type ComputerUseApprovalDecision,
-} from "../cua/ComputerUseApprovalDock.tsx";
+import type { ComputerUseApprovalDecision } from "../cua/ComputerUseApprovalDock.tsx";
 import type { ThreadComputerUseDockState } from "../cua/ThreadComputerUseStrip.tsx";
 import type { CuaLocale } from "../cua/cuaCopy.ts";
 import {
@@ -81,7 +85,8 @@ import {
   type Goat2Resolve,
 } from "./requests.ts";
 import type { TurnItem } from "../host/wire.ts";
-import { extractSafeHttpsUrl, toDockHandoff, toDockSecretItem, toSecretHostFacts } from "./dockItems.ts";
+import { extractSafeHttpsUrl, toDockSecretItem, toSecretHostFacts } from "./dockItems.ts";
+import { DockHandoffCard } from "./DockHandoffCard.tsx";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 const noop = () => {};
@@ -126,6 +131,8 @@ export interface V1RequestDockInput {
   readonly onCheckComputerUsePermissions?: () => void | Promise<unknown>;
   /** Optional locale override for Computer Use dock copy. */
   readonly locale?: CuaLocale;
+  /** List every open request (bot chat) in place of the pager; an arrival is marked and never takes the composer. */
+  readonly pendingList?: boolean;
   /** Optional Code Mode (`goat_run`) approval context panel rendered beneath the active approval row. */
   readonly renderCodeCellApproval?: (meta: CodeCellApprovalMeta) => ReactNode;
 }
@@ -137,6 +144,8 @@ export interface V1RequestDock {
   readonly activeRequestId: string | null;
   /** The top drawer (render it inside the composer frame, above the input), or null. */
   readonly drawer: ReactNode;
+  /** The polite region that names an arrival (pendingList), rendered outside the drawer so it is always there. */
+  readonly arrival: ReactNode;
   /** The composer placeholder while a request is open, else null. */
   readonly placeholder: string | null;
   /** A choice-only question or masked sign-in prompt disables the normal composer input. */
@@ -209,6 +218,8 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     readonly threadId: string | null;
     readonly reason: "manual" | "typing" | null;
     readonly knownIds: ReadonlyArray<string>;
+    /** The request that was open when the dock was folded. */
+    readonly openId?: string | null;
   }>({ threadId, reason: null, knownIds: [] });
   const activeIndexRef = useRef(0);
   const prevPagerBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -220,7 +231,10 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const checkSeqRef = useRef(0);
 
   const queueIds = queue.map((entry) => entry.requestId);
+  // A listing dock stays folded and marks the arrival on its cap: unfolding would hand a question the message being typed.
+  const listing = input.pendingList === true;
   const hasNewSinceDefer =
+    !listing &&
     deferState.reason !== null &&
     queueIds.some((id) => !deferState.knownIds.includes(id));
   const typingDraftCleared =
@@ -228,7 +242,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   if (
     deferState.reason !== null &&
     (deferState.threadId !== threadId ||
-      queue.length === 0 ||
+      (queue.length === 0 && !(listing && input.disabled === true)) || // a reconnect empties the list for a moment
       hasNewSinceDefer ||
       typingDraftCleared)
   ) {
@@ -241,12 +255,20 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     !hasNewSinceDefer &&
     !typingDraftCleared;
   const expandedAll =
+    !listing &&
     queue.length > 1 &&
     expandedAllState.threadId === threadId &&
     expandedAllState.expanded;
 
-  const scopedSelection =
-    selection.threadId === threadId ? selection : { threadId, requestId: null };
+  const [arrivalState, setArrivals] = useState(NO_ARRIVALS);
+  const keptArrivals = listing && arrivalState.scope !== keepKey && keepKey !== null ? keptDocks.get(keepKey)?.arrivals : undefined;
+  const arrivals = listing
+    ? nextArrivals(keptArrivals ?? arrivalState, { scope: keepKey, ids: queueIds, paused: input.disabled === true, deferred: isDeferred })
+    : arrivalState;
+  if (arrivals !== arrivalState) setArrivals(arrivals);
+  const scopedSelection = listing
+    ? { threadId, requestId: arrivals.activeId }
+    : selection.threadId === threadId ? selection : { threadId, requestId: null };
   // The last active index is read and written during render, as before this hook compiled.
   const activeIndex = useRenderPhase(() => {
     const index = (() => {
@@ -321,7 +343,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     swapComposerText();
     // After every commit: what this dock holds now is what a remount finds (#3474).
     if (keepKey !== null) {
-      keptDocks.set(keepKey, { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current });
+      keptDocks.set(keepKey, { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals });
     }
   });
   // ratchet-allow react-effect-hooks -- clears request-scoped submission error when the active request changes
@@ -366,7 +388,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     // Composer typing deferral: when a non-question drawer is open and the user starts typing in the composer,
     // fold the drawer into a quiet 1-line cap without stealing focus; clearing text unfolds a typing-deferred dock.
     if (!suspended && !userInput && queue.length > 0 && text.trim().length > 0) {
-      setDeferState({ threadId, reason: "typing", knownIds: queueIds });
+      setDeferState({ threadId, reason: "typing", knownIds: queueIds, openId: activeRequestId });
     }
     if (suspended || !userInput || !activeQuestion) return;
     const key = userInput.requestId;
@@ -595,7 +617,8 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     const clamped = Math.max(0, Math.min(nextIndex, queue.length - 1));
     const target = queue[clamped];
     if (!target) return;
-    setSelection({ threadId, requestId: target.requestId });
+    if (listing) setArrivals({ ...arrivals, activeId: target.requestId });
+    else setSelection({ threadId, requestId: target.requestId });
     if (focusEdge === "next" && clamped === queue.length - 1) {
       queueMicrotask(() => prevPagerBtnRef.current?.focus());
     } else if (focusEdge === "prev" && clamped === 0) {
@@ -612,7 +635,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     else if (key === "End") { event.preventDefault(); selectQueueIndex(queue.length - 1, "next"); }
   };
   const activeTypeLabel = activeEntry ? t(DOCK_QUEUE_TYPE_LABEL_KEYS[activeEntry.kind]) : "";
-  const deferCurrent = () => setDeferState({ threadId, reason: "manual", knownIds: queueIds });
+  const deferCurrent = () => setDeferState({ threadId, reason: "manual", knownIds: queueIds, openId: activeRequestId });
   const unfoldDeferred = () => setDeferState({ threadId, reason: null, knownIds: [] });
   const toggleExpandAll = () =>
     setExpandedAllState((prev) => ({
@@ -620,8 +643,11 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
       expanded: prev.threadId === threadId ? !prev.expanded : true,
     }));
   const pagerHeader =
-    activeEntry !== null ? (
+    activeEntry === null ? null : listing && queue.length > 1 ? (
+      <DockPendingList queue={queue} activeIndex={activeIndex} fresh={arrivals.fresh} onSelect={selectQueueIndex} onDefer={deferCurrent} />
+    ) : (
       <DockQueueHeader
+        activeKind={activeEntry.kind}
         activeIndex={activeIndex}
         total={queue.length}
         activeTypeLabel={activeTypeLabel}
@@ -638,7 +664,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         onDefer={deferCurrent}
         t={t}
       />
-    ) : null;
+    );
 
   const renderInlineEntry = (entry: DockQueueEntry): ReactNode | null => {
     if (entry.kind === "permission") {
@@ -734,7 +760,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const wrapDrawer = (
     body: ReactNode,
     opts: {
-      readonly variant: "default" | "warning" | "info";
+      readonly variant: "default" | "info";
       readonly density?: "default" | "spacious";
       readonly attrs?: Readonly<Record<string, string>>;
     },
@@ -751,6 +777,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
             count={queue.length}
             activeTypeLabel={activeTypeLabel}
             onReview={unfoldDeferred}
+            {...(arrivals.fresh.length > 0 ? { mark: <DockNewMark /> } : {})}
             t={t}
           />
         ) : (
@@ -760,16 +787,10 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
               <DockExpandedStack
                 items={queue.map((entry, idx) => ({
                   requestId: entry.requestId,
+                  kind: entry.kind,
                   index: idx,
                   typeLabel: t(DOCK_QUEUE_TYPE_LABEL_KEYS[entry.kind]),
-                  summary:
-                    entry.kind === "approval"
-                      ? (entry.item.detail ?? entry.item.reason ?? "")
-                      : entry.kind === "permission"
-                        ? (entry.item.missingPermissions ?? entry.item.detail ?? "")
-                        : entry.kind === "resume"
-                          ? entry.item.summary
-                          : (entry.item.questions[0]?.question.split("\n")[0] ?? ""),
+                  summary: dockQueueSummary(entry),
                   active: idx === activeIndex,
                   content: idx === activeIndex ? body : renderInlineEntry(entry),
                 }))}
@@ -797,7 +818,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         : approval && cuaApprovalMeta && activeEntryBody
           ? wrapDrawer(activeEntryBody, { variant: "default", attrs: { "data-goat2-cua-dock": "approval" } })
           : approval && activeEntryBody
-            ? wrapDrawer(activeEntryBody, { variant: "warning" })
+            ? wrapDrawer(activeEntryBody, { variant: "default" })
             : userInput && secretEntry
             ? wrapDrawer(
                 <SecretRequestCard
@@ -815,15 +836,13 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
               )
             : userInput && handoffEntry
               ? wrapDrawer(
-                  <HandoffCard
+                  <DockHandoffCard
                     key={userInput.requestId}
-                    environmentId={GOAT2_ENVIRONMENT_ID}
-                    handoff={toDockHandoff(threadId ?? "pending", handoffEntry, t("dock.handoff.header"))}
-                    inherited={false}
-                    layout="dock"
-                    offline={disabled}
-                    location={handoffEntry.handoff.location}
-                    {...(canTakeOverHandoff ? { onTakeOver: takeOverHandoff } : {})}
+                    threadId={threadId ?? "pending"}
+                    entry={handoffEntry}
+                    machine={resolvedMachine}
+                    disabled={disabled}
+                    onTakeOver={canTakeOverHandoff ? takeOverHandoff : undefined}
                     onResolve={resolveHandoff}
                   />,
                   { variant: "info", attrs: { "data-chat-composer-handoff-drawer": "true" } },
@@ -931,7 +950,8 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         : approval
           ? { requestId: approval.requestId, outcome: "decline" as const }
           : null;
-    if (redirectTarget) {
+    // Behind the fold of a listing dock another request may have become active: the message declines only the one that was open.
+    if (redirectTarget && !(listing && isDeferred && deferState.openId !== redirectTarget.requestId)) {
       // Typing while an approval / pause / permission request is open resolves it and redirects with the typed text.
       if (text.trim().length === 0 || disabled) return false;
       const ok = await send(redirectTarget);
@@ -959,6 +979,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     active: permissionRequest || resumeRequest || approval ? "approval" : userInput && !isDeferred ? "question" : null,
     activeRequestId,
     drawer,
+    arrival: listing ? <DockArrivalRegion latest={queue.find((entry) => entry.requestId === arrivals.latest) ?? null} /> : null,
     placeholder,
     inputDisabled: isDeferred
       ? false

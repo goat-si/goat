@@ -8,7 +8,6 @@ import {
   buildOAuthCallbackAppUrl,
   classifyIncomingDeepLink,
   describeIncomingDeepLink,
-  GOAT_THREAD_LINK_PREFIX,
   validateOpenFilePath,
   type DesktopRendererDeepLink,
 } from "./app/deepLinks.ts";
@@ -205,18 +204,16 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     if (request === null) throw new Error("Invalid thread popout request.");
     return popouts().open(request);
   };
-  /** Closes a thread's popout; with dock, shows the thread in the main window (also for a thread with no popout). */
+  /** Closes a thread's popout; with dock, shows the thread in the main window (also for a thread with no popout), and with
+   * keepOpen the popout stays (a tab clicked in it opens over there). */
   const closeThreadPopout = (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
     if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
     const ref = b.lazy().parseThreadPopoutRef(payload);
     if (ref === null) throw new Error("Invalid thread popout request.");
-    const closed = threadPopouts?.close(ref) ?? false;
-    if ((payload as { readonly dock?: unknown }).dock === true) {
-      deliverDeepLink({
-        kind: "thread",
-        threadId: b.lazy().threadOpenKey(ref),
-        url: GOAT_THREAD_LINK_PREFIX + encodeURIComponent(ref.threadId),
-      });
+    const { keepOpen, link } = b.lazy().parsePopoutDock(payload, ref);
+    const closed = !keepOpen && (threadPopouts?.close(ref) ?? false);
+    if (link) {
+      deliverDeepLink(link);
       const main = b.mainWindow();
       if (main !== undefined && !main.isDestroyed()) b.reveal(main);
     }
@@ -568,6 +565,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
         supported: () => Notification.isSupported(),
         appUserModelId: b.appUserModelId,
         openExternal: (url) => shell.openExternal(url),
+        macAddon: { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath },
       }),
     );
     for (const channel of [IPC_CHANNELS.NOTIFICATION_SHOW, IPC_CHANNELS.NOTIFICATION_CLOSE, IPC_CHANNELS.NOTIFICATION_DISMISS, IPC_CHANNELS.NOTIFICATION_STATUS, IPC_CHANNELS.OPEN_NOTIFICATION_SETTINGS]) {
@@ -629,6 +627,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     isThreadPopout: (win: Electron.BrowserWindow) => threadPopouts?.isPopout(win) ?? false,
     threadPopoutWindows: (): Electron.BrowserWindow[] => threadPopouts?.windows() ?? [],
     closeThreadPopouts: () => threadPopouts?.closeAll(),
+    keepOnTop: { state: () => threadPopouts?.keepOnTop.state() ?? { checked: false, enabled: false }, toggle: () => threadPopouts?.keepOnTop.toggle() },
     threadPopoutsMainWindowChanged: () => threadPopouts?.mainWindowChanged(),
     /** The app window in front, a thread popout or else the main window: the View menu's reload, devtools and zoom act on it. */
     frontAppWindow: (): Electron.BrowserWindow | undefined => {

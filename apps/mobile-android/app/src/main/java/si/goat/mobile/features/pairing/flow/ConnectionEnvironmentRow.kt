@@ -59,9 +59,10 @@ import si.goat.mobile.features.pairing.pairing.SavedEnvironment
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private const val GOAT_CONNECT_UNAVAILABLE_COPY =
-    "GOAT Connect · Unavailable. Connect with Tailscale for now."
+    "Unavailable. Connect with Tailscale for now."
 
 /** Port of RN `StatusTone` / `connectionTone.ts`. */
 @Immutable
@@ -120,6 +121,7 @@ fun ConnectionStatusPill(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
 ) {
+    val tr = appCopy()
     Box(
         modifier = modifier
             .clip(CircleShape)
@@ -131,7 +133,7 @@ fun ConnectionStatusPill(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = tone.label,
+            text = tr.phrase(tone.label),
             style = PairingText.xs.copy(
                 fontSize = if (compact) 12.sp else 13.sp,
                 lineHeight = if (compact) 16.sp else 17.sp,
@@ -221,6 +223,8 @@ fun ConnectionEnvironmentRow(
     opensDetails: Boolean = false,
     isHub: Boolean = false,
 ) {
+    val tr = appCopy()
+    val help = connectionHelpCopy()
     val colors = GoatTheme.colors
     var label by remember(environment.environmentId, environment.label) {
         mutableStateOf(environment.label)
@@ -248,15 +252,15 @@ fun ConnectionEnvironmentRow(
     val statusTraceId = if (enabled) environment.connectionErrorTraceId?.takeIf { it.isNotBlank() } else null
     val freezeNotice = if (enabled) environment.freezeNotice?.takeIf { it.isNotBlank() } else null
     val statusLabel: String = when {
-        connectUnavailable -> GOAT_CONNECT_UNAVAILABLE_COPY
-        !environment.isEnabled && environment.phase != ConnectionPhase.UNSUPPORTED -> "Off"
-        environment.statusText.isNotBlank() -> environment.statusText
-        else -> connectionTone(environment.phase, colors).label
+        connectUnavailable -> tr(GOAT_CONNECT_UNAVAILABLE_COPY)
+        !environment.isEnabled && environment.phase != ConnectionPhase.UNSUPPORTED -> tr("Off")
+        environment.statusText.isNotBlank() -> help(environment.statusText)
+        else -> tr.phrase(connectionTone(environment.phase, colors).label)
     }
     val toggleAccessibilityLabel = if (opensDetails) {
-        "Manage ${environment.label}"
+        tr("Manage ${environment.label}")
     } else {
-        "${if (expanded) "Collapse" else "Expand"} details for ${environment.label}"
+        tr("${if (expanded) "Collapse" else "Expand"} details for ${environment.label}")
     }
 
     Column(
@@ -310,7 +314,7 @@ fun ConnectionEnvironmentRow(
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
                             Text(
-                                text = "Hub",
+                                text = tr("Hub"),
                                 style = PairingText.xs.copy(
                                     fontSize = 12.sp,
                                     lineHeight = 18.sp,
@@ -335,7 +339,7 @@ fun ConnectionEnvironmentRow(
 
                 if (diagnosis != null) {
                     Text(
-                        text = diagnosis.headline,
+                        text = help(diagnosis.headline),
                         style = PairingText.xs,
                         color = colors.danger,
                         maxLines = if (expanded) Int.MAX_VALUE else 1,
@@ -343,7 +347,7 @@ fun ConnectionEnvironmentRow(
                     )
                     if (environment.retryAttempt > 0) {
                         Text(
-                            text = "Retrying · attempt ${environment.retryAttempt}",
+                            text = tr("Retrying · attempt ${environment.retryAttempt}"),
                             style = PairingText.xs,
                             color = colors.foregroundMuted,
                             maxLines = 1,
@@ -390,7 +394,7 @@ fun ConnectionEnvironmentRow(
                     disabledUncheckedBorderColor = Color.Transparent,
                 ),
                 modifier = Modifier.semantics {
-                    contentDescription = "Enable ${environment.label}"
+                    contentDescription = tr("Enable ${environment.label}")
                 },
             )
 
@@ -435,16 +439,16 @@ fun ConnectionEnvironmentRow(
                 }
                 if (environment.isRelayManaged) {
                     Text(
-                        text = GOAT_CONNECT_UNAVAILABLE_COPY,
+                        text = tr(GOAT_CONNECT_UNAVAILABLE_COPY),
                         style = PairingText.sm,
                         color = colors.foregroundMuted,
                     )
                 } else {
                     ConnectionFormField(
-                        label = "Label",
+                        label = tr("Label"),
                         value = label,
                         onValueChange = { label = it },
-                        placeholder = "My MacBook",
+                        placeholder = tr("My MacBook"),
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Words,
                             autoCorrectEnabled = false,
@@ -470,7 +474,7 @@ fun ConnectionEnvironmentRow(
                 ) {
                     if (!environment.isRelayManaged) {
                         PairingPill(
-                            label = "Save",
+                            label = tr("Save"),
                             tone = PairingPillTone.Primary,
                             onClick = {
                                 onUpdate(environment.environmentId, label.trim(), url.trim())
@@ -480,7 +484,7 @@ fun ConnectionEnvironmentRow(
                     }
                     ConnectionRowIconButton(
                         icon = Icons.Rounded.Refresh,
-                        contentDescription = "Reconnect environment",
+                        contentDescription = tr("Reconnect environment"),
                         containerColor = colors.secondarySurface,
                         contentColor = colors.onSecondarySurface,
                         disabledContainerColor = colors.secondarySurface.copy(alpha = 0.5f),
@@ -490,7 +494,7 @@ fun ConnectionEnvironmentRow(
                     )
                     ConnectionRowIconButton(
                         icon = Icons.Outlined.Delete,
-                        contentDescription = "Remove environment",
+                        contentDescription = tr("Remove environment"),
                         containerColor = colors.dangerSurface,
                         contentColor = colors.danger,
                         disabledContainerColor = colors.secondarySurface.copy(alpha = 0.5f),

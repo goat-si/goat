@@ -65,16 +65,16 @@ function isUnlockedStatus(summary: EarlyAccessSummary | null | undefined): boole
 }
 
 function tierBadgeKey(tier: EarlyAccessTier | null | undefined, unlocked: boolean): WebTranslationKey {
-  if (!unlocked) return "settings.account.earlyAccessWaitlistBadge";
+  if (!unlocked) return "common.accountEarlyAccessWaitlistBadge";
   switch (tier) {
     case "free":
-      return "settings.account.earlyAccessTierFree";
+      return "common.accountEarlyAccessTierFree";
     case "pro":
-      return "settings.account.earlyAccessTierPro";
+      return "common.accountEarlyAccessTierPro";
     case "ultra":
-      return "settings.account.earlyAccessTierUltra";
+      return "common.accountEarlyAccessTierUltra";
     default:
-      return "settings.account.earlyAccessActiveBadge";
+      return "common.accountEarlyAccessActiveBadge";
   }
 }
 
@@ -97,7 +97,7 @@ const CODE_INPUT_STYLE: CSSProperties = {
   minWidth: 180,
   height: 34,
   padding: "0 10px",
-  borderRadius: 7,
+  borderRadius: "max(1px, calc(var(--radius-control) - 3px))",
   border: `1px solid ${LINE}`,
   backgroundColor: "var(--goat2-surface, #FFFFFF)",
   letterSpacing: "0.04em",
@@ -109,7 +109,7 @@ const CODE_INPUT_STYLE: CSSProperties = {
 const ERROR_BOX_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
   border: "1px solid var(--goat2-danger-border, #F2C9C9)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   padding: "8px 12px",
   ...text(12, "var(--goat2-danger, #D83A3A)"),
 };
@@ -151,7 +151,7 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
     if (submitting || !onRedeemCode) return;
     const normalized = normalizeEarlyAccessCode(codeInput);
     if (!isValidEarlyAccessCode(normalized)) {
-      setErrorMessage(webT("settings.account.earlyAccessInvalidFormat"));
+      setErrorMessage(webT("common.accountEarlyAccessInvalidFormat"));
       setSuccessMessage(null);
       return;
     }
@@ -197,7 +197,7 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
         const message =
           error instanceof Error && error.message.trim().length > 0
             ? error.message
-            : webT("settings.account.earlyAccessRedeemErrorFallback");
+            : webT("common.accountEarlyAccessRedeemErrorFallback");
         setErrorMessage(message);
       }
     })().finally(() => setSubmitting(false));
@@ -340,7 +340,7 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
                 setCodeInput(formatEarlyAccessInputChange(event.target.value));
                 if (errorMessage) setErrorMessage(null);
               }}
-              placeholder={webT("settings.account.earlyAccessCodePlaceholder")}
+              placeholder={webT("common.accountEarlyAccessCodePlaceholder")}
               autoComplete="off"
               spellCheck={false}
               disabled={submitting}
@@ -355,7 +355,7 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
             >
               {webT(
                 submitting
-                  ? "settings.account.earlyAccessRedeemingAction"
+                  ? "common.accountEarlyAccessRedeemingAction"
                   : "settings.account.earlyAccessRedeemAction",
               )}
             </button>

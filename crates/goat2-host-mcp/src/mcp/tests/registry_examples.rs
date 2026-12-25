@@ -27,7 +27,7 @@ fn registry_examples_decode() {
                 "thread.start" => serde_json::from_value::<api::ThreadStartMcpInput>(a).map(|_| ()),
                 "thread.launch" => serde_json::from_value::<api::ThreadLaunchArgs>(a).map(|_| ()),
                 "task.create" => serde_json::from_value::<api::TaskCreateArgs>(a).map(|_| ()),
-                "thread.status" => serde_json::from_value::<api::ThreadStatusArgs>(a).map(|_| ()),
+                "thread.status" => serde_json::from_value::<api::ThreadStatusCallArgs>(a).map(|_| ()),
                 "origin.report" => serde_json::from_value::<api::OriginReportArgs>(a).map(|_| ()),
                 "artifact.pull" => serde_json::from_value::<api::ArtifactPullArgs>(a).map(|_| ()),
                 "artifact.push" => serde_json::from_value::<api::ArtifactPushArgs>(a).map(|_| ()),
@@ -103,6 +103,10 @@ fn registry_examples_decode() {
                 "thread.replies_inbox" => {
                     serde_json::from_value::<api::ThreadRepliesInboxArgs>(a).map(|_| ())
                 }
+                "job.create" => serde_json::from_value::<api::JobCreateArgs>(a).map(|_| ()),
+                "job.list" => serde_json::from_value::<api::JobListArgs>(a).map(|_| ()),
+                "job.read" => serde_json::from_value::<api::JobReadArgs>(a).map(|_| ()),
+                "job.stop_running" => serde_json::from_value::<api::JobStopRunningArgs>(a).map(|_| ()),
                 "mailbox.register" => {
                     serde_json::from_value::<api::MailboxRegisterArgs>(a).map(|_| ())
                 }
@@ -308,6 +312,11 @@ fn registry_examples_decode() {
                     serde_json::from_value::<goat2_contracts::ReviewFindingsRecordMcpInput>(a)
                         .map(|_| ())
                 }
+                p if goat2_host_ports::mcp::cloud::handles(p) => {
+                    goat2_host_ports::mcp::cloud::step(p, &a)
+                        .expect("a cloud path")
+                        .map(|_| ())
+                }
                 "review_findings.export" => {
                     serde_json::from_value::<extra_dispatch::ReviewFindingsExportArgs>(a)
                         .map(|_| ())
@@ -430,6 +439,10 @@ fn registry_examples_decode() {
                 "secret.fetch" => {
                     serde_json::from_value::<control_extended::SecretFetchArgs>(a).map(|_| ())
                 }
+                "secret.locate_peer_vault" => serde_json::from_value::<
+                    goat2_host_ports::mcp::remote_vault::LocatePeerVaultArgs,
+                >(a)
+                .map(|_| ()),
                 "channel.list" => {
                     serde_json::from_value::<control_extended::ChannelListArgs>(a).map(|_| ())
                 }
@@ -453,6 +466,9 @@ fn registry_examples_decode() {
                 }
                 "thread.delete" => {
                     serde_json::from_value::<part5_ops::ThreadDeleteArgs>(a).map(|_| ())
+                }
+                "thread.delete_finished" => {
+                    serde_json::from_value::<part5_ops::ThreadDeleteFinishedArgs>(a).map(|_| ())
                 }
                 "thread.diff" => serde_json::from_value::<part5_ops::ThreadDiffArgs>(a).map(|_| ()),
                 "queue.promote_to_steer" => {

@@ -11,7 +11,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--fg-secondary);
   cursor: pointer;
@@ -27,7 +27,7 @@
 .bh-icon-btn:focus-visible,
 .bh-more:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -2px; }
 .bh-icon-btn { flex-shrink: 0; height: 32px; justify-content: center; padding: 0; width: 32px; }
-.bh-icon-btn[data-small] { border-radius: 6px; height: 24px; width: 24px; }
+.bh-icon-btn[data-small] { border-radius: var(--radius-mark); height: 24px; width: 24px; }
 
 .bh-owner { flex: 1 1 0%; gap: 8px; min-height: 40px; min-width: 0; padding: 3px 6px 3px 4px; text-align: start; }
 .bh-owner-mark {
@@ -65,7 +65,7 @@
 .bh-shelf { align-items: center; display: flex; flex-direction: column; gap: 4px; padding: 8px 0 12px; }
 .bh-shelf-grid { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; width: 100%; }
 .bh-more { color: var(--fg-secondary); font-size: 12px; gap: 6px; line-height: 16px; min-height: 28px; padding: 0 10px; }
-.bh-drop { background: var(--surface-row-hover); border-radius: 12px; color: var(--fg-secondary); font-size: 12px; line-height: 40px; margin: 0; text-align: center; width: 100%; }
+.bh-drop { background: var(--surface-row-hover); border-radius: var(--radius-row); color: var(--fg-secondary); font-size: 12px; line-height: 40px; margin: 0; text-align: center; width: 100%; }
 .bh-list-title { color: var(--fg-secondary); font-size: 12px; font-weight: 500; line-height: 16px; margin: 0; padding: 4px 10px 6px; }
 
 .bh-offer { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 8px; padding: 12px; }
@@ -88,7 +88,7 @@
   align-items: center;
   background: var(--surface-bevel-inner);
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   box-shadow: var(--composer-float);
   box-sizing: border-box;
   color: var(--fg-secondary);

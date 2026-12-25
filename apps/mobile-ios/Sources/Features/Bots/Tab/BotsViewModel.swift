@@ -17,7 +17,11 @@ public final class BotRosterDiskCache: @unchecked Sendable {
         let machineID: String
         let activeThreadID: String?
         let isOwnedAgent: Bool
+        /// Missing in rosters saved by an older version.
+        let isMain: Bool?
         let face: BotFaceDescriptor?
+        /// Missing in rosters saved by an older version.
+        let lastActivityAt: Date?
     }
 
     private struct CachedScopeEnvelope: Codable, Equatable {
@@ -39,7 +43,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
         guard !bots.isEmpty else { return }
         let normalizedKey = Self.normalizeScopeKey(scopeKey)
         let nowMs = Int64(now.timeIntervalSince1970 * 1_000)
-        // Never invoke Rust `BotSessionStoreHandle` FFI synchronously on MainActor (`P1-6`).
+        // Saving never waits for the Rust `BotSessionStoreHandle` on MainActor (`P1-6`).
         ioQueue.async { [rustSessionStore] in
             _ = rustSessionStore.hydrateHotShellBots(
                 scopeKey: normalizedKey,
@@ -145,7 +149,9 @@ public final class BotRosterDiskCache: @unchecked Sendable {
                 machineID: bot.machineID,
                 activeThreadID: bot.activeThreadID,
                 isOwnedAgent: bot.isOwnedAgent,
-                face: bot.face ?? known[BotKnownFaces.key(bot.machineID, bot.id)]
+                isMain: bot.isMain,
+                face: bot.face ?? known[BotKnownFaces.key(bot.machineID, bot.id)],
+                lastActivityAt: bot.lastActivityAt
             )
         }
         let encoded: Data? = lock.withLock {
@@ -198,7 +204,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
             guard !dto.machineID.isEmpty, pairedIDs.contains(dto.machineID) else {
                 return nil
             }
-            return BotRosterItem(
+            var bot = BotRosterItem(
                 id: dto.id,
                 name: dto.name,
                 roleSummary: dto.roleSummary,
@@ -213,6 +219,9 @@ public final class BotRosterDiskCache: @unchecked Sendable {
                 latestAnswerExcerpt: nil,
                 face: dto.face
             )
+            bot.isMain = dto.isMain
+            bot.lastActivityAt = dto.lastActivityAt
+            return bot
         }
     }
 
@@ -235,7 +244,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
 }
 
 /// Cached derived roster projection for `BotsTabView`, eliminating O(N²) dictionary scans,
-/// repeated `BotRosterEntry.entries(from:)` passes, and per-render `UserDefaults` reads.
+/// repeated layouts, and per-render `UserDefaults` reads.
 public struct BotsRosterProjection: Sendable, Equatable {
     public let botsByID: [String: BotRosterItem]
     public let sections: BotRosterSections
@@ -290,6 +299,8 @@ public final class BotsViewModel {
     @ObservationIgnored private var forgottenDuringPreload: Set<String> = []
     @ObservationIgnored private var lastPersistedSignature: (scopeKey: String, bots: [BotRosterItem])?
     @ObservationIgnored internal var perfProjectionComputeCount: Int = 0
+    @ObservationIgnored private var cachedLayout: (identities: [BotRosterLayout.Identity], choices: LayoutChoices, layout: BotRosterLayout)?
+    @ObservationIgnored internal var perfLayoutComputeCount: Int = 0
 
     public init(
         pinStore: any BotPinStore = UserDefaultsBotPinStore(),
@@ -426,38 +437,11 @@ public final class BotsViewModel {
             return cachedProjection.projection
         }
         perfProjectionComputeCount &+= 1
-        let entries = BotRosterEntry.entries(from: bots)
-        var botsByCanonical: [String: BotRosterItem] = [:]
-        botsByCanonical.reserveCapacity(bots.count)
-        var hasWorking = false
-        for bot in bots {
-            let key = "\(bot.machineID)::\(bot.id)"
-            if botsByCanonical[key] == nil {
-                botsByCanonical[key] = bot
-            }
-            if bot.activityState == .working {
-                hasWorking = true
-            }
-        }
-        var botsByID: [String: BotRosterItem] = [:]
-        botsByID.reserveCapacity(entries.count)
-        for entry in entries {
-            let rawID = HostScopedThreadID.parse(entry.id)?.threadID ?? entry.id
-            let key = "\(entry.machineID)::\(rawID)"
-            if let matched = botsByCanonical[key] ?? bots.first(where: { entry.matches($0) }) {
-                botsByID[entry.id] = matched
-            }
-        }
-        let sections = BotRosterSections.resolve(
-            entries: entries,
-            customPinnedIds: resolvedPinnedIDs(),
-            showAll: showAll,
-            hiddenIDs: Set(hiddenStore.hiddenIDs(for: currentComputerID))
-        )
+        let layout = layout(for: bots)
         let projection = BotsRosterProjection(
-            botsByID: botsByID,
-            sections: sections,
-            hasWorkingBot: hasWorking
+            botsByID: layout.botsByID,
+            sections: layout.sections,
+            hasWorkingBot: bots.contains { $0.activityState == .working }
         )
         cachedProjection = (
             bots: bots,
@@ -470,34 +454,39 @@ public final class BotsViewModel {
         return projection
     }
 
+    /// Asks the core only when names, times, membership or choices change. Bots change their status far more often.
+    private func layout(for bots: [BotRosterItem]) -> BotRosterLayout {
+        let identities = bots.map(BotRosterLayout.Identity.init)
+        let choices = LayoutChoices(computerID: computerID, pinRevision: pinRevision, hiddenRevision: hiddenRevision, showAll: showAllUnpinned)
+        if let cachedLayout, cachedLayout.choices == choices, cachedLayout.identities == identities { return cachedLayout.layout.updating(bots) }
+        perfLayoutComputeCount &+= 1
+        let layout = BotRosterLayout(
+            bots, pinnedIDs: resolvedPinnedIDs(), hiddenIDs: hiddenStore.hiddenIDs(for: computerID), showAll: showAllUnpinned
+        )
+        cachedLayout = (identities, choices, layout)
+        return layout
+    }
+
+    private struct LayoutChoices: Equatable {
+        let computerID: String
+        let pinRevision: Int, hiddenRevision: Int
+        let showAll: Bool
+    }
+
     public func sections(for bots: [BotRosterItem]) -> BotRosterSections {
         rosterProjection(for: bots).sections
     }
 
-    public func pin(botID: String, in bots: [BotRosterItem]) {
-        let entries = BotRosterEntry.entries(from: bots)
-        guard entries.contains(where: { $0.id == botID && $0.kind == .member }) else { return }
-        let live = Set(entries.map(\.id))
-        let defaults = BotRosterSections.resolve(entries: entries, customPinnedIds: nil, showAll: false).defaultPinnedIds
-        var base = (resolvedPinnedIDs() ?? defaults).filter { live.contains($0) }
-        guard !base.contains(botID) else { return }
-        base.append(botID)
-        let saved = Array(base.prefix(BotRosterSections.maxPinnedBots))
+    public func pin(botID: String, in bots: [BotRosterItem]) { changePin(botID, pinned: true, in: bots) }
+    public func unpin(botID: String, in bots: [BotRosterItem]) { changePin(botID, pinned: false, in: bots) }
+
+    private func changePin(_ botID: String, pinned: Bool, in bots: [BotRosterItem]) {
+        guard let saved = BotRosterLayout.changingPin(
+            botID, pinned: pinned, in: bots, pinnedIDs: resolvedPinnedIDs(), hiddenIDs: hiddenStore.hiddenIDs(for: computerID)
+        ) else { return }
         pinStore.setPinnedIDs(saved, for: computerID)
         pinRevision += 1
         cachedPinnedIDs = (computerID: computerID, revision: pinRevision, ids: saved)
-        cachedProjection = nil
-    }
-
-    public func unpin(botID: String, in bots: [BotRosterItem]) {
-        let entries = BotRosterEntry.entries(from: bots)
-        guard entries.contains(where: { $0.id == botID && $0.kind == .member }) else { return }
-        let live = Set(entries.map(\.id))
-        let defaults = BotRosterSections.resolve(entries: entries, customPinnedIds: nil, showAll: false).defaultPinnedIds
-        let base = (resolvedPinnedIDs() ?? defaults).filter { live.contains($0) && $0 != botID }
-        pinStore.setPinnedIDs(base, for: computerID)
-        pinRevision += 1
-        cachedPinnedIDs = (computerID: computerID, revision: pinRevision, ids: base)
         cachedProjection = nil
     }
 
@@ -510,8 +499,7 @@ public final class BotsViewModel {
     }
 
     public func hide(botID: String, in bots: [BotRosterItem]) {
-        let entries = BotRosterEntry.entries(from: bots)
-        guard entries.contains(where: { $0.id == botID && $0.kind == .member }) else { return }
+        guard BotRosterLayout(bots).entries.contains(where: { $0.id == botID && $0.kind == .member }) else { return }
         var ids = hiddenStore.hiddenIDs(for: computerID)
         guard !ids.contains(botID) else { return }
         ids.append(botID)

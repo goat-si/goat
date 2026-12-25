@@ -52,6 +52,14 @@ async fn issue_6793_observe_and_describe_report_pause_truthfully_and_clear_ephem
                             "ok": true,
                             "result": { "devices": [] }
                         }),
+                        "refresh_devices" => {
+                            json!({ "id": id, "ok": true, "result": { "devices": [{
+                            "deviceId": "emulator-5554", "platform": "android_emulator",
+                            "name": "goat-dev", "osVersion": "15", "transport": "adb",
+                            "locked": false, "orientation": "portrait", "scaleFactor": 1.0,
+                            "hostId": "local"
+                        }] } })
+                        }
                         "control" => match params.get("action").and_then(Value::as_str) {
                             Some("status") => json!({
                                 "id": id,
@@ -156,6 +164,7 @@ async fn issue_6793_observe_and_describe_report_pause_truthfully_and_clear_ephem
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     // 1) describe() queries lock_state when summary lacks locks, latches pause, and reports paused.
@@ -214,6 +223,29 @@ async fn issue_6793_observe_and_describe_report_pause_truthfully_and_clear_ephem
         1,
         "clear_ephemeral_pause must not call sidecar resume over an operator pause"
     );
+
+    // 7) Neither does a recovery (#7070).
+    assert!(!engine.recover_transition_pause("emulator-5554", true).await);
+    assert!(engine.is_device_stopped("emulator-5554"));
+
+    // 8) A pause that nobody made ends with a recovery, but never while a person uses the phone.
+    engine.resume_device("emulator-5554").await;
+    sidecar_paused.store(true, Ordering::SeqCst);
+    let desc = engine
+        .call(mk_ctx(), PhoneMethod::PhoneDescribe, json!({}))
+        .await
+        .expect("describe");
+    assert_eq!(desc.value["pauseSource"], "sidecar_transition");
+    engine.note_human_input(
+        "emulator-5554",
+        crate::screen::collab::HumanInputKind::Typing,
+    );
+    assert!(!engine.recover_transition_pause("emulator-5554", true).await);
+    assert!(engine.is_device_stopped("emulator-5554"));
+    engine.advance_collab_clock_for_test(3_100);
+    assert!(engine.recover_transition_pause("emulator-5554", true).await);
+    assert!(!engine.is_device_stopped("emulator-5554"));
+    assert!(!sidecar_paused.load(Ordering::SeqCst));
 
     server.abort();
 }
@@ -351,6 +383,7 @@ async fn issue_6590_phone_type_uses_safe_focus_fallback_avoiding_inline_attachme
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     let _ = engine

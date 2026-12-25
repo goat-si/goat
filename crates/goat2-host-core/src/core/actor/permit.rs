@@ -70,7 +70,9 @@ impl Actor {
             && ((self.held && self.start_only.is_none())
                 || self.resend_blocked()
                 || self.batch_from(&self.pending()).is_empty()))
+            || (for_goal && self.archived())
             || self.is_fenced()
+            || self.host.purge_fences(&self.id)
         {
             // A queued start's pick that cannot start now (its input left the queue while it
             // waited, the fence, a resend hold) does not happen: the thread is stopped again.
@@ -432,14 +434,7 @@ impl Actor {
                 card.engine_ref.clone()
             },
             mcp: McpEndpoint {
-                url: self
-                    .host
-                    .inner
-                    .mcp
-                    .mcp_url()
-                    .get()
-                    .cloned()
-                    .unwrap_or_default(),
+                url: self.host.inner.mcp.agent_mcp_url().to_owned(),
                 bearer_token: String::new(),
             },
             host_generation: self.host.inner.opts.host_generation,
@@ -538,6 +533,7 @@ impl Actor {
                 .ok()
                 .map(|store| store.mutation_epoch());
             let mut started_caps = StartedSessionCapabilities {
+                transfer_fingerprint: host.transfer_fingerprint(&instance),
                 provider_instance_id: instance.clone(),
                 mcp_servers_epoch,
                 ..Default::default()
@@ -559,6 +555,20 @@ impl Actor {
                     let mut spec = spec;
                     spec.provider_catalog_epoch = provider_catalog_epoch;
                     let has_goat_tools = !spec.mcp.url.is_empty();
+                    // Runs beside the skill and memory work below. A session started in Plan mode is
+                    // told too: its instructions stay when it leaves Plan, and a call before that
+                    // is refused with the reason.
+                    let image_tools = host
+                        .inner
+                        .opts
+                        .image_tools
+                        .clone()
+                        .filter(|_| has_goat_tools)
+                        .map(|ready| {
+                            let assets = host.inner.files.assets().clone();
+                            let data_dir = host.inner.opts.data_dir.clone();
+                            tokio::spawn(async move { ready(assets, data_dir).await })
+                        });
                     let screen_capable = factory.screen_approval_identity();
                     spec.mcp.bearer_token = host.issue_token(&spec.thread_id, pgen, screen_capable);
                     let card_workspace = host
@@ -805,10 +815,18 @@ impl Actor {
                         ),
                         artifacts: has_skill("artifacts"),
                         artifacts_skill_path: session_skills.artifacts_skill_path.clone(),
+                        images: match image_tools {
+                            Some(ready) => ready.await.unwrap_or_else(|error| {
+                                tracing::warn!(thread = %spec.thread_id, %error, "image readiness check failed; the session gets no image rule");
+                                None
+                            }),
+                            None => None,
+                        },
                         memory_block,
                         worktree_block:
-                            goat2_host_worktree::agent_rules::pinned_worktree_instructions(
-                                card_workspace.as_ref(),
+                            goat2_host_worktree::agent_rules::session_workspace_instructions(
+                                host.inner.store.card(&spec.thread_id).as_ref(),
+                                |id| host.inner.store.card(id),
                             )
                             .await,
                         final_confirm,
@@ -1002,6 +1020,8 @@ impl Actor {
                                     vec![]
                                 },
                                 capability_policy: started_caps.policy,
+                                // Thread content goes with a turn, which has its own check.
+                                transfer_to: None,
                             });
                             match factory.start_gated(spec.clone(), Some(gate)).await {
                                 // P0-01.8: memory was turned off after the check above, before the
@@ -1076,6 +1096,8 @@ impl Actor {
                                                 thread: spec.thread_id.clone(),
                                                 policies: vec![],
                                                 capability_policy: started_caps.policy,
+                                                // Thread content goes with a turn, which has its own check.
+                                                transfer_to: None,
                                             });
                                         factory.start_gated(spec, Some(retry_gate)).await
                                     }

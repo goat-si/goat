@@ -4,13 +4,13 @@ import type { ReactNode } from "react";
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
-// @paper-parts-segment 95
+// @paper-parts-segment 93
 /** 1OXX-1 0.0.1.0.1.0.0.0 */
 export function QueueBanner({ count, rows, header }: { count: ReactNode; rows: ReactNode; header: El }) {
   return (
     <div style={{ boxSizing: 'border-box', marginBottom: '-17px', marginLeft: 'auto', marginRight: 'auto', width: 'calc(100% - 44px)' }}>
       <div style={{ boxSizing: 'border-box', isolation: 'isolate', padding: '4px', position: 'relative' }}>
-        <div style={{ backdropFilter: 'blur(18px) saturate(114%)', backgroundColor: 'var(--goat2-queue-bg, #FFFFFFEB)', borderColor: 'var(--goat2-queue-border, #00000014)', borderStyle: 'solid', borderTopLeftRadius: '16px', borderTopRightRadius: '16px', borderWidth: '1px', bottom: '0px', boxShadow: '#0000000D 0px 1px 2px', boxSizing: 'border-box', left: '0px', maskImage: 'linear-gradient(to top, transparent 16px, rgb(0, 0, 0) 16px)', position: 'absolute', right: '0px', top: '0px' }} />
+        <div style={{ backdropFilter: 'blur(18px) saturate(114%)', backgroundColor: 'var(--goat2-queue-bg, #FFFFFFEB)', borderColor: 'var(--goat2-queue-border, #00000014)', borderStyle: 'solid', borderTopLeftRadius: 'max(0px, calc(var(--radius-composer) - 4px))', borderTopRightRadius: 'max(0px, calc(var(--radius-composer) - 4px))', borderWidth: '1px', bottom: '0px', boxShadow: '#0000000D 0px 1px 2px', boxSizing: 'border-box', left: '0px', maskImage: 'linear-gradient(to top, transparent 16px, rgb(0, 0, 0) 16px)', position: 'absolute', right: '0px', top: '0px' }} />
         <div {...header} style={{ alignItems: 'center', boxSizing: 'border-box', columnGap: '4px', display: 'grid', gridTemplateColumns: '24px minmax(0px, 1fr) auto', minHeight: '24px', position: 'relative' }}>
           <div style={{ boxSizing: 'border-box', display: 'flex', justifyContent: 'center' }}>
             <svg width="12" height="12" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
@@ -43,7 +43,7 @@ export function QueueBanner({ count, rows, header }: { count: ReactNode; rows: R
   );
 }
 
-// @paper-parts-segment 96
+// @paper-parts-segment 94
 /** 1OXX-1 0.0.1.0.1.0.0.0.0.2 */
 export function QueueRow({ text, grip, edit, steer, remove, steerLabel }: { text: ReactNode; grip: El; edit: El; steer: El; remove: El; steerLabel: ReactNode }) {
   return (

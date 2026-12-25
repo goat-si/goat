@@ -501,7 +501,7 @@ impl Host {
             }
         });
         if superseded_by_read {
-            self.note_read_refreshed(id);
+            self.note_read_refreshed(std::slice::from_ref(id));
             self.publish_refreshed(id);
         } else if committed_wake && let Err(err) = crate::bot::attention::flush(self) {
             tracing::warn!(target: "goat2_host_core::core", thread = %id, %err, "ui-state.json not flushed after timer wake");
@@ -622,11 +622,20 @@ impl Host {
             {
                 self.inner.files.archive_teardown().cancel(id.as_str());
             }
+            // Its actor puts what already waits under the archive hold.
+            if matches!(&line.event, LogEvent::ThreadChanged(c) if matches!(c.archived_at, Some(Some(_))))
+                && (self.inner.store.fold(id)).is_some_and(|f| !f.queued_inputs.is_empty())
+            {
+                self.send(id, actor::Msg::Tick);
+            }
             if let LogEvent::RunFinished(done) = &line.event {
                 self.inner.files.html_renders().end_run(id, &done.run_id);
                 self.inner.mcp.cell_recovery().end_run(id, &done.run_id);
                 self.inner.mcp.end_turn_code_tasks(id);
-                self.inner.screen.engine_router().notify_turn_ended_bg(id);
+                self.inner
+                    .screen
+                    .engine_router()
+                    .run_finished_bg(id, done.run_id.as_str());
             }
             if let LogEvent::RequestResolved(resolved) = &line.event {
                 self.inner
@@ -779,7 +788,13 @@ impl Host {
         // the live lock: the card takes the store's lock.
         let start = (!started).then(|| {
             let after_seq = self.inner.store.card(id).map_or(0, |card| card.applied_seq);
-            (after_seq, crate::util::now_rfc3339())
+            let hidden = kind == ContentStreamKind::AssistantText
+                && self.runtime_of(id).is_some_and(|rt| {
+                    rt.kind == Some(ThreadKind::Bot)
+                        && rt.active_run.is_some()
+                        && !rt.run_has_person
+                });
+            (after_seq, crate::util::now_rfc3339(), hidden)
         });
         let mut live = self.inner.live.lock().expect("live");
         let entry = live.entry(id.clone()).or_insert_with(new_live);
@@ -787,7 +802,7 @@ impl Host {
             tracing::debug!(target: "goat2_host_core::core", thread = %id, item = %item_id, "delta after the item's stream ended: dropped");
             return;
         }
-        let (stream_id, emitted, stream_kind, new_tail) =
+        let (stream_id, emitted, stream_kind, new_tail, hidden) =
             match entry.streaming.iter_mut().find(|s| &s.item_id == item_id) {
                 Some(stream) => {
                     if stream.kind != kind {
@@ -806,10 +821,11 @@ impl Host {
                         emitted,
                         stream.kind,
                         !had_tail && stream.holds_command_tail(),
+                        stream.hidden,
                     )
                 }
                 None => {
-                    let (after_seq, at) = start.unwrap_or_default();
+                    let (after_seq, at, hidden) = start.unwrap_or_default();
                     let stream_id = STREAM_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let mut stream = StreamingText {
                         item_id: item_id.clone(),
@@ -822,18 +838,34 @@ impl Host {
                         after_seq,
                         at,
                         genui_gate: goat2_host_kit::genui_sanitize::GenUiStreamGate::for_kind(kind),
+                        hidden,
                     };
                     let emitted = stream.gate_emit(Some(text));
                     let new_tail = stream.holds_command_tail();
                     entry.streaming.push(stream);
-                    (stream_id, emitted, kind, new_tail)
+                    (stream_id, emitted, kind, new_tail, hidden)
                 }
             };
         if new_tail {
             bound_command_tails(&mut live);
         }
+        if hidden {
+            return;
+        }
         let entry = live.get_mut(id).expect("inserted above");
         send_live_text(&entry.tx, item_id.clone(), stream_id, stream_kind, emitted);
+    }
+
+    /// The engine said this message is a working note. In a bot chat none of its live text is sent
+    /// (true); other threads show it.
+    pub(crate) fn mute_working_note(&self, id: &ThreadId, item_id: &ItemId) -> bool {
+        let muted = self.is_bot_conversation(id);
+        if muted {
+            let mut live = self.inner.live.lock().expect("live");
+            let entry = live.entry(id.clone()).or_insert_with(new_live);
+            entry.ended.insert(item_id.clone());
+        }
+        muted
     }
 
     pub(crate) fn usage_update(
@@ -876,7 +908,7 @@ impl Host {
         let entry = live.entry(id.clone()).or_insert_with(new_live);
         if let Some(pos) = entry.streaming.iter().position(|s| &s.item_id == item_id) {
             let mut s = entry.streaming.remove(pos);
-            let tail = s.gate_emit(None);
+            let tail = s.gate_emit(None).filter(|_| !s.hidden);
             send_live_text(&entry.tx, s.item_id, s.stream, s.kind, tail);
         }
         entry.ended.insert(item_id.clone());
@@ -930,7 +962,7 @@ impl Host {
             entry.running_items = HashMap::new();
             entry.ended = std::collections::HashSet::new();
             for mut s in std::mem::take(&mut entry.streaming) {
-                let tail = s.gate_emit(None);
+                let tail = s.gate_emit(None).filter(|_| !s.hidden);
                 send_live_text(&entry.tx, s.item_id.clone(), s.stream, s.kind, tail);
                 let _ = entry.tx.send(ThreadLive::TextDone { item_id: s.item_id });
             }
@@ -968,6 +1000,7 @@ impl Host {
         let snapshot = entry
             .streaming
             .iter()
+            .filter(|s| !s.hidden)
             .map(|s| {
                 let (base, text) = s.sendable();
                 StreamingItem {

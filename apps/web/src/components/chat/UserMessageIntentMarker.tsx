@@ -1,5 +1,7 @@
 import { RedoIcon as Redo2Icon } from "~/components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import "../../i18n/groups/threadView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 export function UserMessageIntentMarker({
   intent,
@@ -8,6 +10,7 @@ export function UserMessageIntentMarker({
   readonly intent: "steer" | "promoted_queued_to_steer";
   readonly unread: boolean;
 }) {
+  const t = useWebT();
   return (
     <Tooltip>
       <TooltipTrigger
@@ -19,14 +22,14 @@ export function UserMessageIntentMarker({
         }
       >
         <Redo2Icon aria-hidden="true" className="size-3" />
-        {unread ? "Steer · waiting to be read" : "Steer"}
+        {unread ? t("threadView.steerWaiting") : t("composer.queued.steer")}
       </TooltipTrigger>
       <TooltipPopup side="top">
         {unread
-          ? "Waiting for the agent to read this. It reads steers between steps, after a running command finishes."
+          ? t("threadView.steerWaitingDetail")
           : intent === "promoted_queued_to_steer"
-            ? "Originally queued, then promoted to steer the active turn"
-            : "Steered the active turn"}
+            ? t("threadView.steerPromoted")
+            : t("threadView.steerActive")}
       </TooltipPopup>
     </Tooltip>
   );

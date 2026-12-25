@@ -4,6 +4,8 @@ import type { ConnectorApprovalPreview } from "./ConnectorApprovalPreview.ts";
 import type { ConnectorChannelSummary } from "./ConnectorChannelSummary.ts";
 import type { ConnectorManifestRecord } from "./ConnectorManifestRecord.ts";
 import type { ConnectorToolSummary } from "./ConnectorToolSummary.ts";
+import type { GoogleAiTransferPolicyState } from "./GoogleAiTransferPolicyState.ts";
+import type { GoogleDataPendingPurge } from "./GoogleDataPendingPurge.ts";
 import type { StandingGrantRecord } from "./StandingGrantRecord.ts";
 import type { StarterCatalogEntry } from "./StarterCatalogEntry.ts";
 import type { ToolApprovalTier } from "./ToolApprovalTier.ts";
@@ -37,13 +39,47 @@ defaultWriteTier?: ToolApprovalTier,
  */
 recommendedIds?: Array<string>,
 /**
- * What each connector in `needs_reconsent` asks to use, so the person sees it before allowing
- * it. Keyed by connector id. An id is missing when the host has not read the list since it
- * started.
+ * The names of the tools each connector in `needs_reconsent` asks to use, so the person sees them
+ * before allowing it. Keyed by connector id. An id is missing when the host has not read the list
+ * since it started.
  */
-reviewTools?: { [key in string]: Array<ConnectorToolSummary> },
+reviewTools?: { [key in string]: Array<string> },
+/**
+ * The same tools with the host's own classification of each.
+ */
+reviewToolDetails?: { [key in string]: Array<ConnectorToolSummary> },
 /**
  * Catalog ids with `requiresAppRegistration` whose OAuth client is already saved on this host,
  * so sign-in can start without the setup form.
  */
-ownClientIds?: Array<string>, };
+ownClientIds?: Array<string>,
+/**
+ * Google Workspace AI-transfer policy of the default provider sign-in.
+ */
+googleAiTransfer?: GoogleAiTransferPolicyState,
+/**
+ * The same per bot, keyed by bot id.
+ */
+googleAiTransferPerBot?: { [key in string]: GoogleAiTransferPolicyState },
+/**
+ * The same per receiver, keyed by provider instance id or reserved voice and media id.
+ */
+googleAiTransferPerProvider?: { [key in string]: GoogleAiTransferPolicyState },
+/**
+ * Google Workspace connectors whose sign-in Google refused to renew. That answer does not say
+ * whether the person revoked access, so nothing was deleted. Ask: sign in again, or disconnect
+ * and delete the data.
+ */
+needsReauthOrDisconnectPurge: Array<string>,
+/**
+ * Whether the client that asked may offer new Google Workspace connections: this host removes the
+ * data at a disconnect, it enforces the person's choice about AI transfer, and the client said that
+ * it shows the disconnect preview ([GOOGLE_DISCONNECT_PREVIEW_CAPABILITY]). False or absent means
+ * that new connections stay closed.
+ */
+googleDisconnectPurgeSupported: boolean,
+/**
+ * Connectors whose data stayed after an ordinary sign-out or removal. Never say that it was
+ * deleted: offer the disconnect preview, which works without the connector.
+ */
+googleDataPendingPurge: Array<GoogleDataPendingPurge>, };

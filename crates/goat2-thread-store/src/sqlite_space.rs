@@ -14,6 +14,9 @@ use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode};
 
+mod fts_heal;
+pub use fts_heal::{FtsCheck, FtsHealth, heal_fts, is_damage};
+
 /// Default maximum combined SQLite main + WAL size (`32 GiB`) permitted before a destructive or
 /// full-rewrite schema migration/rebuild runs. Above or equal to this threshold, preflight fails
 /// closed so startup does not OOM or exhaust disk space rewriting a giant database.
@@ -243,6 +246,34 @@ pub fn idle_pages(space: &FreeSpace) -> u32 {
     excess_pages(space).min(u64::from(RECLAIM_BATCH_SIZE)) as u32
 }
 
+/// What `PRAGMA quick_check` finds wrong with the database at `path`, None when nothing. For a database at rest: no
+/// process has it open and it has no write-ahead log left. It is opened as a file that cannot change, so SQLite
+/// takes no lock and leaves no `-shm` or `-wal` behind.
+pub fn quick_check_at_rest(path: &std::path::Path) -> rusqlite::Result<Option<String>> {
+    use rusqlite::OpenFlags;
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut uri = String::from(if text.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b':' => {
+                uri.push(char::from(byte));
+            }
+            other => uri.push_str(&format!("%{other:02X}")),
+        }
+    }
+    uri.push_str("?immutable=1");
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(uri, flags)?;
+    let said: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    Ok((said != "ok").then_some(said))
+}
+
 pub fn read_free_space(conn: &Connection) -> rusqlite::Result<FreeSpace> {
     let page_size: i64 = conn.pragma_query_value(None, "page_size", |row| row.get(0))?;
     let page_count: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
@@ -377,15 +408,91 @@ fn auto_vacuum_mode(conn: &Connection) -> rusqlite::Result<i64> {
     conn.pragma_query_value(None, "auto_vacuum", |row| row.get(0))
 }
 
-/// Copies src onto dst. On macOS this tries an APFS clone first.
-pub fn clone_or_copy(src: &Path, dst: &Path) -> io::Result<BackupMethod> {
+/// What [compact_deleted] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compacted {
+    Done,
+    /// Another connection was using the database. Old pages can remain: try again later.
+    Busy,
+    /// Less than twice the database's size is free. Nothing was changed.
+    NoSpace,
+}
+
+/// Rewrite the database at `path` without the pages its deleted rows left, and empty its WAL. For a
+/// file another program owns: SQLite's locks alone decide whether it is free, and this never waits
+/// long. `free` is the space left on its volume. A file that is gone from a folder that is there is
+/// done. One that cannot be reached (an unmounted volume, no permission) is an error.
+pub fn compact_deleted(path: &Path, free: u64) -> rusqlite::Result<Compacted> {
+    let size = match std::fs::metadata(path) {
+        Ok(meta) => meta.len(),
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) =>
+        {
+            return Ok(Compacted::Done);
+        }
+        Err(_) => return Err(rusqlite::Error::InvalidPath(path.to_path_buf())),
+    };
+    let wal = std::fs::metadata(path.with_extension("sqlite-wal")).map_or(0, |meta| meta.len());
+    if free < size.saturating_add(wal).saturating_mul(2) {
+        return Ok(Compacted::NoSpace);
+    }
+    let compact = || {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        // First, so that VACUUM rewrites the newest pages.
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        conn.execute_batch("VACUUM")?;
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            row.get::<_, i64>(0)
+        })
+    };
+    match compact() {
+        Ok(0) => Ok(Compacted::Done),
+        Ok(_) => Ok(Compacted::Busy),
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if matches!(
+                error.code,
+                ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked
+            ) =>
+        {
+            Ok(Compacted::Busy)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Copies src to dst, which must not exist, readable by this user alone. On macOS this tries an APFS clone first. A byte
+/// copy goes in pieces of [crate::fsutil::COPY_PIECE_BYTES] and asks `keep_going` before each one. When it says no, the
+/// error is [io::ErrorKind::Interrupted]. A failed or stopped copy leaves no dst behind.
+pub fn clone_or_copy(
+    src: &Path,
+    dst: &Path,
+    keep_going: impl FnMut() -> bool,
+) -> io::Result<BackupMethod> {
     #[cfg(target_os = "macos")]
     {
         if clone_file(src, dst).is_ok() {
             return Ok(BackupMethod::Clone);
         }
     }
-    std::fs::copy(src, dst)?;
+    let mut from = std::fs::File::open(src)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut to = options.open(dst)?;
+    let copied = crate::fsutil::copy_in_pieces(&mut from, &mut to, keep_going);
+    drop(to);
+    if let Err(why) = copied {
+        let _ = std::fs::remove_file(dst);
+        return Err(why);
+    }
     Ok(BackupMethod::Copy)
 }
 
@@ -412,6 +519,94 @@ mod preflight_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CANARY: &str = "SYNTHETIC-CANARY-deleted-row";
+
+    fn on_disk(path: &Path) -> bool {
+        ["sqlite", "sqlite-wal"].iter().any(|ext| {
+            std::fs::read(path.with_extension(ext))
+                .is_ok_and(|raw| raw.windows(CANARY.len()).any(|w| w == CANARY.as_bytes()))
+        })
+    }
+
+    #[test]
+    fn a_database_at_rest_is_checked_without_leaving_a_file_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("100% [mine] #1");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("a b.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL; CREATE TABLE t (v TEXT); CREATE INDEX i ON t (v);",
+            )
+            .unwrap();
+            for n in 0..2_000 {
+                conn.execute("INSERT INTO t VALUES (?1)", [format!("value {n}")])
+                    .unwrap();
+            }
+        }
+        let files = || std::fs::read_dir(&folder).unwrap().count();
+        assert_eq!(files(), 1);
+        assert_eq!(quick_check_at_rest(&path).unwrap(), None);
+        assert_eq!(files(), 1, "no -shm or -wal");
+
+        let mut bytes = std::fs::read(&path).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle..middle + 4096].fill(0xff);
+        std::fs::write(&path, bytes).unwrap();
+        let said = quick_check_at_rest(&path);
+        assert!(!matches!(said, Ok(None)), "{said:?}");
+        assert!(quick_check_at_rest(&folder.join("none.sqlite")).is_err());
+        assert_eq!(files(), 1);
+    }
+
+    /// A WAL database whose deleted row is still in its pages.
+    fn deleted_row(dir: &Path) -> (PathBuf, Connection) {
+        let path = dir.join("thread_history_1.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; CREATE TABLE t (id INTEGER PRIMARY KEY, x TEXT);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO t (x) VALUES (?1)", [CANARY])
+            .unwrap();
+        conn.execute_batch("INSERT INTO t (x) VALUES ('kept'); DELETE FROM t WHERE id = 1;")
+            .unwrap();
+        assert!(on_disk(&path));
+        (path, conn)
+    }
+
+    #[test]
+    fn compacting_clears_deleted_rows_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, conn) = deleted_row(dir.path());
+        drop(conn);
+        assert_eq!(compact_deleted(&path, 1 << 30).unwrap(), Compacted::Done);
+        assert!(!on_disk(&path));
+        let kept: String = Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT x FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, "kept");
+        let missing = dir.path().join("none.sqlite");
+        assert_eq!(compact_deleted(&missing, 0).unwrap(), Compacted::Done);
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn a_database_in_use_or_a_full_disk_leaves_the_work_for_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, reader) = deleted_row(dir.path());
+        assert_eq!(compact_deleted(&path, 4096).unwrap(), Compacted::NoSpace);
+        assert!(on_disk(&path));
+        reader.execute_batch("BEGIN; SELECT * FROM t;").unwrap();
+        assert_eq!(compact_deleted(&path, 1 << 30).unwrap(), Compacted::Busy);
+        reader.execute_batch("COMMIT").unwrap();
+        drop(reader);
+        assert_eq!(compact_deleted(&path, 1 << 30).unwrap(), Compacted::Done);
+        assert!(!on_disk(&path));
+    }
 
     fn space(page_count: u64, freelist: u64) -> FreeSpace {
         FreeSpace {
@@ -533,13 +728,31 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_stopped_database_copy_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("a.sqlite"), dir.path().join("a.bak"));
+        std::fs::write(&src, vec![7u8; 9 * 1024 * 1024]).unwrap();
+        let mut pieces = 0;
+        let stopped = clone_or_copy(&src, &dst, || {
+            pieces += 1;
+            pieces < 3
+        });
+        assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(pieces, 3, "asked before each 4 MiB piece");
+        assert!(!dst.exists());
+        clone_or_copy(&src, &dst, || true).unwrap();
+        assert!(std::fs::read(&src).unwrap() == std::fs::read(&dst).unwrap());
+    }
+
     #[test]
     fn clone_or_copy_on_this_host_matches_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src.bin");
         let dst = dir.path().join("dst.bin");
         std::fs::write(&src, b"sqlite-bytes").unwrap();
-        let method = clone_or_copy(&src, &dst).unwrap();
+        let method = clone_or_copy(&src, &dst, || true).unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), b"sqlite-bytes");
         #[cfg(not(target_os = "macos"))]
         assert_eq!(method, BackupMethod::Copy);

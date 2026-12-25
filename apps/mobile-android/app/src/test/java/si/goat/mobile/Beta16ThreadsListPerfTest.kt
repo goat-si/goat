@@ -23,7 +23,6 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.list.LaunchPageSnapshot
 import si.goat.mobile.features.threads.list.LaunchPageSourceSnapshot
 import si.goat.mobile.features.threads.list.SCRATCH_PROJECT_KEY
-import si.goat.mobile.features.threads.list.THREAD_LIST_V2_LAUNCH_PAGE
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
 import si.goat.mobile.features.threads.list.ThreadsViewModel
@@ -32,7 +31,6 @@ import si.goat.mobile.features.threads.list.buildThreadProjectOptions
 import si.goat.mobile.features.threads.list.canonicalRepositoryIdentity
 import si.goat.mobile.features.threads.list.formatVisibleElapsedDuration
 import si.goat.mobile.features.threads.list.launchPagesByRowKey
-import si.goat.mobile.features.threads.list.opensWithLaunchRead
 import si.goat.mobile.features.threads.list.resolveLauncherChildCounts
 import si.goat.mobile.features.threads.list.resolveVisibleActiveTickKeys
 import si.goat.mobile.features.threads.list.shouldRunVisibleTickClock
@@ -52,9 +50,7 @@ class Beta16ThreadsListPerfTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun b1_pr6838_launchPages2UnsentCountsAndLazy25RowChildPaging() = runTest(testDispatcher) {
-        assertEquals(25, THREAD_LIST_V2_LAUNCH_PAGE)
-
+    fun b1_pr6838_aCoordinatorCountsTheThreadsItsComputerHoldsBack() = runTest(testDispatcher) {
         val pages = launchPagesByRowKey(
             listOf(
                 LaunchPageSourceSnapshot(
@@ -87,8 +83,6 @@ class Beta16ThreadsListPerfTest {
         assertEquals(30, resolved.localTotal)
         assertEquals(8, resolved.hostUnsent)
         assertEquals(38, resolved.totalCount)
-        assertTrue(opensWithLaunchRead(loaded = 10, sqliteTotal = 12))
-        assertFalse(opensWithLaunchRead(loaded = 25, sqliteTotal = 25))
 
         // launch_pages/1 (hostCrossMachine = false) preserves cross-machine loaded rows without clipping.
         val v1Resolved = resolveLauncherChildCounts(
@@ -102,7 +96,7 @@ class Beta16ThreadsListPerfTest {
         assertEquals(5, v1Resolved.hostUnsent)
         assertEquals(15, v1Resolved.totalCount)
 
-        // Lazy 25-row child slicing + real unsentDraftCount in both browse and search scopes.
+        // One line for all threads of the coordinator + real unsentDraftCount in both browse and search scopes.
         val parent = ThreadSummary("parent-1", "Orchestrator", "goat", "Mac Studio", "1m", environmentId = "env-1", updatedEpochMs = 10_000L)
         val children = (1..30).map { i ->
             ThreadSummary("child-$i", "Child $i", "goat", "Mac Studio", "1m", environmentId = "env-1", updatedEpochMs = 10_000L - i)
@@ -122,14 +116,11 @@ class Beta16ThreadsListPerfTest {
                 threads = listOf(parent) + children,
                 metadataByThreadId = meta,
                 pendingDrafts = drafts,
-                launchGroupsExpanded = mapOf("env-1:parent-1" to true),
                 launchPages = pages,
             ),
         )
-        val visibleChildren = part.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().filter { it.depth == 1 }
-        assertEquals(25, visibleChildren.size)
-        val moreRow = part.entries.filterIsInstance<ThreadListV2Entry.LaunchMoreRow>().single()
-        assertEquals(15, moreRow.hidden) // 40 total (30 local + 10 host unsent) - 25 shown = 15
+        assertEquals("40 threads", part.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single().words())
+        assertEquals(30, part.startedBy("parent-1").size)
         assertEquals(2, part.unsentDraftCount)
 
         // P2 #11: Search scope also preserves real unsentDraftCount.
@@ -142,17 +133,6 @@ class Beta16ThreadsListPerfTest {
             ),
         )
         assertEquals(2, searchPart.unsentDraftCount)
-
-        val vm = ThreadsViewModel(
-            coreClient = PreviewGoatCoreClient(),
-            scope = backgroundScope,
-            fleetSelectionStore = FleetSelectionStore(InMemoryFleetKeyValueStore()),
-            filterStore = ThreadsFilterStore(InMemoryFleetKeyValueStore()),
-            computeDispatcher = testDispatcher,
-            searchDebounceMs = 0L,
-        )
-        vm.showMoreLaunchChildren("env-1:parent-1")
-        assertEquals(50, vm.launchGroupLimitForTest("env-1:parent-1"))
     }
 
     // -------------------------------------------------------------------------
@@ -232,11 +212,11 @@ class Beta16ThreadsListPerfTest {
     }
 
     // -------------------------------------------------------------------------
-    // Part B — PR #6404: OPT-19 Saved-Group 25-Cap + Visible-Only Ticks
+    // Part B — PR #6404: OPT-19 Visible-Only Ticks
     // -------------------------------------------------------------------------
 
     @Test
-    fun b3_pr6404_savedGroup25CapZeroLoadedMoreRowAndVisibleOnlyTicks() = runTest(testDispatcher) {
+    fun b3_pr6404_aLineForThreadsThatAreNotLoadedAndVisibleOnlyTicks() = runTest(testDispatcher) {
         val parent = ThreadSummary(
             id = "p-zero",
             title = "Launcher",
@@ -252,25 +232,9 @@ class Beta16ThreadsListPerfTest {
             ThreadListV2Input(
                 threads = listOf(parent),
                 metadataByThreadId = meta,
-                launchGroupsExpanded = mapOf("env-1:p-zero" to true),
             ),
         )
-        assertEquals(1, zeroLoaded.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().size)
-        val more = zeroLoaded.entries.filterIsInstance<ThreadListV2Entry.LaunchMoreRow>().single()
-        assertEquals(8, more.hidden)
-
-        val vm = ThreadsViewModel(
-            coreClient = PreviewGoatCoreClient(),
-            scope = backgroundScope,
-            fleetSelectionStore = FleetSelectionStore(InMemoryFleetKeyValueStore()),
-            filterStore = ThreadsFilterStore(InMemoryFleetKeyValueStore()),
-            computeDispatcher = testDispatcher,
-            searchDebounceMs = 0L,
-        )
-        vm.showMoreLaunchChildren("env-1:p-zero")
-        assertEquals(50, vm.launchGroupLimitForTest("env-1:p-zero"))
-        vm.toggleLaunchGroup("env-1:p-zero", expanded = true)
-        assertEquals(25, vm.launchGroupLimitForTest("env-1:p-zero"))
+        assertEquals("8 threads", zeroLoaded.entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single().words())
 
         val runningVisible = ThreadSummary(
             id = "t-run-vis",

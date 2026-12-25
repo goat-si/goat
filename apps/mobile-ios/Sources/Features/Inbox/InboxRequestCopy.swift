@@ -4,6 +4,29 @@ import SwiftUI
 enum InboxRequestCopy {
     static func submitAnswers(_ locale: Locale) -> String { GoatL10n.sourceText("Submit answers", ko: "답변 보내기", locale: locale) }
 
+    static func askedBy(_ parent: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText("Asked by an agent in \(parent)", locale: locale)
+    }
+
+    static func handledFirst(by parent: String?, _ locale: Locale) -> String {
+        guard let parent else {
+            return GoatL10n.sourceText("Its parent agent is handling this first. You can still answer.", locale: locale)
+        }
+        return GoatL10n.sourceText("\(parent) is handling this first. You can still answer.", locale: locale)
+    }
+
+    static func handedOver(by name: String, reason: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText("Handed to you by \(name): \(reason)", locale: locale)
+    }
+
+    static func checking(_ locale: Locale) -> String {
+        GoatL10n.sourceText("Checking this decision before you answer.", locale: locale)
+    }
+
+    static func openForAttachments(_ locale: Locale) -> String {
+        GoatL10n.sourceText("To answer with attachments, open the thread.", locale: locale)
+    }
+
     static func waiting(_ locale: Locale) -> String {
         GoatL10n.string(forKey: "threads_waiting_for_thread_update", defaultValue: "Waiting for thread update…", locale: locale)
     }
@@ -60,7 +83,7 @@ enum InboxRequestCopy {
         guard question.id == "goat2:resend" else { return option.label }
         switch option.answerValue {
         case "resend": return GoatL10n.sourceText("Resend", ko: "다시 보내기", locale: locale)
-        case "dropped": return GoatL10n.sourceText("Drop", ko: "삭제", locale: locale)
+        case "dropped": return GoatL10n.sourceText("Drop", ko: "버리기", locale: locale)
         default: return option.label
         }
     }
@@ -76,14 +99,14 @@ struct InboxRequestStatusView: View {
     let showsTitle: Bool
     let onRetry: () -> Void
 
-    static func line(for state: InboxRequestState, machine: String, _ locale: Locale) -> String? {
+    static func line(for state: InboxRequestPhase, machine: String, _ locale: Locale) -> String? {
         switch state {
-        case .ready: nil
+        case .ready, .submitting: nil
         case .needsLoading, .loading: InboxRequestCopy.loading(machine, locale)
-        case .failed(.unreachable): InboxRequestCopy.unreachable(machine, locale)
-        case .failed(.closed): InboxRequestCopy.closed(locale)
+        case .unreachable: InboxRequestCopy.unreachable(machine, locale)
+        case .stale, .unsupported: InboxRequestCopy.closed(locale)
         case .ownerOnly: InboxRequestCopy.ownerOnly(machine, locale)
-        case .answered: InboxRequestCopy.waiting(locale)
+        case .resolved: InboxRequestCopy.waiting(locale)
         }
     }
 
@@ -108,7 +131,7 @@ struct InboxRequestStatusView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             .accessibilityElement(children: .combine)
-            if case .failed = access.state {
+            if access.state == .unreachable || access.state == .stale {
                 InboxSubmitPill(title: GoatL10n.string(.actionRetry, locale: copyLocale), isEnabled: true, action: onRetry)
             }
         }

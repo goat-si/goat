@@ -17,12 +17,13 @@
   gap: .55rem;
   margin-block: .45rem .85rem;
 }
-.gw-meta, .gw-count, .gw-track p {
+/* The answer controls (.bh-worker-answer) keep the look they have in every other panel and thread. */
+.gw-meta, .gw-count, .gw-track p:where(:not(.bh-worker-answer *)) {
   font-size: .875rem;
   color: var(--goat2-muted);
   font-variant-numeric: tabular-nums;
 }
-.gw-track p { margin-block: 1.25rem; }
+.gw-track p:where(:not(.bh-worker-answer *)) { margin-block: 1.25rem; }
 .gw-track .gw-dot {
   display: block;
   box-sizing: border-box;
@@ -31,31 +32,34 @@
   width: .56rem;
   height: .56rem;
 }
+/* A state with a colour shows it on the dot, and a failure also on its words. */
+.gw-meta[data-work-state="waiting"] .gw-dot { background: var(--signal-needs); }
+.gw-track .gw-meta[data-work-state="failed"] { color: var(--signal-danger); }
 .gw-track :is(.gw-actions, dialog) button, .gw-track .gw-result {
-  border: thin solid var(--goat2-border);
+  border: var(--hairline-width, 1px) solid var(--border-subtle);
   background: var(--goat2-surface);
-  border-radius: .55rem;
+  border-radius: var(--radius-control);
   padding: .36rem .75rem;
   font-size: .875rem;
   font-weight: 500;
 }
-.gw-track :where(button:not(.bh-button)) {
+.gw-track :where(button:not(.bh-button, .bh-worker-answer *)) {
   cursor: pointer;
   color: inherit;
   background: transparent;
   font: inherit;
   text-align: start;
   border: none;
-  border-radius: .5rem;
+  border-radius: var(--radius-control);
   transition: background-color 90ms ease-out;
 }
-.gw-track button:disabled { opacity: .55; cursor: default; }
-.gw-track button:enabled:hover { background-color: var(--goat2-surface-subtle); transition-duration: 0ms; }
-.gw-track button:focus-visible { outline: medium solid var(--goat2-focus-ring); outline-offset: -.1rem; }
-.gw-track ol { margin: 1.25rem 0; padding: 0; list-style: none; }
-.gw-track li { position: relative; color: var(--goat2-muted); }
-.gw-track li[data-state="active"], .gw-track li:last-child:not([data-state="upcoming"]) { color: var(--goat2-ink); font-weight: 500; }
-.gw-track li button {
+.gw-track button:where(:not(.bh-worker-answer *)):disabled { opacity: .55; cursor: default; }
+.gw-track button:where(:not(.bh-worker-answer *)):enabled:hover { background-color: var(--goat2-surface-subtle); transition-duration: 0ms; }
+.gw-track button:where(:not(.bh-worker-answer *)):focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -2px; }
+.gw-track > ol { margin: 1.25rem 0; padding: 0; list-style: none; }
+.gw-track > ol > li { position: relative; color: var(--goat2-muted); }
+.gw-track > ol > li[data-state="active"], .gw-track > ol > li:last-child:not([data-state="upcoming"]) { color: var(--goat2-ink); font-weight: 500; }
+.gw-track > ol > li button {
   display: grid;
   grid-template-columns: 1.5rem minmax(0, 1fr) auto;
   align-items: center;
@@ -64,7 +68,7 @@
   width: 100%;
   min-height: 3.5rem;
 }
-.gw-track li:not(:last-child)::after {
+.gw-track > ol > li:not(:last-child)::after {
   content: "";
   pointer-events: none;
   position: absolute;
@@ -75,7 +79,7 @@
   --gw-line: color-mix(in srgb, var(--goat2-muted) 42%, transparent);
   background: var(--gw-line);
 }
-.gw-track li[data-next="upcoming"]::after { background: repeating-linear-gradient(var(--gw-line) 0 .25rem, transparent .25rem .5rem); }
+.gw-track > ol > li[data-next="upcoming"]::after { background: repeating-linear-gradient(var(--gw-line) 0 .25rem, transparent .25rem .5rem); }
 .gw-mark { display: grid; place-items: center; }
 .gw-summary, .gw-result span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gw-count { white-space: nowrap; }
@@ -85,7 +89,9 @@
   .gw-track [data-state="active"] .gw-dot { animation: gw-feedback 1.8s ease-in-out 3; }
 }
 @keyframes gw-feedback { 50% { opacity: .45; } }
-.gw-track .gw-result { display: grid; gap: .25rem; width: 100%; padding: 1rem; }
+/* The card fill of a conversation, as plan and handoff cards have it. */
+.gw-track .gw-result { display: grid; gap: .25rem; width: 100%; padding: 1rem; background: var(--surface-code-well); border-radius: var(--radius-card); }
+.gw-result strong, .gw-preview strong { font-weight: 600; }
 .gw-result span { font-weight: 400; color: var(--goat2-muted); }
 .gw-track dialog {
   box-sizing: border-box;

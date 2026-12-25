@@ -1,9 +1,11 @@
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
+import { keptTurnThreadResultPlace } from "@goat2/client/runtime/shared/turnThreadTargets";
 import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
-import type { EnvironmentId, OrchestrationV2TurnItem, ThreadId } from "@goat2/contracts";
+import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { backgroundWorkHoldsCompletion } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
 import { ArrowUpRightIcon, SendIcon } from "~/components/solar";
-import { use, useId, useState } from "react";
+import { lazy, Suspense, use, useId, useState } from "react";
 
 import { crossThreadPreview } from "@goat2/client/bot-input-notice";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
@@ -14,13 +16,16 @@ import { cn } from "../../lib/utils";
 import { useQuietThreadShell, useTurnThreadCardPlace } from "../../state/entities";
 import { useTurnItemDetail, type TurnItemDetailSource } from "../../state/queries";
 import ChatMarkdown from "../ChatMarkdown.tsx";
+import { RenderErrorBoundary } from "../RenderErrorBoundary.tsx";
 import { Button } from "../ui/button";
 import { CrossThreadRow } from "../../timeline/CrossThreadRow.tsx";
 import { MESSAGE_HEADING_LEVEL } from "./TimelineRowParts";
-import { goatThreadCallOfItem } from "./goatThreadCalls";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
-import type { TurnThreadTarget } from "./turnThreadTargets";
+import { type TurnThreadTarget, turnThreadItemInput } from "./turnThreadTargets";
+import "../../i18n/groups/threadView.ts";
+
+const SentTextPreview = lazy(() => import("./SentTextPreview.tsx"));
 
 const VISIBLE_CARDS = 3;
 
@@ -67,6 +72,7 @@ export function TurnThreadCardsRow({
   row: Extract<MessagesTimelineRow, { kind: "thread-cards" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const t = useWebT();
   const [showAll, setShowAll] = useState(false);
   const shown = showAll ? row.targets : row.targets.slice(0, VISIBLE_CARDS);
   const hidden = row.targets.length - shown.length;
@@ -84,26 +90,12 @@ export function TurnThreadCardsRow({
       {hidden > 0 ? (
         <div>
           <Button size="xs" variant="ghost" onClick={() => setShowAll(true)}>
-            +{hidden} more
+            {t("threadView.moreCount", { count: hidden })}
           </Button>
         </div>
       ) : null}
     </div>
   );
-}
-
-/**
- * Where the kept output of the call that started or messaged the thread says it runs: null until that output is read,
- * or when it names no such thread. The log keeps only the call's thread ids (goatThreadCalls.ts placed).
- */
-export function keptResultPlace(
-  target: TurnThreadTarget,
-  kept: OrchestrationV2TurnItem | null | undefined,
-): { readonly threadId: string; readonly host: string | null; readonly nodeId: string | null } | null {
-  if (kept == null || target.result === undefined) return null;
-  const call = goatThreadCallOfItem(kept, target.result.sourceItemId, null);
-  if (call === null || !call.placed || !call.threadIds.includes(target.threadId)) return null;
-  return { threadId: target.threadId, host: call.host, nodeId: call.nodeId };
 }
 
 function TurnThreadCard(props: {
@@ -133,11 +125,12 @@ function TurnThreadCard(props: {
         },
     props.detailSource,
   );
-  const keptPlace = result === null ? null : keptResultPlace(target, kept.data?.item);
+  const keptItem = result === null ? undefined : kept.data?.item;
+  const keptPlace = keptItem == null ? null : keptTurnThreadResultPlace(target.threadId, turnThreadItemInput(keptItem, null, ""));
   const placedByKept = useTurnThreadCardPlace(keptPlace, props.environmentId);
   const place = keptPlace === null ? named : placedByKept;
   const shell = useQuietThreadShell(place.ref);
-  const title = shell?.title.trim() || target.title || "Another thread";
+  const title = shell?.title.trim() || target.title || t("chat.crossThread.another");
   const openable = shell !== null && shell.deletedAt === null && place.key !== null;
   const status = shell === null ? null : cardStatus(shell);
   const elsewhere = target.host ?? target.nodeId;
@@ -152,8 +145,8 @@ function TurnThreadCard(props: {
     (target.bot ? { ...target.bot, role: target.bot.botId === "main" ? "main" : "member", face: null, machine: place.machine } : null);
   if (bot !== null) {
     const reachable = heldBot !== null || openable;
-    const said = target.messagePreview ?? target.sentText;
-    const sent = said ? crossThreadPreview(said) : "";
+    const sent = crossThreadPreview(target.messagePreview ?? "");
+    const messaged = t("chat.crossThread.messagedInTurn");
     const body = target.sentText ?? target.messagePreview;
     return (
       <CrossThreadRow
@@ -161,7 +154,7 @@ function TurnThreadCard(props: {
         name={bot.name}
         title={t("chat.crossThread.sentTo", { name: bot.name })}
         machine={bot.machine?.name.trim() || machineName}
-        preview={sent || t("chat.crossThread.messagedInTurn")}
+        preview={sent || (target.sentText && !target.messagePreview ? <RenderErrorBoundary fallback={messaged}><Suspense fallback={null}><SentTextPreview text={target.sentText} fallback={messaged} /></Suspense></RenderErrorBoundary> : messaged)}
         status={status !== null && BOT_STATUS_SHOWN.has(status) ? t(STATUS[status]) : null}
         expanded={expanded}
         onToggle={() => setExpanded((value) => !value)}
@@ -178,27 +171,27 @@ function TurnThreadCard(props: {
         {body ? (
           <ChatMarkdown text={body} cwd={undefined} parseRawHtml={false} lineBreaks headingLevelOffset={MESSAGE_HEADING_LEVEL} />
         ) : (
-          t("chat.crossThread.messagedInTurn")
+          messaged
         )}
       </CrossThreadRow>
     );
   }
-  const started = target.via === "launch" ? "Started in this turn" : "Messaged in this turn";
+  const started = target.via === "launch" ? t("threadView.startedInTurn") : t("chat.crossThread.messagedInTurn");
   const detail =
     shell === null
       ? place.ambiguous
-        ? `On ${elsewhere} · more than one machine has that name`
+        ? t("threadView.onAmbiguous", { machine: elsewhere ?? "" })
         : machineName !== null
-          ? `On ${machineName} · can't reach it from here right now`
+          ? t("threadView.onUnreachable", { machine: machineName })
           : elsewhere !== null
-            ? `On ${elsewhere} · that machine isn't connected to this app`
+            ? t("threadView.onNotConnected", { machine: elsewhere })
             : result !== null && kept.isPending
-              ? "Finding where it runs…"
-              : "Not available in this app"
+              ? t("threadView.findingPlace")
+              : t("threadView.notAvailableHere")
       : shell.deletedAt !== null
-        ? "Deleted"
+        ? t("threadView.deletedThread")
         : shell.source.latestAnswerExcerpt !== undefined
-          ? shell.source.latestAnswerExcerpt
+          ? stripInlineMarks(shell.source.latestAnswerExcerpt)
           : machineName !== null
             ? `${machineName} · ${started}`
             : started;
@@ -223,7 +216,7 @@ function TurnThreadCard(props: {
   return openable ? (
     <button
       type="button"
-      aria-label={`Open ${title}${status === null ? "" : `, ${t(STATUS[status])}`}`}
+      aria-label={status === null ? t("chat.openNamed", { name: title }) : t("threadView.openWithStatus", { title, status: t(STATUS[status]) })}
       aria-describedby={detailId}
       onClick={() => props.onOpen(place.key as ThreadId)}
       className={cn(

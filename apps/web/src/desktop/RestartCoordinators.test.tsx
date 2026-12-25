@@ -79,6 +79,58 @@ function mount(element: React.ReactElement) {
 }
 
 describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
+  it("restarts the guard when a new version appears and hides for paused or deferred updates", async () => {
+    let now = 1000;
+    let push: ((state: DesktopUpdateState) => void) | undefined;
+    const install = vi.fn(async () => ({ accepted: true, completed: false, state: makeState() }));
+    const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => makeState(), onUpdateState: (listener: (state: DesktopUpdateState) => void) => { push = listener; return () => {}; }, installUpdate: install } as unknown as Goat2DesktopBridge));
+    const unsub = store.subscribe(() => {});
+    await store.refresh();
+    const view = mount(<UpdateRecoveryBanner store={store} nowMs={() => now} />);
+    now += 1000;
+    act(() => push?.(makeState({ seq: 2, stagedVersion: "3", downloadedVersion: "3", availableVersion: "3" })));
+    now += 499;
+    act(() => view.container.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
+    expect(install).not.toHaveBeenCalled();
+    now++;
+    act(() => view.container.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
+    expect(install).toHaveBeenCalledTimes(1);
+    act(() => push?.(makeState({ seq: 3, installPolicy: "paused" })));
+    expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
+    act(() => push?.(makeState({ seq: 4, pendingRestartReason: "running-work" })));
+    expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
+    view.unmount();
+    unsub();
+  });
+  it("keeps a failed install hidden after the recovery notice is dismissed", async () => {
+    const state = makeState({ notAppliedVersion: "2.1.0" });
+    const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => state, onUpdateState: () => () => {} } as unknown as Goat2DesktopBridge));
+    const unsub = store.subscribe(() => {});
+    await store.refresh();
+    const view = mount(<UpdateRecoveryBanner store={store} />);
+    act(() => view.container.querySelector<HTMLButtonElement>("[data-recovery-dismiss]")?.click());
+    expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
+    view.unmount();
+    unsub();
+  });
+  it("shows a ready update and guards restart at 499ms, allowing it at 500ms", async () => {
+    let now = 1000;
+    const install = vi.fn(async () => ({ accepted: true, completed: false, state: makeState() }));
+    const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => makeState(), onUpdateState: () => () => {}, installUpdate: install } as unknown as Goat2DesktopBridge));
+    const unsub = store.subscribe(() => {});
+    await store.refresh();
+    const view = mount(<UpdateRecoveryBanner store={store} nowMs={() => now} />);
+    const button = view.container.querySelector<HTMLButtonElement>('[data-update-ready-restart]');
+    expect(button).not.toBeNull();
+    now += 499;
+    act(() => button?.click());
+    expect(install).not.toHaveBeenCalled();
+    now += 1;
+    act(() => button?.click());
+    expect(install).toHaveBeenCalledTimes(1);
+    view.unmount();
+    unsub();
+  });
   it("drops stale invoke responses and delayed replies from retired epochs (P1 #6)", async () => {
     const holder: { push: ((s: DesktopUpdateState) => void) | null } = { push: null };
     let resolveOldRefresh!: (s: DesktopUpdateState) => void;
@@ -163,33 +215,68 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     unsub();
   });
 
-  it("RestartActiveWorkDialog places safe initial focus on 'Restart after runs finish'", async () => {
-    const installSpy = vi.fn(async () => ({ accepted: true, completed: true, state: makeState() }));
+  const confirming = async (restart: Partial<NonNullable<DesktopUpdateState["restart"]>>) => {
+    const installSpy = vi.fn(async () => ({ accepted: true, completed: false, state: makeState({ seq: 2 }) }));
     const bridge: Partial<Goat2DesktopBridge> = {
       getUpdateState: async () =>
         makeState({
           status: "restarting_confirm_active",
-          restart: { attemptId: "a1", startedAtMs: 1000, deadlineMs: 16000, activeWorkCount: 2, preStaged: true },
+          restart: { attemptId: "a1", startedAtMs: 1000, deadlineMs: 16000, activeWorkCount: 2, preStaged: true, ...restart },
         }),
       onUpdateState: () => () => {},
       installUpdate: installSpy,
     };
     const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
     await store.refresh();
+    return { installSpy, mounted: mount(<RestartActiveWorkDialog store={store} />) };
+  };
+  const answerRow = (mode: string) => document.querySelector<HTMLButtonElement>('[data-restart-confirm="' + mode + '"]');
 
-    const mounted = mount(<RestartActiveWorkDialog store={store} />);
-    const deferBtn = document.querySelector("[data-restart-confirm-defer]");
-    const forceBtn = document.querySelector("[data-restart-confirm-force]");
-    expect(deferBtn).not.toBeNull();
-    expect(forceBtn).not.toBeNull();
-    expect(deferBtn?.getAttribute("data-slot")).toBe("dialog-action");
-    expect(forceBtn?.getAttribute("data-slot")).not.toBe("dialog-action");
-
-    act(() => {
-      (deferBtn as HTMLButtonElement).click();
-    });
-    expect(installSpy).toHaveBeenCalledWith({ mode: "when-work-finishes" });
+  it("RestartActiveWorkDialog says what each answer does to the host core, with safe initial focus on waiting", async () => {
+    const { mounted } = await confirming({ uiOnlyAvailable: true });
+    expect(answerRow("force")?.textContent).toBe("Stop work and update nowEnds the running work, then restarts the app and its host core on the new version.");
+    expect(answerRow("when-work-finishes")?.textContent).toBe("Update when work finishesKeeps everything running, then restarts the app and its host core.");
+    expect(answerRow("ui-only")?.textContent).toBe("Update only the appKeeps the work running. The host core stays on its current version until it restarts.");
+    expect(answerRow("when-work-finishes")?.getAttribute("data-slot")).toBe("dialog-action");
+    expect(document.querySelectorAll('[data-slot="dialog-action"]')).toHaveLength(1);
     mounted.unmount();
+  });
+
+  for (const mode of ["force", "when-work-finishes", "ui-only", "cancel"] as const) {
+    it("RestartActiveWorkDialog sends " + mode, async () => {
+      const { installSpy, mounted } = await confirming({ uiOnlyAvailable: true });
+      const target = mode === "cancel" ? document.querySelector<HTMLButtonElement>("[data-restart-confirm-cancel]") : answerRow(mode);
+      await act(async () => { target?.click(); });
+      expect(installSpy).toHaveBeenCalledExactlyOnceWith({ mode });
+      mounted.unmount();
+    });
+  }
+
+  it("app only cannot be chosen without a compatible host, and says why", async () => {
+    const { installSpy, mounted } = await confirming({ uiOnlyAvailable: false });
+    expect(answerRow("ui-only")?.getAttribute("aria-disabled")).toBe("true");
+    expect(answerRow("ui-only")?.textContent).toContain("The new app needs the new host core.");
+    await act(async () => { answerRow("ui-only")?.click(); });
+    expect(installSpy).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it("the app-only answer holds the restart lock, and an unrelated push does not release a retry", async () => {
+    let push: ((s: DesktopUpdateState) => void) | undefined;
+    const failed = { errorContext: "install", message: "It did not install." } as const;
+    const bridge: Partial<Goat2DesktopBridge> = {
+      getUpdateState: async () => makeState({ seq: 3, ...failed }),
+      onUpdateState: (listener) => { push = listener; return () => {}; },
+      installUpdate: () => new Promise<UpdateActionResult>(() => {}),
+    };
+    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
+    const unsub = store.subscribe(() => {});
+    await store.refresh();
+    void store.installUpdate({ mode: "ui-only" });
+    expect(store.getStoreSnapshot().pendingAction?.kind).toBe("restart");
+    push?.(makeState({ seq: 4, ...failed, hostCore: { runningVersion: "v1", shippedVersion: "v2", replaceQueued: true, busyThreads: 1 } }));
+    expect(store.getStoreSnapshot().pendingAction?.kind).toBe("restart");
+    unsub();
   });
 
   it("RestartProgressOverlay transitions 0-500ms -> >5s elapsed -> >15s Escape Hatch bar", async () => {

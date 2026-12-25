@@ -1,4 +1,4 @@
-//! Opening, launching (TUI) and restarting this host's terminals.
+//! Opening and restarting this host's terminals.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -8,9 +8,10 @@ use serde_json::json;
 
 use super::super::client::{HcClient, HcError};
 use super::hc_process::is_holder_refusal;
+use super::record::{RelayedRole, relayed_record, tui_record};
 use super::{
-    LABEL_AGENT_OWNER, LABEL_DATA, LABEL_ROLE, LABEL_THREAD, LABEL_TUI_ARGS, OpenCell, OpenOptions,
-    TUI_ROLE, TerminalError, TerminalInfo, TerminalService, brain_holds, check_address, tui_record,
+    LABEL_AGENT_OWNER, LABEL_DATA, LABEL_ROLE, LABEL_THREAD, OpenCell, OpenOptions, TerminalError,
+    TerminalInfo, TerminalService, brain_holds, check_address,
 };
 
 impl TerminalService {
@@ -88,7 +89,7 @@ impl TerminalService {
     /// it may change the attempt's options, and a failure fails the attempt. An attempt that hc
     /// refused for want of a holder of its build ([is_holder_refusal]) is run once more after
     /// [Self::recover_refused_holder]; that refusal comes before hc creates anything.
-    async fn open_with_beside<F, Fut>(
+    pub(super) async fn open_with_beside<F, Fut>(
         &self,
         thread_id: &str,
         cwd: &str,
@@ -139,6 +140,12 @@ impl TerminalService {
         options: OpenOptions,
     ) -> Result<TerminalInfo, TerminalError> {
         brain_holds()?;
+        let mut env = options.env;
+        if cfg!(unix) && std::env::var_os("HC_SOCKET").is_none_or(|set| set.is_empty()) {
+            // The core got it from this host (see [super::hc_process]) and hands it to every shell. There it would
+            // win over the HC_SESSION and folders of an `hc` or a development host. Empty counts as not set.
+            env.entry("HC_SOCKET".into()).or_default();
+        }
         let record = client
             .call(
                 "terminal.run",
@@ -146,7 +153,7 @@ impl TerminalService {
                     "argv": options.argv,
                     "cwd": goat2_engine_api::verbatim::plain_path(std::path::Path::new(cwd)),
                     "labels": options.labels,
-                    "env": options.env,
+                    "env": env,
                     "size": {"cols": cols, "rows": rows},
                     "no_parent": true,
                 }),
@@ -207,7 +214,7 @@ impl TerminalService {
         let client = self.client().await?;
         let result = client.call(
             "terminal.list",
-            json!({"labels": {LABEL_THREAD: thread_id, LABEL_DATA: &*self.owner.data_label, LABEL_ROLE: TUI_ROLE}}),
+            json!({"labels": {LABEL_THREAD: thread_id, LABEL_DATA: &*self.owner.data_label, LABEL_ROLE: RelayedRole::Tui.label()}}),
         ).await?;
         let terminals = result["terminals"]
             .as_array()
@@ -222,71 +229,6 @@ impl TerminalService {
         self.remove_tui_marker(thread_id)
             .map_err(|_| TerminalError::Tui("release"))?;
         Ok(false)
-    }
-
-    /// Called only from the thread actor, after the idle engine has shut down.
-    pub async fn open_tui(
-        &self,
-        thread_id: &str,
-        cwd: &str,
-        size: (u16, u16),
-        launch: crate::engine::TerminalLaunch,
-    ) -> Result<TerminalInfo, TerminalError> {
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = (thread_id, cwd, size, launch);
-            Err(TerminalError::Tui("start"))
-        }
-        #[cfg(any(unix, windows))]
-        {
-            use super::super::tui::{LAUNCH_FLAG, LAUNCH_SOCKET, Relay};
-            let host = match &self.launcher {
-                Some(launcher) => launcher.clone(),
-                None => std::env::current_exe().map_err(|_| TerminalError::Tui("start"))?,
-            };
-            // hc persists and lists argv: the CLI's arguments go through the relay only.
-            let argv = [
-                host.into_os_string(),
-                LAUNCH_FLAG.into(),
-                launch.program.into_os_string(),
-            ]
-            .into_iter()
-            .map(|arg| arg.into_string().map_err(|_| TerminalError::Tui("start")))
-            .collect::<Result<_, _>>()?;
-            let shown = serde_json::to_string(&launch.display_args)
-                .map_err(|_| TerminalError::Tui("start"))?;
-            self.client().await?;
-            let options = OpenOptions {
-                argv,
-                labels: [
-                    (LABEL_ROLE.to_owned(), TUI_ROLE.to_owned()),
-                    (LABEL_TUI_ARGS.to_owned(), shown),
-                ]
-                .into(),
-                env: BTreeMap::new(),
-            };
-            // Always establish the fence before asking hc to spawn. If delivery is uncertain,
-            // the next admission confirms the terminal state with hc before releasing the fence.
-            self.create_tui_marker(thread_id)
-                .map_err(|_| TerminalError::Tui("reserve"))?;
-            // A relay per attempt, bound when the attempt starts: its handshake deadline never runs
-            // across a core restart (a refused attempt drops its relay; the launcher never ran).
-            self.open_with_beside(thread_id, cwd, size, options, |attempt| {
-                let relay = Relay::bind().map_err(|_| TerminalError::Tui("start"))?;
-                attempt.env.insert(
-                    LAUNCH_SOCKET.to_owned(),
-                    relay.socket.to_string_lossy().into_owned(),
-                );
-                let (args, env) = (launch.args.clone(), launch.env.clone());
-                Ok(async move {
-                    relay
-                        .send(args, env)
-                        .await
-                        .map_err(|_| TerminalError::Tui("start"))
-                })
-            })
-            .await
-        }
     }
 
     /// [`Self::open`] once per `client_request_id`: a repeat with the same arguments gets the first
@@ -393,8 +335,8 @@ impl TerminalService {
     /// it again in the same folder with the same arguments and labels at `cols`x`rows`, with empty
     /// history (v1 clears it, :2863). herdr-core cannot respawn a terminal in place and never reuses an
     /// address, so the old terminal is removed (as `close`) and the new one has a new address; views
-    /// of the old one get its `killed` end. A session's terminal hand-off is refused: its CLI
-    /// arguments went through a one-time relay. `env_for` gets the terminal's thread and returns
+    /// of the old one get its `killed` end. A session's terminal hand-off and a mirrored CLI are refused:
+    /// their arguments went through a one-time relay. `env_for` gets the terminal's thread and returns
     /// the environment of the new run (the drawer's project variables, as `terminal_open` sets them).
     pub async fn restart(
         &self,
@@ -424,7 +366,7 @@ impl TerminalService {
             Some(info) if info.address == address => info,
             _ => return Err(TerminalError::NotOwned(address.to_string())),
         };
-        if tui_record(&record) {
+        if relayed_record(&record) {
             return Err(TerminalError::NotRestartable(address.to_string()));
         }
         let target_cwd = cwd_override.unwrap_or(&info.cwd);
@@ -452,7 +394,7 @@ impl TerminalService {
 
 /// v1 Manager.ts:1401-1413 (assertValidCwd): the folder must exist and be a directory, with v1's
 /// messages (contracts terminal.ts:415-417, 426-428, 438-440). Symlinks are followed, like stat.
-async fn check_cwd(cwd: &str) -> Result<(), TerminalError> {
+pub(super) async fn check_cwd(cwd: &str) -> Result<(), TerminalError> {
     match tokio::fs::metadata(cwd).await {
         Ok(meta) if meta.is_dir() => Ok(()),
         Ok(_) => Err(TerminalError::Cwd(format!(

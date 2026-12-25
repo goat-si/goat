@@ -58,6 +58,12 @@ pub const REMOTE_PHONE_TIMEOUT_MAX_MS: u32 = 60_000;
 pub const REMOTE_PHONE_DEVICE_ID_MAX: usize = 256;
 /// Maximum number of steps permitted in a single `phone_batch` request.
 pub const REMOTE_PHONE_BATCH_MAX_STEPS: usize = 16;
+/// Longest one `sleep` step of a batch.
+pub const REMOTE_PHONE_BATCH_SLEEP_MAX_MS: u64 = 5_000;
+
+/// The observe keys that ask for no picture while the screen looks the same: the wish, and the one
+/// picture the asking cell has. An owner from before them refuses the call as an unknown argument.
+pub const SKIP_UNCHANGED_KEYS: [&str; 2] = ["skipUnchanged", "unchangedFromImageRef"];
 
 /// The `screen.phone()` methods that may run on another machine's phone. Closed: no fill-secret
 /// (INV-4) and no wait-auth (its person prompt and resume token stay on the phone's own machine).
@@ -81,10 +87,16 @@ pub enum RemotePhoneMethod {
     ReleaseHid,
     EmergencyStop,
     Batch,
+    ListApps,
+    Assert,
+    /// The log of one app. It tells more than the screen does, so it needs `control`.
+    Syslog,
+    Dnd,
+    Voiceover,
 }
 
 impl RemotePhoneMethod {
-    pub const ALL: [RemotePhoneMethod; 17] = [
+    pub const ALL: [RemotePhoneMethod; 22] = [
         Self::Bind,
         Self::Describe,
         Self::Observe,
@@ -102,6 +114,11 @@ impl RemotePhoneMethod {
         Self::ReleaseHid,
         Self::EmergencyStop,
         Self::Batch,
+        Self::ListApps,
+        Self::Assert,
+        Self::Syslog,
+        Self::Dnd,
+        Self::Voiceover,
     ];
 
     /// The screen cell's wire name of the same method (`phone_<name>`).
@@ -124,6 +141,11 @@ impl RemotePhoneMethod {
             Self::ReleaseHid => "phone_release_hid",
             Self::EmergencyStop => "phone_emergency_stop",
             Self::Batch => "phone_batch",
+            Self::ListApps => "phone_list_apps",
+            Self::Assert => "phone_assert",
+            Self::Syslog => "phone_syslog",
+            Self::Dnd => "phone_dnd",
+            Self::Voiceover => "phone_voiceover",
         }
     }
 
@@ -137,7 +159,9 @@ impl RemotePhoneMethod {
             | Self::Observe
             | Self::WaitFor
             | Self::WaitGone
-            | Self::WaitStable => Some(LiveAccessMode::View),
+            | Self::WaitStable
+            | Self::ListApps
+            | Self::Assert => Some(LiveAccessMode::View),
             Self::Tap
             | Self::Type
             | Self::Swipe
@@ -145,7 +169,10 @@ impl RemotePhoneMethod {
             | Self::PressKey
             | Self::OpenApp
             | Self::ClaimControl
-            | Self::Batch => Some(LiveAccessMode::Control),
+            | Self::Batch
+            | Self::Syslog
+            | Self::Dnd
+            | Self::Voiceover => Some(LiveAccessMode::Control),
             Self::ReleaseControl | Self::ReleaseHid | Self::EmergencyStop => None,
         }
     }
@@ -161,6 +188,8 @@ impl RemotePhoneMethod {
                 | Self::WaitFor
                 | Self::WaitGone
                 | Self::WaitStable
+                | Self::ListApps
+                | Self::Assert
         )
     }
 
@@ -168,7 +197,27 @@ impl RemotePhoneMethod {
     pub fn arg_keys(self) -> &'static [&'static str] {
         match self {
             Self::Bind => &["deviceId"],
-            Self::Observe => &["includeMedia", "screenshot", "maxElements"],
+            Self::Observe => &[
+                "includeMedia",
+                "screenshot",
+                "maxElements",
+                "annotate",
+                "ifChangedSince",
+                "skipUnchanged",
+                "unchangedFromImageRef",
+            ],
+            Self::ListApps => &["query", "filter"],
+            Self::Syslog => &["bundleId", "lines", "sinceMs"],
+            Self::Dnd | Self::Voiceover => &["enabled"],
+            Self::Assert => &[
+                "text",
+                "gone",
+                "label",
+                "role",
+                "value",
+                "enabled",
+                "foregroundBundle",
+            ],
             Self::Tap => &["ref", "snapshotId", "x", "y"],
             Self::Type => &["ref", "snapshotId", "text"],
             Self::Swipe => &[
@@ -185,7 +234,12 @@ impl RemotePhoneMethod {
             Self::OpenApp => &["bundleId"],
             Self::WaitFor | Self::WaitGone => &["text", "timeoutMs"],
             Self::WaitStable => &["stableMs", "timeoutMs"],
-            Self::Batch => &["steps", "expectedForegroundBundle", "stopOnFailure"],
+            Self::Batch => &[
+                "steps",
+                "expectedForegroundBundle",
+                "stopOnFailure",
+                "finalObserve",
+            ],
             Self::Describe
             | Self::ClaimControl
             | Self::ReleaseControl
@@ -193,23 +247,54 @@ impl RemotePhoneMethod {
             | Self::EmergencyStop => &[],
         }
     }
+}
 
-    /// Returns the closed set of step methods allowed inside [`RemotePhoneMethod::Batch`].
-    /// Excludes secrets, auth handoffs, bind, control/stop operations, and nested batches.
-    pub fn from_batch_step_wire(name: &str) -> Option<Self> {
-        match name {
-            "tap" => Some(Self::Tap),
-            "type" => Some(Self::Type),
-            "swipe" => Some(Self::Swipe),
-            "press" => Some(Self::Press),
-            "press_key" => Some(Self::PressKey),
-            "open_app" => Some(Self::OpenApp),
-            "wait_for" => Some(Self::WaitFor),
-            "wait_gone" => Some(Self::WaitGone),
-            "wait_stable" => Some(Self::WaitStable),
-            "observe" => Some(Self::Observe),
-            _ => None,
+/// One kind of step inside [RemotePhoneMethod::Batch]. Closed: no secrets, auth handoffs, bind,
+/// control or stop calls, and no nested batch. `sleep` is a step only, so it is no method and cannot
+/// be sent as a call of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemotePhoneBatchStep {
+    Method(RemotePhoneMethod),
+    Sleep,
+}
+
+impl RemotePhoneBatchStep {
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Some(Self::Method(match name {
+            "tap" => RemotePhoneMethod::Tap,
+            "type" => RemotePhoneMethod::Type,
+            "swipe" => RemotePhoneMethod::Swipe,
+            "press" => RemotePhoneMethod::Press,
+            "press_key" => RemotePhoneMethod::PressKey,
+            "open_app" => RemotePhoneMethod::OpenApp,
+            "wait_for" => RemotePhoneMethod::WaitFor,
+            "wait_gone" => RemotePhoneMethod::WaitGone,
+            "wait_stable" => RemotePhoneMethod::WaitStable,
+            "observe" => RemotePhoneMethod::Observe,
+            "assert" => RemotePhoneMethod::Assert,
+            "sleep" => return Some(Self::Sleep),
+            _ => return None,
+        }))
+    }
+
+    /// The only `args` keys this step may carry.
+    pub fn arg_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Method(method) => method.arg_keys(),
+            Self::Sleep => &["ms"],
         }
+    }
+}
+
+/// Whether a batch's `finalObserve` is a flag, or an object of nothing but observe options.
+pub fn is_valid_final_observe(value: &Value) -> bool {
+    match value {
+        Value::Bool(_) => true,
+        Value::Object(options) => {
+            let allowed = RemotePhoneMethod::Observe.arg_keys();
+            options.keys().all(|key| allowed.contains(&key.as_str()))
+        }
+        _ => false,
     }
 }
 
@@ -309,6 +394,12 @@ fn validate_remote_batch_args(args: &Map<String, Value>) -> Result<(), RemotePho
             return Err(RemotePhoneInvalid::UnknownArg);
         }
     }
+    if args
+        .get("finalObserve")
+        .is_some_and(|v| !is_valid_final_observe(v))
+    {
+        return Err(RemotePhoneInvalid::UnknownArg);
+    }
     let Some(steps) = args.get("steps").and_then(Value::as_array) else {
         return Err(RemotePhoneInvalid::UnknownArg);
     };
@@ -323,10 +414,10 @@ fn validate_remote_batch_args(args: &Map<String, Value>) -> Result<(), RemotePho
         if obj.keys().any(|k| k != "method" && k != "args") {
             return Err(RemotePhoneInvalid::UnknownArg);
         }
-        let Some(step_method) = obj
+        let Some(step_kind) = obj
             .get("method")
             .and_then(Value::as_str)
-            .and_then(RemotePhoneMethod::from_batch_step_wire)
+            .and_then(RemotePhoneBatchStep::from_wire)
         else {
             return Err(RemotePhoneInvalid::UnknownArg);
         };
@@ -335,26 +426,30 @@ fn validate_remote_batch_args(args: &Map<String, Value>) -> Result<(), RemotePho
             Some(Value::Object(map)) => Some(map),
             Some(_) => return Err(RemotePhoneInvalid::UnknownArg),
         };
-        if let Some(map) = step_args {
-            let allowed = step_method.arg_keys();
-            if map.keys().any(|k| !allowed.contains(&k.as_str())) {
-                return Err(RemotePhoneInvalid::UnknownArg);
-            }
-            if matches!(
-                step_method,
+        let allowed = step_kind.arg_keys();
+        if step_args.is_some_and(|map| map.keys().any(|k| !allowed.contains(&k.as_str()))) {
+            return Err(RemotePhoneInvalid::UnknownArg);
+        }
+        let (key, max) = match step_kind {
+            RemotePhoneBatchStep::Sleep => ("ms", REMOTE_PHONE_BATCH_SLEEP_MAX_MS),
+            RemotePhoneBatchStep::Method(
                 RemotePhoneMethod::WaitFor
-                    | RemotePhoneMethod::WaitGone
-                    | RemotePhoneMethod::WaitStable
-            ) && let Some(ms_val) = map.get("timeoutMs")
-            {
-                let Some(ms) = ms_val.as_u64() else {
-                    return Err(RemotePhoneInvalid::Limits);
-                };
-                if ms == 0 || ms > u64::from(REMOTE_PHONE_TIMEOUT_MAX_MS) {
-                    return Err(RemotePhoneInvalid::Limits);
+                | RemotePhoneMethod::WaitGone
+                | RemotePhoneMethod::WaitStable,
+            ) => ("timeoutMs", u64::from(REMOTE_PHONE_TIMEOUT_MAX_MS)),
+            RemotePhoneBatchStep::Method(_) => continue,
+        };
+        match step_args.and_then(|map| map.get(key)) {
+            Some(value) => match value.as_u64() {
+                Some(ms) if (1..=max).contains(&ms) => {
+                    total_wait_ms = total_wait_ms.saturating_add(ms);
                 }
-                total_wait_ms = total_wait_ms.saturating_add(ms);
+                _ => return Err(RemotePhoneInvalid::Limits),
+            },
+            None if step_kind == RemotePhoneBatchStep::Sleep => {
+                return Err(RemotePhoneInvalid::Limits);
             }
+            None => {}
         }
     }
     if total_wait_ms > u64::from(REMOTE_PHONE_TIMEOUT_MAX_MS) {

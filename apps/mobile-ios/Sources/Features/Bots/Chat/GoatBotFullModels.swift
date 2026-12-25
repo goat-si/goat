@@ -124,6 +124,9 @@ public enum GoatBotChatRowKind: Sendable, Equatable, Hashable {
     case workResult(GoatBotWorkResult)
     /// The conversation started over here. The row id says who cleared it (SessionClearedDividerRow.tsx).
     case sessionCleared
+    case historyGap // Messages are missing here. They are on their way.
+    /// What another bot wrote into this chat.
+    case peer(GoatBotPeerUpdate)
 }
 
 public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
@@ -145,6 +148,7 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     public var attachments: [ThreadMessageAttachment]
     /// The host wrote this line for work whose report is not known yet.
     let isHostLine: Bool
+    var origin = GoatBotRowOrigin()
 
     public init(
         id: String,
@@ -258,7 +262,8 @@ public func goatBotFeedItems(_ rows: [GoatBotChatRow], calendar: Calendar) -> [G
         let proactiveStart = row.kind == .bot && row.isProactive && !(previous.kind == .bot && previous.isProactive)
         let first = stamp
             || previous.isPersonSide != row.isPersonSide
-            || previous.kind == .sessionCleared || row.kind == .sessionCleared
+            || previous.isDivider || row.isDivider
+            || previous.isPeer || row.isPeer
             || !(gap <= GoatBotFeedRules.groupGap)
             || proactiveStart
         breaks.append((stamp, first))
@@ -283,7 +288,8 @@ public func goatBotChatListItems(
     unreadFirstRowID: String? = nil,
     unreadCount: Int = 0
 ) -> [GoatBotChatListItem] {
-    let base = goatBotFeedItems(rows, calendar: calendar)
+    let folded = goatBotFoldingPeerRows(rows, calendar: calendar, unreadFirstRowID: unreadCount > 0 ? unreadFirstRowID : nil)
+    let base = goatBotFeedItems(folded, calendar: calendar)
     var out: [GoatBotChatListItem] = []
     out.reserveCapacity(base.count + (unreadFirstRowID != nil && unreadCount > 0 ? 1 : 0))
     for item in base {
@@ -485,6 +491,14 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     /// Pagination metadata from `HostFrame::Page`.
     public let hasMoreHistory: Bool
     public let oldestSeq: UInt64?
+    /// The rows are all there is from "oldestSeq" on, so they replace what is on screen from there.
+    var isWindow = false
+    /// The last line of a window.
+    var newestSeq: UInt64?
+    /// Lines are missing between this window and what was read before it, and they are on their way.
+    var isGapClosing = false
+    /// The computer has lines and could not decode any of this page. That says nothing about the rows on screen.
+    var hasNoLines: Bool { isWindow && rows.isEmpty && oldestSeq == nil && hasMoreHistory }
     /// Running background tasks / child worker threads left running by the bot (even when `turnRunning == false`).
     public let activeWork: [GoatBotActiveWorkItem]
     /// Last-visited timestamp known before this visit began (for placing the `"New"` unread divider).
@@ -497,6 +511,7 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let hidesLiveReply: Bool
     /// What workers reported up to the end of this page.
     public let workReports: [GoatBotWorkReport]
+    public let lastRunEnd: GoatBotRunEnd?
 
     public init(
         botID: String,
@@ -519,9 +534,11 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         activityPlacement: GoatBotActivityPlacement = .empty,
         personRequests: [GoatBotPersonRequest] = [],
         hidesLiveReply: Bool = false,
-        workReports: [GoatBotWorkReport] = []
+        workReports: [GoatBotWorkReport] = [],
+        lastRunEnd: GoatBotRunEnd? = nil
     ) {
         self.workReports = workReports
+        self.lastRunEnd = lastRunEnd
         self.hidesLiveReply = hidesLiveReply
         self.botID = botID
         self.chatID = chatID

@@ -1,5 +1,6 @@
 use goat2_acp_mcp_bridge::{
-    MAX_CALL_INPUT_BYTES, run_acp_mcp_call, run_stdio_bridge, sanitize_error_message,
+    MAX_CALL_INPUT_BYTES, ready::ToolsReady, run_acp_mcp_call, run_stdio_bridge_reporting,
+    sanitize_error_message,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -158,11 +159,12 @@ async fn main() {
         eprintln!("acp-mcp-bridge requires GOAT_ACP_MCP_ENDPOINT and GOAT_ACP_MCP_AUTHORIZATION.");
         std::process::exit(2);
     };
-    let _ = run_stdio_bridge(
+    let _ = run_stdio_bridge_reporting(
         endpoint,
         authorization,
         tokio::io::stdin(),
         tokio::io::stdout(),
+        ToolsReady::from_env(),
     )
     .await;
 }
@@ -187,6 +189,7 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
     let mut max_crashes: Option<usize> = None;
     let mut crash_window = None;
     let mut reset_quarantine = false;
+    let mut short_lists = false;
     let mut iter = args.iter();
     let mut program = None;
     let parse_ms = |v: Option<&std::ffi::OsString>, scale: u64| -> Option<Duration> {
@@ -234,6 +237,7 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
                 crash_window = Some(d);
             }
             Some("--reset-quarantine") => reset_quarantine = true,
+            Some("--short-lists") => short_lists = true,
             _ => {
                 eprintln!("{LAZY_USAGE}");
                 return 2;
@@ -267,6 +271,7 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
         cfg.crash_window = v;
     }
     cfg.reset_quarantine = reset_quarantine;
+    cfg.short_lists = short_lists;
     cfg.server_name = server_name;
     cfg.events_spool = events_spool;
     let shutdown = async {

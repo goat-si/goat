@@ -56,7 +56,18 @@ pub async fn ask<T>(
     id: &ThreadId,
     make: impl FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
 ) -> Result<T, Refusal> {
-    ask_send(host, id, make)?.await
+    ask_send(host, id, make, |_| {})?.await
+}
+
+/// [ask] for a caller that acts as soon as the actor answered: [ask] on a bot's thread returns only
+/// after the Hub receipt, which waits for the whole turn. `answered` runs once, before that wait.
+pub async fn ask_answered<T>(
+    host: &Host,
+    id: &ThreadId,
+    make: impl FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
+    answered: impl FnOnce(&T),
+) -> Result<T, Refusal> {
+    ask_send(host, id, make, answered)?.await
 }
 
 const TOOL_RECEIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -64,13 +75,15 @@ const TOOL_RECEIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// [ask] in two steps: the message is in `id`'s mailbox when this returns, and the returned
 /// future waits for the actor's answer. A caller that orders the send against something else
 /// (under a lock) awaits the answer after letting go of it.
-pub(crate) fn ask_send<T, F>(
+pub fn ask_send<T, F, A>(
     host: &Host,
     id: &ThreadId,
     make: F,
-) -> Result<impl std::future::Future<Output = Result<T, Refusal>> + use<T, F>, Refusal>
+    answered: A,
+) -> Result<impl std::future::Future<Output = Result<T, Refusal>> + use<T, F, A>, Refusal>
 where
     F: FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
+    A: FnOnce(&T),
 {
     let (tx, rx) = oneshot::channel();
     // The actor rechecks the MCP brain deadline at dequeue and before the effect.
@@ -103,6 +116,7 @@ where
             Some(d) if d.passed() => Refusal::new(Reason::BrainFenced, BRAIN_PERMIT_RAN_OUT),
             _ => Refusal::new(Reason::Internal, "the thread's actor stopped"),
         })??;
+        answered(&answer);
         if let Some(receipt) = receipt {
             // The actor has accepted this input. Only another run waiting
             // on its tool needs a deadline for the retained Hub receipt.
@@ -230,6 +244,25 @@ pub fn create_thread_with_workspace_and_capabilities(
 ) -> Result<ThreadCard, StoreError> {
     let id = id.unwrap_or_else(|| ThreadId::new(new_id("thr")));
     let capability_ceiling = crate::bot::capabilities::spawn_ceiling(host, &id, &t, requested);
+    // Before anything is staged: a thread made from others starts with their Workspace data.
+    let launcher = t
+        .launched_by
+        .as_ref()
+        .map(|launcher| ThreadId::from(launcher.thread_id.as_str()));
+    let inherited = host
+        .inherited_workspace_data(
+            t.parent
+                .iter()
+                .map(|parent| &parent.thread_id)
+                .chain(&t.side_chat_of)
+                .chain(&launcher),
+        )
+        .map_err(|_| {
+            StoreError::InvalidEvent(
+                "GOAT could not check the source thread for Google Workspace data. Try again."
+                    .into(),
+            )
+        })?;
     // Every new thread (a remote peer's launch too) is created here, on the host that runs it.
     crate::worktree::home_path::expand_engine_folder(&mut t.engine);
     let follow_up_mode = match &t.kind {
@@ -284,6 +317,7 @@ pub fn create_thread_with_workspace_and_capabilities(
             request_hash: None,
             engine: t.engine,
             follow_up_mode,
+            google_workspace_connectors: Some(inherited),
         },
     ) {
         Ok(appended) => appended,

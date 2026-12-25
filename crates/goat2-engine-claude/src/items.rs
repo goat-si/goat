@@ -62,9 +62,7 @@ pub fn classify_tool(tool_name: &str) -> (ToolItemType, ProviderRequestKind) {
         "agent" => (T::DynamicTool, Command),
         "bash" => (T::CommandExecution, Command),
         "edit" => (T::FileChange, FileChange),
-        "glob" => (T::DynamicTool, FileRead),
-        "grep" => (T::DynamicTool, FileRead),
-        "ls" => (T::DynamicTool, FileRead),
+        "glob" | "grep" | "ls" => (T::DynamicTool, FileRead),
         "monitor" => (T::DynamicTool, Command),
         "multiedit" => (T::FileChange, FileChange),
         "notebookedit" => (T::FileChange, FileChange),
@@ -282,6 +280,9 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "channel_task_export",
     "channel_task_get",
     "channel_task_list",
+    "cloud.capabilities",
+    "cloud.preflight",
+    "cloud.status",
     "cloud_agent.holders",
     "cloud_agent.run_list",
     "cloud_machine.list",
@@ -338,9 +339,12 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "goat_channel_task_read",
     "goat_cloud_agent_holders",
     "goat_cloud_agent_run_list",
+    "goat_cloud_capabilities",
     "goat_cloud_holders",
     "goat_cloud_machine_list",
+    "goat_cloud_preflight",
     "goat_cloud_run_list",
+    "goat_cloud_status",
     "goat_connection_list",
     "goat_connector_draft_manifest",
     "goat_connector_list",
@@ -379,6 +383,8 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "goat_hub_device_routes",
     "goat_hub_device_verify",
     "goat_hub_machine_list",
+    "goat_job_list",
+    "goat_job_read",
     "goat_machine_decommission_status",
     "goat_machine_placement",
     "goat_machine_status",
@@ -453,6 +459,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "goat_schedule_test_filter",
     "goat_scheduler_status",
     "goat_secret_list",
+    "goat_secret_locate_peer_vault",
     "goat_skill_list",
     "goat_slack_channels_list",
     "goat_slack_history",
@@ -508,6 +515,8 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "hub.device_routes",
     "hub.device_verify",
     "hub.machine_list",
+    "job.list",
+    "job.read",
     "list_scheduled_tasks",
     "list_thread_pull_requests",
     "machine.decommission_status",
@@ -603,6 +612,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "schedule.test_filter",
     "scheduler.status",
     "secret.list",
+    "secret.locate_peer_vault",
     "skill.list",
     "slack.channels_list",
     "slack.history",
@@ -928,63 +938,7 @@ pub fn is_async_launch_ack(structured: Option<&Value>, text: &str) -> bool {
 }
 
 #[cfg(test)]
-mod nested_target_tests {
-    use super::*;
-
-    #[test]
-    fn nested_routes_preserve_target_or_fail_closed() {
-        for (arguments, expected, screen) in [
-            (
-                json!({"name":"surface.call", "input":{"tool":"html.render"}}),
-                json!({"path":"html.render"}),
-                false,
-            ),
-            (
-                json!({"tool":"goat_call", "arguments":{"resource":"screen", "verb":"run", "args":{"code":"private"}}}),
-                json!({"path":"screen.run"}),
-                true,
-            ),
-            (json!({"path":"surface.call", "args":{}}), Value::Null, true),
-            (
-                json!({"path":"surface.call", "args":{"path":"html.render", "name":"screen.run"}}),
-                Value::Null,
-                true,
-            ),
-            (
-                json!({"path":"surface.call", "args":{"path":"html.render"}, "input":{"path":"screen.run"}}),
-                Value::Null,
-                true,
-            ),
-        ] {
-            let TurnItemBody::DynamicTool {
-                tool_name, input, ..
-            } = tool_body(GOAT_CALL_TOOL, &arguments, None, false)
-            else {
-                panic!("expected dynamic tool")
-            };
-            assert_eq!(input, expected);
-            assert_eq!(
-                goat2_contracts::is_screen_tool_call(tool_name.as_deref(), &input),
-                screen
-            );
-            // Every fail-closed row is redacted; an unresolved route is named as a goat_call.
-            let expected_title =
-                if goat2_contracts::is_unresolved_goat_call(tool_name.as_deref(), &input) {
-                    goat2_contracts::UNRESOLVED_GOAT_CALL_TITLE
-                } else {
-                    "Screen tool"
-                };
-            let mut item: goat2_contracts::TurnItem = serde_json::from_value(json!({
-                "id":"item", "threadId":"thread", "ordinal":1, "status":"running",
-                "title":"provider title", "updatedAt":"2026-11-30T00:00:00Z",
-                "type":"dynamic_tool", "toolName":tool_name, "input":input
-            }))
-            .unwrap();
-            item.redact_screen_tool();
-            assert_eq!(item.title.as_deref() == Some(expected_title), screen);
-        }
-    }
-}
+mod nested_target_tests;
 
 #[cfg(test)]
 mod file_change_patch_tests;

@@ -1,5 +1,6 @@
 // FakeHost layer 1: every field (in the original declaration order, so initialisation order is unchanged), the
 // constructor, and the emit / log / run helpers the command layers share.
+import type { FakeCleanupScene } from "./threadCleanup.ts";
 import {
 effectiveThreadCwd
 } from "../threadCwd.ts";
@@ -8,11 +9,12 @@ import type { BotWorkRow,ProjectCloneSnapshot,StorageCompaction,StorageMeasureme
 import type { ConnectionState } from "../transport.ts";
 import { type InheritedHistory,type InheritedHistoryCursor,type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
-import type { AccountJoinApprovalRequest,AttachmentUploadRequest,ClientAppearanceSettings,ComputerUsePermissions,FleetSnapshot,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,PhoneInvite,PhoneRow,Project,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
+import type { AccountJoinApprovalRequest,AttachmentUploadRequest,ClientAppearanceSettings,ComputerUsePermissions,FleetSnapshot,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,PhoneInvite,PhoneRow,PoolOwner,Project,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeTerminals } from "../fakeTerminals.ts";
 import { FakeMemory } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
 import { FakeProactiveStore } from "./proactive.ts";
+import type { FakeOnePassword } from "./onePasswordScene.ts";
 import { createDefaultFakeCodexHooksState, type FakeCodexHooksState } from "./codexHooks.ts";
 import { DEFAULT_PROACTIVE_BOT_SETTINGS, isProviderReadyForSelection, resolveCatalogFreshness } from "@goat2/client";
 import { persistenceEnabled, supportsPersistence } from "@goat2/client/persistence";
@@ -27,18 +29,23 @@ import { fakeHostCounters,encodedBytes,inheritedContext,line,item,defaultFakeHos
 
 
 export abstract class FakeHostState {
+  /** Demo preset "external-jobs" (host_status.externalJobs); null: a host without them. */
+  externalJobs: import("../fakeExternalJobs.ts").FakeExternalJobs | null = null;
   protected reviewedDeployments = new Set<number>();
   protected demoIssueCreationTimes = new Map<number, string>();
   // Cursor tokens are opaque in the fake; a stable token is assigned to each complete lineage.
   protected lineageTokens = new Map<string, string>();
   protected deleteReceipts = new Map<string, { receipt: ThreadDeleteReceipt; snapshot: FakeThread }>();
   protected deleteReceiptCounter = 0;
+  /** What delete_finished_threads finds in the threads' folders, and which deletes fail. */
+  readonly cleanupScene: FakeCleanupScene = { folders: {}, failures: {} };
   protected readonly forgeScopes = new Map<string, string>();
   protected restoredWorktrees = new Set<string>();
   protected worktreeInventory: WorktreeInventory | null = null;
   protected appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
   protected clientSettings: import("../../onboarding/welcomeSettings.ts").WelcomeSettings = {};
   protected appearanceSyncSupported = true;
+  protected themeStudioSupported = true;
   /** Tests: update_appearance refused (all, or those whose theme CSS contains cssIncludes), as the host refuses CSS. */
   protected appearanceUpdateRefusal: { readonly message: string; readonly cssIncludes?: string } | null = null;
   /** Tests: update_appearance answered only once this settles (a slow host). */
@@ -161,6 +168,8 @@ export abstract class FakeHostState {
   /** create_phone_invite calls the host took (tests read them). */
   phoneInviteCalls = 0;
   protected phoneSubs = new Set<string>();
+  protected machineCheck: { readonly runId: string; readonly phoneName: string; readonly code: string; readonly expiresAt: number } | null = null;
+  protected onePassword: FakeOnePassword | null = null;
   protected phoneList: PhoneRow[] = [];
   protected phoneInvite: PhoneInvite | null = null;
   protected phonePairings = new Map<string, { inviteId: string; name: string; platform: string; code: string; expiresAt: string }>();
@@ -224,6 +233,7 @@ export abstract class FakeHostState {
   protected codeJoinScene: { code: string; nodeId: string; outcome: CodeJoinOutcome; waiting: CodeJoinRequest[] } | null = null;
   readonly codeJoinCalls: Array<Record<string, unknown>> = [];
   protected accountJoinApprovals: AccountJoinApprovalRequest[] = [];
+  protected poolOwner: PoolOwner | null = null;
   readonly accountJoinCalls: Array<Record<string, unknown>> = [];
   protected machineInviteScene: { invite?: MachineInvite; createError?: string; joinError?: string; joinedMachines?: number } | null = null;
   readonly machineInviteCalls: Array<Record<string, unknown>> = [];
@@ -363,6 +373,27 @@ export abstract class FakeHostState {
     if (!("value" in outcome)) return { type: "command_result", ok: false, error: outcome.error };
     machineOptions[machine.nodeId] = { ...options, projects };
     return this.ok(outcome.value);
+  }
+
+  /** delete_thread's recovery receipt and removal. */
+  protected softDelete(t: FakeThread, now: string): ThreadDeleteReceipt {
+    const deletedMs = Date.parse(now);
+    const receiptId = `del-fake-${++this.deleteReceiptCounter}`;
+    const receipt: ThreadDeleteReceipt = {
+      receiptId,
+      threadId: t.card.id,
+      ...(t.card.title ? { title: t.card.title } : {}),
+      ...(t.card.projectId ? { projectId: t.card.projectId } : {}),
+      ...(t.card.workspace?.branch ? { branch: t.card.workspace.branch } : {}),
+      deletedAt: now,
+      expiresAt: new Date((Number.isFinite(deletedMs) ? deletedMs : Date.now()) + 7 * 24 * 60 * 60 * 1000).toISOString(),
+    };
+    this.deleteReceipts.set(receiptId, {
+      receipt,
+      snapshot: { card: { ...t.card }, lines: [...t.lines], ...(t.assets ? { assets: { ...t.assets } } : {}) },
+    });
+    this.removeThread(t.card.id);
+    return receipt;
   }
 
   /** delete_thread's removal: pending starts and timers of the thread go with it, card subscribers get card_removed. */

@@ -5,6 +5,7 @@ import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.InboxItemKind
+import si.goat.mobile.core.rpc.MobileWireFfi
 import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -21,7 +22,7 @@ internal object DecisionHistoryParser {
             ?: root.optJSONObject("value")
             ?: root
         val itemsArr = payload.optJSONArray("items") ?: root.optJSONArray("items") ?: JSONArray()
-        val items = InboxFleetFanInDedup.deduplicateDecisionRecords(
+        val items = deduplicateDecisionRecords(
             buildList(itemsArr.length()) {
                 for (i in 0 until itemsArr.length()) {
                     val obj = itemsArr.optJSONObject(i) ?: continue
@@ -42,6 +43,30 @@ internal object DecisionHistoryParser {
         }
         val truncated = payload.optBoolean("truncated", root.optBoolean("truncated", false))
         return DecisionHistoryPage(items = items, truncated = truncated, unavailableHosts = unavailableHosts)
+    }
+
+    /** Deduplicates [DecisionRecord]s across direct + multi-Hub responses, preserving `from.host`. */
+    private fun deduplicateDecisionRecords(records: List<DecisionRecord>): List<DecisionRecord> {
+        if (records.size <= 1) return records
+        val winners = LinkedHashMap<String, Triple<Int, DecisionRecord, Boolean>>(records.size)
+        for ((index, rec) in records.withIndex()) {
+            val envId = rec.environmentId?.trim().orEmpty()
+            val remoteHost = rec.host?.trim()?.takeIf { it.isNotEmpty() && it != envId }
+            val ownerId = remoteHost ?: envId
+            val key = "$ownerId\u0000${rec.id}"
+            val direct = remoteHost == null
+            val existing = winners[key]
+            val replace = when {
+                existing == null -> true
+                direct != existing.third -> direct
+                else -> envId < existing.second.environmentId.orEmpty()
+            }
+            if (replace) {
+                val slot = existing?.first ?: index
+                winners[key] = Triple(slot, rec, direct)
+            }
+        }
+        return winners.values.sortedBy { it.first }.map { it.second }
     }
 
     private fun parseRecord(obj: JSONObject, fallbackEnvironmentId: String): DecisionRecord? {
@@ -148,15 +173,12 @@ internal class LiveReviewDecisionsRepository(private val coreClient: GoatCoreCli
         val ws = client.workspace.value
         val hostLabel = ws.hosts.firstOrNull { it.id == query.environmentId }?.name
         val activeOpen = LinkedHashMap<String, DecisionRecord>()
-        val queueItems = InboxFleetFanInDedup.deduplicateQueueItems(
-            (client as? InboxQueueClient)?.inboxQueue?.value?.items.orEmpty(),
-        )
-        for (q in queueItems) {
+        for (q in (client as? InboxQueueClient)?.inboxQueue?.value?.items.orEmpty()) {
             if (q.environmentId != null && q.environmentId != query.environmentId) continue
             activeOpen[q.id] = DecisionRecord(
                 id = q.id,
                 environmentId = q.environmentId ?: query.environmentId,
-                host = q.fromHost ?: InboxFleetFanInDedup.forwardedRemoteHost(q) ?: q.machineLabel.ifBlank { hostLabel },
+                host = q.machineLabel.ifBlank { hostLabel },
                 title = q.title,
                 context = q.detail,
                 options = q.decisionOptions.map { DecisionOption(it.id, it.label, it.consequence) },
@@ -174,10 +196,10 @@ internal class LiveReviewDecisionsRepository(private val coreClient: GoatCoreCli
                 },
             )
         }
-        for (wsItem in InboxFleetFanInDedup.deduplicateWorkspaceItems(ws.inboxItems)) {
+        for (wsItem in ws.inboxItems) {
             if (wsItem.kind != InboxItemKind.DECISION && wsItem.kind != InboxItemKind.APPROVAL && wsItem.kind != InboxItemKind.QUESTION) continue
             val parsed = HostScopedThreadId.parse(wsItem.threadId)
-            val remote = InboxFleetFanInDedup.decodeRemoteMachineThreadId(parsed.threadId)
+            val remote = MobileWireFfi.parseRemoteThreadId(parsed.threadId)
             val itemEnv = parsed.environmentId.ifBlank { query.environmentId }
             if (itemEnv != query.environmentId) continue
             activeOpen.putIfAbsent(
@@ -185,7 +207,7 @@ internal class LiveReviewDecisionsRepository(private val coreClient: GoatCoreCli
                 DecisionRecord(
                     id = wsItem.id,
                     environmentId = itemEnv,
-                    host = remote?.nodeId ?: wsItem.environmentName.ifBlank { hostLabel },
+                    host = remote?.machineNodeId ?: wsItem.environmentName.ifBlank { hostLabel },
                     title = wsItem.title,
                     context = wsItem.summary.takeIf { it.isNotBlank() },
                     options = emptyList(),

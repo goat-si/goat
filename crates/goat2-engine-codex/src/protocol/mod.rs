@@ -181,6 +181,9 @@ pub mod methods {
     /// CodexAdapterV2.ts:4081,5606,6403).
     pub const THREAD_GOAL_SET: &str = "thread/goal/set";
     pub const THREAD_GOAL_GET: &str = "thread/goal/get";
+    /// Experimental (checked with 0.180.0): `disabled` keeps a thread out of Codex's memories.
+    pub const THREAD_MEMORY_MODE_SET: &str = "thread/memoryMode/set";
+    pub const THREAD_DELETE: &str = "thread/delete";
     pub const THREAD_BACKGROUND_TERMINALS_LIST: &str = "thread/backgroundTerminals/list";
     pub const THREAD_GOAL_CLEAR: &str = "thread/goal/clear";
     pub const ACCOUNT_READ: &str = "account/read";
@@ -205,6 +208,7 @@ pub mod methods {
     pub const REASONING_SUMMARY_DELTA: &str = "item/reasoning/summaryTextDelta";
     pub const REASONING_TEXT_DELTA: &str = "item/reasoning/textDelta";
     pub const COMMAND_OUTPUT_DELTA: &str = "item/commandExecution/outputDelta";
+    pub const MCP_TOOL_CALL_PROGRESS: &str = "item/mcpToolCall/progress";
     pub const FILE_CHANGE_OUTPUT_DELTA: &str = "item/fileChange/outputDelta";
     pub const SERVER_REQUEST_RESOLVED: &str = "serverRequest/resolved";
     pub const TOKEN_USAGE_UPDATED: &str = "thread/tokenUsage/updated";

@@ -1,34 +1,35 @@
 // Media Studio gallery: every library item edge to edge in balanced, aspect-preserving columns. Actions show on hover or
-// focus only; generations in flight lead the grid as skeletons in their requested shape, with elapsed time and Cancel.
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+// focus only; generations in flight lead the grid as skeletons in their requested shape (MediaPendingTile.tsx).
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { observeResize } from "../../uiHelpersEntry.ts";
 import { useStableCallback } from "../../lib/useLatest.ts";
-import { visibleInterval } from "../../lib/visibleInterval.ts";
 import {
   balanceMasonryColumns,
-  formatMediaDuration,
   mediaAspect,
   type MediaLibraryItem,
   type MediaPendingJob,
 } from "@goat2/client";
-import { useWebT } from "../../i18n/index.ts";
+import { toastManager } from "../../components/ui/toast";
+import { useWebT, webT } from "../../i18n/index.ts";
 import {
   AlertSmallIcon,
-  CloseSmallIcon,
-  DownloadIcon,
-  EditPencilIcon,
   GalleryIcon,
   PlayIcon,
-  ReferenceIcon,
   RerollIcon,
   StarIcon,
-  TrashIcon,
 } from "../../media-gen/icons.tsx";
-import { HintButton, MediaRevealFrame } from "../../media-gen/HintButton.tsx";
-import { sanitizeMediaErrorMessage } from "../../media-gen/studio.ts";
+import { MediaButton, MediaRevealFrame } from "../../media-gen/HintButton.tsx";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
-import { downloadMediaItem } from "../../media-gen/api.ts";
-import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
+import {
+  exceedsHostedMediaLimit,
+  formatMediaLengthLabel,
+  isHostedMediaWeb,
+  useMediaItemFile,
+} from "../../media-gen/useMediaFileSrc.ts";
+import { formatBytes } from "../../lib/formatBytes.ts";
+import { EmptyState } from "../../components/ui/empty.tsx";
+import { onDemand } from "./onDemand.ts";
+import { TileActions } from "./deferredMediaStudioParts.tsx";
 
 export interface MediaGalleryActions {
   readonly onOpen: (item: MediaLibraryItem) => void;
@@ -49,12 +50,30 @@ const MIN_COLUMN = 232;
 const MAX_COLUMNS = 6;
 const MAX_STAGGER_INDEX = 8;
 const STAGGER_STEP_MS = 28;
+/** Room kept between the last gallery row and the floating prompt dock. */
+const DOCK_GAP = 12;
+
+
 const SKELETON_COLS = [["4 / 5", "1 / 1"], ["3 / 2", "1 / 1"], ["16 / 9", "2 / 3"]] as const;
 
 // Track already-seen tile IDs and decoded URLs so masonry column reflows (resize, pending job insert,
 // opening Providers panel) never replay entrance stagger or flash settled tiles back to loading.
 const seenTileIds = new Set<string>();
 const decodedMediaSrcs = new Set<string>();
+
+// Running and failed cards load apart from the gallery (MediaPendingTile.tsx): they appear only after Generate.
+const pendingTile = onDemand(() =>
+  import("./MediaPendingTile.tsx").then(
+    (m) => m.MediaPendingTile,
+    (error: unknown) => {
+      toastManager.add({ type: "error", title: webT("app.chunkLoadFailed") });
+      throw error;
+    },
+  ));
+/** Starts loading the running and failed cards (prompt focus, a listed job); a failed chunk load says so once. */
+export function preloadMediaPendingTile(): void {
+  pendingTile.load().catch(() => undefined);
+}
 
 function rememberBounded(set: Set<string>, value: string): void {
   if (set.size > 2000) set.clear();
@@ -83,18 +102,37 @@ export function MediaGallery({
   readonly newestId: string | null;
   readonly onReachEnd: () => void;
 }) {
+  const t = useWebT();
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
+  const [dock, setDock] = useState<{ readonly clearance: number; readonly extra: number }>({ clearance: 0, extra: 0 });
   const sentinel = useRef<HTMLDivElement | null>(null);
   const reachEnd = useStableCallback(onReachEnd);
 
-  // ratchet-allow react-effect-hooks -- the column count follows the canvas width (shared resize observer).
+  // ratchet-allow react-effect-hooks -- the column count follows the canvas width, and the bottom room follows the floating prompt dock's height (shared resize observer).
   useEffect(() => {
     if (!root) return;
-    return observeResize(root, (entries) => {
+    const stopWidth = observeResize(root, (entries) => {
       const next = Math.round(entries.at(-1)?.contentRect.width ?? 0);
       setWidth((prev) => (prev === next ? prev : next));
     });
+    // The dock (lane U's prompt bar) floats over the canvas bottom. Keep the last row reachable above it: the room it
+    // needs is its height, its bottom offset and a gap; the canvas already reserves part of that as padding.
+    const dockNode = root.closest(".ms-stage")?.querySelector(".ms-dock") ?? null;
+    const canvas = root.closest(".ms-canvas");
+    const stopDock = dockNode
+      ? observeResize(dockNode, () => {
+          const bottom = Number.parseFloat(getComputedStyle(dockNode).bottom) || 0;
+          const clearance = Math.ceil(dockNode.getBoundingClientRect().height + bottom + DOCK_GAP);
+          const reserved = canvas ? Number.parseFloat(getComputedStyle(canvas).paddingBottom) || 0 : 0;
+          const extra = Math.max(0, clearance - reserved);
+          setDock((prev) => (prev.clearance === clearance && prev.extra === extra ? prev : { clearance, extra }));
+        })
+      : null;
+    return () => {
+      stopWidth();
+      stopDock?.();
+    };
   }, [root]);
 
   // ratchet-allow react-effect-hooks -- loads the next page when the end of the grid scrolls into view.
@@ -114,15 +152,39 @@ export function MediaGallery({
     ...items.map((item, idx) => ({ kind: "item" as const, item, order: pending.length + idx })),
   ];
   const laid = balanceMasonryColumns(cells, columns, cellAspect);
+  const running = pending.filter((job) => job.status === "running").length;
+  const { value: PendingTile, failed: pendingTileFailed } = useSyncExternalStore(pendingTile.subscribe, pendingTile.read, pendingTile.read);
+  // Like lazy(): a listed job starts loading its card (usually already here, preloaded on prompt focus).
+  // Not after a failure, which draws this again and would fetch without end: pointing at the stage tries again.
+  if (pending.length > 0 && PendingTile === null && !pendingTileFailed) preloadMediaPendingTile();
+  const rootStyle = {
+    paddingBottom: dock.extra > 0 ? dock.extra : undefined,
+    "--ms-dock-clearance": dock.clearance > 0 ? `${dock.clearance}px` : undefined,
+  } as CSSProperties;
 
   return (
-    <div ref={setRoot} data-media-gallery="" data-media-columns={columns}>
+    <div ref={setRoot} data-media-gallery="" data-media-columns={columns} data-media-dock-clearance={dock.clearance} style={rootStyle}>
+      {running >= 2 ? (
+        <p className="ms-running-count" role="status" data-media-running-count={running}>
+          {t("mediaGen.pending.count", { count: running })}
+        </p>
+      ) : null}
       <div className="ms-masonry">
         {laid.map((column, i) => (
           <div className="ms-col" key={i}>
             {column.map((cell) =>
               cell.kind === "job" ? (
-                <PendingTile key={cell.job.id} job={cell.job} actions={actions} />
+                PendingTile ? (
+                  <PendingTile
+                    key={cell.job.id}
+                    job={cell.job}
+                    actions={actions}
+                    firstSeen={!seenTileIds.has(cell.job.id)}
+                    onSeen={() => rememberBounded(seenTileIds, cell.job.id)}
+                  />
+                ) : (
+                  <PendingPlaceholder key={cell.job.id} job={cell.job} />
+                )
               ) : (
                 <MediaTile
                   key={cell.item.id}
@@ -156,17 +218,30 @@ function MediaTile({
   readonly isNew: boolean;
 }) {
   const t = useWebT();
-  const [confirm, setConfirm] = useState(false);
   const [shouldEnter] = useState(() => !seenTileIds.has(item.id));
   const isVideo = item.kind === "video";
-  const rawUrl = isVideo ? item.url : (item.thumbUrl ?? item.url);
-  const src = useMediaFileSrc(rawUrl);
+  // A grid tile never reads a video file: videos show a still card and load only when the person opens them.
+  const file = useMediaItemFile(isVideo ? null : item, "thumb", { when: "near" });
+  const src = file.state.kind === "ready" ? file.state.src : null;
   const [loadedSrc, setLoadedSrc] = useState<string | null>(() => (src && decodedMediaSrcs.has(src) ? src : null));
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const ready = !rawUrl || (src !== null && (loadedSrc === src || failedSrc === src || decodedMediaSrcs.has(src)));
+  const ready = isVideo || (src !== null && (loadedSrc === src || failedSrc === src || decodedMediaSrcs.has(src)));
+  const failed = !isVideo && (file.state.kind === "failed" || (src !== null && failedSrc === src));
+  const offline = !isVideo && file.state.kind === "offline";
   const aspect = mediaAspect(item.aspectRatio, item.width, item.height);
-  const duration = formatMediaDuration(item.durationMs);
+  const duration = formatMediaLengthLabel(item.durationMs, t);
+  const hostedTooLarge = isVideo && isHostedMediaWeb() && exceedsHostedMediaLimit(item);
   const open = () => (picking ? actions.onReference(item) : actions.onOpen(item));
+  const tileRef = useStableCallback((node: HTMLDivElement | null) => {
+    if (node) {
+      rememberBounded(seenTileIds, item.id);
+      // A result that just arrived scrolls into view above the prompt dock (scroll-margin-bottom), if it is not there.
+      if (isNew && shouldEnter && typeof node.scrollIntoView === "function") {
+        requestAnimationFrame(() => node.scrollIntoView({ block: "nearest" }));
+      }
+    }
+    return file.attach(node);
+  });
 
   function markReady(resolvedSrc: string): void {
     rememberBounded(decodedMediaSrcs, resolvedSrc);
@@ -177,7 +252,6 @@ function MediaTile({
     if (failedSrc !== resolvedSrc) setFailedSrc(resolvedSrc);
   }
 
-  const saveLabel = item.saved ? t("mediaGen.action.unsave") : t("mediaGen.action.save");
   const tileStyle = {
     aspectRatio: String(aspect),
     "--ms-stagger-delay": `${Math.min(order, MAX_STAGGER_INDEX) * STAGGER_STEP_MS}ms`,
@@ -185,15 +259,15 @@ function MediaTile({
 
   return (
     <div
-      ref={(node) => {
-        if (node) rememberBounded(seenTileIds, item.id);
-      }}
+      ref={tileRef}
       className="ms-tile"
       role="button"
       tabIndex={0}
       aria-label={item.prompt || (isVideo ? t("mediaGen.kind.video") : t("mediaGen.kind.image"))}
       data-media-tile={item.id}
       data-media-kind={item.kind}
+      data-media-file={isVideo ? "still" : file.state.kind}
+      data-transparent={item.transparentBackground === true ? "" : undefined}
       data-ms-enter={shouldEnter ? "" : undefined}
       data-picking={picking ? "" : undefined}
       data-new={isNew ? "" : undefined}
@@ -207,45 +281,62 @@ function MediaTile({
         }
       }}
     >
-      <MediaRevealFrame
-        phase={ready ? "ready" : "loading"}
-        className="ms-reveal-fill"
-        style={{ aspectRatio: String(aspect) }}
-      >
-        {src === null ? null : isVideo ? (
-          <video
-            ref={(node) => {
-              if (node && node.readyState >= 1) markReady(src);
-            }}
-            className="ms-tile-media"
-            src={`${src}#t=0.1`}
-            muted
-            playsInline
-            preload="metadata"
-            onLoadedMetadata={() => markReady(src)}
-            onLoadedData={() => markReady(src)}
-            onError={() => markError(src)}
-          />
-        ) : (
-          <img
-            ref={(node) => {
-              if (node && node.complete && node.naturalWidth > 0) markReady(src);
-            }}
-            className="ms-tile-media"
-            src={src}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            draggable={false}
-            onLoad={() => markReady(src)}
-            onError={() => markError(src)}
-          />
-        )}
-      </MediaRevealFrame>
       {isVideo ? (
-        <span className="ms-tile-badge" data-corner="bottom">
-          <PlayIcon className="size-2.5" />
+        <div className="ms-tile-still" data-media-still="" aria-hidden="true">
+          <span className="ms-still-play">
+            <PlayIcon className="size-4" />
+          </span>
+        </div>
+      ) : (
+        <MediaRevealFrame
+          phase={ready && !failed && !offline ? "ready" : "loading"}
+          className="ms-reveal-fill"
+          style={{ aspectRatio: String(aspect) }}
+        >
+          {src === null || failed ? null : (
+            <img
+              ref={(node) => {
+                if (node && node.complete && node.naturalWidth > 0) markReady(src);
+              }}
+              className="ms-tile-media"
+              src={src}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+              onLoad={() => markReady(src)}
+              onError={() => markError(src)}
+            />
+          )}
+        </MediaRevealFrame>
+      )}
+      {failed || offline ? (
+        <div className="ms-tile-state" data-media-tile-state={failed ? "failed" : "offline"} role="status">
+          <span className="ms-tile-state-text">
+            <AlertSmallIcon className="size-3.5" />
+            {failed ? t("mediaGen.tile.failed") : t("mediaGen.tile.offline")}
+          </span>
+          {failed ? (
+            <button
+              type="button"
+              className="ms-chip-btn"
+              data-media-action="retry-preview"
+              onClick={(e) => {
+                e.stopPropagation();
+                setFailedSrc(null);
+                file.retry();
+              }}
+            >
+              <RerollIcon className="size-3.5" />
+              <span className="ms-chip-label">{t("mediaGen.action.retry")}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {isVideo ? (
+        <span className="ms-tile-badge" data-corner="bottom" data-media-video-badge="">
           {duration}
+          {hostedTooLarge ? <span className="ms-tile-badge-size">{formatBytes(item.sizeBytes)}</span> : null}
         </span>
       ) : null}
       {item.saved ? (
@@ -253,127 +344,26 @@ function MediaTile({
           <StarIcon className="size-3" filled />
         </span>
       ) : null}
-      {picking ? null : (
-        <div className="ms-tile-veil">
-          <div className="ms-tile-actions" data-corner="top" onClick={(e) => e.stopPropagation()}>
-            <HintButton
-              type="button"
-              className="ms-chip-btn"
-              aria-pressed={item.saved}
-              aria-label={saveLabel}
-              hint={saveLabel}
-              data-media-action="save"
-              onClick={() => actions.onToggleSaved(item)}
-            >
-              <StarIcon className="size-3.5" filled={item.saved} />
-            </HintButton>
-            <HintButton
-              type="button"
-              className="ms-chip-btn"
-              aria-label={t("mediaGen.action.download")}
-              hint={t("mediaGen.action.download")}
-              data-media-action="download"
-              onClick={() => void downloadMediaItem(item).catch(() => undefined)}
-            >
-              <DownloadIcon className="size-3.5" />
-            </HintButton>
-          </div>
-          <div className="ms-tile-actions" data-corner="bottom" onClick={(e) => e.stopPropagation()}>
-            {isVideo ? null : (
-              <>
-                <HintButton type="button" className="ms-chip-btn" aria-label={t("mediaGen.action.reference")} hint={t("mediaGen.action.reference")} data-media-action="reference" onClick={() => actions.onReference(item)}>
-                  <ReferenceIcon className="size-3.5" />
-                </HintButton>
-                <HintButton type="button" className="ms-chip-btn" aria-label={t("mediaGen.action.edit")} hint={t("mediaGen.action.edit")} data-media-action="edit" onClick={() => actions.onEdit(item)}>
-                  <EditPencilIcon className="size-3.5" />
-                </HintButton>
-              </>
-            )}
-            {confirm ? (
-              <button type="button" className="ms-chip-btn" data-media-action="delete-confirm" onClick={() => actions.onDelete(item)} onBlur={() => setConfirm(false)} autoFocus>
-                <TrashIcon className="size-3.5" />
-                <span className="ms-chip-label">{t("mediaGen.action.deleteConfirm")}</span>
-              </button>
-            ) : (
-              <HintButton type="button" className="ms-chip-btn" aria-label={t("mediaGen.action.delete")} hint={t("mediaGen.action.delete")} data-media-action="delete" onClick={() => setConfirm(true)}>
-                <TrashIcon className="size-3.5" />
-              </HintButton>
-            )}
-          </div>
-        </div>
-      )}
+      {picking ? null : <TileActions item={item} actions={actions} hostedTooLarge={hostedTooLarge} />}
     </div>
   );
 }
 
-function useElapsedSeconds(startedAtMs: number, running: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  // ratchet-allow react-effect-hooks -- a running generation's elapsed-time label ticks once a second.
-  useEffect(() => {
-    if (!running) return;
-    // Ticks only while the page shows, and catches up at once when it shows again.
-    return visibleInterval(() => setNow(Date.now()), 1000);
-  }, [running]);
-  return Math.max(0, Math.floor((now - startedAtMs) / 1000));
-}
-
-function PendingTile({ job, actions }: { readonly job: MediaPendingJob; readonly actions: MediaGalleryActions }) {
+/** A job's card while MediaPendingTile.tsx loads: the same box and loading surface, no text yet. */
+function PendingPlaceholder({ job }: { readonly job: MediaPendingJob }) {
   const t = useWebT();
-  const [shouldEnter] = useState(() => !seenTileIds.has(job.id));
-  const running = job.status === "running";
-  const seconds = useElapsedSeconds(job.startedAtMs, running);
-  const elapsed = seconds >= 60 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : `${seconds}s`;
   const aspect = String(mediaAspect(job.aspectRatio));
-  const failedDetail = running ? "" : sanitizeMediaErrorMessage(job.error, t("mediaGen.card.failed"), t);
-
   return (
     <div
-      ref={(node) => {
-        if (node) rememberBounded(seenTileIds, job.id);
-      }}
       className="ms-tile-pending"
       data-media-pending={job.id}
-      data-ms-enter={shouldEnter ? "" : undefined}
-      data-failed={running ? undefined : ""}
+      data-media-pending-placeholder=""
       role="status"
-      aria-label={running ? t("mediaGen.pending.running") : t("mediaGen.pending.failed")}
+      aria-label={job.status === "running" ? t("mediaGen.pending.running") : t("mediaGen.pending.failed")}
       style={{ aspectRatio: aspect }}
     >
-      {running ? (
-        <div className="ms-pending-bg" aria-hidden="true">
-          <MediaRevealFrame phase="loading" className="ms-reveal-fill" style={{ aspectRatio: aspect }} />
-        </div>
-      ) : null}
-      <div className="ms-tile-actions" data-corner="top">
-        {running ? (
-          <HintButton type="button" className="ms-chip-btn" data-media-action="cancel" aria-label={t("mediaGen.pending.cancel")} hint={t("mediaGen.pending.cancel")} onClick={() => actions.onCancel(job.id)}>
-            <CloseSmallIcon className="size-3.5" />
-          </HintButton>
-        ) : (
-          <>
-            <button type="button" className="ms-chip-btn" data-media-action="retry" onClick={() => actions.onRetry(job.id)}>
-              <RerollIcon className="size-3.5" />
-              <span className="ms-chip-label">{t("mediaGen.action.retry")}</span>
-            </button>
-            <HintButton type="button" className="ms-chip-btn" data-media-action="dismiss" aria-label={t("mediaGen.pending.dismiss")} hint={t("mediaGen.pending.dismiss")} onClick={() => actions.onDismiss(job.id)}>
-              <CloseSmallIcon className="size-3.5" />
-            </HintButton>
-          </>
-        )}
-      </div>
-      <div className="ms-pending-meta">
-        {running ? (
-          <div className="ms-pending-head">
-            <span className="ms-pending-status">{t("mediaGen.pending.running")}</span>
-            <span className="ms-pending-time" data-media-elapsed="">{elapsed}</span>
-          </div>
-        ) : (
-          <span className="ms-notice" style={{ color: "var(--fg-primary)" }}>
-            <AlertSmallIcon className="size-3.5" />
-            {t("mediaGen.pending.failed")}
-          </span>
-        )}
-        {running ? <span className="ms-pending-prompt">{job.prompt}</span> : <span className="ms-failed-text">{failedDetail}</span>}
+      <div className="ms-pending-bg" aria-hidden="true">
+        <MediaRevealFrame phase="loading" className="ms-reveal-fill" style={{ aspectRatio: aspect }} />
       </div>
     </div>
   );
@@ -410,28 +400,28 @@ export function MediaGalleryEmpty({
   const starters = [t("mediaGen.empty.starter1"), t("mediaGen.empty.starter2"), t("mediaGen.empty.starter3")];
   return (
     <div className="ms-empty" data-media-empty="" data-goat-view-enter="">
-      <span className="ms-empty-mark">
-        <GalleryIcon className="size-6" />
-      </span>
-      <p className="ms-empty-title">{filtered ? t("mediaGen.empty.filtered") : t("mediaGen.empty.title")}</p>
-      <p className="ms-empty-sub">
-        {filtered ? t("mediaGen.empty.filteredSubtitle") : t("mediaGen.empty.subtitle")}
-      </p>
-      {filtered ? (
-        onShowAll ? (
-          <button type="button" className="ms-pill" data-media-show-all="" onClick={onShowAll}>
-            {t("mediaGen.empty.showAll")}
-          </button>
-        ) : null
-      ) : (
-        <div className="ms-starters">
-          {starters.map((prompt) => (
-            <button key={prompt} type="button" className="ms-pill" data-media-starter="" onClick={() => onStarter(prompt)}>
-              {prompt}
-            </button>
-          ))}
-        </div>
-      )}
+      <EmptyState
+        icon={<GalleryIcon className="size-6" />}
+        title={filtered ? t("mediaGen.empty.filtered") : t("mediaGen.empty.title")}
+        description={filtered ? t("mediaGen.empty.filteredSubtitle") : t("mediaGen.empty.subtitle")}
+        wide
+      >
+        {filtered ? (
+          onShowAll ? (
+            <MediaButton data-media-show-all="" onClick={onShowAll}>
+              {t("mediaGen.empty.showAll")}
+            </MediaButton>
+          ) : null
+        ) : (
+          <div className="ms-starters">
+            {starters.map((prompt) => (
+              <MediaButton key={prompt} data-media-starter="" onClick={() => onStarter(prompt)}>
+                {prompt}
+              </MediaButton>
+            ))}
+          </div>
+        )}
+      </EmptyState>
     </div>
   );
 }

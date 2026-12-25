@@ -1,6 +1,7 @@
 //! thread.send: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
+use crate::core::scope_ceiling;
 
 /// `messagePreview` of a `thread.send` result. The host's whole redaction (registered values too) reads
 /// the full text before the cut: a cut value no longer matches.
@@ -132,6 +133,9 @@ impl McpSurface {
                         "A restricted context cannot verify a remote recipient's capability ceiling.",
                     );
                 }
+                if let Err(refused) = scope_ceiling::refuse_other_machine(self, caller) {
+                    return refused.into();
+                }
             }
             // Attachments (lane AT): the files are this machine's, admitted against this thread's
             // boundary; the peer gets their bytes on the stream that carries the message.
@@ -167,6 +171,9 @@ impl McpSurface {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        // The message and its files can hold private connector content. Marked before any delivery,
+        // also the later one of a message a person must approve first.
+        self.carry_private_output(&caller.thread_id, &child.id);
         let outside_client = outside_client_for_caller(caller);
         let verified_reply_to = if let Some(ref peer_id) = args.reply_to {
             let Some(ref client) = outside_client else {
@@ -241,8 +248,8 @@ impl McpSurface {
                 &args.text,
                 sender_caps,
                 recipient_caps,
-                sender_bot.as_ref().and_then(|b| b.tools.as_ref()),
-                recipient_bot.as_ref().and_then(|b| b.tools.as_ref()),
+                sender_bot.as_ref(),
+                recipient_bot.as_ref(),
                 self.supplied_card_in_plan_mode(&sender),
                 interactive,
             );
@@ -764,7 +771,9 @@ impl McpSurface {
             Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => return refusal,
         };
         match admit {
-            Ok(InputAck { input_id, run_id }) => {
+            Ok(InputAck {
+                input_id, run_id, ..
+            }) => {
                 let mut value = json!({
                     "threadId": child.id,
                     "inputId": input_id,

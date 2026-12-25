@@ -331,11 +331,11 @@ extension LiveGoatCoreClient {
             return envID
         }()
 
-        var choices: [SettingsHostExecutionChoice] = [SettingsHostExecutionChoice(id: SettingsMachineCopy.lastUsedID, label: "Last used")]
+        var choices: [SettingsHostExecutionChoice] = [SettingsHostExecutionChoice(id: SettingsMachineCopy.lastUsedID, label: SettingsMachineCopy.lastUsed)]
         if snap.fleetHomeNodeID != nil || !snap.fleetPeers.isEmpty {
-            choices.append(SettingsHostExecutionChoice(id: "hub", label: "Hub"))
+            choices.append(SettingsHostExecutionChoice(id: "hub", label: SettingsMachineCopy.hubBadge))
         }
-        choices.append(SettingsHostExecutionChoice(id: localChoiceID, label: "\(localName) (This computer)"))
+        choices.append(SettingsHostExecutionChoice(id: localChoiceID, label: localName))
 
         var localAliases: Set<String> = [localChoiceID, envID]
         if let catalogNode, !catalogNode.isEmpty { localAliases.insert(catalogNode) }
@@ -476,10 +476,10 @@ extension LiveGoatCoreClient {
 
     func enrichSettingsMachineRecords(_ records: [SettingsMachineRecord]) async -> [SettingsMachineRecord] {
         let orderedScopes: [(String, String)] = [
-            ("orchestration:read", "Read threads & status"), ("orchestration:operate", "Run & approve agents"),
-            ("settings:write", "Change phone-safe settings"), ("filesystem:read", "Browse files"),
-            ("filesystem:write", "Edit files"), ("terminal:read", "View terminals"),
-            ("terminal:operate", "Control terminals"), ("diagnostics:read", "Read usage & diagnostics"),
+            ("orchestration:read", GoatL10n.sourceText("Read threads & status")), ("orchestration:operate", GoatL10n.sourceText("Run & approve agents")),
+            ("settings:write", GoatL10n.sourceText("Change phone-safe settings")), ("filesystem:read", GoatL10n.sourceText("Browse files")),
+            ("filesystem:write", GoatL10n.sourceText("Edit files")), ("terminal:read", GoatL10n.sourceText("View terminals")),
+            ("terminal:operate", GoatL10n.sourceText("Control terminals")), ("diagnostics:read", GoatL10n.sourceText("Read usage & diagnostics")),
         ]
         var out: [SettingsMachineRecord] = []
         out.reserveCapacity(records.count)
@@ -490,24 +490,24 @@ extension LiveGoatCoreClient {
                 let directEntries = persisted.direct.map { addr -> SettingsDirectAddressEntry in
                     let lower = addr.lowercased()
                     let kind = lower.contains(".ts.net") ? "MagicDNS" : (lower.hasPrefix("100.") ? "Tailnet" : "LAN")
-                    return SettingsDirectAddressEntry(address: addr, subtitle: "\(kind) · Saved route", isUserAdded: false)
+                    return SettingsDirectAddressEntry(address: addr, subtitle: GoatL10n.sourceText("\(kind) · Saved route"), isUserAdded: false)
                 }
                 let routeKind = ConnectionRouteKind(rawValue: persisted.routeKindRaw) ?? record.routeKind ?? .penRelay
                 let (pathLabel, symbol, title, detail): (String, String, String, String) = switch routeKind {
                 case .directLAN:
-                    ("Direct LAN", "wifi", record.isOnline ? "Direct LAN connected" : "Direct LAN offline",
-                     persisted.hostAddress.isEmpty ? "Connected directly over your local network." : persisted.hostAddress)
+                    (GoatL10n.sourceText("Direct LAN"), "wifi", record.isOnline ? GoatL10n.sourceText("Direct LAN connected") : GoatL10n.sourceText("Direct LAN offline"),
+                     persisted.hostAddress.isEmpty ? GoatL10n.sourceText("Connected directly over your local network.") : persisted.hostAddress)
                 case .tailscaleDirect:
-                    ("Tailnet direct", "point.3.connected.trianglepath.dotted", record.isOnline ? "Tailnet direct connected" : "Tailnet direct offline",
-                     persisted.hostAddress.isEmpty ? "Connected directly over Tailscale." : persisted.hostAddress)
+                    (GoatL10n.sourceText("Tailnet direct"), "point.3.connected.trianglepath.dotted", record.isOnline ? GoatL10n.sourceText("Tailnet direct connected") : GoatL10n.sourceText("Tailnet direct offline"),
+                     persisted.hostAddress.isEmpty ? GoatL10n.sourceText("Connected directly over Tailscale.") : persisted.hostAddress)
                 case .penRelay:
-                    ("Pen relay", "cloud", record.isOnline ? "Connected via Pen relay" : "Pen relay offline",
-                     directEntries.isEmpty ? "Encrypted relay connection. Add a LAN or Tailnet address for direct transport." : "Relay fallback active while direct addresses are configured.")
+                    (GoatL10n.sourceText("Pen relay"), "cloud", record.isOnline ? GoatL10n.sourceText("Connected via Pen relay") : GoatL10n.sourceText("Pen relay offline"),
+                     directEntries.isEmpty ? GoatL10n.sourceText("Encrypted relay connection. Add a LAN or Tailnet address for direct transport.") : GoatL10n.sourceText("Relay fallback active while direct addresses are configured."))
                 }
                 let lan = frames.threadList.hostStatus(for: record.id).lanConnections
                 record.directConnection = SettingsDirectConnectionInfo(
                     symbol: symbol, title: title, detail: detail,
-                    zeroDirectExplanation: directEntries.isEmpty ? "No direct LAN or Tailnet addresses saved yet." : nil,
+                    zeroDirectExplanation: directEntries.isEmpty ? GoatL10n.sourceText("No direct LAN or Tailnet addresses saved yet.") : nil,
                     activePathLabel: pathLabel,
                     relaysSummary: persisted.relays.isEmpty ? nil : persisted.relays.joined(separator: ", "),
                     canTryDirect: true,
@@ -539,35 +539,7 @@ extension LiveGoatCoreClient {
         _ = try? RustSettingsSuiteStore.shared.hydrateSectionJSON(environmentID: environmentID, section: .computerUse, payloadJSON: raw)
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let perms = (root["computerUsePermissions"] as? [String: Any]) ?? root
-        let enabled = (perms["enabled"] as? Bool) ?? (perms["computerUseEnabled"] as? Bool) ?? true
-        let state = (perms["state"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let screenRecording = (perms["screenRecording"] as? String) ?? (perms["screenRecordingGranted"] as? Bool).map { $0 ? "granted" : "denied" }
-        let accessibility = (perms["accessibility"] as? String) ?? (perms["accessibilityGranted"] as? Bool).map { $0 ? "granted" : "denied" }
-        let driverState = (perms["driverState"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var steps: [String] = []
-        if let next = (perms["nextStep"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !next.isEmpty { steps.append(next) }
-        if let screenRecording, screenRecording.lowercased() != "granted" { steps.append("Screen Recording: \(screenRecording)") }
-        if let accessibility, accessibility.lowercased() != "granted" { steps.append("Accessibility: \(accessibility)") }
-        if driverState == "not_installed" { steps.append("Install the Computer Use driver on GOAT desktop.") }
-        else if driverState == "missing" { steps.append("Computer Use driver is unavailable on this computer.") }
-        let summary: String = if !enabled {
-            "Computer Use is turned off on this computer."
-        } else if state != nil && state != "ready" {
-            switch state {
-            case "driver_unavailable": "Computer Use driver is unavailable on this computer."
-            case "helper_unreachable": "Computer Use helper is unreachable on this computer."
-            case "identity_unverified": "Computer Use helper signing identity could not be verified."
-            case "permission_missing": "Computer Use needs permissions on this computer."
-            default: "Computer Use is not ready on this computer."
-            }
-        } else if driverState == "missing" || driverState == "not_installed" {
-            "Computer Use driver is not ready on this computer."
-        } else if steps.isEmpty {
-            "Computer Use is ready on this computer."
-        } else {
-            "Computer Use needs permissions on this computer."
-        }
-        return SettingsComputerUseReadinessInfo(summary: summary, steps: steps)
+        return SettingsComputerUseReadinessInfo(permissions: perms)
     }
 
     private func requireConnectedSettingsHost(_ environmentID: String) throws -> (String, String) {

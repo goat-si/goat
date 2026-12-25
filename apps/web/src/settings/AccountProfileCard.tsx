@@ -72,33 +72,29 @@ const ICON_CIRCLE_40: CSSProperties = {
 const ALERT_BOX_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface-subtle)",
   border: "1px solid var(--goat2-danger-border)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   padding: "8px 12px",
   ...text(12, "var(--signal-danger, var(--goat2-danger))"),
 };
 const NOTICE_BOX_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface-subtle)",
   border: "1px solid var(--goat2-border-strong)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   padding: "10px 12px",
   display: "flex",
   flexDirection: "column",
   gap: 6,
 };
-const ENTITLEMENT_CHIP_STYLE: CSSProperties = {
+const ENTITLEMENT_STYLE: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
   gap: 5,
-  backgroundColor: "var(--goat2-surface-subtle)",
-  border: "1px solid var(--goat2-border)",
-  borderRadius: 999,
-  padding: "2px 9px",
-  ...text(12, INK, 500),
+  ...text(12, MUTED),
 };
 const ICON_BUTTON: CSSProperties = {
   backgroundColor: "transparent",
   border: "1px solid var(--goat2-border)",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "3px 7px",
   display: "inline-flex",
@@ -386,7 +382,7 @@ export function AccountProfileCard({
                 onClick={() => onSignOut(effectiveSession.profile.displayName)}
                 style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
               >
-                {signingOut ? webT("settings.account.signingOutAction") : webT("settings.account.signOutAction")}
+                {signingOut ? webT("settings.account.signingOutAction") : webT("common.accountSignOutAction")}
               </button>
             ) : null}
           </div>
@@ -414,7 +410,7 @@ export function AccountProfileCard({
                   style={ICON_BUTTON}
                 >
                   {copiedId ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                  <span>{webT(copiedId ? "settings.account.copiedAction" : "settings.account.copyIdShort")}</span>
+                  <span>{webT(copiedId ? "common.accountCopiedAction" : "common.accountCopyIdShort")}</span>
                 </button>
               </div>
             </SettingRow>
@@ -434,14 +430,14 @@ export function AccountProfileCard({
             ) : null}
             {effectiveSession.profile.plan ? (
               <SettingRow label={webT("settings.account.planLabel")}>
-                <StatusPill label={effectiveSession.profile.plan.name} tone="info" />
+                <StatusPill data-account-plan="" label={effectiveSession.profile.plan.name} />
               </SettingRow>
             ) : null}
             {effectiveSession.profile.plan?.entitlements && effectiveSession.profile.plan.entitlements.length > 0 ? (
               <SettingRow label={webT("settings.account.entitlementsLabel")}>
-                <div data-account-entitlements="" style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <div data-account-entitlements="" style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                   {effectiveSession.profile.plan.entitlements.map((entitlement) => (
-                    <span key={entitlement} style={ENTITLEMENT_CHIP_STYLE}>
+                    <span key={entitlement} style={ENTITLEMENT_STYLE}>
                       <ShieldCheckIcon size={12} style={{ color: MUTED, flexShrink: 0 }} />
                       <span>{entitlement}</span>
                     </span>

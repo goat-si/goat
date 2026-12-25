@@ -18,7 +18,7 @@ use super::*;
 /// Under the data dir, readable by this user only: instance ids, reasons and times.
 const HEALTH_FILE: &str = "account-health.json";
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     goat2_engine_api::now_ms()
 }
 
@@ -328,10 +328,10 @@ impl Providers {
     /// The accounts of selector's provider that a session may use: on, allowed on this host, installed and not
     /// failing. One not checked yet counts as open. One that a limit closes is listed also when its check failed,
     /// so the search still ends at it ([choose]).
-    fn account_candidates(
+    pub(super) fn account_candidates(
         &self,
         settings: &HostSettings,
-        selector: &AccountSelector,
+        among: &dyn Fn(&ProviderInstance) -> bool,
         model: Option<&str>,
     ) -> Vec<AccountCandidate> {
         let state = self
@@ -341,7 +341,7 @@ impl Providers {
         state
             .instances
             .iter()
-            .filter(|i| i.enabled && is_of(selector, i) && self.check_instance_allowed(i).is_ok())
+            .filter(|i| i.enabled && among(i) && self.check_instance_allowed(i).is_ok())
             .filter_map(|i| {
                 let probe = state.probes.get(&i.instance_id);
                 let broken = probe.is_some_and(|p| {
@@ -371,9 +371,9 @@ impl Providers {
     /// While the person has a subscription of selector's provider, new work costs nothing extra: the built-in slot, a
     /// default nobody chose, is left out like every other key, and an account that may bill per use has to wait for its
     /// check. A default the person chose is theirs to use either way.
-    fn leave_out_paid(
+    pub(super) fn leave_out_paid(
         &self,
-        selector: &AccountSelector,
+        among: &dyn Fn(&ProviderInstance) -> bool,
         candidates: &mut Vec<AccountCandidate>,
         chosen_default: Option<&str>,
     ) {
@@ -387,7 +387,7 @@ impl Providers {
         let subscriptions: Vec<&str> = state
             .instances
             .iter()
-            .filter(|i| i.enabled && is_of(selector, i) && self.check_instance_allowed(i).is_ok())
+            .filter(|i| i.enabled && among(i) && self.check_instance_allowed(i).is_ok())
             .map(|i| i.instance_id.as_str())
             .filter(|id| kind_of(&state, id).is_some_and(|kind| !kind.api_key) && !signed_out(id))
             .collect();
@@ -423,33 +423,46 @@ impl Providers {
         model: Option<&str>,
         cut_id: &str,
     ) -> AccountSelectionDecision {
+        let among = |i: &ProviderInstance| is_of(selector, i);
+        self.resolve_account_among(&selector.driver, model, cut_id, &among)
+    }
+
+    /// [Self::resolve_driver_account] for the instances of driver that among names.
+    pub(super) fn resolve_account_among(
+        &self,
+        driver: &str,
+        model: Option<&str>,
+        cut_id: &str,
+        among: &dyn Fn(&ProviderInstance) -> bool,
+    ) -> AccountSelectionDecision {
         let settings = self.account_settings();
         let model = model.filter(|m| *m != "default");
-        let chosen_default = settings.driver_default_accounts.get(&selector.driver);
-        let mut candidates = self.account_candidates(&settings, selector, model);
+        let chosen_default = settings.driver_default_accounts.get(driver);
+        let exclude_api_keys = settings.exclude_api_keys_from_auto_switch;
+        let mut candidates = self.account_candidates(&settings, among, model);
         // When no account lists the model, the start reports that as it always has.
         if !candidates.iter().any(|c| c.offers_model) {
             for candidate in &mut candidates {
                 candidate.offers_model = true;
             }
         }
-        if settings.exclude_api_keys_from_auto_switch {
+        if exclude_api_keys {
             let chosen = chosen_default.map(String::as_str);
-            self.leave_out_paid(selector, &mut candidates, chosen);
+            self.leave_out_paid(among, &mut candidates, chosen);
         }
         let order = settings
             .provider_account_order
-            .get(&selector.driver)
+            .get(driver)
             .map_or(&[][..], Vec::as_slice);
         let mut cuts = self
             .walk_cuts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         choose(
-            chosen_default.unwrap_or(&selector.driver),
+            chosen_default.map_or(driver, String::as_str),
             order,
             &candidates,
-            settings.exclude_api_keys_from_auto_switch,
+            exclude_api_keys,
             settings.automatic_account_switching,
             |id| cuts.visit(cut_id, id),
         )
@@ -539,7 +552,7 @@ impl Providers {
         let selector = self.account_selector_of(logged_out_id)?;
         let signed_in = self.signed_in_accounts();
         let candidates: Vec<_> = self
-            .account_candidates(&settings, &selector, None)
+            .account_candidates(&settings, &|i| is_of(&selector, i), None)
             .into_iter()
             .filter(|c| c.instance_id != logged_out_id && signed_in.contains(&c.instance_id))
             // Its row still says signed in, but the sign-out took its sign-in too.

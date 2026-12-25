@@ -360,6 +360,10 @@ pub struct ScheduledTaskView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub capture_mode: Option<bool>,
+    /// When the routine ends (RFC 3339); absent without an end. It then turns itself off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expires_at: Option<String>,
 }
 
 /// A recorded webhook request of a routine. The request fields (`query`, `headers`, `body`,
@@ -399,6 +403,34 @@ pub struct ScheduledTaskWebhookDelivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rendered_prompt: Option<String>,
+}
+
+/// What a routine's gate script decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateScriptOutcome {
+    /// The routine would run.
+    Proceed,
+    /// Nothing to do: the routine would not run.
+    Skip,
+    /// The script did not work: the routine would fail.
+    Failed,
+}
+
+/// Result of `test_gate_script`. The routine did not run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GateScriptTest {
+    pub outcome: GateScriptOutcome,
+    /// What the script printed, without secrets, when the routine would run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output: Option<String>,
+    /// Why the routine would not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    pub duration_ms: u32,
 }
 
 /// Immediate outcome returned by `run_scheduled_task`.

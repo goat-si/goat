@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use goat2_contracts::{ModelSelection, RuntimeMode};
+use goat2_host_kit::sqlite_journal::Journal;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
@@ -96,7 +97,9 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     timing_json TEXT,
     gate_script TEXT,
     gate_timeout_ms INTEGER,
-    webhook_routing_json TEXT
+    webhook_routing_json TEXT,
+    expires_at_ms INTEGER,
+    creator_project_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_project
@@ -228,7 +231,9 @@ const SELECT_TASK_COLUMNS: &str = "
     updated_at_ms,
     timing_json,
     gate_script,
-    gate_timeout_ms
+    gate_timeout_ms,
+    expires_at_ms,
+    creator_project_id
 ";
 
 /// Add columns introduced after a database was created (SQLite has no
@@ -249,6 +254,12 @@ fn migrate_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
     }
     if !names.iter().any(|n| n == "webhook_routing_json") {
         conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN webhook_routing_json TEXT;")?;
+    }
+    if !names.iter().any(|n| n == "expires_at_ms") {
+        conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN expires_at_ms INTEGER;")?;
+    }
+    if !names.iter().any(|n| n == "creator_project_id") {
+        conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN creator_project_id TEXT;")?;
     }
     // The stored request of a webhook delivery (inspection, capture and replay). Rows written
     // before these columns read them as NULL: no stored request.
@@ -312,7 +323,7 @@ pub struct RunSettlement {
 
 /// SQLite-backed store for scheduled tasks and webhook deliveries.
 pub struct ScheduleStore {
-    conn: Connection,
+    pub(super) conn: Connection,
     writes_since_maintenance: u64,
 }
 
@@ -371,16 +382,13 @@ impl ScheduleStore {
         conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))
             .map_err(db_err)?;
         // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+        let journal = Journal::prepare(&conn, "scheduled-tasks").map_err(db_err)?;
         configure_auto_vacuum(&conn).map_err(db_err)?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(db_err)?;
+        journal.apply(&conn, "FULL").map_err(db_err)?;
         conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)
             .map_err(db_err)?;
-        conn.execute_batch(
-            "PRAGMA synchronous = FULL;
-             PRAGMA foreign_keys = ON;",
-        )
-        .map_err(db_err)?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(db_err)?;
         conn.execute_batch(SCHEMA_SQL).map_err(db_err)?;
         migrate_columns(&conn).map_err(db_err)?;
         ensure_private_file(&path);
@@ -499,14 +507,15 @@ impl ScheduleStore {
                     last_run_json, recent_runs_json, last_run_error, run_count, last_run_at_ms,
                     webhook_token, webhook_secret_digest, webhook_signature_secret_ref,
                     creator_model_selection_json, creator_runtime_mode, creator_cwd,
-                    created_at_ms, updated_at_ms, timing_json, gate_script, gate_timeout_ms
+                    created_at_ms, updated_at_ms, timing_json, gate_script, gate_timeout_ms,
+                    expires_at_ms, creator_project_id
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                     ?8, ?9, ?10, ?11,
                     ?12, ?13, ?14, ?15, ?16,
                     ?17, ?18, ?19,
                     ?20, ?21, ?22,
-                    ?23, ?24, ?25, ?26, ?27
+                    ?23, ?24, ?25, ?26, ?27, ?28, ?29
                 )",
                 params![
                     task.id,
@@ -536,6 +545,8 @@ impl ScheduleStore {
                     timing_json,
                     task.gate_script,
                     task.gate_timeout_ms.and_then(|v| i64::try_from(v).ok()),
+                    task.expires_at_ms,
+                    task.creator_project_id,
                 ],
             )
             .map_err(db_err)?;
@@ -683,7 +694,9 @@ impl ScheduleStore {
                     updated_at_ms = ?23,
                     timing_json = ?24,
                     gate_script = ?25,
-                    gate_timeout_ms = ?26
+                    gate_timeout_ms = ?26,
+                    expires_at_ms = ?27,
+                    creator_project_id = ?28
                  WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM webhook_transfer_locks WHERE task_id = ?1)",
                 params![
                     task.id,
@@ -712,6 +725,8 @@ impl ScheduleStore {
                     timing_json,
                     task.gate_script,
                     task.gate_timeout_ms.and_then(|v| i64::try_from(v).ok()),
+                    task.expires_at_ms,
+                    task.creator_project_id,
                 ],
             )
             .map_err(db_err)?;
@@ -795,6 +810,36 @@ impl ScheduleStore {
         Ok(changed)
     }
 
+    /// Turns off the enabled routines of a thread in one write: (id, whether it is a webhook routine).
+    pub(super) fn pause_tasks_by_bound_thread(
+        &mut self,
+        thread_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<(String, bool)>, ScheduleError> {
+        let enabled: Vec<_> = (self.list_tasks_by_bound_thread(thread_id)?.into_iter())
+            .filter(|task| task.enabled)
+            .collect();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        for task in &enabled {
+            // A routine on its way to another machine is not this one's to change.
+            transfer_unlocked(&tx, &task.id)?;
+            tx.execute(
+                "UPDATE scheduled_tasks SET enabled = 0, next_run_at_ms = NULL, updated_at_ms = ?2 WHERE id = ?1",
+                params![task.id, now_ms],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        self.record_write();
+        Ok(enabled
+            .into_iter()
+            .map(|task| (task.id, task.schedule.is_webhook()))
+            .collect())
+    }
+
     /// Atomically mark an enabled scheduled task due for immediate execution without touching
     /// `last_run`, `run_count`, or `recent_runs`.
     pub fn schedule_immediate_run(&mut self, id: &str, now_ms: i64) -> Result<bool, ScheduleError> {
@@ -803,7 +848,7 @@ impl ScheduleStore {
             .execute(
                 "UPDATE scheduled_tasks
                  SET next_run_at_ms = ?2, updated_at_ms = ?3
-                 WHERE id = ?1 AND enabled = 1",
+                 WHERE id = ?1 AND enabled = 1 AND (expires_at_ms IS NULL OR expires_at_ms > ?3)",
                 params![id, now_ms, now_ms],
             )
             .map_err(db_err)?;
@@ -843,6 +888,7 @@ impl ScheduleStore {
         let sql = format!(
             "SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks
              WHERE enabled = 1 AND next_run_at_ms IS NOT NULL AND next_run_at_ms <= ?1
+               AND (expires_at_ms IS NULL OR expires_at_ms > ?1)
              ORDER BY next_run_at_ms ASC, id ASC"
         );
         let mut due = Vec::new();
@@ -1440,12 +1486,17 @@ impl ScheduleStore {
     /// admission was not pending (another pass took it) or the task is gone or disabled: a post is
     /// written at most once and never for a deleted task, and a host that stops mid-post finds the
     /// admission in `posting`.
-    pub fn begin_webhook_post(&mut self, id: &str, task_id: &str) -> Result<bool, ScheduleError> {
+    pub fn begin_webhook_post(
+        &mut self,
+        id: &str,
+        task_id: &str,
+        now_ms: i64,
+    ) -> Result<bool, ScheduleError> {
         let changed = self
             .conn
             .execute(
-                "UPDATE webhook_admissions SET state = 'posting' WHERE delivery_id = ?1 AND state = 'pending' AND EXISTS (SELECT 1 FROM scheduled_tasks WHERE id = ?2 AND enabled = 1)",
-                params![id, task_id],
+                "UPDATE webhook_admissions SET state = 'posting' WHERE delivery_id = ?1 AND state = 'pending' AND EXISTS (SELECT 1 FROM scheduled_tasks WHERE id = ?2 AND enabled = 1 AND (expires_at_ms IS NULL OR expires_at_ms > ?3))",
+                params![id, task_id, now_ms],
             )
             .map_err(db_err)?;
         Ok(changed == 1)
@@ -1801,6 +1852,8 @@ fn row_to_task_raw(row: &Row<'_>) -> Result<TaskRecord, ScheduleError> {
     let gate_script: Option<String> = row.get(25).map_err(db_err)?;
     let gate_timeout_ms_raw: Option<i64> = row.get(26).map_err(db_err)?;
     let gate_timeout_ms = gate_timeout_ms_raw.and_then(|v| u64::try_from(v).ok());
+    let expires_at_ms: Option<i64> = row.get(27).map_err(db_err)?;
+    let creator_project_id: Option<String> = row.get(28).map_err(db_err)?;
 
     let schedule: StoredSchedule = serde_json::from_str(&schedule_json).map_err(de_err)?;
     let notification_policy = StoredNotificationPolicy::parse(&notification_policy_raw)?;
@@ -1851,9 +1904,11 @@ fn row_to_task_raw(row: &Row<'_>) -> Result<TaskRecord, ScheduleError> {
         creator_model_selection,
         creator_runtime_mode,
         creator_cwd,
+        creator_project_id,
         gate_script,
         gate_timeout_ms,
         timing,
+        expires_at_ms,
         created_at_ms,
         updated_at_ms,
     })
@@ -1896,7 +1951,7 @@ fn bool_to_i64(v: bool) -> i64 {
     if v { 1 } else { 0 }
 }
 
-fn db_err(err: rusqlite::Error) -> ScheduleError {
+pub(super) fn db_err(err: rusqlite::Error) -> ScheduleError {
     ScheduleError::Internal(format!("scheduled tasks database error: {err}"))
 }
 
@@ -1976,11 +2031,13 @@ mod tests {
             creator_model_selection: None,
             creator_runtime_mode: None,
             creator_cwd: None,
+            creator_project_id: None,
             gate_script: None,
             gate_timeout_ms: None,
             timing: StoredTiming::default(),
             created_at_ms: due_at_ms - 60_000,
             updated_at_ms: due_at_ms - 60_000,
+            expires_at_ms: None,
         }
     }
 
@@ -2215,9 +2272,13 @@ mod tests {
         };
         let (state, _) = store.intake_webhook(&record).unwrap();
         assert_eq!(state, "pending");
-        assert!(!store.begin_webhook_post("whdel-1", "other-task").unwrap());
-        assert!(store.begin_webhook_post("whdel-1", "t1").unwrap());
-        assert!(!store.begin_webhook_post("whdel-1", "t1").unwrap());
+        assert!(
+            !store
+                .begin_webhook_post("whdel-1", "other-task", 1)
+                .unwrap()
+        );
+        assert!(store.begin_webhook_post("whdel-1", "t1", 1).unwrap());
+        assert!(!store.begin_webhook_post("whdel-1", "t1", 1).unwrap());
         let (state, _) = store.intake_webhook(&record).unwrap();
         assert_eq!(state, "posting");
         store

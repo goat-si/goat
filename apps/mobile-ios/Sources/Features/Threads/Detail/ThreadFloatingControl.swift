@@ -9,8 +9,6 @@ public struct ThreadFloatingControlDestinations {
     public var openBrowserPreview: ((_ environmentID: String) -> Void)?
     /// Takes the machine the thread resolved to; the route that opened the thread may name none.
     public var openAgents: ((_ environmentID: String) -> Void)?
-    /// `ThreadQueue` belongs to the composer lane; nil until it registers the route.
-    public var openQueue: ((_ environmentID: String) -> Void)?
     /// Background work's sheet: the background status and its composer card open it (RN `openBackgroundWork`).
     public var openBackgroundWork: ((_ environmentID: String) -> Void)?
 
@@ -18,13 +16,11 @@ public struct ThreadFloatingControlDestinations {
         openDevicePreview: ((_ environmentID: String) -> Void)? = nil,
         openBrowserPreview: ((_ environmentID: String) -> Void)? = nil,
         openAgents: ((_ environmentID: String) -> Void)? = nil,
-        openQueue: ((_ environmentID: String) -> Void)? = nil,
         openBackgroundWork: ((_ environmentID: String) -> Void)? = nil
     ) {
         self.openDevicePreview = openDevicePreview
         self.openBrowserPreview = openBrowserPreview
         self.openAgents = openAgents
-        self.openQueue = openQueue
         self.openBackgroundWork = openBackgroundWork
     }
 }
@@ -39,13 +35,9 @@ public struct ThreadFloatingControlInput: Equatable, Sendable {
     public var devicePreviewCount = 0
     public var browserTabCount = 0
     public var agents: AgentPillSegment?
-    public var queuedCount = 0
-    /// RN `isRemoteMachineThread`: a thread relayed from another machine shows no queued count.
-    public var isRemoteMachineThread = false
     public var canOpenDevicePreview = false
     public var canOpenBrowserPreview = false
     public var canOpenAgents = false
-    public var canOpenQueue = false
 
     public init() {}
 }
@@ -60,8 +52,6 @@ public enum ThreadFloatingControlLogic {
             // RN `serverBrowserEnabled` and `goat2Enabled` are both off for a draft (`ThreadDetailScreen.tsx:347-353`).
             browserTabCount: input.canOpenBrowserPreview && !input.isDraft ? input.browserTabCount : 0,
             agents: input.canOpenAgents ? input.agents : nil,
-            // RN `visibleQueuedCount` is 0 for a thread on a remote machine (`ThreadDetailScreen.tsx:807`).
-            queuedCount: input.canOpenQueue && !input.isRemoteMachineThread ? input.queuedCount : 0,
             stop: nil,
             showsScrollToEnd: !input.isDraft && input.isReady && !input.followsEnd
         )
@@ -156,16 +146,39 @@ public final class ThreadFloatingControlModel {
     public var backgroundStopFailure: String?
 
     /// RN's device state is reactive; the device service has no snapshot stream, so the count is read again at
-    /// this interval while the thread is on screen.
+    /// this interval while the thread on screen has a device.
     public static let devicePollInterval: Duration = .seconds(5)
+    /// The interval without a device. Another thread and the return to the app read at once.
+    public static let idleDevicePollInterval: Duration = .seconds(60)
     @ObservationIgnored private let devicePollInterval: Duration
+    @ObservationIgnored private let idleDevicePollInterval: Duration
+    @ObservationIgnored private let clock: any Clock<Duration>
+    @ObservationIgnored private let foregroundNotification: Notification.Name
+    @ObservationIgnored private var devicePause: Task<Void, Never>?
+    @ObservationIgnored private var failedDeviceReads = 0
+    /// The app came back. A read that was under way then may be from before, so another one follows it.
+    @ObservationIgnored private var readsDevicesAgain = false
+
+    public static var defaultForegroundNotification: Notification.Name {
+        #if canImport(UIKit)
+        SuspensionLifecycleNotifications.uiKitDefault.willEnterForeground
+        #else
+        SuspensionLifecycleNotifications.platformDefault.willEnterForeground
+        #endif
+    }
 
     public init(
         stopStore: ThreadBackgroundStopStore = .shared,
-        devicePollInterval: Duration = ThreadFloatingControlModel.devicePollInterval
+        devicePollInterval: Duration = ThreadFloatingControlModel.devicePollInterval,
+        idleDevicePollInterval: Duration = ThreadFloatingControlModel.idleDevicePollInterval,
+        clock: any Clock<Duration> = ContinuousClock(),
+        foregroundNotification: Notification.Name = ThreadFloatingControlModel.defaultForegroundNotification
     ) {
         self.stopStore = stopStore
         self.devicePollInterval = devicePollInterval
+        self.idleDevicePollInterval = idleDevicePollInterval
+        self.clock = clock
+        self.foregroundNotification = foregroundNotification
     }
 
     func receiveAgents(_ roster: ThreadAgentRoster?, canStop: Bool? = nil) {
@@ -194,6 +207,7 @@ public final class ThreadFloatingControlModel {
             }
             if let device = scopedLive.device {
                 group.addTask { await self.pollDevices(threadID: threadID, client: device) }
+                group.addTask { await self.readDevicesOnReturn() }
             }
         }
     }
@@ -231,23 +245,43 @@ public final class ThreadFloatingControlModel {
         }
     }
 
+    /// A read that failed says nothing about devices. It is tried again soon, and less often while it keeps failing.
+    private var nextDevicePause: Duration {
+        if failedDeviceReads > 0 {
+            return min(idleDevicePollInterval, devicePollInterval * (1 << min(failedDeviceReads - 1, 8)))
+        }
+        return devicePreviewCount > 0 ? devicePollInterval : idleDevicePollInterval
+    }
+
+    private func readDevicesOnReturn() async {
+        for await _ in NotificationCenter.default.notifications(named: foregroundNotification).map({ _ in () }) {
+            guard !Task.isCancelled else { return }
+            failedDeviceReads = 0
+            readsDevicesAgain = true
+            devicePause?.cancel()
+        }
+    }
+
     private func pollDevices(threadID: String, client: any DevicePreviewClientProtocol) async {
+        failedDeviceReads = 0
         while !Task.isCancelled {
+            readsDevicesAgain = false
             do {
                 let snapshot = try await client.loadSnapshot(threadId: threadID)
                 guard !Task.isCancelled else { return }
                 receiveDevices(snapshot, threadId: threadID)
+                failedDeviceReads = 0
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
                 receiveDevices(nil, threadId: threadID)
+                failedDeviceReads += 1
             }
-            do {
-                try await Task.sleep(for: devicePollInterval)
-            } catch {
-                return
-            }
+            if readsDevicesAgain { continue }
+            let pause = Task { [clock, interval = nextDevicePause] in _ = try? await clock.sleep(for: interval) }
+            devicePause = pause
+            await withTaskCancellationHandler { await pause.value } onCancel: { pause.cancel() }
         }
     }
 }

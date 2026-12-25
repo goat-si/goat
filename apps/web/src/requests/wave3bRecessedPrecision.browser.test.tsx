@@ -187,11 +187,11 @@ describe("Wave 3B Chromium computed-style invariants", () => {
       />,
     );
     const stopBtn = dom.querySelector<HTMLButtonElement>('button[aria-label="Stop"]')!;
-    expect(stopBtn.className).toContain("hover:bg-destructive");
-    expect(stopBtn.className).toContain("hover:text-primary-foreground");
+    expect(stopBtn.className).toContain("hover:bg-(--danger-fill)");
+    expect(stopBtn.className).toContain("hover:text-(--fg-on-danger)");
     expect(stopBtn.className).not.toContain("hover:text-foreground");
 
-    // Verify the exact token pair (--destructive bg vs --primary-foreground fg) passes WCAG AA in Light & Dark modes.
+    // Verify the exact token pair (--danger-fill under --fg-on-danger) passes WCAG AA in Light & Dark modes.
     for (const mode of [
       { dark: false, lift: null },
       { dark: true, lift: null },
@@ -207,7 +207,7 @@ describe("Wave 3B Chromium computed-style invariants", () => {
         document.documentElement.style.removeProperty("--dark-lift");
       }
       const probe = document.createElement("div");
-      probe.className = "bg-destructive text-primary-foreground";
+      probe.className = "bg-(--danger-fill) text-(--fg-on-danger)";
       dom.appendChild(probe);
       const style = getComputedStyle(probe);
       const ratio = contrastRatio(style.backgroundColor, style.color);

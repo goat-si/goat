@@ -5,6 +5,25 @@ use super::*;
 #[cfg(unix)]
 use std::time::{Duration, SystemTime};
 
+/// Runs a program copied a moment ago. `cp` wrote it, so no fork of a sibling test holds it open for writing. Should
+/// it be busy all the same (Linux ETXTBSY), the start is tried again for up to 2 s.
+#[cfg(unix)]
+fn output_of_fresh(command: &mut std::process::Command) -> std::process::Output {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match command.output() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                // discipline-allow: test-fixed-sleep bounded ETXTBSY retry backoff before a spawn, as run_fresh_program does
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result.unwrap(),
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn shared_launcher_lock_and_service_activation() {
@@ -46,26 +65,30 @@ fn shared_launcher_lock_and_service_activation() {
     for mode in ["prefix", "service"] {
         let home = tempfile::tempdir().unwrap();
         let fake_bin = home.path().join("fake-bin");
-        fs::create_dir_all(&fake_bin).unwrap();
         for name in ["launchctl", "systemctl"] {
-            use std::os::unix::fs::PermissionsExt;
-            let command = fake_bin.join(name);
-            fs::write(&command, "#!/bin/sh\nexit 1\n").unwrap();
-            fs::set_permissions(command, fs::Permissions::from_mode(0o700)).unwrap();
+            crate::service::runtime_install::tests::exe(
+                &fake_bin.join(name),
+                "#!/bin/sh\nexit 1\n",
+            );
         }
         let exe = home.path().join("a/versions/v1/goat2-host");
         fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
-        let output = Command::new(exe)
-            .env_clear()
-            .env("HOME", home.path())
-            .env("PATH", &fake_bin)
-            .env("GOAT_LOCK_TEST_MODE", mode)
-            .arg("--exact")
-            .arg("update::activation::tests::shared_launcher_lock_and_service_activation")
-            .arg("--nocapture")
-            .output()
+        let copied = Command::new("cp")
+            .arg(std::env::current_exe().unwrap())
+            .arg(&exe)
+            .status()
             .unwrap();
+        assert!(copied.success());
+        let output = output_of_fresh(
+            Command::new(exe)
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", &fake_bin)
+                .env("GOAT_LOCK_TEST_MODE", mode)
+                .arg("--exact")
+                .arg("update::activation::tests::shared_launcher_lock_and_service_activation")
+                .arg("--nocapture"),
+        );
         if !output.status.success() {
             failures.push(format!(
                 "{mode}: {} {}",
@@ -105,10 +128,15 @@ fn prefix_with(versions: &[&str]) -> Prefix {
 fn update_refuses_a_locked_prefix_before_recovery() {
     if std::env::var_os("GOAT_PREFIX_LOCK_TEST").is_none() {
         let home = tempfile::tempdir().unwrap();
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
             .env_clear()
             .env("HOME", home.path())
-            .env("GOAT_PREFIX_LOCK_TEST", "1")
+            .env("GOAT_PREFIX_LOCK_TEST", "1");
+        // Without them the temp folder is the Windows folder. The real profile stays out.
+        #[cfg(windows)]
+        child.env("TEMP", home.path()).env("TMP", home.path());
+        let result = child
             .args([
                 "--exact",
                 "update::activation::tests::update_refuses_a_locked_prefix_before_recovery",

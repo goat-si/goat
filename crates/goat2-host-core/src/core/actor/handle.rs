@@ -1,6 +1,7 @@
 //! Actor methods: Message dispatch: the main handle loop and its lifecycle, input and control arms.
 
 use super::*;
+use goat2_host_ports::thread_rules::accepted_input;
 
 impl Actor {
     #[inline(never)]
@@ -68,13 +69,13 @@ impl Actor {
                 Msg::BotReceipt(_, _, inner) | Msg::Fenced(_, inner) | Msg::Ceiling(_, inner) => {
                     drop(inner)
                 }
-                msg @ (Msg::Delete(_) | Msg::DeleteIdle(_)) => {
-                    let (idle_only, reply) = match msg {
-                        Msg::Delete(reply) => (false, reply),
-                        Msg::DeleteIdle(reply) => (true, reply),
+                msg @ (Msg::Delete(_) | Msg::DeleteIdle(..)) => {
+                    let (idle, reply) = match msg {
+                        Msg::Delete(reply) => (None, reply),
+                        Msg::DeleteIdle(idle, reply) => (Some(idle), reply),
                         _ => unreachable!(),
                     };
-                    if idle_only {
+                    if let Some(idle) = idle {
                         let busy = !matches!(self.phase, Phase::Idle)
                             || self.preparing
                             || !self.fork_holds.is_empty()
@@ -92,7 +93,8 @@ impl Actor {
                         let linked_child = self.host.inner.store.cards().iter().any(|card| {
                             card.id != self.id && self.host.is_owned_child_or_launch(&self.id, card)
                         });
-                        if busy || linked_child {
+                        let seq = self.host.inner.store.last_seq(&self.id);
+                        if busy || linked_child || idle.at_seq.is_some_and(|at| seq != Some(at)) {
                             let _ = reply.send(Err(Refusal::passing(
                                 Reason::NotAllowed,
                                 "Stop the thread and remove or detach its linked children before deleting it",
@@ -136,6 +138,9 @@ impl Actor {
                     self.end_bg_processes().await;
                     self.deleted = true;
                     let _ = reply.send(Ok(()));
+                }
+                Msg::StopForPurge { clear, reply } => {
+                    let _ = reply.send(self.stop_for_purge(clear).await);
                 }
                 // Only sent after Msg::Delete (handled above for a deleted actor).
                 Msg::Forget => {}
@@ -231,8 +236,15 @@ impl Actor {
                         .await;
                     let _ = reply.send(result);
                 }
-                Msg::Stop { hold, reply } => {
-                    if let Some(refused) = brain_refusal() {
+                Msg::Stop { hold, fence, reply } => {
+                    // A run gets its id when it leaves the phases before Running: what waits or prepares is newer.
+                    let newer = |fence: StopFence| match &self.phase {
+                        Phase::Running(run) => run.run_id != fence.run,
+                        Phase::Idle => self.preparing || fence.overtaken.initialized(),
+                        Phase::WaitingPermit | Phase::Starting(_) => true,
+                    };
+                    let stale = fence.is_some_and(newer);
+                    if let Some(refused) = brain_refusal().or_else(|| stale.then(stale_stop)) {
                         if let Some(reply) = reply {
                             let _ = reply.send(Err(refused));
                         }
@@ -475,10 +487,7 @@ impl Actor {
                     "Conflicting channel receipt",
                 ));
             }
-            return Ok(InputAck {
-                input_id: old.input_id,
-                run_id: None,
-            });
+            return Ok(InputAck::prior(old.input_id));
         }
         self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling), None, None)
             .await
@@ -541,18 +550,11 @@ impl Actor {
                         let request = input.client_request_id.clone();
                         tokio::task::spawn_blocking(move || {
                             store.read_after(&thread, 0).map(|lines| {
-                                lines.into_iter().find_map(|line| match line.event {
-                                    LogEvent::InputAccepted(accepted)
-                                        if accepted.client_request_id == request
-                                            && matches!(accepted.from, InputSource::System) =>
-                                    {
-                                        Some(InputAck {
-                                            input_id: accepted.input_id,
-                                            run_id: None,
-                                        })
-                                    }
-                                    _ => None,
+                                accepted_input(lines, |i| {
+                                    i.client_request_id == request
+                                        && matches!(i.from, InputSource::System)
                                 })
+                                .map(|i| InputAck::prior(i.input_id))
                             })
                         })
                         .await
@@ -725,14 +727,11 @@ impl Actor {
                     self.apply_deferred_bot_switch().await;
                     self.maybe_start();
                 }
-                Msg::Promote(reply) => {
-                    let result = self.promote().await;
-                    let _ = reply.send(result);
-                }
+                Msg::Detach(ceiling, reply) => drop(reply.send(self.detach(ceiling).await)),
                 Msg::ChildResult {
                     outcome,
-                    delivered_in_wait,
-                } => self.child_result(outcome, delivered_in_wait).await,
+                    only_if_running,
+                } => self.child_result(outcome, only_if_running).await,
                 _ => unreachable!("msg_part routed non-input message to handle_inputs"),
             }
         })
@@ -757,6 +756,10 @@ impl Actor {
                         .await;
                     let _ = reply.send(result);
                 }
+                Msg::MoveAccount(selection, reply) => {
+                    let _ = reply.send(self.move_account(selection).await);
+                }
+                Msg::TellUntold => self.failover_ended(),
                 Msg::ReconcileBotProvider {
                     bot_id,
                     selection,

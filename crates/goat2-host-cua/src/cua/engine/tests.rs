@@ -3,6 +3,21 @@ use crate::cua::driver_setup::DriverMissingCause;
 use crate::screen::app_port::{AppBinding, AppLimits};
 include!("../browser_surface_tests.rs");
 
+#[cfg(unix)]
+impl CuaAppEngine {
+    /// A group of key presses, as the cell's Promise.all of app.press sends it.
+    async fn call_press_key_batch(
+        &self,
+        calls: &[(AppCallCtx, Value)],
+    ) -> Option<Vec<Result<AppReply, AppError>>> {
+        let calls: Vec<_> = calls
+            .iter()
+            .map(|(ctx, args)| (ctx.clone(), AppMethod::PressKey, args.clone()))
+            .collect();
+        self.call_action_batch(&calls).await
+    }
+}
+
 // The cases live in tests/*_tests.rs, included here so every test keeps its
 // cua::engine::tests:: path.
 include!("tests/fixtures_grants_pause_tests.rs");
@@ -39,7 +54,14 @@ include!("tests/reliability_safety_tests.rs");
 include!("tests/full_access_run_gate_tests.rs");
 include!("tests/disable_teardown_tests.rs");
 include!("tests/silent_freeze_tests.rs");
+include!("tests/settle_tests.rs");
 include!("tests/dropdown_select_tests.rs");
+include!("tests/find_text_tests.rs");
+include!("tests/closed_menu_tests.rs");
 include!("tests/driver_features_tests.rs");
 include!("tests/closed_window_tests.rs");
 include!("tests/shot_points_tests.rs");
+include!("tests/action_batch_tests.rs");
+include!("tests/foreground_mark_tests.rs");
+include!("tests/stage_placement_tests.rs");
+include!("tests/final_frame_tests.rs");

@@ -22,7 +22,7 @@ fn every_recipe_runs_as_this_user_with_an_official_source() {
                 assert!(text.contains(&format!("'{package}@latest'")), "{text}");
                 assert!(text.contains("missing npm"), "{text}");
                 // npm's own prefix only when this user can write it, else ~/.local.
-                assert!(text.contains("[ -w \"$prefix\" ]"), "{text}");
+                assert!(text.contains("[ -w \"$prefix/$dir\" ]"), "{text}");
                 assert!(text.contains("--prefix \"$HOME/.local\""), "{text}");
             }
             Method::VendorScript { url } => {
@@ -111,6 +111,11 @@ fn the_installed_binary_is_found_in_node_manager_folders() {
     ] {
         assert!(dirs.contains(&home.path().join(dir)), "{dir}: {dirs:?}");
     }
+    // This machine's own folders (Homebrew's, BUN_INSTALL's) may hold a real one.
+    let dirs: Vec<PathBuf> = dirs
+        .into_iter()
+        .filter(|dir| dir.starts_with(home.path()))
+        .collect();
     let recipe = recipe_for("antigravity").expect("antigravity recipe");
     let volta = home.path().join(".volta/bin");
     std::fs::create_dir_all(&volta).unwrap();
@@ -160,15 +165,23 @@ fn failures_are_summaries_naming_what_is_missing() {
 #[test]
 fn the_installed_binary_is_found_in_the_user_folders_too() {
     let home = tempfile::tempdir().unwrap();
-    let bin = home.path().join(".opencode/bin");
+    // Windows starts only a launcher with an extension, and OpenCode is an npm package there.
+    let (folder, launcher) = if cfg!(windows) {
+        (".local/bin", "opencode.cmd")
+    } else {
+        (".opencode/bin", "opencode")
+    };
+    let bin = home.path().join(folder);
     std::fs::create_dir_all(&bin).unwrap();
     let recipe = recipe_for("opencode").expect("opencode recipe");
-    let dirs = search_dirs(
+    let mut dirs = search_dirs(
         Some(std::ffi::OsStr::new("/nonexistent-goat2")),
         Some(home.path()),
     );
+    // This machine's own folders (Homebrew's, BUN_INSTALL's) may hold a real OpenCode.
+    dirs.retain(|dir| dir.starts_with(home.path()));
     assert!(find_installed(recipe, &dirs).is_none());
-    let program = bin.join("opencode");
+    let program = bin.join(launcher);
     std::fs::write(&program, "#!/bin/sh\n").unwrap();
     #[cfg(unix)]
     {
@@ -653,7 +666,7 @@ async fn npm_repairs_into_the_given_prefix_and_installs_as_before_without_one() 
     assert_eq!(
         lines[0],
         format!(
-            "[install][-g][--prefix][{}][@openai/codex@latest]",
+            "[install][-g][--prefix][{}][--include=optional][--allow-scripts=@openai/codex][@openai/codex@latest]",
             odd.display()
         )
     );
@@ -749,10 +762,12 @@ async fn npm_removes_from_the_given_prefix_and_explains_a_failure() {
             odd.display()
         )
     );
-    fake_npm(243, "npm ERR! code EACCES private-output-91b");
+    let token = "npm_0123456789abcdefghijklmnopqrstuvwxyz";
+    fake_npm(243, &format!("npm ERR! code EACCES {token}"));
     let refused = remove(path).await.unwrap_err();
     assert!(refused.contains("permissions"), "{refused}");
-    assert!(!refused.contains("private-output-91b"), "{refused}");
+    assert!(refused.contains("npm ERR! code EACCES"), "{refused}");
+    assert!(!refused.contains(token), "{refused}");
     let gone = remove("/nonexistent".into()).await.unwrap_err();
     assert!(gone.contains("npm is not on this machine's PATH"), "{gone}");
     // Vendor-script installs have no uninstaller to run.
@@ -832,3 +847,7 @@ fn cli_path_discovery_skips_broken_shadows_without_claiming_a_fresh_install() {
     );
     assert_eq!(find_installed(recipe, &dirs), Some(dirs[2].join("pi")));
 }
+
+#[cfg(unix)]
+#[path = "install_resilience_tests.rs"]
+mod resilience;

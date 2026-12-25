@@ -46,6 +46,7 @@ import si.goat.mobile.features.threads.ProviderApprovalOption
 import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.wireName
 import si.goat.mobile.features.threads.resolveApprovalPresentation
 import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 
@@ -118,7 +119,7 @@ internal class ThreadChildApprovalsController(
         local.update { it.copy(responding = it.responding + ref, errors = it.errors - ref) }
         scope.launch {
             val result = try {
-                client.respondInboxApproval(ref, decision.inboxWireName)
+                client.respondInboxApproval(ref, decision.wireName)
             } catch (cancelled: CancellationException) {
                 local.update { it.copy(responding = it.responding - ref) }
                 throw cancelled
@@ -150,15 +151,6 @@ internal class ThreadChildApprovalsController(
         }
     }
 }
-
-private val ProviderApprovalDecision.inboxWireName: String
-    get() = when (this) {
-        ProviderApprovalDecision.ACCEPT -> "accept"
-        ProviderApprovalDecision.ACCEPT_FOR_SESSION -> "acceptForSession"
-        ProviderApprovalDecision.ACCEPT_ALWAYS -> "acceptAlways"
-        ProviderApprovalDecision.DECLINE -> "decline"
-        ProviderApprovalDecision.CANCEL -> "cancel"
-    }
 
 private fun decisionOf(wire: String): ProviderApprovalDecision? = when (wire.trim()) {
     "accept" -> ProviderApprovalDecision.ACCEPT

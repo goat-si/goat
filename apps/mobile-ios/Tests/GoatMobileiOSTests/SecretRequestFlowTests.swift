@@ -31,6 +31,7 @@ final class SecretRequestFlowTests: XCTestCase {
         var finds = 0
         var answerError: (any Error)?
         var routeGate: Gate?
+        var answerGate: Gate?
         var createGate: Gate?
 
         let ledger = SecretSaveLedger()
@@ -40,7 +41,12 @@ final class SecretRequestFlowTests: XCTestCase {
         func flow() -> SecretRequestFlow {
             SecretRequestFlow(actions: SecretRequestActions(
                 checkRoute: { await self.routeGate?.pass(); return SecretRouteCheck(state: self.route, pin: self.pin) },
-                answer: { self.usedPins.append($1); if let error = self.answerError { throw error }; self.answers.append($0) },
+                answer: {
+                    self.usedPins.append($1)
+                    await self.answerGate?.pass()
+                    if let error = self.answerError { throw error }
+                    self.answers.append($0)
+                },
                 answerChoice: { self.usedPins.append($1); if let error = self.answerError { throw error }; self.choices.append($0) },
                 create: { name, _, _, pin in
                     self.usedPins.append(pin)
@@ -123,6 +129,87 @@ final class SecretRequestFlowTests: XCTestCase {
         let sent = await send.value
         XCTAssertFalse(sent)
         XCTAssertEqual(flow.notice, .answeredElsewhere)
+        XCTAssertTrue(host.answers.isEmpty)
+    }
+
+    /// The thread shows the request closed before the answer returns. Only an end that no answer from here caused is reported.
+    func testAnEndDuringAnAnswerWaitsForItsOutcome() async {
+        for isDeclined in [true, false] {
+            for error in [nil, LiveStructuredRPCError(reason: "already_answered", message: "closed")] {
+                let host = Host(), gate = Gate()
+                host.answerGate = gate
+                host.answerError = error
+                let flow = host.flow()
+                var reports = 0
+                let answer = Task { isDeclined ? await flow.decline() : await flow.send(submission, saveAs: nil, seen: .notReported) }
+                await gate.waitForArrival()
+                host.isOpen = false
+                // The sheet that sent it is gone, and another one is open.
+                flow.close()
+                host.ledger.requestEnded("r") { reports += 1 }
+                XCTAssertEqual(reports, 0, "too early to tell")
+                gate.open()
+                let wentThrough = await answer.value
+                XCTAssertEqual(wentThrough, error == nil)
+                XCTAssertEqual(reports, error == nil ? 0 : 1)
+            }
+        }
+    }
+
+    func testAnEndIsReportedOnlyWithoutAnAnswerFromHere() async {
+        let host = Host()
+        var reports = 0
+        host.ledger.requestEnded("r") { reports += 1 }
+        XCTAssertEqual(reports, 1, "it ended elsewhere")
+        let declined = await host.flow().decline()
+        XCTAssertTrue(declined)
+        host.ledger.requestEnded("r") { reports += 1 }
+        XCTAssertEqual(reports, 1)
+        host.ledger.requestEnded("other") { reports += 1 }
+        XCTAssertEqual(reports, 2, "an answer counts for its own request only")
+    }
+
+    /// The sheet was closed while its answer was running, and the one opened after it tries too.
+    func testAnEndWaitsForEveryAnswerOfTheRequest() async {
+        for firstGoesThrough in [true, false] {
+            let host = Host(), firstGate = Gate(), secondGate = Gate()
+            let refusal = LiveStructuredRPCError(reason: "already_answered", message: "closed")
+            var reports = 0
+            host.answerGate = firstGate
+            let first = Task { await host.flow().decline() }
+            await firstGate.waitForArrival()
+            host.answerGate = secondGate
+            let second = Task { await host.flow().decline() }
+            await secondGate.waitForArrival()
+            host.isOpen = false
+            host.ledger.requestEnded("r") { reports += 1 }
+            host.answerError = firstGoesThrough ? nil : refusal
+            firstGate.open()
+            _ = await first.value
+            XCTAssertEqual(reports, 0, "the second answer is still on its way")
+            host.answerError = refusal
+            secondGate.open()
+            _ = await second.value
+            XCTAssertEqual(reports, firstGoesThrough ? 0 : 1)
+        }
+    }
+
+    /// Saving comes before the answer. A request that ends in between got no answer from here.
+    func testAnEndDuringASaveIsReported() async {
+        let host = Host(), gate = Gate()
+        host.createGate = gate
+        host.route = reported(.local, save: true)
+        host.createResults = [.saved(id: "sec_1", name: "KEY")]
+        var reports = 0
+        let send = Task { await host.flow().send(submission, saveAs: "KEY", seen: host.route) }
+        await gate.waitForArrival()
+        host.isOpen = false
+        host.ledger.requestEnded("r") { reports += 1 }
+        XCTAssertEqual(reports, 0)
+        gate.open()
+        let sent = await send.value
+        XCTAssertFalse(sent)
+        XCTAssertEqual(reports, 1)
         XCTAssertTrue(host.answers.isEmpty)
     }
 

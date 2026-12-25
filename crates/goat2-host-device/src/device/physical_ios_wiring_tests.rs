@@ -126,6 +126,7 @@ impl Default for FakeState {
                 locked: false,
                 incoming_call_detected: false,
                 top_banner_detected: false,
+                observed_bundle_ids: vec![],
             },
             calls: Vec::new(),
             keep_awake_calls: Vec::new(),
@@ -516,6 +517,7 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
             url: self.state.lock().unwrap().stream_ws_url.clone(),
             bearer_token: "sidecar-secret".into(),
             wifi_host: Some("192.168.1.42".into()),
+            tailnet_port: None,
         })
     }
 
@@ -539,6 +541,7 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
             url: format!("ws://127.0.0.1:1/devices/{udid}/input"),
             bearer_token: "sidecar-secret".into(),
             wifi_host: Some("192.168.1.42".into()),
+            tailnet_port: None,
         })
     }
 }
@@ -3312,5 +3315,55 @@ async fn opening_an_unplugged_phone_is_refused_and_drops_its_row() {
             .await
             .is_empty()
     );
+    f.finish().await;
+}
+
+/// While everything is being resumed, the device list is read, and once a person pauses the iPhone
+/// again. The old pause ends all the same, and the new one stays (#7070).
+#[tokio::test]
+async fn resuming_everything_ends_an_old_iphone_pause_and_keeps_a_new_one() {
+    /// Lists the devices during the resume of everything, and pauses the iPhone in the first one.
+    struct ListsAndPausesOnce {
+        service: std::sync::Weak<DeviceService>,
+        pauses: AtomicUsize,
+    }
+    #[async_trait]
+    impl crate::device::PhoneEngineBridge for ListsAndPausesOnce {
+        fn is_emergency_stopped(&self) -> bool {
+            false
+        }
+        fn is_device_stopped(&self, _device_id: &str) -> bool {
+            false
+        }
+        async fn resume_device(&self, _device_id: &str) {}
+        async fn resume_all(&self) {
+            let service = self.service.upgrade().unwrap();
+            service.list(false, None).await.unwrap();
+            if self.pauses.fetch_add(1, Ordering::SeqCst) == 0 {
+                service.pause_device(None, UDID).await.unwrap();
+            }
+        }
+    }
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    f.service.list(false, None).await.unwrap();
+    f.service.pause_device(None, UDID).await.unwrap();
+    f.service.attach_phone_bridge(Arc::new(ListsAndPausesOnce {
+        service: Arc::downgrade(&f.service),
+        pauses: AtomicUsize::new(0),
+    }));
+
+    for paused in [true, false] {
+        f.service.resume_all_devices().await;
+        let shown = |state: super::DeviceServiceState| {
+            let iphone = state.devices.into_iter().find(|d| d.id == UDID);
+            iphone.unwrap().paused
+        };
+        assert_eq!(shown(f.service.state().await), Some(paused));
+        assert_eq!(
+            shown(f.service.list(false, None).await.unwrap()),
+            Some(paused)
+        );
+    }
     f.finish().await;
 }

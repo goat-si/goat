@@ -1,3 +1,4 @@
+import { prefersReducedMotion, subscribePrefersReducedMotion } from "../../lib/reducedMotion.ts";
 import type { TerminalRenderer } from "./webglRenderer";
 import type { CursorOverlay, Paint } from "./cursorOverlay";
 import type { OutputPacer } from "./outputPacer";
@@ -12,7 +13,8 @@ import {
   loadTerminalFontFamily,
   terminalFontSize,
 } from "./surfaceFont";
-import type { GhosttyTerminalCore, GhosttyTheme } from "./core";
+import type { GhosttySnapshot, GhosttyTerminalCore, GhosttyTheme } from "./core";
+import type { ImageLayer } from "./imageLayer";
 import type { GhosttyCellMetrics } from "./renderer";
 import { observeResize } from "../../lib/observeResize";
 import { t } from "gt-react";
@@ -116,7 +118,10 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   readonly canvas: HTMLCanvasElement;
   readonly input: HTMLTextAreaElement;
   readonly scrollbar: HTMLDivElement;
-  /** The in-progress IME composition, shown over the cursor cell; hidden when nothing is composing. */
+  /**
+   * The text of the in-progress IME composition. The grid draws it in the cursor's row, and this element stays hidden. It
+   * shows the text over the cursor cell only while the grid cannot.
+   */
   readonly preedit: HTMLDivElement;
   /** Typed characters drawn ahead of a slow echo (options.predictiveEcho); null when the option is off. */
   readonly prediction: HTMLDivElement | null;
@@ -143,7 +148,10 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   private readonly renderer: TerminalRenderer;
   private readonly pacer: OutputPacer;
   private readonly cursor: CursorOverlay;
+  private readonly images: ImageLayer;
   private readonly veil: ResizeVeil;
+  /** The row the last paint drew a composition in. */
+  private preeditRow: number | null = null;
   private frame = 0;
   private synchronizedTail = 0;
   private synchronizedRenderTimer: number | null = null;
@@ -161,7 +169,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   } | null = null;
   protected theme: GhosttyTheme;
   private dprMedia: MediaQueryList | null = null;
-  private readonly reducedMotionMedia = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  private stopReducedMotion = () => {};
   private inputLeft = -1;
   private inputTop = -1;
   protected readonly predictor: TerminalPredictiveEcho | null;
@@ -208,7 +216,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     this.predictor = echo?.predictor ?? null;
     this.prediction = echo?.prediction ?? null;
     this.predictorDecoder = this.predictor ? new TextDecoder("utf-8", { ignoreBOM: true }) : null;
-    const { TerminalRenderer, OutputPacer, CursorOverlay, ResizeVeil } = presentation;
+    const { TerminalRenderer, OutputPacer, CursorOverlay, ImageLayer, ResizeVeil } = presentation;
     this.renderer = new TerminalRenderer(
       mount,
       () => {
@@ -220,6 +228,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     this.pacer = new OutputPacer(!this.visible || document.hidden, (data, deferred, returning) =>
       this.applyOutput(data, deferred, returning),
     );
+    this.images = new ImageLayer(mount, input);
     this.cursor = new CursorOverlay(mount);
     this.veil = new ResizeVeil(mount);
     document.addEventListener("visibilitychange", this.onVisibilityChange);
@@ -227,7 +236,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     // The input is mounted before the core loads, so focus can land before the listeners.
     this.focused = document.activeElement === input;
     this.watchDevicePixelRatio();
-    this.reducedMotionMedia?.addEventListener("change", this.onReducedMotionChange);
+    this.stopReducedMotion = subscribePrefersReducedMotion(this.onReducedMotionChange);
     document.fonts.addEventListener("loadingdone", this.onFontsLoaded);
     this.stopObservingResize = observeResize(mount, () => this.fit());
   }
@@ -678,6 +687,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     this.disposed = true;
     this.pacer.reset();
     this.renderer.dispose();
+    this.images.dispose();
     this.cursor.dispose();
     this.veil.dispose();
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
@@ -688,7 +698,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     document.fonts.removeEventListener("loadingdone", this.onFontsLoaded);
     this.dprMedia?.removeEventListener("change", this.onDevicePixelRatioChange);
     this.dprMedia = null;
-    this.reducedMotionMedia?.removeEventListener("change", this.onReducedMotionChange);
+    this.stopReducedMotion();
     if (this.selectionScrollTimer !== null) window.clearInterval(this.selectionScrollTimer);
     if (this.resizeNotifyTimer !== null) {
       window.clearTimeout(this.resizeNotifyTimer);
@@ -823,9 +833,62 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     }
     this.updateLinkRowStability(geometryChanged);
     this.refreshHoveredLink();
-    const paint: Paint = {
+    const paint = this.paintOf(this.withPreedit(this.snapshot));
+    this.renderer.draw(paint);
+    this.images.draw(paint, this.core.images());
+    this.cursor.draw(paint, this.blinkEnabled());
+    this.positionInput();
+    if (this.preedit.textContent) {
+      this.stylePreedit();
+      this.preedit.hidden = this.preeditRow !== null;
+    }
+    if (this.scrollbarDirty) {
+      this.scrollbarDirty = false;
+      this.updateScrollbar();
+    }
+    this.forceFullRender = false;
+  }
+
+  /**
+   * Repaints only the composition, from the last frame: a synchronized update may stay open for seconds, and typing must
+   * neither wait for it nor show half of it.
+   */
+  protected paintPreedit(): boolean {
+    const { snapshot } = this;
+    const ready =
+      snapshot &&
+      !this.disposed &&
+      !document.hidden &&
+      this.visible &&
+      this.hasSize &&
+      this.canvasConfigured &&
+      this.pendingCanvasConfiguration === null &&
+      !this.metricsChanged;
+    if (!ready || (!this.preedit.textContent && this.preeditRow === null)) return false;
+    const composed = this.withPreedit({ ...snapshot, dirtyRows: new Set() });
+    const paint: Paint = { ...this.paintOf(composed), forceFull: false };
+    this.renderer.draw(paint);
+    this.images.draw(paint);
+    this.cursor.draw(paint, this.blinkEnabled());
+    return this.preeditRow !== null;
+  }
+
+  private withPreedit(snapshot: GhosttySnapshot): GhosttySnapshot {
+    const composed = this.presentation.composePreedit(snapshot, this.preedit.textContent ?? "", (text) =>
+      this.core.graphemeWidth(text),
+    );
+    const before = this.preeditRow;
+    this.preeditRow = composed ? snapshot.cursorY : null;
+    if (before === null && this.preeditRow === null) return snapshot;
+    const dirtyRows = new Set(snapshot.dirtyRows);
+    for (const row of [before, this.preeditRow]) if (row !== null) dirtyRows.add(row);
+    return { ...(composed ?? snapshot), dirtyRows };
+  }
+
+  private paintOf(snapshot: GhosttySnapshot): Paint {
+    return {
       context: this.context,
-      snapshot: this.snapshot,
+      snapshot,
       metrics: this.metrics,
       fontSize: this.fontSize,
       fontFamily: this.fontFamily,
@@ -840,14 +903,6 @@ export class GhosttyTerminalSurface extends SurfacePointer {
         ? { selectionBackground: this.theme.selectionBackground }
         : {}),
     };
-    this.renderer.draw(paint);
-    this.cursor.draw(paint, this.blinkEnabled());
-    this.positionInput();
-    if (this.scrollbarDirty) {
-      this.scrollbarDirty = false;
-      this.updateScrollbar();
-    }
-    this.forceFullRender = false;
   }
 
   private blinkEnabled(): boolean {
@@ -857,7 +912,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
       focused: this.focused && !this.inputBlocked,
       cursorBlinking: snapshot.cursorBlinking,
       cursorVisible: snapshot.cursorVisible,
-      reducedMotion: this.reducedMotionMedia?.matches ?? false,
+      reducedMotion: prefersReducedMotion(),
     });
   }
 

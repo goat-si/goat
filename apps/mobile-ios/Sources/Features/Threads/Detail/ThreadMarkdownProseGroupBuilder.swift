@@ -50,14 +50,16 @@ struct ThreadMarkdownPaletteKey: Hashable, Sendable {
     let card: GoatHexColor
     let groupedCard: GoatHexColor
     let inlineCodeBg: GoatHexColor
+    let marks: GoatMarkKey
 
-    init(palette: GoatColorPalette, insideBorderedSurface: Bool) {
-        self.foreground = palette.foreground
+    init(palette: GoatColorPalette, insideBorderedSurface: Bool, ink: GoatHexColor? = nil) {
+        self.foreground = ink ?? palette.foreground
         self.foregroundMuted = palette.foregroundMuted
         self.focus = palette.focus
         self.iconMuted = palette.iconMuted
         self.card = palette.card
         self.groupedCard = palette.groupedCard
+        self.marks = GoatMarkKey(palette)
         self.inlineCodeBg = insideBorderedSurface
             ? ThreadRNFeedStyle.userBubbleInlineCodeBg(for: palette)
             : ThreadRNFeedStyle.mdCodeBg(for: palette)
@@ -78,6 +80,14 @@ struct ThreadMarkdownProseCacheKey: Hashable, Sendable {
     let canOpenFeedFile: Bool
     let canOpenFeedMedia: Bool
     let workspaceRoot: String?
+
+    /// Everything but the text is the same, so equal blocks look equal.
+    func hasSameStyle(as other: Self) -> Bool {
+        precomputedDigest == other.precomputedDigest && paletteKey == other.paletteKey && fontSize == other.fontSize
+            && maxWidthBucket == other.maxWidthBucket && isMutedProse == other.isMutedProse
+            && insideBorderedSurface == other.insideBorderedSurface && canOpenFeedFile == other.canOpenFeedFile
+            && canOpenFeedMedia == other.canOpenFeedMedia && workspaceRoot == other.workspaceRoot
+    }
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(segmentHash)

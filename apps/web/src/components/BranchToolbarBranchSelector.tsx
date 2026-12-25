@@ -44,7 +44,8 @@ import { useEnvironmentQuery } from "../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
-import { BranchPickerDeletableItem, vcsEnvironment } from "../state/vcs";
+import { BranchPickerDeletableItem } from "../palette/branchDelete";
+import { vcsEnvironment } from "../state/vcs";
 import { cn } from "../lib/utils";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./chat/threadDetailsPanelStyles";
 import { ThreadDetailsPrRows } from "./chat/ThreadDetailsPrRows";
@@ -53,6 +54,7 @@ import { getSourceControlPresentation } from "../sourceControlPresentation";
 import { useComposerMenuProps } from "./chat/composerEventScope";
 import {
   type BranchHold,
+  changeRequestNoun,
   deriveLocalBranchNameFromRemoteRef,
   isBranchHoldCurrent,
   isWorktreeChangeBlocked,
@@ -78,9 +80,11 @@ import {
 import { ComboboxItem, ComboboxTrigger } from "./ui/combobox";
 import { ComposerControl } from "./chat/ComposerControl";
 import { MiddleTruncate } from "./ui/middle-truncate";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { BranchPicker } from "./BranchPicker";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { noteDraftWorkspacePick } from "../lib/draftWorkspacePicks";
+import "../i18n/groups/composerView.ts";
 
 export interface BranchToolbarBranchSelectorHandle {
   open: () => void;
@@ -104,14 +108,12 @@ interface BranchToolbarBranchSelectorProps {
   onComposerFocusRequest?: () => void;
 }
 
-const WORKTREE_CHANGE_BLOCKED_MESSAGE = "Stop the current turn to switch worktrees.";
-
 const isGitCommandError = Schema.is(GitCommandError);
 
-function toBranchActionErrorMessage(error: unknown): string {
+function toBranchActionErrorMessage(error: unknown, t: ReturnType<typeof useDraftWebT>): string {
   if (isGitCommandError(error))
     return error.reason === undefined ? error.detail : `${error.detail} (${error.reason})`;
-  return error instanceof Error ? error.message : "An error occurred.";
+  return error instanceof Error ? error.message : t("branchDelete.genericError");
 }
 
 // Picker checkouts by environment and checkout: null while in flight, then the branch it landed
@@ -225,7 +227,7 @@ export function BranchToolbarBranchSelector({
       })
     ) {
       toastManager.add(
-        stackedThreadToast({ type: "warning", title: WORKTREE_CHANGE_BLOCKED_MESSAGE }),
+        stackedThreadToast({ type: "warning", title: webT("composerView.stopTurnToSwitch") }),
       );
       return false;
     }
@@ -418,11 +420,11 @@ export function BranchToolbarBranchSelector({
   }, [contextKey]);
   const totalBranchCount = branchRefState.data?.totalCount ?? 0;
   const branchStatusText = isInitialBranchesLoadPending
-    ? "Loading refs..."
+    ? webT("composerView.loadingRefs")
     : isFetchingNextPage
-      ? "Loading more refs..."
+      ? webT("composerView.loadingMoreRefs")
       : hasNextPage
-        ? `Showing ${refs.length} of ${totalBranchCount} refs`
+        ? webT("composerView.showingRefs", { shown: refs.length, total: totalBranchCount })
         : null;
 
   const copyBranchName = (branchName: string) => {
@@ -431,7 +433,7 @@ export function BranchToolbarBranchSelector({
         if (!didCopy) return;
         toastManager.add({
           type: "success",
-          title: "Branch name copied",
+          title: webT("pullRequest.branchCopied"),
           description: branchName,
         });
       },
@@ -439,8 +441,8 @@ export function BranchToolbarBranchSelector({
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Failed to copy branch name",
-            description: toBranchActionErrorMessage(error),
+            title: webT("composerView.copyBranchFailed"),
+            description: toBranchActionErrorMessage(error, webT),
           }),
         );
       },
@@ -454,7 +456,7 @@ export function BranchToolbarBranchSelector({
     event.preventDefault();
     event.stopPropagation();
     const items: ContextMenuItem<"copy-branch-name">[] = [
-      { id: "copy-branch-name", label: "Copy branch name", icon: "copy" },
+      { id: "copy-branch-name", label: webT("composerView.copyBranchName"), icon: "copy" },
     ];
     void api.contextMenu.show(items, { x: event.clientX, y: event.clientY }).then((action) => {
       if (action === "copy-branch-name") copyBranchName(branchName);
@@ -470,8 +472,8 @@ export function BranchToolbarBranchSelector({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Action unavailable",
-          description: "This connection cannot change the thread's branch.",
+          title: webT("composerView.actionUnavailable"),
+          description: webT("composerView.branchScopeMissing"),
         }),
       );
       return;
@@ -528,7 +530,7 @@ export function BranchToolbarBranchSelector({
         nextWorktreePath: selectionTarget.nextWorktreePath,
       })
     ) {
-      toastManager.add(stackedThreadToast({ type: "warning", title: WORKTREE_CHANGE_BLOCKED_MESSAGE }));
+      toastManager.add(stackedThreadToast({ type: "warning", title: webT("composerView.stopTurnToSwitch") }));
       return;
     }
 
@@ -536,7 +538,7 @@ export function BranchToolbarBranchSelector({
       let hold: BranchHold | null = null;
       const applied = setThreadBranch(refName.name, selectionTarget.nextWorktreePath, false, () => {
         setBranchHold((current) => (current === hold ? null : current));
-        toastManager.add(stackedThreadToast({ type: "error", title: "Failed to switch worktree." }));
+        toastManager.add(stackedThreadToast({ type: "error", title: webT("composerView.switchWorktreeFailed") }));
       });
       if (applied && branchCwd) {
         hold = { branch: refName.name, environmentId,
@@ -608,8 +610,8 @@ export function BranchToolbarBranchSelector({
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Failed to switch ref.",
-            description: toBranchActionErrorMessage(squashAtomCommandFailure(checkoutResult)),
+            title: webT("composerView.switchRefFailed"),
+            description: toBranchActionErrorMessage(squashAtomCommandFailure(checkoutResult), webT),
           }),
         );
       }
@@ -659,8 +661,8 @@ export function BranchToolbarBranchSelector({
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Failed to create and switch ref.",
-            description: toBranchActionErrorMessage(squashAtomCommandFailure(createBranchResult)),
+            title: webT("composerView.createRefFailed"),
+            description: toBranchActionErrorMessage(squashAtomCommandFailure(createBranchResult), webT),
           }),
         );
       }
@@ -755,7 +757,7 @@ export function BranchToolbarBranchSelector({
     resolvedActiveBranch,
     resolvedActiveBranchIsRemote,
     startFromOrigin,
-  });
+  }, webT);
 
   const branchPrBranch = resolveBranchToolbarPrBranch({
     activeThreadBranch,
@@ -807,6 +809,8 @@ export function BranchToolbarBranchSelector({
       ? ""
       : `#${prNumber}${displayedPr?.title.trim() ? `: ${displayedPr.title}` : ""}`;
 
+  const changeRequestKind = changeRequestNoun(sourceControlPresentation.terminology.singular, webT);
+
   function selectPickerItem(itemValue: string) {
     if (sshSelected) return;
     if (itemValue === checkoutPullRequestItemValue && prReference && onCheckoutPullRequestRequest) {
@@ -837,7 +841,7 @@ export function BranchToolbarBranchSelector({
             <SourceControlIcon className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="flex min-w-0 flex-col items-start">
               <span className="truncate font-medium">
-                Checkout {sourceControlPresentation.terminology.singular}
+                {webT("composerView.checkoutRequest", { kind: changeRequestKind })}
               </span>
               <span className="truncate text-muted-foreground text-xs">{prReference}</span>
             </span>
@@ -854,7 +858,7 @@ export function BranchToolbarBranchSelector({
           value={itemValue}
           onClick={() => selectPickerItem(itemValue)}
         >
-          <span className="truncate">Create new ref &quot;{newRefName}&quot;</span>
+          <span className="truncate">{webT("composerView.createRef", { name: newRefName })}</span>
         </ComboboxItem>
       );
     }
@@ -908,8 +912,8 @@ export function BranchToolbarBranchSelector({
       onLoadNext={branchRefState.loadNext}
       statusText={branchStatusText}
       notice={
-        draftWriteBlocked ? "Start the worktree thread before changing Git." : refs.some((refName) => isWorktreeChangeBlockedForRef(refName))
-          ? WORKTREE_CHANGE_BLOCKED_MESSAGE
+        draftWriteBlocked ? webT("forge.draftWriteReason") : refs.some((refName) => isWorktreeChangeBlockedForRef(refName))
+          ? webT("composerView.stopTurnToSwitch")
           : null
       }
       renderItem={renderPickerItem}
@@ -973,7 +977,7 @@ export function BranchToolbarBranchSelector({
             className="min-w-0 max-w-full active:scale-100"
             disabled={isInitialBranchesLoadPending || isBranchActionPending}
             // NVDA browse mode re-reads a combobox when its attributes change, not when its text does.
-            aria-label={`Branch: ${triggerLabel}`}
+            aria-label={webT("composerView.branchAria", { branch: triggerLabel })}
           >
             <GitBranchIcon
               className={cn(
@@ -981,14 +985,21 @@ export function BranchToolbarBranchSelector({
                 displayMode === "panel" && THREAD_DETAILS_PANEL_ICON_CLASS,
               )}
             />
-            <ComposerContextLabel displayMode={displayMode}>
-              <MiddleTruncate
-                value={triggerLabel}
-                variant={displayMode === "panel" ? "cap-aligned" : "default"}
-                className="w-full"
-                aria-hidden
-              />
-            </ComposerContextLabel>
+            {displayMode === "panel" ? (
+              <ComposerContextLabel displayMode={displayMode}>
+                <MiddleTruncate value={triggerLabel} variant="cap-aligned" className="w-full" aria-hidden />
+              </ComposerContextLabel>
+            ) : (
+              // The strip cuts this label when it is short of room, so hovering it shows the whole text.
+              <Tooltip>
+                <TooltipTrigger render={<span className="inline-flex min-w-0" />}>
+                  <ComposerContextLabel>
+                    <MiddleTruncate value={triggerLabel} showTitle={false} className="w-full" aria-hidden />
+                  </ComposerContextLabel>
+                </TooltipTrigger>
+                <TooltipPopup side="top">{triggerLabel}</TooltipPopup>
+              </Tooltip>
+            )}
             {displayMode !== "panel" ? <ChevronDownIcon className="size-3 shrink-0" /> : null}
           </ComboboxTrigger>
         </span>
@@ -1005,7 +1016,7 @@ export function BranchToolbarBranchSelector({
             status={displayedPrStatus}
             project={activeProject}
             label={panelPrLabel}
-            openAriaLabel={prUrl ?? `Open ${sourceControlPresentation.terminology.singular}`}
+            openAriaLabel={prUrl ?? webT("chat.openNamed", { name: changeRequestKind })}
             onOpen={(event) => openPrLink(event, prUrl)}
             onActed={() => branchStatusQuery.refresh()}
           />

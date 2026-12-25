@@ -7,16 +7,24 @@ use goat2_host_testkit as _;
 
 #[path = "core_behaviour/agent_attachments.rs"]
 mod agent_attachments;
+#[path = "core_behaviour/archived_wakes.rs"]
+mod archived_wakes;
 #[path = "core_behaviour/cross_thread.rs"]
 mod cross_thread;
 #[path = "core_behaviour/cut_stream.rs"]
 mod cut_stream;
+#[path = "core_behaviour/detach.rs"]
+mod detach;
 #[path = "core_behaviour/invalid_send.rs"]
 mod invalid_send;
 #[path = "core_behaviour/launch_placement.rs"]
 mod launch_placement;
+#[path = "core_behaviour/oversized_log.rs"]
+mod oversized_log;
 #[path = "core_behaviour/persistence.rs"]
 mod persistence;
+#[path = "core_behaviour/private_output.rs"]
+mod private_output;
 #[path = "core_behaviour/provider_auth_barrier.rs"]
 mod provider_auth_barrier;
 #[path = "core_behaviour/provider_wait.rs"]
@@ -304,6 +312,7 @@ async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
                 engine: card.engine.clone(),
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -506,6 +515,7 @@ async fn merge_back_durable_replay_and_busy_target() {
                 engine: card.engine.clone(),
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -691,6 +701,7 @@ async fn merge_back_expired_key_accepts_different_source_and_target() {
                     engine: card.engine.clone(),
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -1596,6 +1607,7 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
             req_id: "r".into(),
             client_request_id: "stop-1".into(),
             thread_id: bot.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -1706,6 +1718,7 @@ async fn stop_stops_a_promoted_wait_child_and_keeps_async_children() {
             req_id: "r".into(),
             client_request_id: "stop-promoted".into(),
             thread_id: bot.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -2257,6 +2270,7 @@ async fn stop_cancels_a_wait_child_that_has_not_started_yet() {
             req_id: "r".into(),
             client_request_id: "stop-pre".into(),
             thread_id: bot.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -2723,6 +2737,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
                 engine: parent_card.engine.clone(),
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -8623,6 +8638,22 @@ async fn direct_child_followup_registers_before_restart() {
     let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
     eventually("followup reported on restart", || events(&t, &parent).iter().any(|event| matches!(event,
         LogEvent::ChildReported(r) if r.child_thread_id == child && r.status == ChildResultStatus::InterruptedByRestart))).await;
+    let summary = events(&t, &parent)
+        .iter()
+        .find_map(|event| match event {
+            LogEvent::ChildReported(r)
+                if r.child_thread_id == child
+                    && r.status == ChildResultStatus::InterruptedByRestart =>
+            {
+                Some(r.summary.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        summary.starts_with(goat2_host_kit::harness::restart_note::RESTART_DUPLICATE_NOTE),
+        "{summary}"
+    );
     let started = events(&t, &parent)
         .iter()
         .filter(|event| {
@@ -11436,6 +11467,7 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
             req_id: "r".into(),
             client_request_id: "sb-stop".into(),
             thread_id: bot.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -11542,6 +11574,7 @@ async fn a_person_stop_is_marked_through_a_restart_and_its_cascade_is_not() {
                     req_id: "r".into(),
                     client_request_id: "sbc-stop".into(),
                     thread_id: bot.clone(),
+                    expected_run_id: None,
                 })
                 .await
                 .unwrap();
@@ -11657,6 +11690,7 @@ async fn a_person_stop_while_a_parent_stop_is_ending_the_turn_does_not_mark_it()
             req_id: "r".into(),
             client_request_id: "sbp-stop".into(),
             thread_id: child.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -11716,6 +11750,7 @@ async fn a_person_stop_after_an_interrupt_keeps_the_interrupts_record() {
                 req_id: "r".into(),
                 client_request_id: format!("sbi-stop-{id}"),
                 thread_id: id.clone(),
+                expected_run_id: None,
             })
             .await
             .unwrap();
@@ -11910,6 +11945,7 @@ async fn stop_held_queue_persists_across_restart_until_resumed_or_emptied() {
                     req_id: "r".into(),
                     client_request_id: "held-stop".into(),
                     thread_id: id.clone(),
+                    expected_run_id: None,
                 })
                 .await
                 .unwrap();
@@ -12015,6 +12051,7 @@ async fn rebuilt_dedupe_across_restart_replays_matching_send_and_rejects_mismatc
             req_id: "r3".into(),
             client_request_id: "dr-req-1".into(),
             thread_id: id.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap_err();

@@ -2,6 +2,7 @@
 <resources>
     <string name="b26_inbox_loading">Loading the request from %1$s…</string>
     <string name="b26_inbox_failed">Couldn\'t load the request from %1$s.</string>
+    <string name="b28_inbox_closed">This request is no longer open.</string>
     <string name="b26_inbox_owner_only">Answer this in GOAT on %1$s.</string>
     <string name="b26_inbox_open_thread">This request can\'t be answered here. Open its thread to continue.</string>
     <string name="b26_work_count">%1$d tasks</string>

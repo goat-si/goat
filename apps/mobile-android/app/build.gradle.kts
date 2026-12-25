@@ -296,8 +296,100 @@ val botFaceRequiredUniFfiExports = listOf(
     "func_bot_face_rest",
     "func_bot_face_size_rule",
 )
+// Bot colors, the Bots tab and Connect apps (#7168, #7170).
+val botRosterRequiredUniFfiExports = listOf(
+    "func_bot_color_palette",
+    "func_resolve_bot_color",
+    "func_project_connect_apps_json",
+    "method_botsessionstorehandle_change_roster_pin",
+    "method_botsessionstorehandle_list_bot_rooms",
+    "method_botsessionstorehandle_project_roster_view",
+)
+// Messages between threads and typed bot addresses (#7173, cross_thread_ffi).
+val crossThreadRequiredUniFfiExports = listOf(
+    "constructor_feedthreadtitleindexhandle_new",
+    "method_feedthreadtitleindexhandle_title_of",
+    "func_collect_cross_thread_targets",
+    "func_read_typed_bot_address",
+    "func_find_addressed_bot",
+    "func_korean_address",
+    "func_format_bot_handle",
+    "func_bot_mention_aliases",
+    "func_bot_chat_context_record",
+    "func_bot_recipient_context_record",
+)
+// The Inbox of every paired computer (#7169, inbox_requests_ffi).
+val inboxRequiredUniFfiExports = listOf(
+    "constructor_inboxfleethandle_new",
+    "method_inboxfleethandle_answer_target",
+    "method_inboxfleethandle_apply_list",
+    "method_inboxfleethandle_find",
+    "method_inboxfleethandle_remove_computer",
+    "method_inboxfleethandle_rows",
+    "method_inboxfleethandle_set_computers",
+    "func_inbox_action_command",
+    "func_inbox_answer_failure",
+    "func_inbox_available_actions",
+    "func_inbox_match_request",
+    "func_inbox_open_requests",
+    "func_inbox_request_state_new",
+    "func_inbox_request_transition",
+)
+// Cloud agents of a paired computer (cloud_agents ffi).
+val cloudAgentsRequiredUniFfiExports = listOf(
+    "func_cloud_agent_request_json",
+    "func_cloud_agents_available_json",
+    "func_cloud_agents_cost_limit_cents",
+    "func_cloud_agents_refresh_settles",
+    "func_cloud_agents_step_outcome",
+    "func_project_cloud_agents_json",
+)
+// Groups of threads and external jobs (thread_groups_ffi, external_jobs_ffi).
+val threadGroupsRequiredUniFfiExports = listOf(
+    "func_group_summary_parts",
+    "func_initial_cards_page_json",
+    "func_group_page_json",
+    "func_sheet_page_sub_id",
+    "func_mark_group_read_params_json",
+    "func_external_job_detail_params_json",
+    "func_past_jobs_params_json",
+    "func_parse_job_list_json",
+    "constructor_threadgroupshandle_new",
+    "method_threadgroupshandle_apply_frame_json",
+    "method_threadgroupshandle_clear_machine",
+    "method_threadgroupshandle_clear",
+    "method_threadgroupshandle_is_known",
+    "method_threadgroupshandle_thread_groups",
+    "constructor_groupsheethandle_new",
+    "method_groupsheethandle_view",
+    "method_groupsheethandle_begin_load",
+    "method_groupsheethandle_finish_load",
+    "method_groupsheethandle_fail_load",
+    "method_groupsheethandle_upsert",
+    "method_groupsheethandle_remove",
+    "constructor_externaljobshandle_new",
+    "method_externaljobshandle_set_supported",
+    "method_externaljobshandle_is_supported",
+    "method_externaljobshandle_apply_frame_json",
+    "method_externaljobshandle_disconnected",
+    "method_externaljobshandle_active",
+    "method_externaljobshandle_past_total",
+    "method_externaljobshandle_place",
+    "constructor_jobsheethandle_new",
+    "method_jobsheethandle_view",
+    "method_jobsheethandle_begin_refresh",
+    "method_jobsheethandle_begin_more",
+    "method_jobsheethandle_finish_load_json",
+    "method_jobsheethandle_fail_load",
+)
+// The keys and the pinch of the terminal (terminal_ergonomics ffi).
+val terminalErgonomicsRequiredUniFfiExports = listOf("func_terminal_key_bar", "func_terminal_pinch_font_size")
+// The approval link and web origin checks (approval_qr ffi).
+val approvalLinkRequiredUniFfiExports = listOf("func_is_blocked_approval_deep_link", "func_approval_temp_web_origin_refusal")
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
-    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports
+    remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
+    inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
+    terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports
@@ -413,9 +505,16 @@ android {
             // no-op stub seam only when Wave-2 UniFFI bindings are absent (headless CI or pre-Wave-2
             // Rust trees prior to PR #6888).
             java.srcDir(if (useDirectUniFfiBindings) "src/uniffiDirect/java" else "src/uniffiStub/java")
+            // The Kotlin stand-ins for the shared Rust rules ship only in builds without the library.
+            if (!useDirectUniFfiBindings) java.srcDir("src/coreStandIn/java")
             // Compile-time Firebase token provider seam (zero reflection, 100% R8-safe).
             java.srcDir(if (useDirectFirebaseMessaging) "src/firebaseDirect/java" else "src/firebaseStub/java")
         }
+    }
+
+    // A build with the library keeps the stand-ins for its unit tests, which run without it.
+    if (useDirectUniFfiBindings) {
+        sourceSets.getByName("test").java.srcDir("src/coreStandIn/java")
     }
 
     // Play App Signing / Beta keystore continuity: release signing is supplied exclusively via
@@ -448,7 +547,7 @@ android {
             dimension = "channel"
             isDefault = true
             applicationId = "si.goat.goat2.native"
-            manifestPlaceholders["appName"] = "GOAT 2 Native"
+            manifestPlaceholders["appName"] = "GOAT2"
             manifestPlaceholders["appScheme"] = "goat2-native"
             manifestPlaceholders["rnAppScheme"] = "goat2-preview"
             // The same schemes for code: link parsing and the pairing helper text read them.
@@ -492,7 +591,7 @@ android {
         create("production") {
             dimension = "channel"
             applicationId = "si.goat.goat2.mobile"
-            manifestPlaceholders["appName"] = "GOAT 2"
+            manifestPlaceholders["appName"] = "GOAT2"
             manifestPlaceholders["appScheme"] = "goat2"
             manifestPlaceholders["rnAppScheme"] = "goat2"
             // The same schemes for code: link parsing and the pairing helper text read them.
@@ -855,8 +954,9 @@ val hasCliTestFilter = gradle.startParameter.taskRequests.any { req ->
 val isolatedComposeUnitTestVariants = listOf("PreviewDebug", "DevDebug", "DevCutoverDebug", "ProductionDebug")
 
 tasks.withType<Test>().configureEach {
-    // 2,200+ Robolectric tests across SDK 34/35 exceed Gradle's default 512 MB test worker heap.
-    maxHeapSize = "2g"
+    // 5,600+ Robolectric tests share this JVM. Each of the 31 values of instrumentedPackages loads the app's classes once more, and they
+    // stay. With 2 GB the JVM did nothing but collect garbage near the end, and tests that wait in real time failed.
+    maxHeapSize = "3g"
     if (name == "testPreviewDebugUnitTest") {
         contactSheetTestPatterns.forEach { filter.excludeTestsMatching(it) }
     }
@@ -914,39 +1014,60 @@ tasks.matching { it.name == "assembleProductionRelease" || it.name == "bundlePro
     }
 
 // The debug-only demo launch (src/debug/java/si/goat/mobile/DemoLaunch.kt) must leave no trace in
-// release: neither the launch extra nor the preview fixtures it boots on may reach the minified APK.
+// release: neither the launch extra nor the preview fixtures it boots on may reach a minified APK or bundle.
 val demoOnlyReleaseStrings = listOf(
     "si.goat.mobile.DEMO",
     "@android-builder",
     "Android Compose build & verification bot",
 )
 
-tasks.register("verifyPreviewReleaseExcludesDemoLaunch") {
-    group = "verification"
-    description = "Fails when the preview release APK carries the debug demo launch or its fixtures."
-    dependsOn("assemblePreviewRelease")
-    val apkDir = layout.buildDirectory.dir("outputs/apk/preview/release")
-    doLast {
-        val apks = apkDir.get().asFile.listFiles { file -> file.extension == "apk" }.orEmpty()
-        require(apks.isNotEmpty()) { "No preview release APK in ${apkDir.get().asFile}" }
-        apks.forEach { apk ->
-            ZipFile(apk).use { zip ->
-                val dexEntries = zip.entries().asSequence()
-                    .filter { Regex("classes\\d*\\.dex").matches(it.name) }
-                    .toList()
-                require(dexEntries.isNotEmpty()) { "${apk.name} has no classes.dex" }
-                dexEntries.forEach { entry ->
-                    val dexText = String(zip.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
-                    demoOnlyReleaseStrings.forEach { needle ->
-                        require(!dexText.contains(needle)) {
-                            "${apk.name}/${entry.name} contains the demo-only string '$needle'"
-                        }
+/** Fails when the code in an .apk (classes.dex) or .aab (base/dex/classes.dex) under [dir] names the demo launch. */
+fun requireNoDemoLaunch(dir: File, extension: String) {
+    val archives = dir.listFiles { file -> file.extension == extension }.orEmpty()
+    require(archives.isNotEmpty()) { "No .$extension in $dir" }
+    archives.forEach { archive ->
+        ZipFile(archive).use { zip ->
+            val dexEntries = zip.entries().asSequence()
+                .filter { Regex("(.+/dex/)?classes\\d*\\.dex").matches(it.name) }
+                .toList()
+            require(dexEntries.isNotEmpty()) { "${archive.name} has no classes.dex" }
+            dexEntries.forEach { entry ->
+                val dexText = String(zip.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
+                demoOnlyReleaseStrings.forEach { needle ->
+                    require(!dexText.contains(needle)) {
+                        "${archive.name}/${entry.name} contains the demo-only string '$needle'"
                     }
                 }
             }
         }
     }
 }
+
+tasks.register("verifyPreviewReleaseExcludesDemoLaunch") {
+    group = "verification"
+    description = "Fails when the preview release APK carries the debug demo launch or its fixtures."
+    dependsOn("assemblePreviewRelease")
+    val apkDir = layout.buildDirectory.dir("outputs/apk/preview/release")
+    doLast { requireNoDemoLaunch(apkDir.get().asFile, "apk") }
+}
+
+tasks.register("verifyProductionReleaseExcludesDemoLaunch") {
+    group = "verification"
+    description = "Fails when the Google Play bundle carries the debug demo launch or its fixtures."
+    dependsOn("bundleProductionRelease")
+    val bundleDir = layout.buildDirectory.dir("outputs/bundle/productionRelease")
+    doLast { requireNoDemoLaunch(bundleDir.get().asFile, "aab") }
+}
+tasks.register("verifyProductionApkExcludesDemoLaunch") {
+    group = "verification"
+    description = "Fails when the production release APK carries the debug demo launch or its fixtures."
+    dependsOn("assembleProductionRelease")
+    val apkDir = layout.buildDirectory.dir("outputs/apk/production/release")
+    doLast { requireNoDemoLaunch(apkDir.get().asFile, "apk") }
+}
+// Nobody has to remember it: building the bundle or the APK runs the check, and one that fails it fails the build.
+tasks.matching { it.name == "bundleProductionRelease" }.configureEach { finalizedBy("verifyProductionReleaseExcludesDemoLaunch") }
+tasks.matching { it.name == "assembleProductionRelease" }.configureEach { finalizedBy("verifyProductionApkExcludesDemoLaunch") }
 
 // Hosted CI only (GitHub Actions sets CI=true). The hosted Native Android job builds the three flavors from scratch
 // in one run, and all Kotlin compile tasks share one Kotlin daemon: with three large compilations at once that

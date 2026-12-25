@@ -98,6 +98,7 @@ pub fn cut_off_stream_item(
         },
         engine_locator: None,
         blob: None,
+        full_item: None,
     })
 }
 
@@ -144,6 +145,7 @@ impl PreservedPartial {
             },
             engine_locator: None,
             blob: None,
+            full_item: None,
         }
     }
 }
@@ -202,6 +204,8 @@ impl TrackedStream {
 pub struct StreamRetryRecovery {
     retry_seen: bool,
     streams: Vec<TrackedStream>,
+    /// Messages whose text nobody sees ([Self::ignore_stream]).
+    ignored: Vec<ItemId>,
 }
 
 impl StreamRetryRecovery {
@@ -220,9 +224,17 @@ impl StreamRetryRecovery {
         }
     }
 
+    /// Never track this message: a bot's working note. A cut one would be stored without its phase
+    /// and then read as an answer.
+    pub fn ignore_stream(&mut self, item_id: &ItemId) {
+        if !self.ignored.contains(item_id) {
+            self.ignored.push(item_id.clone());
+        }
+    }
+
     /// Process an incoming assistant text delta (`TextDelta` or `ContentDelta(AssistantText)`).
     pub fn on_assistant_delta(&mut self, item_id: &ItemId, delta: &str) -> DeltaPlan {
-        if delta.is_empty() {
+        if delta.is_empty() || self.ignored.contains(item_id) {
             return DeltaPlan::default();
         }
         if let Some(idx) = self.streams.iter().position(|s| &s.item_id == item_id) {

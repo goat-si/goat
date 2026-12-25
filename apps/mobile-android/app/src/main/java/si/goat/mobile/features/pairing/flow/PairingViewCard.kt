@@ -23,10 +23,12 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.features.pairing.pairing.NotificationStatus
 import si.goat.mobile.features.pairing.pairing.PenIdentityState
 import si.goat.mobile.features.pairing.pairing.PenPairingView
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** The pairing state keeps English sentences, and the card shows them in the person's language. */
 private val PAIRING_REASON_TEXT: Map<String, Int> = mapOf(
@@ -34,6 +36,7 @@ private val PAIRING_REASON_TEXT: Map<String, Int> = mapOf(
     "Pairing was declined on the machine." to R.string.b23_pair_refusal_declined,
     "This pairing code expired. Show a new QR on your machine." to R.string.b23_pair_refusal_expired,
     "This machine already has the maximum number of paired phones." to R.string.b23_pair_refusal_full,
+    LiveGoatCoreClientPairing.KEYS_CHANGED_REASON to R.string.b27_pair_keys_changed,
     "Finishing machine setup…" to R.string.b23_pair_identity_identifying,
     "Ready to connect" to R.string.b23_pair_identity_completed,
     "Paired. Will finish naming on next connection." to R.string.b23_pair_identity_pending,
@@ -47,7 +50,7 @@ private val PAIRING_REASON_TEXT: Map<String, Int> = mapOf(
 )
 
 @Composable
-internal fun localizedPairingReason(message: String): String = PAIRING_REASON_TEXT[message]?.let { stringResource(it) } ?: message
+internal fun localizedPairingReason(message: String): String = PAIRING_REASON_TEXT[message]?.let { stringResource(it) } ?: appCopy().message(message)
 
 /**
  * Pen pairing status, SAS verification code, identity setup, and recovery card.
@@ -361,6 +364,7 @@ private fun PairingProgressContent(
     showsSpinner: Boolean,
     onCancelPairing: () -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
@@ -373,7 +377,7 @@ private fun PairingProgressContent(
                 modifier = Modifier.size(20.dp),
             )
             Text(
-                text = message,
+                text = tr.message(message),
                 style = PairingText.base,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
@@ -381,7 +385,7 @@ private fun PairingProgressContent(
         }
         if (!networkNotice.isNullOrEmpty()) {
             Text(
-                text = networkNotice,
+                text = tr.message(networkNotice),
                 style = PairingText.sm,
                 color = colors.foregroundMuted,
             )
@@ -395,6 +399,7 @@ private fun PairingProgressContent(
 
 @Composable
 private fun PairingInfoRow(message: String) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Row(
         verticalAlignment = Alignment.Top,
@@ -407,7 +412,7 @@ private fun PairingInfoRow(message: String) {
             modifier = Modifier.size(22.dp),
         )
         Text(
-            text = message,
+            text = tr.message(message),
             style = PairingText.sm,
             color = colors.foregroundMuted,
             modifier = Modifier.weight(1f),

@@ -60,8 +60,8 @@ All additions are optional fields or a new read action, so older clients and hos
 ### Google sign-in and data
 - GOAT has no approved Google client yet, so Google apps start with a setup page for the person's own client. `StarterCatalogEntry.managedOauthClient` switches the same page to one click. No host sets it today.
 - The host's `googleAiTransfer` answer (per bot, then per provider, then for the computer) decides the question before Google opens. The policy picks the rule, the reason picks the words of a refusal. An unknown policy asks the fuller question, an unknown reason refuses without naming one.
-- When the host decides, its consent route must accept the agreement before anything else is sent. A refusal, an old route or an offline host connects nothing. A host that sends no `googleAiTransfer` yet has no consent route: this window asks and remembers the answer itself.
-- The host policy, its consent route and its paid-key route land in a separate change. Until then the window's question is disclosure only.
+- When the host decides, its consent route must accept the agreement before anything else is sent. A refusal, an old route or an offline host connects nothing. A host that sends no `googleAiTransfer` has no consent route: this window asks and remembers the answer itself.
+- The host policy, its consent route and its paid-key route are on `goat2` since #7355. The host refuses an install, a sign-in, a switch-on and a tool call without a stored agreement, so this window's question is no longer the only guard.
 - `ownClientIds` holds catalog ids such as `google-calendar`, never OAuth client ids.
 - Google sign-in asks for named scopes per app plus `openid` and `email`. Neither an earlier sign-in nor a tool's request for more can widen them.
 
@@ -75,7 +75,9 @@ Checked on 2026-12-23 against each service's own sign-in discovery. Nobody compl
 | Gmail, Calendar, Drive, Docs, Sheets, Slides | Needs the person's own Google client. Sign-in was refused before this change because the issuer in Google's two documents differs by a trailing slash |
 | Figma | Unavailable: client registration answers 403 |
 | Apple apps | Unavailable: the helper package is not published |
-| GitHub, Slack, Discord, Telegram | Set up in Settings |
+| Slack, Discord, Telegram | Set up in Settings |
+| Outlook, OneNote, Microsoft Teams | Need the person's own Microsoft client, saved in Settings. After that App Connections signs in |
+| GitHub | No app to connect since #7248 |
 
 ## Work cycles
 1. Host and contract. Done.
@@ -89,6 +91,29 @@ Checked on 2026-12-23 against each service's own sign-in discovery. Nobody compl
 - `BotRoom` and `BotRooms` were registered without examples, so the round-trip inventory failed. Both have examples now.
 
 - The secret-access check that came in with `goat2` failed on this branch: the snapshot opened the saved Google client only to say that it exists. It now looks for the sealed entry. The list of secret readers did not grow.
+
+## Merge with `goat2` on 2026-12-25
+`goat2` at `a3d85aa2e9`, 187 commits after the last merge. Where both sides had changed the same thing:
+
+| Area | Kept |
+|---|---|
+| Order of the bot list | Newest activity first, whatever a bot is doing (#7278). This entry had bots that need the person first. The main bot still leads the shelf and shared conversations sort by the same time |
+| GitHub | Not in the catalog, the channels or the suggestions (#7248) |
+| Computers and Channels block | Gone, as here. Its lazy route and its texts went with it |
+| Corners, needs-you colour, the lighter name of a working bot | The tokens and rules of #7306, on this entry's rows |
+| A needs-you or unread mark that Pin never covers | Kept as a rule. Here the mark is a word at the start of the second line and Pin covers the end of the first |
+| Reading an app's tool list | One reader, `oauth/tools_list.rs`: it follows every page and also does the handshake that `surface_probe.rs` did for Miro |
+| Refreshing a sign-in | `oauth/refresh.rs` of #7333, which now also marks the connector as expired |
+| `reviewTools` | Plain tool names, as the phone apps and the shared core already read them. The kind of each tool is in the new `reviewToolDetails`, which the web page counts |
+| Topics and reasons an app is unavailable | Open lists, so a value from a newer host is read and gets no chip. The shared phone cases require it |
+
+Found where the two sides met, and fixed:
+- Consent went to the host under the server's own name. The host keeps it by catalog id, so a Google server saved under another name could never be agreed to.
+- The host refuses to add or switch on a Google app without consent. App Connections said only that something went wrong. It now names the reason and asks.
+- Every app that needs an own client opened Google's setup page, Outlook included.
+- The sign-in card in a chat (#7356) and the catalog in Settings started a Google app without the question. Both open App Connections now.
+
+Open: the web client has no disconnect preview (#7219). Disconnecting a Google app here is an ordinary sign-out. The host records that the data stayed, and nothing on screen says that it was deleted.
 
 ## Independent review
 Opus 5.6, high effort, read only. Round 1 blocked on six P1, round 2 on one (a Google server saved under another name). Both were fixed and confirmed. The final pass read `2fd42bc6f8` with no P0, P1 or new P2. Two later edits have no second reader: the merge of `goat2` at `f3d262c8ad`, which had no conflicts, and two effects joined in `apps/web/src/app/Workspace.tsx`.

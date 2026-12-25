@@ -5,7 +5,7 @@ import { remoteReadToast } from "../surfaces.shell.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import type { ReadPosition } from "./readState.ts";
-import { HOST_WITHOUT_REMOTE_READS_NOTICE, REMOTE_READ_RETRY_MS, RemoteReadSync, createPendingRemoteReads, sendRemoteRead } from "./remoteReadSync.ts";
+import { hostWithoutRemoteReadsNotice, REMOTE_READ_RETRY_MS, RemoteReadSync, createPendingRemoteReads, remoteReadCommands, sendRemoteReads } from "./remoteReadSync.ts";
 
 const remoteReads = new RemoteReadSync();
 let toldHostWithoutRemoteReads = false;
@@ -29,7 +29,8 @@ export function useRemoteReadSync(
     let lastSupport: boolean | null | undefined;
     const pass = () => {
       const cards = client.getSnapshot().state.cards;
-      const pending = pendingReads(cards, remoteReads, Date.now());
+      const batch = client.markReadMany();
+      const pending = pendingReads(cards, remoteReads, Date.now(), batch);
       // Only a host that said it forwards remote read marks gets one: an older host would ignore `machine` and mark a
       // local thread with the same id. Until its status arrives nothing is sent; an older host keeps the reads here.
       const support = client.remoteMarkRead();
@@ -38,13 +39,13 @@ export function useRemoteReadSync(
       if (support !== true) {
         if (support === false && pending.length > 0 && !toldHostWithoutRemoteReads) {
           toldHostWithoutRemoteReads = true;
-          remoteReadToast(HOST_WITHOUT_REMOTE_READS_NOTICE);
+          remoteReadToast(hostWithoutRemoteReadsNotice());
         }
         return;
       }
-      for (const read of pending)
-        // Each finished send makes room for the next pending one (at most MAX_REMOTE_READS_IN_FLIGHT at once).
-        void sendRemoteRead(client, remoteReads, read.key, read.card, read.seq, remoteReadToast).then(() => current.current());
+      for (const reads of remoteReadCommands(pending, remoteReads, batch))
+        // Each finished command makes room for the next pending one (at most MAX_REMOTE_READS_IN_FLIGHT at once).
+        void sendRemoteReads(client, remoteReads, reads, remoteReadToast).then(() => current.current());
     };
     current.current = pass;
     const stop = client.subscribe(() => {

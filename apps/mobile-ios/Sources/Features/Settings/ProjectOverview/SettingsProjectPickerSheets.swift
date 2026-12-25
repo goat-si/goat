@@ -10,15 +10,21 @@ struct SettingsProjectModelSheet: View {
 
     private var selected: SettingsProjectModelSelection? { model.record(for: member)?.defaultModel }
 
-    private var groups: [(provider: String, models: [ComposerModelOption])] {
+    /// One group per account, so the same model of two accounts is never one row twice.
+    private var groups: [(provider: String, title: String, models: [ComposerModelOption])] {
         let needle = query.trimmedNonEmpty
+        let options = model.selectableModels(for: member)
         var order: [String] = [], byProvider: [String: [ComposerModelOption]] = [:]
-        for option in model.selectableModels(for: member) {
+        for option in options {
             if let needle, ![option.displayName, option.id, option.providerLabel].contains(where: { $0.localizedCaseInsensitiveContains(needle) }) { continue }
-            if byProvider[option.providerLabel] == nil { order.append(option.providerLabel) }
-            byProvider[option.providerLabel, default: []].append(option)
+            if byProvider[option.providerKey] == nil { order.append(option.providerKey) }
+            byProvider[option.providerKey, default: []].append(option)
         }
-        return order.map { ($0, byProvider[$0] ?? []) }
+        let accounts = ComposerPickerState(models: options, config: ComposerConfiguration())
+        return order.map { key in
+            let account = byProvider[key]?.first.map(ComposerProviderAccount.init(model:))
+            return (key, account.map { accounts.namesAccount($0) ? $0.fullLabel : $0.name } ?? key, byProvider[key] ?? [])
+        }
     }
 
     var body: some View {
@@ -31,7 +37,7 @@ struct SettingsProjectModelSheet: View {
                     Section { row(SettingsProjectEditL10n.automatic, isSelected: selected == nil) { save(nil) } }
                 }
                 ForEach(groups, id: \.provider) { group in
-                    Section(group.provider) {
+                    Section(group.title) {
                         ForEach(group.models, id: \.selectionKey) { option in
                             let isSelected = selected?.model == option.id && selected?.instanceID == option.providerInstanceID
                             row(option.displayName, isSelected: isSelected) {

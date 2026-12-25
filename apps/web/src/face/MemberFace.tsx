@@ -2,6 +2,7 @@
 import type { GoatBotFaceState } from "@goat2/client/bot-face-head";
 import { useId } from "react";
 
+import { EdgeLight, isNearBlack } from "./edgeLight.tsx";
 import { MEMBER_BODY_TRANSFORM, memberBody, memberEyes, memberShapeId } from "./memberShapes.ts";
 import { MEMBER_SLEEP } from "./sleepArt.ts";
 import { faceSplitEyeArt } from "./faceArt.ts";
@@ -19,11 +20,12 @@ export function MemberFace({ shape, color, state, size }: {
 }) {
   const uid = useId();
   const id = memberShapeId(shape);
-  const centres = memberEyes(id);
+  const centres = memberEyes(id, state);
   const body = memberBody(id);
   const flat = size <= FLAT_MAX_PX;
   const [head, leftLid, rightLid, nod] = MEMBER_SLEEP[id];
   const asleep = state === "sleeping";
+  const edge = isNearBlack(color) ? <EdgeLight id={`${uid}-edge`} /> : null;
   return (
     <StillFace
       state={state}
@@ -32,8 +34,9 @@ export function MemberFace({ shape, color, state, size }: {
       groundY={21}
       groundRadii={[6, 1.25]}
       className="size-full"
-      defs={flat ? null : (
+      defs={flat ? edge : (
         <>
+          {edge}
           <radialGradient id={`${uid}-dome`} cx="38%" cy="30%" r="68%" fx="36%" fy="26%">
             <stop offset="0%" stopColor={HIGHLIGHT} stopOpacity="0.2" />
             <stop offset="48%" stopColor={HIGHLIGHT} stopOpacity="0" />
@@ -55,6 +58,7 @@ export function MemberFace({ shape, color, state, size }: {
               <path d={body} fill={`url(#${uid}-sheen)`} />
             </>
           )}
+          {edge === null ? null : <path d={body} fill={`url(#${uid}-edge)`} />}
         </g>
         {state === "sleeping"
           ? <SleepingEyes lids={[leftLid, rightLid]} ink={INK} />

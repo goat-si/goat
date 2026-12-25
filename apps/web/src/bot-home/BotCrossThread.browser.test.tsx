@@ -112,7 +112,8 @@ it.each([["light", "en"], ["dark", "ko"]] as const)("shows whose message each ro
   await expect.poll(() => rows().length).toBe(3);
   const [sent, fromBot, fromThread] = rows();
   expect(sent!.textContent).toContain(locale === "ko" ? "Ops에게 보냄" : "Sent to Ops");
-  expect(sent!.textContent).toContain("Deploy 2.4.1 to staging");
+  // This host sent no preview, so the line comes from the call's text, in its own chunk.
+  await vi.waitFor(() => expect(sent!.textContent).toContain("Deploy 2.4.1 to staging"));
   expect(fromBot!.dataset.crossThreadRow).toBe("bot");
   expect(fromBot!.textContent).toContain("Staging is up on 2.4.1");
   expect(fromThread!.dataset.crossThreadRow).toBe("thread");
@@ -123,7 +124,7 @@ it.each([["light", "en"], ["dark", "ko"]] as const)("shows whose message each ro
   expect(fromThread!.querySelector("[data-still-bot-face]")).toBeNull();
   expect(rows().flatMap((row) => row.getAnimations({ subtree: true }))).toEqual([]);
   // Another agent's words start at the left edge of the column; the person's bubble ends at its right edge.
-  const own = document.querySelector<HTMLElement>("[data-user-message-body]")!.closest<HTMLElement>(".rounded-2xl")!.getBoundingClientRect();
+  const own = document.querySelector<HTMLElement>("[data-user-message-body]")!.closest<HTMLElement>("[data-user-message-bubble]")!.getBoundingClientRect();
   const agent = fromBot!.getBoundingClientRect();
   expect(own.left - agent.left).toBeGreaterThan(100);
   expect(Math.abs(own.right - agent.right)).toBeLessThanOrEqual(2);

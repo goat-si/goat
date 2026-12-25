@@ -49,7 +49,7 @@ export function ActionButton({ children, onClick, disabled, label, primary, data
     <button
       type="button" onClick={onClick} disabled={disabled} aria-label={label} {...data}
       style={{
-        all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", gap: 6, height: 28, paddingInline: 12, borderRadius: 8,
+        all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", gap: 6, height: 28, paddingInline: 12, borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
         cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.5 : 1, flexShrink: 0, color: fg,
         ...(primary ? { backgroundColor: INK } : { boxShadow: BORDER_STRONG + " 0px 0px 0px 1px inset" }),
       }}
@@ -194,12 +194,12 @@ export function SlackManifestPanel({ idPrefix, toolOptIns }: { readonly idPrefix
   return (
     <div data-slack-manifest="" style={colGap(10)}>
       <div style={colGap(6)}>
-        <div role="radiogroup" aria-label={t("settings.slack.manifest.presetAria")} style={rowCenter}>
+        <div role="radiogroup" aria-label={t("settings.slack.manifest.presetAria")} className="goat2-segmented" style={{ alignSelf: "flex-start", flexWrap: "wrap" }}>
           {SLACK_MANIFEST_PRESETS.map((option) => (
             <button
               key={option} type="button" role="radio" aria-checked={preset === option}
               data-slack-manifest-preset={option} onClick={() => setPreset(option)}
-              style={choicePillStyle(preset === option)}
+              className="goat2-segment"
             >
               {t(PRESET_COPY[option].label)}
             </button>
@@ -241,7 +241,7 @@ export function SlackManifestPanel({ idPrefix, toolOptIns }: { readonly idPrefix
         {previewOpen ? (
           <pre
             data-slack-manifest-preview="" tabIndex={0}
-            style={{ margin: 0, maxHeight: 280, overflow: "auto", padding: "10px 12px", borderRadius: 8, border: "1px solid " + BORDER, backgroundColor: SURFACE, fontFamily: MONO, fontSize: 12, lineHeight: "18px", color: INK, whiteSpace: "pre" }}
+            style={{ margin: 0, maxHeight: 280, overflow: "auto", padding: "10px 12px", borderRadius: "max(1px, calc(var(--radius-control) - 2px))", backgroundColor: "var(--surface-code-well)", fontFamily: MONO, fontSize: 12, lineHeight: "18px", color: INK, whiteSpace: "pre" }}
           >
             {bundle.yaml}
           </pre>

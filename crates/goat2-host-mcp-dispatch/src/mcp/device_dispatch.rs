@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
+use crate::device::operations::png_dimensions;
 use crate::device::{
     AgentDeviceTargetInfo, DeviceCloseInput, DeviceError, DeviceHostStatus, DeviceHostSummary,
     DeviceOpenInput, DevicePlatform, DeviceScreenshot, DeviceServiceState, DeviceSession,
@@ -218,6 +219,9 @@ fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>>
     })
 }
 
+mod paused;
+use paused::{SIDECAR_TRANSITION, device_paused_error};
+
 #[async_trait]
 trait DeviceBackend: Send + Sync {
     async fn agent_access_allowed(&self) -> bool;
@@ -232,6 +236,22 @@ trait DeviceBackend: Send + Sync {
     async fn state(&self) -> DeviceServiceState;
     async fn list(&self) -> Result<DeviceServiceState, DeviceError>;
     async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError>;
+    /// Waits a moment for a physical Android phone the last listing missed; true once it is listed again.
+    async fn await_android_phone(
+        &self,
+        _host_id: &str,
+        _device_id: &str,
+    ) -> Result<bool, DeviceError> {
+        Ok(false)
+    }
+    /// Why a device is paused (see [DeviceService::pause_source]).
+    fn pause_source(&self, _host_id: &str, _device_id: &str) -> Option<&'static str> {
+        None
+    }
+    /// Ends the pause of an emulator or simulator that works, when no person is known to have paused it.
+    async fn recover_transition_pause(&self, _host_id: &str, _device_id: &str) -> bool {
+        false
+    }
     async fn close(&self, input: DeviceCloseInput) -> Result<(), DeviceError>;
     async fn screenshot(
         &self,
@@ -286,6 +306,25 @@ impl DeviceBackend for HostDeviceBackend<'_> {
     async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError> {
         self.host.devices().open(input).await
     }
+    async fn await_android_phone(
+        &self,
+        host_id: &str,
+        device_id: &str,
+    ) -> Result<bool, DeviceError> {
+        self.host
+            .devices()
+            .await_android_phone(host_id, device_id)
+            .await
+    }
+    fn pause_source(&self, host_id: &str, device_id: &str) -> Option<&'static str> {
+        self.host.devices().pause_source(host_id, device_id)
+    }
+    async fn recover_transition_pause(&self, host_id: &str, device_id: &str) -> bool {
+        self.host
+            .devices()
+            .recover_transition_pause(host_id, device_id, true)
+            .await
+    }
     async fn close(&self, input: DeviceCloseInput) -> Result<(), DeviceError> {
         self.host.devices().close(input).await
     }
@@ -294,7 +333,10 @@ impl DeviceBackend for HostDeviceBackend<'_> {
         host_id: Option<&str>,
         device_id: &str,
     ) -> Result<DeviceScreenshot, DeviceError> {
-        self.host.devices().screenshot(host_id, device_id).await
+        self.host
+            .devices()
+            .screenshot_for_agent(host_id, device_id)
+            .await
     }
     fn local_host_base_url(&self) -> Option<String> {
         self.host.devices().local_host_base_url()
@@ -369,20 +411,6 @@ pub(crate) fn screenshot_failure_text(err: &DeviceError) -> String {
     } else {
         err.message.clone()
     }
-}
-
-/// Extract `(width, height)` from a PNG IHDR header (GOAT 1 `handlers.ts:339-349`).
-pub(crate) fn png_dimensions(png: &[u8]) -> (u32, u32) {
-    if png.len() < 24
-        || png[0..8] != [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-        || &png[12..16] != b"IHDR"
-    {
-        return (0, 0);
-    }
-    (
-        u32::from_be_bytes([png[16], png[17], png[18], png[19]]),
-        u32::from_be_bytes([png[20], png[21], png[22], png[23]]),
-    )
 }
 
 fn resolve_host_id(
@@ -694,25 +722,55 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
         .device_id
         .as_deref()
         .map(|d| backend.resolve_device_alias(effective_host, d));
-    let target = pick_device_with_alias(
-        &state,
-        caller.thread_id.as_str(),
-        input.device_id.as_deref(),
-        resolved_alias.as_deref(),
-        input.platform,
-        host_id.as_deref(),
-    )?;
-    if target.paused == Some(true) {
-        return Err(Box::new(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "device_paused",
-            format!(
-                "Device {} is paused by the person (emergency stop or Pause in the Device panel). Stop device actions and wait until they resume it; only a person can resume a device.",
-                target.id
-            ),
-            false,
-        )));
+    let pick = |state: &DeviceServiceState| {
+        pick_device_with_alias(
+            state,
+            caller.thread_id.as_str(),
+            input.device_id.as_deref(),
+            resolved_alias.as_deref(),
+            input.platform,
+            host_id.as_deref(),
+        )
+    };
+    let mut picked = pick(&state);
+    if picked.is_err()
+        && input.platform != Some(DevicePlatform::Ios)
+        && let Some(device_id) = resolved_alias.as_deref()
+    {
+        let back = backend
+            .await_android_phone(effective_host, device_id)
+            .await
+            .map_err(map_device_error)?;
+        let state = backend.state().await;
+        if state.host_status == DeviceHostStatus::Disabled {
+            return Err(Box::new(device_support_disabled_error()));
+        }
+        if back {
+            picked = pick(&state);
+        }
     }
+    let target = picked?;
+    if target.paused == Some(true) {
+        let source = backend.pause_source(&target.host_id, &target.id);
+        // One that is turned off is started first, and has to work before its pause ends.
+        let starts_first = !target.booted
+            && !target.physical
+            && matches!(source, Some(SIDECAR_TRANSITION | "unknown"));
+        if !starts_first
+            && !backend
+                .recover_transition_pause(&target.host_id, &target.id)
+                .await
+        {
+            // A person may have paused it during the recovery.
+            let source = backend.pause_source(&target.host_id, &target.id);
+            return Err(Box::new(device_paused_error(&target.id, source)));
+        }
+    }
+    let had_session = state.sessions.iter().any(|s| {
+        s.thread_id == caller.thread_id.as_str()
+            && s.host_id == target.host_id
+            && s.device_id == target.id
+    });
     let session = backend
         .open(DeviceOpenInput {
             thread_id: caller.thread_id.as_str().to_owned(),
@@ -734,13 +792,35 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
         .await;
         return Err(Box::new(refusal));
     }
-    let device = backend
+    let mut device = backend
         .state()
         .await
         .devices
         .into_iter()
         .find(|d| d.host_id == session.host_id && d.id == session.device_id)
         .unwrap_or(target);
+    // The device that started may have another id, and a pause under it.
+    if device.paused == Some(true) {
+        if !backend
+            .recover_transition_pause(&device.host_id, &device.id)
+            .await
+        {
+            let source = backend.pause_source(&device.host_id, &device.id);
+            let refusal = device_paused_error(&device.id, source);
+            // One the thread had before stays open.
+            if !had_session {
+                release_session(
+                    backend,
+                    caller.thread_id.as_str(),
+                    device.host_id,
+                    device.id,
+                )
+                .await;
+            }
+            return Err(Box::new(refusal));
+        }
+        device.paused = None;
+    }
     let agent = match backend
         .agent_target(
             caller.thread_id.as_str(),
@@ -860,21 +940,23 @@ async fn handle_screenshot<B: DeviceBackend + ?Sized>(
                 err.retryable,
             ))
         })?;
-    let (pw, ph) = png_dimensions(&shot.bytes);
+    let (pw, ph) = png_dimensions(&shot.bytes).unwrap_or_default();
     let device_json = state
         .devices
         .iter()
         .find(|d| d.host_id == target.host_id && d.id == target.device_id)
         .and_then(|d| serde_json::to_value(d).ok())
         .unwrap_or_else(|| json!({ "id": target.device_id, "hostId": target.host_id }));
+    let image_ref = crate::util::new_id("device-screenshot");
     Ok(SurfaceResult::Ok {
         value: json!({
             "device": device_json,
+            "imageRef": image_ref,
             "screenshot": { "mimeType": shot.mime_type, "width": shot.width.unwrap_or(pw), "height": shot.height.unwrap_or(ph) }
         }),
         meta: None,
         images: vec![AppImage {
-            image_ref: format!("device-screenshot-{}", target.device_id),
+            image_ref,
             mime_type: shot.mime_type,
             bytes: shot.bytes,
         }],

@@ -1,6 +1,6 @@
 import { useGT } from "gt-react";
-import { Dialog as SheetPrimitive } from "~/popup/base-ui/dialog.ts";
-import { XIcon } from "~/components/solar";
+import { Dialog as SheetPrimitive } from "~/lib/base-ui/dialog.ts";
+import { XIcon } from "~/lib/solar";
 import type { CSSProperties } from "react";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
@@ -102,7 +102,7 @@ function SheetPopup({
             side === "right" &&
               "col-start-2 w-[calc(100%-(--spacing(12)))] max-w-md border-s data-ending-style:translate-x-8 data-starting-style:translate-x-8",
             variant === "inset" &&
-              "sm:rounded-[14px] sm:border sm:**:data-[slot=sheet-footer]:rounded-b-[13px]",
+              "sm:rounded-(--radius-card) sm:border sm:**:data-[slot=sheet-footer]:rounded-b-[calc(var(--radius-card)-1px)]",
             instant &&
               "transition-none! will-change-auto! data-ending-style:translate-x-0! data-starting-style:translate-x-0! data-ending-style:translate-y-0! data-starting-style:translate-y-0! data-ending-style:opacity-100! data-starting-style:opacity-100!",
             className,
@@ -116,7 +116,7 @@ function SheetPopup({
           {showCloseButton && (
             <SheetPrimitive.Close
               aria-label={gt("Close")}
-              className="absolute end-3 top-3 size-7 rounded-[7px] text-muted-foreground hover:text-foreground"
+              className="absolute end-3 top-3 size-7 rounded-lg text-muted-foreground hover:text-foreground"
               render={<Button size="icon" variant="ghost" />}
             >
               <XIcon />

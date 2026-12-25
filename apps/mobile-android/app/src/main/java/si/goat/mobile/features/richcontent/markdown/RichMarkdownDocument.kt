@@ -2,13 +2,13 @@ package si.goat.mobile.features.richcontent.markdown
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,18 +29,21 @@ import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
+import si.goat.mobile.features.richcontent.marks.paragraphParts
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
 import si.goat.mobile.features.richcontent.media.MarkdownParagraphSegment
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
 import si.goat.mobile.features.richcontent.media.ThreadInlineMarkdownVideoCard
 import si.goat.mobile.features.richcontent.media.isMarkdownVideoSource
-import si.goat.mobile.features.richcontent.media.splitMarkdownParagraphMedia
+import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
+import si.goat.mobile.features.richcontent.selection.SelectionBlock
 import si.goat.mobile.navigation.open
 
 /**
  * True when an ancestor (such as [RichMarkdownDocument] or [si.goat.mobile.features.threads.detail.ThreadAssistantReader])
- * already owns a [SelectionContainer], preventing per-paragraph / per-cell nested SelectionContainer explosion.
+ * already owns a [MessageSelectionContainer], preventing per-paragraph / per-cell nested SelectionContainer explosion.
  */
 internal val LocalInsideSelectionContainer = staticCompositionLocalOf { false }
 
@@ -70,16 +73,17 @@ fun RichMarkdownDocument(
     }
     val document = if (streaming) {
         var flushed by remember(streamingParser) { mutableStateOf<Pair<String, ParsedRichDocument>?>(null) }
-        val immediateDoc = remember(markdown, streamingParser) {
-            streamingParser.updateThrottled(markdown)
+        val written = remember(markdown) { InlineMarkScanner.live(markdown) }
+        val immediateDoc = remember(written, streamingParser) {
+            streamingParser.updateThrottled(written)
         }
-        LaunchedEffect(markdown, streamingParser) {
+        LaunchedEffect(written, streamingParser) {
             if (streamingParser.hasPendingProjection) {
                 delay(StreamingRichMarkdownParser.STREAMING_REPROJECT_THROTTLE_MS)
-                flushed = markdown to streamingParser.flushPending()
+                flushed = written to streamingParser.flushPending()
             }
         }
-        flushed?.takeIf { it.first == markdown }?.second ?: immediateDoc
+        flushed?.takeIf { it.first == written }?.second ?: immediateDoc
     } else {
         remember(markdown, genUiBudget) { RichMarkdownBlockCache.getOrParse(markdown, genUiBudget) }
     }
@@ -88,14 +92,17 @@ fun RichMarkdownDocument(
     val alreadySelectable = LocalInsideSelectionContainer.current
     // Every block that draws Markdown text reads the document's math setting (RN passes it to the renderer,
     // EnrichedMarkdownText.tsx:314-317), not only the display-math block (N13-101).
-    val env = RichBlockEnv(
-        body = MaterialTheme.typography.bodyLarge.copy(color = GoatTheme.colors.foreground),
-        streaming = streaming,
-        visualScopeId = visualScopeId,
-        gallery = images,
-        mathRenderingEnabled = mathRenderingEnabled,
-        onUseArtifactTemplate = onUseArtifactTemplate,
-    )
+    val body = MaterialTheme.typography.bodyLarge.copy(color = GoatTheme.colors.foreground)
+    val env = remember(body, streaming, visualScopeId, images, mathRenderingEnabled, onUseArtifactTemplate) {
+        RichBlockEnv(
+            body = body,
+            streaming = streaming,
+            visualScopeId = visualScopeId,
+            gallery = images,
+            mathRenderingEnabled = mathRenderingEnabled,
+            onUseArtifactTemplate = onUseArtifactTemplate,
+        )
+    }
     val renderBlocks: @Composable (Modifier) -> Unit = { contentModifier ->
         Column(contentModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             RichBlockChildren(blocks, env)
@@ -108,7 +115,8 @@ fun RichMarkdownDocument(
         if (alreadySelectable) {
             renderBlocks(modifier)
         } else {
-            SelectionContainer(modifier) {
+            // A reply that is still written is not quoted, as its menu has it.
+            MessageSelectionContainer(modifier, canQuote = !streaming) {
                 renderBlocks(Modifier)
             }
         }
@@ -130,6 +138,7 @@ internal fun collectMarkdownImages(blocks: List<RichBlock>): List<MarkdownImageR
 }
 
 /** What every block of one document shares, however deep it sits. [body] is the text style of the surrounding block. */
+@Immutable
 internal data class RichBlockEnv(
     val body: TextStyle,
     val streaming: Boolean,
@@ -138,7 +147,11 @@ internal data class RichBlockEnv(
     val mathRenderingEnabled: Boolean,
     val onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)?,
     val listDepth: Int = 0,
-)
+    /** The marker of the list item that starts with this block. */
+    val marker: String? = null,
+) {
+    val selectionBlock: SelectionBlock get() = marker?.let(SelectionBlock::ListItem) ?: SelectionBlock.Paragraph
+}
 
 @Composable
 internal fun RichBlockView(block: RichBlock, env: RichBlockEnv) {
@@ -155,9 +168,10 @@ internal fun RichBlockView(block: RichBlock, env: RichBlockEnv) {
                     letterSpacing = if (block.level <= 2) (-0.3).sp else TextStyle.Default.letterSpacing,
                 ),
                 inline = block.inline,
+                block = env.selectionBlock,
             )
         }
-        is RichBlock.Paragraph -> ParagraphView(block, body, env.gallery)
+        is RichBlock.Paragraph -> ParagraphView(block, body, env.gallery, env.selectionBlock)
         is RichBlock.ListBlock -> RichListView(block, env)
         is RichBlock.Quote -> RichQuoteView(block, env)
         is RichBlock.Rule -> HorizontalDivider(color = GoatTheme.colors.divider, thickness = GoatTokens.BorderWidth)
@@ -197,18 +211,17 @@ private fun markdownHeadingSize(level: Int, bodySp: Float, appearance: GoatTextA
 }
 
 @Composable
-private fun ParagraphView(block: RichBlock.Paragraph, style: TextStyle, gallery: List<MarkdownImageRef>) {
+private fun ParagraphView(block: RichBlock.Paragraph, style: TextStyle, gallery: List<MarkdownImageRef>, selectionBlock: SelectionBlock) {
     val scope = LocalRichContentScope.current
-    val segments = remember(block.text) { splitMarkdownParagraphMedia(block.text) }
-    if (segments.size == 1 && segments[0] is MarkdownParagraphSegment.Text) {
-        MarkdownText(block.text, style, inline = block.inline)
+    val parts = remember(block.text, block.inline) { paragraphParts(block.text, block.inline) }
+    if (parts.size == 1 && parts[0].segment is MarkdownParagraphSegment.Text) {
+        MarkdownText(block.text, style, inline = block.inline, block = selectionBlock)
         return
     }
-    val inlineTexts = remember(block.inline, segments) { block.inline?.let { splitInlineAtMedia(it, segments) } }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        segments.forEachIndexed { index, segment ->
+        parts.forEachIndexed { index, (segment, inline) ->
             when (segment) {
-                is MarkdownParagraphSegment.Text -> MarkdownText(segment.text, style, inline = inlineTexts?.get(index))
+                is MarkdownParagraphSegment.Text -> MarkdownText(segment.text, style, inline = inline, block = if (index == 0) selectionBlock else SelectionBlock.Paragraph)
                 is MarkdownParagraphSegment.Image -> RichMarkdownImage(segment.ref, gallery = gallery)
                 is MarkdownParagraphSegment.Video -> ThreadInlineMarkdownVideoCard(
                     source = segment.source,

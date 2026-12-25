@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{MAX_PROACTIVE_REMOVED_CHANNELS, default_true};
+use super::{MAX_PROACTIVE_REMOVED_CHANNELS, ProactiveWatchRule, default_true};
 
 /// Supported incremental activity sources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
@@ -114,6 +114,15 @@ pub struct ProactiveSourcesSettings {
     #[ts(optional, as = "Option<Vec<ProactiveSourceKind>>")]
     #[schemars(length(max = 4))]
     pub channels_chosen: Vec<ProactiveSourceKind>,
+    /// What to look out for in the listed channels and on the web.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "readable_entries"
+    )]
+    #[ts(optional, as = "Option<Vec<ProactiveWatchRule>>")]
+    #[schemars(length(max = 20))]
+    pub watches: Vec<ProactiveWatchRule>,
 }
 
 impl Default for ProactiveSourcesSettings {
@@ -128,6 +137,7 @@ impl Default for ProactiveSourcesSettings {
             channels: Vec::new(),
             removed_channels: Vec::new(),
             channels_chosen: Vec::new(),
+            watches: Vec::new(),
         }
     }
 }
@@ -311,6 +321,34 @@ mod tests {
         assert_eq!(after.sources.channels, before.sources.channels);
         assert!(after.sources.channels_chosen.is_empty());
         assert!(after.sources.removed_channels.is_empty());
+    }
+
+    #[test]
+    fn saving_settings_never_changes_the_watch_rules() {
+        let rule = |id: &str| ProactiveWatchRule {
+            id: id.into(),
+            terms: vec!["outage".into()],
+            url: None,
+            channels: Vec::new(),
+            muted: false,
+            added_at_ms: 1,
+            expires_at_ms: None,
+        };
+        let mut before = listed(&["C1"]);
+        before.sources.watches = vec![rule("watch_a"), rule("watch_b")];
+        let back: ProactiveBotSettings =
+            serde_json::from_value(serde_json::to_value(&before).unwrap()).unwrap();
+        assert_eq!(back, before);
+        // One client does not know the field. Another sends back what it read before a rule was removed.
+        for old in [vec![], vec![rule("watch_a"), rule("watch_gone")]] {
+            let mut sent = before.clone();
+            sent.sources.watches = old;
+            sent.contextual_nudges_enabled = false;
+            assert_eq!(
+                sent.following(&before).sources.watches,
+                before.sources.watches
+            );
+        }
     }
 
     #[test]

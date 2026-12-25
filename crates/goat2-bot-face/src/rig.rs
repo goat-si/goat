@@ -49,6 +49,12 @@ impl Numbers {
         let (groups, _) = self.0.of(&NUMBERS).as_chunks::<N>();
         groups.iter().map(|group| group.map(number))
     }
+
+    /// Point i of a list of points.
+    pub(crate) fn point(self, i: usize) -> [f64; 2] {
+        let (points, _) = self.0.of(&NUMBERS).as_chunks::<2>();
+        points[i].map(number)
+    }
 }
 
 /// `[time, value]` keys, eased between and held before and after.
@@ -86,6 +92,8 @@ impl Track {
 pub(crate) struct Cues(Span);
 
 impl Cues {
+    pub(crate) const NONE: Self = Self(Span { start: 0, count: 0 });
+
     pub(crate) fn list(self) -> &'static [Cue] {
         self.0.of(&CUES)
     }
@@ -109,7 +117,7 @@ pub(crate) type SpringShape = [f64; 2];
 /// One entry for each [FaceState], at `state as usize`.
 pub(crate) type ByState<T> = [T; 8];
 /// One entry for each [MoveName], at `name as usize`.
-pub(crate) type ByMove<T> = [T; 12];
+pub(crate) type ByMove<T> = [T; 13];
 
 #[derive(Debug)]
 pub(crate) struct Rig {
@@ -147,6 +155,7 @@ pub(crate) enum MoveName {
     Shake,
     Flick,
     Wake,
+    Bump,
     Shiver,
     WakeShiver,
     WakeLids,
@@ -165,6 +174,8 @@ pub(crate) struct Face {
     pub(crate) eyes: [[f64; 2]; 2],
     pub(crate) round_scale: f64,
     pub(crate) ball: Ball,
+    /// How far the mouth moves up the face as the bot looks down, in units at a right angle. 0 for most shapes.
+    pub(crate) mouth_lift: f64,
     pub(crate) roll_centre: [f64; 2],
     pub(crate) ground_y: f64,
     pub(crate) centre: [f64; 2],
@@ -175,8 +186,11 @@ pub(crate) struct Goat {
     pub(crate) face: Face,
     pub(crate) radii: [f64; 2],
     pub(crate) body_points: usize,
-    pub(crate) ball_points: usize,
+    pub(crate) thickness: f64,
     pub(crate) ear_reach: f64,
+    pub(crate) fill: [usize; 2],
+    pub(crate) fill_from: f64,
+    pub(crate) fill_over: f64,
     pub(crate) back_depth: f64,
     pub(crate) near_depth: f64,
     pub(crate) near_gain: f64,
@@ -189,16 +203,18 @@ pub(crate) struct Part {
     pub(crate) side: f64,
     pub(crate) ear: bool,
     pub(crate) pivot: [f64; 2],
-    pub(crate) points: Numbers,
-    pub(crate) z: f64,
-    /// x, y, depth and radius of each ball that gives the part thickness.
+    /// x, y, depth and radius of each ball in the row that fills the part, and how freely it hangs.
     pub(crate) balls: Numbers,
 }
 
 #[derive(Debug)]
 pub(crate) struct Member {
     pub(crate) face: Face,
+    /// Distances from the centre. An odd number of them is the right half of a mirrored outline, from the top to the
+    /// bottom.
     pub(crate) outline: Numbers,
+    /// How far eyes and mouth stand higher in a state.
+    pub(crate) rise: ByState<f64>,
 }
 
 #[derive(Debug)]
@@ -234,6 +250,8 @@ pub(crate) struct Cue {
     pub(crate) round: Option<bool>,
     pub(crate) home: bool,
     pub(crate) play: Option<MoveName>,
+    /// Plays instead when the last move was a big one.
+    pub(crate) after_big: Option<MoveName>,
 }
 
 impl Cue {
@@ -247,6 +265,7 @@ impl Cue {
             round: None,
             home: true,
             play: None,
+            after_big: None,
         }
     }
 }
@@ -263,6 +282,8 @@ pub(crate) struct Gesture {
 pub(crate) struct Move {
     pub(crate) len: f64,
     pub(crate) full_turn: bool,
+    /// By itself a face never plays two of these with nothing small between them.
+    pub(crate) big: bool,
     pub(crate) yaw: Option<Track>,
     pub(crate) pitch: Option<Track>,
     pub(crate) roll: Option<Track>,
@@ -284,7 +305,8 @@ pub(crate) struct StateMotion {
     pub(crate) rest_pose: bool,
     pub(crate) bob: Option<Bob>,
     pub(crate) breath: Option<Breath>,
-    pub(crate) enter: Cues,
+    /// Where there are several lists the face picks another one each time.
+    pub(crate) enter: &'static [Cues],
     pub(crate) bag: Bag,
     pub(crate) order: Order,
     pub(crate) first: Range,
@@ -449,7 +471,6 @@ mod tests {
         let parts = file["goat"]["parts"].as_array().expect("parts");
         assert_eq!(PARTS.len(), parts.len());
         for (part, file) in PARTS.iter().zip(parts) {
-            assert_eq!(singles(part.points), numbers(&file["points"]));
             assert_eq!(singles(part.balls), numbers(&file["balls"]));
         }
 
@@ -493,6 +514,7 @@ mod tests {
             "shake",
             "flick",
             "wake",
+            "bump",
             "shiver",
             "wakeShiver",
             "wakeLids",

@@ -2,6 +2,10 @@
 set -eu
 root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
 scratch=${HOME}/.cache/goat2/scratch/rl2/install-test
+# Node signs the fixtures; everything else, the installer included, sees only what the system ships. On macOS that is
+# LibreSSL and a Python without cryptography, so the installer's built-in Perl verifier does the work.
+node=$(command -v node) && node=$("$node" -p process.execPath) || { echo 'node is required to sign the test releases' >&2; exit 1; }
+PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 # This test owns this fixed scratch folder.
 rm -rf "$scratch"; mkdir -p "$scratch/fixture" "$scratch/home"
 trap '[ "$?" -eq 0 ] || { cat "$scratch/out" >&2 2>/dev/null || :; cat "$scratch/home/service.log" >&2 2>/dev/null || :; }; kill "$(cat "$scratch/home/.local/share/goat2-host/keepalive.pid" 2>/dev/null)" 2>/dev/null || :; sleep 1; rm -rf "$scratch"' EXIT
@@ -67,15 +71,19 @@ if command -v sha256sum >/dev/null 2>&1; then (cd "$scratch" && sha256sum host.t
 else (cd "$scratch" && shasum -a 256 host.tar.gz > SHA256SUMS); fi
 # Substitute only in this private copy. The shipped installer never accepts a key override.
 installer="$scratch/installer.sh"
-openssl genpkey -algorithm Ed25519 -out "$scratch/key.pem"
-pin=$(sed -n '2p' "$root/apps/desktop/resources/release-public-key.pem")
-test_pin=$(openssl pkey -in "$scratch/key.pem" -pubout | sed -n '2p')
-sed "s|$pin|$test_pin|g" "$root/scripts/install-goat2-server.sh" > "$installer"
-sign_sums() {
- openssl pkeyutl -sign -rawin -inkey "$scratch/key.pem" -in "$1" -out "$scratch/sig"
- openssl base64 -A -in "$scratch/sig" > "$1.sig"
- printf '\n' >> "$1.sig"
+new_key() { # <private key file to write>; prints the public key as the installer pins it
+ "$node" -e 'const k = require("node:crypto").generateKeyPairSync("ed25519");
+  require("node:fs").writeFileSync(process.argv[1], k.privateKey.export({ type: "pkcs8", format: "pem" }));
+  console.log(k.publicKey.export({ type: "spki", format: "der" }).toString("base64"));' "$1"
 }
+sign_with() { # <private key file> <file>; writes <file>.sig
+ "$node" -e 'const fs = require("node:fs"); const [key, file] = process.argv.slice(1);
+  fs.writeFileSync(file + ".sig", require("node:crypto").sign(null, fs.readFileSync(file), fs.readFileSync(key)).toString("base64") + "\n");' "$1" "$2"
+}
+pin=$(sed -n '2p' "$root/apps/desktop/resources/release-public-key.pem")
+test_pin=$(new_key "$scratch/key.pem")
+sed "s|$pin|$test_pin|g" "$root/scripts/install-goat2-server.sh" > "$installer"
+sign_sums() { sign_with "$scratch/key.pem" "$1"; }
 install() { sh "$installer" "$@" >"$scratch/out" 2>&1; }
 assert_refused() {
  rm -f "$HOME/ran-host" "$HOME/ran-node" "$HOME/bundled-pen.log"
@@ -100,7 +108,10 @@ echo 'node: error while loading shared libraries: libatomic.so.1: cannot open sh
 exit 127
 NODE
 tar -czf "$scratch/missing-libatomic.tar.gz" -C "$scratch/missing-libatomic" .
-if install --archive "$scratch/missing-libatomic.tar.gz" --sha256 "$(sha_of "$scratch/missing-libatomic.tar.gz")" --version needs-libatomic --no-service; then
+# Only the Linux installer explains libatomic.
+mkdir "$scratch/linux-bin"
+printf '#!/bin/sh\nif [ "$1" = -s ]; then echo Linux; else exec /usr/bin/uname "$@"; fi\n' > "$scratch/linux-bin/uname"; chmod +x "$scratch/linux-bin/uname"
+if (PATH="$scratch/linux-bin:$PATH"; install --archive "$scratch/missing-libatomic.tar.gz" --sha256 "$(sha_of "$scratch/missing-libatomic.tar.gz")" --version needs-libatomic --no-service); then
  echo 'a broken bundled Node reached installation' >&2; exit 1
 fi
 grep -Fq 'sudo apt install libatomic1' "$scratch/out"
@@ -135,6 +146,28 @@ for slot in goat2-host goat2; do
  rm "$HOME/.local/bin/$slot"
  ln -s "$HOME/.local/share/goat2-host/versions/v2/$slot" "$HOME/.local/bin/$slot"
 done
+# The Linux desktop app links goat2 to its own CLI (apps/desktop/src/cliShim.ts). The server's launcher takes that one slot,
+# also when the app folder is gone. A folder that only looks alike, or another slot, is still foreign.
+app="$scratch/unpacked app"
+mkdir -p "$app/resources/bin"
+for file in goat2-desktop-nightly resources/bin/goat2 resources/bin/goat2-host; do printf 'x\n' > "$app/$file"; chmod +x "$app/$file"; done
+for state in live gone; do
+ rm "$HOME/.local/bin/goat2"
+ ln -s "$app/resources/bin/goat2" "$HOME/.local/bin/goat2"
+ [ "$state" = live ] || mv "$app" "$app.gone"
+ install --archive "$scratch/host.tar.gz" --version v2 --no-service
+ case $(readlink "$HOME/.local/bin/goat2") in */versions/v2/goat2) ;; *) echo "desktop goat2 link ($state) was not replaced" >&2; exit 1;; esac
+done
+mv "$app.gone" "$app"
+rm "$HOME/.local/bin/goat2-host"
+ln -s "$app/resources/bin/goat2-host" "$HOME/.local/bin/goat2-host"
+if install --archive "$scratch/host.tar.gz" --version v1 --no-service; then echo 'desktop goat2-host link accepted' >&2; exit 1; fi
+rm "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2" "$app/goat2-desktop-nightly"
+ln -s "$HOME/.local/share/goat2-host/versions/v2/goat2-host" "$HOME/.local/bin/goat2-host"
+ln -s "$app/resources/bin/goat2" "$HOME/.local/bin/goat2"
+if install --archive "$scratch/host.tar.gz" --version v1 --no-service; then echo 'lookalike goat2 link accepted' >&2; exit 1; fi
+[ "$(readlink "$HOME/.local/bin/goat2")" = "$app/resources/bin/goat2" ]
+rm "$HOME/.local/bin/goat2"
 install --archive "$scratch/host.tar.gz" --version v1 --no-service
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/v1/goat2-host) ;; *) echo 'owned launcher did not return to v1' >&2; exit 1;; esac
 # A GOAT 1 pen must never be called, even if it is the only pen on PATH.
@@ -481,6 +514,7 @@ install --channel nightly --no-service
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$nightly_tag"/goat2-host) ;; *) echo 'host-nightly.json feed did not install expected tag' >&2; exit 1;; esac
 
 # The default Stable channel reports a missing feed without attempting a Nightly download.
+# A subshell keeps the settings to one install: macOS sh would leave "NAME=value install" set afterwards.
 mkdir -p "$scratch/http-bin"
 cat > "$scratch/http-bin/curl" <<'EOF'
 #!/bin/sh
@@ -493,12 +527,12 @@ done
 exit 1
 EOF
 chmod +x "$scratch/http-bin/curl"
-if PATH="$scratch/http-bin:$PATH" GOAT2_RELEASE_FEED_BASE_URL=https://fixtures.invalid/feeds install --no-service; then
+if (PATH="$scratch/http-bin:$PATH" GOAT2_RELEASE_FEED_BASE_URL=https://fixtures.invalid/feeds; install --no-service); then
  echo 'missing stable feed accepted' >&2; exit 1
 fi
 grep -q 'no Stable host release is available yet; retry with --channel nightly' "$scratch/out"
 if grep -q 'unexpected Nightly fallback' "$scratch/out"; then exit 1; fi
-if PATH="$scratch/http-bin:$PATH" GOAT2_RELEASE_FEED_BASE_URL=https://fixtures.invalid/feeds FAKE_FEED_HTTP_STATUS=503 install --no-service; then
+if (PATH="$scratch/http-bin:$PATH" GOAT2_RELEASE_FEED_BASE_URL=https://fixtures.invalid/feeds FAKE_FEED_HTTP_STATUS=503; export FAKE_FEED_HTTP_STATUS; install --no-service); then
  echo 'broken stable feed accepted' >&2; exit 1
 fi
 grep -q 'could not fetch release feed' "$scratch/out"
@@ -577,6 +611,163 @@ for t in "$feed_new" "$feed_old"; do
 done
 if install --base-url "file://$scratch/ghfeed/releases/download" --no-service; then echo 'releases/download base without a version installed' >&2; exit 1; fi
 grep -q 'could not resolve latest version' "$scratch/out"
+
+# 3c. On every download path the archive is requested only after the signed checksums verified, whatever this machine
+# has to verify them with. "old" has no python3, no jq and a LibreSSL: it must do everything with Perl.
+dl=$scratch/dl; t1=goat2-v0.1.0-nightly.20261224.2; t2=goat2-v0.1.0-nightly.20261224.1
+good_dir=$scratch/gh/releases/download/$rel_tag; dl_asset=goat2-host-darwin-arm64.tar.gz
+mkdir -p "$dl/$t1" "$dl/$t2" "$dl/api/repos/goat-si/goat2-releases/releases/tags"
+for t in "$t1" "$t2"; do cp "$good_dir/$dl_asset" "$good_dir/SHA256SUMS" "$good_dir/SHA256SUMS.sig" "$dl/$t/"; done
+cat > "$dl/host-nightly.json" <<EOF
+{"tag":"$t1","sha256sumsUrl":"file://$dl/$t1/SHA256SUMS","archives":{"darwin-arm64":{"fileName":"$dl_asset","url":"file://$dl/$t1/$dl_asset"}}}
+EOF
+cat > "$dl/api/repos/goat-si/goat2-releases/releases/tags/$t2" <<EOF
+{"assets":[{"name":"notes.txt"},{"name":"$dl_asset","browser_download_url":"file://$dl/$t2/$dl_asset"},
+{"name":"SHA256SUMS","browser_download_url":"file://$dl/$t2/SHA256SUMS"},{"name":"SHA256SUMS.sig","browser_download_url":"file://$dl/$t2/SHA256SUMS.sig"}]}
+EOF
+mkdir "$scratch/log-bin" "$scratch/old-bin" "$scratch/crash-bin" "$scratch/silent-bin"
+cat > "$scratch/log-bin/curl" <<EOF
+#!/bin/sh
+for arg; do case \$arg in *://*) printf '%s\n' "\$arg" >> "\$HOME/requests.log";; esac; done
+exec '$(command -v curl)' "\$@"
+EOF
+chmod +x "$scratch/log-bin/curl"
+for tool in awk basename cat chmod cmp cp cut date diff dirname env find grep gzip head id ln ls mkdir mktemp mv perl readlink rm sed sh sha256sum sha512sum shasum sleep sort tar tr uname wc; do
+ tool_path=$(command -v "$tool") || continue
+ ln -s "$tool_path" "$scratch/old-bin/$tool"
+done
+cp "$scratch/log-bin/curl" "$scratch/old-bin/curl"
+printf '#!/bin/sh\necho "LibreSSL 3.3.6"\n' > "$scratch/old-bin/openssl"; chmod +x "$scratch/old-bin/openssl"
+# A python3 that reads JSON but dies, or says nothing with exit 0, when it should check the signature; and one whose
+# cryptography is too old for the call (Ubuntu 20.04 has 2.8, whose loader wants a backend argument).
+machines='system old'
+if python3 -I -c 'import json' 2>/dev/null; then
+ machines='system old crash silent'
+ for kind in crash silent; do
+  code=0; [ "$kind" = silent ] || code=1
+  printf '#!/bin/sh\n[ "$2" != - ] || exit %s\nexec %s "$@"\n' "$code" "$(command -v python3)" > "$scratch/$kind-bin/python3"
+  cp "$scratch/old-bin/openssl" "$scratch/$kind-bin/openssl"; chmod +x "$scratch/$kind-bin/python3"
+ done
+ machines="$machines dated"
+ mkdir -p "$scratch/dated-bin" "$scratch/dated/cryptography/hazmat/primitives" "$scratch/dated/cryptography/hazmat/backends"
+ for module in cryptography cryptography/hazmat cryptography/hazmat/primitives; do : > "$scratch/dated/$module/__init__.py"; done
+ printf 'class InvalidSignature(Exception): pass
+' > "$scratch/dated/cryptography/exceptions.py"
+ printf 'def default_backend(): raise RuntimeError("no Ed25519 here")
+' > "$scratch/dated/cryptography/hazmat/backends/__init__.py"
+ printf 'def load_pem_public_key(data, backend): raise RuntimeError("unsupported")
+' > "$scratch/dated/cryptography/hazmat/primitives/serialization.py"
+ cat > "$scratch/dated-bin/python3" <<EOF
+#!/bin/sh
+[ "\$2" = - ] || exec '$(command -v python3)' "\$@"
+exec '$(command -v python3)' -I -c 'import sys; sys.path.insert(0, "$scratch/dated"); sys.argv = sys.argv[1:]; exec(sys.stdin.read())' - "\$3"
+EOF
+ cp "$scratch/old-bin/openssl" "$scratch/dated-bin/openssl"; chmod +x "$scratch/dated-bin/python3"
+else echo 'NOT RUN: a python3 that fails to verify (no working python3 here)' >&2; fi
+machine_path() {
+ case $1 in
+  system) printf '%s' "$scratch/log-bin:$PATH";;
+  old) printf '%s' "$scratch/old-bin";;
+  *) printf '%s' "$scratch/$1-bin:$scratch/log-bin:$PATH";;
+ esac
+}
+on_machine() { # <machine> <installer arguments...>
+ machine=$1; shift; : > "$HOME/requests.log"
+ PATH=$(machine_path "$machine") GOAT2_RELEASE_FEED_BASE_URL="file://$dl" GOAT2_GITHUB_API_BASE="file://$dl/api" \
+  /bin/sh "$installer" "$@" >"$scratch/out" 2>&1
+}
+download() { # <machine> <download path> [more arguments]
+ from=$1; route=$2; shift 2
+ case $route in
+  feed) set -- --base-url "file://$dl/host-nightly.json" "$@"; tag=$t1;;
+  feed-older) set -- --base-url "file://$dl/host-nightly.json" --version "$t2" "$@"; tag=$t2;;
+  folder) set -- --base-url "file://$dl" --version "$t2" "$@"; tag=$t2;;
+  channel) set -- --channel nightly "$@"; tag=$t1;;
+  tag) set -- --version "$t2" "$@"; tag=$t2;;
+ esac
+ # The launchers go too: the installer refuses to replace one whose version folder is gone.
+ rm -rf "$HOME/.local/share/goat2-host/versions/$tag" "$HOME/ran-host" "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
+ on_machine "$from" "$@" --no-service
+}
+refused_before_archive() { # <expected message> <machine> <download path> [more arguments]
+ expected=$1; shift
+ if download "$@"; then echo "$*: untrusted release installed" >&2; exit 1; fi
+ grep -Fq "$expected" "$scratch/out" || { echo "$*: refused without '$expected'" >&2; exit 1; }
+ if grep -q 'tar\.gz' "$HOME/requests.log"; then echo "$*: the archive was requested before its checksums verified" >&2; exit 1; fi
+ [ ! -e "$HOME/ran-host" ] && [ ! -e "$HOME/.local/share/goat2-host/versions/$tag" ] || { echo "$*: something ran or was installed" >&2; exit 1; }
+}
+installed_after_checksums() { # <machine> <download path>
+ download "$@" || { echo "$*: a signed release was refused" >&2; exit 1; }
+ [ -e "$HOME/.local/share/goat2-host/versions/$tag/goat2-host" ]
+ case $(tail -n 2 "$HOME/requests.log" | tr '\n' ' ') in */SHA256SUMS.sig*/"$dl_asset ") ;; *) echo "$*: unexpected request order" >&2; cat "$HOME/requests.log" >&2; exit 1;; esac
+}
+routes='feed feed-older folder channel tag'
+bad_signature='SHA256SUMS signature verification failed'
+for machine_name in $machines; do
+ for route_name in $routes; do installed_after_checksums "$machine_name" "$route_name"; done
+ refused_before_archive 'checksum mismatch with SHA256SUMS' "$machine_name" folder --sha256 "$(printf '%064d' 0)"
+ for t in "$t1" "$t2"; do printf '\n' >> "$dl/$t/SHA256SUMS"; done
+ for route_name in $routes; do refused_before_archive "$bad_signature" "$machine_name" "$route_name"; done
+ cp "$good_dir/SHA256SUMS" "$dl/$t1/"; : > "$dl/$t2/SHA256SUMS"
+ refused_before_archive "$bad_signature" "$machine_name" folder
+ # A signature over other bytes by the right key, then one over these bytes by another key.
+ cp "$good_dir/SHA256SUMS" "$dl/$t2/"; printf 'other\n' > "$scratch/other"; sign_sums "$scratch/other"; cp "$scratch/other.sig" "$dl/$t2/SHA256SUMS.sig"
+ refused_before_archive "$bad_signature" "$machine_name" folder
+ new_key "$scratch/attacker.pem" > /dev/null; sign_with "$scratch/attacker.pem" "$dl/$t2/SHA256SUMS"
+ refused_before_archive "$bad_signature" "$machine_name" folder
+ printf 'AAAA\n' > "$dl/$t2/SHA256SUMS.sig"
+ refused_before_archive 'invalid SHA256SUMS.sig' "$machine_name" folder
+ rm "$dl/$t2/SHA256SUMS.sig"
+ refused_before_archive 'SHA256SUMS.sig download failed' "$machine_name" folder
+ printf '%064d  another-file.tar.gz\n' 0 > "$dl/$t2/SHA256SUMS"; sign_sums "$dl/$t2/SHA256SUMS"
+ refused_before_archive "missing or duplicate checksum for $dl_asset" "$machine_name" folder
+ # Signed checksums that do not match the archive: requested, never run.
+ printf '%064d  %s\n' 0 "$dl_asset" > "$dl/$t2/SHA256SUMS"; sign_sums "$dl/$t2/SHA256SUMS"
+ if download "$machine_name" folder; then echo "$machine_name: checksum mismatch installed" >&2; exit 1; fi
+ grep -q "checksum mismatch for $dl_asset" "$scratch/out"; [ ! -e "$HOME/ran-host" ]
+ cp "$good_dir/SHA256SUMS" "$good_dir/SHA256SUMS.sig" "$dl/$t2/"
+done
+# Perl reads the other JSON too: the archive's own version, the host and service status, and it refuses what the others do.
+on_machine old --archive "$good_dir/$dl_asset" --version from-perl
+grep -q 'Service status confirms a running service-owned host' "$scratch/out"
+rm -f "$HOME/service.log" "$HOME/started"
+on_machine old --binary "$scratch/fixture/goat2-host" --sha256 "$(sha_of "$scratch/fixture/goat2-host")" --no-service
+grep -q 'Version test (from goat2-host version)' "$scratch/out"
+cp "$dl/host-nightly.json" "$scratch/feed.json"
+for reader in system old; do
+ for bad in 'not JSON' '[]' '{"tag":5,"sha256sumsUrl":"x","archives":{}}' '{"tag":"v","sha256sumsUrl":"x","archives":[]}' '{"tag":"v","sha256sumsUrl":"x","archives":{"darwin-arm64":{"fileName":"f","url":null}}}'; do
+  printf '%s\n' "$bad" > "$dl/host-nightly.json"
+  refused_before_archive 'invalid release feed JSON' "$reader" channel
+ done
+ printf '%s\n' '{"tag":"v","sha256sumsUrl":"x","archives":{}}' > "$dl/host-nightly.json"
+ refused_before_archive 'platform darwin-arm64 is not published' "$reader" channel
+ cp "$scratch/feed.json" "$dl/host-nightly.json"
+ FAKE_BAD_STATUS=1; export FAKE_BAD_STATUS
+ if on_machine "$reader" --archive "$good_dir/$dl_asset" --version from-perl; then echo "$reader: invalid status accepted" >&2; exit 1; fi
+ grep -q 'cannot determine host status' "$scratch/out"
+ unset FAKE_BAD_STATUS
+done
+rm -f "$HOME/service.log" "$HOME/started"
+# With no verifier at all the installer stops. A checksum alone never installs a download.
+rm "$scratch/old-bin/perl"
+refused_before_archive 'SHA256SUMS verification requires OpenSSL 3+' old folder
+# The macOS python3 stub is never started: it needs the developer tools xcode-select names.
+if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" = /usr/bin/python3 ]; then
+ mkdir -p "$scratch/xcode-bin" "$scratch/tools/usr/bin"
+ sed -n '/^python3_runs() {$/,/^}$/p' "$installer" > "$scratch/python3-runs.sh"
+ printf 'python3_runs\n' >> "$scratch/python3-runs.sh"
+ printf '#!/bin/sh\n[ -z "$FAKE_TOOLS" ] && exit 2\nprintf "%%s\\n" "$FAKE_TOOLS"\n' > "$scratch/xcode-bin/xcode-select"; chmod +x "$scratch/xcode-bin/xcode-select"
+ for tools in '' "$scratch/tools"; do
+  for system_bin in /usr/bin /usr/bin/ //usr/bin; do
+   for shell in sh dash; do
+    command -v "$shell" >/dev/null 2>&1 || continue
+    if FAKE_TOOLS=$tools PATH="$scratch/xcode-bin:$system_bin:/bin" "$shell" "$scratch/python3-runs.sh"; then echo "$shell started the python3 stub in $system_bin (developer folder '$tools')" >&2; exit 1; fi
+   done
+  done
+ done
+ ln -s /usr/bin/python3 "$scratch/tools/usr/bin/python3"
+ FAKE_TOOLS=$scratch/tools PATH="$scratch/xcode-bin:$PATH" sh "$scratch/python3-runs.sh"
+else echo 'NOT RUN: python3 stub guard (python3 is not /usr/bin/python3 here)' >&2; fi
 
 # 4. Refuse missing platform in feed.
 FAKE_OS=Linux; FAKE_ARCH=x86_64; export FAKE_OS FAKE_ARCH

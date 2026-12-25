@@ -49,8 +49,8 @@ public enum NewTaskComposerTriggerLogic {
             ComposerTriggerCandidate(
                 id: "capability:computer-use",
                 kind: .capability,
-                title: "Computer",
-                subtitle: computerUnavailableReason ?? "See and use apps on this computer for this turn",
+                title: GoatL10n.sourceText("Computer"),
+                subtitle: computerUnavailableReason ?? GoatL10n.sourceText("See and use apps on this computer for this turn"),
                 symbol: "surface:computer",
                 aliases: ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps"],
                 action: .insert("[Computer](goat-context://v1/capability/capability_computer-use)"),
@@ -60,8 +60,8 @@ public enum NewTaskComposerTriggerLogic {
             ComposerTriggerCandidate(
                 id: "capability:browser",
                 kind: .capability,
-                title: "Browser",
-                subtitle: "Use the built-in browser for this turn",
+                title: GoatL10n.sourceText("Browser"),
+                subtitle: GoatL10n.sourceText("Use the built-in browser for this turn"),
                 symbol: "surface:browser",
                 aliases: ["browser", "web", "preview"],
                 action: .insert("[Browser](goat-context://v1/capability/capability_browser)")
@@ -69,8 +69,8 @@ public enum NewTaskComposerTriggerLogic {
             ComposerTriggerCandidate(
                 id: "capability:phone",
                 kind: .capability,
-                title: "Phone",
-                subtitle: "See and operate a connected device or simulator for this turn",
+                title: GoatL10n.sourceText("Phone"),
+                subtitle: GoatL10n.sourceText("See and operate a connected device or simulator for this turn"),
                 symbol: "surface:phone",
                 aliases: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile"],
                 action: .insert("[Phone](goat-context://v1/capability/capability_phone)")
@@ -142,10 +142,11 @@ public enum NewTaskComposerTriggerLogic {
         apps: [NewTaskMentionApp],
         files: [FileSearchMatchItem],
         threads: [ThreadSummary],
-        computerUnavailableReason: String?
+        computerUnavailableReason: String?,
+        bots: [ComposerTriggerCandidate] = []
     ) -> [ComposerTriggerRow] {
         guard trigger.kind == .path else { return [] }
-        var candidates: [ComposerTriggerCandidate] = []
+        var candidates = bots
         candidates.append(contentsOf: capabilityCandidates(computerUnavailableReason: computerUnavailableReason))
         candidates.append(contentsOf: skillCandidates(skills))
         candidates.append(contentsOf: appCandidates(apps))
@@ -268,7 +269,7 @@ final class NewTaskComposerDesktopAppsCache {
 }
 
 extension NewTaskComposerTriggerLogic {
-    static let pullRequestsUnavailable = "Pull requests are unavailable for this project."
+    static var pullRequestsUnavailable: String { GoatL10n.sourceText("Pull requests are unavailable for this project.") }
 
     /// `#` rows (RN `useComposerPullRequestSearch`, `state/queries.ts:223-269`): digits match the start of the number, words
     /// match the title and branches, newest first. A row inserts a link, since the wire format has no pull request record.
@@ -339,7 +340,7 @@ extension NewTaskComposerTriggerLogic {
             in: models, modelID: configuration.modelID, providerInstanceID: configuration.providerInstanceID
         )
         let instance = (model?.providerInstanceID ?? configuration.providerInstanceID)?.nilIfEmpty
-        let driver = model?.providerLabel.lowercased().nilIfEmpty
+        let driver = (model?.providerDriver ?? model?.providerLabel)?.lowercased().nilIfEmpty
         guard instance != nil || driver != nil else { return ([], nil) }
         let commands = catalog.cachedProviderSlashCommands(
             environmentID: environmentID, providerInstanceID: instance, driver: driver, cwd: cwd
@@ -355,6 +356,7 @@ struct NewTaskComposerFloatingMenus: View {
     let onNavigate: (GoatRoute) -> Void
     let onApplyText: (_ text: String, _ cursorUTF16: Int) -> Void
 
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     @State private var dismissedKey: String?
     @State private var retryNonce: UInt64 = 0
     @State private var handledRetryNonce: UInt64 = 0
@@ -388,7 +390,10 @@ struct NewTaskComposerFloatingMenus: View {
                 apps: apps,
                 files: files,
                 threads: threads,
-                computerUnavailableReason: computerUnavailableReason
+                computerUnavailableReason: computerUnavailableReason,
+                bots: ComposerMentionSource.botCandidates(
+                    workspace?.bots ?? [], environmentID: viewModel.project?.environmentId ?? viewModel.environment?.id ?? ""
+                )
             )
         case .slashCommand:
             let provider = NewTaskComposerTriggerLogic.providerCommands(
@@ -434,6 +439,7 @@ struct NewTaskComposerFloatingMenus: View {
                     onDismiss: { dismissedKey = triggerKey },
                     onRetry: errorMessage != nil ? { retryNonce &+= 1 } : nil
                 )
+                .environment(\.crossThreadBotAvatar, workspace?.botAvatarLoader)
                 .task(id: loadKey) {
                     let isRetry = retryNonce != handledRetryNonce
                     handledRetryNonce = retryNonce

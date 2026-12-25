@@ -41,9 +41,6 @@ struct SettingsProviderHomeControls: View {
     var body: some View {
         if !(provider.modelRoute != "opencodex" && SettingsProviderAccountInclusion.signsInHere(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate) && !usesHome && !canManage) {
             VStack(alignment: .leading, spacing: 8) {
-                if provider.modelRoute == "opencodex" || !SettingsProviderAccountInclusion.signsInHere(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate) {
-                    Text(SettingsProviderAccountsSelection.displayName(driver: provider.driver, instanceID: provider.instanceID, displayName: provider.displayName, modelRoute: provider.modelRoute)).font(.headline)
-                }
                 if let summary { Text(summary).font(.subheadline).foregroundStyle(palette.foregroundMuted.color) }
                 if canManage {
                     Button(usesHome ? "Stop using OpenCodex Home" : "Use OpenCodex Home", systemImage: usesHome ? "xmark" : "globe") {

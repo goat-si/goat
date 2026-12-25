@@ -390,6 +390,7 @@ fn exhaustive_client_frame_contract_parity_across_all_344_variants() {
     }
     assert!(method_supports_remote_machine("send_input"));
     assert!(method_supports_remote_machine("open_machine"));
+    assert!(method_supports_remote_machine("delete_finished_threads"));
     assert!(!method_supports_remote_machine("list_bot_notes"));
     assert!(!method_supports_remote_machine("rewind_branch"));
     assert!(!method_supports_remote_machine("switch_branch"));
@@ -462,7 +463,7 @@ fn remote_command_capability_block_matches_ts_test_suite_1_to_1() {
 
     // 4. Gates each Settings page on its own flag.
     type GateSetter = fn(&mut RemoteCommandGateFlags);
-    let cases: [(&str, GateSetter, RemoteGateCategory); 15] = [
+    let cases: [(&str, GateSetter, RemoteGateCategory); 16] = [
         (
             "patch_provider_accounts",
             |f| f.multi_account_settings_supported = Some(true),
@@ -501,6 +502,11 @@ fn remote_command_capability_block_matches_ts_test_suite_1_to_1() {
         (
             "fleet_routing",
             |f| f.remote_fleet_routing = true,
+            RemoteGateCategory::Settings,
+        ),
+        (
+            "cloud_agent",
+            |f| f.cloud_agents = true,
             RemoteGateCategory::Settings,
         ),
         (

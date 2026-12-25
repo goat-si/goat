@@ -121,6 +121,7 @@ extension ThreadInlineMarkdownRenderer {
                         style, to: result, range: NSRange(location: start, length: result.length - start), span: span,
                         body: body, bold: bold, codeBackground: UIColor(inlineCodeBackground)
                     )
+                    InlineMark(styleBits: style)?.apply(to: result, range: NSRange(location: start, length: result.length - start), palette: palette, drawsShapes: false)
                 }
             }
             switch span {
@@ -166,7 +167,7 @@ extension ThreadInlineMarkdownRenderer {
             case .threadReference(let label, let href):
                 let linkURL = URL(string: href)
                 let icon = NSTextAttachment()
-                icon.image = UIImage(systemName: "text.bubble")?
+                icon.image = UIImage(systemName: GoatArtifactLink.chipSymbol(href: href))?
                     .withConfiguration(UIImage.SymbolConfiguration(pointSize: ThreadRNFeedStyle.scaled(12), weight: .medium))
                     .withTintColor(UIColor(palette.iconMuted.color), renderingMode: .alwaysOriginal)
                 var iconAttributes: [NSAttributedString.Key: Any] = [

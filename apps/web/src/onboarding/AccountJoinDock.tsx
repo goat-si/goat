@@ -2,11 +2,18 @@
 // a locked Pen 2 mesh (`host_status.accountJoinApprovals` -> `account_join_answer`).
 // Zero useEffects: uses `useSyncExternalStore` over `client.watchHostStatus`.
 import { useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import type { AccountJoinApprovalRequest } from "@goat2/contracts-rs";
+import type { PhoneAccountAdmitRequest } from "../auth/cloudAccountApi.ts";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
+import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
+import { useDisplacedCornerNotice } from "../auth/FleetResetDisplacedBanner.tsx";
 import { useWebT } from "../i18n/index.ts";
+import { IN_SLOT, useApprovalSlot } from "./approvalSlot.ts";
 import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
+import { JoinDeniedUndoBar } from "./JoinDeniedUndoBar.tsx";
+import { offerJoinUndo, useJoinUndos } from "./joinUndoStore.ts";
 import {
   disabledStyle,
   dockCardStyle,
@@ -66,9 +73,25 @@ export function AccountJoinDock() {
   );
   const [answered, setAnswered] = useState<Readonly<Record<string, "allow" | "deny">>>({});
   const [absentIds, setAbsentIds] = useState<ReadonlySet<string>>(() => new Set());
+  const undos = useJoinUndos();
+  const slot = useApprovalSlot();
+  // The sign-in gate shows the notice itself; the corner has it for a person who went on without signing in, or signed in.
+  const displaced = useCloudAccountStore((s) => (s.skippedLocal === true || s.data?.authenticated === true ? (s.data?.fleetResetDisplaced ?? null) : null), client !== null);
+  const displacedNotice = useDisplacedCornerNotice(displaced);
 
-  const answer = async (id: string, accept: boolean) => {
+  // The same computer asks again under the same id. Once its request left the list, the old answer is over.
+  const liveIds = [...requests.map((r) => r.id), ...phoneAdmits.map((r) => r.id), ...signKeyBinds.map((b) => "bind:" + b.bindId)];
+  const [knownIds, setKnownIds] = useState<ReadonlyArray<string>>(liveIds);
+  if (liveIds.join("\0") !== knownIds.join("\0")) {
+    const stayed = (id: string) => knownIds.includes(id) && liveIds.includes(id);
+    setKnownIds(liveIds);
+    setAnswered(Object.fromEntries(Object.entries(answered).filter(([id]) => stayed(id))));
+    setAbsentIds(new Set([...absentIds].filter(stayed)));
+  }
+
+  const answer = async (request: AccountJoinApprovalRequest, accept: boolean) => {
     if (client === null) return;
+    const id = request.id;
     setAnswered((prev) => ({ ...prev, [id]: accept ? "allow" : "deny" }));
     const result = await client.accountJoinAnswer(id, accept);
     if (!result.ok) {
@@ -83,10 +106,13 @@ export function AccountJoinDock() {
         next.add(id);
         return next;
       });
+    } else if (!accept) {
+      await offerJoinUndo({ id, fingerprint: request.fingerprint, name: request.name });
     }
   };
 
-  const answerPhoneAdmit = async (id: string, accept: boolean) => {
+  const answerPhoneAdmit = async (phoneReq: PhoneAccountAdmitRequest, accept: boolean) => {
+    const id = phoneReq.id;
     setAnswered((prev) => ({ ...prev, [id]: accept ? "allow" : "deny" }));
     const result = await phoneAccountAdmitsStore.answer(id, accept);
     if (!result.ok) {
@@ -101,6 +127,8 @@ export function AccountJoinDock() {
         next.add(id);
         return next;
       });
+    } else if (!accept) {
+      await offerJoinUndo({ id, fingerprint: phoneReq.fingerprint, name: phoneReq.deviceName });
     }
   };
 
@@ -128,15 +156,19 @@ export function AccountJoinDock() {
   const visibleSignKeyBinds = signKeyBinds.filter((bind) => !absentIds.has(`bind:${bind.bindId}`));
   if (
     client === null ||
-    (visibleRequests.length === 0 && visiblePhoneAdmits.length === 0 && visibleSignKeyBinds.length === 0)
+    (visibleRequests.length === 0 &&
+      visiblePhoneAdmits.length === 0 &&
+      visibleSignKeyBinds.length === 0 &&
+      undos.length === 0 &&
+      displacedNotice === null)
   ) {
     return null;
   }
 
-  return (
+  const dock = (
     <div
       data-account-join-dock=""
-      style={{
+      style={slot !== null ? IN_SLOT : {
         position: "fixed",
         right: 20,
         bottom: 20,
@@ -149,6 +181,10 @@ export function AccountJoinDock() {
         overflowY: "auto",
       }}
     >
+      {displacedNotice}
+      {undos.map((undo) => (
+        <JoinDeniedUndoBar key={"undo-" + undo.computer.id} undo={undo} />
+      ))}
       {visibleRequests.map((request) => (
         <HomeAdmissionCard
           key={request.id}
@@ -162,8 +198,8 @@ export function AccountJoinDock() {
             fingerprint: request.fingerprint,
           }}
           pendingAction={answered[request.id] ?? null}
-          onAllow={(id) => void answer(id, true)}
-          onDeny={(id) => void answer(id, false)}
+          onAllow={() => void answer(request, true)}
+          onDeny={() => void answer(request, false)}
         />
       ))}
       {visiblePhoneAdmits.map((phoneReq) => (
@@ -179,8 +215,8 @@ export function AccountJoinDock() {
             fingerprint: phoneReq.fingerprint,
           }}
           pendingAction={answered[phoneReq.id] ?? null}
-          onAllow={(id) => void answerPhoneAdmit(id, true)}
-          onDeny={(id) => void answerPhoneAdmit(id, false)}
+          onAllow={() => void answerPhoneAdmit(phoneReq, true)}
+          onDeny={() => void answerPhoneAdmit(phoneReq, false)}
         />
       ))}
       {visibleSignKeyBinds.map((bind) => {
@@ -279,4 +315,5 @@ export function AccountJoinDock() {
       })}
     </div>
   );
+  return slot !== null ? createPortal(dock, slot) : dock;
 }

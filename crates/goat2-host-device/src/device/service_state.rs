@@ -186,6 +186,8 @@ impl DeviceService {
     }
 
     pub(super) fn stop_media(&self) {
+        #[cfg(feature = "native-rust-ios")]
+        self.close_android_bridges();
         let _ = self.media_stop_tx.send(true);
         self.media_revocations
             .send_modify(|n| *n = n.wrapping_add(1));
@@ -226,6 +228,75 @@ impl DeviceService {
 
     pub fn attach_phone_bridge(&self, bridge: Arc<dyn PhoneEngineBridge>) {
         *self.phone_bridge.write().unwrap_or_else(|p| p.into_inner()) = Some(bridge);
+    }
+
+    /// Why a device is paused, as [PhoneEngineBridge::pause_source] names it. A pause recorded here
+    /// is a person's.
+    pub fn pause_source(&self, host_id: &str, device_id: &str) -> Option<&'static str> {
+        if self.is_paused_here(host_id, device_id) {
+            return Some("operator");
+        }
+        if host_id != LOCAL_DEVICE_HOST_ID {
+            return None;
+        }
+        let bridge = self.phone_bridge();
+        bridge
+            .and_then(|bridge| bridge.pause_source(device_id))
+            .or_else(|| {
+                // The iPhone panel's own pause.
+                let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                let mut iphones = inner.physical_ios_devices.iter();
+                iphones
+                    .any(|d| d.id.eq_ignore_ascii_case(device_id) && d.paused == Some(true))
+                    .then_some("operator")
+            })
+    }
+
+    fn is_paused_here(&self, host_id: &str, device_id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .paused_devices
+            .iter()
+            .any(|(host, id)| host == host_id && id.eq_ignore_ascii_case(device_id))
+    }
+
+    /// Ends the pause of a running local emulator or simulator when no person is known to have paused
+    /// it (#7070). True when it ended. Never for a physical phone.
+    pub async fn recover_transition_pause(
+        &self,
+        host_id: &str,
+        device_id: &str,
+        may_start: bool,
+    ) -> bool {
+        let runs = host_id == LOCAL_DEVICE_HOST_ID
+            && self.is_enabled_and_active()
+            && self
+                .inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .state
+                .devices
+                .iter()
+                .any(|d| d.host_id == host_id && d.id == device_id && d.booted && !d.physical);
+        if !runs || self.is_paused_here(host_id, device_id) {
+            return false;
+        }
+        let Some(bridge) = self.phone_bridge() else {
+            return false;
+        };
+        let ended = bridge.recover_transition_pause(device_id, may_start).await;
+        // Paused in the panel meanwhile: that one counts.
+        if ended && self.is_paused_here(host_id, device_id) {
+            bridge.pause_device(device_id).await;
+            return false;
+        }
+        ended
+    }
+
+    /// Whether [Self::resume_all_devices] resumes the phone engine too.
+    pub fn has_phone_bridge(&self) -> bool {
+        self.phone_bridge().is_some()
     }
 
     pub(super) fn phone_bridge(&self) -> Option<Arc<dyn PhoneEngineBridge>> {
@@ -289,8 +360,16 @@ impl DeviceService {
     /// Resume all paused devices (physical iOS, physical Android, simulators, emulators),
     /// clear attached phone-engine stops, and publish updated state.
     pub async fn resume_all_devices(&self) {
-        let (phys, ios_udids) = {
+        let (phys, ios_udids, asked, resumes) = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            // A paused companion phone has to answer first. Nothing here waits for that: a pause or
+            // an emergency stop that a person makes meanwhile must not be undone.
+            #[cfg(feature = "native-rust-ios")]
+            let resumes = self.begin_android_bridge_resumes();
+            #[cfg(feature = "native-rust-ios")]
+            let asked: Vec<String> = resumes.iter().map(|r| r.device_id().to_owned()).collect();
+            #[cfg(not(feature = "native-rust-ios"))]
+            let (resumes, asked): ((), Vec<String>) = ((), Vec::new());
             let phys = guard.physical_ios.clone();
             let mut ios_udids = Vec::new();
             let mut seen_ios = std::collections::HashSet::new();
@@ -307,7 +386,10 @@ impl DeviceService {
                     ios_udids.push(d.id.clone());
                 }
             }
-            guard.paused_devices.clear();
+            guard.paused_devices = asked
+                .iter()
+                .map(|id| (LOCAL_DEVICE_HOST_ID.to_owned(), id.clone()))
+                .collect();
             guard.physical_ios_wait_auth.clear();
             for d in &mut guard.physical_ios_devices {
                 d.paused = Some(false);
@@ -316,22 +398,41 @@ impl DeviceService {
             for d in &mut guard.state.devices {
                 if d.platform == DevicePlatform::Ios && d.physical {
                     d.paused = Some(false);
-                } else {
+                } else if !asked.contains(&d.id) {
                     d.paused = None;
                 }
                 d.wait_auth = None;
             }
-            (phys, ios_udids)
+            (phys, ios_udids, asked, resumes)
         };
-        if let Some(phys) = phys {
-            for udid in &ios_udids {
-                let _ = phys.resume(udid).await;
-            }
-        }
+        let ios_pauses: Vec<u64> = match &phys {
+            Some(phys) => ios_udids.iter().map(|id| phys.pause_count(id)).collect(),
+            None => Vec::new(),
+        };
+        // The engine first: it keeps what a person pauses from here on.
         if let Some(bridge) = self.phone_bridge() {
             bridge.resume_all().await;
+            for id in &asked {
+                bridge.pause_device(id).await;
+            }
+        }
+        if let Some(phys) = phys {
+            for (udid, pauses) in ios_udids.iter().zip(ios_pauses) {
+                // Not when everything was stopped again meanwhile, or could not be resumed.
+                if !self
+                    .phone_bridge()
+                    .is_some_and(|bridge| bridge.is_emergency_stopped())
+                {
+                    let _ = phys.resume_unless_paused_since(udid, pauses).await;
+                }
+                self.sync_physical_ios_policy(&phys, udid);
+            }
         }
         self.publish(false, |cur, _| cur.clone());
+        #[cfg(feature = "native-rust-ios")]
+        self.finish_resumes_later(resumes);
+        #[cfg(not(feature = "native-rust-ios"))]
+        let () = resumes;
     }
 
     pub async fn state(&self) -> DeviceServiceState {
@@ -431,22 +532,33 @@ impl DeviceService {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let prev = guard.state.clone();
         let mut next = update(&prev, &mut guard.discovery_details);
+        #[cfg(feature = "native-rust-ios")]
+        service_android_bridge::overlay_android_bridges(&mut next, &guard.android_bridge_rows);
         overlay_paused_devices(&mut next, &guard.paused_devices);
         // A physical Android transport that leaves discovery ends every grant in flight for it: a
         // grant waiting on adb must not land on the phone once it reconnects.
-        if devices_updated
-            && prev.devices.iter().any(|d| {
-                d.platform == DevicePlatform::Android
-                    && d.physical
-                    && !next.devices.iter().any(|n| {
-                        n.host_id == d.host_id
-                            && n.id == d.id
-                            && n.platform == DevicePlatform::Android
-                            && n.physical
-                    })
-            })
-        {
-            guard.android_control_generation = guard.android_control_generation.wrapping_add(1);
+        if devices_updated {
+            let left: Vec<(String, String)> = prev
+                .devices
+                .iter()
+                .filter(|d| {
+                    d.platform == DevicePlatform::Android
+                        && d.physical
+                        // A companion phone is on no cable, and its leaving says nothing about adb.
+                        && !is_companion_phone(&d.id)
+                        && !next.devices.iter().any(|n| {
+                            n.host_id == d.host_id
+                                && n.id == d.id
+                                && n.platform == DevicePlatform::Android
+                                && n.physical
+                        })
+                })
+                .map(|d| (d.host_id.clone(), d.id.clone()))
+                .collect();
+            if !left.is_empty() {
+                guard.android_control_generation = guard.android_control_generation.wrapping_add(1);
+            }
+            service_reconnect::note_left_phones(&mut guard.left_android_phones, left, &next);
         }
         if devices_updated && !guard.android_control_grants.is_empty() {
             let mut dropped = Vec::new();
@@ -617,7 +729,7 @@ impl DeviceService {
             .enable_device_support
     }
 
-    pub(crate) fn is_enabled_and_active(&self) -> bool {
+    pub fn is_enabled_and_active(&self) -> bool {
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         guard.config.enable_device_support && !guard.shutting_down
     }

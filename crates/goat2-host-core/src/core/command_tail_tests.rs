@@ -13,6 +13,7 @@ fn stream(item: &str, kind: ContentStreamKind) -> StreamingText {
         after_seq: 0,
         at: String::new(),
         genui_gate: None,
+        hidden: false,
     }
 }
 

@@ -3,6 +3,7 @@
   "settings.permissions.computerUseLink.description": "查看辅助程序共享状态、故障排查步骤和各对话的应用授权。",
   "settings.permissions.computerUseLink.open": "打开电脑操作",
   "settings.permissions.computerUseLink.title": "电脑操作辅助程序与允许的应用",
+  "settings.permissions.copyFailed": "无法复制。请选中文本后自行复制。",
   "settings.permissions.disabled": "此主机已关闭电脑操作。请在“设置 › 电脑操作”中重新启用。",
   "settings.permissions.grant.granted": "已授予",
   "settings.permissions.grant.missing": "未授予",

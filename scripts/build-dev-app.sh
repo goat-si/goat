@@ -1055,6 +1055,10 @@ plist_set LSMinimumSystemVersion "13.5" "$INFO"
 # macOS shows an iPhone or iPad on USB (iOS and iPadOS 17 to 26) as a camera, and charges the capture tool the host
 # starts to this app. The last sentence is as true here as for the microphone: the grant covers those commands too.
 plist_set NSCameraUsageDescription "GOAT 2 uses camera access to show the screen of an iPhone or iPad connected by USB (iOS or iPadOS 17 to 26). After you allow access, commands run by terminals and coding agents can also use the camera without asking again." "$INFO"
+# macOS shows this when a command first controls another app (osascript and Finder, for example). It needs the Apple Events
+# entitlement too (entitlements.mac.plist): without that macOS refuses and never asks. The snapshot part is
+# apps/desktop/src/snapShot/macContext.ts.
+plist_set NSAppleEventsUsageDescription "Commands run by terminals and coding agents in GOAT 2 may need to control other apps, such as Finder. After you allow an app, those commands can control it without asking again. GOAT 2 also asks System Events what the front window shows when you take a snapshot." "$INFO"
 # Links to the app's own origin (goat2-dev://app/..., goat2-nightly://app/..., or goat2://app/...) open in this app (apps/desktop/src/main.ts).
 plist "Delete :CFBundleURLTypes" "$INFO" 2>/dev/null || true
 plist "Add :CFBundleURLTypes array" "$INFO"
@@ -1132,6 +1136,19 @@ xcrun swiftc -O -gnone -target "$(uname -m)-apple-macos13.0" \
   apps/desktop/native/passkey-helper/*.swift -o "$OUT/goat2-passkey-helper"
 install -m 755 "$OUT/goat2-passkey-helper" "$RES/bin/goat2-passkey-helper"
 rm -f "$OUT/goat2-passkey-helper"
+# Follows an app moved while its update waits, then runs the swap script (updates/updateSupervisor.ts).
+xcrun swiftc -O -gnone -target "$(uname -m)-apple-macos13.0" -framework Foundation \
+  apps/desktop/native/update-supervisor/main.swift apps/desktop/native/update-supervisor/Relocation.swift \
+  -o "$OUT/goat2-update-supervisor"
+install -m 755 "$OUT/goat2-update-supervisor" "$RES/bin/goat2-update-supervisor"
+rm -f "$OUT/goat2-update-supervisor"
+# Reads the app's own notification settings inside its main process (src/notifications/macNotificationSettings.ts). A Node-API
+# add-on: its napi_* symbols come from the app that loads it.
+xcrun clang -bundle -fobjc-arc -fvisibility=hidden -O2 -Wall -Werror -target "$(uname -m)-apple-macos13.0" \
+  -framework Foundation -framework UserNotifications -framework Intents -undefined dynamic_lookup \
+  apps/desktop/native/notification-status/NotificationStatus.m -o "$OUT/goat2-notification-status.node"
+install -m 755 "$OUT/goat2-notification-status.node" "$RES/bin/goat2-notification-status.node"
+rm -f "$OUT/goat2-notification-status.node"
 # Host.app: a background-only bundle (LSBackgroundOnly) whose launcher checks in with LaunchServices and then
 # execs Contents/Resources/bin/goat2-host in place (apps/desktop/native/host-launcher/main.swift, started by
 # apps/desktop/src/backend/hostLaunch.ts). macOS 27 gives a program without a bundle of its own (an agent's
@@ -1160,6 +1177,15 @@ plist_set CFBundleVersion "$BUILD_NUMBER" "$HOST_INFO"
 install -m 755 "$HC_STAGE/herdr-core" "$RES/bin/hc"
 mkdir -p "$RES/herdr-core"
 cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
+# Every third-party license in one file. The release makes it once for all its packages and names it in
+# GOAT2_THIRD_PARTY_NOTICES_FILE; another Nightly or Stable build makes its own (it has Go for goat2-pen already). A Dev app
+# is not given to anyone, so it goes without rather than need Go.
+NOTICES_FILE="${GOAT2_THIRD_PARTY_NOTICES_FILE:-}"
+if [[ -z "$NOTICES_FILE" && "$CHANNEL" != dev ]]; then
+  NOTICES_FILE="$OUT/THIRD-PARTY-NOTICES.txt"
+  node scripts/release/third-party-notices.ts --out "$NOTICES_FILE"
+fi
+[[ -z "$NOTICES_FILE" ]] || install -m 644 "$NOTICES_FILE" "$RES/THIRD-PARTY-NOTICES.txt"
 mkdir -p "$APP/Contents/Helpers"
 ditto "$CU_HELPER" "$APP/Contents/Helpers/$CU_HELPER_NAME"
 ditto "$SPEECH_ENGINE_DEPLOY" "$RES/bin/speech-engine"
@@ -1237,6 +1263,8 @@ codesign --verify --deep --strict "$APP"
 codesign --verify --strict "$RES/bin/goat2-host"
 codesign --verify --strict "$HOST_APP"
 codesign --verify --strict "$RES/bin/goat2-passkey-helper"
+codesign --verify --strict "$RES/bin/goat2-update-supervisor"
+codesign --verify --strict "$RES/bin/goat2-notification-status.node"
 [[ -x "$RES/bin/goat2" ]] && codesign --verify --strict "$RES/bin/goat2"
 APP_TEAM="$(codesign -dvvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]]; then
@@ -1255,6 +1283,17 @@ fi
 PASSKEY_TEAM="$(codesign -dvvv "$RES/bin/goat2-passkey-helper" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$PASSKEY_TEAM" != "$APP_TEAM" ]]; then
   echo "goat2-passkey-helper TeamIdentifier '$PASSKEY_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
+  exit 1
+fi
+SUPERVISOR_TEAM="$(codesign -dvvv "$RES/bin/goat2-update-supervisor" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$SUPERVISOR_TEAM" != "$APP_TEAM" ]]; then
+  echo "goat2-update-supervisor TeamIdentifier '$SUPERVISOR_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
+  exit 1
+fi
+# Library validation refuses an add-on of another team, and the notification status would stay unknown without an error.
+NOTIFICATION_TEAM="$(codesign -dvvv "$RES/bin/goat2-notification-status.node" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$NOTIFICATION_TEAM" != "$APP_TEAM" ]]; then
+  echo "goat2-notification-status.node TeamIdentifier '$NOTIFICATION_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
   exit 1
 fi
 HOST_TEAM="$(codesign -dvvv "$RES/bin/goat2-host" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
@@ -1313,6 +1352,14 @@ SPEECH_CHECK="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
 CLI_CHECK="$(env -i "$RES/bin/goat2" --help 2>&1 || true)"
 [[ "$CLI_CHECK" == *"Usage: goat2"* ]] \
   || { echo "the bundled goat2 CLI does not run: not installing $APP_NAME" >&2; exit 1; }
+# The update supervisor must run and refuse an unknown argument.
+SUPERVISOR_CHECK="$(env -i "$RES/bin/goat2-update-supervisor" --probe)" \
+  || { echo "the bundled update supervisor failed to run: not installing $APP_NAME" >&2; exit 1; }
+node -e 'const p = JSON.parse(process.argv[1]); if (p.helper !== "goat2-update-supervisor" || p.version !== 1 || p.platform !== "mac_os") process.exit(1)' -- "$SUPERVISOR_CHECK" \
+  || { echo "the bundled update supervisor failed probe schema check: not installing $APP_NAME" >&2; exit 1; }
+if env -i "$RES/bin/goat2-update-supervisor" --invalid-arg >/dev/null 2>&1; then
+  echo "the bundled update supervisor accepted an invalid argument: not installing $APP_NAME" >&2; exit 1
+fi
 # The bundled macOS passkey helper must run its read-only probe cleanly and fail closed on bad args.
 PASSKEY_CHECK="$(env -i "$RES/bin/goat2-passkey-helper" --probe)" \
   || { echo "the bundled passkey helper failed to run: not installing $APP_NAME" >&2; exit 1; }

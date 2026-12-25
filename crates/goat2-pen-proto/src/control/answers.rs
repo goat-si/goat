@@ -298,6 +298,30 @@ pub struct DeniedReply<T> {
     pub denied: T,
 }
 
+/// DeniedView (pen/internal/daemon/pending.go): one denial in force, without any key; account.denied answers a
+/// [`DeniedReply`] of a list of them.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct DeniedView {
+    /// The id its fingerprint gives.
+    pub id: String,
+    /// Fingerprint.
+    pub fingerprint: String,
+    /// The machine's or phone's name.
+    pub name: String,
+    /// When the denial ends, Unix ms.
+    #[serde(rename = "deniedUntilMs")]
+    pub denied_until_ms: i64,
+    /// How many denials within a day led to it (Go int).
+    pub strikes: i64,
+}
+
+/// {"cleared":...}, the answer of account.undeny.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct ClearedReply {
+    /// There was a denial to end.
+    pub cleared: bool,
+}
+
 /// One pending.watch / account.pending.watch line (account_join.go:1175-1181): json.Marshal plus LF.
 pub fn pending_watch_line(requests: &[PendingView]) -> Vec<u8> {
     #[derive(Serialize)]
@@ -396,6 +420,18 @@ pub struct AccountMeshJoinStatus {
     /// Registration pending.
     #[serde(rename = "registrationPending", skip_serializing_if = "is_false")]
     pub registration_pending: bool,
+    /// Other machines (no phones) the login service lists for the account; none outside a join flow.
+    #[serde(rename = "listedHostCount", skip_serializing_if = "Option::is_none")]
+    pub listed_host_count: Option<i64>,
+    /// Why the state is `refused`.
+    #[serde(rename = "refusalCode", skip_serializing_if = "String::is_empty")]
+    pub refusal_code: String,
+    /// When a denial ends, Unix ms.
+    #[serde(rename = "deniedUntilMs", skip_serializing_if = "is_zero_i64")]
+    pub denied_until_ms: i64,
+    /// The login service lets this person make another fleet the account's.
+    #[serde(rename = "fleetResetSupported", skip_serializing_if = "is_false")]
+    pub fleet_reset_supported: bool,
     /// QR request id.
     #[serde(rename = "qrRequestId", skip_serializing_if = "String::is_empty")]
     pub qr_request_id: String,
@@ -526,6 +562,23 @@ pub struct AccountStatus {
     /// Mesh vouch counts.
     #[serde(rename = "meshVouch", skip_serializing_if = "Option::is_none")]
     pub mesh_vouch: Option<MeshVouchStatus>,
+    /// A fleet reset on another machine keeps this one off the account.
+    #[serde(
+        rename = "fleetResetDisplaced",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fleet_reset_displaced: Option<FleetDisplaced>,
+}
+
+/// FleetDisplaced (pen/internal/daemon/fleet_reset.go).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct FleetDisplaced {
+    /// When, Unix ms.
+    #[serde(rename = "displacedAtMs")]
+    pub displaced_at_ms: i64,
+    /// The machine that did the reset.
+    #[serde(rename = "actorNodeName")]
+    pub actor_node_name: String,
 }
 
 /// AccountLoginResult (account.go:1418-1432), the answer of account.login and account.login.complete.
@@ -557,6 +610,9 @@ pub struct AccountLoginResult {
     /// A native sign-in is required.
     #[serde(rename = "nativeRequired", skip_serializing_if = "is_false")]
     pub native_required: bool,
+    /// `fleet_reset` for a sign-in this node keeps apart from ordinary ones.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub intent: String,
     /// Message.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub message: String,

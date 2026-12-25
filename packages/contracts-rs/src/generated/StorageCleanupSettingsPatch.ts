@@ -4,4 +4,4 @@ import type { WorktreeKeepWhenKnown } from "./WorktreeKeepWhenKnown.ts";
 /**
  * A closed update: absent leaves a value alone; null clears nullable values.
  */
-export type StorageCleanupSettingsPatch = { worktreeKeepWhen?: WorktreeKeepWhenKnown, worktreeAfterDays?: number | null, worktreeSettledAfterDays?: number | null, worktreeOnMerge?: boolean, worktreeOnDelete?: boolean, worktreeUnchanged?: boolean, worktreeOnArchive?: boolean, worktreeSnapshotChanges?: boolean, worktreeKeepRecent?: number | null, worktreeCleanupPreview?: boolean, worktreeSnapshotDays?: number | null, };
+export type StorageCleanupSettingsPatch = { worktreeKeepWhen?: WorktreeKeepWhenKnown, worktreeAfterDays?: number | null, worktreeSettledAfterDays?: number | null, worktreeOnMerge?: boolean, worktreeOnDelete?: boolean, worktreeUnchanged?: boolean, worktreeOnArchive?: boolean, worktreeSnapshotChanges?: boolean, worktreeKeepRecent?: number | null, worktreeCleanupPreview?: boolean, worktreeSnapshotDays?: number | null, worktreeBuildOutputHours?: number | null, worktreeBuildOutputBudgetGib?: number | null, };

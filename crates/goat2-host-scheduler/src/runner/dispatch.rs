@@ -188,6 +188,19 @@ impl Runner {
         Ok(claimed)
     }
 
+    /// The routine still exists and its end has not come. A manual run may start one that is off.
+    fn check_still_runs(&self, store: &ScheduleStore, id: &str) -> Result<(), ScheduleError> {
+        let task = store
+            .get_task(id)?
+            .ok_or_else(|| ScheduleError::NotFound(format!("scheduled task '{id}' was deleted")))?;
+        if task.expired_at(self.now_ms()) {
+            return Err(ScheduleError::PermissionDenied(
+                goat2_host_ports::scheduled_tasks::expiry::EXPIRED.to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) async fn ticker_loop(self: Arc<Self>, host: Host) {
         let mut last_maintenance_ms = self.now_ms();
         let mut error_backoff: Option<Duration> = None;
@@ -211,9 +224,14 @@ impl Runner {
                 last_maintenance_ms = now_ms;
             }
 
-            let earliest = {
+            // Before the claim: an expired routine is never due.
+            let expired = self.expire_due();
+            if let Err(err) = &expired {
+                tracing::warn!(%err, "expired scheduled tasks were not turned off");
+            }
+            let (earliest, first_end) = {
                 let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
-                store.earliest_next_run_ms()
+                (store.earliest_next_run_ms(), store.earliest_expiry_ms())
             };
 
             let earliest = match earliest {
@@ -281,7 +299,9 @@ impl Runner {
             }
 
             error_backoff = None;
-            let sleep_dur = match earliest {
+            // After a failure the next ordinary wake-up tries again, not a past end at once.
+            let next_end = expired.and(first_end).ok().flatten();
+            let sleep_dur = match earliest.into_iter().chain(next_end).min() {
                 Some(next_ms) => {
                     let delta_ms = next_ms.saturating_sub(now_ms).max(1) as u64;
                     Duration::from_millis(delta_ms).min(MAX_TICK_SLEEP)
@@ -387,15 +407,13 @@ impl Runner {
         {
             let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
             if let Some(firing) = &webhook {
-                if let Some(reason) = Self::snapshot_drift(&store, firing.snapshot, firing.routing)?
+                if let Some(reason) =
+                    Self::snapshot_drift(&store, firing.snapshot, firing.routing, self.now_ms())?
                 {
                     return Err(ScheduleError::PermissionDenied(reason.to_owned()));
                 }
-            } else if store.get_task(&task.id)?.is_none() {
-                return Err(ScheduleError::NotFound(format!(
-                    "scheduled task '{}' was deleted",
-                    task.id
-                )));
+            } else {
+                self.check_still_runs(&store, &task.id)?;
             }
         }
 
@@ -406,9 +424,35 @@ impl Runner {
         let mut effective_prompt = task.prompt.clone();
         let mut outer_gate_output: Option<String> = None;
 
+        let mk_failed = |thread_id: Option<String>, err: &str| LastRunRecord {
+            firing_id: firing_id.clone(),
+            run_id: None,
+            thread_id,
+            status: "failed".to_owned(),
+            dispatch_status: "failed".to_owned(),
+            requested_at: requested_at.clone(),
+            dispatched_at: None,
+            completed_at: Some(format_rfc3339_ms(self.now_ms())),
+            error: Some(err.to_owned()),
+            notification_suppressed: None,
+            nothing_to_do: None,
+        };
+        // Before anything runs: a task whose folder cannot be known fails, on its record.
+        if let Err(err) = resolve_gate_context(host, &task) {
+            let err_msg = err.to_string();
+            self.record_failed_firing(
+                &task,
+                now_ms,
+                mk_failed(None, &err_msg),
+                &err_msg,
+                automatic,
+            );
+            return Err(err);
+        }
+
         // 0-token `gate_script` pre-check: runs BEFORE thread creation or LLM turn admission.
         if let Some(script) = task.gate_script.as_deref() {
-            let (gate_cwd, effective_mode) = resolve_gate_context(host, &task);
+            let (gate_cwd, effective_mode) = resolve_gate_context(host, &task)?;
             let decision =
                 crate::gate_script::run_gate_script(crate::gate_script::GateExecutionRequest {
                     task_id: &task.id,
@@ -472,6 +516,11 @@ impl Runner {
                     return Err(ScheduleError::InvalidRequest(error));
                 }
                 crate::gate_script::GateDecision::Proceed { output } => {
+                    // The script may have run past the routine's end.
+                    self.check_still_runs(
+                        &self.store().lock().unwrap_or_else(|p| p.into_inner()),
+                        &task.id,
+                    )?;
                     outer_gate_output = output;
                 }
             }
@@ -484,7 +533,7 @@ impl Runner {
             &host.options().data_dir,
             &task.prompt,
         )? {
-            let (team_cwd, effective_mode) = resolve_gate_context(host, &task);
+            let (team_cwd, effective_mode) = resolve_gate_context(host, &task)?;
             let record = crate::team_routines::TeamRoutineExecutor::execute_with_gate_output(
                 self,
                 host,
@@ -604,24 +653,12 @@ impl Runner {
 
         let is_fresh_thread = task.bound_thread_id.is_none();
 
-        let mk_failed = |thread_id: Option<String>, err: &str| LastRunRecord {
-            firing_id: firing_id.clone(),
-            run_id: None,
-            thread_id,
-            status: "failed".to_owned(),
-            dispatch_status: "failed".to_owned(),
-            requested_at: requested_at.clone(),
-            dispatched_at: None,
-            completed_at: Some(format_rfc3339_ms(self.now_ms())),
-            error: Some(err.to_owned()),
-            notification_suppressed: None,
-            nothing_to_do: None,
-        };
         // Resolve target thread (either existing bound thread or create a new top-level User thread).
         let (target_tid, bound_thread_id_update) = match &task.bound_thread_id {
             Some(bound_id) => {
                 let tid = ThreadId::new(bound_id.clone());
-                if host.store().card(&tid).is_none() {
+                let bound = host.store().card(&tid);
+                if bound.is_none() {
                     let err_msg = "bound thread not found";
                     let failed_run = mk_failed(Some(bound_id.clone()), err_msg);
                     self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
@@ -638,6 +675,16 @@ impl Runner {
                     self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
                     return Err(ScheduleError::PermissionDenied(
                         "bound bot is archived; restore the bot before running this scheduled task"
+                            .to_owned(),
+                    ));
+                }
+                // #7240: a routine never runs an archived thread; the skipped firing is recorded.
+                if bound.is_some_and(|c| c.archived_at.is_some()) {
+                    let err_msg = "bound thread is archived";
+                    let failed_run = mk_failed(Some(bound_id.clone()), err_msg);
+                    self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
+                    return Err(ScheduleError::PermissionDenied(
+                        "bound thread is archived; unarchive it before running this scheduled task"
                             .to_owned(),
                     ));
                 }
@@ -717,6 +764,16 @@ impl Runner {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .webhook_target(delivery_id, target_tid.as_str())?;
+        }
+
+        // The prompt carries what the server sent.
+        if let StoredSchedule::McpEvent { server, .. } = &task.schedule
+            && let Err(refusal) = host.admit_server_data(&target_tid, server)
+        {
+            let err_msg = refusal.message();
+            let failed_run = mk_failed(Some(target_tid.as_str().to_owned()), &err_msg);
+            self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
+            return Err(ScheduleError::PermissionDenied(err_msg));
         }
 
         // Track this firing before sending `Msg::Input` so any immediate tool call on a fresh

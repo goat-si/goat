@@ -2,7 +2,7 @@
 //! usage/compaction consent guard (CORE-P6-H1), moved out of goat2-host (PART_HOT Wave 1a,
 //! `docs/structure/41_host_crates.md`), and the `HostDiagnostics` service bundling them (Wave 2
 //! W2-boot; its snapshot reads the version from goat2-host-kit's build info), and per-server MCP
-//! telemetry (`mcp_telemetry`, PERF-P0-09). goat2-host re-exports this crate as
+//! telemetry (`mcp_telemetry`, PERF-P0-09), and the opt-in OTLP export (`otlp`, P1-18). goat2-host re-exports this crate as
 //! `goat2_host::diagnostics`.
 
 pub(crate) use crate as diagnostics;
@@ -12,10 +12,12 @@ pub mod agent_load;
 pub mod content_hash;
 pub mod crash_class;
 pub mod device_audit;
+pub mod doctor;
 pub mod host_diagnostics;
 pub mod host_log;
 pub mod mcp_telemetry;
 pub mod memtrace;
+pub mod otlp;
 pub mod problem_report;
 pub mod problem_report_zip;
 pub mod reclaim;

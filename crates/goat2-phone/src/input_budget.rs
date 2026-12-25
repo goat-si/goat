@@ -42,6 +42,17 @@ pub(crate) fn has_input_budget() -> bool {
         .unwrap_or(true)
 }
 
+/// Time left before the cell's deadline, or `None` when no budget is scoped.
+pub(crate) fn time_left() -> Option<Duration> {
+    ACTIVE_INPUT_BUDGET
+        .try_with(|budget| {
+            budget
+                .deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+        })
+        .ok()
+}
+
 /// Fail-closed unsent refusal returned when remaining cell time dropped below the input margin
 /// before a device write was sent.
 pub(crate) fn deadline_exceeded_receipt(method: &str) -> CommandReceipt {

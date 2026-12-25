@@ -12,13 +12,14 @@ import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { resolveModelShortName } from "@goat2/client/model-short-name";
 import { modelSelectionsEqual } from "./modelTraits.ts";
 import { useProviderEntries, useProvidersMachine } from "./context.tsx";
-import { iconOf, title } from "./view.ts";
+import { iconOf, title, titleParts } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { findCatalogModel, type Selection } from "./defaultSelection.ts";
 import { FAINT, INK, Logo, MUTED, text } from "./ui.tsx";
 import { shouldDeferProviderSwitch, type ProviderLock } from "./lock.ts";
 import { useWebT, webT } from "../i18n/index.ts";
+import { useDocumentListener } from "../hooks/useGlobalListener.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { consumeEscape } from "../ui-state/escapeStack.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
@@ -26,10 +27,12 @@ import { translateTrait } from "./ModelCatalogBadges.tsx";
 import type { PersistenceChoice } from "./PersistenceToggle.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effortModel.ts";
-import { ComposerEffortPopover } from "./ComposerEffortPopover.tsx";
-import { ModelPicker } from "./deferredModelPicker.ts";
-import { StatusDot, needsYou } from "./modelPickerStatus.tsx";
+import { ComposerEffortPopover, ModelPicker } from "./deferredModelPicker.ts";
+import { accountIndexOf } from "./accounts.ts";
+import { useDefaultAccounts } from "./accountView.ts";
+import { StatusDot, setupUnderWay, needsYou } from "./modelPickerStatus.tsx";
 import { InfinityGlyph, SpeedGlyph } from "./composerGlyphs.tsx";
+import "./composerControls.css";
 
 // The selection type, the default pick and the start check live in defaultSelection.ts; re-exported for callers.
 export { DEFAULT_SELECTION, defaultSelection, modelsLoadingReason, noModelReason, startableSelection, type Selection } from "./defaultSelection.ts";
@@ -142,7 +145,12 @@ function effortLabel(selection: Selection, m: ServerProviderModel | undefined): 
 
 const EMPTY_SELECTION: Selection = { instanceId: "", model: "" };
 
-export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, machine, onOpenProviders, lockedReason = null, persistence }: {
+export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, machine, onOpenProviders, lockedReason = null, persistence, accountScope = "here", deferRequest = null }: {
+  /** A switch asked for outside the picker while a turn runs (the rate-limit bar): it waits here for the next turn, once per
+   * object. */
+  deferRequest?: Selection | null;
+  /** "thread": the picker says an account other than the default applies to this thread only. */
+  accountScope?: "thread" | "here";
   persistence?: PersistenceChoice | undefined;
   /** The machine `entriesOverride` came from: a provider that needs a step is set up there. Without it, the machine of the
    * page's provider context (RemoteProvidersScope, ScopedProviderEntries), which is none for this machine. */
@@ -212,6 +220,11 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
       onChange(next);
     }
   }, [scopeKey, switchingStopsTurn, deferredSelection, onChange, disabled]);
+  const [seenDefer, setSeenDefer] = useState(deferRequest);
+  if (deferRequest !== seenDefer) {
+    setSeenDefer(deferRequest);
+    if (deferRequest && !off) setDeferredSelection(deferRequest);
+  }
   // A deferred provider switch is dropped once the chip turns off or the selection already shows that provider.
   if (deferredSelection && (off || selection.instanceId === deferredSelection.instanceId)) setDeferredSelection(null);
   const handlePick = (next: Selection) => {
@@ -247,33 +260,32 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     setSeenOpenNonce(openNonce);
     if (openNonce > 0 && !off) setOpen(true);
   }
-  useEffect(() => {
-    if (!applying && restoreEffortFocus.current) {
-      restoreEffortFocus.current = false;
-      if (document.activeElement === document.body && !off) effortRef.current?.focus();
-    }
-    if (!open && !effortOpen) return;
-    const close = (e: MouseEvent) => { const target = e.target as Node; if (!ref.current?.contains(target) && !popupRef.current?.contains(target) && !effortPopupRef.current?.contains(target)) { setOpen(false); setEffortOpen(false); } };
-    const onKey = (e: KeyboardEvent) => {
-      if (isImeComposingEvent(e)) return;
-      // Escape stack tier 3 (ui-state/escapeStack.ts): the Escape that closes the picker never also stops the turn.
-      if (e.key === "Escape") { consumeEscape(e); if (effortOpen) { setEffortOpen(false); if (effortRef.current?.disabled && applying) restoreEffortFocus.current = true; else effortRef.current?.focus(); } else setOpen(false); return; }
-      if (effortOpen) return;
-      if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      // Search is not auto-focused on open; let ArrowDown/ArrowUp from the trigger (or body) enter the pickable model list.
-      const activeEl = document.activeElement;
-      if (activeEl !== document.body && !ref.current?.contains(activeEl)) return;
-      const buttons = [...(popupRef.current?.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)") ?? [])];
-      if (buttons.length === 0) return;
-      e.preventDefault();
-      const target = e.key === "ArrowDown" ? buttons[0] : buttons[buttons.length - 1];
-      target?.focus();
-      target?.scrollIntoView({ block: "nearest" });
-    };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", onKey); };
-  }, [open, effortOpen, applying, off]);
+  // Escape closed the effort popup while a change was applied and the button was disabled: it gets the focus back once it
+  // is enabled again, unless the person went elsewhere.
+  const attachEffort = (button: HTMLButtonElement | null) => {
+    effortRef.current = button;
+    if (!button || applying || !restoreEffortFocus.current) return;
+    restoreEffortFocus.current = false;
+    if (document.activeElement === document.body && !off) button.focus();
+  };
+  const popupOpen = open || effortOpen;
+  useDocumentListener("mousedown", (e) => { const target = e.target as Node; if (!ref.current?.contains(target) && !popupRef.current?.contains(target) && !effortPopupRef.current?.contains(target)) { setOpen(false); setEffortOpen(false); } }, { enabled: popupOpen });
+  useDocumentListener("keydown", (e) => {
+    if (isImeComposingEvent(e)) return;
+    // Escape stack tier 3 (ui-state/escapeStack.ts): the Escape that closes the picker never also stops the turn.
+    if (e.key === "Escape") { consumeEscape(e); if (effortOpen) { setEffortOpen(false); if (effortRef.current?.disabled && applying) restoreEffortFocus.current = true; else effortRef.current?.focus(); } else setOpen(false); return; }
+    if (effortOpen) return;
+    if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    // Search is not auto-focused on open; let ArrowDown/ArrowUp from the trigger (or body) enter the pickable model list.
+    const activeEl = document.activeElement;
+    if (activeEl !== document.body && !ref.current?.contains(activeEl)) return;
+    const buttons = [...(popupRef.current?.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)") ?? [])];
+    if (buttons.length === 0) return;
+    e.preventDefault();
+    const target = e.key === "ArrowDown" ? buttons[0] : buttons[buttons.length - 1];
+    target?.focus();
+    target?.scrollIntoView({ block: "nearest" });
+  }, { enabled: popupOpen });
   const entry = entries.find((e) => e.instanceId === selection.instanceId);
   const model = findCatalogModel(entry?.probe.models, selection.model);
   const short = model ? resolveModelShortName(model, entry?.driver) ?? model.name : selection.model;
@@ -282,6 +294,9 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const deferredShort = deferredSelection
     ? (deferredModel ? resolveModelShortName(deferredModel, deferredEntry?.driver) ?? deferredModel.name : deferredSelection.model)
     : null;
+  // Another account of the same provider often runs the same model, so the waiting switch names the account too.
+  const deferredAccount = deferredEntry && entry && deferredEntry.driver === entry.driver && deferredEntry.driver !== "acpRegistry" ? titleParts(deferredEntry).account : null;
+  const deferredName = [deferredShort, deferredAccount].filter(Boolean).join(" \u00b7 ");
   const effort = effortLabel(selection, model);
   const speed = resolveSpeed(selection, model);
   const tierChoice = speed && speed.index > 0 ? speed.choices[speed.index] : undefined;
@@ -292,10 +307,15 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     : "var(--goat2-surface, #FFFFFF)";
   const logoSize = composer ? 13 : 16;
   const chipNeed = needsYou(entry);
+  // The default account keeps the plain mark; another one carries its number, and its name joins the hint and the label.
+  const owner = machine === undefined ? contextMachine : machine;
+  const accountView = useDefaultAccounts({ elsewhere: entriesOverride !== undefined || owner !== null, machine: owner });
+  const accountIndex = accountIndexOf(entries, selection.instanceId, accountView);
+  const otherAccount = accountIndex !== undefined && accountIndex > 1 && entry ? titleParts(entry).account ?? t("providers.detail.accountN", { count: accountIndex }) : null;
   const logo = (
     <span data-model-chip-logo="" style={{ alignItems: "center", display: "flex", flexShrink: 0, height: logoSize, justifyContent: "center", position: "relative", width: logoSize }}>
-      <Logo icon={entry ? iconOf(entry) : { driver }} size={logoSize} />
-      {chipNeed ? <StatusDot ring={bg} need={chipNeed} /> : null}
+      <Logo icon={entry ? iconOf(entry) : { driver }} size={logoSize} accountIndex={accountIndex} />
+      {chipNeed ? <StatusDot ring={bg} need={chipNeed} underWay={setupUnderWay(entry)} /> : null}
     </span>
   );
   const align = popupAlign ?? (composer ? "end" : "start");
@@ -308,8 +328,8 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   // chip's own box only shrinks: nowrap stays on the trigger, since the panel inside the chip wraps its text.
   const shrinkBox = { minWidth: 0, flexShrink: 1, overflow: "hidden", whiteSpace: "nowrap" } as const;
   const nameStyle = { ...text(13, INK, 500), minWidth: 0, flex: "1 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
-  const shown = selected ? [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(!composer && effort ? [effort] : [])].join(" \u00b7 ") : t("welcome.defaults.chooseModel");
   const effortText = translateTrait(effort ?? "", t);
+  const shown = selected ? [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(!composer && effort ? [effortText] : [])].join(" \u00b7 ") : t("welcome.defaults.chooseModel");
   // v23 rail: one phrase "⚡ <logo> <model> <effort>"; Persistent shows only ∞ in the effort slot.
   const persistent = persistence?.supported === true && persistence.enabled;
   // While a model change waits for the host, Persistence would be built from the selection before it (C-Gate P2): lock it.
@@ -317,8 +337,8 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const hasComposerEffort = composer && selected !== null && (effort !== null || persistent);
   const speedLabel = speed ? translateTrait(speed.choices[speed.index]?.label ?? "", t) : "";
   const frame = composer
-    ? { alignItems: "center", ...(open ? { backgroundColor: "var(--surface-row-selected, var(--goat2-selected-strong))" } : {}), borderRadius: 7, display: "flex", gap: 5, height: 26, paddingLeft: 4, paddingRight: hasComposerEffort ? 2 : 6 } as const
-    : { alignItems: "center", backgroundColor: bg, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
+    ? { alignItems: "center", ...(open ? { backgroundColor: "var(--surface-row-selected, var(--goat2-selected-strong))" } : {}), borderRadius: "calc(var(--radius-mark) + 1px)", display: "flex", gap: 5, height: 26, paddingLeft: 4, paddingRight: hasComposerEffort ? 2 : 6 } as const
+    : { alignItems: "center", backgroundColor: bg, borderRadius: "calc(var(--radius-control) - 2px)", boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
   // A locked chip shows only its reason: Base UI suppresses a parent tooltip over an enabled nested trigger, so the name and
   // speed hints switch off while the chip is locked.
   return (
@@ -334,10 +354,10 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
         </HintTooltip>
       ) : null}
       <HintTooltip label={lockedReason ?? undefined} describe>
-        <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? selection.model : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
+        <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? [selection.model, otherAccount].filter(Boolean).join(" \u00b7 ") : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
           onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
           <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
-            {selected ? logo : null}<HintTooltip label={lockedReason ? undefined : shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>
+            {selected ? logo : null}<HintTooltip label={lockedReason ? undefined : composer && otherAccount ? shown + " \u00b7 " + otherAccount : shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>
             {!composer && tierChoice ? <HintTooltip label={lockedReason ? undefined : tierChoice.label}><span data-model-chip-speed={tierChoice.key} style={{ color: INK, display: "flex", flexShrink: 0 }}><SpeedGlyph level={tierChoice.level} size={12} /></span></HintTooltip> : null}
           </span>
         </button>
@@ -345,7 +365,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
       {hasComposerEffort ? (
         <>
           <HintTooltip label={applying ? t("modelChip.effort.pending") : persistent ? t("modelChip.persistent") : effortText || undefined} describe={applying === true}>
-            <button ref={effortRef} type="button" data-model-effort="" data-persistent={persistent ? "" : undefined}
+            <button ref={attachEffort} type="button" data-model-effort="" data-persistent={persistent ? "" : undefined}
               aria-label={persistent ? t("providers.modelChip.effortAria", { label, effort: t("modelChip.persistent") }) : effortText ? t("providers.modelChip.effortAria", { label, effort: effortText }) : t("providers.modelChip.effortAriaEmpty", { label })} aria-haspopup="dialog" aria-expanded={effortOpen}
               disabled={off || applying}
               onClick={() => { setOpen(false); setEffortOpen((value) => !value); }}
@@ -372,7 +392,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
             alignItems: "center",
             backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
             border: "1px solid var(--goat2-border, #ECECEC)",
-            borderRadius: 8,
+            borderRadius: "calc(var(--radius-control) - 2px)",
             boxSizing: "border-box",
             display: "inline-flex",
             flexWrap: "wrap",
@@ -386,13 +406,13 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
             data-deferred-switch-notice=""
             style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
           >
-            {t("modelChip.deferred.notice", { model: deferredShort })}
+            {t("modelChip.deferred.notice", { model: deferredName })}
           </span>
           <span aria-hidden="true" style={text(12, FAINT)}>·</span>
           <button
             type="button"
             data-deferred-switch-now=""
-            aria-label={t("modelChip.deferred.switchNowAria", { model: deferredShort })}
+            aria-label={t("modelChip.deferred.switchNowAria", { model: deferredName })}
             onClick={handleSwitchNow}
             style={{
               all: "unset",
@@ -409,7 +429,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
           <button
             type="button"
             data-deferred-cancel=""
-            aria-label={t("modelChip.deferred.cancelAria", { model: deferredShort })}
+            aria-label={t("modelChip.deferred.cancelAria", { model: deferredName })}
             onClick={handleCancelDeferred}
             style={{
               all: "unset",
@@ -436,10 +456,11 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
         <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
           <ModelPicker
             persistence={deferredSelection ? undefined : persistenceChoice}
+            accountScope={accountScope}
             entries={entries}
             loaded={listed !== null}
             remote={entriesOverride !== undefined}
-            machine={machine === undefined ? contextMachine : machine}
+            machine={owner}
             onOpenProviders={onOpenProviders}
             selection={deferredSelection ?? selection}
             activeSelection={selection}

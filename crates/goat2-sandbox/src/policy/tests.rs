@@ -153,6 +153,32 @@ fn rejects_invalid_paths_and_root_writes() {
     }
 }
 
+/// Windows gives a resolved path a prefix. The rest has to mean the same file with and without it.
+#[test]
+fn a_resolved_windows_path_counts_as_a_drive_path() {
+    let write = |path: &str| SandboxPolicy {
+        write_paths: vec![PathBuf::from(path)],
+        ..Default::default()
+    };
+    assert!(write(r"\\?\C:\work\repo.v1").validate().is_ok());
+    for path in [
+        r"\\?\C:\",
+        r"\\?\C:\work\..\Windows",
+        r"\\?\C:\work.",
+        r"\\?\C:\work \x",
+        r"\\?\C:/work",
+        r"\\?\C:\work/x",
+        r"\\?\C:work",
+        r"\\?\UNC\server\share\x",
+        r"\\?\GLOBALROOT\Device\x",
+        r"\\.\C:\work",
+        r"\\?\C:\work\file:stream",
+        r"\\?\C:\work\.git\hooks",
+    ] {
+        assert!(write(path).validate().is_err(), "{path}");
+    }
+}
+
 #[test]
 fn rejects_dangerous_cross_os_windows_file_link_targets_in_policy_paths() {
     for bad in [
@@ -385,7 +411,7 @@ fn network_allowlist_validation() {
             ports: vec![443],
         },
         NetworkPolicy::Allowlist {
-            hosts: vec!["*.example.com".to_string()],
+            hosts: vec!["*.com".to_string()],
             ports: vec![443],
         },
     ] {

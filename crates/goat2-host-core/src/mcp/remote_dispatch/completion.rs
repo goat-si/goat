@@ -80,6 +80,14 @@ pub(super) fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginB
                         }
                         true
                     }
+                    LogEvent::RequestOpened(request)
+                        if watched_host
+                            .follow(&watched_tid)
+                            .limit_passes(request)
+                            .await =>
+                    {
+                        true
+                    }
                     LogEvent::RequestOpened(request) => {
                         deliver_remote_wake(
                             &watched_host,
@@ -578,30 +586,10 @@ pub(super) async fn deliver_local_question(
     correlation_id: &str,
     request: &goat2_contracts::RequestOpened,
 ) -> bool {
-    let open = host.inner.store.fold(thread_id).is_some_and(|fold| {
-        fold.open_requests
-            .iter()
-            .any(|open| open.request_id == request.request_id)
-    });
-    if !open {
+    if !host.follow(thread_id).needs_person(request).await {
         return true;
     }
-    let summary = format!(
-        "Request {} needs input: {}",
-        request.request_id, request.summary
-    );
-    let request_hash = format!("{:x}", Sha256::digest(request.request_id.as_str()));
-    let legacy_client_request_id = format!("local-question:{correlation_id}:{request_hash}");
-    let (client_request_id, legacy_dedupe_key) = match request.run_id.as_ref() {
-        Some(run_id) if !run_id.as_str().is_empty() => (
-            format!(
-                "local-question:{correlation_id}:{}:{request_hash}",
-                run_id.as_str()
-            ),
-            Some(legacy_client_request_id),
-        ),
-        _ => (legacy_client_request_id, None),
-    };
+    let (summary, client_request_id, legacy_dedupe_key) = local_question(correlation_id, request);
     deliver_local_wake(
         host,
         thread_id,
@@ -659,33 +647,24 @@ pub(super) async fn deliver_local_wake(
     {
         return true;
     }
+    let summary = host.relayed_text(launcher_thread_id, thread_id, summary.to_owned());
+    if summary == crate::core::workspace_relay::WITHHELD {
+        host.note_withheld(launcher_thread_id, &client_request_id);
+    }
     let framed = frame_remote_report_block(
         &local_label,
         correlation_id,
         thread_id.as_str(),
         None,
         status,
-        summary,
+        &summary,
         OriginReportSource::Runtime,
     );
     let wake = NewInput {
-        context_records: Vec::new(),
-        caller_run: None,
         from: InputSource::Child {
             thread_id: thread_id.clone(),
         },
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        text: framed,
-        attachments: Vec::new(),
-        mode: None,
-        client_request_id,
-        model_override: None,
+        ..NewInput::system(framed, client_request_id)
     };
     if let Some(run_id) = source_run_id {
         host.inner.screen.record_pending_dispatched_input(
@@ -696,25 +675,13 @@ pub(super) async fn deliver_local_wake(
             host.store().last_seq(thread_id),
         );
     }
-    // A completed run end is admitted under the launcher's wake admission lock and checked there,
-    // right before it is enqueued: once `thread.unwatch` answered, none reaches the launcher.
-    let admission = (status == OriginReportStatus::Completed).then(|| {
-        host.inner
-            .mesh
-            .remote_dispatch()
-            .wake_admission(launcher_thread_id)
-    });
-    let admitted = match &admission {
-        Some(lock) => Some(lock.lock().await),
-        None => None,
-    };
-    if admitted.is_some()
-        && host
-            .inner
-            .mesh
-            .remote_dispatch()
-            .local_launch_unwatched(thread_id)
-    {
+    // Every wake is admitted under the launcher's wake admission lock and checked there, right
+    // before it is enqueued: once `thread.unwatch` answered, no completed run end reaches the
+    // launcher, and once a detach did, nothing does.
+    let dispatch = host.inner.mesh.remote_dispatch();
+    let admission = dispatch.wake_admission(launcher_thread_id);
+    let admitted = admission.lock().await;
+    if dispatch.local_wake_dropped(thread_id, status == OriginReportStatus::Completed) {
         return true;
     }
     host.inner
@@ -724,7 +691,8 @@ pub(super) async fn deliver_local_wake(
         .await;
     // Only the decision and the send to the launcher's mailbox hold the admission lock: the
     // actor's answer is awaited after it, so an unwatch never waits on a busy launcher actor.
-    let sent = crate::core::commands::ask_send(host, launcher_thread_id, |tx| Msg::Wake(wake, tx));
+    let sent =
+        crate::core::commands::ask_send(host, launcher_thread_id, |tx| Msg::Wake(wake, tx), |_| {});
     drop(admitted);
     let answer = match sent {
         Ok(reply) => reply.await,

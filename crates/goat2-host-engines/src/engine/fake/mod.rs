@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -136,6 +136,8 @@ pub enum FakeCall {
 
 #[derive(Default)]
 struct Shared {
+    /// Sessions the host asked to remove, in order.
+    removed_sessions: Vec<super::SessionRemoval>,
     /// What generate_text answers (None: Unsupported, Some(Err): a driver error) and how long
     /// it takes.
     text_answer: Option<Result<serde_json::Value, EngineError>>,
@@ -366,6 +368,14 @@ pub struct FakeEngine {
     turn_start_gate: Arc<tokio::sync::Notify>,
 }
 
+impl FakeEngine {
+    /// The knobs and records every session shares. A poisoned lock panics at the caller's line.
+    #[track_caller]
+    fn lock_shared(&self) -> MutexGuard<'_, Shared> {
+        self.shared.lock().expect("fake")
+    }
+}
+
 /// A streamed final answer: one delta, then the completed item.
 pub fn reply_events(thread_id: &ThreadId, turn_id: &str, answer: &str) -> Vec<EngineEvent> {
     let item_id = ItemId::new(new_id("item"));
@@ -436,7 +446,7 @@ impl FakeSession {
         struct Waiting<'a>(&'a FakeSession);
         impl Drop for Waiting<'_> {
             fn drop(&mut self) {
-                let mut shared = self.0.engine.shared.lock().expect("fake");
+                let mut shared = self.0.engine.lock_shared();
                 if let Some(n) = shared.turn_starts_waiting.get_mut(&self.0.thread_id) {
                     *n -= 1;
                     if *n == 0 {
@@ -449,7 +459,7 @@ impl FakeSession {
         loop {
             let released = self.engine.turn_start_gate.notified();
             {
-                let mut shared = self.engine.shared.lock().expect("fake");
+                let mut shared = self.engine.lock_shared();
                 if !shared.held_turn_starts.contains(&self.thread_id) {
                     break;
                 }

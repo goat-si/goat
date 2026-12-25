@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -82,6 +83,7 @@ class ThreadViewModel(
     internal val presentationProjectionCountForTests: Int get() = legacyRows.projectionCount
 
     private val chrome = MutableStateFlow(ThreadChromeUiState())
+    internal val composerSends = ThreadComposerSends()
 
     init {
         refreshPreferences()
@@ -206,6 +208,7 @@ class ThreadViewModel(
             hasBoard = chromeState.hasBoard, followUpBehavior = chromeState.followUpBehavior,
             runStopPhase = activeStopPhase, isForceStopping = chromeState.isForceStopping,
             feedbackMessage = chromeState.feedbackMessage?.let(::plain),
+            hostCanPromote = chromeState.card.canPromoteToSteer,
         ).copy(
             promptSuggestion = projection.promptSuggestion,
             promptSuggestionEnvironmentId = projection.resolvedEnvironmentId,
@@ -532,6 +535,7 @@ class ThreadViewModel(
         val reservation = store.tryReserveSend(threadId) ?: return
         val selection = currentState.composerSelection
         val resolvedDispatch = dispatchMode ?: currentState.sendPresentation.action
+        composerSends.sending()
         val contextRecords = triggerCoordinator.collectContextRecordsForText(reservation.draftText)
         chrome.update { it.copy(feedbackMessage = null) }
         val secrets = ComposerSecretMessage.forThread(triggerCoordinator.resolveEnvironmentAndRawThreadId())
@@ -563,6 +567,7 @@ class ThreadViewModel(
             } catch (error: Throwable) {
                 showFeedback(say(ThreadNotice.SEND_FAILED))
             } finally {
+                if (!shouldClearDraft) composerSends.forget()
                 store.finishSend(threadId, reservation, clearDraftIfUnchanged = shouldClearDraft)
             }
         }
@@ -751,13 +756,17 @@ class ThreadViewModel(
     private fun say(notice: ThreadNotice, vararg args: Any) = resolveComposerText(ComposerAttachText.Res(notice.id, args.toList()))
     private fun plain(message: String) = ThreadNoticeText.clean(message) { say(ThreadNotice.GENERIC) }
 
-    /** Shows how a send went. The notice of a message that has to wait goes away once it stops waiting. */
+    /** Shows how a send went. A message that has to wait says so in its own row, so the notice is only for the time before that row is there. */
     private fun showSendResult(result: CoreActionResult, message: String?) {
         queuedNoticeJob?.cancel()
-        val shown = if (result is CoreActionResult.QueuedOffline) result.message.takeIf(OutboxCopy::saysSaved) ?: say(ThreadNotice.QUEUED) else message
+        val shown = when {
+            result !is CoreActionResult.QueuedOffline -> message
+            threadFlow.value.showsOutboxItem(result.outboxId) -> null
+            else -> result.message.takeIf(OutboxCopy::saysSaved) ?: say(ThreadNotice.QUEUED)
+        }
         chrome.update { it.copy(feedbackMessage = shown) }
-        if (result is CoreActionResult.QueuedOffline) queuedNoticeJob = scope.launch {
-            threadFlow.awaitOutboxSettled(result.outboxId)
+        if (result is CoreActionResult.QueuedOffline && shown != null) queuedNoticeJob = scope.launch {
+            threadFlow.first { it.showsOutboxItem(result.outboxId) }
             chrome.update { if (it.feedbackMessage == shown) it.copy(feedbackMessage = null) else it }
         }
     }

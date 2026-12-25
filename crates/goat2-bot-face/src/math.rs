@@ -40,7 +40,7 @@ pub(crate) fn hash_seed(seed: &str) -> u64 {
     u64::from(hash.max(1))
 }
 
-/// Multiplicative generator modulo 2^31 - 1.
+/// Multiplicative generator modulo 2^31 - 1. A multiple of the modulus would give 0 for ever, so it counts as 1.
 #[derive(Debug, Clone)]
 pub(crate) struct Random {
     seed: u64,
@@ -48,7 +48,9 @@ pub(crate) struct Random {
 
 impl Random {
     pub(crate) fn new(seed: u64) -> Self {
-        Self { seed }
+        Self {
+            seed: (seed % 2_147_483_647).max(1),
+        }
     }
 
     pub(crate) fn between(&mut self, low: f64, high: f64) -> f64 {
@@ -124,6 +126,14 @@ mod tests {
                 1_846_529_592
             ]
         );
+    }
+
+    #[test]
+    fn a_seed_at_a_multiple_of_the_modulus_keeps_going() {
+        assert_eq!(hash_seed("9ooytm") % 2_147_483_647, 0);
+        let mut random = Random::new(hash_seed("9ooytm"));
+        random.between(0.0, 1.0);
+        assert_eq!(random.seed, 16_807);
     }
 
     #[test]

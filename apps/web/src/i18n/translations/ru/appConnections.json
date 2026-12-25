@@ -28,7 +28,6 @@
   "appConnections.app.custom": "Приложение, добавленное на этом компьютере",
   "appConnections.app.discord": "Общение с ботами в Discord",
   "appConnections.app.figma": "Просмотр макетов, компонентов и комментариев",
-  "appConnections.app.github": "Просмотр кода, задач и pull request",
   "appConnections.app.gmail": "Чтение почты и черновики ответов",
   "appConnections.app.googleCalendar": "Расписание и новые события",
   "appConnections.app.googleDocs": "Чтение и правка документов",

@@ -129,8 +129,24 @@ impl Lifecycle {
     /// while the host is app-owned and `busy` reports no running work, decided under the lock
     /// that also decides a detach. A run that starts after this is fenced by shutdown.
     pub fn stop_if_owned_and_idle(&self, busy: impl FnOnce() -> usize) -> Result<(), Refused> {
+        self.stop_idle(false, busy)
+    }
+
+    /// An explicit stop that never interrupts work (`goat2 host restart`, #7237): accepted from every owner,
+    /// decided under the same lock.
+    pub fn stop_if_idle(&self, busy: impl FnOnce() -> usize) -> Result<(), Refused> {
+        self.stop_idle(true, busy)
+    }
+
+    /// Whether `instance` names this start of the host.
+    pub fn is_instance(&self, instance: &str) -> bool {
+        self.snapshots.matches_instance(instance)
+    }
+
+    fn stop_idle(&self, any_owner: bool, busy: impl FnOnce() -> usize) -> Result<(), Refused> {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if self.detached.load(Ordering::SeqCst) || *state == Ownership::Detached {
+        let detached = self.detached.load(Ordering::SeqCst) || *state == Ownership::Detached;
+        if detached && !any_owner {
             return Err(Refused::Detached);
         }
         if *state == Ownership::Stopping {
@@ -161,4 +177,51 @@ impl Lifecycle {
             notified.await;
         }
     }
+}
+
+/// SIGINT and SIGTERM: an explicit stop, marked under the lifecycle lock before `stop` hears of
+/// it, so a detach from then on is refused (409) instead of answered 200 by a host that is ending.
+/// The SIGTERM handler is installed before this returns. Call inside the Tokio runtime.
+pub fn stop_on_signals(
+    lifecycle: Arc<Lifecycle>,
+    stop: tokio::sync::mpsc::UnboundedSender<&'static str>,
+) {
+    // Both handlers are installed before this returns (a signal right after start is a stop,
+    // never the default termination that would leave engine groups running).
+    #[cfg(unix)]
+    if let Ok(mut interrupt) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+    {
+        let lifecycle = lifecycle.clone();
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            if interrupt.recv().await.is_some() {
+                lifecycle.request_stop();
+                let _ = stop.send("interrupt");
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    if let Ok(mut interrupt) = tokio::signal::windows::ctrl_c() {
+        let lifecycle = lifecycle.clone();
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            if interrupt.recv().await.is_some() {
+                lifecycle.request_stop();
+                let _ = stop.send("interrupt");
+            }
+        });
+    }
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::spawn(async move {
+            if term.recv().await.is_some() {
+                lifecycle.request_stop();
+                let _ = stop.send("terminate");
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = (lifecycle, stop);
 }

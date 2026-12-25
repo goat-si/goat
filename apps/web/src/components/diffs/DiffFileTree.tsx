@@ -28,6 +28,8 @@ import {
   type DiffFileTreeEntry,
 } from "./diffFileTree.logic";
 import { diffFileTreePositions } from "@goat2/client/diff-file-order";
+import "../../i18n/groups/fileView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 export type { DiffFileTreeEntry } from "./diffFileTree.logic";
 
@@ -68,6 +70,7 @@ function DiffFileTreeContent({
   headerAccessory,
   footer,
 }: DiffFileTreeProps) {
+  const t = useWebT();
   const { resolvedTheme } = useTheme();
   const [query, setQuery] = useState("");
   const normalizedQuery = query.trim().replaceAll("\\", "/").toLowerCase();
@@ -241,7 +244,7 @@ function DiffFileTreeContent({
         className="flex h-10 min-h-10 shrink-0 items-center gap-1 border-b border-border bg-code px-2 text-[length:max(12px,0.75rem)] text-muted-foreground in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent in-data-[preview-panel-mode=inline]:bg-transparent"
         data-surface-subheader
       >
-        <span className="px-1 font-semibold text-foreground">Files</span>
+        <span className="px-1 font-semibold text-foreground">{t("shortcuts.help.group.files")}</span>
         <span className="ml-auto tabular-nums">
           {normalizedQuery ? `${matchingFileCount} / ${entries.length}` : entries.length}
         </span>
@@ -256,7 +259,7 @@ function DiffFileTreeContent({
                   variant="ghost"
                   disabled={normalizedQuery.length > 0}
                   aria-label={
-                    allDirectoriesExpanded ? "Collapse all folders" : "Expand all folders"
+                    allDirectoriesExpanded ? t("changedFiles.collapseAllFolders") : t("changedFiles.expandAllFolders")
                   }
                   onClick={() =>
                     setAllDirectoriesExpanded(model, directoryPaths, !allDirectoriesExpanded)
@@ -271,7 +274,7 @@ function DiffFileTreeContent({
               )}
             </TooltipTrigger>
             <TooltipPopup>
-              {allDirectoriesExpanded ? "Collapse all folders" : "Expand all folders"}
+              {allDirectoriesExpanded ? t("changedFiles.collapseAllFolders") : t("changedFiles.expandAllFolders")}
             </TooltipPopup>
           </Tooltip>
         ) : null}
@@ -280,8 +283,8 @@ function DiffFileTreeContent({
         <Input
           size="compact"
           type="search"
-          aria-label="Filter changed files"
-          placeholder="Filter files..."
+          aria-label={t("fileView.diff.filterLabel")}
+          placeholder={t("fileView.diff.filterPlaceholder")}
           value={query}
           spellCheck={false}
           autoComplete="off"
@@ -297,7 +300,7 @@ function DiffFileTreeContent({
       </div>
       {matchingFileCount === 0 ? (
         <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
-          {entries.length === 0 ? "No files in this diff." : "No matching files."}
+          {entries.length === 0 ? t("fileView.diff.noFiles") : t("fileView.diff.noMatches")}
         </p>
       ) : null}
       <div className={cn("min-h-0 flex-1", matchingFileCount === 0 ? "hidden" : "flex")}>

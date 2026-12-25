@@ -1,6 +1,7 @@
-import type { DraftSshDestination } from "../composerDraftStore";
+import type { DraftSshDestination } from "./draftSshDestination";
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import type { SavedSshWorktreeOption } from "./sshWorktree";
+import { uiText } from "./uiText.ts";
 
 /** How a project gets onto a machine that does not have it yet, picked from Run on. */
 export type MachineArrival =
@@ -65,19 +66,19 @@ export function resolveMachineArrival(input: {
       ? { kind: "unavailable", reason: input.sshBlockedReason }
       : { kind: "ssh", destination: input.sshDestination };
   }
-  if (!input.connected) return { kind: "unavailable", reason: "Not connected" };
+  if (!input.connected) return { kind: "unavailable", reason: uiText("fleet.graph.connUnreachable") };
   return {
     kind: "unavailable",
-    reason: input.remoteUrl ? "Can't add projects on this machine" : "No git remote to clone from",
+    reason: input.remoteUrl ? uiText("appError.arrivalNoProjects") : uiText("appError.arrivalNoRemote"),
   };
 }
 
 export function machineArrivalLabel(arrival: MachineArrival): string {
   switch (arrival.kind) {
     case "clone":
-      return `Clone to ${arrival.destinationPath}`;
+      return uiText("appError.arrivalClone", { path: arrival.destinationPath });
     case "ssh":
-      return "Copy over SSH";
+      return uiText("appError.arrivalSsh");
     case "unavailable":
       return arrival.reason;
   }

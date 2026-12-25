@@ -65,7 +65,10 @@ struct ComposerSecretSupport: ViewModifier {
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: Binding(get: { state.addSheetScope == scope }, set: { if !$0 { state.addSheetScope = nil } })) {
-                ComposerAddSecretSheet(store: viewModel.secretStore, scope: scope)
+                ComposerAddSecretSheet(store: viewModel.secretStore, scope: scope) {
+                    if case .list(let accounts) = await viewModel.secretReferenceAccounts() { return accounts }
+                    return []
+                }
             }
             .modifier(SecretTextWarning(
                 scope: scope, keepsPrivate: viewModel.editingQueuedEntry == nil, text: { viewModel.draftText },

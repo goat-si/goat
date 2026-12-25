@@ -35,6 +35,8 @@ import { type ReactNode } from "react";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 import { type Project, type SidebarThreadSummary, type Thread } from "../types";
 import { isSidebarSubagentThread } from "./Sidebar.logic";
+import { webT } from "../i18n/index.ts";
+import { withCurrentKoreanWords } from "../palette/formerKoreanWords.ts";
 
 export const RECENT_THREAD_LIMIT = 12;
 export const ITEM_ICON_CLASS = "size-4 text-icon-muted";
@@ -51,8 +53,8 @@ export function buildLinkedThreadActionItems(
     kind: "action",
     value: `thread:${input.environmentId}:${thread.id}`,
     threadRef: { environmentId: input.environmentId, threadId: thread.id },
-    title: thread.title || "Untitled thread",
-    description: thread.archivedAt === null ? "Linked thread" : "Archived thread",
+    title: thread.title || webT("inbox.untitledThread"),
+    description: thread.archivedAt === null ? webT("search.palette.linkedThread") : webT("search.palette.archivedThread"),
     searchTerms: [input.query, thread.title],
     icon: input.icon,
     run: () => input.runThread({ environmentId: input.environmentId, id: thread.id }),
@@ -342,7 +344,7 @@ export function buildCommandPaletteProjectMetadata(input: {
   const environmentLabels = new Set<string>();
 
   for (const project of input.projects) {
-    const label = input.locationByEnvironmentId.get(project.environmentId)?.label ?? "Remote";
+    const label = input.locationByEnvironmentId.get(project.environmentId)?.label ?? webT("search.palette.remote");
     searchTerms.push(project.title, project.workspaceRoot, label);
     environmentLabels.add(label);
   }
@@ -446,7 +448,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
       thread.id === input.activeThread?.id &&
       thread.environmentId === input.activeThread.environmentId;
     if (isCurrent) {
-      descriptionParts.push("Current thread");
+      descriptionParts.push(webT("search.palette.currentThread"));
     }
 
     const leadingContent = input.renderLeadingContent?.(thread);
@@ -603,26 +605,26 @@ export function filterCommandPaletteGroups(input: {
     if (input.allOptions && input.allOptions.nestedItems.length > 0) {
       searchableGroups.push({
         value: "nested-search",
-        label: "Suggestions",
+        label: webT("search.palette.group.suggestions"),
         items: input.allOptions.nestedItems,
       });
     }
     if (input.threadSearchItems.length > 0) {
       searchableGroups.push({
         value: "threads-search",
-        label: "Threads",
+        label: webT("nav.threads"),
         items: input.threadSearchItems,
       });
     }
     if (input.projectSearchItems.length > 0) {
       searchableGroups.push({
         value: "projects-search",
-        label: "Projects",
+        label: webT("search.palette.group.projects"),
         items: input.projectSearchItems,
       });
     }
     if (input.botSearchItems && input.botSearchItems.length > 0) {
-      searchableGroups.push({ value: "bots-search", label: "Bots", items: input.botSearchItems });
+      searchableGroups.push({ value: "bots-search", label: webT("nav.bots"), items: input.botSearchItems });
     }
     if (input.settingsSearchItems && input.settingsSearchItems.length > 0) {
       searchableGroups.push({
@@ -634,9 +636,13 @@ export function filterCommandPaletteGroups(input: {
   }
 
   const now = input.now ?? Date.now();
+  const currentWords = withCurrentKoreanWords(searchQuery);
+  const currentWordsQuery = currentWords === null ? null : foldSearchQuery(currentWords);
   const ranked = rankSearchGroups(
     searchableGroups.map((group) => ({ group, items: group.items })),
-    (item, options) => rankPaletteItem(item, normalizedQuery, now, options),
+    (item, options) =>
+      rankPaletteItem(item, normalizedQuery, now, options) ??
+      (currentWordsQuery === null || item.threadSearch ? null : rankPaletteItem(item, currentWordsQuery, now, options)),
   );
   const threadsMatch = ranked.some(({ group }) => group.value === "threads-search");
   const groups = ranked.map(({ group, ranked }): CommandPaletteGroup => {
@@ -669,7 +675,7 @@ export function filterCommandPaletteGroups(input: {
   const messageItems = (input.threadMessageItems ?? []).filter((item) => !listed.has(item.value));
   return messageItems.length === 0
     ? groups
-    : [...groups, { value: "threads-messages", label: "In messages", items: messageItems }];
+    : [...groups, { value: "threads-messages", label: webT("search.palette.group.messages"), items: messageItems }];
 }
 
 /** Every option inside a submenu as one row, e.g. "New thread in goat" or "Change theme: Dracula". */
@@ -740,7 +746,7 @@ export function buildBrowseGroups(input: {
     });
   }
 
-  return [{ value: "directories", label: "Directories", items }];
+  return [{ value: "directories", label: webT("search.palette.group.directories"), items }];
 }
 
 export function filterPinnedBrowseEntries(input: {
@@ -783,12 +789,12 @@ export function buildRootGroups(input: {
 }): CommandPaletteGroup[] {
   const groups: CommandPaletteGroup[] = [];
   if (input.actionItems.length > 0) {
-    groups.push({ value: "actions", label: "Actions", items: input.actionItems });
+    groups.push({ value: "actions", label: webT("search.palette.group.actions"), items: input.actionItems });
   }
   if (input.recentThreadItems.length > 0) {
     groups.push({
       value: "recent-threads",
-      label: "Recent Threads",
+      label: webT("search.palette.group.recentThreads"),
       items: input.recentThreadItems,
     });
   }
@@ -798,13 +804,13 @@ export function buildRootGroups(input: {
 export function getCommandPaletteInputPlaceholder(mode: CommandPaletteMode): string {
   switch (mode) {
     case "root":
-      return "Search commands, projects, and threads...";
+      return webT("search.palette.placeholder.root");
     case "root-browse":
-      return "Enter project path (e.g. ~/projects/my-app)";
+      return webT("search.palette.placeholder.projectPath");
     case "submenu":
       return msg("Search...");
     case "submenu-browse":
-      return "Enter path (e.g. ~/projects/my-app)";
+      return webT("search.palette.placeholder.path");
   }
 }
 
@@ -870,9 +876,9 @@ export function remoteProjectInputPlaceholder(flow: AddProjectCloneFlow | null):
   if (!flow) return null;
   if (flow.step === "confirm") return null;
   if (flow.source === "url") {
-    return "Enter Git clone URL";
+    return webT("search.palette.placeholder.cloneUrl");
   }
-  return `Enter ${addProjectRemoteSourceLabel(flow.source)} repository (${addProjectRemoteSourcePathHint(flow.source)})`;
+  return webT("search.palette.placeholder.repository", { host: addProjectRemoteSourceLabel(flow.source), path: addProjectRemoteSourcePathHint(flow.source) });
 }
 
 export function buildPaletteRemoteSourceReadiness(
@@ -897,7 +903,7 @@ export function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message.trim().length > 0) {
     return error.message;
   }
-  return "An error occurred.";
+  return webT("pullRequestPanel.genericError");
 }
 
 const OVERLAY_MODE_BY_COMMAND = {

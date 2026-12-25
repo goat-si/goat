@@ -49,7 +49,9 @@ const FLAGS: { readonly [K in RemoteHostCapabilityFlag]: true } = {
   remoteProjects: true,
   remotePreview: true,
   remoteArtifacts: true,
+  remoteArtifactLibrary: true,
   remoteThreadContext: true,
+  remoteVault: true,
 };
 
 /** Every `remote*` flag of host_status, in contract order. */

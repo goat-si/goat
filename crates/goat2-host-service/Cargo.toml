@@ -19,6 +19,8 @@ layer = 2
 test-support = []
 
 [dependencies]
+# The update window is a time of day on this machine (service::auto_update::window_end).
+chrono.workspace = true
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-fleet.workspace = true
@@ -46,7 +48,7 @@ uuid.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 goat2-host-testkit.workspace = true

@@ -427,6 +427,17 @@ final class DriverService {
     return nil
   }
 
+  /// Emits one request's result or its typed error.
+  private static func answer(_ id: String, _ work: () throws -> [String: Any]) {
+    do {
+      emit(["id": id, "result": try work()])
+    } catch let error as HelperError {
+      emit(["id": id, "error": ["code": error.code, "message": error.message]])
+    } catch {
+      emit(["id": id, "error": ["code": "internal", "message": "\(error)"]])
+    }
+  }
+
   func handle(line: Data) {
     guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
       let id = object["id"] as? String, let method = object["method"] as? String
@@ -461,6 +472,16 @@ final class DriverService {
           throw HelperError(code: "unknown_method", message: "This macOS cannot capture windows.")
         }
         result = try frames.captureEphemeralFrame(params)
+      case "findWindowText":
+        guard frameCaptureAvailable else {
+          throw HelperError(code: "unknown_method", message: "This macOS cannot capture windows.")
+        }
+        _ = try admittedAXTarget(params, method: "findWindowText")
+        // Reading takes a while; the privacy watch and stop requests share this queue and go on.
+        DispatchQueue.global(qos: .userInitiated).async { [frames] in
+          Self.answer(id) { try frames.findWindowText(params) }
+        }
+        return
       case "displayLayout":
         result = DisplayLayoutGuard.liveReport(strict: params["strict"] as? Bool == true)
           .toDictionary()
@@ -475,6 +496,8 @@ final class DriverService {
           throw HelperError(code: err.rawValue, message: "Structured text read refused.")
         }
       case "selectDropdownOption": result = try selectDropdownOption(params)
+      case "pressClosedMenuItem": result = try pressClosedMenuItem(params)
+      case "windowFrame", "placeWindow": result = try stageWindow(params, method: method)
       case "axWatchdogStats": result = AXWatchdog.shared.stats().toDictionary()
       case "menubarShortcuts":
         guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
@@ -788,6 +811,7 @@ final class DriverService {
           driver: McpWire(driver.input, failure: end),
           provider: McpWire(provider, failure: end),
           manifest: manifest,
+          readManifest: { [path = attachment.session.spec.manifestPath] in readNativeManifest(path) },
           flags: McpModeFlags(
             compact: attachment.session.spec.compact,
             readOnly: attachment.session.spec.readOnly),
@@ -1097,6 +1121,10 @@ func runService() -> Never {
   guard WindowServer.connected else {
     refuse("window_server", "The helper service started without a window server connection.", 70)
   }
+  // The service works from "/", not from the host's folder: system frameworks open the working
+  // folder (Vision does so while it loads), and macOS holds that open until a person answers when
+  // the folder is on an external or protected volume. Every path it is given is absolute.
+  _ = chdir("/")
   let service = DriverService()
   for signalNumber in [SIGTERM, SIGINT, SIGHUP] {
     signal(signalNumber, SIG_IGN)
@@ -1112,6 +1140,11 @@ func runService() -> Never {
   // advertising it lets unattended turns run.
   // "overlayAck": fd-3 overlay acks carry "ok" (OverlayHideSync.ackLine); the host refuses a
   // helper without it (GOAT2_HELPER_FEATURES in crates/goat2-host-cua/src/cua/helper.rs).
+  var extraFeatures = [
+    "desktopWindows", "displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts",
+    "dropdownSelect", "closedMenuPress", "placeWindow",
+  ]
+  if frameCaptureAvailable { extraFeatures.append("windowText") }
   emit(
     HelperSafety.helloGreeting(
       protocolVersion: protocolVersion,
@@ -1124,7 +1157,7 @@ func runService() -> Never {
       screenRecording: CGPreflightScreenCaptureAccess(),
       inputMonitoring: CGPreflightListenEventAccess(),
       nativeRecordingAvailable: NativeRecordingController.isAvailable,
-      extraFeatures: ["desktopWindows", "displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts", "dropdownSelect"]))
+      extraFeatures: extraFeatures))
   // The host owns this process through stdin: EOF means the host is gone.
   Thread.detachNewThread {
     var buffer = Data()
@@ -1232,4 +1265,19 @@ func selectDropdownOption(_ params: [String: Any]) throws -> [String: Any] {
     throw HelperError(code: "control_not_found", message: "No enabled drop-down matches this element.")
   }
   return AXDropdownSelector.select(title, match: match, on: control).toDictionary()
+}
+
+/// Every error here is raised before any menu is touched, so the host may use its other menu route.
+func pressClosedMenuItem(_ params: [String: Any]) throws -> [String: Any] {
+  let (_, pid) = try admittedAXTarget(params, method: "pressClosedMenuItem")
+  guard let window = (params["windowId"] as? NSNumber)?.uint32Value, window > 0,
+    let path = params["path"] as? [String], (1...AXClosedMenu.maxSegments).contains(path.count),
+    path.allSatisfy({ !$0.isEmpty }), let budget = params["budgetMs"] as? Int, (1...5_000).contains(budget)
+  else {
+    throw HelperError(
+      code: "bad_request", message: "pressClosedMenuItem needs windowId, path and budgetMs.")
+  }
+  return AXClosedMenu.press(
+    path, on: AXLiveClosedMenu(pid: pid, windowID: window, budgetMs: budget)
+  ).toDictionary()
 }

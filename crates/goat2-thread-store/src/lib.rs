@@ -12,6 +12,7 @@
 mod blob;
 mod blocking;
 pub mod contract;
+mod copied_log;
 mod error;
 pub mod find;
 pub mod fold;
@@ -21,6 +22,7 @@ mod known;
 pub mod limit_auto_resume;
 mod line;
 mod log;
+mod purge_rules;
 pub mod remote_card_cache;
 mod segment;
 pub mod sqlite_space;
@@ -39,11 +41,12 @@ mod test_common;
 
 /// Tool output and file-change patches as the store keeps them, for callers that seal before their own locks.
 pub use blob::{
-    scrub_unified_patch_with, seal_command_text, seal_dynamic_copy, seal_file_change_patch,
-    seal_file_change_patch_text, seal_tool_output, seal_tool_outputs,
+    bound_item, scrub_unified_patch_with, seal_command_text, seal_dynamic_copy,
+    seal_file_change_patch, seal_file_change_patch_text, seal_tool_output, seal_tool_outputs,
 };
 /// Blocking store work from async code without parking a Tokio worker.
 pub use blocking::{lock_off_async_workers, off_async_workers};
+pub use copied_log::read_copied_log;
 pub use error::{Result, StoreError};
 pub use find::{FIND_MATCHES_MAX_BYTES, ThreadFindScan};
 /// The Windows device-name rule the store applies to new thread folders, for callers naming files.
@@ -52,11 +55,12 @@ pub use limit_auto_resume::{
     LIMIT_AUTO_RESUME_FILE, LimitAutoResumeError, LimitAutoResumeHold, LimitAutoResumeQueue,
     NewLimitAutoResumeHold,
 };
+pub use purge_rules::{Asked, ConnectorPurge};
 pub use store::{
-    Appended, CardFilter, CardStatusCounts, CardUpdate, CardsRead, ColdPolicy, ColdReport, Faults,
-    FlushWaker, IndexOutcome, LOCK_WAIT, Page, Problem, Repaired, Settled, SizedPage, Snapshot,
-    StartupReport, StartupTimings, Store, StoreOptions, ThreadRead, ThreadUpdate, VolumeProblem,
-    data_dir_volume_problem,
+    Appended, CardFilter, CardStatusCounts, CardUpdate, CardsRead, ColdPolicy, ColdReport,
+    ConnectorPurgeReport, Faults, FlushWaker, IndexOutcome, LOCK_WAIT, Page, Problem,
+    RecoveredThread, Repaired, Settled, SizedPage, Snapshot, StartupReport, StartupTimings, Store,
+    StoreOptions, ThreadRead, ThreadUpdate, VolumeProblem, data_dir_volume_problem,
 };
 
 #[doc(hidden)]

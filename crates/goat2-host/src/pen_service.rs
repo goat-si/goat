@@ -323,6 +323,7 @@ pub struct MeshParts {
     pub raft_reconnect_policy: RaftReconnectPolicy,
     /// Optional host-managed speech service mounted on the paired-phone Pen router.
     pub speech: Option<Arc<crate::speech::SpeechService>>,
+    pub devices: Option<Arc<crate::device::DeviceService>>,
     /// Where the Pen supervisor reports a node behind the bundled goat2-pen.
     pub diagnostics: Option<crate::diagnostics::HostDiagnostics>,
 }
@@ -528,6 +529,7 @@ async fn session(
         host_bound_port: push_data_dir
             .as_deref()
             .and_then(|dir| crate::ws::phone::live_host_bound_port(dir, &host.ui_token())),
+        devices: mesh.devices.clone(),
     };
     let phone_server = tokio::spawn(serve_phones_and_temp_web(
         phone_rx,

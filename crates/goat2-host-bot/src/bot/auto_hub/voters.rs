@@ -157,7 +157,7 @@ pub(super) async fn replace_voter(host: &Host, target: &str) -> Result<()> {
     Ok(())
 }
 
-fn fleet_snapshot(host: &Host) -> Option<goat2_contracts::FleetSnapshot> {
+pub(super) fn fleet_snapshot(host: &Host) -> Result<goat2_contracts::FleetSnapshot> {
     #[cfg(test)]
     if let Some(snap) = host
         .bot_services()
@@ -167,9 +167,9 @@ fn fleet_snapshot(host: &Host) -> Option<goat2_contracts::FleetSnapshot> {
         .ok()
         .and_then(|g| g.clone())
     {
-        return Some(snap);
+        return Ok(snap);
     }
-    host.fleet().and_then(std::result::Result::ok)
+    host.fleet().ok_or("Fleet unavailable")?
 }
 
 /// Promotes 2 caught-up, always-on learners into Raft voters (`1 -> 3` or `3 -> 5`).
@@ -187,7 +187,7 @@ pub(super) async fn promote(host: &Host, n: &ControlNode, hub: &HubState) -> Res
     if !matches!(voters.len(), 1 | 3) {
         return Ok(());
     }
-    let Some(snapshot) = fleet_snapshot(host) else {
+    let Ok(snapshot) = fleet_snapshot(host) else {
         return Ok(());
     };
     let standby_pins = n.read(voter_standby_machines).await;
@@ -304,7 +304,7 @@ pub(super) async fn set_voters_local(
                 "Hub reconciliation is in progress. Retry in a moment.",
             )
         })?;
-    let snapshot = fleet_snapshot(host).ok_or_else(|| {
+    let snapshot = fleet_snapshot(host).map_err(|_| {
         HubOpError::new(
             HubOpErrorKind::Unavailable,
             "fleet_unavailable",

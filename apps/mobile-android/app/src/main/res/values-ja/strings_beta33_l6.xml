@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_l6_discard_title">変更を破棄しますか？</string>
+    <string name="b33_l6_discard_message">ここに入力した内容は保存されておらず、失われます。</string>
+    <string name="b33_l6_discard_keep">編集を続ける</string>
+    <string name="b33_l6_discard">破棄</string>
+</resources>

@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">Откаты</string>
     <string name="b23_mem_kind_revert">Откат</string>
     <string name="b23_mem_kind_edit">Правка</string>
-    <string name="b23_mem_retention_never">Никогда</string>
+    <string name="b23_mem_retention_never">Никогда не удалять</string>
     <string name="b23_mem_retention_30">30 дней</string>
     <string name="b23_mem_retention_90">90 дней</string>
     <string name="b23_mem_group_core">Основное</string>
@@ -232,13 +232,12 @@
     <string name="b23_conn_scope_header">ОБЛАСТЬ КОННЕКТОРОВ БОТА</string>
     <string name="b23_conn_pending_header">ОЖИДАЮТ ОДОБРЕНИЯ ВЛАДЕЛЬЦА</string>
     <string name="b23_conn_installed_header">УСТАНОВЛЕННЫЕ КОННЕКТОРЫ (%1$s)</string>
-    <string name="b23_conn_none_installed">На этом компьютере пока нет установленных коннекторов. Добавьте официальные коннекторы MCP или Google Workspace в GOAT Desktop.</string>
+    <string name="b23_conn_none_installed">На этом компьютере пока нет установленных коннекторов. Добавьте официальные коннекторы MCP в GOAT Desktop.</string>
     <string name="b23_conn_builtin_header">ВСТРОЕННЫЕ ИНТЕГРАЦИИ</string>
     <string name="b23_conn_manual_oauth">Ручной обратный вызов OAuth (запасной способ)</string>
     <string name="b23_conn_oauth_state">Параметр state OAuth</string>
     <string name="b23_conn_auth_code">Код авторизации</string>
     <string name="b23_conn_complete_sign_in">Завершить вход</string>
-    <string name="b23_conn_cta_source_control">Открыть управление версиями</string>
     <string name="b23_conn_cta_channels">Открыть каналы</string>
     <string name="b23_conn_built_in">Встроено</string>
     <string name="b23_conn_not_connected">Не подключено</string>
@@ -346,7 +345,6 @@
     <string name="b23_mach_secondary">Дополнительный компьютер</string>
     <string name="b23_mach_always_on">Постоянно включённый основной компьютер, который координирует ваш парк, мобильную синхронизацию и ботов.</string>
     <string name="b23_mach_update_goat_machine">Обновите GOAT на этом компьютере.</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · Скоро. Пока подключайтесь через Tailscale.</string>
     <string name="b23_mach_connect_to_manage">Подключите это окружение, чтобы управлять им.</string>
     <string name="b23_mach_no_manage_permission">У этого подключения нет прав на управление окружением.</string>
     <string name="b23_mach_keep_recent">Сохранять последние рабочие деревья</string>
@@ -498,8 +496,6 @@
     <string name="b23_acct_waitlist">Лист ожидания раннего доступа</string>
     <string name="b23_acct_relay_active">Управляемый E2EE-ретранслятор активен</string>
     <string name="b23_acct_local_direct">Локально и напрямую через Tailscale</string>
-    <string name="b23_acct_billing_paid">Подпиской, способами оплаты и счетами можно управлять в настройках GOAT Cloud на компьютере или в вебе.</string>
-    <string name="b23_acct_billing_free">Использование локально и на сопряжённых компьютерах бесплатно. Смена тарифа и оплата выполняются в GOAT Desktop или в вебе.</string>
     <string name="b23_acct_billing_waitlist">Доступ к облачному ретранслятору в листе ожидания. Локальное сопряжение и сопряжение через Tailscale доступны сразу.</string>
     <string name="b23_acct_runs_paired">Активных запусков агента на сопряжённом компьютере: %1$s</string>
     <string name="b23_acct_relay_hold">Облачный ретранслятор приостановлен из-за незавершённого удаления, пока вы снова не войдёте.</string>
@@ -1012,7 +1008,7 @@
     <string name="b23_set_fleet_value">%1$s · всего в парке: %2$s</string>
     <string name="b23_set_unknown_device">Неизвестное устройство</string>
     <string name="b23_set_memory_on_device">Память · %1$s</string>
-    <string name="b23_set_goat_connect_unavailable">GOAT Connect · Недоступно</string>
+    <string name="b23_set_goat_connect_unavailable">Удалённое подключение недоступно</string>
     <string name="b23_set_connect_tailscale_for_now">Пока что подключайтесь через Tailscale.</string>
     <string name="b23_set_no_results">Ничего не найдено</string>
     <string name="b23_set_no_settings_match">По запросу «%1$s» настроек не найдено.</string>

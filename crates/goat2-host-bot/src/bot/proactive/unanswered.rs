@@ -220,6 +220,7 @@ fn scan(
     if !eligible(&card)
         || s.muted_projects.iter().any(|m| m == source)
         || watchdog::worker_bot(host, &card).is_some()
+        || host.may_hold_workspace_data(id)
     {
         return Ok(items);
     }
@@ -278,6 +279,7 @@ fn scan(
             project_id: card.project_id.as_ref().map(ToString::to_string),
             draft_id: None,
             why_surfaced: "This request has been open for at least two hours.".into(),
+            watch: None,
         });
     }
     if !items.is_empty()

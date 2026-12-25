@@ -1,6 +1,7 @@
 //! Log writes, queue batching and queued starts.
 
 use super::*;
+use crate::core::queue_policy::runs_while_archived;
 
 /// A person's input or an agent's explicit send releases a Stop hold (v1: the next send does);
 /// host wakes, child results, continuations and answers (a resolution in `pre`) do not.
@@ -37,24 +38,26 @@ impl Actor {
                 .is_some_and(|card| card.kind != ThreadKind::Bot && self.engine_steers_now(&card))
     }
     pub(super) fn append(&self, events: Vec<LogEvent>) -> Option<crate::store::Appended> {
-        // Host-built lines with no caller to answer: the actor's own state has already moved on
-        // (an engine event taken, a run ended), so a refused line leaves the log disagreeing with
-        // it, and the fence is the safe stop for that as for a failed write.
-        match self.host.append(&self.id, events) {
-            Ok(a) => Some(a),
-            Err(err) => {
-                tracing::error!(thread = %self.id, %err, "append failed: fencing the thread");
-                self.trip_fence();
-                None
-            }
-        }
+        // Host-built lines with no caller to answer. A failed write fences the thread. A line refused
+        // for its size is left out and the thread goes on.
+        let ends_run = events.iter().any(|e| matches!(e, LogEvent::RunFinished(_)));
+        let written = self.host.append(&self.id, events);
+        written
+            .map_err(|err| {
+                self.write_failed(&err, OnRefused::Fence);
+                // The run is over here but open in the log: only the fence's recovery settles it.
+                if ends_run {
+                    self.trip_fence();
+                }
+            })
+            .ok()
     }
 
     /// A write a command or the run depends on: refused while the thread is fenced, and any
     /// failure fences it (every actor write goes through [Self::append], this, or
     /// [Self::write_durable]). Many of these follow an engine side effect (a steer the engine
-    /// took, an answer it received), so even a line the store refused leaves the log disagreeing
-    /// with the engine: the fence stops the thread until a restart settles it.
+    /// took, an answer it received), so a failed write leaves the log disagreeing with the
+    /// engine: the fence stops the thread until its recovery settles it. Not for a refused size.
     pub(super) fn write(&self, events: Vec<LogEvent>) -> Result<crate::store::Appended, Refusal> {
         self.write_with(events, false, OnRefused::Fence)
     }
@@ -122,24 +125,33 @@ impl Actor {
     }
 
     /// The refusal for a failed write: the fence, unless the store refused the line before
-    /// touching the log and the caller did nothing outside the log before it.
+    /// touching the log and the caller did nothing outside the log before it. A line that is only
+    /// too large never fences (#7241): the store cuts what engines and the host write, so what is
+    /// left is one event nobody can log, and stopping the thread for it helps nobody.
     pub(super) fn write_failed(
         &self,
         err: &crate::store::StoreError,
         on_refused: OnRefused,
     ) -> Refusal {
-        if on_refused == OnRefused::Refuse && err.is_refused_write() {
+        let command = on_refused == OnRefused::Refuse;
+        let too_large = matches!(err, crate::store::StoreError::PayloadTooLarge(_));
+        if too_large || (command && err.is_refused_write()) {
             tracing::warn!(thread = %self.id, %err, "write refused by the store");
             return refused_write(err);
         }
         tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
         self.trip_fence();
-        fenced_refusal()
+        // The recovery drops the failed write: a command with no other effect may be sent again.
+        Refusal {
+            passing: command,
+            ..fenced_refusal()
+        }
     }
 
     /// Persist and update the Stop-held queue flag so queued messages stay held across restarts
     /// until explicitly resumed, superseded by a new send, or emptied.
     pub(super) fn set_held(&mut self, held: bool) {
+        self.parked = false;
         // A Stop ends the start a failed restore belonged to: the next start restores again.
         if held {
             self.restore_failure = None;
@@ -151,8 +163,8 @@ impl Actor {
         self.host.set_queue_held(&self.id, held);
     }
 
-    /// Fence the thread: no further write or run until the host restarts. Shown to callers
-    /// through the runtime snapshot; the actor loop stops the engine and settles the phase.
+    /// Fence the thread: no further write or run until its log is recovered ([Self::recover_fenced]).
+    /// Shown to callers through the runtime snapshot; the actor loop stops the engine and settles the phase.
     /// Every caller is a failed log write. Tripping writes nothing, so the card is republished
     /// at the same cardSeq with `fenced` set (C5-3); the first trip's time and reason stay.
     pub(super) fn trip_fence(&self) {
@@ -172,7 +184,10 @@ impl Actor {
             rt.run_stop = None;
         });
         // Read after the fence is recorded: a card published meanwhile is served with it too.
-        if first && let Some(card) = self.host.inner.store.card(&self.id) {
+        // From the card list: the store refuses a read of a thread whose write failed.
+        if first
+            && let Some(card) = (self.host.inner.store.cards_where(&mut |c| c.id == self.id)).pop()
+        {
             let _ = self
                 .host
                 .inner
@@ -224,6 +239,7 @@ impl Actor {
                 }
                 () if matches!(mode, InputMode::Collect) => Some("collect"),
                 () if held => Some("held"),
+                () if !person && self.archived() => Some("archived"),
                 () if !self.fork_holds.is_empty() => Some("fork_hold"),
                 () if self.is_fenced() => Some("fenced"),
                 () if self.not_before.is_some_and(|t| Instant::now() < t) => Some("collect_window"),
@@ -293,14 +309,16 @@ impl Actor {
     /// The next run's inputs: a queued start's input alone, else the one queue selector
     /// ([crate::core::queue_policy::next_batch]) that begin_run, permits and withdrawal all read.
     pub(super) fn batch_from(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
+        let card = self.host.inner.store.card(&self.id);
+        let archived = card.as_ref().is_some_and(|c| c.archived_at.is_some());
         if let Some(only) = &self.start_only {
-            return pending
-                .iter()
+            return (pending.iter())
                 .filter(|q| q.input_id == *only)
+                .filter(|q| !archived || runs_while_archived(q, &self.asked))
                 .cloned()
                 .collect();
         }
-        let bot = (self.host.inner.store.card(&self.id)).is_some_and(|c| c.kind == ThreadKind::Bot);
+        let bot = card.as_ref().is_some_and(|c| c.kind == ThreadKind::Bot);
         let continuations: Vec<_> = self.continuations.iter().map(|c| c.0.clone()).collect();
         crate::core::queue_policy::next_batch(
             pending,
@@ -308,8 +326,40 @@ impl Actor {
                 bot,
                 continuations: &continuations,
                 usage_limit_open: self.has_open_usage_limit(),
+                archived,
+                asked: &self.asked,
             },
         )
+    }
+
+    pub(super) fn archived(&self) -> bool {
+        (self.host.inner.store.card(&self.id)).is_some_and(|c| c.archived_at.is_some())
+    }
+
+    /// #7240: what an archived thread may not run waits under the queue hold, as after a Stop. It
+    /// is not busy (an update need not wait for it), and unarchiving shows it without starting it:
+    /// the person's Resume or next message does.
+    pub(super) fn park_archived(&mut self) {
+        if self.held || !matches!(self.phase, Phase::Idle) || self.preparing || !self.archived() {
+            return;
+        }
+        let pending = self.pending();
+        if !pending.is_empty() && self.batch_from(&pending).is_empty() {
+            self.set_held(true);
+            self.parked = true;
+        }
+    }
+
+    /// A person's answer goes on in an archived thread, as their message does. It ends the hold of
+    /// [Self::park_archived], never a Stop's.
+    pub(super) fn run_answer_while_archived(&mut self, answer: InputId) {
+        if self.archived() {
+            self.asked.push(answer);
+            if self.parked {
+                self.set_held(false);
+            }
+            self.maybe_start();
+        }
     }
 
     /// The same selector as [Self::batch_from] (a continuation already runs alone there).
@@ -362,6 +412,12 @@ impl Actor {
                 Reason::NotQueued,
                 "the input is no longer queued",
             ));
+        }
+        if self.archived()
+            && !(pending_in(&fold).iter())
+                .any(|q| q.input_id == *input_id && runs_while_archived(q, &self.asked))
+        {
+            return Err(Refusal::new(Reason::NotAllowed, "the thread is archived"));
         }
         if resend_blocked_in(&fold) {
             return Err(Refusal::new(
@@ -421,8 +477,7 @@ impl Actor {
 
     /// Withdraw the inputs of `starting` (the fold's startingInputIds) not in `keep`.
     pub(super) fn withdraw_from(&mut self, ids: Vec<InputId>, keep: &[InputId]) {
-        // A fenced thread's log takes no writes until the host restarts; the store's restart
-        // settlement withdraws these starts then.
+        // A fenced thread's log takes no writes; its recovery (or a restart) withdraws these.
         if self.is_fenced() {
             self.starts_admitted = false;
             return;
@@ -488,11 +543,7 @@ impl Actor {
     }
 
     pub(super) fn resend_blocked(&self) -> bool {
-        self.host
-            .inner
-            .store
-            .fold(&self.id)
-            .is_some_and(|f| resend_blocked_in(&f))
+        self.host.inner.store.resend_blocked(&self.id)
     }
 
     pub(super) fn sync_runtime(&self) {

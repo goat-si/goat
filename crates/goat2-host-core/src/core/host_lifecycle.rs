@@ -75,6 +75,7 @@ impl Host {
         self.spawn_fleet_work();
         self.spawn_sandbox_probe();
         self.spawn_upload_sweep();
+        self.spawn_google_purge_resume();
         crate::bot::capabilities::install_vault_policy(self);
         self.install_screen_surface_policy();
         // The MCP surface installs the live browser authorizer for both kinds of cells.
@@ -539,6 +540,8 @@ impl Host {
             );
         }
         self.inner.actors.lock().expect("actors").clear();
+        // No session reports any more, and the background save was stopped with the tasks.
+        self.inner.providers.save_session_catalogs().await;
         // The search backfill holds the store one thread at a time; stop and join it so it never
         // keeps the store (and its lock) past this host.
         if let Some(index) = self.search_index().cloned() {

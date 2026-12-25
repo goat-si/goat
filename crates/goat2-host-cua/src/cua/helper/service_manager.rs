@@ -52,6 +52,11 @@ pub(super) struct ProvisionalClaimGuard {
     pub(super) session_id: Option<String>,
 }
 
+/// A claim on a running helper service without a session ([HelperServiceManager::hold_active_service]).
+pub struct ServiceHold {
+    _claim: ProvisionalClaimGuard,
+}
+
 impl ProvisionalClaimGuard {
     pub(super) fn new(entry: std::sync::Arc<SharedServiceEntry>, session_id: String) -> Self {
         Self {
@@ -456,6 +461,103 @@ impl HelperServiceManager {
                 "shared helper service for bundle {bundle_id} is not alive"
             ))
         }
+    }
+
+    /// [Self::call_active_service_rpc] for a caller with a deadline: waiting for the shared client
+    /// counts against it. `request` gets the time left once the client is free and returns the
+    /// parameters and the time to allow, or None when it is too little. None when time ran out
+    /// before anything was sent.
+    pub async fn call_active_service_rpc_by(
+        &self,
+        bundle_id: &str,
+        method: &str,
+        deadline: tokio::time::Instant,
+        request: impl FnOnce(Duration) -> Option<(Value, Duration)>,
+    ) -> Option<Result<Value, ServiceCallError>> {
+        let entry = {
+            let state = tokio::time::timeout_at(deadline, self.state.lock())
+                .await
+                .ok()?;
+            state.by_bundle.get(bundle_id).cloned()
+        };
+        let Some(entry) = entry else {
+            return Some(Err(ServiceCallError::NotSent(format!(
+                "no active shared helper service for bundle {bundle_id}"
+            ))));
+        };
+        let mut guard = tokio::time::timeout_at(deadline, entry.client.lock())
+            .await
+            .ok()?;
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let (params, timeout) = request(left)?;
+        if let Some(client) = guard.as_mut()
+            && client.is_alive()
+        {
+            Some(client.request_checked(method, params, timeout).await)
+        } else {
+            Some(Err(ServiceCallError::NotSent(format!(
+                "shared helper service for bundle {bundle_id} is not alive"
+            ))))
+        }
+    }
+
+    /// Like [Self::call_active_service_rpc] for a request that acts on an app. Another request may hold the
+    /// connection, so the wait for it is limited and may_send is asked only after it: what the caller checked
+    /// before the wait can have changed.
+    pub async fn call_active_service_rpc_checked(
+        &self,
+        bundle_id: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        lock_wait: Duration,
+        may_send: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Value, ServiceCallError> {
+        let not_sent = |why: &str| ServiceCallError::NotSent(format!("{method}: {why}"));
+        let entry = {
+            let state = self.state.lock().await;
+            state.by_bundle.get(bundle_id).cloned()
+        }
+        .ok_or_else(|| not_sent("no active shared helper service"))?;
+        let mut guard = tokio::time::timeout(lock_wait, entry.client.lock())
+            .await
+            .map_err(|_| not_sent("the helper is busy"))?;
+        let Some(client) = guard.as_mut() else {
+            return Err(not_sent("the shared helper service is not alive"));
+        };
+        if !client.is_alive() {
+            return Err(not_sent("the shared helper service is not alive"));
+        }
+        if !may_send() {
+            return Err(not_sent("the caller withdrew it"));
+        }
+        client.request_checked(method, params, timeout).await
+    }
+
+    /// Keeps the running helper service of `bundle_id` alive until the answer is dropped, also when every
+    /// session closes meanwhile. Never starts one. `shutdown_all` still ends it.
+    pub async fn hold_active_service(
+        &self,
+        bundle_id: &str,
+        wait: Duration,
+    ) -> Option<ServiceHold> {
+        let entry = self.state.lock().await.by_bundle.get(bundle_id).cloned()?;
+        {
+            let mut guard = tokio::time::timeout(wait, entry.client.lock()).await.ok()?;
+            if !guard.as_mut()?.is_alive() {
+                return None;
+            }
+            // Counted under the client lock, like every other claim.
+            entry
+                .claims
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        Some(ServiceHold {
+            _claim: ProvisionalClaimGuard {
+                entry: Some(entry),
+                session_id: None,
+            },
+        })
     }
 
     /// Best-effort abort + unlink of any active `SCRecordingOutput` recordings across every live

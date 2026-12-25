@@ -3,7 +3,7 @@
 // zero FAINT on readable copy, zero chromatic button fills, zero gradients/shadows/accent bars).
 import { useState, type CSSProperties, type FormEvent } from "react";
 import { confirmDialog } from "../surfaces.ts";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
 import "../motion/microMotion.css";
 import { isHostedBrowserOrigin, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
@@ -32,6 +32,7 @@ import {
   type RemoteMcpTtlDays,
 } from "./remoteMcpClient.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export interface RemoteMcpConnectBandProps {
   /** Optional snapshot override for isolated tests / deterministic preview scenes. */
@@ -51,15 +52,11 @@ const BORDER = "var(--goat2-border, #ECECEC)";
 const INPUT_BORDER = "var(--goat2-input-border, #DFDFDF)";
 const SURFACE = "var(--goat2-surface, #FFFFFF)";
 const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
-const SEG_TRACK = "var(--goat2-seg-track, #F3F3F3)";
-const SEG_ACTIVE = "var(--goat2-seg-active, #FFFFFF)";
 const DANGER = "var(--goat2-danger, #D83A3A)";
 const DANGER_BORDER = "var(--goat2-danger-border, #F2C9C9)";
 
 const BAND_STYLE: CSSProperties = {
-  backgroundColor: SURFACE,
-  border: `1px solid ${BORDER}`,
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: 18,
   display: "flex",
   flexDirection: "column",
@@ -69,9 +66,8 @@ const BAND_STYLE: CSSProperties = {
 };
 
 const CALLOUT_FLAT: CSSProperties = {
-  backgroundColor: SURFACE_SUBTLE,
-  border: `1px solid ${BORDER}`,
-  borderRadius: 8,
+  backgroundColor: "var(--surface-code-well)",
+  borderRadius: "calc(var(--radius-control) - 2px)",
   padding: "10px 12px",
   display: "flex",
   alignItems: "flex-start",
@@ -85,7 +81,7 @@ const CALLOUT_FLAT: CSSProperties = {
 const CAUTION_FLAT: CSSProperties = {
   backgroundColor: SURFACE_SUBTLE,
   border: `1px solid ${DANGER_BORDER}`,
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   padding: "10px 12px",
   display: "flex",
   flexDirection: "column",
@@ -99,7 +95,7 @@ const CAUTION_FLAT: CSSProperties = {
 const ALERT_FLAT: CSSProperties = {
   backgroundColor: SURFACE_SUBTLE,
   border: `1px solid ${DANGER_BORDER}`,
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   padding: "8px 12px",
   fontFamily: FONT,
   fontSize: 12,
@@ -122,7 +118,7 @@ const SECONDARY_BTN: CSSProperties = {
   gap: 6,
   minHeight: 32,
   padding: "5px 12px",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   border: `1px solid ${INPUT_BORDER}`,
   backgroundColor: SURFACE,
   color: INK,
@@ -151,7 +147,7 @@ const INPUT_STYLE: CSSProperties = {
   height: 34,
   minHeight: 34,
   padding: "6px 10px",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   border: `1px solid ${INPUT_BORDER}`,
   backgroundColor: SURFACE,
   color: INK,
@@ -164,26 +160,14 @@ const MONO_FIELD: CSSProperties = {
   flex: "1 1 220px",
   minWidth: 0,
   padding: "7px 10px",
-  borderRadius: 8,
-  border: `1px solid ${BORDER}`,
-  backgroundColor: SURFACE_SUBTLE,
+  borderRadius: "calc(var(--radius-control) - 2px)",
+  backgroundColor: "var(--surface-code-well)",
   color: INK,
   fontFamily: MONO,
   fontSize: 12,
   fontVariantNumeric: "tabular-nums",
   overflowWrap: "anywhere",
   userSelect: "all",
-};
-
-const SEG_GROUP: CSSProperties = {
-  display: "inline-flex",
-  flexWrap: "wrap",
-  gap: 2,
-  padding: 3,
-  borderRadius: 9,
-  backgroundColor: SEG_TRACK,
-  border: `1px solid ${BORDER}`,
-  maxWidth: "100%",
 };
 
 const SCOPES: ReadonlyArray<{ readonly value: RemoteMcpScope; readonly labelKey: WebTranslationKey }> = [
@@ -247,6 +231,7 @@ export function RemoteMcpConnectBand({
 }: RemoteMcpConnectBandProps) {
   const imeForm = useImeSafeFormProps();
   const tr = useWebT();
+  const locale = useWebLocale();
   const live = useRemoteMcpStatus();
   const hostedActive = useHostedWorkspaceStore((snapshot) => snapshot.active);
   const effectiveRemoteSession = isRemoteSession ?? (isHostedBrowserOrigin() || hostedActive);
@@ -446,8 +431,8 @@ export function RemoteMcpConnectBand({
         >
           <span className="sr-only">{tr("fleet.remoteMcp.loadingAria")}</span>
           <div data-goat-skeleton-delay="" aria-hidden="true" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={{ height: 34, borderRadius: 8, backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
-            <div style={{ height: 34, borderRadius: 8, backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
+            <div style={{ height: 34, borderRadius: "calc(var(--radius-control) - 2px)", backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
+            <div style={{ height: 34, borderRadius: "calc(var(--radius-control) - 2px)", backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
           </div>
         </div>
       ) : null}
@@ -505,7 +490,7 @@ export function RemoteMcpConnectBand({
             <div style={{ fontFamily: FONT, fontSize: 12, fontWeight: 500, color: INK }}>
               {tr("fleet.remoteMcp.scopeHeading")}
             </div>
-            <div role="radiogroup" aria-label={tr("fleet.remoteMcp.scopeHeading")} style={SEG_GROUP}>
+            <div role="radiogroup" aria-label={tr("fleet.remoteMcp.scopeHeading")} className="goat2-segmented" style={{ alignSelf: "flex-start", flexWrap: "wrap" }}>
               {SCOPES.map((item) => {
                 const active = scope === item.value;
                 return (
@@ -517,18 +502,7 @@ export function RemoteMcpConnectBand({
                     data-remote-mcp-scope={item.value}
                     disabled={effectiveRemoteSession}
                     onClick={() => handleSelectScope(item.value)}
-                    style={{
-                      border: active ? `1px solid ${BORDER}` : "1px solid transparent",
-                      borderRadius: 6,
-                      padding: "6px 10px",
-                      minHeight: 30,
-                      backgroundColor: active ? SEG_ACTIVE : "transparent",
-                      color: active ? INK : MUTED,
-                      fontFamily: FONT,
-                      fontSize: 12,
-                      fontWeight: active ? 600 : 500,
-                      cursor: effectiveRemoteSession ? "not-allowed" : "pointer",
-                    }}
+                    className="goat2-segment"
                   >
                     {tr(item.labelKey)}
                   </button>
@@ -618,7 +592,7 @@ export function RemoteMcpConnectBand({
                   style={{
                     minHeight: 34,
                     padding: "6px 28px 6px 10px",
-                    borderRadius: 8,
+                    borderRadius: "calc(var(--radius-control) - 2px)",
                     border: `1px solid ${INPUT_BORDER}`,
                     backgroundColor: SURFACE,
                     color: INK,
@@ -650,7 +624,7 @@ export function RemoteMcpConnectBand({
 
             {formError ? (
               <div role="alert" data-remote-mcp-form-error="" style={ALERT_FLAT}>
-                {formError}
+                {formatFleetErrorMessage(formError, locale)}
               </div>
             ) : null}
           </form>
@@ -663,9 +637,8 @@ export function RemoteMcpConnectBand({
               aria-label={tr("fleet.remoteMcp.tokenRevealTitle")}
               data-remote-mcp-token-reveal=""
               style={{
-                backgroundColor: SURFACE_SUBTLE,
-                border: `1px solid ${BORDER}`,
-                borderRadius: 10,
+                backgroundColor: "var(--surface-code-well)",
+                borderRadius: "var(--radius-control)",
                 padding: 12,
                 display: "flex",
                 flexDirection: "column",

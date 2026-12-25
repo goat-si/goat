@@ -6,8 +6,9 @@
 // "sign-in started" expiry marker (no code, key or token) that binds the `#web_auth` return to this tab.
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { fromBase64Url, toBase64Url } from "@goat2/pen-protocol/client/bytes";
-import { generateEd25519, generateX25519, KEY_LENGTH, type KeyPair } from "@goat2/pen-protocol/client/crypto";
+import type { KeyPair } from "@goat2/pen-protocol/client/crypto";
 import type { Random } from "@goat2/pen-protocol/client/runtime";
+import { loadHostedKeyCrypto } from "./hostedChunks.ts";
 import { clearHostedAssetBlobs } from "./hostedHttp.ts";
 import {
   HOSTED_NODE_ID_RE,
@@ -19,6 +20,7 @@ import {
   type HostedHostEntry,
 } from "./hostedRuntime.ts";
 import { asRecord, asNonEmptyString } from "~/lib/records.ts";
+import { webT } from "../i18n/index.ts";
 
 export const DEFAULT_HOSTED_AUTH_ORIGIN = "https://auth.trygoat.ai";
 export const DEFAULT_HOSTED_RELAY_ORIGIN = "https://158-180-76-7.sslip.io";
@@ -30,7 +32,9 @@ const WEB_AUTH_CODE_RE = /^[A-Za-z0-9_-]{16,128}$/;
  */
 const HOSTED_SIGN_IN_STATE_KEY = "goat2.hostedAuth.signInStarted";
 const HOSTED_SIGN_IN_STATE_TTL_MS = 10 * 60_000;
-const SIGN_IN_NOT_STARTED_ERROR = "This sign-in link was not started from this tab. Sign in again.";
+
+/** The Noise public key length (pen-protocol KEY_LENGTH), written out so this entry module loads no crypto. */
+export const HOSTED_KEY_LENGTH = 32;
 
 export type HostedAuthProvider = "google" | "github";
 export type HostedAuthStatus = "idle" | "loading" | "unauthenticated" | "tier_gated" | "authenticated";
@@ -244,7 +248,7 @@ export function parseHostedSessionExchangePayload(
     const deviceKind = asNonEmptyString(h.deviceKind) ?? "host";
     if (!nodeId || !HOSTED_NODE_ID_RE.test(nodeId) || !hostName || !noisePub) continue;
     const decodedNoise = fromBase64Url(noisePub);
-    if (!decodedNoise || decodedNoise.length !== KEY_LENGTH) continue;
+    if (!decodedNoise || decodedNoise.length !== HOSTED_KEY_LENGTH) continue;
     hosts.push({ nodeId, name: hostName, noisePub, signPub, deviceKind });
   }
 
@@ -276,6 +280,9 @@ export async function exchangeHostedWebAuthCode(opts: {
   readonly hostedOrigin?: boolean;
 }): Promise<HostedAuthSession & { readonly assertion: HostedAuthAssertion }> {
   const random = opts.random ?? defaultBrowserRandom;
+  const { generateEd25519, generateX25519 } = await loadHostedKeyCrypto().catch(() => {
+    throw new Error(webT("appError.signInIncomplete"));
+  });
   const localSign = generateEd25519(random);
   const localNoise = generateX25519(random);
   const authBase = (opts.authOrigin ?? DEFAULT_HOSTED_AUTH_ORIGIN).replace(/\/+$/, "");
@@ -291,7 +298,7 @@ export async function exchangeHostedWebAuthCode(opts: {
     }),
   });
   if (!res.ok) {
-    let detail = `sign-in exchange failed (${res.status})`;
+    let detail = webT("appError.signInExchangeFailed", { status: res.status });
     try {
       const errBody = asRecord(await res.json());
       const msg = asNonEmptyString(errBody?.message) ?? asNonEmptyString(errBody?.error);
@@ -453,21 +460,23 @@ export function bootstrapHostedAuthIfNeeded(opts?: {
     return null;
   }
   if (!consumeHostedSignInState()) {
-    emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: SIGN_IN_NOT_STARTED_ERROR });
+    emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: webT("appError.signInNotStarted") });
     return null;
   }
 
   const generation = authGeneration;
   emitAuth({ status: "loading", session: null, activeNodeId: null, error: null });
-  return exchangeHostedWebAuthCode({
+  // A sign-out while the key crypto loads sends no request at all. When it did not load, the exchange reports that.
+  const signedOut = loadHostedKeyCrypto().then(() => generation !== authGeneration, () => false);
+  return signedOut.then((stop) => (stop ? null : exchangeHostedWebAuthCode({
     webCode,
     ...(testAuthOriginOverride ? { authOrigin: testAuthOriginOverride } : {}),
     ...(testFetchOverride ? { fetchImpl: testFetchOverride } : {}),
     ...(testRandomOverride ? { random: testRandomOverride } : {}),
     hostedOrigin,
-  })
+  })))
     .then((session) => {
-      if (generation !== authGeneration) return null;
+      if (session === null || generation !== authGeneration) return null;
       const preferredNodeId = pickPreferredHostedNodeId(session.hosts);
       if (!session.account.browserWorkspace) {
         syncHostedLiveWorkspace({
@@ -496,7 +505,7 @@ export function bootstrapHostedAuthIfNeeded(opts?: {
     })
     .catch((err: unknown) => {
       if (generation !== authGeneration) return null;
-      const message = err instanceof Error ? err.message : "Could not complete sign-in";
+      const message = err instanceof Error ? err.message : webT("appError.signInIncomplete");
       emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: message });
       return null;
     });
@@ -554,7 +563,7 @@ export function enterHostedTemporaryWebSession(opts: {
     account: {
       accountId: opts.account?.accountId ?? opts.grant.accountId,
       email: opts.account?.email ?? "",
-      name: opts.account?.name ?? opts.account?.email ?? "Temporary session",
+      name: opts.account?.name ?? opts.account?.email ?? webT("appError.temporarySession"),
       tier: opts.account?.tier ?? "temporary",
       browserWorkspace: true,
       relayAllowed: true,
@@ -590,12 +599,20 @@ export function enterHostedTemporaryWebSession(opts: {
 }
 
 export function signOutHostedAuth(): void {
+  const temporary = authState.session?.mode === "temporary_web_session";
   clearTempSessionTimersAndLifecycle();
   wipeHostedSessionKeys();
   authGeneration += 1;
   clearHostedAssetBlobs();
   resetHostedLiveWorkspace();
   emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: null });
+  // The artifacts saved for offline reading go with the session, in every window (artifacts/offline/offlineCopies.ts
+  // reads the mark). A temporary session saved none, and the account's are not its to drop.
+  if (temporary) return;
+  try {
+    localStorage.setItem("goat2-artifact-offline", String(Date.now()));
+    indexedDB.deleteDatabase("goat2-artifact-offline");
+  } catch { /* a browser without storage kept none */ }
 }
 
 export function getHostedAuthSnapshot(): HostedAuthSnapshot {

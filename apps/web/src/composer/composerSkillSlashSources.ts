@@ -43,6 +43,7 @@ import {
 export type ComposerSlashCommandName = "side" | "model" | "fork" | "clear" | "status" | "plan" | "default" | "board" | "secret";
 
 export type ComposerSkillCategory =
+  | "Pinned"
   | "Skills"
   | "Global & Workspace"
   | "Antigravity"
@@ -574,7 +575,7 @@ export function buildSlashCommandItems(input: {
       category: "Commands",
       command: "secret",
       label: "/secret",
-      description: webT("composer.slashSecret"),
+      description: webT("composer.slashSecret", undefined, input.locale),
     });
   }
 

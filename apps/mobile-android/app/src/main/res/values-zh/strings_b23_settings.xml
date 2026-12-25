@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">还原记录</string>
     <string name="b23_mem_kind_revert">还原</string>
     <string name="b23_mem_kind_edit">编辑</string>
-    <string name="b23_mem_retention_never">永不</string>
+    <string name="b23_mem_retention_never">永不删除</string>
     <string name="b23_mem_retention_30">30 天</string>
     <string name="b23_mem_retention_90">90 天</string>
     <string name="b23_mem_group_core">核心</string>
@@ -232,13 +232,12 @@
     <string name="b23_conn_scope_header">机器人连接器范围</string>
     <string name="b23_conn_pending_header">待所有者批准</string>
     <string name="b23_conn_installed_header">已安装的连接器 (%1$s)</string>
-    <string name="b23_conn_none_installed">此电脑尚未安装任何连接器。请在 GOAT Desktop 中添加官方 MCP 或 Google Workspace 连接器。</string>
+    <string name="b23_conn_none_installed">此电脑尚未安装任何连接器。请在 GOAT Desktop 中添加官方 MCP 连接器。</string>
     <string name="b23_conn_builtin_header">内置集成</string>
     <string name="b23_conn_manual_oauth">手动 OAuth 回调（备用方式）</string>
     <string name="b23_conn_oauth_state">OAuth state 参数</string>
     <string name="b23_conn_auth_code">授权码</string>
     <string name="b23_conn_complete_sign_in">完成登录</string>
-    <string name="b23_conn_cta_source_control">打开源代码管理</string>
     <string name="b23_conn_cta_channels">打开频道</string>
     <string name="b23_conn_built_in">内置</string>
     <string name="b23_conn_not_connected">未连接</string>
@@ -346,7 +345,6 @@
     <string name="b23_mach_secondary">次要设备</string>
     <string name="b23_mach_always_on">始终开机的主设备，负责协调你的设备群、移动同步和机器人。</string>
     <string name="b23_mach_update_goat_machine">请更新此设备上的 GOAT。</string>
-    <string name="b23_mach_connect_soon">GOAT Connect · 即将推出。目前请使用 Tailscale 连接。</string>
     <string name="b23_mach_connect_to_manage">请连接此环境以进行管理。</string>
     <string name="b23_mach_no_manage_permission">此连接没有管理该环境的权限。</string>
     <string name="b23_mach_keep_recent">保留最近的工作树</string>
@@ -498,8 +496,6 @@
     <string name="b23_acct_waitlist">抢先体验候补名单</string>
     <string name="b23_acct_relay_active">托管 E2EE 中继已启用</string>
     <string name="b23_acct_local_direct">本地与 Tailscale 直连</string>
-    <string name="b23_acct_billing_paid">订阅、付款方式和发票请在桌面端或网页端的 GOAT Cloud 设置中管理。</string>
-    <string name="b23_acct_billing_free">本地和已配对设备的使用是免费的。套餐升级和账单请在 GOAT Desktop 或网页端管理。</string>
     <string name="b23_acct_billing_waitlist">云中继访问权限正在候补中。本地和 Tailscale 配对仍可立即使用。</string>
     <string name="b23_acct_runs_paired">已配对设备上有 %1$s 个智能体任务正在运行</string>
     <string name="b23_acct_relay_hold">由于删除保留状态，云中继在你重新登录前已暂停。</string>
@@ -1012,7 +1008,7 @@
     <string name="b23_set_fleet_value">%1$s · 设备群共 %2$s 台</string>
     <string name="b23_set_unknown_device">未知设备</string>
     <string name="b23_set_memory_on_device">记忆 · %1$s</string>
-    <string name="b23_set_goat_connect_unavailable">GOAT Connect · 不可用</string>
+    <string name="b23_set_goat_connect_unavailable">远程连接不可用</string>
     <string name="b23_set_connect_tailscale_for_now">目前请使用 Tailscale 连接。</string>
     <string name="b23_set_no_results">无结果</string>
     <string name="b23_set_no_settings_match">没有与“%1$s”匹配的设置。</string>

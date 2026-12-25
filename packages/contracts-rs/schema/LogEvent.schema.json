@@ -1585,6 +1585,20 @@
       ],
       "type": "object"
     },
+    "EngineBackend": {
+      "anyOf": [
+        {
+          "enum": [
+            "desktop",
+            "headless"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "EngineChoice": {
       "description": "GOAT 2: the engine picked for a cell and every attempt before it. Shown on the control pill\nand the work row; the host never switches engines without recording it here.",
       "properties": {
@@ -1593,6 +1607,17 @@
             "$ref": "#/$defs/EngineAttempt"
           },
           "type": "array"
+        },
+        "backend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EngineBackend"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which browser served it, for the `builtin` engine. Absent for other engines and on older rows."
         },
         "device": {
           "description": "The machine the engine runs on.",
@@ -1829,6 +1854,10 @@
         }
       ]
     },
+    "ExternalJobId": {
+      "description": "An external job's id (`job_` and 32 hex digits), made by the host that keeps it.",
+      "type": "string"
+    },
     "FallbackKind": {
       "anyOf": [
         {
@@ -1991,6 +2020,16 @@
         "counters": {
           "$ref": "#/$defs/FoldCounters"
         },
+        "googleWorkspaceConnectors": {
+          "description": "Google Workspace connectors whose data this thread holds, sorted. Empty means none; absent\nmeans unknown (the thread is older than this field), so the host looks through its log.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "heldInputs": {
           "description": "Inputs whose delivery is ambiguous, held by a resend request (one hold per run).",
           "items": {
@@ -2008,6 +2047,10 @@
             }
           ],
           "description": "Outcome of the last finished run, for the `failed` status after later events."
+        },
+        "lastSettledTurnId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The run `lastRunOutcome` belongs to: the newest turn that finished, whatever its outcome,\nrestart settlement included. Absent-only; null is invalid; checkpoints and card files\nwritten before this field read as absent, which means unknown."
         },
         "nativeAgents": {
           "description": "Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):\nnative history, keyed by (driver, subagentId). Each item.completed, including late\nitems after run.finished, updates itemId, itemOrdinal, runId, status, title, task, model,\nchildThreadId and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's\nnon-terminal entries become interrupted.\nKeep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.\nThe history lives in the in-memory fold and card.json, not the startup card index; the store\nrestores it on first touch. A checkpoint line may carry it (stores up to lane A's\ncheckpoint change) or leave it out; readers take the history from the fold, card.json or\nthread_caught_up, never from a checkpoint line, and a store that resumes from a checkpoint\nwithout it (nativeAgents, nativeAgentsTruncated and nativeAgentsFrom all absent) tracks\nfrom the next folded line (nativeAgentsFrom = that seq). Old data reads empty with\nnativeAgentsFrom absent. Tracking starts at the applied seq when first folded by the\nimplementing store, or 1 for new threads. UI history is partial if nativeAgentsFrom is\nabsent or > 1, or nativeAgentsTruncated > 0.",
@@ -2197,6 +2240,25 @@
       },
       "type": "object"
     },
+    "GoogleWorkspaceData": {
+      "description": "google_workspace.data: Google Workspace data of these connectors is about to enter the thread.\nWritten before the data arrives. The thread's set only grows; nothing removes from it.",
+      "properties": {
+        "connectors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "historyChecked": {
+          "description": "The host has looked through the whole earlier log, so the thread's set is complete with this\nline. Without it a thread of unknown content stays unknown.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "connectors"
+      ],
+      "type": "object"
+    },
     "HandoffPending": {
       "description": "[ThreadCard::handoff_pending]: the pending move's handoff id.",
       "properties": {
@@ -2326,6 +2388,48 @@
             "deviceId"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An external MCP server on this host that needs the person to sign in again. The host opens it when a call of the\nthread is refused, and closes it when that sign-in is done.",
+          "properties": {
+            "accountId": {
+              "description": "The connector account to sign in, absent for a server with one sign-in.",
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "mcp_sign_in",
+              "type": "string"
+            },
+            "moreAccess": {
+              "description": "The sign-in works, and the server asks for more permissions.",
+              "type": "boolean"
+            },
+            "server": {
+              "description": "The server's name in the host's settings.",
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "server"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2339,7 +2443,8 @@
             "enum": [
               "browser",
               "desktop",
-              "phone"
+              "phone",
+              "mcp_sign_in"
             ]
           },
           "type": "string"
@@ -2849,6 +2954,17 @@
               "type": "null"
             }
           ]
+        },
+        "fullItem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the item was too large for its line even without that text or output (#7241): the\nline then keeps the start and end of each long text around a marker with the bytes left\nout, and the first entries of each long list. This blob holds the whole item as JSON, with\nwhat `blob` holds left out of it as on the line."
         },
         "item": {
           "$ref": "#/$defs/TurnItem",
@@ -3450,6 +3566,68 @@
             "ack",
             "result",
             "notice"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "OriginClient": {
+      "description": "The outside client that started a thread. For display and grouping only: no field is a credential and none is\nread by an access check.",
+      "properties": {
+        "agentHint": {
+          "description": "What the client says it is: the `agent` argument, else its header, else MCP `clientInfo.name`.\nUnverified, at most [ORIGIN_AGENT_HINT_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Opaque id of the client token on the host that keeps the job (`oc_` and 32 hex digits). Compare it for\nequality only. It is not the token, its id or a hash either can be recovered from.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/OriginClientKind"
+        },
+        "label": {
+          "description": "The client token's name.",
+          "type": "string"
+        },
+        "transport": {
+          "$ref": "#/$defs/OriginClientTransport"
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "kind",
+        "transport"
+      ],
+      "type": "object"
+    },
+    "OriginClientKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "claude_code",
+            "codex",
+            "cursor",
+            "gemini",
+            "opencode",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "OriginClientTransport": {
+      "anyOf": [
+        {
+          "enum": [
+            "mcp",
+            "cli"
           ],
           "type": "string"
         },
@@ -5197,6 +5375,10 @@
           "$ref": "#/$defs/ExecutionFence",
           "description": "B-08: how far this thread's runs may reach ([crate::bot_api::ExecutionFence]). Durable,\nwritten by the host with `thread.changed` when an external API call starts the thread, and\nsticky: the fold never lowers it. Absent = none."
         },
+        "externalJobId": {
+          "$ref": "#/$defs/ExternalJobId",
+          "description": "The external job ([crate::ExternalJob]) this thread belongs to, always a job of the host that serves this\ncard, also when `machine` names another machine. A client that knows `host_status.externalJobs` lists the\nthread under its job. Absent when it has none; the job may be gone, and then the thread stands alone."
+        },
         "fenced": {
           "$ref": "#/$defs/ThreadFence",
           "description": "Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the\nstore strips it). The host publishes it (lane E, goat2 49a5cb333fc): after a failed log\nwrite it republishes the card at the same `cardSeq` with `fenced` set, and every later\ncards snapshot (resume and overflow catch-up included) carries it until the host restarts.\n\nContract for the host: set it only when the thread actor trips its fence after a failed\nlog write. The fence lives in memory, so a host restart clears it. Tripping writes\nnothing, so cardSeq does not move: republish the card at the same cardSeq (like the\nread-state refresh, CardUpdate::Refreshed) and include fenced in every later snapshot\nuntil restart.\n\nContract for clients: replace a card that arrives at the same cardSeq; the cards resume\ncursor stays at the last written cardSeq. While fenced is present, show the thread as\nstopped and drop its live run, queue and starting rows. The card's other fields reflect\nthe last written state."
@@ -5343,6 +5525,10 @@
             "string",
             "null"
           ]
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient",
+          "description": "The outside MCP client that started this thread ([crate::OriginClient]). Display only, durable, written by\nthe host with `thread.changed`. Absent for every other thread and on a card from an older host."
         },
         "parent": {
           "anyOf": [
@@ -5666,6 +5852,10 @@
           ],
           "description": "B-08: fence the thread ([crate::bot_api::ExecutionFence]). Host-written only; the fold\nraises a card's fence and never lowers it."
         },
+        "externalJobId": {
+          "$ref": "#/$defs/ExternalJobId",
+          "description": "The external job the thread was put in; the fold copies it to `ThreadCard.externalJobId`. Host-written only."
+        },
         "followUpMode": {
           "anyOf": [
             {
@@ -5710,6 +5900,17 @@
         "lastTitleRegeneration": {
           "$ref": "#/$defs/LastTitleRegeneration"
         },
+        "launchedBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LaunchLineage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null cuts the thread off its launcher (a detach); absent keeps it."
+        },
         "modelSelection": {
           "anyOf": [
             {
@@ -5728,6 +5929,10 @@
             "string",
             "null"
           ]
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient",
+          "description": "The outside MCP client that started the thread; the fold copies it to `ThreadCard.originClient`.\nHost-written only."
         },
         "parent": {
           "anyOf": [
@@ -5895,6 +6100,16 @@
         },
         "forkedFrom": {
           "$ref": "#/$defs/ForkedFrom"
+        },
+        "googleWorkspaceConnectors": {
+          "description": "Google Workspace connectors whose data the thread starts with (a fork, a child). Empty for a\nnew thread; absent on lines written before this field, which means unknown.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "kind": {
           "$ref": "#/$defs/ThreadKind"
@@ -7896,6 +8111,19 @@
       "properties": {
         "type": {
           "const": "branch.switched",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/GoogleWorkspaceData",
+      "properties": {
+        "type": {
+          "const": "google_workspace.data",
           "type": "string"
         }
       },

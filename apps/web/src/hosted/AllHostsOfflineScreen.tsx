@@ -1,6 +1,7 @@
 // M6 All-Hosts-Offline full-screen fallback (§6.8 Step 5), Ultra Tier Gate, and Focus-Trapped Session Revoked Dialog (#364, #443).
 import { useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import "../auth/recessedOnboarding.css";
+import { deferredSurface } from "../deferredSurface.ts";
 import { GoatEmblem } from "../auth/CloudAuthGate.tsx";
 import { useWebT } from "../i18n/index.ts";
 import {
@@ -13,10 +14,14 @@ import {
 } from "../solarEntry.ts";
 import {
   buildNativeAppDeepLink,
+  hostedTimeText,
   retryHostedConnection,
   sortHostsOnlineFirst,
   type HostedHostEntry,
 } from "./hostedRuntime.ts";
+
+/** Artifacts saved in this browser: its own chunk, and nothing in its place when that does not load. */
+const SavedArtifacts = deferredSurface(() => import("../artifacts/offline/OfflineArtifactsSection.tsx").then((m) => m.OfflineArtifactsSection), { failed: () => null });
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
@@ -82,7 +87,7 @@ const SECONDARY_BTN: CSSProperties = {
 const ICON_BADGE: CSSProperties = {
   width: 36,
   height: 36,
-  borderRadius: 10,
+  borderRadius: "var(--radius-control)",
   color: INK,
   display: "inline-flex",
   alignItems: "center",
@@ -190,7 +195,7 @@ export function AllHostsOfflineScreen({
                     <span>
                       {host.online
                         ? tr("hosted.hostOnline")
-                        : tr("hosted.hostLastSeen", { time: host.lastSeenLabel })}
+                        : tr("hosted.hostLastSeen", { time: hostedTimeText(host.lastSeenLabel, tr) })}
                     </span>
                   </div>
                 </li>
@@ -198,6 +203,8 @@ export function AllHostsOfflineScreen({
             </ul>
           )}
         </div>
+
+        <SavedArtifacts />
 
         <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
           <button
@@ -285,7 +292,7 @@ export function AllHostsOfflineScreen({
                 style={{
                   display: "block",
                   padding: "7px 10px",
-                  borderRadius: 8,
+                  borderRadius: "calc(var(--radius-control) - 2px)",
                   border: `1px solid ${BORDER}`,
                   backgroundColor: BEVEL_INNER,
                   color: INK,

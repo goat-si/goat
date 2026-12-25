@@ -32,6 +32,7 @@ thiserror.workspace = true
 # The thread group change counter (thread_groups.rs).
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
+unicode-normalization.workspace = true
 uuid.workspace = true
 zstd = "0.13"
 
@@ -43,5 +44,6 @@ libc.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }

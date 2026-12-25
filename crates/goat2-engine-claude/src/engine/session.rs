@@ -56,8 +56,10 @@ impl ClaudeSession {
             }
         }
         let auto_compact_window = inner.auto_compact_window();
-        let turn_id = format!("turn:{}", util::uuid());
         let prompt_uuid = util::uuid();
+        // Claude writes the prompt's uuid into its transcript, so the turn id GOAT logs tells GOAT's
+        // prompts from the ones a person sends in the terminal app (session_removal).
+        let turn_id = crate::session_removal::turn_id_of(&prompt_uuid);
         {
             let Ok(mut state) = inner.state.lock() else {
                 return TurnStartResult::Declined {
@@ -69,12 +71,14 @@ impl ClaudeSession {
                     reason: "A Claude turn is already running".into(),
                 };
             }
-            state.turn = Some(Turn::new(
+            let mut turn = Turn::new(
                 turn_id.clone(),
                 auto_compact_window,
                 Some(prompt_uuid.clone()),
                 settings.run_id.clone(),
-            ));
+            );
+            turn.empty.plain_prompt = empty_reply::is_plain_prompt(&content);
+            state.turn = Some(turn);
             state.suggestion_turn.started();
             // A wake Claude began before this message is folded into this turn: its frames so far
             // are shown here and its result does not end the turn (Claude runs the message after it).
@@ -444,7 +448,10 @@ impl EngineSession for ClaudeSession {
                 return Ok(());
             }
             match state.turn.as_mut() {
-                Some(turn) if turn.id == turn_id => turn.interrupted = true,
+                Some(turn) if turn.id == turn_id => {
+                    turn.interrupted = true;
+                    turn.empty.stop_asked = true;
+                }
                 // No such active turn: nothing to stop.
                 _ => return Ok(()),
             }

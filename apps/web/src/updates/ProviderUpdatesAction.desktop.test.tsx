@@ -203,6 +203,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe("desktop update rail", () => {
+  it("gives the rail button the size of its neighbours", async () => {
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: {
+      getUpdateState: vi.fn().mockResolvedValue(null), onUpdateState: vi.fn(() => () => {}), checkForUpdate: vi.fn(),
+    } });
+    try {
+      const { container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+      await flushMicrotasks();
+      const trigger = container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
+      expect(trigger?.style.width).toBe("30px");
+      expect(trigger?.style.height).toBe("30px");
+    } finally { delete window.goat2Desktop; }
+  });
   it("offers install and restart for a downloaded app update", async () => {
     const state = { enabled: true, status: "downloaded", currentVersion: "1.0.0", availableVersion: "1.1.0", downloadedVersion: "1.1.0", installPolicy: "restart-when-idle", pendingRestartReason: null, errorContext: null, message: null };
     const installUpdate = vi.fn().mockResolvedValue({ state });
@@ -230,6 +242,24 @@ describe("desktop update rail", () => {
       expect(installUpdate).toHaveBeenCalledOnce();
       expect(document.querySelector('[data-fleet-row="local:desktop"]')).toBeNull();
     } finally { delete window.goat2Desktop; }
+  });
+  it("names a stale host core on the rail, counts it and opens the dialog instead of restarting the app", async () => {
+    const hostCore = { runningVersion: "v0.9.0", shippedVersion: "v1.0.0", replaceQueued: true, busyThreads: 2 };
+    for (const status of ["up-to-date", "ready"]) {
+      const state = { enabled: true, status, preStaged: true, currentVersion: "1.0.0", stagedVersion: status === "ready" ? "1.1.0" : null, pendingRestartReason: null, errorContext: null, hostCore };
+      const installUpdate = vi.fn().mockResolvedValue({ state });
+      Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { getUpdateState: async () => state, onUpdateState: () => () => {}, checkForUpdate: vi.fn().mockResolvedValue({ checked: true, state }), installUpdate } });
+      try {
+        const { container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+        await flushMicrotasks();
+        const trigger = container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
+        expect(trigger?.getAttribute("aria-label")).toBe("Host core restart required");
+        expect(trigger?.textContent).toBe(status === "ready" ? "2" : "1");
+        await act(async () => { trigger?.click(); });
+        expect(installUpdate).not.toHaveBeenCalled();
+        expect(document.querySelector("[data-host-core-notice]")?.textContent).toContain("v0.9.0 → v1.0.0");
+      } finally { delete window.goat2Desktop; while (cleanups.length > 0) cleanups.pop()?.(); document.body.innerHTML = ""; }
+    }
   });
   it("shows the desktop update in the dialog and downloads it", async () => {
     const state = { enabled: true, status: "available", currentVersion: "1.0.0", availableVersion: "1.1.0", downloadedVersion: null, downloadPercent: null, message: null };

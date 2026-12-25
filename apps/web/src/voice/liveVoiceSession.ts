@@ -51,6 +51,7 @@ import {
   LiveVoiceTurnGuard,
   registerLiveVoiceEndpointResetHook,
   resolvePreferredLiveTransport,
+  eventSocketAuthError,
 } from "./liveVoiceCapabilities.ts";
 import {
   adoptAssistantAudioElement,
@@ -78,8 +79,8 @@ import {
   createLiveToolApprovals,
   sendByokDataChannelJson,
   stopMediaStream,
-  wireByokDataChannel,
   type ByokChannelHandle,
+  type WireEvents,
 } from "./liveVoiceByokChannel.ts";
 import { createHeldWorkNotifier, isOutsideLiveTextField, LIVE_VOICE_IDLE_SNAPSHOT, liveVoiceCallIdentity, liveVoiceInputOf, resolveLiveVoiceKey } from "./liveVoiceStateMachine.ts";
 import {
@@ -87,13 +88,14 @@ import {
   LIVE_CAPTURE_LIMIT_SECONDS, LIVE_RECONNECT_WINDOW_MS, LiveVoiceStartError, mayAutoReconnect, type LiveVoiceErrorCause,
 } from "./liveVoiceRecovery.ts";
 import {
-  addLiveMarker, dispatchLiveTimeline, endLiveTimeline, getLiveActivity, getLiveTimeline,
+  addLiveMarker, dispatchLiveTimeline, endLiveTimeline, getLiveTimeline,
   getLiveTimelineItems, liveTimelineNow, resetLiveTimeline, rolloverLiveTimeline, upsertLiveActivity,
 } from "./liveVoiceTimeline.ts";
 import {
   applyLiveV2Effect, connectLiveV2, createLiveV2ScopeSwitchWatch, isLiveV2DirectRouteMissing,
   isLiveV2PinnedPcmTransport, liveV1KindForV2, pickLiveV2Transport, type LiveV2Channel, type LiveV2Effect,
 } from "./liveVoiceV2.ts";
+import { createLiveHostJobs } from "./liveVoiceHostJobs.ts";
 import { LiveV2ProviderQueue } from "./liveVoiceV2ProviderQueue.ts";
 import { liveTargetIsRemote, liveV2MoveTarget, liveV2ProposalTarget, liveV2TargetOf } from "./liveVoiceV2Binding.ts";
 
@@ -128,6 +130,7 @@ let activeSocket: WebSocket | null = null;
 let activePeer: RTCPeerConnection | null = null;
 let activeDataChannel: RTCDataChannel | null = null;
 let activeByok: ByokChannelHandle | null = null;
+let wireActiveEvents: WireEvents | null = null;
 let activeV2: LiveV2Channel | null = null;
 let activePcm: LivePcmPlayer | null = null;
 let activeCapture: VoiceCapture | null = null;
@@ -346,12 +349,12 @@ const heldWork = createHeldWorkNotifier({
   announce: (summary) => void pushLiveVoiceContextUpdate(`Background update: ${summary}`),
 });
 
-export function enqueueLiveVoiceWorkNotice(id: string, summary: string): void {
+export function enqueueLiveVoiceWorkNotice(id: string, summary: string | (() => string)): void {
   if (isLiveVoiceSessionActive()) heldWork.enqueue(id, summary);
 }
 
 /** A sibling thread finished: one card in the transcript, and a spoken notice when the line is quiet. */
-export function noteLiveVoiceThreadFinished(thread: { readonly id: string; readonly title: string; readonly status: string; readonly seq: number }): void {
+export function noteLiveVoiceThreadFinished(thread: { readonly id: string; readonly title: string; readonly notice: () => string; readonly seq: number }): void {
   if (!isLiveVoiceSessionActive()) return;
   upsertLiveActivity("notice:" + thread.id + ":" + thread.seq, {
     activity: "notice",
@@ -359,7 +362,7 @@ export function noteLiveVoiceThreadFinished(thread: { readonly id: string; reado
     title: { key: "liveVoiceOrb.cardNoticeFinished", params: { thread: thread.title } },
     target: { threadId: thread.id, title: thread.title },
   });
-  enqueueLiveVoiceWorkNotice(`${thread.id}:${thread.seq}`, `Thread "${thread.title}" finished (${thread.status}).`);
+  enqueueLiveVoiceWorkNotice(`${thread.id}:${thread.seq}`, thread.notice);
 }
 
 const approvals = createLiveToolApprovals({
@@ -370,23 +373,18 @@ const approvals = createLiveToolApprovals({
   dispatchMessage: dispatchConfirmedLiveVoiceMessage,
 });
 
-/** The person pressed the primary button of the approval card at this revision (client tools only; v2 jobs cannot be approved here yet). */
-export const approveLiveVoiceActivity = (id: string, revision: number): Promise<void> => approvals.approve(id, revision);
+const hostJobs = createLiveHostJobs(() => activeV2);
+
+/** The person pressed the primary button of the approval card at this revision. */
+export const approveLiveVoiceActivity = (id: string, revision: number): Promise<void> => (hostJobs.approve(id, revision) ? Promise.resolve() : approvals.approve(id, revision));
 
 /** The person declined on screen. A client tool is answered directly; a v2 job only while its card is still the current request. */
 export function declineLiveVoiceActivity(id: string, expectedRevision?: number): void {
-  if (approvals.decline(id)) return;
-  const item = getLiveActivity(id);
-  if (!activeV2 || !item || item.state !== "needs_approval" || !item.requestId || !item.actions?.includes("decline")) return;
-  if (expectedRevision !== undefined && item.revision !== expectedRevision) return;
-  activeV2.control("decide", { requestId: item.requestId, approve: false });
+  if (!approvals.decline(id)) hostJobs.decline(id, expectedRevision);
 }
 
 /** v2: asks the host to cancel a job the card offers to cancel. */
-export function cancelLiveVoiceActivity(id: string): void {
-  const item = getLiveActivity(id);
-  if (activeV2 && item?.actions?.includes("cancel")) activeV2.control("cancel_job", { jobId: id });
-}
+export const cancelLiveVoiceActivity = (id: string): void => hostJobs.cancel(id);
 
 /** Pushes a bounded mid-session workspace context update to the active BYOS WS or BYOK DataChannel. */
 export function pushLiveVoiceContextUpdate(text: string): boolean {
@@ -550,6 +548,7 @@ function teardownActiveSession(terminal: boolean): void {
   activeGeneration += 1;
   if (terminal) terminalLatched = true;
   approvals.declineAll();
+  hostJobs.reset();
   detachSessionMedia();
   heldWork.clear();
   updateLiveVoiceAudioLevels(0, 0);
@@ -585,9 +584,9 @@ async function startPcmCapture(gen: number, send: (frame: Uint8Array) => void, m
   if (limited) patchLiveVoiceSnapshot({ limitAtMs: Date.now() + maxSeconds * 1_000 });
 }
 
-function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, initialItems: ReturnType<typeof buildLiveVoiceInitialItems>, v2: boolean): void {
+function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, initialItems: () => ReturnType<typeof buildLiveVoiceInitialItems>, v2: boolean): void {
   // Attach DataChannel listeners BEFORE setRemoteDescription so open/events never race.
-  activeByok = wireByokDataChannel(channel, mode, initialItems, {
+  activeByok = wireActiveEvents?.(channel, mode, initialItems, {
     isCurrent: () => gen === activeGeneration,
     getState: () => getLiveVoiceSnapshot(),
     getAudioElement: () => activeAudioElement,
@@ -616,18 +615,20 @@ function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, ini
           targetRefFor: (threadId: string) => liveV2ProposalTarget(getLiveVoiceSnapshot(), activeV2, threadId),
         }
       : {}),
-  });
+  }) ?? null;
 }
 
-async function openWebRtc(gen: number): Promise<string | undefined> {
+async function openWebRtc(gen: number, providerEvents: boolean): Promise<string | undefined> {
   const devices = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
   const created = await createLiveWebRtcOffer({
-    isMuted: () => micMuted,
+    isMuted: () => micMuted, providerEvents,
     openMicrophone: async () => (devices?.getUserMedia ? openLiveMicrophone(devices) : null),
     // The new output starts at the gain the call asks for: a muted speaker stays muted across a reconnect.
     onRemoteStream: (stream) => {
       if (typeof Audio !== "undefined") activeAudioElement = adoptAssistantAudioElement(new Audio(), stream);
     },
+    // The host may be out of reach too. A close that is not final waits for it, and onReattach looks at the peer again.
+    onFailed: () => (gen === activeGeneration && activeSocket ? activeSocket.close(4000) : handleSocketClosed(gen)),
   });
   if (gen !== activeGeneration) {
     stopMediaStream(created?.media ?? null);
@@ -640,12 +641,13 @@ async function openWebRtc(gen: number): Promise<string | undefined> {
   applyMicMute();
   activePeer = created.peer;
   activeDataChannel = created.dataChannel;
-  return created.sdpOffer;
+  wireActiveEvents = await created.wireEvents;
+  return gen === activeGeneration ? created.sdpOffer : undefined;
 }
 
 async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, transport: LiveVoiceTransportKind, prefsVoice: string, bargeIn: boolean): Promise<void> {
   const contextSource = resolveLiveVoiceContextSource({ mode: input.mode, threadId: input.threadId ?? null, botId: input.botId ?? null, botName: input.botName ?? null });
-  const initialItems = contextSource ? buildLiveVoiceInitialItems(contextSource) : [];
+  const initialItems = () => (contextSource ? buildLiveVoiceInitialItems(contextSource) : []);
   let startedSessionId: string | null = null;
   const abandonStarted = () => {
     if (startedSessionId !== null) void postLiveVoiceStop(base, startedSessionId, 1);
@@ -654,22 +656,20 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
   try {
     let sdpOffer: string | undefined;
     if (transport === "codex_webrtc_v3_byos" || transport === "byok_realtime") {
-      sdpOffer = await openWebRtc(gen);
+      sdpOffer = await openWebRtc(gen, transport === "byok_realtime");
       if (gen !== activeGeneration) return;
       if (transport === "byok_realtime" && activeDataChannel) wireByok(gen, activeDataChannel, input.mode, initialItems, false);
     }
     const startBody: LiveVoiceSessionStartRequest = {
       mode: input.mode,
       transport,
-      ...(input.mode === "thread_live"
-        ? { threadId: input.threadId ?? input.scopeKey }
-        : { botId: input.botId ?? input.scopeKey }),
+      ...(input.mode === "thread_live" ? { threadId: input.threadId ?? input.scopeKey } : { botId: input.botId ?? input.scopeKey }),
       voice: prefsVoice,
       locale: voiceLocale(readVoicePreferences()),
       vadEnabled: bargeIn,
       ...(sdpOffer !== undefined ? { sdpOffer } : {}),
       ...(transport === "byok_realtime" ? { byokProvider: "openai" as const } : {}),
-      ...(initialItems.length > 0 ? { initialItems } : {}),
+      ...(contextSource ? { initialItems: initialItems() } : {}),
     };
     const response = await postLiveVoiceStart(base + liveVoiceSessionsPath(1), liveVoiceAuthHeaders(), JSON.stringify(startBody), { releasedAtMs, isCurrent: () => gen === activeGeneration });
     if (gen !== activeGeneration) {
@@ -688,6 +688,7 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
     startedSessionId = started.sessionId;
     if (gen !== activeGeneration) return abandonStarted();
     turnGuard.reset(started.turnId);
+    patchLiveVoiceSnapshot({ linkedChatsAllowed: started.linkedChatsAllowed === true }); // before the answer opens the channel
     if (activePeer && started.sdpAnswer) {
       await activePeer.setRemoteDescription({ type: "answer", sdp: started.sdpAnswer });
       if (gen !== activeGeneration) return abandonStarted();
@@ -696,7 +697,7 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
     const authQuery = await fetchLiveVoiceWsAuthQuery(base);
     if (gen !== activeGeneration) return abandonStarted();
     startedSessionId = null;
-    if (!authQuery) throw new LiveVoiceStartError("not_allowed", "Live voice could not authenticate its event socket.");
+    if (!authQuery) throw eventSocketAuthError();
     // Connected means the event socket is open: a socket that never opens is a failed attempt.
     const socket = await openLiveVoiceSocket(base, `/ws/speech/live/${started.sessionId}`, authQuery);
     if (gen !== activeGeneration) return socket.close();
@@ -732,10 +733,10 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     targetRef: liveV2TargetOf(input),
     voice,
     locale: voiceLocale(readVoicePreferences()),
-    openWebRtc: () => openWebRtc(gen),
+    openWebRtc: () => openWebRtc(gen, transport === "openai_webrtc"),
     wireProviderChannel: () => {
       // The host seeds the history and sets the instructions on v2 (v2/startup.rs, byok.rs, #6170): no items from here.
-      if (activeDataChannel) wireByok(gen, activeDataChannel, input.mode, [], true);
+      if (activeDataChannel) wireByok(gen, activeDataChannel, input.mode, () => [], true);
     },
     applyAnswer: async (sdp) => {
       await activePeer?.setRemoteDescription({ type: "answer", sdp });
@@ -743,10 +744,18 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     onStarted: (started) => {
       // A fresh reducer bound to this session and epoch: a frame of any other session is refused from the first one.
       rolloverLiveTimeline({ sessionId: started.sessionId, epoch: started.epoch, scopeRevision: started.scopeRevision });
-      patchLiveVoiceSnapshot({ sessionId: started.sessionId, protocol: 2 });
+      patchLiveVoiceSnapshot({ sessionId: started.sessionId, protocol: 2, linkedChatsAllowed: started.linkedChatsAllowed === true });
     },
     channel: { dispatch: dispatchLiveTimeline, getTimeline: getLiveTimeline, now: liveTimelineNow, onEffect: handleV2Effect, onScopeSettled: () => activeV2 && providerQueue.flush(activeV2) },
     onSocketClosed: () => handleSocketClosed(gen),
+    onReattach: (socket) => {
+      if (socket) activeSocket = socket;
+      // The host kept the session, but its audio path did not survive: only a new session can be heard.
+      if (socket && activePeer?.connectionState === "failed") return handleSocketClosed(gen);
+      hostJobs.reset();
+      patchLiveVoiceSnapshot({ reconnecting: socket === null });
+      if (socket && activeV2) providerQueue.flush(activeV2);
+    },
     onSwitchedOff: () => {
       if (gen !== activeGeneration) return;
       terminalLatched = true;
@@ -790,7 +799,7 @@ async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect"
     transport = v2Transport ? liveV1KindForV2(v2Transport) : resolvePreferredLiveTransport(prefs.liveTransport, caps);
     if (!v2Transport && transport !== "byok_realtime" && liveTargetIsRemote(input)) return failLiveVoiceCall("remote_machine", null);
     turnGuard.reset(1);
-    patchLiveVoiceSnapshot({ transport, protocol: v2Transport ? 2 : 1, v2Transport });
+    patchLiveVoiceSnapshot({ transport, protocol: v2Transport ? 2 : 1, v2Transport, linkedChatsAllowed: false });
     if (v2Transport) await connectV2(gen, base, input, v2Transport, prefs.liveVoice);
     else await connectV1(gen, base, input, transport, prefs.liveVoice, prefs.liveBargeInEnabled);
     if (gen !== activeGeneration) return;

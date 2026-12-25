@@ -11,6 +11,9 @@ use goat2_host_mesh::secret_intake::{BurnId, BurnSource, IntakeKeys, RevokedSour
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::secret_seal::{self, Expected, Meta, Offer};
 
+use goat2_host::ws::phone::PhoneDeliveryClient;
+
+use super::phone_answers::{PhoneDoor, paired};
 use super::*;
 
 const HUB_PHONE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -28,14 +31,20 @@ fn bytes<const N: usize>(text: &str) -> [u8; N] {
     URL_SAFE_NO_PAD.decode(text).unwrap().try_into().unwrap()
 }
 
+/// Runs whenever B looks up the key of its own phone, which the intake does before it uses a request up.
+type KeyAsked = Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send>>>>;
+
 /// B's keys: its Pen identity, and its one own phone.
-struct Keys;
+struct Keys(KeyAsked);
 
 impl IntakeKeys for Keys {
     fn host_identity(&self) -> Option<PenIdentity> {
         Some(identity(1))
     }
     fn device_sign_pub(&self, id: &str, noise_pub: &str) -> Option<String> {
+        if let Some(seen) = self.0.lock().unwrap().as_ref() {
+            seen();
+        }
         (id == OWN_PHONE && noise_pub == text(identity(3).noise_pub()))
             .then(|| text(identity(3).sign_pub()))
     }
@@ -44,8 +53,10 @@ impl IntakeKeys for Keys {
 struct Asked {
     mesh: Mesh,
     intake: Arc<SecretIntake>,
+    key_asked: KeyAsked,
     /// B's own phones.
     own_phones: Arc<Phones>,
+    hub_phones: Arc<Phones>,
     thread: ThreadId,
     caller: Caller,
     input: RequestSecretInput,
@@ -53,6 +64,11 @@ struct Asked {
 }
 
 async fn asked() -> Asked {
+    asked_for(None).await
+}
+
+/// Without `origin` the agent asks for a file.
+async fn asked_for(origin: Option<&str>) -> Asked {
     let mesh = Mesh::new().await;
     let pair = |test: &TestHost, id: &str, seed: u8| {
         let phone = identity(seed);
@@ -67,10 +83,14 @@ async fn asked() -> Asked {
         assert!(phones.lists(id, &text(phone.noise_pub())));
         phones
     };
-    pair(&mesh.a, HUB_PHONE, 2);
+    let hub_phones = pair(&mesh.a, HUB_PHONE, 2);
     let own_phones = pair(&mesh.b, OWN_PHONE, 3);
 
-    let intake = Arc::new(SecretIntake::open_in(mesh.b._dir.path(), Box::new(Keys)));
+    let key_asked = KeyAsked::default();
+    let intake = Arc::new(SecretIntake::open_in(
+        mesh.b._dir.path(),
+        Box::new(Keys(key_asked.clone())),
+    ));
     let now = mesh.b.host.secret_now_ms();
     intake.watch_phones(&own_phones);
     intake.compare_nodes(&["node-a".to_owned()].into(), now);
@@ -82,8 +102,8 @@ async fn asked() -> Asked {
         label: "Webhook secret".into(),
         reason: "Required for task.".into(),
         placeholder: None,
-        delivery: Some(RequestSecretDelivery::File),
-        origin: None,
+        delivery: origin.is_none().then_some(RequestSecretDelivery::File),
+        origin: origin.map(Into::into),
         timeout_ms: Some(30_000),
         client_request_id: Some("sealed-1".into()),
         wait: Some(false),
@@ -101,7 +121,9 @@ async fn asked() -> Asked {
     Asked {
         mesh,
         intake,
+        key_asked,
         own_phones,
+        hub_phones,
         thread,
         caller,
         input,
@@ -147,6 +169,11 @@ impl Asked {
         let reply = reply.secret_intake.unwrap();
         assert_eq!(json!(reply.route_trust.kind), route);
         reply.offer.unwrap()
+    }
+
+    /// Files of B's secret store that hold the value.
+    fn stored(&self) -> usize {
+        files_containing(&self.mesh.b._dir.path().join("secrets"), SECRET_CANARY).len()
     }
 
     fn is_open(&self) -> bool {
@@ -442,15 +469,135 @@ async fn only_a_listed_phone_with_a_key_gets_an_offer() {
     asked.mesh.close().await;
 }
 
+const ITEM_CANARY: &str = "Billing-Item-Name-4417";
+
+impl Asked {
+    /// Saves an item for the request's site on B and returns its id.
+    async fn save_item(&self) -> String {
+        let frame = json!({"type": "create_secret", "reqId": "s", "clientRequestId": "s", "name": ITEM_CANARY,
+            "scope": "provider", "domain": "shop.example", "value": SECRET_CANARY});
+        let host = &self.mesh.b.host;
+        let saved = host.command(serde_json::from_value(frame).unwrap()).await;
+        saved.unwrap().secret.unwrap().id
+    }
+
+    fn pick(&self, item: &str, machine: Option<Value>) -> Value {
+        let mut frame = json!({"type": "answer_secret_request", "reqId": "pick", "clientRequestId": "pick",
+            "threadId": self.thread, "requestId": self.request,
+            "answer": {"type": "reference", "reference": {"provider": "local_vault", "reference": item}}});
+        if let Some(machine) = machine {
+            frame["machine"] = machine;
+        }
+        frame
+    }
+}
+
+#[tokio::test]
+async fn only_the_persons_own_devices_are_offered_saved_items() {
+    let asked = asked_for(Some("https://shop.example")).await;
+    let id = asked.save_item().await;
+    let (a, b) = (&asked.mesh.a.host, &asked.mesh.b.host);
+    for (host, sender, machine, offered) in [
+        (b, SealedSender::LocalWindow, None, true),
+        (b, phone(OWN_PHONE, 3), None, true),
+        (b, SealedSender::WebSession, None, false),
+        (b, SealedSender::Browser, None, false),
+        (a, SealedSender::LocalWindow, Some(remote()), false),
+        (a, phone(HUB_PHONE, 2), Some(remote()), false),
+    ] {
+        let from = (host, sender.clone(), machine);
+        let reply = asked.send(from, "open_secret_intake", None).await.unwrap();
+        assert!(!format!("{reply:?}").contains(ITEM_CANARY), "{sender:?}");
+        let intake = json!(reply.secret_intake.unwrap());
+        assert!(intake.get("vaultSkip").is_none(), "{intake}");
+        let choice = json!([{"id": id, "name": ITEM_CANARY, "origin": "https://shop.example", "provider": "local_vault"}]);
+        let expected = offered.then_some(&choice);
+        assert_eq!(intake.get("vaultChoices"), expected, "{sender:?}");
+        assert!(!intake.to_string().contains(SECRET_CANARY));
+    }
+
+    // Agents read the thread folder, and ask for the state of their own request.
+    let threads = asked.mesh.b._dir.path().join("threads");
+    assert_eq!(
+        files_containing(&threads, ITEM_CANARY),
+        Vec::<std::path::PathBuf>::new()
+    );
+    let state = b
+        .mcp()
+        .handoff_create(&asked.caller, asked.input.clone())
+        .await;
+    assert!(!format!("{state:?}").contains(ITEM_CANARY), "{state:?}");
+    asked.mesh.close().await;
+}
+
+/// A hub may answer with a typed value. If it could name an item, it would decide which saved value the agent gets.
+#[tokio::test]
+async fn a_saved_item_is_picked_on_its_own_machine_and_never_through_another() {
+    let asked = asked_for(Some("https://shop.example")).await;
+    let id = asked.save_item().await;
+    let mut hub = asked.mesh.connect().await;
+    send(&mut hub, asked.pick(&id, Some(remote()))).await;
+    let refused = command_result(&mut hub, "pick").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["reason"], "not_allowed", "{refused}");
+    drop(hub);
+    assert!(asked.is_open());
+
+    let b = &asked.mesh.b.host;
+    let picked = |item: &str| b.command(serde_json::from_value(asked.pick(item, None)).unwrap());
+    let missing = picked("sec_00000000000000000000000000000000")
+        .await
+        .unwrap_err();
+    assert_eq!(missing.reason, "reference_unreadable");
+    assert!(asked.is_open());
+    let reply = picked(&id).await.unwrap();
+    assert!(!format!("{reply:?}").contains(SECRET_CANARY));
+    assert!(!asked.is_open());
+    let state = b
+        .mcp()
+        .handoff_create(&asked.caller, asked.input.clone())
+        .await;
+    assert!(matches!(state, SurfaceResult::Ok { .. }), "{state:?}");
+    assert!(!format!("{state:?}").contains(SECRET_CANARY), "{state:?}");
+    let threads = asked.mesh.b._dir.path().join("threads");
+    for canary in [ITEM_CANARY, SECRET_CANARY] {
+        assert_eq!(
+            files_containing(&threads, canary),
+            Vec::<std::path::PathBuf>::new()
+        );
+    }
+    asked.mesh.close().await;
+}
+
+/// Behind a proxy the host cannot tell whose browser it is.
+#[tokio::test]
+async fn a_browser_that_the_host_cannot_place_cannot_pick_a_saved_item() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let asked = asked_for(Some("https://shop.example")).await;
+    let url = format!("{}?token=ui-token", asked.mesh.url);
+    let mut request = url.into_client_request().unwrap();
+    let headers = request.headers_mut();
+    headers.insert("x-forwarded-for", "203.0.113.7".parse().unwrap());
+    let mut ws = tokio_tungstenite::connect_async(request).await.unwrap().0;
+    send(&mut ws, asked.pick("sec_1", None)).await;
+    let reply = command_result(&mut ws, "pick").await;
+    assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
+    drop(ws);
+    asked.mesh.close().await;
+}
+
 /// Every frame about secrets, with the reason an agent run gets. A new frame fails here until it is added.
-const SECRET_FRAMES: [(&str, &str); 7] = [
+const SECRET_FRAMES: [(&str, &str); 10] = [
     ("answer_secret_envelope", "not_available"),
     ("answer_secret_request", "not_allowed"),
     ("create_secret", "not_allowed"),
     ("list_secrets", "not_allowed"),
+    ("machine_check", "not_available"),
     ("open_secret_intake", "not_available"),
+    ("remote_vault", "not_available"),
     ("revoke_secret", "not_allowed"),
     ("rotate_secret", "not_allowed"),
+    ("secret_providers", "not_allowed"),
 ];
 
 #[tokio::test]
@@ -463,7 +610,17 @@ async fn an_agent_run_can_use_no_command_about_secrets() {
             let mut frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c", "threadId": asked.thread,
                 "requestId": asked.request, "answer": {"type": "save", "secret": SECRET_CANARY}, "envelope": envelope,
                 "id": "sec_1", "name": "TOKEN", "scope": "global", "value": SECRET_CANARY});
-            if let Some(machine) = machine {
+            match kind {
+                "machine_check" => frame["request"] = json!({"op": "start"}),
+                "remote_vault" => {
+                    frame["action"] = json!({"type": "run_there", "vaultHost": {"nodeId": "a", "name": "A"}, "itemId": "sec_1"});
+                }
+                "secret_providers" => frame["request"] = json!({"op": "list"}),
+                _ => {}
+            }
+            if let Some(machine) = machine
+                && kind != "machine_check"
+            {
                 frame["machine"] = machine;
             }
             let run = CallerRun {
@@ -496,7 +653,9 @@ async fn an_agent_run_can_use_no_command_about_secrets() {
             };
             let is_name =
                 name.chars().all(char::is_alphanumeric) && name.starts_with(char::is_uppercase);
-            if is_name && (name.contains("Secret") || name.contains("Vault")) {
+            if is_name
+                && (name.contains("Secret") || name.contains("Vault") || name == "MachineCheck")
+            {
                 let snake = name.chars().fold(String::new(), |mut out, c| {
                     if c.is_uppercase() && !out.is_empty() {
                         out.push('_');
@@ -513,5 +672,212 @@ async fn an_agent_run_can_use_no_command_about_secrets() {
         .map(|(kind, _)| (*kind).into())
         .collect();
     assert_eq!(in_contracts, listed);
+    asked.mesh.close().await;
+}
+
+/// A phone is removed after it answered and before the run used the value. The value goes at once, not after its 24 hours.
+#[tokio::test]
+async fn a_revoked_unused_answer_is_deleted_at_once() {
+    let asked = asked().await;
+    let offer = asked.offer(asked.direct()).await;
+    let envelope = seal(&asked, &offer, OWN_PHONE, 3, &save());
+    asked
+        .send(asked.direct(), "answer_secret_envelope", Some(&envelope))
+        .await
+        .unwrap();
+    let secrets = asked.mesh.b._dir.path().join("secrets");
+    assert_eq!(files_containing(&secrets, SECRET_CANARY).len(), 1);
+
+    let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
+
+    assert!(
+        files_containing(&secrets, SECRET_CANARY).is_empty(),
+        "the value of a removed phone is still on disk"
+    );
+    let card = asked.mesh.b.host.store().card(&asked.thread).unwrap();
+    let scope = card.project_id.map_or_else(
+        || format!("thread:{}", asked.thread),
+        |id| format!("project:{id}"),
+    );
+    let now = asked.mesh.b.host.secret_now_ms();
+    assert_eq!(asked.intake.check_scope(&scope, now), Ok(()));
+    asked.close_and_search(None).await;
+}
+
+/// The plain answer that both apps send, over a real phone connection. Returns how many files on B hold it.
+async fn answer_plainly(
+    asked: &Asked,
+    from: (&Host, &Arc<Phones>),
+    (id, seed): (&str, u8),
+    machine: Option<Value>,
+) -> usize {
+    let key = text(identity(seed).noise_pub());
+    let reply = plain_reply(asked, from, paired((id, &key)), machine).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    asked.stored()
+}
+
+async fn plain_reply(
+    asked: &Asked,
+    (host, phones): (&Host, &Arc<Phones>),
+    client: PhoneDeliveryClient,
+    machine: Option<Value>,
+) -> Value {
+    let door = PhoneDoor::open_for(Arc::new(host.clone()), phones.clone());
+    let mut ws = door.connect(client).await;
+    let mut frame = json!({"type": "answer_secret_request", "reqId": "plain", "clientRequestId": "plain",
+        "threadId": asked.thread, "requestId": asked.request, "answer": {"type": "save", "secret": SECRET_CANARY}});
+    if let Some(machine) = machine {
+        frame["machine"] = machine;
+    }
+    send(&mut ws, frame).await;
+    loop {
+        let reply = receive(&mut ws).await;
+        if reply["reqId"] == "plain" {
+            assert_eq!(reply["type"], "command_result", "{reply}");
+            return reply;
+        }
+    }
+}
+
+/// GOAT web that is signed in with the account is never in the phone list, so its answer must not wait for one.
+#[tokio::test]
+async fn a_browser_of_the_same_account_answers_without_being_a_listed_phone() {
+    let asked = asked().await;
+    let web = PhoneDeliveryClient::Client(goat2_mesh::pen::ServiceClient {
+        id: "web-acct:user_1:0123456789abcdef".into(),
+        noise_pub: text(identity(7).noise_pub()),
+        account_verified: true,
+    });
+    let own = (&asked.mesh.b.host, &asked.own_phones);
+    let reply = plain_reply(&asked, own, web, None).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(asked.stored(), 1);
+    asked.mesh.close().await;
+}
+
+/// The window answered first. A phone that comes late and is removed takes nothing of that along.
+#[tokio::test]
+async fn a_late_plain_answer_does_not_put_the_first_one_at_risk() {
+    let asked = asked().await;
+    let own = (&asked.mesh.b.host, &asked.own_phones);
+    let frame = json!({"type": "answer_secret_request", "reqId": "w", "clientRequestId": "w", "threadId": asked.thread,
+        "requestId": asked.request, "answer": {"type": "save", "secret": SECRET_CANARY}});
+    let window = WsHost::command(own.0, serde_json::from_value(frame).unwrap()).await;
+    window.unwrap();
+    let key = text(identity(3).noise_pub());
+    let late = plain_reply(&asked, own, paired((OWN_PHONE, &key)), None).await;
+    assert_eq!(late["error"]["reason"], "already_answered", "{late}");
+
+    let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
+
+    assert_eq!(asked.stored(), 1);
+    asked.mesh.close().await;
+}
+
+/// A directly connected phone sends its answer as it is, inside the Pen session. Removing the phone deletes it as well.
+#[tokio::test]
+async fn a_plain_answer_of_a_removed_phone_is_deleted_at_once() {
+    let asked = asked().await;
+    let own = (&asked.mesh.b.host, &asked.own_phones);
+    assert_eq!(answer_plainly(&asked, own, (OWN_PHONE, 3), None).await, 1);
+
+    let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
+
+    assert_eq!(
+        asked.stored(),
+        0,
+        "the value of a removed phone is still on disk"
+    );
+    asked.close_and_search(None).await;
+}
+
+/// The person trusted the hub with a plain answer. When the hub leaves the mesh, what it passed on goes too, and a phone
+/// of this machine that leaves takes nothing of it along.
+#[tokio::test]
+async fn a_plain_answer_of_a_removed_hub_is_deleted_at_once() {
+    let asked = asked().await;
+    let hub = (&asked.mesh.a.host, &asked.hub_phones);
+    let machine = Some(remote());
+    assert_eq!(
+        answer_plainly(&asked, hub, (HUB_PHONE, 2), machine).await,
+        1
+    );
+    let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
+    assert_eq!(asked.stored(), 1);
+
+    let now = asked.mesh.b.host.secret_now_ms();
+    asked.intake.compare_nodes(&BTreeSet::new(), now);
+
+    assert_eq!(
+        asked.stored(),
+        0,
+        "the value of a removed hub is still on disk"
+    );
+    asked.close_and_search(None).await;
+}
+
+/// The answer counts as in progress before its request is used up. Otherwise a phone that is removed in between has
+/// nothing stored yet, its answer counts as gone, and is stored after that.
+#[tokio::test]
+async fn an_answer_is_in_progress_before_its_request_is_used_up() {
+    let asked = asked().await;
+    let offer = asked.offer(asked.direct()).await;
+    let envelope = seal(&asked, &offer, OWN_PHONE, 3, &save());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (host, thread, request, log) = (
+        asked.mesh.b.host.clone(),
+        asked.thread.clone(),
+        asked.request.clone(),
+        seen.clone(),
+    );
+    *asked.key_asked.lock().unwrap() = Some(Box::new(move || {
+        let busy = host.has_in_flight_secret_answer(&thread, &request);
+        log.lock().unwrap().push(busy);
+    }));
+    let reply = asked
+        .send(asked.direct(), "answer_secret_envelope", Some(&envelope))
+        .await;
+    *asked.key_asked.lock().unwrap() = None;
+    reply.unwrap();
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        !seen.is_empty() && seen.iter().all(|busy| *busy),
+        "{seen:?}"
+    );
+    asked.mesh.close().await;
+}
+
+/// A target from before sealed answers. The phone needs a report of the route, or it could not even offer to trust the
+/// hub. A sealed answer still goes nowhere.
+#[tokio::test]
+async fn an_older_target_gets_a_route_report_without_an_offer() {
+    use std::sync::atomic::Ordering;
+    let asked = asked().await;
+    let offer = asked.offer(asked.through_hub()).await;
+    let envelope = seal(&asked, &offer, HUB_PHONE, 2, &save());
+    let (hub, dialer) = (&asked.mesh.a.host, &asked.mesh.dialer);
+    let to_older = |kind: &'static str, envelope: Option<SealedSecretEnvelope>| {
+        dialer.cut();
+        dialer.decoy_next.store(true, Ordering::SeqCst);
+        let asked = &asked;
+        async move {
+            asked
+                .send(
+                    (hub, phone(HUB_PHONE, 2), Some(remote())),
+                    kind,
+                    envelope.as_ref(),
+                )
+                .await
+        }
+    };
+    let reply = to_older("open_secret_intake", None).await.unwrap();
+    let reply = reply.secret_intake.unwrap();
+    assert!(reply.offer.is_none());
+    assert_eq!(json!(reply.route_trust.kind), "hub_web_relayed");
+    let answer = to_older("answer_secret_envelope", Some(envelope)).await;
+    assert_eq!(refused(answer), "remote_outdated");
+    assert!(!dialer.decoy_got_frame.load(Ordering::SeqCst));
+    assert!(asked.is_open());
     asked.mesh.close().await;
 }

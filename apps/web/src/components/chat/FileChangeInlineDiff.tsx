@@ -31,6 +31,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip.tsx";
 import { DiffStatLabel } from "./DiffStatLabel.tsx";
 import { MessageCopyButton } from "./MessageCopyButton.tsx";
 import { HintTooltip } from "../../HintTooltip.tsx";
+import "../../i18n/groups/threadView.ts";
+import "../../i18n/groups/mediaView.ts";
 
 const LazyFileDiffCode = lazy(() => import("./FileChangeInlineDiffCode.tsx"));
 
@@ -344,7 +346,7 @@ function PlainUnifiedPatchCard(props: {
   const { patch, filePath, runId, sourceItem, workspaceRoot, onOpenTurnDiff } = props;
   const displayPath = filePath
     ? (workspaceRelativeFilePath(filePath, workspaceRoot) ?? filePath)
-    : "Patch";
+    : t("threadView.patch");
   return (
     <div
       className="overflow-hidden rounded-lg border border-border/70 bg-(--code-background)"

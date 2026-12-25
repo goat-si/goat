@@ -17,6 +17,7 @@ fn permanent_local_only_control_plane_hard_blocked_even_for_mcp_full() {
         "remote_mcp.settings",
         "secret.list",
         "secret.fetch",
+        "secret.locate_peer_vault",
         "secret.read",
         "handoff.create",
         "machine.connect",
@@ -49,6 +50,7 @@ fn permanent_local_only_control_plane_hard_blocked_even_for_mcp_full() {
         "project.delete",
         "project.clone",
         "thread.delete",
+        "thread.delete_finished",
         "mcp_server.add",
     ];
 

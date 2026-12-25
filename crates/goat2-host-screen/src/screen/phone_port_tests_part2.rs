@@ -196,6 +196,7 @@ async fn phone_bind_surfaces_honest_phone_unavailable_when_sidecar_not_provision
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     let auto_err = engine
@@ -266,6 +267,7 @@ async fn phone_bind_transport_error_surfaces_phone_unavailable_not_sent() {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     let auto_err = engine
@@ -392,6 +394,7 @@ async fn phone_bind_prefers_booted_simulator_and_matches_explicit_udid_case_inse
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     let auto_reply = engine
@@ -584,8 +587,10 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
     });
 
     let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock_path));
-    let engine =
-        Goat2PhoneEngine::with_access_policy(Arc::clone(&adapter), Arc::new(AllowAllPhonePolicy));
+    let engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::clone(&adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
     let make_ctx = |image_bytes: u32| PhoneCallCtx {
         thread: goat2_contracts::ThreadId::new("t-obs-img"),
         run_id: goat2_contracts::RunId::new("run-obs-img"),
@@ -605,6 +610,7 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     // 1. screenshot: true attaches PNG AppImage, sets imageIncluded: true + imageRef, strips base64.
@@ -640,6 +646,53 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
         2
     );
 
+    // 2b. skipUnchanged: the same screen answers with the picture the caller has. A picture the
+    // caller does not have is never named, and a batch step always sends its picture.
+    let skip = json!({ "screenshot": true, "skipUnchanged": true });
+    let has = reply_media.value["imageRef"].clone();
+    let same = engine
+        .call(make_ctx(1_048_576), PhoneMethod::PhoneObserve, skip.clone())
+        .await
+        .expect("observe with skipUnchanged");
+    assert!(same.image.is_none());
+    assert_eq!(same.value["unchanged"], json!(true), "{}", same.value);
+    assert_eq!(same.value["unchangedFromImageRef"], has);
+    assert_eq!(same.value["imageWidth"], json!(1));
+    let mut elsewhere = skip.clone();
+    elsewhere["unchangedFromImageRef"] = json!("img-never-sent");
+    let sent = engine
+        .call(make_ctx(1_048_576), PhoneMethod::PhoneObserve, elsewhere)
+        .await
+        .expect("observe naming another picture");
+    assert!(sent.image.is_some() && sent.value.get("unchanged").is_none());
+    let batched = engine
+        .call(
+            make_ctx(1_048_576),
+            PhoneMethod::PhoneBatch,
+            json!({ "steps": [{ "method": "observe", "args": skip }] }),
+        )
+        .await
+        .expect("batched observe");
+    assert!(batched.image.is_some(), "{}", batched.value);
+    let wrong = engine
+        .call(
+            make_ctx(1_048_576),
+            PhoneMethod::PhoneObserve,
+            json!({ "screenshot": true, "skipUnchanged": 1 }),
+        )
+        .await
+        .expect_err("skipUnchanged is a boolean");
+    assert_eq!(wrong.code(), "invalid_argument");
+
+    // 2c. The end of the run reaches the engine the way the host sends it, and forgets the picture.
+    let routed = crate::screen::phone_port::RoutingPhoneEngine::new(Some(engine.clone()));
+    let supervisor = Supervisor::new(std::path::PathBuf::from("unused"))
+        .with_phone_engine(Some(Arc::new(routed)));
+    supervisor.finish_cursor_run("another-run");
+    assert_eq!(engine.screenshot_cache().last_shot_count(), 1);
+    supervisor.finish_cursor_run("run-obs-img");
+    assert_eq!(engine.screenshot_cache().last_shot_count(), 0);
+
     // 3. Fail-closed on locked device: withholds PNG even when screenshot: true.
     mode.store(1, std::sync::atomic::Ordering::Release);
     let reply_locked = engine
@@ -653,6 +706,18 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
     assert_eq!(reply_locked.value["imageIncluded"], json!(false));
     assert!(reply_locked.value.get("imageRef").is_none());
     assert!(reply_locked.image.is_none());
+
+    // 3b. The refusal forgot what was sent before it: the first look after it is a picture.
+    mode.store(0, std::sync::atomic::Ordering::Release);
+    let after_lock = engine
+        .call(
+            make_ctx(1_048_576),
+            PhoneMethod::PhoneObserve,
+            json!({ "screenshot": true, "skipUnchanged": true }),
+        )
+        .await
+        .expect("observe after the lock");
+    assert!(after_lock.image.is_some(), "{}", after_lock.value);
 
     // 4. Fail-closed on secure element even when maxElements truncates the list before it.
     mode.store(2, std::sync::atomic::Ordering::Release);

@@ -74,7 +74,7 @@ function makeHost(remoteSecrets: boolean) {
 const mounted: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const end of mounted.splice(0)) await end(); });
 
-async function mount(client: HostClient, transport: Transport, tab: SecuritySystemTab = "secrets") {
+async function mount(client: HostClient, transport: Transport, tab: SecuritySystemTab = "secrets", machineId: string | null = MAC_B.nodeId) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -82,7 +82,7 @@ async function mount(client: HostClient, transport: Transport, tab: SecuritySyst
     root.render(createElement(HostProvider, {
       value: { client, now: () => new Date("2026-12-08T00:00:00.000Z"), send: (f: ClientFrame) => transport.send(f), transport, rawTransport: transport },
       children: createElement(SettingsScopeProvider, {
-        pathname: SETTINGS_SECURITY_SYSTEM_PATH, tab, selectedMachineId: MAC_B.nodeId, onSelectMachine: () => {},
+        pathname: SETTINGS_SECURITY_SYSTEM_PATH, tab, selectedMachineId: machineId, onSelectMachine: () => {},
         children: <SecuritySystemSettingsMain tab={tab} onOpenComputerUse={() => {}} />,
       }),
     } as never));
@@ -118,6 +118,20 @@ describe("Settings > Security & System on another machine", () => {
     const direct = await client.command({ type: "list_secrets", machine: MAC_B } as never);
     expect(direct.ok).toBe(false);
     expect(direct.error?.reason).toBe("remote_outdated");
+  });
+
+  it("shows this app's missing browser sandbox on this machine's page, never on Mac B's", async () => {
+    const getChromiumSandboxStatus = async () => ({ sandboxed: false, helper: "ready", lostInUpdate: false, fixCommand: null });
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "linux", getChromiumSandboxStatus } });
+    try {
+      const other = makeHost(true);
+      expect((await mount(other.client, other.transport)).querySelector("[data-chromium-sandbox]")).toBeNull();
+      const own = makeHost(true);
+      const container = await mount(own.client, own.transport, "secrets", MAC_A.nodeId);
+      expect(container.querySelector("[data-chromium-sandbox]")?.textContent).toContain("The browser sandbox is off");
+    } finally {
+      delete window.goat2Desktop;
+    }
   });
 
   it("points Mac B's OS permissions to Computer use there", async () => {

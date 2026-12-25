@@ -1,78 +1,86 @@
+// What the shipped Linux launcher (scripts/release/package-platform-release.ts buildLinuxDesktopWrapper) and the app agree
+// on: the name the launcher saves NODE_EXTRA_CA_CERTS under, and what a start without Chromium's sandbox means. Node
+// built-ins only: the release scripts import this file.
+
 export const PRESERVED_EXTRA_CA_CERTS_ENV = "GOAT2_PRESERVED_NODE_EXTRA_CA_CERTS";
-export const ALLOW_UNSAFE_NO_SANDBOX_ENV = "GOAT2_ALLOW_UNSAFE_NO_SANDBOX";
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
 
-export interface LinuxChromeSandboxStat {
-  readonly exists: boolean;
-  readonly isSymlink: boolean;
-  readonly isFile: boolean;
-  readonly executable: boolean;
-  readonly uid: number;
-  readonly mode: number;
-}
-
-export interface LinuxSandboxProbeInput {
-  readonly platform: NodeJS.Platform;
-  readonly chromeSandbox: LinuxChromeSandboxStat;
-  readonly userNamespacesAvailable: boolean;
-  readonly env: Readonly<Record<string, string | undefined>>;
-}
-
-export type LinuxSandboxProbeVerdict =
-  | {
-      readonly allowed: true;
-      readonly useNoSandbox: boolean;
-      readonly reason: "non_linux" | "setuid_chrome_sandbox" | "unprivileged_userns" | "explicit_unsafe_opt_in";
-    }
-  | {
-      readonly allowed: false;
-      readonly useNoSandbox: false;
-      readonly reason: "sandbox_unavailable";
-      readonly diagnostic: string;
-    };
-
-export function isValidSetuidChromeSandbox(stat: LinuxChromeSandboxStat): boolean {
-  return (
-    stat.exists &&
-    !stat.isSymlink &&
-    stat.isFile &&
-    stat.executable &&
-    stat.uid === 0 &&
-    (stat.mode & 0o7777) === 0o4755
-  );
-}
-
 /**
- * Fail-closed Linux AppImage/desktop sandbox probe.
- * Refuses to silently downgrade to `--no-sandbox` when neither a non-symlink `0:4755` `chrome-sandbox`
- * nor unprivileged user namespaces are available, unless `GOAT2_ALLOW_UNSAFE_NO_SANDBOX=1` is set explicitly.
+ * chrome-sandbox beside the app: usable (root-owned, mode 4755), a plain file without that setup, on a nosuid mount where
+ * setting it up cannot help, or no file GOAT would ask root to change.
  */
-export function evaluateLinuxSandboxProbe(input: LinuxSandboxProbeInput): LinuxSandboxProbeVerdict {
-  if (input.platform !== "linux") {
-    return { allowed: true, useNoSandbox: false, reason: "non_linux" };
-  }
-  if (isValidSetuidChromeSandbox(input.chromeSandbox)) {
-    return { allowed: true, useNoSandbox: false, reason: "setuid_chrome_sandbox" };
-  }
-  if (input.userNamespacesAvailable) {
-    return { allowed: true, useNoSandbox: false, reason: "unprivileged_userns" };
-  }
-  if (input.env[ALLOW_UNSAFE_NO_SANDBOX_ENV] === "1") {
-    return { allowed: true, useNoSandbox: true, reason: "explicit_unsafe_opt_in" };
-  }
+export type ChromeSandboxHelper = "ready" | "not_set_up" | "blocked" | "missing";
+
+export interface ChromiumSandboxFacts {
+  /** Chromium's own `no-sandbox` switch: the launcher adds it when neither the helper nor user namespaces work. */
+  readonly noSandboxSwitch: boolean;
+  readonly helperPath: string;
+  readonly helper: ChromeSandboxHelper;
+  /** The app version that last found the helper set up; null when none has. */
+  readonly helperReadyIn: string | null;
+  readonly appVersion: string;
+}
+
+export interface ChromiumSandboxStatus {
+  readonly sandboxed: boolean;
+  readonly helper: ChromeSandboxHelper;
+  /** An earlier version had the helper set up; an update puts a copy from the archive in its place. */
+  readonly lostInUpdate: boolean;
+  /** The one command that sets the helper up; null when it would not help. */
+  readonly fixCommand: string | null;
+}
+
+/** chown clears the setuid bit, so chmod runs after it. */
+export function chromiumSandboxFixCommand(helperPath: string): string {
+  const quoted = "'" + helperPath.replaceAll("'", "'\\''") + "'";
+  return `sudo chown root:root ${quoted} && sudo chmod 4755 ${quoted}`;
+}
+
+export function chromiumSandboxStatus(facts: ChromiumSandboxFacts): ChromiumSandboxStatus {
+  const sandboxed = !facts.noSandboxSwitch;
   return {
-    allowed: false,
-    useNoSandbox: false,
-    reason: "sandbox_unavailable",
-    diagnostic:
-      "GOAT 2 refused to start without a Chromium sandbox: chrome-sandbox is not root-owned mode 4755 and unprivileged user namespaces are unavailable. Enable user namespaces or configure chrome-sandbox (or explicitly set GOAT2_ALLOW_UNSAFE_NO_SANDBOX=1 to override).",
+    sandboxed,
+    helper: facts.helper,
+    lostInUpdate: facts.helper === "not_set_up" && facts.helperReadyIn !== null && facts.helperReadyIn !== facts.appVersion,
+    fixCommand: !sandboxed && facts.helper === "not_set_up" ? chromiumSandboxFixCommand(facts.helperPath) : null,
   };
 }
 
+const HELPER_LOG_TEXT: Readonly<Record<ChromeSandboxHelper, string>> = {
+  ready: "chrome-sandbox is set up",
+  not_set_up: "chrome-sandbox is not root-owned with mode 4755",
+  blocked: "chrome-sandbox is on a nosuid mount",
+  missing: "chrome-sandbox is missing",
+};
+
+export function chromiumSandboxLogLine(status: ChromiumSandboxStatus): string {
+  const helper = HELPER_LOG_TEXT[status.helper] + (status.lostInUpdate ? " (an update replaced the one that was set up)" : "");
+  return status.sandboxed
+    ? `linux sandbox: the Chromium sandbox is on; ${helper}`
+    : `linux sandbox: running without the Chromium sandbox (--no-sandbox); ${helper}. Settings > Security & System shows how to turn it on`;
+}
+
+/** Whether the mount that holds an absolute real path has nosuid, from the text of /proc/self/mountinfo. */
+export function isNosuidMount(mountinfo: string, path: string): boolean {
+  let best = -1;
+  let nosuid = false;
+  for (const line of mountinfo.split("\n")) {
+    const [, , , , rawPoint, options] = line.split(" ");
+    if (rawPoint === undefined || options === undefined) continue;
+    const point = rawPoint.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
+    const holds = point === "/" || path === point || path.startsWith(point + "/");
+    // A later mount on the same point covers the earlier one.
+    if (!holds || point.length < best) continue;
+    best = point.length;
+    nosuid = options.split(",").includes("nosuid");
+  }
+  return nosuid;
+}
+
 /**
- * Recovers a Linux `NODE_EXTRA_CA_CERTS` path preserved by the AppImage/desktop launcher before
- * Electron's `EnableNodeOptionsEnvironmentVariable=false` fuse stripped `NODE_EXTRA_CA_CERTS`.
+ * Recovers the `NODE_EXTRA_CA_CERTS` path the Linux launcher saved before Electron's
+ * `EnableNodeOptionsEnvironmentVariable=false` fuse removed the variable.
  */
 export function resolvePreservedLinuxExtraCaCerts(
   env: Readonly<Record<string, string | undefined>>,
@@ -82,40 +90,4 @@ export function resolvePreservedLinuxExtraCaCerts(
   const trimmed = raw.replace(/\r?\n$/, "");
   if (!trimmed.startsWith("/") || CONTROL_CHAR_PATTERN.test(trimmed)) return undefined;
   return trimmed;
-}
-
-/** Runs the fail-closed Linux sandbox & preserved-CA startup diagnostic probe asynchronously. */
-export async function logLinuxStartupSandboxStatus(
-  execPath: string,
-  argv: ReadonlyArray<string>,
-  env: Readonly<Record<string, string | undefined>>,
-  log: (line: string) => void,
-): Promise<void> {
-  const [{ access, lstat }, { constants }, { dirname, join }] = await Promise.all([
-    import("node:fs/promises"),
-    import("node:fs"),
-    import("node:path"),
-  ]);
-  const helperPath = join(dirname(execPath), "chrome-sandbox");
-  let chromeSandbox: LinuxChromeSandboxStat = {
-    exists: false, isSymlink: false, isFile: false, executable: false, uid: -1, mode: 0,
-  };
-  try {
-    const st = await lstat(helperPath);
-    let executable = false;
-    try { await access(helperPath, constants.X_OK); executable = true; } catch { executable = false; }
-    chromeSandbox = {
-      exists: true, isSymlink: st.isSymbolicLink(), isFile: st.isFile(), executable, uid: st.uid, mode: st.mode,
-    };
-  } catch { /* chrome-sandbox absent */ }
-  const verdict = evaluateLinuxSandboxProbe({
-    platform: "linux",
-    chromeSandbox,
-    userNamespacesAvailable: !argv.includes("--no-sandbox"),
-    env,
-  });
-  if (!verdict.allowed) log(`linux sandbox probe: ${verdict.diagnostic}`);
-  if (resolvePreservedLinuxExtraCaCerts(env) !== undefined) {
-    log("linux startup: preserved NODE_EXTRA_CA_CERTS path detected");
-  }
 }

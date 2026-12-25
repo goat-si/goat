@@ -22,13 +22,15 @@ export {
   type UseEscEmergencyStopOptions,
 } from "./ComputerUseEscStopNotice.tsx";
 export {
-  ComputerUseApprovalDock,
   ComputerUseApprovalReceipt,
+  type ComputerUseApprovalReceiptProps,
+} from "./ComputerUseApprovalReceipt.tsx";
+export {
+  ComputerUseApprovalDock,
   ComputerUsePermissionDock,
   ComputerUseResumeDock,
   type ComputerUseApprovalDecision,
   type ComputerUseApprovalDockProps,
-  type ComputerUseApprovalReceiptProps,
   type ComputerUseApprovalRequestView,
   type ComputerUsePermissionDockProps,
   type ComputerUsePermissionRequestView,

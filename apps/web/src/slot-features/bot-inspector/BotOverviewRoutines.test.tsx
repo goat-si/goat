@@ -119,6 +119,34 @@ describe("BotOverviewRoutines", () => {
     expect(more?.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("folds a completed one-time routine under a count that opens and closes it, and leaves every other in view", async () => {
+    setWebLocaleForTest("en");
+    const once = { enabled: false, runCount: 1, lastRunStatus: "succeeded", lastRunAt: "2026-12-03T09:00:05Z", expiresAt: "2026-12-03T10:00:00Z", schedule: { type: "fixed_time", timeOfDay: "09:00" } } as const;
+    const routines = [routine("done", once), routine("failed", { ...once, lastRunStatus: "failed" }), routine("live")];
+    const store = fakeStore(() => Promise.resolve({ ok: true, routines, timeZone: "UTC" }));
+    const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
+    await flush();
+    const rows = () => [...host.querySelectorAll<HTMLElement>("[data-routine-row]")].map((r) => r.dataset.routineRow);
+    const toggle = host.querySelector<HTMLButtonElement>("[data-routines-completed]");
+    expect(rows()).toEqual(["failed", "live"]);
+    expect(toggle?.textContent).toBe("Completed (1)");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle?.click());
+    expect(rows()).toEqual(["failed", "live", "done"]);
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+    act(() => toggle?.click());
+    expect(rows()).toEqual(["failed", "live"]);
+  });
+
+  it("folds nothing while the host's time zone is unknown", async () => {
+    setWebLocaleForTest("en");
+    const once = routine("done", { enabled: false, runCount: 1, lastRunStatus: "succeeded", lastRunAt: "2026-12-03T09:00:05Z", expiresAt: "2026-12-03T10:00:00Z", schedule: { type: "fixed_time", timeOfDay: "09:00" } });
+    const { host } = render({ store: fakeStore(() => Promise.resolve({ ok: true, routines: [once] })), botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
+    await flush();
+    expect(host.querySelector("[data-routines-completed]")).toBeNull();
+    expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(1);
+  });
+
   it("sends the enable command from the switch and shows the host's answer", async () => {
     setWebLocaleForTest("en");
     let resolveToggle: (value: RoutinesMutationResult<RoutineEntry>) => void = () => {};
@@ -166,25 +194,20 @@ describe("BotOverviewRoutines", () => {
     expect(host.querySelector("[data-routines-empty]")).toBeNull();
   });
 
-  it("renders a single compact empty row with + New and an icon-only header + button", async () => {
+  it("renders one New routine link and no section when there are no routines", async () => {
     setWebLocaleForTest("en");
     const onOpenRoutines = vi.fn();
     const store = fakeStore(() => Promise.resolve({ ok: true, routines: [] }));
     const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines });
     await flush();
-    expect(host.querySelector("[data-routines-empty]")?.textContent).toBe("No routines yet.");
-    expect(host.querySelector("[data-routines-empty-hint]")).toBeNull();
-    const inlineNew = host.querySelector<HTMLButtonElement>("button[data-routines-empty-new]");
-    expect(inlineNew?.textContent).toBe("New");
-    act(() => inlineNew?.click());
-    expect(onOpenRoutines).toHaveBeenCalledTimes(1);
-
+    expect(host.querySelector("h3, .bh-group-card")).toBeNull();
+    expect(host.querySelectorAll("button")).toHaveLength(1);
     const create = host.querySelector<HTMLButtonElement>("button[data-routines-new]");
-    expect(create?.textContent).toBe("");
+    expect(create?.textContent).toBe("New routine");
     expect(create?.getAttribute("aria-label")).toBe("New routine, opens Routines");
     expect(create?.hasAttribute("title")).toBe(false);
     act(() => create?.click());
-    expect(onOpenRoutines).toHaveBeenCalledTimes(2);
+    expect(onOpenRoutines).toHaveBeenCalledTimes(1);
   });
 
   it("shows an alert with Retry on a load error, and Retry loads again", async () => {
@@ -229,13 +252,13 @@ describe("BotOverviewRoutines", () => {
     expect(switches(live.host)[0]?.disabled).toBe(false);
   });
 
-  it("says when the host does not support routines", async () => {
+  it("says in one line, without a section, when the host does not support routines", async () => {
     setWebLocaleForTest("en");
     const store = fakeStore(() => Promise.resolve({ ok: false, kind: "unavailable" }));
     const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn() });
     await flush();
     expect(host.querySelector('[data-routines-unavailable][role="status"]')?.textContent).toBe("This host doesn't support routines.");
-    expect(host.querySelector("[data-routines-empty]")).toBeNull();
+    expect(host.querySelector("[data-routines-empty], h3, button")).toBeNull();
   });
 
   it("spins a running routine's glyph only while it is visible", async () => {
@@ -386,7 +409,7 @@ describe("BotOverviewRoutines belongs to one bot", () => {
     expect(onRoutineCount).toHaveBeenLastCalledWith(1);
   });
 
-  it("reports zero and explains the empty state when only other threads have routines", async () => {
+  it("reports zero and offers a new routine when only other threads have routines", async () => {
     setWebLocaleForTest("en");
     const onRoutineCount = vi.fn();
     const others = hostRoutines().filter((r) => r.boundThreadId !== BOT);
@@ -394,8 +417,7 @@ describe("BotOverviewRoutines belongs to one bot", () => {
     const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines: vi.fn(), onRoutineCount });
     await flush();
     expect(host.querySelectorAll("[data-routine-row]")).toHaveLength(0);
-    expect(host.querySelector("[data-routines-count]")?.textContent).toBe("");
-    expect(host.querySelector("[data-routines-empty]")?.textContent).toBe("No routines yet.");
+    expect(host.querySelector("[data-routines-empty]")?.textContent).toBe("New routine");
     expect(onRoutineCount).toHaveBeenLastCalledWith(0);
   });
 

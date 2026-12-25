@@ -127,6 +127,12 @@ fn handle_host_boxed<'a>(
         "environment.read" => Some(Box::pin(super::environment::handle_read(
             host, caller, args,
         ))),
+        p if goat2_host_ports::mcp::cloud::handles(p) => {
+            let owned = p.to_owned();
+            Some(Box::pin(async move {
+                cloud::handle(host, caller, &owned, args).await
+            }))
+        }
         p if board::handles(p) => {
             let owned = p.to_owned();
             Some(Box::pin(async move {
@@ -188,6 +194,7 @@ struct ExtraWritePolicy {
 
 mod write_policy;
 pub(crate) use write_policy::*;
+mod cloud;
 
 // ------------------------------------------------------------------ Shared Helpers
 
@@ -354,6 +361,9 @@ struct PersistedReviewLedger {
     applied_requests: BTreeMap<String, Vec<ReviewEntryInput>>,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     applied_request_order: VecDeque<String>,
+    /// Entry id -> what its command evidence proved when it was recorded. Host-private.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    proofs: BTreeMap<String, ReviewProof>,
 }
 
 mod review_findings;
@@ -466,3 +476,6 @@ mod pr_create_tests;
 
 #[cfg(test)]
 mod ssh_approval_tests;
+
+#[cfg(test)]
+mod cloud_tests;

@@ -3,6 +3,7 @@ import type { AccountProfile, AccountSessionState } from "../settings/AccountSet
 import type { AccountSignInFlow } from "../settings/AccountSignInSheet.tsx";
 import type { EarlyAccessSummary, EarlyAccessTier } from "../settings/EarlyAccessRedeemCard.tsx";
 import { asRecord, asNonEmptyString as asString } from "~/lib/records.ts";
+import { webT } from "../i18n/index.ts";
 
 export type CloudAuthProvider = "google" | "github";
 export type CloudProviderAvailability = "enabled" | "disabled";
@@ -57,6 +58,26 @@ export interface CloudAccountMeshJoinInfo {
   readonly accountId?: string | null;
   readonly qrApproverNodeId?: string | null;
   readonly approverNodeId?: string | null;
+  /** Other computers the login service lists for the account; absent on an older host. */
+  readonly listedHostCount?: number;
+  readonly refusalCode?: CloudMeshJoinRefusalCode;
+  readonly deniedUntilMs?: number;
+  readonly fleetResetSupported?: boolean;
+}
+
+export type CloudMeshJoinRefusalCode =
+  | "denied_by_member"
+  | "revoked"
+  | "not_member"
+  | "binding_mismatch"
+  | "account_deleting"
+  | "other";
+
+/** A fleet reset on another computer took this one off the account. */
+export interface CloudFleetResetDisplaced {
+  readonly displacedAtMs: number;
+  /** That computer's name as it sent it; may be empty. */
+  readonly actorNodeName: string;
 }
 
 export interface CloudAccountStatusPayload {
@@ -78,6 +99,7 @@ export interface CloudAccountStatusPayload {
   readonly deletionHold?: boolean;
   readonly activeRunsCount?: number | null;
   readonly pushDevicesCount?: number;
+  readonly fleetResetDisplaced?: CloudFleetResetDisplaced;
 }
 
 export interface CloudLoginStartPayload {
@@ -207,6 +229,9 @@ export function parseMeshJoinInfo(raw: unknown): CloudAccountMeshJoinInfo | null
   const devicePubKeyHash = asString(rec.devicePubKeyHash) ?? asString(rec.qrPubKeyHash);
   const accountId = asString(rec.accountId);
   const qrApproverNodeId = asString(rec.qrApproverNodeId) ?? asString(rec.approverNodeId);
+  const listedHostCount = asNullableNumber(rec.listedHostCount);
+  const refusalCode = parseRefusalCode(rec.refusalCode);
+  const deniedUntilMs = asNullableNumber(rec.deniedUntilMs);
   return {
     state: rawState,
     meshId: asString(rec.meshId),
@@ -228,7 +253,33 @@ export function parseMeshJoinInfo(raw: unknown): CloudAccountMeshJoinInfo | null
     ...(devicePubKeyHash !== null ? { devicePubKeyHash } : {}),
     ...(accountId !== null ? { accountId } : {}),
     ...(qrApproverNodeId !== null ? { qrApproverNodeId, approverNodeId: qrApproverNodeId } : {}),
+    ...(listedHostCount !== null && listedHostCount >= 0 ? { listedHostCount } : {}),
+    ...(refusalCode !== null ? { refusalCode } : {}),
+    ...(deniedUntilMs !== null && deniedUntilMs > 0 ? { deniedUntilMs } : {}),
+    ...(typeof rec.fleetResetSupported === "boolean" ? { fleetResetSupported: rec.fleetResetSupported } : {}),
   };
+}
+
+function parseRefusalCode(raw: unknown): CloudMeshJoinRefusalCode | null {
+  const code = asString(raw);
+  switch (code) {
+    case null:
+      return null;
+    case "denied_by_member":
+    case "revoked":
+    case "not_member":
+    case "binding_mismatch":
+    case "account_deleting":
+      return code;
+    default:
+      return "other";
+  }
+}
+
+function parseFleetResetDisplaced(raw: unknown): CloudFleetResetDisplaced | null {
+  const rec = asRecord(raw);
+  const displacedAtMs = asNullableNumber(rec?.displacedAtMs);
+  return displacedAtMs === null ? null : { displacedAtMs, actorNodeName: asString(rec?.actorNodeName) ?? "" };
 }
 
 export function parseCloudAccountStatus(raw: unknown): CloudAccountStatusPayload | null {
@@ -262,6 +313,7 @@ export function parseCloudAccountStatus(raw: unknown): CloudAccountStatusPayload
   const deletionHold = rec.deletionHold === true;
   const activeRunsCount = asNullableNumber(rec.activeRunsCount);
   const pushDevicesCount = asNullableNumber(rec.pushDevicesCount) ?? 0;
+  const fleetResetDisplaced = parseFleetResetDisplaced(rec.fleetResetDisplaced);
   return {
     authenticated: deletionPending ? false : authenticated,
     authGateRequired: rec.authGateRequired === true,
@@ -281,6 +333,7 @@ export function parseCloudAccountStatus(raw: unknown): CloudAccountStatusPayload
     deletionHold,
     activeRunsCount,
     pushDevicesCount,
+    ...(fleetResetDisplaced ? { fleetResetDisplaced } : {}),
   };
 }
 
@@ -419,6 +472,8 @@ export function buildFakeAccountSnapshot(scene: AuthGateFakeScene, nowMs = Date.
               state: "waiting_for_online_member",
               meshId: null,
               targetMeshId: "mesh_demo_home_001",
+              listedHostCount: 2,
+              fleetResetSupported: true,
               requestId: null,
               queuedBy: null,
               fingerprint: null,
@@ -545,7 +600,7 @@ export function toAccountSessionState(snap: CloudAccountStoreSnapshot): AccountS
           ? "Pro"
           : snap.data.earlyAccess?.tier === "free"
             ? "Free"
-            : "Waitlist";
+            : webT("common.accountEarlyAccessWaitlistBadge");
     const profile: AccountProfile = {
       accountId: snap.data.account.accountId,
       displayName: snap.data.account.displayName || snap.data.account.email,

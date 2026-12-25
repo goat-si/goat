@@ -22,11 +22,10 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { cn } from "../../lib/utils";
+import { PHONE_HANDOFF_PATH } from "../../dock/phoneHandoffPath.ts";
+import { QUIET_CARD_BUTTON } from "../../dock/requestCardStyles.ts";
 
 export type HandoffResolveAction = "accept" | "cancel";
-
-/** Target path of a phone authentication wait (Face ID, Touch ID or passcode on a phone the agent drives). */
-export const PHONE_HANDOFF_PATH = "handoff.phone";
 
 export interface HandoffCardProps {
   readonly environmentId: EnvironmentId;
@@ -226,7 +225,7 @@ function HandoffCardContent({
         "min-w-0 text-foreground",
         layout === "dock"
           ? "w-full px-3 py-2.5"
-          : "rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3.5 py-3",
+          : "rounded-(--radius-card) border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3.5 py-3",
       )}
     >
       <div className="flex items-start gap-2.5">
@@ -333,7 +332,8 @@ function HandoffCardContent({
                   <Button
                     type="button"
                     size="xs"
-                    variant="outline"
+                    variant={onTakeOver ? "secondary" : "default"}
+                    className={onTakeOver ? QUIET_CARD_BUTTON : undefined}
                     data-protected-arming={!confirmArmed ? "true" : undefined}
                     disabled={offline || pendingAction !== null || !confirmArmed}
                     onClick={() => void handleAction("accept")}
@@ -343,7 +343,8 @@ function HandoffCardContent({
                   <Button
                     type="button"
                     size="xs"
-                    variant="ghost"
+                    variant="secondary"
+                    className={QUIET_CARD_BUTTON}
                     disabled={offline || pendingAction !== null}
                     onClick={() => void handleAction("cancel")}
                   >

@@ -269,6 +269,8 @@ pub struct DeviceServiceState {
     #[serde(default)]
     pub phone_secure_screen_curtain: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_apps: Option<goat2_contracts::PhoneProtectedApps>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_agent_access: Option<BTreeMap<String, bool>>,
     pub hub_base_path: String,
     pub revision: u64,
@@ -718,6 +720,8 @@ pub struct DeviceConfigureInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone_secure_screen_curtain: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_apps: Option<goat2_contracts::PhoneProtectedApps>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_agent_access: Option<BTreeMap<String, Option<bool>>>,
 }
 
@@ -783,6 +787,16 @@ impl DeviceError {
             message: format!("Device {device_id} was not found on host {host_id}."),
             retryable: false,
         }
+    }
+
+    /// The phone is attached, but its person has not allowed USB debugging for this computer.
+    pub fn android_unauthorized(device_id: &str) -> Self {
+        Self::operation_failed(
+            "open",
+            "device_unauthorized",
+            super::android_adb::unauthorized_note(device_id),
+            true,
+        )
     }
 
     pub fn boot_failed(reason: impl Into<String>, message: impl Into<String>) -> Self {

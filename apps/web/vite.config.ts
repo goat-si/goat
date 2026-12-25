@@ -8,6 +8,7 @@ import { defineConfig, type Plugin } from "vite";
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 import { chunkCycleGuardPlugin } from "./vite-plugin-chunk-cycle-guard.ts";
 import { entryIsolationPlugin } from "./vite-plugin-entry-isolation.ts";
+import { pureContractsPlugin } from "./vite-plugin-pure-contracts.ts";
 import { LIFTED_OPTIMIZE_DEPS, webAlias } from "./vite-resolve.ts";
 import {
   DOC_VIEWER_HEADER_CSP,
@@ -88,7 +89,7 @@ function devCspInlineScriptHashesPlugin(): Plugin {
 }
 
 const LIVE_VISUAL_SHELL_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; webrtc 'block'; frame-ancestors 'self'; sandbox allow-scripts allow-forms";
 
 /**
  * Dev-only middleware: serves `/live-visual-shell.html` with its own zero-egress CSP header so
@@ -282,6 +283,7 @@ export default defineConfig({
   plugins: [
     chunkCycleGuardPlugin(),
     entryIsolationPlugin(),
+    pureContractsPlugin(),
     dropUnreferencedAssetsPlugin(),
     wholeCjkFontsOnlyPlugin(),
     react({ compiler: true }),
@@ -296,7 +298,7 @@ export default defineConfig({
     format: "es",
     // The diff pool sends pre-resolved grammars to workers. Specialize the library's worker
     // guard so the bundler can discard its unreachable second language catalog.
-    rolldownOptions: { transform: { define: { __DIFFS_WORKER__: "true" } } },
+    rolldownOptions: { output: { charset: "ascii" }, transform: { define: { __DIFFS_WORKER__: "true" } } },
     plugins: () => [wholeCjkFontsOnlyPlugin(), spreadsheetWasmPlugin()],
   },
   assetsInclude: ["**/*.wasm", "**/*.glb"],

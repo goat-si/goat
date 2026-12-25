@@ -18,7 +18,7 @@ extension Notification.Name {
     public static let goatLiveStorageCleanupDidChange = Notification.Name("si.goat.native.liveStorageCleanupDidChange")
 }
 
-// MARK: - Exhaustive 87-HostFrame Discriminants (R-19C Parity)
+// MARK: - Exhaustive 90-HostFrame Discriminants (R-19C Parity)
 
 public enum HostFrameDomain: String, Sendable, Equatable, CaseIterable {
     case projects, threadGroups = "thread_groups", providers, inbox, attention, settings, cards, handshake
@@ -28,9 +28,10 @@ public enum HostFrameDomain: String, Sendable, Equatable, CaseIterable {
     case hostStatus = "host_status", phones, notifications, vcs, checkpoints, protocolFrame = "protocol"
     case bots, proactive, terminal, workspace, screenRelay = "screen_relay", pullRequests = "pull_requests"
     case computerUse = "computer_use", clientPreferences = "client_preferences", liveView = "live_view", board
+    case externalJobs = "external_jobs"
 }
 
-/// Exhaustive 87-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
+/// Exhaustive 90-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
 public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case projects = "projects", threadGroups = "thread_groups", providers = "providers", inbox = "inbox"
     case attention = "attention", settings = "settings", cardsReset = "cards_reset", cardChanged = "card_changed"
@@ -47,6 +48,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case fleetUsageDelta = "fleet_usage_delta", memoryStatus = "memory_status", usage = "usage"
     case hostStatus = "host_status", phones = "phones", phonePairing = "phone_pairing"
     case phonePairingEnded = "phone_pairing_ended", phoneInviteEnded = "phone_invite_ended"
+    case machineCheckCode = "machine_check_code", machineCheckEnded = "machine_check_ended"
     case notificationDismissed = "notification_dismissed"
     case temporaryWebSessionAlert = "temporary_web_session_alert", phoneAlert = "phone_alert"
     case pushSealKey = "push_seal_key"
@@ -68,6 +70,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case signInChanged = "sign_in_changed", previewFrame = "preview_frame"
     case liveViewControlChanged = "live_view_control_changed"
     case liveViewRemoteChanged = "live_view_remote_changed", boardUpdate = "board_update"
+    case externalJobs = "external_jobs"
 
     public var domain: HostFrameDomain {
         switch self {
@@ -82,7 +85,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
         case .storageCleanupReport, .storageCleanupRun: .storageCleanup; case .artifactUpdated: .artifacts
         case .fleet, .fleetSummary, .fleetDelta: .fleet; case .fleetUsage, .fleetUsageDelta: .fleetUsage
         case .memoryStatus: .memory; case .usage: .usage; case .hostStatus: .hostStatus
-        case .phones, .phonePairing, .phonePairingEnded, .phoneInviteEnded: .phones
+        case .phones, .phonePairing, .phonePairingEnded, .phoneInviteEnded, .machineCheckCode, .machineCheckEnded: .phones
         case .notificationDismissed, .temporaryWebSessionAlert, .phoneAlert, .pushSealKey: .notifications
         case .vcsCommits, .vcsDiff, .vcsPatch, .vcsDiffFileContents, .gitActionProgress, .vcsStatusChanged, .vcsBranchChanged: .vcs
         case .checkpointRestore, .checkpointRedo: .checkpoints; case .error, .ping, .clientPong, .commandResult: .protocolFrame
@@ -93,6 +96,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
         case .pullRequestChanged, .pullRequestRefreshes: .pullRequests; case .computerUseState: .computerUse
         case .appearanceUpdated, .keybindingsUpdated, .signInChanged: .clientPreferences
         case .previewFrame, .liveViewControlChanged, .liveViewRemoteChanged: .liveView; case .boardUpdate: .board
+        case .externalJobs: .externalJobs
         }
     }
 }
@@ -105,6 +109,8 @@ public struct NormalizedHostFrameEvent: Sendable, Equatable {
     public let terminalID: String?, cwd: String?, sequence: UInt64?, epoch: String?
     public let ok: Bool?, count: UInt32?, errorCode: String?, errorMessage: String?
     public let hasReplayGap: Bool, requiresResync: Bool, rawJSON: String
+    /// Whether the end of a browser tab list named every open tab. Nil when the computer did not say, and for other frames.
+    public let tabsComplete: Bool?
 }
 
 // MARK: - Typed U-P1-5 Live HostFrame Events (Exact `goat2-contracts` Wire Schemas)
@@ -261,6 +267,8 @@ public enum HostFrameRouter {
             count = UInt32(clamping: ((root["updated"] as? [Any])?.count ?? 0) + ((root["removed"] as? [Any])?.count ?? 0))
         } else if kind == .cardChanged || kind == .threadEvent {
             count = 1
+        } else if kind == .externalJobs {
+            count = UInt32(clamping: (root["active"] as? [Any])?.count ?? 0)
         } else if kind == .notificationDismissed {
             count = (u64(root["badgeCount"]) ?? u64(root["threadOpenAsks"])).map { UInt32(clamping: $0) }
         } else {
@@ -312,7 +320,8 @@ public enum HostFrameRouter {
             boardID: str(root["boardId"]), terminalID: str(root["terminalId"]),
             cwd: str(root["cwd"]) ?? (root["directories"] as? [String])?.first,
             sequence: sequence, epoch: epoch, ok: ok, count: count, errorCode: errorCode, errorMessage: errorMessage,
-            hasReplayGap: kind == .threadCaughtUp && hasGapObj, requiresResync: requiresResync, rawJSON: rawJSON
+            hasReplayGap: kind == .threadCaughtUp && hasGapObj, requiresResync: requiresResync, rawJSON: rawJSON,
+            tabsComplete: kind == .browserTabOwnersCaughtUp ? root["tabsComplete"] as? Bool : nil
         )
     }
 
@@ -323,7 +332,7 @@ public enum HostFrameRouter {
             wireType: f.wireType, subID: f.subId, reqID: f.reqId, machineNodeID: f.machineNodeId, machineName: f.machineName,
             threadID: f.threadId, itemID: f.itemId, botID: f.botId, boardID: f.boardId, terminalID: f.terminalId, cwd: f.cwd,
             sequence: f.sequence, epoch: f.epoch, ok: f.ok, count: f.count, errorCode: f.errorCode, errorMessage: f.errorMessage,
-            hasReplayGap: f.hasReplayGap, requiresResync: f.requiresResync, rawJSON: f.rawJson
+            hasReplayGap: f.hasReplayGap, requiresResync: f.requiresResync, rawJSON: f.rawJson, tabsComplete: f.tabsComplete
         )
     }
 
@@ -339,6 +348,7 @@ public enum HostFrameRouter {
         case .bots: .bots; case .proactive: .proactive; case .terminal: .terminal; case .workspace: .workspace
         case .screenRelay: .screenRelay; case .pullRequests: .pullRequests; case .computerUse: .computerUse
         case .clientPreferences: .clientPreferences; case .liveView: .liveView; case .board: .board
+        case .externalJobs: .externalJobs
         }
     }
 
@@ -359,6 +369,7 @@ public enum HostFrameRouter {
         case .fleetUsageDelta: .fleetUsageDelta; case .memoryStatus: .memoryStatus; case .usage: .usage
         case .hostStatus: .hostStatus; case .phones: .phones; case .phonePairing: .phonePairing
         case .phonePairingEnded: .phonePairingEnded; case .phoneInviteEnded: .phoneInviteEnded
+        case .machineCheckCode: .machineCheckCode; case .machineCheckEnded: .machineCheckEnded
         case .notificationDismissed: .notificationDismissed
         case .temporaryWebSessionAlert: .temporaryWebSessionAlert; case .phoneAlert: .phoneAlert
         case .pushSealKey: .pushSealKey
@@ -380,6 +391,7 @@ public enum HostFrameRouter {
         case .signInChanged: .signInChanged; case .previewFrame: .previewFrame
         case .liveViewControlChanged: .liveViewControlChanged
         case .liveViewRemoteChanged: .liveViewRemoteChanged; case .boardUpdate: .boardUpdate
+        case .externalJobs: .externalJobs
         }
     }
     #endif

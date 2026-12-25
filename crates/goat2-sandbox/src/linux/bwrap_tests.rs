@@ -715,22 +715,120 @@ fn bwrap_masks_credentials_of_a_home_that_links_to_a_non_utf8_folder() {
 }
 
 #[test]
-fn linux_refuses_local_ports_because_nothing_forwards_them() {
-    for network in [
-        NetworkPolicy::LoopbackOnly {
-            allow_local_ports: vec![3000],
-        },
-        NetworkPolicy::ProxyOnly {
-            proxy_port: None,
-            proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
-            allow_local_ports: vec![3000],
-        },
+fn named_ports_and_host_lists_keep_the_private_network_and_wait_for_the_helper() {
+    let named = vec![3000, 5173];
+    for (network, native) in [
+        (
+            NetworkPolicy::LoopbackOnly {
+                allow_local_ports: named.clone(),
+            },
+            Some(named.clone()),
+        ),
+        (
+            NetworkPolicy::Allowlist {
+                hosts: vec!["api.example.com".into()],
+                ports: vec![443],
+            },
+            Some(vec![crate::linux::EGRESS_PROXY_PORT]),
+        ),
+        // Without Bubblewrap this one could reach every Unix socket of the user.
+        (
+            NetworkPolicy::ProxyOnly {
+                proxy_port: None,
+                proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
+                allow_local_ports: named,
+            },
+            None,
+        ),
     ] {
         let policy = SandboxPolicy {
             network,
             ..Default::default()
         };
-        assert!(build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &[], false).is_err());
-        assert!(crate::linux::build_linux_plan(&policy, SeccompArch::X86_64).is_err());
+        // The launcher's status descriptor is 5 and must not be handed to anything.
+        let plan = build_bwrap_plan_for_homes_with_avoid(
+            &policy,
+            SeccompArch::X86_64,
+            &[],
+            false,
+            Some(5),
+        )
+        .unwrap();
+        assert!(plan.unshare_net && plan.args.iter().any(|arg| arg == "--unshare-net"));
+        for (flag, kind) in [
+            ("--info-fd", BwrapFdKind::ContainerInfo),
+            ("--block-fd", BwrapFdKind::ContainerGate),
+        ] {
+            let binding = plan.fd_bindings.iter().find(|b| b.kind == kind).unwrap();
+            assert_ne!(binding.fd, 5);
+            assert!(has_os_window(&plan.args, &[flag, &binding.fd.to_string()]));
+        }
+        let plan = crate::linux::build_linux_plan(&policy, SeccompArch::X86_64);
+        let Some(ports) = native else {
+            assert!(plan.is_err());
+            continue;
+        };
+        let plan = plan.unwrap();
+        assert!(plan.private_network);
+        let opened: Vec<u16> = plan
+            .landlock
+            .net_port_rules
+            .iter()
+            .map(|r| r.port)
+            .collect();
+        assert_eq!(opened, ports);
+        assert!(
+            plan.landlock
+                .net_port_rules
+                .iter()
+                .all(|r| { r.allowed_access == crate::linux::LANDLOCK_ACCESS_NET_CONNECT_TCP })
+        );
     }
+}
+
+#[test]
+fn every_other_loopback_mode_stays_refused_and_nothing_else_waits() {
+    let every_port = SandboxPolicy {
+        network: NetworkPolicy::LoopbackOnly {
+            allow_local_ports: Vec::new(),
+        },
+        ..Default::default()
+    };
+    assert!(build_bwrap_plan_for_homes(&every_port, SeccompArch::X86_64, &[], false).is_err());
+    assert!(crate::linux::build_linux_plan(&every_port, SeccompArch::X86_64).is_err());
+    let plan =
+        build_bwrap_plan_for_homes(&SandboxPolicy::default(), SeccompArch::X86_64, &[], false)
+            .unwrap();
+    assert!(
+        !plan
+            .args
+            .iter()
+            .any(|arg| arg == "--info-fd" || arg == "--block-fd")
+    );
+    let plan =
+        crate::linux::build_linux_plan(&SandboxPolicy::default(), SeccompArch::X86_64).unwrap();
+    assert!(!plan.private_network);
+}
+
+#[test]
+fn the_containers_own_devices_and_processes_are_not_covered_by_this_machines() {
+    let policy = SandboxPolicy {
+        read_paths: [
+            "/dev",
+            "/dev/null",
+            "/dev/urandom",
+            "/proc/self",
+            "/dev/dri",
+        ]
+        .map(PathBuf::from)
+        .to_vec(),
+        ..Default::default()
+    };
+    let plan = build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &[], false).unwrap();
+    let binds = plan.args.iter().filter(|arg| *arg == "--ro-bind").count();
+    assert_eq!(binds, 1, "{:?}", plan.args);
+    assert!(has_os_window(
+        &plan.args,
+        &["--ro-bind", "/dev/dri", "/dev/dri"]
+    ));
 }

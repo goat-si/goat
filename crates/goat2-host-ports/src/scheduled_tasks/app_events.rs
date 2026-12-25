@@ -205,7 +205,7 @@ pub fn validate_app_event_schedule(
     }
     if github && c.transport == Some(AppEventTransport::Poll) {
         return Err(invalid(
-            "polled GitHub triggers are not available yet; use an instant (webhook) GitHub connection",
+            "GitHub triggers do not support polling; use an instant (webhook) GitHub connection",
         ));
     }
     let config = AppEventSourceConfig {
@@ -406,7 +406,7 @@ pub fn still_in_scope(schedule: &StoredSchedule, event: &QueuedAppEvent) -> bool
 }
 
 /// Whether a routine listens to this event's provider, connection, account and type.
-pub fn listens(task: &TaskRecord, event: &AppEventEnvelope) -> bool {
+pub fn listens(task: &TaskRecord, event: &AppEventEnvelope, now_ms: i64) -> bool {
     match &task.schedule {
         StoredSchedule::AppEvent {
             provider,
@@ -415,7 +415,7 @@ pub fn listens(task: &TaskRecord, event: &AppEventEnvelope) -> bool {
             event_type,
             ..
         } => {
-            task.enabled
+            task.live_at(now_ms)
                 && *provider == event.provider
                 && *connection_id == event.connection_id
                 && account_id
@@ -689,7 +689,7 @@ impl ScheduledTaskService {
             };
             let plans: Vec<AppEventPlan> = tasks
                 .iter()
-                .filter(|t| listens(t, &event))
+                .filter(|t| listens(t, &event, now))
                 .map(|t| {
                     let (coalesce, same) = match &t.schedule {
                         StoredSchedule::AppEvent {

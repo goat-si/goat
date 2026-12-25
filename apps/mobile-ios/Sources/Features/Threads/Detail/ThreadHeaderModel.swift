@@ -215,7 +215,7 @@ public enum ThreadHeaderLogic {
 
     /// RN `terminalButtonLabel` (`ThreadGitControls.logic.ts:44-48`).
     public static func terminalButtonLabel(liveCount: Int) -> String {
-        liveCount > 0 ? "Open terminal (\(liveCount) running)" : "Open terminal"
+        liveCount > 0 ? GoatL10n.sourceText("Open terminal (\(liveCount) running)") : GoatL10n.sourceText("Open terminal")
     }
 
     /// RN glyph: `terminal.fill` while a terminal runs (`ThreadGitControls.tsx:358`).
@@ -232,8 +232,8 @@ public enum ThreadHeaderLogic {
         if snapshot.projectScripts.isEmpty {
             entries.append(ThreadMenuEntry(
                 id: "terminal-no-scripts",
-                title: "No project scripts",
-                subtitle: "This project has no saved scripts yet",
+                title: GoatL10n.sourceText("No project scripts"),
+                subtitle: GoatL10n.sourceText("This project has no saved scripts yet"),
                 symbol: "play",
                 disabled: true,
                 action: .none
@@ -262,8 +262,8 @@ public enum ThreadHeaderLogic {
         if available.contains(.openNewTerminal) {
             entries.append(ThreadMenuEntry(
                 id: "terminal-new",
-                title: "Open new terminal",
-                subtitle: "Start another shell for this thread",
+                title: GoatL10n.sourceText("Open new terminal"),
+                subtitle: GoatL10n.sourceText("Start another shell for this thread"),
                 symbol: "plus",
                 disabled: !snapshot.canOperateTerminal,
                 action: .openNewTerminal(listed: snapshot.terminalSessions.map(\.id))
@@ -283,15 +283,15 @@ public enum ThreadHeaderLogic {
             if sessions.count > 1 {
                 children.append(ThreadMenuEntry(
                     id: "terminal-close-all",
-                    title: "Close all terminals",
-                    subtitle: "Stops \(sessions.count) shells",
+                    title: GoatL10n.sourceText("Close all terminals"),
+                    subtitle: GoatL10n.sourceText("Stops \(sessions.count) shells"),
                     destructive: true,
                     action: .closeTerminals(sessions.map(\.id))
                 ))
             }
             entries.append(ThreadMenuEntry(
                 id: "terminal-close",
-                title: "Close terminal",
+                title: GoatL10n.sourceText("Close terminal"),
                 symbol: "xmark",
                 children: children,
                 action: .none
@@ -307,24 +307,23 @@ public enum ThreadHeaderLogic {
         available: Set<ThreadChromeActionKind>,
         locale: Locale = Locale(identifier: "en")
     ) -> [ThreadMenuEntry] {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         var entries: [ThreadMenuEntry] = []
         func add(_ kind: ThreadChromeActionKind, _ entry: ThreadMenuEntry) {
             if available.contains(kind) { entries.append(entry) }
         }
         if !snapshot.isDraft, let board = snapshot.board {
             add(.openBoard, ThreadMenuEntry(
-                id: "board", title: isKo ? "보드" : "Board",
+                id: "board", title: GoatL10n.sourceText("Board", ko: "보드", locale: locale),
                 subtitle: boardMenuSubtitle(needsYou: board.needsYou, active: board.active, locale: locale),
                 action: .openBoard
             ))
         }
         if !snapshot.isDraft {
             add(.copyThread, ThreadMenuEntry(
-                id: "copy-thread", title: isKo ? "스레드 복사" : "Copy thread", action: .copyThread
+                id: "copy-thread", title: GoatL10n.sourceText("Copy thread", ko: "스레드 복사", locale: locale), action: .copyThread
             ))
             add(.findInThread, ThreadMenuEntry(
-                id: "find-in-thread", title: isKo ? "스레드에서 찾기" : "Find in thread", action: .findInThread
+                id: "find-in-thread", title: GoatL10n.sourceText("Find in thread", ko: "스레드에서 찾기", locale: locale), action: .findInThread
             ))
             // Also without a tab: the browser screen offers to open the first page.
             add(.openBrowser, ThreadMenuEntry(
@@ -332,13 +331,13 @@ public enum ThreadHeaderLogic {
             ))
             add(.revertCheckpoint, ThreadMenuEntry(
                 id: "revert-checkpoint",
-                title: isKo ? "체크포인트로 되돌리기…" : "Revert to checkpoint…",
+                title: GoatL10n.sourceText("Revert to checkpoint…", ko: "체크포인트로 되돌리기…", locale: locale),
                 symbol: "clock.arrow.circlepath",
                 action: .revertCheckpoint
             ))
             add(.undoCheckpointRevert, ThreadMenuEntry(
                 id: "undo-checkpoint-revert",
-                title: isKo ? "마지막 되돌리기 취소" : "Undo last revert",
+                title: GoatL10n.sourceText("Undo last revert", ko: "마지막 되돌리기 취소", locale: locale),
                 symbol: "arrow.uturn.backward",
                 action: .undoCheckpointRevert
             ))
@@ -347,7 +346,7 @@ public enum ThreadHeaderLogic {
             for script in snapshot.projectScripts {
                 add(.runProjectScript, ThreadMenuEntry(
                     id: "project-script:\(script.id)",
-                    title: isKo ? "\(script.label) 실행" : "Run \(script.label)",
+                    title: GoatL10n.sourceText("Run \(script.label)", ko: "\(script.label) 실행", locale: locale),
                     action: .runProjectScript(id: script.id)
                 ))
             }
@@ -355,7 +354,7 @@ public enum ThreadHeaderLogic {
         if !snapshot.isDraft, let parent = snapshot.parentThread {
             add(.openParentThread, ThreadMenuEntry(
                 id: "open-parent-thread",
-                title: isKo ? "상위 스레드 열기" : "Open parent thread",
+                title: GoatL10n.sourceText("Open parent thread", ko: "상위 스레드 열기", locale: locale),
                 subtitle: parent.title,
                 symbol: "arrow.turn.left.up",
                 action: .openParentThread(parent)
@@ -365,21 +364,21 @@ public enum ThreadHeaderLogic {
         case .mainThread(let canOpen):
             if canOpen {
                 add(.openSideChat, ThreadMenuEntry(
-                    id: "side-chat-open", title: isKo ? "사이드 채팅 열기" : "Open side chat", action: .openSideChat
+                    id: "side-chat-open", title: GoatL10n.sourceText("Open side chat", ko: "사이드 채팅 열기", locale: locale), action: .openSideChat
                 ))
             }
         case .sideChat(let hasParent, let canArchive, _):
             if hasParent {
                 add(.backToMainThread, ThreadMenuEntry(
                     id: "side-chat-back",
-                    title: isKo ? "메인 스레드로 돌아가기" : "Back to main thread",
+                    title: GoatL10n.sourceText("Back to main thread", ko: "메인 스레드로 돌아가기", locale: locale),
                     action: .backToMainThread
                 ))
             }
             if canArchive {
                 add(.archiveSideChat, ThreadMenuEntry(
                     id: "side-chat-archive",
-                    title: isKo ? "사이드 채팅 보관" : "Archive side chat",
+                    title: GoatL10n.sourceText("Archive side chat", ko: "사이드 채팅 보관", locale: locale),
                     action: .archiveSideChat
                 ))
             }
@@ -388,7 +387,7 @@ public enum ThreadHeaderLogic {
             if snapshot.canReadComputerUseHistory {
                 add(.openComputerUseHistory, ThreadMenuEntry(
                     id: "input-history",
-                    title: isKo ? "컴퓨터 조작 기록" : "Computer use history",
+                    title: GoatL10n.sourceText("Computer use history", ko: "컴퓨터 조작 기록", locale: locale),
                     symbol: "desktopcomputer",
                     action: .openComputerUseHistory
                 ))
@@ -396,13 +395,13 @@ public enum ThreadHeaderLogic {
             if snapshot.followAvailable {
                 add(.followThread, ThreadMenuEntry(
                     id: "bot-follow",
-                    title: isKo ? "봇에게 팔로우 요청…" : "Ask a bot to follow…",
+                    title: GoatL10n.sourceText("Ask a bot to follow…", ko: "봇에게 팔로우 요청…", locale: locale),
                     symbol: "bell",
                     action: .followThread
                 ))
                 add(.stopFollowing, ThreadMenuEntry(
                     id: "bot-stop-following",
-                    title: isKo ? "팔로우 중지" : "Stop following",
+                    title: GoatL10n.sourceText("Stop following", ko: "팔로우 중지", locale: locale),
                     symbol: "bell.slash",
                     action: .stopFollowing
                 ))
@@ -448,13 +447,13 @@ public enum ThreadHeaderLogic {
         active: Int,
         locale: Locale = Locale(identifier: "en")
     ) -> String? {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         var parts: [String] = []
         if needsYou > 0 {
-            parts.append(isKo ? "\(needsYou)건 확인 필요" : (needsYou == 1 ? "1 needs you" : "\(needsYou) need you"))
+            parts.append(needsYou == 1
+                ? GoatL10n.sourceText("1 needs you", locale: locale) : GoatL10n.sourceText("\(needsYou) need you", locale: locale))
         }
         if active > 0 {
-            parts.append(isKo ? "\(active)개 활성" : "\(active) active")
+            parts.append(GoatL10n.sourceText("\(active) active", ko: "\(active)개 활성", locale: locale))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -469,7 +468,7 @@ public enum ThreadHeaderLogic {
         locale: Locale = Locale(identifier: "en")
     ) -> String {
         if case .sideChat = snapshot.sideChat {
-            return GoatL10n.isKoreanLocale(locale) ? "사이드 채팅" : "Side chat"
+            return GoatL10n.sourceText("Side chat", ko: "사이드 채팅", locale: locale)
         }
         let trimmed = threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         // A thread the host has not titled yet: no title, or its own id where the live client has nothing else.
@@ -479,7 +478,7 @@ public enum ThreadHeaderLogic {
         guard untitled else { return threadTitle }
         // RN shows the unsent title from the first message (pending-thread-creation.ts:224), and `?? "Thread"` only
         // when there is nothing to derive it from (ThreadRouteScreen.tsx:279, 1196).
-        return firstPrompt.map(ThreadUnsentTitle.derive) ?? "Thread"
+        return firstPrompt.map(ThreadUnsentTitle.derive) ?? GoatL10n.sourceText("Thread", locale: locale)
     }
 
     /// The thread's first user message, as RN derives the unsent title from it.
@@ -491,11 +490,16 @@ public enum ThreadHeaderLogic {
     /// (`ThreadRouteScreen.tsx:616-623,1230-1232`).
     /// RN `headerSubtitle` (`ThreadRouteScreen.tsx:616-623`): the project record's title and the machine. The project
     /// label is the Threads lane's folder label, which is nil for an id or an unknown project (P10T1-06).
-    public static func subtitle(snapshot: ThreadChromeSnapshot, projectLabel: String?, machineName: String) -> String? {
-        if let sync = snapshot.syncLabel { return sync }
+    public static func subtitle(snapshot: ThreadChromeSnapshot, projectLabel: String?, machineName: String, title: String? = nil) -> String? {
+        if let sync = snapshot.syncLabel {
+            // "mac-studio · Offline" under a thread named after mac-studio says "Offline".
+            guard let title, sync.hasPrefix("\(title) · ") else { return sync }
+            return String(sync.dropFirst(title.count + 3))
+        }
         if let remote = snapshot.remoteManagementReason { return remote }
         if case .sideChat(_, _, let line?) = snapshot.sideChat { return line }
-        let line = [projectLabel ?? "", machineName].filter { !$0.isEmpty }.joined(separator: " · ")
+        // A thread without a title is named after its project or machine, and the line under it does not repeat that.
+        let line = [projectLabel ?? "", machineName].filter { !$0.isEmpty && $0 != title }.joined(separator: " · ")
         return line.isEmpty ? nil : line
     }
 

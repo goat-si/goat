@@ -1,6 +1,8 @@
 //! Shared child-process utilities: bounded front-trimming stderr tails and process-group guards.
 
+mod app_image_env;
 mod env_scrub;
+pub use app_image_env::{APP_IMAGE_NAMES, app_image_env_edits};
 pub use env_scrub::*;
 
 /// Default byte cap kept by [StderrTail] (64 KiB).
@@ -20,6 +22,9 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     "GOAT2_HOST_PORT",
     // Optional webhook ingress listener. A child host keeps its own address.
     "GOAT2_WEBHOOK_LISTEN_ADDR",
+    // Where this host's artifact links listen, and their public address.
+    "GOAT2_ARTIFACT_SHARE_LISTEN_ADDR",
+    "GOAT2_ARTIFACTS_PUBLISH_ENDPOINT",
     "GOAT2_HOST_OWNER",
     "GOAT2_APP_OWNER_ID",
     "GOAT2_SERVICE_UNIT",
@@ -39,6 +44,9 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     // SB-04: this host's reclaim times; a host an agent starts keeps its own defaults.
     "GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS",
     "GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS",
+    // This host's telemetry collector and its credentials (goat2-host-diagnostics `otlp`).
+    "GOAT2_OTLP_ENDPOINT",
+    "GOAT2_OTLP_HEADERS",
     // This host's idle timeout for emulators it booted (goat2-host-device `emulator_idle`).
     "GOAT2_EMULATOR_IDLE_TIMEOUT_SECS",
     // GOAT 1 set these in its terminals and scripts. GOAT 2 no longer sets them, so a value inherited from there
@@ -668,6 +676,8 @@ mod tests {
             "GOAT2_HOST_PORT",
             "GOAT2_WEBHOOK_LISTEN_ADDR",
             "goat2_webhook_listen_addr",
+            "GOAT2_ARTIFACT_SHARE_LISTEN_ADDR",
+            "GOAT2_ARTIFACTS_PUBLISH_ENDPOINT",
             "GOAT2_HOST_OWNER",
             "GOAT2_APP_OWNER_ID",
             "GOAT2_ENGINE_HELPER_ENTRY",

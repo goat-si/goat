@@ -4,11 +4,14 @@ import { create } from "zustand";
 import { resolveShortcutCommand } from "../keybindings";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import {
+  formatLargePasteLabel,
   hydrateLargePasteChip,
   type LargePasteChip,
 } from "./largePaste.ts";
 import { getLocalStorageSafe } from "~/lib/browserStorage.ts";
 import { sanitizeBotTarget, type ComposerBotTarget } from "./composerDraftStore.ts";
+import "../i18n/groups/composerView.ts";
+import { webT, type useWebT } from "../i18n/index.ts";
 
 export const PROMPT_STASH_STORAGE_KEY = "goat2:prompt-stash:v1";
 export const MAX_STASH_ENTRIES = 100;
@@ -108,7 +111,7 @@ function nextStashId(): string {
   return `stash-${Date.now()}-${stashSeq}`;
 }
 
-export function stashEntrySnippet(entry: PromptStashEntry): string {
+export function stashEntrySnippet(entry: PromptStashEntry, t: ReturnType<typeof useWebT> = webT): string {
   const trimmed = entry.prompt.trim().replace(/\s+/g, " ");
   if (trimmed.length > 0) {
     if (trimmed.length <= SNIPPET_MAX_CHARS) return trimmed;
@@ -119,10 +122,10 @@ export function stashEntrySnippet(entry: PromptStashEntry): string {
   if (entry.largePastes.length > 0) {
     const onlyPaste = entry.largePastes[0];
     return entry.largePastes.length === 1 && onlyPaste !== undefined
-      ? onlyPaste.label
-      : `(${entry.largePastes.length} pasted text blocks)`;
+      ? formatLargePasteLabel(onlyPaste.byteLength, onlyPaste.lineCount, t)
+      : t("composerView.stashPastes", { count: entry.largePastes.length });
   }
-  return "(empty)";
+  return t("composerView.stashBlank");
 }
 
 /**

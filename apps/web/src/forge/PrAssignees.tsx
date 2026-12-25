@@ -1,3 +1,4 @@
+import "../i18n/groups/providers.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useWebT, webT } from "../i18n/index.ts";
 import { newId } from "../host/client.ts";
@@ -8,6 +9,7 @@ import type { ForgePort } from "./forgePort.ts";
 import type { AssigneeCandidate, AssigneeCandidates, PrActionScope } from "./forgePrActionsPort.ts";
 import type { PullRequestActor } from "@goat2/contracts-rs";
 import { raise } from "../lib/raise.ts";
+import { localizeForgeError } from "./localizeForgeError.ts";
 
 type Snapshot = { list: AssigneeCandidates | null; search: AssigneeCandidates | null; query: string; loading: boolean; pending: boolean; uncertain: boolean; unavailable: boolean; error: string | null };
 type Entry = { snapshot: Snapshot; listeners: Set<() => void>; read: number; searchRead: number };
@@ -36,7 +38,7 @@ function update(entry: Entry, next: Partial<Snapshot>) {
 function allowedPermissions(value: Awaited<ReturnType<NonNullable<ForgePort["getPrCapabilities"]>>>) {
   return value.capabilities.assignees === true && value.viewerPermissions.assignees === true;
 }
-function message(error: unknown): string { return error instanceof Error ? error.message : webT("pullRequestPanel.operationFailed"); }
+function message(error: unknown): string { return error instanceof Error ? localizeForgeError(error.message) : webT("pullRequestPanel.operationFailed"); }
 function CandidateActor({ person }: { person: AssigneeCandidate }) {
   const [failed, setFailed] = useState<string | null>(null);
   return <span className="flex min-w-0 flex-1 items-center gap-1.5">{person.avatarUrl && person.avatarUrl !== failed ? <img aria-hidden alt="" src={person.avatarUrl} loading="lazy" className="size-4 shrink-0 rounded-full bg-muted object-cover" onError={() => setFailed(person.avatarUrl)} /> : <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-full bg-muted text-[length:max(12px,0.75rem)] leading-none font-medium text-muted-foreground">{[...person.login][0]?.toUpperCase()}</span>}<span className="truncate">{person.name ? `${person.name} (@${person.login})` : person.login}</span></span>;

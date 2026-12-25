@@ -272,6 +272,24 @@ closed_frame!(closed_pool_primary_set, (String, String, Option<String>), {
     #[serde(default, deserialize_with = "crate::pool_brain::read_optional_machine_id")] primary: Option<String>
 }, |r: Raw| (r.req_id, r.client_request_id, r.primary));
 closed_frame!(closed_subscribe_thread_groups, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_subscribe_external_jobs, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_external_job_list, (String, crate::ExternalJobListState, Option<String>, Option<u32>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, state: crate::ExternalJobListState,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] cursor: Option<String>, #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] limit: Option<u32>
+}, |r: Raw| (r.req_id, r.state, r.cursor, r.limit));
+closed_frame!(closed_external_job_detail, (String, crate::ExternalJobId, Option<String>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, job_id: crate::ExternalJobId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] completed_cursor: Option<String>
+}, |r: Raw| (r.req_id, r.job_id, r.completed_cursor));
+closed_frame!(closed_external_job_mark_read, (String, String, crate::ExternalJobId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, job_id: crate::ExternalJobId
+}, |r: Raw| (r.req_id, r.client_request_id, r.job_id));
+closed_frame!(closed_external_job_stop_running, (String, String, crate::ExternalJobId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, job_id: crate::ExternalJobId
+}, |r: Raw| (r.req_id, r.client_request_id, r.job_id));
+closed_frame!(closed_external_job_archive, (String, String, crate::ExternalJobId, bool), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, job_id: crate::ExternalJobId, archived: bool
+}, |r: Raw| (r.req_id, r.client_request_id, r.job_id, r.archived));
 closed_frame!(closed_orchestration_change, (String, String, crate::OrchestrationRequest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     request: crate::OrchestrationRequest
@@ -320,17 +338,19 @@ closed_frame!(closed_stop_agents, (String, String, ThreadId, Option<crate::Machi
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(deserialize_with = "crate::stop_agents::targets")] targets: Vec<crate::StopAgentTarget>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.targets));
-closed_frame!(closed_set_thread_parent, (String, String, ThreadId, Option<ThreadId>, Option<crate::MachineRef>), {
+closed_frame!(closed_set_thread_parent, (String, String, ThreadId, Option<ThreadId>, Option<bool>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     thread_id: crate::ProjectText,
     #[serde(deserialize_with = "crate::serde_util::required_nullable")] parent_thread_id: Option<crate::ProjectText>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] detach: Option<bool>,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (
     r.req_id,
     r.client_request_id,
     ThreadId::from(r.thread_id.as_str()),
     r.parent_thread_id.map(|id| ThreadId::from(id.as_str())),
+    r.detach,
     r.machine,
 ));
 closed_frame!(closed_regenerate_thread_title, (String, String, ThreadId, Option<crate::MachineRef>), {
@@ -354,6 +374,12 @@ closed_frame!(closed_offload_thread, (String, String, ThreadId, Option<crate::Ma
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] target_node_id: Option<String>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] abandon: Option<bool>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.source_node_id, r.target_node_id, r.abandon));
+closed_frame!(closed_delete_finished_threads, (String, String, ThreadId, Option<crate::MachineRef>, Option<ThreadId>, Option<Vec<crate::ThreadCleanupTarget>>, Option<bool>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] cursor: Option<ThreadId>,
+    #[serde(default, deserialize_with = "crate::thread_cleanup::read_targets")] threads: Option<Vec<crate::ThreadCleanupTarget>>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] include_unsaved: Option<bool>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.cursor, r.threads, r.include_unsaved));
 closed_frame!(closed_settle_thread, (String, String, ThreadId, Option<crate::MachineRef>, Option<RunId>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]

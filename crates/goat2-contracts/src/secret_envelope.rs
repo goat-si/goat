@@ -218,6 +218,22 @@ pub struct SecretIntakeReply {
     )]
     #[ts(optional)]
     pub phone_vault_create: Option<bool>,
+    /// Saved items for the request's site that this person can pick. Only here and never on the request, because agents
+    /// can read a thread's log.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    pub vault_choices: Option<Vec<VaultChoiceSummary>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    pub vault_skip: Option<VaultSkipReason>,
 }
 
 impl std::fmt::Debug for SecretEnvelopeMeta {

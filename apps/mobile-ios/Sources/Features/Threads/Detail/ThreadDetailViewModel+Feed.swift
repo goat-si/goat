@@ -67,7 +67,7 @@ extension ThreadDetailViewModel {
             } else {
                 // Nobody to ask: append what arrived and reconcile from read_page.
                 streamingTail.appendChunk(text)
-                requestLiveRefresh(debounceMs: 100)
+                requestLiveRefresh(debounceMs: 100, urgent: false)
             }
         } else {
             streamingTail.appendChunk(text)
@@ -107,6 +107,8 @@ extension ThreadDetailViewModel {
         let activeID = streamingTail.messageID
         let tailText = streamingTail.text
         if !tailText.isEmpty {
+            // The only parse of the finished reply. It fills the document cache the settled row reads, and it stays on the
+            // main actor because that row is drawn in the next frame and would otherwise parse the text a second time.
             _ = streamingTail.finish()
         }
 
@@ -140,6 +142,8 @@ extension ThreadDetailViewModel {
         let needsUnreadClear = pinned && (scrollState.unreadWhileDetachedCount > 0 || !detachedCountedMessageIDs.isEmpty)
         guard pinned != scrollState.isPinnedToBottom || needsUnreadClear else { return }
         updateScrollPinnedToBottom(pinned)
+        // Away from the end nothing may leave the thread, also before the reader loaded an older page.
+        holdHistory()
     }
 
     public func updateScrollDragging(_ isDragging: Bool) {
@@ -155,7 +159,8 @@ extension ThreadDetailViewModel {
 
     /// Find in thread moved the feed to a match (RN suspends following the end for a find jump, `ThreadFeed.tsx:430-433`).
     /// The find bar's reveal calls this next to setting the scroll target.
-    public func markFindReveal() {
+    public func markFindReveal(_ match: ConversationFindMatch? = nil) {
+        scrollState.findMatch = match
         scrollState.findReveals += 1
     }
 
@@ -227,11 +232,6 @@ extension ThreadDetailViewModel {
                 return msg.replacing(isStreaming: false)
             }
             return msg
-        }
-        // Prime shared block cache with canonical parse once at turn completion (zero stale-block poisoning).
-        if !text.isEmpty {
-            let canonicalBlocks = MarkdownBlockParser.parse(text)
-            MarkdownBlockParser.primeCache(source: text, blocks: canonicalBlocks)
         }
         let stillStreaming = clearAllStreamingFlags
             ? false

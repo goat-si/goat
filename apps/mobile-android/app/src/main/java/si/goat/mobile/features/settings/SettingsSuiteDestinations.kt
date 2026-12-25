@@ -14,6 +14,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.threads.openWebPage
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
@@ -42,6 +43,7 @@ import si.goat.mobile.features.settings.pages.page
 import si.goat.mobile.features.settings.pages.settingsAppThemeStore
 import si.goat.mobile.features.settings.notifications.settingsLockScreenStore
 import si.goat.mobile.features.settings.pages.threads
+import si.goat.mobile.features.settings.secretproviders.SecretProvidersScreen
 
 /**
  * Registers the Settings list and its pages (RN Stack.tsx:288-516). The account menu and the rail open them
@@ -115,6 +117,9 @@ fun GoatDestinationRegistry.registerSettingsSuite(coreClient: GoatCoreClient) {
             actions = rememberSettingsActions(),
         )
     }
+    register(GoatRouteName.SettingsSecretProviders) { route ->
+        SecretProvidersScreen(SettingsSuiteRoutes.environmentIdOf(route).orEmpty(), coreClient, rememberSettingsActions())
+    }
     register(GoatRouteName.SettingsScheduledTaskNew) { route ->
         SettingsScheduledTaskNewScreen(
             environmentId = SettingsSuiteRoutes.environmentIdOf(route),
@@ -161,7 +166,8 @@ internal val REGISTERED_PAGES: Set<SettingsRoute> = SettingsRoute.entries.toSet(
 fun rememberSettingsActions(): SettingsActions {
     val navigator = LocalGoatNavigator.current
     val uriHandler = LocalUriHandler.current
-    return remember(navigator, uriHandler) { settingsActions(navigator) { uriHandler.openUri(it) } }
+    val context = LocalContext.current
+    return remember(navigator, uriHandler, context) { settingsActions(navigator) { openWebPage(context, uriHandler, it) } }
 }
 
 /** [SettingsActions] for a navigator: a target opens only when the navigator can draw its route. */
@@ -175,6 +181,7 @@ fun settingsActions(navigator: GoatNavigator, openUrl: (String) -> Unit): Settin
         else SettingsSuiteRoutes.goatRoute(target)?.let(navigator::navigate)
     },
     back = { navigator.goBack() },
+    machineRemoved = navigator::leaveRemovedMachine,
 )
 
 /** The one Settings view model of the running core client, shared by the list and every page. */

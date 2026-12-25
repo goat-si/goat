@@ -113,7 +113,26 @@ pub(crate) fn router_with_state(state: ProxyState) -> Router {
             state.tickets.clone(),
             state.input_tickets.clone(),
         );
-    Router::new()
+    let router = Router::new();
+    #[cfg(feature = "native-rust-ios")]
+    let router = router
+        .route(
+            super::ANDROID_BRIDGE_PATH,
+            get(super::android_bridge_http::get_direct_bridge),
+        )
+        .route(
+            "/api/device/android/bridge/pair",
+            post(super::android_bridge_http::post_pair)
+                .options(preflight_post)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/device/android/bridge/unpair",
+            post(super::android_bridge_http::post_unpair)
+                .options(preflight_post)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        );
+    router
         .route("/api/device/state", get(get_state).options(preflight_get))
         .route("/api/device/events", get(sse_events).options(preflight_get))
         .route("/api/device/list", post(post_list).options(preflight_post))
@@ -464,6 +483,7 @@ struct ConfigureRequestBody {
     device_onboarding_completed: Option<bool>,
     block_sensitive_apps: Option<bool>,
     phone_secure_screen_curtain: Option<bool>,
+    protected_apps: Option<goat2_contracts::PhoneProtectedApps>,
     project_agent_access: Option<std::collections::BTreeMap<String, Option<bool>>>,
     /// Agents on other machines may use this machine's physical phones (local UI only: the remote
     /// `device_settings` configure has no such field).
@@ -488,8 +508,12 @@ async fn post_configure(
             .or(body.device_onboarding_completed),
         block_sensitive_apps: body.block_sensitive_apps,
         phone_secure_screen_curtain: body.phone_secure_screen_curtain,
+        protected_apps: body.protected_apps,
         project_agent_access: body.project_agent_access,
     };
+    if let Err(err) = state.service.check_configure(&input) {
+        return device_error_response(&state.http_guard, &headers, err);
+    }
     if let Some(allowed) = body.remote_agent_physical_devices
         && let Err(err) = state
             .service

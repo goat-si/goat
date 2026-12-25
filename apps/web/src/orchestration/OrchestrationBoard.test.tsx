@@ -11,7 +11,7 @@ import { setWebLocaleForTest } from "../i18n/index.ts";
 import { withOrchestration, ORCHESTRATION_LEAD, ORCHESTRATION_MACHINES } from "../host/demoOrchestration.ts";
 import type { FakeWorld } from "../host/fakeHost.ts";
 import { boardView, forceStopRequest } from "../features/orchestration/index.ts";
-import { OrchestrationBoard } from "./OrchestrationBoard.tsx";
+import { OpenOrchestrationBoard, OrchestrationBoard } from "./OrchestrationBoard.tsx";
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(async () => true) }));
 vi.mock("../confirmDialog.ts", () => ({ confirmWithDialogFallback: mocks.confirm }));
@@ -69,6 +69,22 @@ describe("boardView", () => {
 });
 
 describe("OrchestrationBoard", () => {
+  it("reads the members the host held back, so the totals cover every member", async () => {
+    const { group, cards } = scene();
+    const { "t-orch-store": _held, ...sent } = cards;
+    const lookupProjectCards = vi.fn(async (_keys: readonly string[]) => true);
+    const client = {
+      watchThreadGroups: (cb: (feed: { supported: boolean; live: boolean; groups: ThreadGroup[]; refusal: null }) => void) => { cb({ supported: true, live: true, groups: [group], refusal: null }); return () => {}; },
+      subscribe: () => () => {}, getSnapshot: (() => { const snapshot = { state: { cards: sent } }; return () => snapshot; })(),
+      changeOrchestration: vi.fn(async () => ({ ok: true })), command: vi.fn(async () => ({ ok: true })),
+      projectPages: { partial: true }, lookupProjectCards,
+    };
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(createElement(OpenOrchestrationBoard, { groupId: group.groupId, client, onOpenThread: () => {}, onError: () => {} })));
+    expect(lookupProjectCards.mock.calls).toEqual([[["t-orch-store"]]]);
+    act(() => root.unmount());
+  });
+
   it("shows each member's state and stops a member the way its machine allows", async () => {
     const { group, cards } = scene();
     const client = {

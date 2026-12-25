@@ -1,0 +1,93 @@
+{
+  "$defs": {
+    "MachineRef": {
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "What a person does with a pending secret request whose item is on another machine.",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "description": "Ask the linked machines which of them have an item for the site of the request.",
+      "properties": {
+        "type": {
+          "const": "locate",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Close the request and tell the agent to run this step on the machine that has the item.",
+      "properties": {
+        "itemId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "run_there",
+          "type": "string"
+        },
+        "vaultHost": {
+          "$ref": "#/$defs/MachineRef"
+        }
+      },
+      "required": [
+        "type",
+        "vaultHost",
+        "itemId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Send the item once, sealed for this request. Only a person connected to the machine that has the item can\napprove it.",
+      "properties": {
+        "canonicalOrigin": {
+          "description": "The site the person saw on the card.",
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "transfer_once",
+          "type": "string"
+        },
+        "vaultHost": {
+          "$ref": "#/$defs/MachineRef"
+        }
+      },
+      "required": [
+        "type",
+        "vaultHost",
+        "itemId",
+        "canonicalOrigin"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "RemoteVaultAction"
+}

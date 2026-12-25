@@ -40,14 +40,14 @@ public struct PullRequestLabelsView: View {
 
     private var readOnlyReason: String? {
         guard let detail, !isAllowed else { return nil }
-        if !detail.isConnected { return "Reconnect to change labels." }
+        if !detail.isConnected { return GoatL10n.sourceText("Reconnect to change labels.") }
         if !detail.capabilities.canWrite || !detail.entry.canWrite {
-            return "This device isn't allowed to change source control on this environment."
+            return GoatL10n.sourceText("This device isn't allowed to change source control on this environment.")
         }
         if !detail.capabilities.labels {
-            return "This provider doesn't support changing labels."
+            return GoatL10n.sourceText("This provider doesn't support changing labels.")
         }
-        return "Changing labels needs triage access on this repository."
+        return GoatL10n.sourceText("Changing labels needs triage access on this repository.")
     }
 
     /// Host order preserved so toggling never jumps a row out from under the user's tap.
@@ -106,7 +106,7 @@ public struct PullRequestLabelsView: View {
             GoatLoadingSkeletonView(label: "Loading labels…", rowCount: 4)
         } else if let loadError, candidates.isEmpty {
             GoatErrorStateView(
-                title: "Couldn't load labels",
+                title: GoatL10n.sourceText("Couldn't load labels"),
                 message: loadError,
                 onRetry: { Task { await load() } }
             )
@@ -217,7 +217,7 @@ public struct PullRequestLabelsView: View {
             candidates = loadedLabels.labels
             isTruncated = loadedLabels.truncated
         } catch {
-            loadError = Self.formatError(error, fallback: "Couldn't load labels for this pull request.")
+            loadError = Self.formatError(error, fallback: GoatL10n.sourceText("Couldn't load labels for this pull request."))
         }
     }
 
@@ -240,7 +240,7 @@ public struct PullRequestLabelsView: View {
             )
             coordinator.bumpRefresh(for: target)
         } catch {
-            actionError = Self.formatError(error, fallback: "Couldn't update this label. Try again.")
+            actionError = Self.formatError(error, fallback: GoatL10n.sourceText("Couldn't update this label. Try again."))
         }
         pendingToggle = nil
     }
@@ -287,9 +287,7 @@ public struct PullRequestLabelsView: View {
     }
 
     private static func formatError(_ error: any Error, fallback: String) -> String {
-        let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? fallback : raw
+        PullRequestErrorText.message(error, fallback: fallback)
     }
 }
 

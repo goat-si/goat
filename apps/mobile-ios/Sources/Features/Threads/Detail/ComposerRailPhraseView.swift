@@ -1,91 +1,74 @@
 import SwiftUI
 
-/// Ordered slots rendered inside `ComposerRailPhraseView` so view order is verified directly by tests.
-enum ComposerRailSlot: Equatable, Sendable {
-    case speedBolts(Int)
-    case provider
-    case modelLabel(String)
-    case infinitySymbol
-    case effortLabel(String)
-    case chevron
+/// What the model button shows, from left to right.
+enum ComposerRailPart: Hashable, Sendable {
+    case provider, model(String), speed(Int), infinity, effort(String), chevron
 }
 
-/// The closed composer rail phrase: provider icon, name, speed bolts, and the effort word or infinity symbol.
-/// RN ComposerModelControl.tsx:48-89, 146-185.
+/// The button that opens the model picker, in every composer: the provider's mark with the account's colour, and a chevron. A composer
+/// with several lines has the room to write the model and its effort between them. The provider and the account are never written,
+/// because the mark and its dot stand for them. VoiceOver reads all of it (`ComposerRailPhrase.accessibilityLabel`).
 struct ComposerRailPhraseView: View {
     @Environment(\.goatPalette) private var palette
-    let phrase: ComposerRailPhrase
-    var iconOnly: Bool = false
+    let phrase: ComposerRailPhrase?
+    /// The composer has several lines.
+    let isExpanded: Bool
 
-    nonisolated static func slots(for phrase: ComposerRailPhrase, iconOnly: Bool) -> [ComposerRailSlot] {
-        var result: [ComposerRailSlot] = []
-        if phrase.providerLabel != nil || iconOnly {
-            result.append(.provider)
+    nonisolated static func parts(of phrase: ComposerRailPhrase?, isExpanded: Bool) -> [ComposerRailPart] {
+        guard isExpanded, let phrase else { return [.provider, .chevron] }
+        let model = phrase.modelLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else { return [.provider, .chevron] }
+        var parts: [ComposerRailPart] = [.provider, .model(model)]
+        if phrase.boltCount > 0 { parts.append(.speed(phrase.boltCount)) }
+        if phrase.isPersistent {
+            parts.append(.infinity)
+        } else if let effort = phrase.effortLabel {
+            parts.append(.effort(effort))
         }
-        if !iconOnly {
-            result.append(.modelLabel(phrase.modelLabel))
-            if phrase.boltCount > 0 {
-                result.append(.speedBolts(phrase.boltCount))
-            }
-            if phrase.isPersistent {
-                result.append(.infinitySymbol)
-            } else if let effort = phrase.effortLabel {
-                result.append(.effortLabel(effort))
-            }
-        }
-        result.append(.chevron)
-        return result
+        return parts + [.chevron]
     }
 
     var body: some View {
-        let rendered = Self.slots(for: phrase, iconOnly: iconOnly)
-        HStack(spacing: iconOnly ? 4 : 5) {
-            ForEach(Array(rendered.enumerated()), id: \.offset) { _, slot in
-                slotView(slot)
-            }
+        HStack(spacing: isExpanded ? 5 : 4) {
+            ForEach(Self.parts(of: phrase, isExpanded: isExpanded), id: \.self, content: view)
         }
-        .padding(.horizontal, iconOnly ? 6 : 8)
-        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        .padding(.horizontal, 6)
+        // Larger, the effort would take the room of the model in a row that cannot grow.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
         .contentShape(Rectangle())
     }
 
     @ViewBuilder
-    private func slotView(_ slot: ComposerRailSlot) -> some View {
-        switch slot {
-        case .speedBolts(let count):
-            ComposerSpeedGlyph(
-                level: count >= 2 ? .ultrafast : .fast,
-                size: 11,
-                tint: palette.iconMuted.color
-            )
+    private func view(_ part: ComposerRailPart) -> some View {
+        switch part {
         case .provider:
-            GoatProviderGlyph(
-                provider: phrase.providerLabel,
-                size: iconOnly ? 16 : 14,
-                renderingMode: .monochrome,
-                decorative: true
-            )
-            .foregroundStyle(palette.icon.color)
-        case .modelLabel(let text):
-            Text(text)
+            ComposerProviderMark(account: phrase?.account, size: 16, surface: palette.card.color)
+        case .model(let name):
+            Text(name)
                 .font(GoatTokens.Typography.badge)
                 .foregroundStyle(palette.foreground.color)
                 .lineLimit(1)
                 .truncationMode(.middle)
-        case .infinitySymbol:
+        case .speed(let bolts):
+            ComposerSpeedGlyph(level: bolts >= 2 ? .ultrafast : .fast, size: 11, tint: palette.iconMuted.color)
+        case .infinity:
             Image(systemName: "infinity")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(palette.iconMuted.color)
                 .accessibilityHidden(true)
-        case .effortLabel(let effort):
-            Text(effort)
-                .font(.system(size: 12, weight: .medium))
+        case .effort(let word):
+            // A long model name gives way first.
+            Text(ComposerPickerL10n.hostLabel(word))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)
+                .layoutPriority(1)
         case .chevron:
             Image(systemName: "chevron.down")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(palette.iconMuted.color)
+                .accessibilityHidden(true)
         }
     }
 }

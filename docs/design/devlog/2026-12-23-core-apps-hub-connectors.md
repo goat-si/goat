@@ -87,7 +87,7 @@ The app passes what only it knows as `localStates` (`connecting`, `cancelled`, `
 | `review_consent` | State `needs_reconsent` and a surface hash | `update` |
 | `remove` | Catalog app that the phone may install | uninstall |
 | `manage_on_computer` | No phone route fixes it | nothing, it explains |
-| `open_channel`, `open_source_control` | Slack, Discord, Telegram, GitHub | nothing, it navigates |
+| `open_channel` | Slack, Discord, Telegram | nothing, it navigates |
 
 A failed or declined install can be installed again, because the host replaces the record. When the computer is offline
 every list of actions is empty.
@@ -95,7 +95,8 @@ every list of actions is empty.
 ### Counts, lists and search
 
 - `phoneCanInstallCatalog` comes from the snapshot. Anything other than `true` counts as false.
-- `connectedCount` is connected and healthy connectors plus channels the host reports as connected, GitHub included.
+- `connectedCount` is connected and healthy connectors plus channels the host reports as connected.
+  GitHub is no app since 2026-12-24 ([entry](2026-12-24-github-is-not-a-connector.md)).
 - `needsReauthCount` counts each app once, from host facts. A new install that waits for its first sign-in counts. A working
   app with one signed-out account counts and stays `connected`.
 - Topic comes from the host. Older hosts send none, so known catalog IDs have a default and everything else is `other`.
@@ -111,8 +112,8 @@ baseline. All are optional and absent on older hosts.
 
 | Snapshot field | Rule in the core |
 |---|---|
-| `googleAiTransfer` | Consent rule for the computer. Missing, unknown or `none` becomes `personal_plan_confirm`. `commercial_or_api_confirm` and `local_only` count only with `providerId` and `planTier`. `free_gemini_blocked` always stands |
-| `googleAiTransferPerBot` | Used when the query names a `botId`. A bot without an entry follows the computer. An entry that cannot be read becomes `personal_plan_confirm`, or `free_gemini_blocked` when the computer is blocked |
+| `googleAiTransfer` | Consent rule for the computer. Missing, unknown or `none` becomes `personal_plan_confirm`. `commercial_or_api_confirm` and `local_only` count only with `providerId` and `planTier`. `free_gemini_blocked` always stands, and so does any other policy that ends in `_blocked` |
+| `googleAiTransferPerBot` | Used when the query names a `botId`. A bot without an entry follows the computer. An entry that cannot be read becomes `personal_plan_confirm`, or `free_gemini_blocked` when the computer is blocked. All of them are returned, with `googleAiTransferUnlistedBot` for every other bot |
 | `googleAiTransferPerProvider` | Returned by key under the same rules. `googleAiTransferUnlistedProvider` is the rule for every other provider |
 | `canAttestPaidGeminiKey`, `paidGeminiKeyAttested` | The first is true only while the policy is `free_gemini_blocked`. Neither changes the policy |
 | `catalog[].managedOauthClient` | GOAT's own client signs the app in, so no setup is needed |
@@ -122,6 +123,8 @@ baseline. All are optional and absent on older hosts.
 
 `requiresGoogleAiTransferConsent` is true for the six Google Workspace apps in every state, and for a custom server that points
 at one of their hosts. `googleAiTransferPolicy` says which consent it is, and is `none` for every other app.
+
+Later changes to these rules are in [2026-12-23-core-b28-connectors-tabs-pen-fixes.md](./2026-12-23-core-b28-connectors-tabs-pen-fixes.md).
 
 ## Decisions
 

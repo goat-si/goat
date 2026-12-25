@@ -19,13 +19,14 @@ use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use serde_json::{Value, json};
 
 use crate::capabilities::{SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_XAI_API_KEY};
+use crate::context::MediaExecutionContext;
 use crate::download::{DownloadPolicy, download_media_url, is_globally_routable_ip};
 use crate::error::MediaGenError;
 use crate::imaging;
 use crate::inputs::{InputRoots, read_image_input};
 use crate::providers::ProviderEndpoints;
 use crate::save_path::{SavePathPolicy, validate_output_path};
-use crate::service::{MediaExecutionContext, MediaGenService};
+use crate::service::MediaGenService;
 use crate::validate::{validate_edit_image, validate_generate_image, validate_generate_video};
 
 fn make_rgba_png(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
@@ -95,6 +96,7 @@ fn setup_host_dirs() -> (
                 engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -154,6 +156,7 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 2. local_cli is rejected in BYOK direct path.
     let cli_err = validate_generate_image(
         &MediaGenerateImageArgs {
+            quality: None,
             prompt: "a clean monochrome icon".into(),
             provider: Some(MediaProviderChoice::LocalCli),
             model: None,
@@ -174,6 +177,7 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 3. xAI image rejects transparent_background and mask_path.
     let xai_trans = validate_generate_image(
         &MediaGenerateImageArgs {
+            quality: None,
             prompt: "a geometric mark".into(),
             provider: Some(MediaProviderChoice::Xai),
             model: Some("grok-imagine-image-2.0".into()),
@@ -193,6 +197,7 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
 
     let xai_mask = validate_edit_image(
         &MediaEditImageArgs {
+            quality: None,
             prompt: "replace sky".into(),
             provider: Some(MediaProviderChoice::Xai),
             model: Some("grok-imagine-image-2.0".into()),
@@ -214,6 +219,7 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 4. transparent_background + jpeg conflict.
     let jpeg_conflict = validate_generate_image(
         &MediaGenerateImageArgs {
+            quality: None,
             prompt: "transparent emblem".into(),
             provider: Some(MediaProviderChoice::Google),
             model: Some("gemini-nano-banana-3".into()),
@@ -315,6 +321,7 @@ fn offline_validation_rejects_sunset_and_unsupported_capabilities_at_0ms() {
     // 8. outputFormat="svg" is rejected upfront before any paid API call.
     let svg_err = validate_generate_image(
         &MediaGenerateImageArgs {
+            quality: None,
             prompt: "vector compass".into(),
             provider: Some(MediaProviderChoice::Google),
             model: Some("gemini-nano-banana-3".into()),
@@ -651,10 +658,12 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        may_receive: None,
     };
 
     // 1. OpenAI transparent PNG + save to workspace + idempotency replay.
     let img_args = MediaGenerateImageArgs {
+        quality: None,
         prompt: "minimal geometric app icon".into(),
         provider: Some(MediaProviderChoice::OpenAi),
         model: Some("gpt-image-2.6-sunburst".into()),
@@ -702,6 +711,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         .generate_image(
             &ctx,
             &MediaGenerateImageArgs {
+                quality: None,
                 prompt: "studio lighting ceramic vase".into(),
                 provider: Some(MediaProviderChoice::Google),
                 model: Some("gemini-nano-banana-3".into()),
@@ -724,6 +734,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         .edit_image(
             &ctx,
             &MediaEditImageArgs {
+                quality: None,
                 prompt: "change background to matte slate".into(),
                 provider: Some(MediaProviderChoice::Xai),
                 model: Some("grok-imagine-image-2.0".into()),
@@ -835,6 +846,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: true,
+        may_receive: None,
     };
     let mut studio_args = img_args.clone();
     studio_args.output_path = None;
@@ -863,6 +875,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         .is_ok()
     );
     let edit_args = MediaEditImageArgs {
+        quality: None,
         prompt: "edit reference".into(),
         provider: serde_json::from_value(json!(nb3.provider)).unwrap(),
         model: Some(nb3.model.clone()),
@@ -1200,8 +1213,10 @@ async fn dropped_jobs_release_their_image_slots() {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        may_receive: None,
     };
     let args = MediaGenerateImageArgs {
+        quality: None,
         prompt: "slot test".into(),
         provider: Some(MediaProviderChoice::OpenAi),
         model: Some("gpt-image-2.6-sunburst".into()),
@@ -1350,9 +1365,11 @@ async fn byok_circuit_breaker_trips_fails_fast_deprioritizes_auto_and_resets_on_
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        may_receive: None,
     };
 
     let google_args = MediaGenerateImageArgs {
+        quality: None,
         prompt: "minimal geometric mark".into(),
         provider: Some(MediaProviderChoice::Google),
         model: None,
@@ -1475,6 +1492,7 @@ async fn byok_circuit_breaker_trips_fails_fast_deprioritizes_auto_and_resets_on_
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        may_receive: None,
     };
     let oa_args = MediaGenerateImageArgs {
         provider: Some(MediaProviderChoice::OpenAi),
@@ -1559,8 +1577,10 @@ async fn byok_circuit_breaker_does_not_trip_on_http_400_client_errors() {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        may_receive: None,
     };
     let args = MediaGenerateImageArgs {
+        quality: None,
         prompt: "bad client params".into(),
         provider: Some(MediaProviderChoice::OpenAi),
         model: Some("gpt-image-2.6-sunburst".into()),
@@ -1588,5 +1608,66 @@ async fn byok_circuit_breaker_does_not_trip_on_http_400_client_errors() {
         "client HTTP 400 errors must never increment BYOK failure_count"
     );
 
+    server.abort();
+}
+
+/// The prompt an agent wrote in a chat holding Google Workspace data stays here when the media
+/// vendor may not receive it. A refused route is asked by its own reserved id.
+#[tokio::test]
+async fn a_refused_receiver_gets_no_prompt() {
+    let (_tmp, data_dir, ws_dir, thread_id, assets) = setup_host_dirs();
+    seed_vault_secret(&data_dir, SECRET_OPENAI_API_KEY, "sk-test-receiver");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    let app = Router::new().route(
+        "/v1/images/generations",
+        post(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async { StatusCode::SERVICE_UNAVAILABLE }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let endpoints = ProviderEndpoints {
+        openai_base: base_url,
+        download_policy: DownloadPolicy::for_loopback_test(),
+        ..Default::default()
+    };
+    let svc = MediaGenService::with_endpoints(assets, data_dir, endpoints, false);
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    for allowed in [false, true] {
+        let seen = asked.clone();
+        let ctx = MediaExecutionContext {
+            thread_id: Some(thread_id.clone()),
+            workspace_root: Some(ws_dir.clone()),
+            runtime_mode: RuntimeMode::FullAccess,
+            is_plan_mode: false,
+            is_phone_caller: false,
+            may_receive: Some(crate::MediaReceiverCheck(Arc::new(move |receiver| {
+                seen.lock().unwrap().push(receiver.to_owned());
+                allowed
+            }))),
+        };
+        let args = MediaGenerateImageArgs {
+            prompt: "words of a mail".into(),
+            provider: Some(MediaProviderChoice::OpenAi),
+            model: Some("gpt-image-2.6-sunburst".into()),
+            reference_images: vec![],
+            aspect_ratio: None,
+            resolution: None,
+            quality: None,
+            transparent_background: None,
+            output_format: None,
+            output_path: None,
+            client_request_id: None,
+        };
+        let err = svc.generate_image(&ctx, &args).await.unwrap_err();
+        assert_eq!(matches!(err, MediaGenError::WorkspaceData), !allowed);
+        assert_eq!(hits.load(Ordering::SeqCst) > 0, allowed);
+    }
+    assert_eq!(asked.lock().unwrap()[0], "media-gen:openai");
     server.abort();
 }

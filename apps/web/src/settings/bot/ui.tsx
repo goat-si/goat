@@ -8,6 +8,7 @@ import type { CommandBody, CommandResult } from "../../host/wire.ts";
 import { FAINT, FONT, INK, MUTED, text } from "../../providers/ui.tsx";
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { webT } from "../../i18n/index.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export const BORDER = "var(--border-subtle, var(--goat2-border, #ECECEE))";
 export const SURFACE = "var(--surface-well, var(--goat2-canvas, #FFFFFF))";
@@ -19,7 +20,7 @@ export function BotCard({ title, description, busy = false, children, footer, da
 }) {
   return (
     <section id={id} aria-label={title} aria-busy={busy ? "true" : undefined} data-bot-card={data ?? ""}
-      style={{ backgroundColor: SURFACE, border: "1px solid " + BORDER, borderRadius: 12, boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 14, padding: "16px 20px" }}>
+      style={{ ...CARD_SURFACE, boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 14, padding: "16px 20px" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         <h2 style={{ margin: 0, ...text(14, INK, 600) }}>{title}</h2>
         {description ? <div style={text(12, MUTED)}>{description}</div> : null}
@@ -49,7 +50,7 @@ export function FieldLabel({ htmlFor, children }: { htmlFor: string; children: R
 export const fieldStyle = (readOnly: boolean, multiline = false): CSSProperties => ({
   backgroundColor: readOnly ? SUBTLE : SURFACE,
   border: "1px solid var(--goat2-border-strong, #DFDFDF)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   boxSizing: "border-box",
   color: INK,
   fontFamily: FONT,

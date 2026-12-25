@@ -95,6 +95,7 @@ impl Turn {
             busy: AtomicBool::new(true),
             live: broadcast::channel(64).0,
             ceiling: Mutex::default(),
+            muted: AtomicBool::new(false),
         });
         let sink: Arc<dyn UnifiedChannelInboundSink> = run.clone();
         mgr.start(sink.clone());
@@ -389,4 +390,60 @@ async fn a_restart_cleans_up_in_both_modes() {
         assert_eq!(turn.seen().await, "delete reply");
         turn.mgr.shutdown().await;
     }
+}
+
+/// The bot answers a message the Hub did not confirm: the person reads the answer, and no failure notice.
+#[tokio::test]
+async fn an_unconfirmed_command_is_answered_in_both_modes() {
+    for one_click in [false, true] {
+        let mut turn = Turn::new(one_click).await;
+        turn.run.inner.unconfirmed.store(true, Ordering::SeqCst);
+        if one_click {
+            let done = new_command(&turn, "i-1").await;
+            assert_eq!(done, Err("Hub writes still active".to_owned()));
+        } else {
+            turn.interact(OWNER, "i-1", "/goat fix the build").await;
+        }
+        let thread = turn.thread().await;
+        assert_eq!(turn.seen().await, "reply: Working… [Stop]");
+        if one_click {
+            // A redelivery the Hub turns away says nothing about the message that is being worked on.
+            turn.run.inner.refuses.store(true, Ordering::SeqCst);
+            assert!(new_command(&turn, "i-1").await.is_err());
+            turn.run.inner.refuses.store(false, Ordering::SeqCst);
+        }
+        turn.answer(&thread, "Fixed");
+        assert_eq!(turn.seen().await, "reply: Fixed");
+        let store = turn.mgr.discord().store();
+        assert!(
+            store
+                .get_conversation_by_thread(thread.as_str())
+                .unwrap()
+                .is_some()
+        );
+        if one_click {
+            // The bridge sends it again: the same thread, which knows the message.
+            // It does not take the conversation back from a newer one.
+            turn.run.inner.unconfirmed.store(false, Ordering::SeqCst);
+            new_command(&turn, "i-2").await.unwrap();
+            let newer = turn.thread().await;
+            assert_ne!(newer, thread);
+            new_command(&turn, "i-1").await.unwrap();
+            assert_eq!(turn.thread().await, thread);
+            assert_eq!(turn.run.inner.accepted.lock().unwrap().len(), 2);
+            let store = turn.mgr.discord().store();
+            let newest = store.get_conversation_by_thread(newer.as_str());
+            assert!(newest.unwrap().is_some());
+        }
+        assert_eq!(turn.disconnect().await, Vec::<String>::new());
+        turn.mgr.shutdown().await;
+    }
+}
+
+async fn new_command(turn: &Turn, id: &str) -> Result<(), String> {
+    let frame = json!({"connectionId": "dc", "externalScopeId": format!("user:{OWNER}"),
+        "isDirectMessage": true, "channelId": "D1", "senderId": OWNER, "text": "/new fix the build",
+        "interactionId": id, "interactionToken": TOKEN, "applicationId": APP});
+    let supervisor = turn.mgr.supervisor();
+    supervisor.test_discord_frame(&turn.sink, frame).await
 }

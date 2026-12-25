@@ -7,6 +7,7 @@ import { useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
 import { usePersistentComposerStop } from "../usePersistentComposerStop.ts";
 import type { ThreadCard } from "../../host/wire.ts";
 import type { ThreadColumnRun } from "./threadColumnHelpers.ts";
+import { webT } from "../../i18n/index.ts";
 
 /** The composer's Stop (persistent while the host stops the run), a held Codex turn's stop, Stop background work and goal control. */
 export function useThreadRunControls({ card, viewId, activeRunId, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands }: {
@@ -31,7 +32,7 @@ export function useThreadRunControls({ card, viewId, activeRunId, running, fence
     activeRunId,
     running,
     fenced,
-    onStop: () => (card ? run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }) : Promise.resolve({ ok: false })),
+    onStop: () => (card ? run({ type: "stop_thread", threadId: card.id, ...(activeRunId ? { expectedRunId: activeRunId } : {}), ...(card.machine ? { machine: card.machine } : {}) }) : Promise.resolve({ ok: false })),
   });
   const heldNativeTurnId =
     card && (!card.machine || remoteMoreCommands) && card.startHold?.reason === "unowned_turn"
@@ -43,8 +44,8 @@ export function useThreadRunControls({ card, viewId, activeRunId, running, fence
     try {
       const r = await run({ type: "stop_held_turn", threadId: card.id, nativeTurnId, ...(card.machine ? { machine: card.machine } : {}) });
       if (mounted.current) {
-        if (!r.ok) setError(r.error?.message || "Could not stop the Codex turn.");
-        else if (r.value?.stopHeldTurnOutcome === "none") setError("That Codex turn no longer holds this thread.");
+        if (!r.ok) setError(r.error?.message || webT("botChat.stopTurnFailed"));
+        else if (r.value?.stopHeldTurnOutcome === "none") setError(webT("botChat.turnLostThread"));
       }
     } catch (error) {
       if (mounted.current) setStoppingHeldTurn(false);
@@ -115,7 +116,7 @@ export function useThreadRunControls({ card, viewId, activeRunId, running, fence
         : stopState.isStopping || hostRunStop?.state === "stopping",
     requestStop:
       hostRunStop?.state === "unresponsive" && card
-        ? () => void run({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) })
+        ? () => void run({ type: "stop_thread", threadId: card.id, expectedRunId: hostRunStop.runId, ...(card.machine ? { machine: card.machine } : {}) })
         : stopState.requestStop,
   };
   return { heldNativeTurnId, stoppingHeldTurn, handleStopHeldTurn, stoppingBackgroundWork, handleStopBackgroundWork, goalControlPending, handleGoalControl, activeRunStop, effectiveStopButton };

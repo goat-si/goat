@@ -119,6 +119,15 @@ public enum ThreadFeedRow: Identifiable, Sendable, Equatable {
         }
     }
 
+    /// The group of tool calls this row stands for.
+    var workGroupID: String? {
+        switch self {
+        case .workToggle(let model): model.groupID
+        case .workLog(let model): model.isGroupDetail ? nil : model.rows.first?.standInGroupID
+        default: nil
+        }
+    }
+
     /// The turn's live tail. The "Thinking" row shows only without one.
     var isLiveActivity: Bool {
         switch self {
@@ -148,6 +157,8 @@ public struct ThreadFeedDisclosure: Sendable, Equatable {
     /// Off in the Zen tool-call mode, where RN folds nothing (`lib/threadActivity.ts:1227-1229`, `threadLiveFold.ts:27`). The
     /// marker for omitted history keeps its fold, because opening it is the only way to load that history.
     var foldsRuns = true
+    /// The groups shown so far. A group is named after its first call, and keeps that name when an older page adds calls before it.
+    var knownWorkGroupIDs: Set<String> = []
     public var expandedRunIDs: Set<String> = []
     public var expandedWorkGroupIDs: Set<String> = []
     public var expandedWorkRowIDs: Set<String> = []
@@ -381,13 +392,17 @@ public enum ThreadFeedPresenter {
         }
         guard !visible.isEmpty else { return }
         var run: [ThreadFeedActivity] = []
-        var parts: [String: Int] = [:]
+        var named: Set<String> = []
         func flush(trailing: Bool) {
             guard let first = run.first else { return }
-            var groupID = "work-group:\(anchorByActivity[first.id] ?? first.id)"
-            // A notice inside a group splits it. Each part is a group with a row of its own.
-            parts[groupID, default: 0] += 1
-            if let part = parts[groupID], part > 1 { groupID += "#\(part)" }
+            let known = run.lazy.map { "work-group:\($0.id)" }.filter(disclosure.knownWorkGroupIDs.contains)
+            var groupID = known.first(where: disclosure.expandedWorkGroupIDs.contains) ?? known.first
+                ?? "work-group:\(anchorByActivity[first.id] ?? first.id)"
+            // A notice inside a group splits it. Each part is a group with a row of its own, named after its own first call.
+            if !named.insert(groupID).inserted {
+                groupID = "work-group:\(first.id)"
+                named.insert(groupID)
+            }
             appendToolGroupRows(
                 &result,
                 sourceGroup: group,
@@ -452,7 +467,7 @@ public enum ThreadFeedPresenter {
         let summary: String
         if live {
             if (expanded || !thought.isEmpty || liveThinking), latest.kind == .reasoning {
-                summary = latest.lifecycle == .inProgress ? "Thinking" : "Thought"
+                summary = ThreadWorkLogL10n.thought(inProgress: latest.lifecycle == .inProgress)
             } else {
                 summary = liveSummary(latest, presentTense: live)
             }
@@ -533,7 +548,7 @@ public enum ThreadFeedPresenter {
         let inProgress = presentTense || activity.lifecycle == .inProgress
         if activity.kind == .reasoning {
             let detail = activity.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return ThreadWorkLogText.compact(detail.isEmpty ? (inProgress ? "Thinking" : "Thought") : detail)
+            return ThreadWorkLogText.compact(detail.isEmpty ? ThreadWorkLogL10n.thought(inProgress: inProgress) : detail)
         }
         if activity.lifecycle == .inProgress, let liveLabel = activity.liveLabel { return liveLabel }
         return activity.displayLabel
@@ -542,9 +557,9 @@ public enum ThreadFeedPresenter {
     /// RN `singleToolCallLabel` (`lib/threadActivity.ts:609-620`).
     static func singleCallLabel(_ activity: ThreadFeedActivity, expanded: Bool) -> String {
         if activity.kind == .reasoning {
-            if expanded { return "Thought" }
+            if expanded { return ThreadWorkLogL10n.thought() }
             let compact = ThreadWorkLogText.compact(activity.detail ?? "")
-            return compact.isEmpty ? "Thought" : compact
+            return compact.isEmpty ? ThreadWorkLogL10n.thought() : compact
         }
         return activity.displayLabel
     }

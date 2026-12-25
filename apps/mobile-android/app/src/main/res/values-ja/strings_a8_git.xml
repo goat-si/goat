@@ -31,7 +31,7 @@
     <string name="a8_git_branch_default">デフォルトブランチ</string>
     <string name="a8_git_branch_local">ローカルブランチ</string>
     <string name="a8_git_load_more">さらに読み込む</string>
-    <string name="a8_git_detached_head">Detached HEAD</string>
+    <string name="a8_git_detached_head">分離 HEAD</string>
     <string name="a8_git_cannot_change_source_control">この接続ではソース管理を変更できません。</string>
     <string name="a8_git_review_changes">変更をレビュー</string>
     <string name="a8_git_worktree">ワークツリー</string>

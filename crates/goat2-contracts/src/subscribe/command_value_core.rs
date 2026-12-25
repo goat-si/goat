@@ -21,6 +21,39 @@ macro_rules! command_value_core {
                 deserialize_with = "crate::serde_util::present_nonnull"
             )]
             #[ts(optional)]
+            #[schemars(with = "crate::ArtifactQueryValue")]
+            pub artifact_query: Option<Box<crate::ArtifactQueryValue>>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ArtifactFacetsValue")]
+            pub artifact_facets: Option<Box<crate::ArtifactFacetsValue>>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ArtifactPreviewsValue")]
+            pub artifact_previews: Option<Box<crate::ArtifactPreviewsValue>>,
+            /// `artifact_share`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ArtifactSharesValue")]
+            pub artifact_shares: Option<Box<crate::ArtifactSharesValue>>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
             #[schemars(with = "crate::ArtifactDetailValue")]
             pub artifact_detail: Option<Box<crate::ArtifactDetailValue>>,
             #[serde(

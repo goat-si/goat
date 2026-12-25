@@ -60,6 +60,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import si.goat.mobile.features.bots.LocalMarkdownClient
 import androidx.compose.runtime.CompositionLocalProvider
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN features/workspace/InboxTabScreen.tsx:329-392, 812-1330. */
 @Composable
@@ -121,7 +122,7 @@ private fun InboxContent(
     val queue = remember(rawQueue, workspace.hosts, awaitsFirst) {
         val liveItems = inboxLiveQueueItems(rawQueue.items, workspace.hosts)
         rawQueue.copy(
-            items = InboxFleetFanInDedup.deduplicateQueueItems(liveItems),
+            items = liveItems,
             isLoading = rawQueue.isLoading || (awaitsFirst && liveItems.isEmpty()),
             checkingItem = rawQueue.checkingItem?.let { item -> inboxLiveQueueItems(listOf(item), workspace.hosts).firstOrNull() },
         )
@@ -272,7 +273,7 @@ private fun InboxContent(
                         val open = expanded == item.id
                         val kindLabel = if (item.kind == InboxQueueKind.HANDOFF && item.desktopHandoff)
                             stringResource(R.string.inbox_queue_desktop_handoff) else inboxKindLabel(item.kind, false)
-                        GoatInboxRow(item.title, "$kindLabel · ${item.threadTitle}", kindLabel, open) {
+                        GoatInboxRow(inboxItemTitle(item), "$kindLabel · ${item.threadTitle}", kindLabel, open) {
                             expanded = state.toggleRow(item.id).expandedId
                             if (expanded != null) actions.updatePresentation { current ->
                                 val unresolved = queue.checkingItem?.id?.takeIf { it != item.id }
@@ -280,7 +281,7 @@ private fun InboxContent(
                             }
                         }
                         if (!open) actionState.errors[item.id]?.let { error ->
-                            GoatInboxError(error, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+                            GoatInboxError(appCopy().phrase(error), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
                         }
                         if (open) GoatInboxExpanded {
                             InboxRoutingLines(item)

@@ -1,6 +1,7 @@
 package si.goat.mobile.features.settings
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
@@ -29,12 +30,14 @@ import si.goat.mobile.features.settings.bot.PreferencesPendingChannelOAuthStore
 import si.goat.mobile.features.settings.bot.SettingsApprovalScope
 import si.goat.mobile.features.settings.bot.SettingsBotAlerts
 import si.goat.mobile.features.settings.bot.SettingsConnectorGrant
+import si.goat.mobile.features.settings.bot.connectapps.GOOGLE_DISCONNECT_PURGE_CONFIRMATION_UI_IMPLEMENTED
 import si.goat.mobile.features.settings.machines.EnvironmentDetailData
 import si.goat.mobile.features.settings.machines.EnvironmentUpdateReport
 import si.goat.mobile.features.settings.machines.HostLanConnectionsStore
 import si.goat.mobile.features.settings.machines.PhonePermissionStore
 import si.goat.mobile.features.settings.machines.WorktreeCleanupPatch
 import si.goat.mobile.features.settings.memory.SettingsMemoryCache
+import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
 import si.goat.mobile.features.settings.memory.SettingsMemoryStatusStore
 import si.goat.mobile.features.settings.memory.SettingsMemoryWriter
 import si.goat.mobile.features.settings.memory.MemoryRemovedBackup
@@ -118,6 +121,10 @@ internal class LiveSettingsSuiteService(
     internal data class CachedServerMeta(val serverVersion: String? = null, val platform: String? = null, val availableVersion: String? = null)
     /** [environmentId] is set when the call belongs to one computer, whichever one Settings shows. */
     internal data class PlannedHostRpc(val method: String, val params: JSONObject, val environmentId: String? = null, val onSuccess: ((String) -> Unit)? = null)
+
+    /** Only tests change it, to reach the open Google gate. */
+    @VisibleForTesting
+    internal var googleDisconnectPurgeConfirmationUIImplemented = GOOGLE_DISCONNECT_PURGE_CONFIRMATION_UI_IMPLEMENTED
 
     internal val localPrefsStore = SettingsLocalPrefsStore(contextProvider)
     internal val appCaches by lazy { newAppCaches() }
@@ -335,7 +342,7 @@ internal class LiveSettingsSuiteService(
     }
 
     override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> {
-        val envId = targetEnvironmentId()
+        val envId = targetEnvironmentId().let { if (mutation.isAboutBotPageBots) botPageEnvironmentImpl(it) else it }
         val connectId = (mutation as? SettingsMutation.Act)?.id?.takeIf { it.startsWith(SettingsControlIds.CHANNEL_CONNECT_PREFIX) }
         if (connectId != null) return connectChannelImpl(connectId.removePrefix(SettingsControlIds.CHANNEL_CONNECT_PREFIX))
         when (mutation) {
@@ -370,6 +377,7 @@ internal class LiveSettingsSuiteService(
                         return applyHostNotificationsPatchImpl(envId, JSONObject().put("heldEscalationSecs", secs))
                     }
                 }
+                if (mutation.id.startsWith(PR_ROUTING_CONTROL_PREFIX)) return applyPullRequestRoutingImpl(mutation.id.removePrefix(PR_ROUTING_CONTROL_PREFIX), mutation.index)
                 if (mutation.id == SettingsControlIds.GOAT_BOT_ALERTS) return applyBotAlertsImpl(envId, mutation.index)
                 desktopOnlyChooseMessageImpl(mutation.id)?.let { return desktopOnlyFailure(it) }
                 if (mutation.id.startsWith(SettingsControlIds.CONNECTOR_ACCESS_PREFIX)) {

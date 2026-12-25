@@ -55,6 +55,10 @@ pub enum CardChange {
     },
 }
 
+/// Puts what this host knows about a thread of another machine on its card: the machine's node id and the card, whose
+/// `originClient` and `externalJobId` were cleared.
+pub type CardLabels = Arc<dyn Fn(&str, &mut ThreadCard) + Send + Sync>;
+
 /// Source-numbered changes to be persisted by the owning host.
 #[derive(Debug, Clone)]
 pub enum MirrorChange {
@@ -97,6 +101,17 @@ struct Staging {
     fences: Fences,
 }
 
+/// Why a machine's cards must be replayed from the start ([MachineCards::replay_reason]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplayReason {
+    /// The stream did not match what began it.
+    Rejected,
+    /// A person opened a thread whose card was left out.
+    Opened,
+    /// A place may be better filled by a card left out.
+    Refill,
+}
+
 /// The machine's last seq per thread in one epoch: held and left-out threads, and removed threads up to
 /// [MAX_REMOVALS] records; dropping the oldest record raises `floor`, at or below which an unknown thread's event
 /// is refused.
@@ -136,6 +151,8 @@ impl Fences {
 
 pub struct MachineCards {
     machine: MachineRef,
+    /// This host's own labels for the machine's cards ([Self::label]); shared by the hub's projections.
+    labels: Arc<std::sync::OnceLock<CardLabels>>,
     generation: Epoch,
     last_seq: u64,
     cap: NonZeroUsize,
@@ -180,6 +197,8 @@ pub struct MachineCards {
     rejected: bool,
     /// A place may be better filled by a card left out: a replay would refill the projection.
     refill: bool,
+    /// The refill is for a card a person opened: it does not wait for its turn.
+    refill_now: bool,
     /// Replays committed for this machine since the projection began (owner 2026-11-30, perf.md #14: a machine that
     /// replays more than a few times an hour means the cap needs a bounded keep-list of the best left-out cards).
     replays: u64,
@@ -305,6 +324,7 @@ impl MachineCards {
     ) -> Self {
         MachineCards {
             machine,
+            labels: Arc::default(),
             generation: new_generation(),
             last_seq: 0,
             cap,
@@ -328,6 +348,7 @@ impl MachineCards {
             staging: None,
             rejected: false,
             refill: false,
+            refill_now: false,
             replays: 0,
             mirror_enabled: false,
             mirror_seq: 0,
@@ -420,6 +441,17 @@ impl MachineCards {
         (self.refill || self.rejected) && self.staging.is_none()
     }
 
+    /// Why the cards must be replayed ([Self::needs_replay]), when they must.
+    pub(crate) fn replay_reason(&self) -> Option<ReplayReason> {
+        self.needs_replay().then_some(if self.rejected {
+            ReplayReason::Rejected
+        } else if self.refill_now {
+            ReplayReason::Opened
+        } else {
+            ReplayReason::Refill
+        })
+    }
+
     /// Keep a requested card in addition to the hot-card budget.
     pub fn pin(&mut self, id: ThreadId) {
         if self.pins.contains(&id) {
@@ -433,6 +465,7 @@ impl MachineCards {
         if self.omitted.contains(&id) || (self.hydrated_omitted > 0 && !self.held.contains_key(&id))
         {
             self.refill = true;
+            self.refill_now = true;
         }
         self.pins.push_back(id);
         if expired.is_some() && self.nonpinned_held() > self.protected_cap.get() {
@@ -484,6 +517,7 @@ impl MachineCards {
         });
         self.rejected = false;
         self.refill = false;
+        self.refill_now = false;
         self.remote = None;
     }
 
@@ -495,8 +529,54 @@ impl MachineCards {
         }
     }
 
+    /// External jobs belong to the host that serves a card, so what the machine sent in those fields is dropped and this
+    /// host's own labels take their place. Every card of the machine passes here before it is held or mirrored.
+    fn label(&self, card: &mut ThreadCard) {
+        card.origin_client = None;
+        card.external_job_id = None;
+        if let Some(labels) = self.labels.get() {
+            labels(&self.machine.node_id, card);
+        }
+    }
+
+    pub(crate) fn share_labels(&mut self, labels: Arc<std::sync::OnceLock<CardLabels>>) {
+        self.labels = labels;
+    }
+
+    /// Label a held or staged card again after this host's labels changed. The change has this projection's next seq.
+    pub(crate) fn relabel(&mut self, id: &ThreadId) -> Vec<CardChange> {
+        if let Some(mut card) = self.staging.as_mut().and_then(|st| st.cards.remove(id)) {
+            self.label(&mut card);
+            if let Some(st) = self.staging.as_mut() {
+                st.cards.insert(id.clone(), card);
+            }
+        }
+        let Some(held) = self.held.get(id) else {
+            return Vec::new();
+        };
+        let mut card = (*held.card).clone();
+        self.label(&mut card);
+        if same(&held.card, &card) {
+            return Vec::new();
+        }
+        if let Some(seq) = self.fences.last.get(id).copied() {
+            card.card_seq = seq;
+            if self.mirror_enabled {
+                self.mirror_delta(seq, vec![card.clone()], vec![]);
+            }
+        }
+        self.apply(card)
+    }
+
+    pub(crate) fn relabel_all(&mut self) -> Vec<CardChange> {
+        let staged = self.staging.iter().flat_map(|st| st.cards.keys());
+        let ids: BTreeSet<ThreadId> = self.held.keys().chain(staged).cloned().collect();
+        ids.iter().flat_map(|id| self.relabel(id)).collect()
+    }
+
     /// The machine sent a card.
-    pub fn changed(&mut self, card: ThreadCard) -> Vec<CardChange> {
+    pub fn changed(&mut self, mut card: ThreadCard) -> Vec<CardChange> {
+        self.label(&mut card);
         if self.rejected {
             return Vec::new();
         }
@@ -617,6 +697,7 @@ impl MachineCards {
         self.replays += 1;
         // the replay picked the best set: nothing is left to refill (review of 9a996bac840, P2 3)
         self.refill = false;
+        self.refill_now = false;
         out
     }
 

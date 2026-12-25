@@ -204,7 +204,7 @@
         <item>풀 리퀘스트 병합</item>
         <item>머지 리퀘스트 상태, {0}</item>
         <item>병합할 수 없음</item>
-        <item>{2} 방식으로 {0}을(를) {1}에 병합해요. #{3} 위의 레이어는 열린 상태로 유지돼요.</item>
+        <item>{2} 방식으로 #{0}을(를) {1}에 병합해요. #{3} 위의 레이어는 열린 상태로 유지돼요.</item>
         <item>스택 레이어 {0}개를 병합할까요?</item>
         <item>병합됨</item>
         <item>목</item>
@@ -298,7 +298,7 @@
         <item>스택</item>
         <item>스택, {1}개 중 {0}번째</item>
         <item>스택, {1}개 중 {0}번째, 저장된 스택 표시 중</item>
-        <item>새 스레드 시작</item>
+        <item>새 대화 시작</item>
         <item>둘러보기 시작</item>
         <item>{0}에 시작함</item>
         <item>이 MR에서 작업을 시작하려면 소스 관리 쓰기 권한이 필요해요.</item>
@@ -368,7 +368,6 @@
         <item>파일 {0}개</item>
         <item>싫어요</item>
         <item>좋아요</item>
-        <item>{0}, {1}</item>
         <item>{0}명 승인</item>
         <item>{0}개 조치 대기 중</item>
         <item>{1}보다 {0}개 뒤처짐</item>

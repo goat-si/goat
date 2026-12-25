@@ -19,6 +19,9 @@ pub enum PhoneFramePolicy {
     LocalUiOnly,
 }
 
+#[path = "phone_policy_artifacts.rs"]
+mod artifacts;
+use artifacts::artifact_policy;
 #[path = "phone_policy_routines.rs"]
 mod routines;
 pub use routines::ROUTINE_WRITE_SCOPES;
@@ -55,6 +58,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             theme_id: None,
             custom_themes: None,
             theme_action: Some(_),
+            layout: None,
             ..
         } => PhoneFramePolicy::Scope("settings:write"),
         ClientFrame::UpdateAppearance { .. } => PhoneFramePolicy::LocalUiOnly,
@@ -100,56 +104,39 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::DeviceSettings { .. }
         // Fleet > Routing's Remote MCP Connect for another machine is desktop-only.
         | ClientFrame::FleetRouting { .. } => PhoneFramePolicy::LocalUiOnly,
-        // Durable artifacts (ART-UX, Build 19 Hub-pivoted alignment):
-        // - Local reads stay open to orchestration:read (including read-only TemporaryWeb);
-        // - Hub-pivoted (`machine: Some(_)`) reads & safe mutations require an Owner pairing holding
-        //   the corresponding scope (`OwnerScopes`), keeping TemporaryWeb strictly local-only;
-        // - ArtifactCreate requires Owner + orchestration:operate; ArtifactPromote reads from a
-        //   thread workspace into the artifact store and requires Owner + orchestration:operate +
-        //   filesystem:read; ArtifactSaveToWorkspace writes host disk directly and stays LocalUiOnly.
-        ClientFrame::SubscribeArtifacts { machine: None, .. }
-        | ClientFrame::ArtifactList { machine: None, .. }
-        | ClientFrame::ArtifactGet { machine: None, .. }
-        | ClientFrame::ArtifactReadText { machine: None, .. }
-        | ClientFrame::ArtifactRenderOpen { machine: None, .. } => {
-            PhoneFramePolicy::Scope("orchestration:read")
-        }
-        ClientFrame::SubscribeArtifacts {
+        // Cloud agents: a phone reaches every machine itself (1-hop). Every answer names accounts and repositories,
+        // so a temporary web session gets none of them.
+        ClientFrame::CloudAgent {
             machine: Some(_), ..
+        } => PhoneFramePolicy::LocalUiOnly,
+        ClientFrame::CloudAgent { request, .. } => {
+            PhoneFramePolicy::OwnerScopes(if request.needs_operate() {
+                &["orchestration:operate"]
+            } else {
+                &["orchestration:read"]
+            })
         }
-        | ClientFrame::ArtifactList {
-            machine: Some(_), ..
-        }
-        | ClientFrame::ArtifactGet {
-            machine: Some(_), ..
-        }
-        | ClientFrame::ArtifactReadText {
-            machine: Some(_), ..
-        }
-        | ClientFrame::ArtifactRenderOpen {
-            machine: Some(_), ..
-        } => PhoneFramePolicy::OwnerScopes(&["orchestration:read"]),
-        ClientFrame::ArtifactSaveToWorkspace { .. } => PhoneFramePolicy::LocalUiOnly,
-        ClientFrame::ArtifactSetPinned { machine: None, .. }
-        | ClientFrame::ArtifactDelete { machine: None, .. }
-        | ClientFrame::ArtifactRename { machine: None, .. }
-        | ClientFrame::ArtifactRestore { machine: None, .. }
-        | ClientFrame::ArtifactUpdate { machine: None, .. }
-        | ClientFrame::ArtifactSetStarred { machine: None, .. } => {
-            PhoneFramePolicy::Scope("orchestration:operate")
-        }
-        ClientFrame::ArtifactSetPinned { machine: Some(_), .. }
-        | ClientFrame::ArtifactDelete { machine: Some(_), .. }
-        | ClientFrame::ArtifactRename { machine: Some(_), .. }
-        | ClientFrame::ArtifactRestore { machine: Some(_), .. }
-        | ClientFrame::ArtifactUpdate { machine: Some(_), .. }
-        | ClientFrame::ArtifactSetStarred { machine: Some(_), .. }
-        | ClientFrame::ArtifactCreate { .. } => {
-            PhoneFramePolicy::OwnerScopes(&["orchestration:operate"])
-        }
-        ClientFrame::ArtifactPromote { .. } => {
-            PhoneFramePolicy::OwnerScopes(&["orchestration:operate", "filesystem:read"])
-        }
+        ClientFrame::SubscribeArtifacts { .. }
+        | ClientFrame::ArtifactList { .. }
+        | ClientFrame::ArtifactGet { .. }
+        | ClientFrame::ArtifactReadText { .. }
+        | ClientFrame::ArtifactRenderOpen { .. }
+        | ClientFrame::ArtifactSaveToWorkspace { .. }
+        | ClientFrame::ArtifactSetPinned { .. }
+        | ClientFrame::ArtifactDelete { .. }
+        | ClientFrame::ArtifactRename { .. }
+        | ClientFrame::ArtifactRestore { .. }
+        | ClientFrame::ArtifactUpdate { .. }
+        | ClientFrame::ArtifactSetStarred { .. }
+        | ClientFrame::ArtifactCreate { .. }
+        | ClientFrame::ArtifactPromote { .. }
+        | ClientFrame::ArtifactQuery { .. }
+        | ClientFrame::ArtifactFacets { .. }
+        | ClientFrame::ArtifactPreviews { .. }
+        | ClientFrame::ArtifactSetArchived { .. }
+        | ClientFrame::ArtifactSetPurpose { .. }
+        | ClientFrame::ArtifactMarkOpened { .. }
+        | ClientFrame::ArtifactShare { .. } => artifact_policy(frame),
         // Hub-pivoted project feed (`subscribe_projects` with `machine: Some(_)`) requires Owner +
         // `orchestration:read`; remote MCP app execution stays desktop-only.
         ClientFrame::SubscribeProjects { machine: Some(_), .. } => {
@@ -243,6 +230,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SubscribeCards { .. }
         | ClientFrame::SubscribeProjects { .. }
         | ClientFrame::SubscribeThreadGroups { .. }
+        | ClientFrame::SubscribeExternalJobs { .. }
+        | ClientFrame::ExternalJobList { .. }
+        | ClientFrame::ExternalJobDetail { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
         | ClientFrame::SubscribeHostStatus { .. }
@@ -321,6 +311,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
         | ClientFrame::OrchestrationChange { .. }
+        | ClientFrame::ExternalJobMarkRead { .. }
+        | ClientFrame::ExternalJobStopRunning { .. }
+        | ClientFrame::ExternalJobArchive { .. }
         | ClientFrame::WorkStallWait { .. }
         | ClientFrame::WorkStallStop { .. }
         | ClientFrame::StopHeldTurn { .. }
@@ -372,6 +365,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ReorderQueued { .. }
         | ClientFrame::PromoteToSteer { .. }
         | ClientFrame::MarkRead { .. }
+        | ClientFrame::MarkReadMany { .. }
         | ClientFrame::CreateBot { .. }
         | ClientFrame::ResolveBotProposal { .. }
         | ClientFrame::UpdateBot { .. }
@@ -384,6 +378,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::AnswerSecretRequest { .. }
         | ClientFrame::OpenSecretIntake { .. }
         | ClientFrame::AnswerSecretEnvelope { .. }
+        | ClientFrame::RemoteVault { .. }
         | ClientFrame::UpdateProject { .. }
         | ClientFrame::DeleteProject { .. }
         | ClientFrame::RemoveWorktree { .. }
@@ -391,6 +386,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::McpAppRequest { .. }
         | ClientFrame::WatchThreadPullRequest { .. }
         | ClientFrame::RunScheduledTask { .. }
+        | ClientFrame::PauseThreadAutomations { .. }
         // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
         | ClientFrame::StopComputerUse { .. }
         // Paired-person live-view takeover, input and browser navigation (MobileLiveView admits
@@ -406,6 +402,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // A move stops and archives the thread and starts one on another machine under this
         // machine's trust there: from the desktop only.
         ClientFrame::OffloadThread { .. } => PhoneFramePolicy::LocalUiOnly,
+        // Deletes many threads after a list the phone apps do not show yet.
+        ClientFrame::DeleteFinishedThreads { .. } => PhoneFramePolicy::LocalUiOnly,
 
         // Routine create, edit, delete and signing-secret rotation (W2-B09): owner scopes, with gate
         // scripts, team-routine prompts, thread bindings and webhook schedules local-UI only.
@@ -594,6 +592,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             }
             goat2_contracts::ProactiveAction::PrepareDraftSend { .. }
             | goat2_contracts::ProactiveAction::SendDraft { .. }
+            // Like the settings they are part of.
+            | goat2_contracts::ProactiveAction::AddWatch { .. }
+            | goat2_contracts::ProactiveAction::SetWatchMuted { .. }
+            | goat2_contracts::ProactiveAction::RemoveWatch { .. }
             | goat2_contracts::ProactiveAction::UpdateDiscordToken { .. } => {
                 PhoneFramePolicy::Scope("settings:write")
             }
@@ -620,6 +622,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             auto_resume_limited_threads,
             keep_awake_while_agents_work,
             keep_awake_display,
+            artifact_storage_limit_gib,
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
@@ -628,6 +631,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
+            automatic_update_window,
             computer_use_enabled,
             enable_computer_screen_capture,
             cua_strict_input_guards,
@@ -695,6 +699,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && auto_resume_limited_threads.is_none()
                 && keep_awake_while_agents_work.is_none()
                 && keep_awake_display.is_none()
+                && artifact_storage_limit_gib.is_none()
                 && hub_standby_replication.is_none()
                 && hub_standby_machines.is_none()
                 && lan_connections.is_none()
@@ -703,6 +708,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && pen_impl.is_none()
                 && automatic_runtime_updates.is_none()
                 && automatic_server_updates.is_none()
+                && automatic_update_window.is_none()
                 && computer_use_enabled.is_none()
                 && enable_computer_screen_capture.is_none()
                 && cua_strict_input_guards.is_none()
@@ -750,6 +756,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 PhoneFramePolicy::LocalUiOnly
             }
         }
+
+        // The check with six digits is about the phone's own connection. A browser that is signed in to the account has
+        // owner trust as well, so PhoneSession::frame_allowed refuses it for both frames.
+        ClientFrame::MachineCheck { .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:operate"])
+        }
+        // Names of 1Password accounts, never a value.
+        ClientFrame::SecretProviders { .. } => PhoneFramePolicy::OwnerScopes(&["settings:write"]),
 
         // LocalUiOnly: explicit product & security boundaries preserved from existing policy.
         // - Desktop screen relay
@@ -842,6 +856,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         //   (rotate_scheduled_task_webhook_token, W2-B09)
         | ClientFrame::ListWebhookDeliveries { .. }
         | ClientFrame::TestWebhookTask { .. }
+        | ClientFrame::TestGateScript { .. }
         | ClientFrame::ReplayWebhookDelivery { .. }
         | ClientFrame::RotateWebhookToken { .. }
         // - App event routine catalog (connections), test events and attempt history

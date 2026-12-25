@@ -1,16 +1,11 @@
-// GOAT Artifacts P1-D: lookups over the artifacts feed (a machine's, a project's, a thread's artifacts, one artifact) and
-// the list's search and "3 min ago" text. ArtifactsMode.tsx groups one machine's list by project itself (ART-UX).
+// GOAT Artifacts P1-D: lookups over the artifacts feed (one artifact on a machine some view lists) and
+// a plain list's search and "3 min ago" text.
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import { artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
 
 export function matchesArtifactQuery(artifact: ArtifactRecord, query: string): boolean {
   const q = query.trim().toLocaleLowerCase();
   return q === "" || artifact.title.toLocaleLowerCase().includes(q) || artifact.kind.toLocaleLowerCase().includes(q);
-}
-
-/** A thread's artifacts on one machine, newest first. */
-export function threadArtifacts(feed: ArtifactsFeed, machine: MachineRef | null, threadId: string): readonly ArtifactRecord[] {
-  return (feed.scopes[artifactsScopeKey(machine)]?.artifacts ?? []).filter((a) => a.threadId === threadId);
 }
 
 export function findArtifact(feed: ArtifactsFeed, machine: MachineRef | null, artifactId: string): ArtifactRecord | null {

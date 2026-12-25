@@ -220,7 +220,7 @@ struct RustRichMarkdownProjection {
 
     /// Stores a block's spans and returns its text.
     private mutating func storeInline(_ text: RustRichMarkdownTextDTO, id: Int) -> String {
-        storeInline(Bridge.richSpans(text, preserveSoftBreaks: preserveSoftBreaks), id: id, fallback: text.text)
+        storeInline(Bridge.richSpans(text, preserveSoftBreaks: preserveSoftBreaks), id: id, fallback: InlineMarkScanner.strip(text.text))
     }
 
     private mutating func storeInline(_ spans: [RichMarkdownSpan], id: Int, fallback: String) -> String {
@@ -240,9 +240,9 @@ struct RustRichMarkdownProjection {
             headerSpans: headerSpans.map(\.spans), rowSpans: rowSpans.map { $0.map(\.spans) },
             headerStyles: headerSpans.map(\.styles), rowStyles: rowSpans.map { $0.map(\.styles) }
         )
-        let headerText = zip(header, headerSpans).map { Bridge.flattenedText(from: $1.spans, fallback: $0.text) }
+        let headerText = zip(header, headerSpans).map { Bridge.flattenedText(from: $1.spans, fallback: InlineMarkScanner.strip($0.text)) }
         let rowText = zip(rows, rowSpans).map { row, spans in
-            zip(row, spans).map { Bridge.flattenedText(from: $1.spans, fallback: $0.text) }
+            zip(row, spans).map { Bridge.flattenedText(from: $1.spans, fallback: InlineMarkScanner.strip($0.text)) }
         }
         return .table(id: id, headers: headerText, rows: rowText)
     }

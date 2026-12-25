@@ -77,11 +77,11 @@ struct SettingsBotProfileSection: View {
                                 TextField("Name", text: $name)
                                     .onChange(of: name) { _, value in if value.count > 64 { name = String(value.prefix(64)) } }
                                 Text("Changes reach the bot when it starts its next conversation session.").font(.footnote)
-                                Picker("Runtime mode", selection: $runtimeMode) {
-                                    Text("Supervised").tag("approval-required")
-                                    Text("Auto-accept edits").tag("auto-accept-edits")
-                                    Text("Auto").tag("auto")
-                                    Text("Full access").tag("full-access")
+                                Picker(GoatL10n.sourceText("Runtime mode"), selection: $runtimeMode) {
+                                    Text(ComposerRuntimeMode.approvalRequired.label).tag("approval-required")
+                                    Text(ComposerRuntimeMode.autoAcceptEdits.label).tag("auto-accept-edits")
+                                    Text(ComposerRuntimeMode.auto.label).tag("auto")
+                                    Text(ComposerRuntimeMode.fullAccess.label).tag("full-access")
                                 }
                                 Toggle("Final confirmation before external actions", isOn: $finalConfirm)
                                 Text("Off by default: follows through end-to-end. On: pauses once to ask before sending, posting, purchasing, deleting, or submitting.").font(.footnote)
@@ -129,9 +129,11 @@ struct SettingsBotProfileSection: View {
                                     get: { avatarPath }, set: { value in avatarPath = value; if value != nil { clearAvatarImage = false } }
                                 ))
                                 if snapshot.supportsColor {
-                                    Picker("Color", selection: $color) {
+                                    Picker("Color", selection: Binding(
+                                        get: { color.map(SettingsBotColorOption.selection) }, set: { color = $0 }
+                                    )) {
                                         Text("Neutral").tag(Optional<String>.none)
-                                        if let color, !SettingsBotColorOption.all.contains(where: { $0.value == color }) {
+                                        if let color, SettingsBotColorOption.preset(for: color) == nil {
                                             Text("Custom").tag(Optional(color))
                                         }
                                         ForEach(SettingsBotColorOption.all, id: \.value) { option in
@@ -156,7 +158,7 @@ struct SettingsBotProfileSection: View {
                                                 let instructionsChanged = snapshot.supportsInstructions && instructions != (original.instructions ?? "")
                                                 let avatarChanged = avatar != originalAvatar
                                                 let cropChanged = crop != (original.avatarCrop ?? "circle")
-                                                let colorChanged = color?.lowercased() != originalColor?.lowercased()
+                                                let colorChanged = !SettingsBotColorOption.isSame(color, originalColor)
                                                 let nextImage = avatarPath ?? (clearAvatarImage ? nil : original.avatarImageURL)
                                                 let imageChanged = nextImage != original.avatarImageURL
                                                 let changed = nameChanged || colorChanged || purposeChanged || runtimeChanged || confirmChanged || instructionsChanged || avatarChanged || cropChanged || imageChanged

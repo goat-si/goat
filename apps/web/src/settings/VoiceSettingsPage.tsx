@@ -1,9 +1,11 @@
 // Settings › Voice: live host speech capability & installed model status + local dictation preferences.
 import type { LiveVoiceCapabilitiesSnapshot, LiveVoiceTransportKind } from "@goat2/contracts-rs";
-import { useSyncExternalStore, type CSSProperties } from "react";
+import { useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import "../i18n/groups/settings.ts";
+import { useCopyFeedback, writeClipboardText } from "../bot-home/useCopyFeedback.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { useWebLocale, useWebT, webT as translate, type WebLocale } from "../i18n/index.ts";
+import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import {
   isVoiceInputLanguage,
@@ -24,6 +26,7 @@ import {
   getLiveVoiceByokConfigSnapshot,
   refreshLiveVoiceByokConfig,
   resetLiveVoiceByokConfigForTest,
+  useLiveVoiceByokConfig,
 } from "../voice/liveVoiceByokApi.ts";
 import {
   getLiveVoiceCapabilitiesSnapshot,
@@ -37,7 +40,7 @@ import { pickLiveV2Transport } from "../voice/liveVoiceV2.ts";
 import { canCopyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.ts";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
-import { LiveVoiceByokCard } from "./LiveVoiceByokCard.tsx";
+import { LiveVoiceByokCard, isLiveVoiceByokCardVisible } from "./LiveVoiceByokCard.tsx";
 import {
   CARD_STYLE,
   CardHeader,
@@ -239,7 +242,7 @@ function formatByteSize(bytes: number, locale: WebLocale): string {
 const MODELS_TRAY_STYLE: CSSProperties = {
   display: "flex",
   flexDirection: "column",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle))",
   overflow: "hidden",
 };
@@ -328,6 +331,11 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
   const locale = useWebLocale();
   const statusState = useSpeechStatus();
   const liveCapsState = useLiveVoiceCapabilities();
+  const byokState = useLiveVoiceByokConfig();
+  const engineRef = useRef<HTMLElement | null>(null);
+  const dirCopy = useCopyFeedback();
+  const [dirCopyFailed, setDirCopyFailed] = useState<string | null>(null);
+  const dirCopyAttemptRef = useRef(0);
   // Shared with the composer's voice control; a change in another tab shows up here too.
   const prefs = useVoicePreferences();
   const livePrefs = useLiveVoicePreferences();
@@ -368,6 +376,21 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
   };
 
   const isRefreshing = statusState.phase === "loading";
+  // A provider key card that failed or was offline comes back with the same press.
+  const recheck = () => {
+    void refreshSpeechStatus();
+    if (byokState.phase === "error" || byokState.phase === "offline") void refreshLiveVoiceByokConfig();
+  };
+  const copyModelsDir = (path: string) => {
+    const attempt = ++dirCopyAttemptRef.current;
+    setDirCopyFailed(null);
+    dirCopy.run(() =>
+      writeClipboardText(path).catch((err: unknown) => {
+        if (attempt === dirCopyAttemptRef.current) setDirCopyFailed(path);
+        throw err;
+      }),
+    );
+  };
   const isEngineReady =
     payload !== null && payload.state === "ready" && payload.backendAttached;
 
@@ -387,9 +410,6 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
   const engineDetail = (() => {
     if (statusState.phase === "offline") {
       return webT("settings.voice.engineOfflineDetail");
-    }
-    if (statusState.phase === "error" && payload === null) {
-      return statusState.message;
     }
     if (payload) {
       if (payload.state === "ready" && payload.backendAttached) {
@@ -429,6 +449,8 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
 
         {/* Local speech engine status */}
         <section
+          ref={engineRef}
+          tabIndex={-1}
           aria-label={webT("settings.voice.engineTitle")}
           data-voice-engine-card=""
           style={CARD_STYLE}
@@ -443,7 +465,7 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
                   type="button"
                   data-voice-refresh=""
                   disabled={isRefreshing}
-                  onClick={() => void refreshSpeechStatus()}
+                  onClick={recheck}
                   style={{ ...SECONDARY_BUTTON, ...disabledStyle(isRefreshing) }}
                 >
                   {isRefreshing
@@ -454,37 +476,65 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
             }
           />
 
-          <div role="status" data-voice-engine-detail="" style={SUBTLE_BOX_STYLE}>
-            <span style={text(12, MUTED)}>{engineDetail}</span>
-            {payload && (
-              <div
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  gap: 12,
-                  borderTop: `1px solid ${LINE}`,
-                  paddingTop: 8,
-                }}
-              >
-                {acceleratorLabel && (
-                  <span style={text(12, INK)}>
-                    <span style={text(12, FAINT)}>{webT("settings.voice.acceleratorLabel")}: </span>
-                    {acceleratorLabel}
-                  </span>
-                )}
-                {payload.accelerator.fallbackActive && (
-                  <StatusPill label={webT("settings.voice.fallbackBadge")} tone="warn" dot />
-                )}
-                <span style={text(12, INK)}>
-                  <span style={text(12, FAINT)}>
-                    {webT("settings.voice.activeSessionsLabel")}:{" "}
-                  </span>
-                  {payload.activeSessions}
+          {statusState.phase === "error" ? (
+            <div
+              data-voice-engine-error=""
+              style={{ ...SUBTLE_BOX_STYLE, alignItems: "center", flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between" }}
+            >
+              <div role="alert" style={{ display: "flex", flex: "1 1 220px", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                <span style={text(12, "var(--goat2-danger, var(--signal-danger))", 500)}>
+                  {webT("settings.voice.statusCheckFailed")}
                 </span>
+                <span style={{ ...text(12, MUTED), overflowWrap: "anywhere" }}><HostErrorText message={statusState.message} /></span>
               </div>
-            )}
-          </div>
+              <button
+                type="button"
+                data-voice-engine-retry=""
+                onClick={() => {
+                  // The alert goes away while the check runs: keep the keyboard in this card.
+                  engineRef.current?.focus({ preventScroll: true });
+                  recheck();
+                }}
+                style={SECONDARY_BUTTON}
+              >
+                {webT("status.action.retry")}
+              </button>
+            </div>
+          ) : null}
+
+          {statusState.phase === "error" && payload === null ? null : (
+            <div role="status" data-voice-engine-detail="" style={SUBTLE_BOX_STYLE}>
+              <span style={text(12, MUTED)}>{engineDetail}</span>
+              {payload && (
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    gap: 12,
+                    borderTop: `1px solid ${LINE}`,
+                    paddingTop: 8,
+                  }}
+                >
+                  {acceleratorLabel && (
+                    <span style={text(12, INK)}>
+                      <span style={text(12, FAINT)}>{webT("settings.voice.acceleratorLabel")}: </span>
+                      {acceleratorLabel}
+                    </span>
+                  )}
+                  {payload.accelerator.fallbackActive && (
+                    <StatusPill label={webT("settings.voice.fallbackBadge")} tone="warn" dot />
+                  )}
+                  <span style={text(12, INK)}>
+                    <span style={text(12, FAINT)}>
+                      {webT("settings.voice.activeSessionsLabel")}:{" "}
+                    </span>
+                    {payload.activeSessions}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         {/* Local speech models */}
@@ -507,9 +557,32 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
           {payload?.modelsDir && payload.modelsDir.trim().length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
               <span style={text(12, FAINT)}>{webT("settings.voice.modelsDirLabel")}</span>
-              <span data-voice-models-dir="" style={{ ...text(12, MUTED), ...MONO_TEXT }}>
-                {payload.modelsDir}
-              </span>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "space-between" }}>
+                <span data-voice-models-dir="" style={{ ...text(12, MUTED), ...MONO_TEXT, minWidth: 0 }}>
+                  {payload.modelsDir}
+                </span>
+                <button
+                  type="button"
+                  data-voice-models-dir-copy=""
+                  onClick={() => copyModelsDir(payload.modelsDir ?? "")}
+                  style={SECONDARY_BUTTON}
+                >
+                  <span aria-live="polite">
+                    {dirCopy.state === "copied"
+                      ? webT("settings.voice.modelsDirCopied")
+                      : webT("settings.voice.modelsDirCopy")}
+                  </span>
+                </button>
+              </div>
+              {dirCopyFailed === payload.modelsDir ? (
+                <div
+                  role="alert"
+                  data-voice-models-dir-copy-failed=""
+                  style={text(12, "var(--goat2-danger, var(--signal-danger))")}
+                >
+                  {webT("settings.voice.modelsDirCopyFailed")}
+                </div>
+              ) : null}
             </div>
           )}
 
@@ -517,6 +590,33 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
             <div data-voice-models-empty="" style={MODELS_TRAY_EMPTY_STYLE}>
               <div style={text(13, INK, 500)}>{webT("settings.voice.modelsEmptyTitle")}</div>
               <div style={text(12, MUTED)}>{webT("settings.voice.modelsEmptyDetail")}</div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 6 }}>
+                <button
+                  type="button"
+                  data-voice-models-refresh=""
+                  disabled={isRefreshing}
+                  onClick={recheck}
+                  style={{ ...SECONDARY_BUTTON, ...disabledStyle(isRefreshing) }}
+                >
+                  {isRefreshing ? webT("settings.voice.refreshing") : webT("settings.voice.modelsRefresh")}
+                </button>
+                {isLiveVoiceByokCardVisible(byokState) ? (
+                  <button
+                    type="button"
+                    data-voice-models-provider-keys=""
+                    onClick={(event) => {
+                      const card = event.currentTarget
+                        .closest('[data-settings-page="voice"]')
+                        ?.querySelector<HTMLElement>("[data-voice-live-byok-card]");
+                      card?.scrollIntoView({ block: "start" });
+                      card?.focus({ preventScroll: true });
+                    }}
+                    style={SECONDARY_BUTTON}
+                  >
+                    {webT("settings.voice.modelsProviderKeys")}
+                  </button>
+                ) : null}
+              </div>
             </div>
           ) : (
             <div data-voice-models-list="" style={MODELS_TRAY_STYLE}>
@@ -590,7 +690,7 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
                   data-voice-ptt-shortcut=""
                   style={{
                     border: "1px solid var(--goat2-border-strong, #DADADA)",
-                    borderRadius: 6,
+                    borderRadius: "var(--radius-mark)",
                     padding: "2px 7px",
                     backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                     ...text(12, MUTED, 500),

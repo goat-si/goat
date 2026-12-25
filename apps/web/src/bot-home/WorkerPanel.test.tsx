@@ -118,17 +118,16 @@ describe("WorkerPanel", () => {
     expect(host.querySelectorAll('div[role="button"], svg[role="button"]')).toHaveLength(0);
     const backBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Back to Overview"]');
     const openBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Open in Threads");
-    const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close thread"]');
     expect(backBtn?.type).toBe("button");
     expect(openBtn?.type).toBe("button");
-    expect(closeBtn?.type).toBe("button");
+    // One way back: the header carries no second button for the same action.
+    expect(host.querySelectorAll(".bh-worker-header button")).toHaveLength(2);
 
     act(() => {
       backBtn!.click();
       openBtn!.click();
-      closeBtn!.click();
     });
-    expect(onBack).toHaveBeenCalledTimes(2);
+    expect(onBack).toHaveBeenCalledTimes(1);
     expect(onOpen).toHaveBeenCalledTimes(1);
 
     // Live 1s elapsed tick while running: starts at 10s -> advances to 15s -> 1m 10s.
@@ -391,7 +390,7 @@ describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
     expect(host.querySelector("[data-worker-stop-error]")?.textContent).toBe("Couldn't stop: A refused");
   });
 
-  it("localizes header Back to Overview and Close thread aria-labels in Korean", async () => {
+  it("localizes the header Back to Overview aria-label in Korean", async () => {
     await loadWebLocale("ko");
     setWebLocaleForTest("ko");
     const transport = new TestTransport();
@@ -409,7 +408,6 @@ describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
     cleanup = () => { act(() => root.unmount()); host.remove(); client.close(); };
 
     expect(host.querySelector(`button[aria-label="${koCatalog["botHome.peekBack"]}"]`)).not.toBeNull();
-    expect(host.querySelector(`button[aria-label="${koCatalog["botHome.peekCloseThread"]}"]`)).not.toBeNull();
   });
 
   it("collapses tool batches by default, expands on click, and humanizes goat-direct.goat_call and /bin/zsh -lc steps", () => {

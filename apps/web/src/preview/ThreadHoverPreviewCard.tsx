@@ -1,14 +1,14 @@
 // Interactive Hover Preview card built atop ThreadHoverCard styling.
 // Displays a redacted preview thumbnail (with muted age badge when > 60s old) or a plain
 // favicon + title + domain + last-activity metadata fallback (zero fake browser chrome),
-// live localized status pill (with #0169CC waiting dot when waiting for user), and click-to-jump
+// live localized status pill (with a --signal-needs waiting dot when waiting for user), and click-to-jump
 // directly into the thread and its browser tab.
 import { useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
 import { GlobeIcon } from "../components/solar";
 import { ThreadHoverCard } from "../components/ThreadHoverCard";
-import { v1PortalRoot } from "../popup/base-ui/portalRoot";
+import { v1PortalRoot } from "../lib/base-ui/portalRoot";
 import { FaviconImage } from "../components/preview/PreviewFaviconIcon";
 import { getCuaCopy } from "../cua/cuaCopy";
 import { spaceThreadKey, type ThreadSpacePreview } from "./spacePreviewModel";
@@ -158,7 +158,7 @@ function SpaceStatusPill({
           data-waiting-dot=""
           aria-hidden="true"
           className="size-1.5 shrink-0 rounded-full"
-          style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
+          style={{ backgroundColor: "var(--signal-needs)" }}
         />
       ) : null}
       <span>{label}</span>
@@ -198,7 +198,7 @@ function PreviewThumbnailFrame({
         {thumbnailAgeLabel !== null ? (
           <span
             data-hover-preview-age=""
-            className="pointer-events-none absolute right-1.5 bottom-1.5 rounded bg-background/85 px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground"
+            className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-sm bg-background/85 px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground"
           >
             {thumbnailAgeLabel}
           </span>
@@ -360,7 +360,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
                       data-waiting-dot=""
                       aria-hidden="true"
                       className="size-1.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
+                      style={{ backgroundColor: "var(--signal-needs)" }}
                     />
                   ) : null}
                   <span className="shrink-0 text-xs text-muted-foreground">{rowStatusLabel}</span>
@@ -373,7 +373,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
       {closeIdleCount > 0 || closeResult ? (
         <div className="flex flex-col gap-2 border-t border-border/60 px-1 pt-2 text-xs">
           {closeIdleCount > 0 ? <>
-            <button type="button" data-close-idle-tabs="" onClick={onCloseIdle} className="self-start rounded px-2 py-1 font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+            <button type="button" data-close-idle-tabs="" onClick={onCloseIdle} className="self-start rounded-sm px-2 py-1 font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
               {t("browser.spaces.closeIdle", { count: closeIdleCount })}
             </button>
             <p className="text-muted-foreground">{t("browser.spaces.closeIdleWarning")}</p>

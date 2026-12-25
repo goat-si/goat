@@ -44,19 +44,13 @@ impl Antigravity {
                     .map_err(|err| EngineError::Unavailable(err.to_string()))?;
             }
         }
-        let mut environment = antigravity_auth::antigravity_environment(
+        let environment = antigravity_auth::antigravity_environment(
             &profile,
             &base_env,
             &effective_auth,
+            launch.installation.harness_path.as_deref(),
             launch.runtime_temp_directory.as_deref(),
         );
-        if launch.installation.harness_path.is_none() {
-            // The private temp folder is for the unpacked Python runtime. The native program and the
-            // shells it opens use the system's, which the system cleans up.
-            environment
-                .set
-                .retain(|(name, _)| !matches!(name.as_str(), "TMPDIR" | "TEMP" | "TMP"));
-        }
         let mut executable = launch.installation.executable_path.clone();
         // Host startup records the first agy it finds. Leave an automatic PATH
         // lookup open for the instance environment and the ACP handshake. A
@@ -90,13 +84,18 @@ impl Antigravity {
                 };
             }
         }
-        let mut command = LaunchCommand::new(
-            executable,
-            antigravity_auth::spawn_args(
-                launch.installation.harness_path.as_deref(),
-                &launch.profile,
-            ),
+        let mut args = antigravity_auth::spawn_args(
+            launch.installation.harness_path.as_deref(),
+            &launch.profile,
         );
+        // The version is that of the installed program, not of another one found on PATH.
+        if self.is_cli()
+            && executable == launch.installation.executable_path
+            && parse_version(self.runtime_version()).is_some_and(|v| v >= DISABLE_TELEMETRY_RELEASE)
+        {
+            args.push("--disable-telemetry".to_owned());
+        }
+        let mut command = LaunchCommand::new(executable, args);
         command.env = environment.set;
         if let Some(harness) = &launch.installation.harness_path {
             command = command.env("ANTIGRAVITY_HARNESS_PATH", harness.display().to_string());

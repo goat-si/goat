@@ -52,6 +52,31 @@ fn a_late_item_after_its_run_finished_is_kept_but_does_not_replace_a_newer_answe
 }
 
 #[test]
+fn the_answer_on_the_card_has_no_mark_syntax_even_when_it_is_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("marks", "/w"))
+        .unwrap();
+    store
+        .append(&t, vec![input("i1", "go"), started("r1", &["i1"])])
+        .unwrap();
+    let text = format!(":mark[{}]{{rank=1 tone=good}}", "긴 결론 ".repeat(400));
+    let notified = serde_json::from_value(
+        serde_json::json!({"type": "user.notified", "runId": "r1", "kind": "result", "text": text}),
+    )
+    .unwrap();
+    // A bot's result line replaces the excerpt of the same answer.
+    for event in [answer("r1", "a1", &text), notified] {
+        let out = store.append(&t, vec![event]).unwrap();
+        let excerpt = &out.card.latest_answer_excerpt;
+        assert!(excerpt.starts_with("긴 결론"), "{excerpt}");
+        assert!(!excerpt.contains([':', '[', '{']), "{excerpt}");
+    }
+}
+
+#[test]
 fn append_assigns_seq_after_the_header_epoch() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = open(dir.path());
@@ -180,6 +205,30 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
     assert_eq!(
         branched.lines[0].v,
         goat2_contracts::limits::BRANCH_LINE_VERSION
+    );
+    // This thread's creation line has no recorded set, so it stays unknown until its history was
+    // checked; then the set only grows, sorted.
+    let data = |connectors: &[&str], history_checked| {
+        let event = LogEvent::GoogleWorkspaceData(goat2_contracts::GoogleWorkspaceData {
+            connectors: connectors.iter().map(|c| (*c).to_owned()).collect(),
+            history_checked,
+        });
+        store.append(&p, vec![event]).unwrap();
+        store.fold(&p).unwrap().unwrap().google_workspace_connectors
+    };
+    assert_eq!(data(&["google-drive"], false), None);
+    assert_eq!(
+        data(&["google-drive"], true),
+        Some(vec!["google-drive".to_owned()])
+    );
+    assert_eq!(
+        data(&["gmail", "google-drive"], false),
+        Some(vec!["gmail".to_owned(), "google-drive".to_owned()])
+    );
+    // Lists sort and page by this time, and looking through an old thread is not activity in it.
+    assert_eq!(
+        store.card(&p).unwrap().unwrap().updated_at,
+        branched.card.updated_at
     );
     let text = log_text(dir.path(), "p");
     let mut tags = std::collections::BTreeSet::new();
@@ -1199,4 +1248,78 @@ fn bot_work_kind_folds_and_survives_index_rebuild_replay_and_compaction() {
     }
     let store = reopen(store, true);
     assert_eq!(kinds(&store), expected);
+}
+
+const LEAKED_DIRECTIVE: &str = "::browser-complete{title=\"Checked browser availability only\"}";
+
+fn phased(id: &str, phase: Option<&str>, text: &str) -> LogEvent {
+    let mut body = serde_json::json!({
+        "type": "assistant_message", "messageId": format!("m-{id}"), "text": text, "streaming": false,
+    });
+    if let Some(phase) = phase {
+        body["phase"] = phase.into();
+    }
+    item("r1", id, body)
+}
+
+/// Production run_56738d69, seq 11046: a bot's working notes replaced its last answer on the card.
+#[test]
+fn a_bots_working_notes_never_replace_the_answer_on_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("bot");
+    let mut bot = created("GOAT", "/w");
+    bot.kind = ThreadKind::Bot;
+    store.create_thread(Some(t.clone()), bot).unwrap();
+    store
+        .append(&t, vec![input("i1", "go"), started("r1", &["i1"])])
+        .unwrap();
+    let excerpt = |event| {
+        let out = store.append(&t, vec![event]).unwrap();
+        out.card.latest_answer_excerpt.clone()
+    };
+    assert_eq!(excerpt(phased("a1", None, "Three cafes.")), "Three cafes.");
+    for (id, phase, text) in [
+        ("c1", Some("commentary"), LEAKED_DIRECTIVE),
+        (
+            "c2",
+            Some("commentary"),
+            "Reading the readable journal for the remaining window.",
+        ),
+        ("c3", Some("partial_answer"), "Three ca"),
+        ("c4", None, LEAKED_DIRECTIVE),
+    ] {
+        assert_eq!(excerpt(phased(id, phase, text)), "Three cafes.", "{text}");
+    }
+    let mixed = format!("With parking.\n{LEAKED_DIRECTIVE}");
+    assert_eq!(
+        excerpt(phased("a2", Some("final_answer"), &mixed)),
+        "With parking."
+    );
+    assert_eq!(
+        excerpt(notified(&format!("{LEAKED_DIRECTIVE}\nSent."))),
+        "Sent."
+    );
+    let (card, _) = replay(dir.path(), "bot");
+    assert_eq!(card.latest_answer_excerpt, "Sent.");
+}
+
+#[test]
+fn a_coding_threads_card_still_follows_its_commentary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("work", "/w"))
+        .unwrap();
+    store
+        .append(&t, vec![input("i1", "go"), started("r1", &["i1"])])
+        .unwrap();
+    let out = store
+        .append(
+            &t,
+            vec![phased("c1", Some("commentary"), "Reading the log.")],
+        )
+        .unwrap();
+    assert_eq!(out.card.latest_answer_excerpt, "Reading the log.");
 }

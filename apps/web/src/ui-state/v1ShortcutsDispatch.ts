@@ -49,12 +49,13 @@ import {
   type DailyShortcutLookup,
   type ShortcutKeyEventLike,
 } from "./shortcuts.ts";
-import type { UiState } from "./uiState.ts";
+import { panelKeyOf, type UiState } from "./uiState.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { homeBotOrder } from "../bot-home/botHomeModel.ts";
 import { stepBotId } from "./botNavigation.ts";
 import { runBotTabCommand } from "./botTabCommands.ts";
-import { innerSidebarJumpItems, railSlotElement, visibleSpaceRows } from "./sidebarJump.ts";
+import { innerSidebarJumpItems, railSlotElement, topSectionsToggle, visibleSpaceRows } from "./sidebarJump.ts";
+import { webT } from "../i18n/index.ts";
 
 export interface ModelPickerToggleRequest {
   readonly inSideChat: boolean;
@@ -123,6 +124,8 @@ export interface DailyShortcutDispatchDeps {
   readonly toggleSidebarActivity?: (() => void) | undefined;
   readonly toggleBotRightPanel?: (() => void) | undefined;
   readonly closeRightPanelOverlay?: (() => void) | undefined;
+  /** Opens the bot home's split thread picker; false when no bot is on screen. */
+  readonly openSplitThread?: (() => boolean) | undefined;
   readonly toggleShortcutsHelp?: (() => void) | undefined;
   readonly closeShortcutsHelp?: (() => void) | undefined;
   readonly lookup?: DailyShortcutLookup | undefined;
@@ -271,6 +274,15 @@ export function dispatchDailyShortcut(
       deps.toggleSidebarActivity();
       return true;
 
+    case "toggle_sidebar_sections": {
+      // The deferred section list owns the sections store, so the first frame only presses its button.
+      const toggle = topSectionsToggle(doc);
+      if (!toggle) return false;
+      event.preventDefault();
+      toggle.click();
+      return true;
+    }
+
     case "new_thread":
       event.preventDefault();
       beginNewThreadDraft({ intent: "default" });
@@ -279,13 +291,13 @@ export function dispatchDailyShortcut(
 
     case "toggle_right_panel":
       event.preventDefault();
-      if (cur.ui.mode === "threads") (deps.toggleRightPanel ?? toggleThreadRightPanel)(cur.ui.threadId);
+      if (cur.ui.mode === "threads") (deps.toggleRightPanel ?? toggleThreadRightPanel)(panelKeyOf(cur.ui));
       else if (deps.toggleBotRightPanel) deps.toggleBotRightPanel();
       else deps.setUi((s) => ({ panelOpen: !s.panelOpen }));
       return true;
 
     case "maximize_right_panel":
-      if (cur.ui.mode !== "threads" || !toggleThreadRightPanelMaximized(cur.ui.threadId)) return false;
+      if (cur.ui.mode !== "threads" || !toggleThreadRightPanelMaximized(panelKeyOf(cur.ui))) return false;
       event.preventDefault();
       return true;
 
@@ -295,14 +307,19 @@ export function dispatchDailyShortcut(
       return true;
 
     case "toggle_diff":
-      if (cur.ui.mode !== "threads") return false;
+      if (cur.ui.mode !== "threads" || cur.ui.externalJobId) return false;
       event.preventDefault();
       (deps.toggleDiffPanel ?? toggleThreadDiffPanel)(cur.ui.threadId);
       return true;
 
+    case "open_split_thread":
+      if (cur.ui.mode !== "bots" || deps.openSplitThread?.() !== true) return false;
+      event.preventDefault();
+      return true;
+
     case "toggle_browser":
       // GOAT 1 togglePreviewPanel (useRightPanelActions.ts:186-199): only where a built-in browser exists (desktop).
-      if (cur.ui.mode !== "threads") return false;
+      if (cur.ui.mode !== "threads" || cur.ui.externalJobId) return false;
       if (!(deps.toggleBrowser ?? toggleThreadBrowser)(cur.ui.threadId)) return false;
       event.preventDefault();
       return true;
@@ -323,7 +340,7 @@ export function dispatchDailyShortcut(
 
     case "close_active": {
       if (cur.ui.mode === "threads") {
-        if ((deps.closeRightPanelTab ?? closeThreadRightPanelTab)(cur.ui.threadId)) {
+        if ((deps.closeRightPanelTab ?? closeThreadRightPanelTab)(panelKeyOf(cur.ui))) {
           event.preventDefault();
           return true;
         }
@@ -389,7 +406,7 @@ export function dispatchDailyShortcut(
     case "rename_thread": {
       if (!activeCard || !activeThreadId || activeCard.archivedAt != null) return false;
       if (activeCard.machine && deps.client.remoteThreadCommands?.() !== true) {
-        notifyError(remoteActionDetail("Rename thread", activeCard.machine, deps.client.remoteThreadCommands?.()));
+        notifyError(remoteActionDetail(webT("thread.rename.title"), activeCard.machine, deps.client.remoteThreadCommands?.()));
         return false;
       }
       const id = activeCard.machine ? threadKey(activeCard.id, activeCard.machine) : activeCard.id;
@@ -397,8 +414,8 @@ export function dispatchDailyShortcut(
       void requestThreadRename(activeCard.title).then(async (title) => {
         if (title === null || title === activeCard.title.trim()) return;
         const result = await deps.client.command({ type: "rename_thread", threadId: id, title });
-        if (!result.ok) notifyError("Failed to rename thread", result.error?.message);
-      }).catch((error: unknown) => notifyError("Failed to rename thread", String(error)));
+        if (!result.ok) notifyError(webT("thread.rename.failedTitle"), result.error?.message);
+      }).catch((error: unknown) => notifyError(webT("thread.rename.failedTitle"), String(error)));
       return true;
     }
 
@@ -426,7 +443,7 @@ export function dispatchDailyShortcut(
       // A remote card: forwarded with its machine-scoped key when the host has remoteThreadCommands, refused otherwise.
       const cardThreadId = activeCard.machine ? threadKey(activeCard.id, activeCard.machine) : activeCard.id;
       if (activeCard.machine && deps.client.remoteThreadCommands?.() !== true) {
-        notifyError(remoteActionDetail(unpinning ? "Unpin thread" : "Pin thread", activeCard.machine, deps.client.remoteThreadCommands?.()));
+        notifyError(remoteActionDetail(unpinning ? webT("sidebar.row.unpinThread") : webT("thread.action.pin"), activeCard.machine, deps.client.remoteThreadCommands?.()));
         return true;
       }
       if (unpinning) {
@@ -440,7 +457,7 @@ export function dispatchDailyShortcut(
           onConfirmed: () => {
             void deps.client.command({ type: "unpin_thread", threadId: cardThreadId }).then((result) => {
               if (!result.ok) {
-                notifyError("Failed to unpin thread", result.error?.message);
+                notifyError(webT("thread.action.unpinFailed"), result.error?.message);
               }
             });
           },
@@ -454,7 +471,7 @@ export function dispatchDailyShortcut(
           : ({ type: "pin_thread", threadId: cardThreadId } as const);
       void deps.client.command(cmd).then((result) => {
         if (!result.ok) {
-          notifyError("Failed to pin thread", result.error?.message);
+          notifyError(webT("thread.action.pinFailed"), result.error?.message);
         }
       });
       return true;
@@ -468,7 +485,7 @@ export function dispatchDailyShortcut(
       const settled = activeCard.settledOverride === "settled";
       const settleThreadId = activeCard.machine ? threadKey(activeCard.id, activeCard.machine) : activeCard.id;
       if (activeCard.machine && deps.client.remoteThreadCommands?.() !== true) {
-        notifyError(remoteActionDetail(settled ? "Reopen" : "Mark done", activeCard.machine, deps.client.remoteThreadCommands?.()));
+        notifyError(remoteActionDetail(settled ? webT("sidebar.row.reopen") : webT("sidebar.row.markDone"), activeCard.machine, deps.client.remoteThreadCommands?.()));
         return true;
       }
       const cmd = settled
@@ -477,7 +494,7 @@ export function dispatchDailyShortcut(
       void deps.client.command(cmd).then((result) => {
         if (!result.ok) {
           notifyError(
-            settled ? "Failed to reopen thread" : "Failed to mark thread done",
+            settled ? webT("thread.action.reopenFailed") : webT("thread.action.settleFailed"),
             result.error?.message,
           );
         }
@@ -655,6 +672,7 @@ export function dispatchDailyShortcut(
 const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
   "sidebar.toggle",
   "sidebar.toggleActivity",
+  "sidebar.toggleSections",
   "rightPanel.toggle",
   "rightPanel.close",
   "rightPanel.toggleMaximized",

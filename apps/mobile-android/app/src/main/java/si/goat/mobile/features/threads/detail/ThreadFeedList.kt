@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.runtime.DisposableEffect
+import si.goat.mobile.designsystem.l10n.threadCopy
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +46,8 @@ import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.core.rpc.GoatToolNames
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
+import si.goat.mobile.core.rpc.HISTORY_GAP_STUCK
+import si.goat.mobile.core.rpc.isHistoryGapId
 import si.goat.mobile.core.rpc.isTooLargeLineId
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
 import si.goat.mobile.features.threads.OutboxMessageItem
@@ -89,6 +94,8 @@ internal fun ThreadFeedList(
     extras: ThreadFeedExtras = ThreadFeedExtras(),
     /** The thread has messages, and the tool-call setting shows none of them. */
     hidesRows: Boolean = false,
+    /** Holds the reader's place. The screen passes the one that outlives this list. */
+    anchor: ThreadFeedAnchor = remember(listState) { ThreadFeedAnchor() },
 ) {
     onThreadFeedListComposeForTests?.invoke(actions)
     val tapToDismiss = Modifier.dismissKeyboardOnTouch()
@@ -109,7 +116,7 @@ internal fun ThreadFeedList(
     var openedAgent by remember { mutableStateOf<ThreadFeedSubagent?>(null) }
     // A plan on a saved page may be answered or replaced already, like a saved approval.
     val actionablePlan = remember(rows, presentation.confirmsRequests) { if (presentation.confirmsRequests) actionablePlanId(rows) else null }
-    var activeActionTarget by remember { mutableStateOf<ThreadMessageActionTarget?>(null) }
+    val messageMenu = remember { ThreadMessageMenuState() }
     var copiedKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(copiedKey) {
         if (copiedKey != null) {
@@ -137,12 +144,8 @@ internal fun ThreadFeedList(
         visibleRows.filterIsInstance<ThreadFeedRow.Message>().filter { it.showsAssistantMeta }.map { it.message.item.id }
     }
     val artifacts = rememberTurnArtifacts(terminalIds)
-    val keyedReversed = remember(visibleRows) { deduplicateStableFeedRowKeys(visibleRows.asReversed()) }
-    FeedScrollAnchorGuard(
-        listState = listState,
-        rowCount = keyedReversed.size,
-        bottomRowKey = keyedReversed.firstOrNull()?.first,
-    )
+    val keyedReversed = remember(visibleRows, anchor) { anchor.keyed(visibleRows.asReversed()) }
+    ThreadFeedAnchorEffects(anchor, listState, remember(keyedReversed) { keyedReversed.map { it.first } })
     val serverQueuedIds = remember(visibleRows) {
         visibleRows.asSequence()
             .filterIsInstance<ThreadFeedRow.PendingMessage>()
@@ -208,8 +211,9 @@ internal fun ThreadFeedList(
                 items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (key, row) ->
                     val sourceThreadId = extras.sourceThreadOf(row)
                     val isNewest = key == keyedReversed.first().first
-                    val growth = remember(isNewest) { FeedRowGrowth() }
-                    val place = if (isNewest) Modifier.keepReadingPlace(listState, growth) else Modifier
+                    val growth = remember { FeedRowGrowth(anchor.heightBefore(key)) }
+                    DisposableEffect(growth) { onDispose { anchor.drop(key, growth) } }
+                    val place = Modifier.keepReadingPlace(listState, anchor, key, growth, canHold = isNewest || row is ThreadFeedRow.Message)
                     Column(place) { InSourceThread(sourceThreadId) { ThreadFeedRowView(
                         row = row,
                         extras = extras,
@@ -232,7 +236,7 @@ internal fun ThreadFeedList(
                         onToggle = onToggleHaptic,
                         onCopy = copy,
                         onRead = onReadCallback,
-                        onOpenMessageActions = { activeActionTarget = it },
+                        messageMenu = messageMenu,
                     ) } }
                 }
                 if (extras.inherited?.isIncomplete == true) {
@@ -252,14 +256,7 @@ internal fun ThreadFeedList(
         val current = rows.asSequence().filterIsInstance<ThreadFeedRow.Subagents>().flatMap { it.subagents }.firstOrNull { it.id == opened.id } ?: opened
         ThreadSubagentTranscriptSheet(current, extras.controller?.let { it::fetchTurnItem }, onClose = { openedAgent = null })
     }
-    ThreadMessageActionSheetHost(
-        target = activeActionTarget,
-        actions = activeActionTarget?.let { target ->
-            actions.branchOptions?.let { options -> actions.copy(siblingBranches = options(target.runId)) }
-        } ?: actions,
-        onCopy = copy,
-        onDismiss = { activeActionTarget = null },
-    )
+    ThreadMessageMenuDialogs(messageMenu, actions)
 }
 
 @Composable
@@ -281,8 +278,9 @@ private fun ThreadFeedRowView(
     onToggle: () -> Unit,
     onCopy: (String, String) -> Unit,
     onRead: (String) -> Unit,
-    onOpenMessageActions: (ThreadMessageActionTarget) -> Unit,
+    messageMenu: ThreadMessageMenuState,
 ) {
+    val actionsMenu: @Composable () -> Unit = { ThreadMessageMenu(messageMenu, row.key, actions, onCopy) }
     val plainUserRow = remember(row, firstServerQueuedId, actions) {
         resolvePlainUserRowInput(row, firstServerQueuedId, actions)
     }
@@ -302,11 +300,11 @@ private fun ThreadFeedRowView(
             onOpenThreadLink = actions.onOpenThread,
             onOpenActions = if (!plainUserRow.footer.pending) {
                 {
-                    onOpenMessageActions(
-                        userMessageActionTarget(row.key, if (isInherited) plainUserRow.item.copy(runId = null) else plainUserRow.item, runId),
-                    )
+                    messageMenu.target = userMessageActionTarget(row.key, if (isInherited) plainUserRow.item.copy(runId = null) else plainUserRow.item, runId)
                 }
             } else null,
+            onQuote = actions.onQuoteReply.takeUnless { plainUserRow.footer.pending },
+            actionsMenu = actionsMenu,
         )
         (row as? ThreadFeedRow.PendingMessage)?.let { waiting ->
             ThreadPendingMessageNotes(
@@ -330,6 +328,10 @@ private fun ThreadFeedRowView(
         }
         is ThreadFeedRow.Message -> {
             val item = row.message.item
+            if (isHistoryGapId(item.id)) {
+                ThreadHistoryGapRow(isStuck = item.body == HISTORY_GAP_STUCK)
+                return
+            }
             if (isTooLargeLineId(item.id)) {
                 ThreadTooLargeLineRow()
                 return
@@ -423,15 +425,12 @@ private fun ThreadFeedRowView(
                     footer = ThreadUserMessageFooter(
                         intentBadge = steerIntentBadge(row.message.intent, row.message.isUnread),
                         pending = false,
-                        onCopyPromptLink = { link -> onCopy(row.key, link) },
                     ),
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
-                    onOpenActions = {
-                        onOpenMessageActions(
-                            userMessageActionTarget(row.key, item, row.message.runId ?: item.runId),
-                        )
-                    },
+                    onOpenActions = { messageMenu.target = userMessageActionTarget(row.key, item, row.message.runId ?: item.runId) },
+                    onQuote = actions.onQuoteReply,
+                    actionsMenu = actionsMenu,
                 )
                 isProposedPlanFeedItem(item) -> ThreadProposedPlanCard(
                     markdown = item.body,
@@ -467,7 +466,7 @@ private fun ThreadFeedRowView(
                             ThreadRemoteReportsParser.visibleAssistantReply(row.responseText, streaming = false)
                         }
                         ThreadAssistantFooter(
-                            onCopy = { onCopy(row.key, sanitizedResponse) },
+                            onCopy = { onCopy(row.key, InlineMarkScanner.strip(sanitizedResponse)) },
                             onFork = actions.onFork?.let { fork ->
                                 (row.message.runId ?: item.runId)?.takeIf(String::isNotBlank)?.let { runId -> { fork(runId) } }
                             },
@@ -507,17 +506,17 @@ private fun ThreadFeedRowView(
                         onOpenThread = actions.onOpenThread,
                         onOpenActions = if (sanitizedForActions.isNotBlank()) {
                             {
-                                onOpenMessageActions(
-                                    ThreadMessageActionTarget(
-                                        key = row.key,
-                                        item = item,
-                                        isUser = false,
-                                        rawMarkdown = sanitizedForActions,
-                                        runId = row.message.runId ?: item.runId,
-                                    ),
+                                messageMenu.target = ThreadMessageActionTarget(
+                                    key = row.key,
+                                    item = item,
+                                    isUser = false,
+                                    rawMarkdown = sanitizedForActions,
+                                    runId = row.message.runId ?: item.runId,
                                 )
                             }
                         } else null,
+                        onQuote = actions.onQuoteReply,
+                        actionsMenu = actionsMenu,
                     )
                 }
             }
@@ -540,7 +539,7 @@ private fun ThreadFeedRowView(
                     onRetry = if (row.canRetry) ({ actions.onRetryPending(row.item.id) }) else null,
                     onEditPending = if (row.canEdit) ({ actions.onEditPending(row.item.id) }) else null,
                     onCancelQueued = if (row.canCancel) ({ actions.onCancelPending(row.item.id) }) else null,
-                    onPromoteToSteer = if (isServerQueued && row.canEdit && !row.item.intent.isSteer) {
+                    onPromoteToSteer = if (isServerQueued && row.canEdit && row.item.canSteerNow) {
                         actions.onPromoteToSteer?.let { promote -> { promote(row.item.id) } }
                     } else {
                         null
@@ -555,7 +554,6 @@ private fun ThreadFeedRowView(
                     } else {
                         null
                     },
-                    onCopyPromptLink = { link -> onCopy(row.key, link) },
                 ),
                 onCopy = { onCopy(row.key, it) },
                 onOpenThreadLink = actions.onOpenThread,
@@ -589,7 +587,7 @@ private fun ThreadFeedRowView(
         is ThreadFeedRow.Thinking -> ThreadThinkingRow(row.label)
         is ThreadFeedRow.WorkGroup -> ThreadWorkGroupHeader(
             glyph = row.glyph,
-            summary = if (row.live) remember(row.summary) { GoatToolNames.displayName(row.summary) ?: row.summary } else row.summary,
+            summary = if (row.live) remember(row.summary) { GoatToolNames.displayName(row.summary) ?: row.summary }.let(threadCopy()::phrase) else threadWorkSummary(row.summary, row.parts),
             lineCounts = row.lineCounts,
             expanded = row.expanded,
             live = row.live,

@@ -131,7 +131,7 @@ class Beta22StuckStateRecoveryTest {
         runCurrent()
         assertEquals(setOf(HUB, OTHER), phone.client.workspace.value.hosts.map { it.id }.toSet())
         assertEquals(1, phone.dials())
-        advanceTimeBy(20_000L)
+        advanceTimeBy(6_000L)
         runCurrent()
         assertEquals("the launch dials run once", 1, phone.bridge.openedManagedSockets.map { it.second.socketId }.count { it.startsWith("pen-" + OTHER) })
     }
@@ -377,7 +377,7 @@ class Beta22StuckStateRecoveryTest {
 
     private fun owner(tab: String, sub: String) = JSONObject().put("type", "browser_tab_owner").put("threadId", "t").put("tabId", tab).put("subId", sub)
     private fun caughtUp(sub: String, epoch: String) =
-        JSONObject().put("type", "browser_tab_owners_caught_up").put("threadId", "t").put("subId", sub).put("ownerEpoch", epoch)
+        JSONObject().put("type", "browser_tab_owners_caught_up").put("threadId", "t").put("subId", sub).put("ownerEpoch", epoch).put("tabsComplete", true)
 
     @Test
     fun aNewListOfBrowserTabsReplacesTheOldOne() = phoneTest { phone ->

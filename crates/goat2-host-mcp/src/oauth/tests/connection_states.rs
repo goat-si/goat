@@ -64,6 +64,11 @@ async fn an_expired_session_reaches_the_connector_and_a_new_sign_in_clears_it() 
             .any(|t| t.tool_name == "list_messages")
     );
     assert!(svc.connector_tools().is_empty());
+    // The phone apps read plain names. The kind of each tool is beside them.
+    let snapshot = svc.snapshot("m".into(), true, None);
+    let details = &snapshot.review_tool_details["fake"];
+    let names: Vec<_> = details.iter().map(|t| t.tool_name.clone()).collect();
+    assert_eq!(snapshot.review_tools["fake"], names);
     allow(&svc);
     assert!(svc.review_tools().is_empty());
 

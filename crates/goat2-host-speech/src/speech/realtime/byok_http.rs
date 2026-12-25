@@ -7,11 +7,16 @@
 //! - `GET    /api/speech/live/providers/{provider}/voices`
 //! - `POST   /api/speech/live/tts`
 
+use std::sync::Arc;
+
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures_util::{StreamExt, stream};
+use tokio::sync::watch;
+
 use goat2_contracts::{
     LiveVoiceByokConfigSnapshot, LiveVoiceByokProvider, LiveVoiceHearingProvider,
     LiveVoiceKeySetRequest, LiveVoiceSettings, LiveVoiceSpeakingProvider, LiveVoiceTtsRequest,
@@ -26,7 +31,10 @@ use super::byok_vault::{
     ALL_BYOK_PROVIDERS, build_config_snapshot, delete_byok_api_key, parse_provider_slug,
     provider_slug, resolve_byok_api_key, set_byok_api_key,
 };
-use super::modular_tts::{ModularTtsError, is_safe_voice, list_provider_voices, synthesize_tts};
+use super::modular_tts::{
+    MAX_TTS_AUDIO_BYTES, ModularTtsError, SpokenSentence, SynthesizedAudio, Synthesizer,
+    is_safe_voice, join_wav, list_provider_voices, prefetch_sentences, sentence_ranges,
+};
 use super::{LiveVoiceError, map_live_error};
 
 pub const LIVE_VOICE_PROVIDERS_PATH: &str = "/api/speech/live/providers";
@@ -248,6 +256,19 @@ pub async fn run_tts(service: &SpeechService, req: LiveVoiceTtsRequest) -> Respo
     };
     let settings = service.settings().live_voice;
     let slug = provider_slug(provider);
+    // The text is what a chat answered: the named one, or those with a live call.
+    let receiver = format!("live-voice:{slug}");
+    let allowed = match req.thread_id.as_deref() {
+        Some(thread) => service.may_voice(Some(thread), None, &receiver),
+        None => service.may_voice_all(service.live_voice().live_targets(), &receiver),
+    };
+    if !allowed {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
+            "This chat holds Google Workspace data that this voice provider may not receive.",
+        );
+    }
     let voice = req
         .voice
         .as_deref()
@@ -259,36 +280,145 @@ pub async fn run_tts(service: &SpeechService, req: LiveVoiceTtsRequest) -> Respo
         .filter(|m| !m.trim().is_empty())
         .or_else(|| settings.models.get(slug).map(String::as_str));
 
-    match synthesize_tts(provider, service.data_dir(), &req.text, voice, model).await {
-        Ok(audio) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, audio.content_type),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            audio.bytes,
-        )
-            .into_response(),
-        Err(ModularTtsError::Auth(err)) => json_error(
+    // Speech inside a call belongs to the turn it answers. A turn that is over, or a call that is, needs
+    // no audio.
+    let (generation, turns) = match req.session_id.as_deref() {
+        None => (0, None),
+        Some(id) => {
+            let Some(session) = service.live_voice().get_session(id) else {
+                return tts_cancelled();
+            };
+            let turns = session.gate.subscribe_turn();
+            let current = session.gate.active_turn_id();
+            if req.turn_id.is_some_and(|turn| turn != current) {
+                return tts_cancelled();
+            }
+            (current, Some(turns))
+        }
+    };
+    let synthesizer = match Synthesizer::new(provider, service.data_dir(), &req.text, voice, model)
+    {
+        Ok(synthesizer) => synthesizer,
+        Err(err) => return tts_error(err),
+    };
+    let sentences = sentence_ranges(&req.text)
+        .into_iter()
+        .map(|range| req.text[range].to_owned())
+        .collect();
+    speak_sentences(generation, turns, sentences, move |sentence| {
+        let synthesizer = Arc::clone(&synthesizer);
+        async move { synthesizer.speak(&sentence).await }
+    })
+    .await
+}
+
+fn tts_cancelled() -> Response {
+    json_error(
+        StatusCode::CONFLICT,
+        "tts_cancelled",
+        "The turn this speech belongs to is over.",
+    )
+}
+
+/// The first sentence decides the status. The others follow in the same body as they are ready, and a
+/// body that cannot be completed ends with an error, so half a reply is never taken for a whole one.
+async fn speak_sentences<F, Fut>(
+    generation: u64,
+    turns: Option<watch::Receiver<u64>>,
+    sentences: Vec<String>,
+    synthesize: F,
+) -> Response
+where
+    F: Fn(String) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<SynthesizedAudio, ModularTtsError>> + Send + 'static,
+{
+    let mut left = sentences.len();
+    let mut spoken = prefetch_sentences(generation, turns, sentences, synthesize);
+    let first = match SpokenSentence::next(&mut spoken, generation).await {
+        None => return tts_cancelled(),
+        Some(Err(err)) => return tts_error(err),
+        Some(Ok(audio)) => audio,
+    };
+    left -= 1;
+    let content_type = first.content_type;
+    let body = if left == 0 {
+        Body::from(first.bytes)
+    } else if content_type == "audio/wav" {
+        // A WAV file states its length first, so it is complete before it is sent.
+        let mut size = first.bytes.len();
+        let mut pieces = vec![first.bytes];
+        while let Some(audio) = SpokenSentence::next(&mut spoken, generation).await {
+            match audio {
+                Ok(audio) => {
+                    size = size.saturating_add(audio.bytes.len());
+                    if size > MAX_TTS_AUDIO_BYTES {
+                        return tts_error(ModularTtsError::InvalidResponse);
+                    }
+                    pieces.push(audio.bytes);
+                    left -= 1;
+                }
+                Err(err) => return tts_error(err),
+            }
+        }
+        if left > 0 {
+            return tts_cancelled();
+        }
+        match join_wav(&pieces) {
+            Ok(wav) => Body::from(wav),
+            Err(err) => return tts_error(err),
+        }
+    } else {
+        // MP3 frames stand on their own, so the pieces of a reply can follow each other.
+        let start = (first.bytes.len(), left, spoken);
+        let rest = stream::unfold(Some(start), move |state| async move {
+            let (sent, left, mut spoken) = state?;
+            if left == 0 {
+                return None;
+            }
+            let piece = SpokenSentence::next(&mut spoken, generation).await;
+            match piece {
+                Some(Ok(audio))
+                    if sent.saturating_add(audio.bytes.len()) <= MAX_TTS_AUDIO_BYTES =>
+                {
+                    let sent = sent + audio.bytes.len();
+                    Some((Ok(Bytes::from(audio.bytes)), Some((sent, left - 1, spoken))))
+                }
+                _ => Some((Err(std::io::Error::other("speech was cut short")), None)),
+            }
+        });
+        Body::from_stream(stream::iter([Ok(Bytes::from(first.bytes))]).chain(rest))
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+fn tts_error(err: ModularTtsError) -> Response {
+    match err {
+        ModularTtsError::Auth(err) => json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "tts_auth_unavailable",
             err.to_string(),
         ),
-        Err(
-            ModularTtsError::InvalidText
-            | ModularTtsError::InvalidVoice
-            | ModularTtsError::InvalidModel,
-        ) => json_error(
+        ModularTtsError::InvalidText
+        | ModularTtsError::InvalidVoice
+        | ModularTtsError::InvalidModel => json_error(
             StatusCode::BAD_REQUEST,
             "invalid_tts_request",
             "Invalid TTS request parameters.",
         ),
-        Err(ModularTtsError::UpstreamStatus { status }) => json_error(
+        ModularTtsError::UpstreamStatus { status } => json_error(
             StatusCode::BAD_GATEWAY,
             "tts_upstream_error",
             format!("Speech synthesis provider returned HTTP {status}."),
         ),
-        Err(ModularTtsError::Transport { .. } | ModularTtsError::InvalidResponse) => json_error(
+        ModularTtsError::Transport { .. } | ModularTtsError::InvalidResponse => json_error(
             StatusCode::BAD_GATEWAY,
             "tts_upstream_error",
             "Speech synthesis provider failed to return audio.",
@@ -458,4 +588,79 @@ pub(crate) async fn post_tts_http(
     };
     attach_origin_cors(&state.http_guard, &headers, &mut response);
     response
+}
+
+#[cfg(test)]
+mod tts_tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    fn audio(
+        content_type: &'static str,
+        bytes: Vec<u8>,
+    ) -> Result<SynthesizedAudio, ModularTtsError> {
+        Ok(SynthesizedAudio {
+            content_type,
+            bytes,
+        })
+    }
+    fn many(count: usize) -> Vec<String> {
+        (0..count).map(|n| n.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_reply_is_one_body_in_order() {
+        let mp3 = speak_sentences(0, None, many(5), |text| async move {
+            audio("audio/mpeg", text.into_bytes())
+        })
+        .await;
+        assert_eq!(mp3.status(), StatusCode::OK);
+        assert_eq!(mp3.headers()[header::CONTENT_TYPE], "audio/mpeg");
+        assert_eq!(to_bytes(mp3.into_body(), 100).await.unwrap(), "01234");
+        let wav = |bytes: &[u8]| {
+            crate::speech::realtime::modular_stt::encode_pcm16_wav(bytes, 24_000).unwrap()
+        };
+        let response = speak_sentences(0, None, many(2), move |text| {
+            let piece = wav(text.repeat(2).as_bytes());
+            async move { audio("audio/wav", piece) }
+        })
+        .await;
+        assert_eq!(
+            to_bytes(response.into_body(), 100).await.unwrap(),
+            wav(b"0011")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_or_a_barge_in_is_never_a_complete_reply() {
+        let failed = speak_sentences(0, None, many(2), |_| async {
+            Err(ModularTtsError::UpstreamStatus { status: 401 })
+        })
+        .await;
+        assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
+        for content_type in ["audio/mpeg", "audio/wav"] {
+            let (turn, turns) = watch::channel(1);
+            let reply = tokio::spawn(speak_sentences(
+                1,
+                Some(turns),
+                many(3),
+                move |text| async move {
+                    if text != "0" {
+                        std::future::pending::<()>().await;
+                    }
+                    audio(content_type, text.into_bytes())
+                },
+            ));
+            if content_type == "audio/wav" {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                turn.send_replace(2);
+                assert_eq!(reply.await.unwrap().status(), StatusCode::CONFLICT);
+            } else {
+                let response = reply.await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                turn.send_replace(2);
+                assert!(to_bytes(response.into_body(), 100).await.is_err());
+            }
+        }
+    }
 }

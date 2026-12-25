@@ -2,6 +2,7 @@
 // discovery, durable Undo hydration, fresh restoreSafety checks, and revert_checkpoint / undo RPC orchestration.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
+import { visibleTimeout } from "../lib/visibleInterval.ts";
 import type { HostClient } from "../host/client.ts";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import { effectiveWritableThreadCwd } from "../host/threadCwd.ts";
@@ -12,6 +13,8 @@ import type {
   TurnCheckpoint,
 } from "../host/wire.ts";
 import { webT, type WebTranslationKey } from "../i18n/index.ts";
+import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
+import { holdShownThread, onlyShownThreads, resetDroppedEpochs, withNewestThread, withNextEpoch } from "./checkpointThreadLimit.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { backgroundDiff, isBusyDiffError } from "../timeline/backgroundDiff.ts";
 import {
@@ -156,12 +159,7 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
   undoneRevertedByThread: initialPersistedReverted.undoSlotByThread,
   revertedHistoryByThread: initialPersistedReverted.historyByThread,
   bumpDiffEpoch: (threadId) =>
-    set((state) => ({
-      diffEpochByThread: {
-        ...state.diffEpochByThread,
-        [threadId]: (state.diffEpochByThread[threadId] ?? 0) + 1,
-      },
-    })),
+    set((state) => ({ diffEpochByThread: withNextEpoch(state.diffEpochByThread, threadId) })),
   setReverting: (threadId, reverting) =>
     set((state) => ({
       revertingByThread: {
@@ -184,7 +182,7 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
     set((state) => {
       const hasUndoEntry = threadId in state.undoByThread;
       const nextDismissed = options?.dismissed
-        ? { ...state.dismissedUndoByThread, [threadId]: true }
+        ? withNewestThread(state.dismissedUndoByThread, threadId, true)
         : (() => {
             if (!(threadId in state.dismissedUndoByThread)) return state.dismissedUndoByThread;
             const { [threadId]: _gone, ...rest } = state.dismissedUndoByThread;
@@ -198,12 +196,7 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
       };
     }),
   setThreadCheckpoints: (threadId, cache) =>
-    set((state) => ({
-      checkpointsByThread: {
-        ...state.checkpointsByThread,
-        [threadId]: cache,
-      },
-    })),
+    set((state) => ({ checkpointsByThread: withNewestThread(state.checkpointsByThread, threadId, cache) })),
   setRevertedState: (threadId, reverted, history) =>
     set((state) => {
       const prevActive = state.revertedByThread[threadId];
@@ -278,6 +271,7 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
     }),
   resetForTests: () => {
     persistRevertedState({}, {}, {});
+    resetDroppedEpochs();
     set({
       diffEpochByThread: {},
       revertingByThread: {},
@@ -291,8 +285,16 @@ export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((
   },
 }));
 
+// Checkpoint lists of threads off screen go; opening such a thread reads its list again. The counters and the dismissals stay:
+// they are a few bytes, a dismissed Undo strip would come back, and a counter back at 0 would match a file list cached before
+// a rollback.
+registerIdleReclaimer(({ reason }) => {
+  if (reason !== "memory-watchdog" && reason !== "window-hidden" && globalThis.document?.visibilityState !== "hidden") return;
+  useCheckpointRollbackStore.setState(({ checkpointsByThread }) => ({ checkpointsByThread: onlyShownThreads(checkpointsByThread) }));
+});
+
 export function formatCheckpointTargetLabel(turn: number): string {
-  return turn === 0 ? "thread start" : `Turn ${turn}`;
+  return turn === 0 ? webT("appError.checkpointStart") : webT("rollback.dialog.targetTurn", { turn });
 }
 
 export interface CheckpointItemFilesSummary {
@@ -451,6 +453,8 @@ export async function executeCheckpointRollback(
   }
 
   store.setReverting(threadId, true);
+  // The person may leave the thread meanwhile; the revert record is built from its list.
+  const release = holdShownThread(threadId);
   try {
     const response =
       undo || turn === undefined
@@ -550,6 +554,7 @@ export async function executeCheckpointRollback(
       ...(revert ? { result: revert } : {}),
     };
   } finally {
+    release();
     useCheckpointRollbackStore.getState().setReverting(threadId, false);
   }
 }
@@ -869,6 +874,8 @@ export function useThreadCheckpoints(input: {
 
   // ratchet-allow react-effect-hooks -- fetches host checkpoint turn list, durable undo state, and restore safety over WebSocket
   useEffect(() => {
+    // On screen: its list outlives the limit and the reclaim passes.
+    const release = holdShownThread(threadId);
     if (isGitRepoHint === false) {
       useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
         turns: EMPTY_TURNS,
@@ -876,17 +883,17 @@ export function useThreadCheckpoints(input: {
         loaded: true,
         error: null,
       });
-      return;
+      return release;
     }
-    if (!enabled || !client || !cwd) return;
-    if (client.getSnapshot().connection !== "open") return;
+    if (!enabled || !client || !cwd) return release;
+    if (client.getSnapshot().connection !== "open") return release;
     const key = [threadId, cwd, completedRunCount, rollbackEpoch].join("\0");
     const freshLoad = loadKey.current !== key;
     loadKey.current = key;
     const wasRunning = lastRunning.current;
     lastRunning.current = running;
     // A turn that only started reads nothing; its end (a new run count, or idle again) reads the list.
-    if (!freshLoad && running && !wasRunning) return;
+    if (!freshLoad && running && !wasRunning) return release;
     if (freshLoad && useCheckpointRollbackStore.getState().checkpointsByThread[threadId]) {
       useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
         turns: EMPTY_TURNS,
@@ -896,13 +903,13 @@ export function useThreadCheckpoints(input: {
       });
     }
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelRetry: (() => void) | undefined;
     let refresh = !freshLoad;
     let waiting = false;
     let busyRetries = 0;
     const controller = new AbortController();
     const read = () => {
-      timer = undefined;
+      cancelRetry = undefined;
       void backgroundDiff(client, {
         threadId,
         scope: "turn",
@@ -920,15 +927,15 @@ export function useThreadCheckpoints(input: {
           busyRetries = 0;
           waiting = list.state === "waiting_for_checkpoint";
           // The ended turn's checkpoint is still being sealed: read again until it lands (turnDiffFromHost.ts).
-          if (waiting && !running) timer = setTimeout(read, 2000);
+          if (waiting && !running) cancelRetry = visibleTimeout(read, 2000);
         },
         (err: unknown) => {
           if (cancelled) return;
           // A busy or timed-out read while the seal runs keeps polling; the list shown stays.
-          if (waiting && !running) { timer = setTimeout(read, 2000); return; }
+          if (waiting && !running) { cancelRetry = visibleTimeout(read, 2000); return; }
           // A busy host answers once its other diff reads end: ask again (bounded) before calling the list unloaded.
           const busyDelay = isBusyDiffError(err) ? CHECKPOINT_BUSY_RETRY_DELAYS_MS[busyRetries] : undefined;
-          if (busyDelay !== undefined) { busyRetries += 1; timer = setTimeout(read, busyDelay); return; }
+          if (busyDelay !== undefined) { busyRetries += 1; cancelRetry = visibleTimeout(read, busyDelay); return; }
           // A refresh (reconnect, window back) that fails keeps the list already shown.
           const shown = useCheckpointRollbackStore.getState().checkpointsByThread[threadId];
           if (refresh && shown?.loaded === true && !shown.error) return;
@@ -962,8 +969,9 @@ export function useThreadCheckpoints(input: {
     };
     read();
     return () => {
+      release();
       cancelled = true;
-      if (timer !== undefined) clearTimeout(timer);
+      cancelRetry?.();
       controller.abort();
     };
   }, [client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint, connectionOpen, windowReturn, running]);

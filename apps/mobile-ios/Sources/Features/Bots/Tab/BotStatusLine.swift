@@ -80,7 +80,8 @@ public struct BotStatusLine: Sendable, Equatable {
     /// wrapped variants matching RN `mobileInternalTurnNotice.ts`) so they never render as bot roster copy.
     public static func sanitizedRosterExcerpt(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A computer with an older GOAT can still send an engine's own lines.
+        let trimmed = GoatBotPageProjection.sanitizeBotReplyText(raw)
         guard !trimmed.isEmpty else { return nil }
         if isSuppressedNoReplyExcerpt(trimmed) { return nil }
         let plain = goatBotPlainLine(trimmed)
@@ -162,7 +163,7 @@ public func goatBotPlainLine(_ markdown: String) -> String {
     if let cached = BotStatusLinePlainLineCache.lookup(markdown) {
         return cached
     }
-    var text = markdown
+    var text = InlineMarkScanner.strip(markdown)
     for step in goatBotPlainLineSteps {
         text = step.regex.stringByReplacingMatches(
             in: text, range: NSRange(text.startIndex..., in: text), withTemplate: step.template

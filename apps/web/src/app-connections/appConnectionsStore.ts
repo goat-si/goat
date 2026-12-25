@@ -13,7 +13,7 @@ import {
 } from "../settings/connectors/connectorsStore.ts";
 import { isGoogleAiFailure, sharedMcpOAuthStore, useMcpOAuth, type McpOAuthSnapshot, type McpOAuthStore } from "../settings/mcp/mcpOAuthClient.ts";
 import { agreedFingerprint, asksBeforeSignIn, recordAgreement, type AiTransfer } from "./aiTransfer.ts";
-import type { AppEntry, AppFlow, AppProblem } from "./appConnectionsModel.ts";
+import { googleAppId, type AppEntry, type AppFlow, type AppProblem } from "./appConnectionsModel.ts";
 import {
   closeAppConnections,
   getAppConnectionsState,
@@ -112,7 +112,7 @@ async function rememberAgreement(entry: AppEntry, ai: AiTransfer): Promise<AppPr
   if (ai.hostDecides && ai.rule !== "local") {
     // Without a fingerprint the host cannot say what was agreed to, so it would refuse the data anyway.
     if (ai.fingerprint === null) return "google_ai_transfer_unavailable";
-    const saved = await saveGoogleAiConsent(entry.id, ai.fingerprint, true);
+    const saved = await saveGoogleAiConsent(googleAppId(entry), ai.fingerprint, true);
     if (!saved.ok) {
       // The AI, account or plan is not the one on screen any more: read the current one, so the next question is right.
       void refreshConnectors(null);
@@ -129,6 +129,13 @@ export async function confirmAi(entry: AppEntry, ai: AiTransfer): Promise<void> 
   setFlow(entry.id, problem === null ? null : { kind: "failed", code: problem });
 }
 
+const agreementGone = (problem: AppProblem | null): boolean => problem === "google_ai_transfer_consent_required" || problem === "google_ai_transfer_fingerprint_stale";
+
+/** Why the host did not add an app or switch it on. Without an agreement it does neither for a Google app. */
+function saveProblem(code: string | undefined): AppProblem {
+  return isGoogleAiFailure(code) ? code : code === "network_error" || code === "host_offline" ? "network" : "install_failed";
+}
+
 /** What has to be in place on the host before the sign-in page opens. */
 async function prepareApp(entry: AppEntry, client: OwnClient | null, agreedTo: AiTransfer | null): Promise<AppProblem | null> {
   const refused = agreedTo === null ? null : await rememberAgreement(entry, agreedTo);
@@ -142,10 +149,10 @@ async function prepareApp(entry: AppEntry, client: OwnClient | null, agreedTo: A
   }
   if (entry.record === null) {
     const installed = await installCatalogConnector(null, entry.presetId);
-    if (!installed.ok) return installed.code === "network_error" || installed.code === "host_offline" ? "network" : "install_failed";
+    if (!installed.ok) return saveProblem(installed.code);
   } else if (!entry.record.enabled) {
     const enabled = await updateConnector(null, { connectorId: entry.record.id, enabled: true });
-    if (!enabled.ok) return "install_failed";
+    if (!enabled.ok) return saveProblem(enabled.code);
   }
   return null;
 }
@@ -173,16 +180,16 @@ export async function connectApp(entry: AppEntry, { client = null, agreedTo = nu
   // Cancelled meanwhile: nothing may open any more.
   const wanted = () => getAppConnectionsState().flows[entry.id] === starting;
   let problem: AppProblem | null = null;
-  const started = await oauth.signIn(entry.id, undefined, async () => {
+  const started = await oauth.signIn(entry.id, undefined, undefined, { wanted, prepare: async () => {
     problem = await prepareApp(entry, client, agreedTo);
     // The sign-in store only knows its own reasons. This window shows the exact one from `problem`.
     if (problem === null && !wanted()) return "access_denied";
     return problem === null ? null : problem === "store_locked" || problem === "store" || problem === "network" || isGoogleAiFailure(problem) ? problem : "invalid_request";
-  }, wanted);
+  } });
   if (!wanted()) return false;
   const refused = started ? null : problem ?? oauth.getSnapshot().failure?.code ?? "network";
   // The host has no agreement for this app: what this device remembers no longer counts, so the page asks again.
-  if (refused === "google_ai_transfer_consent_required" || refused === "google_ai_transfer_fingerprint_stale") recordAgreement(entry.id, null);
+  if (agreementGone(refused)) recordAgreement(entry.id, null);
   if (!started && isGoogleAiFailure(oauth.getSnapshot().failure?.code)) void refreshConnectors(null);
   setFlow(entry.id, refused === null ? null : { kind: "failed", code: refused });
   return started;
@@ -201,9 +208,21 @@ export async function allowApp(entry: AppEntry): Promise<boolean> {
   return result.ok;
 }
 
-export async function turnOnApp(entry: AppEntry): Promise<boolean> {
+/** Switches an app back on. A Google app needs the agreement for the AI that answers now: `agreedTo` is the one just given. */
+export async function turnOnApp(entry: AppEntry, agreedTo: AiTransfer | null = null): Promise<boolean> {
   if (!entry.record) return false;
-  return (await updateConnector(null, { connectorId: entry.record.id, enabled: true })).ok;
+  let problem = agreedTo === null ? null : await rememberAgreement(entry, agreedTo);
+  if (problem === null) {
+    const result = await updateConnector(null, { connectorId: entry.record.id, enabled: true });
+    if (!result.ok) problem = saveProblem(result.code);
+  }
+  if (agreementGone(problem)) recordAgreement(entry.id, null);
+  if (isGoogleAiFailure(problem)) {
+    setAppConnectionsState({ appId: entry.id });
+    void refreshConnectors(null);
+  }
+  setFlow(entry.id, problem === null ? null : { kind: "failed", code: problem });
+  return problem === null;
 }
 
 /** Signs the app out on this computer and, when the app supports it, at the app. Its settings stay for next time. */
@@ -211,7 +230,7 @@ export async function disconnectApp(entry: AppEntry, ai: AiTransfer | null = nul
   const done = await sharedMcpOAuthStore().signOut(entry.id);
   // The next connection asks again. The sign-out already happened, so a host that cannot record this changes nothing.
   if (done && entry.isGoogle) recordAgreement(entry.id, null);
-  if (done && entry.isGoogle && ai?.hostDecides === true && ai.fingerprint !== null) await saveGoogleAiConsent(entry.id, ai.fingerprint, false);
+  if (done && entry.isGoogle && ai?.hostDecides === true && ai.fingerprint !== null) await saveGoogleAiConsent(googleAppId(entry), ai.fingerprint, false);
   if (done) {
     setFlow(entry.id, null);
     await refreshConnectors(null);

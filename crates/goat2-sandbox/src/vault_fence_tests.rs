@@ -10,6 +10,8 @@ pub(crate) struct Home {
     _dir: tempfile::TempDir,
     pub(crate) path: PathBuf,
     install: [PathBuf; 1],
+    pub(crate) host: PathBuf,
+    pub(crate) terminal: [PathBuf; 1],
 }
 
 impl Home {
@@ -19,10 +21,16 @@ impl Home {
         let install = path.join("install");
         std::fs::create_dir_all(&install).unwrap();
         std::fs::write(install.join("launcher"), "program").unwrap();
+        let host = install.join("goat2-host");
+        std::fs::write(&host, "program").unwrap();
+        let terminal = path.with_file_name("herdr-core");
+        std::fs::create_dir(&terminal).unwrap();
         Self {
             _dir: dir,
             path,
             install: [install],
+            host,
+            terminal: [terminal],
         }
     }
 
@@ -39,7 +47,7 @@ impl Home {
         path
     }
 
-    fn plan(&self, policy: &VaultFencePolicy) -> Result<FencePlan, FenceRefusal> {
+    pub(crate) fn plan(&self, policy: &VaultFencePolicy) -> Result<FencePlan, FenceRefusal> {
         plan_for_homes(policy, std::slice::from_ref(&self.path))
     }
 
@@ -48,7 +56,7 @@ impl Home {
         FenceDataDir::record_all(data_dir, Some(&self.path)).unwrap()
     }
 
-    fn policy(&self, data_dir: &Path) -> VaultFencePolicy {
+    pub(crate) fn policy(&self, data_dir: &Path) -> VaultFencePolicy {
         VaultFencePolicy::for_host(&self.inputs(&self.recorded(data_dir))).unwrap()
     }
 
@@ -56,6 +64,8 @@ impl Home {
         FenceInputs {
             data_dirs,
             install_paths: &self.install,
+            host_program: &self.host,
+            terminal_folders: &self.terminal,
             home: Some(&self.path),
             runtime_dir: None,
             state_home: None,
@@ -68,12 +78,13 @@ impl Home {
         }
     }
 
-    /// The plan without the parts every plan has: the read-only install folder and the pins.
+    /// The plan without the parts every plan has: the read-only install folder, the terminal folder and the pins.
     fn steps(&self, policy: &VaultFencePolicy) -> Vec<FenceMount> {
         let mut mounts = self.plan(policy).unwrap().mounts;
         mounts.retain(|step| match step {
             FenceMount::Pin { .. } => false,
             FenceMount::Protect { path } => *path != self.install[0],
+            FenceMount::Hide { path, .. } => *path != self.terminal[0],
             _ => true,
         });
         mounts
@@ -150,9 +161,12 @@ fn only_an_enforced_fence_allows_automatic_use() {
 #[test]
 fn a_policy_with_anything_unexpected_is_refused() {
     let good = serde_json::json!({
-        "version": 2,
+        "version": 3,
         "data_dirs": [{"path": "/data", "found": {"real": "/disk/data", "dev": 1, "ino": 2}}],
         "read_only_paths": ["/install"],
+        "host_program": "/install/goat2-host",
+        "required_folders": ["/run/herdr-core"],
+        "hidden_sockets": ["/run/herdr-core"],
         "denied_loopback_ports": [4100, 4101],
     });
     let read =
@@ -165,7 +179,12 @@ fn a_policy_with_anything_unexpected_is_refused() {
 
     let folder = |path: &str| serde_json::json!([{"path": path, "found": null}]);
     for (field, value) in [
-        ("version", serde_json::json!(1)),
+        ("version", serde_json::json!(2)),
+        ("host_program", serde_json::json!("goat2-host")),
+        ("required_folders", serde_json::json!([])),
+        ("required_folders", serde_json::json!(["herdr-core"])),
+        // Required and not hidden.
+        ("required_folders", serde_json::json!(["/other"])),
         ("version", serde_json::json!(null)),
         ("data_dirs", serde_json::json!([])),
         ("data_dirs", serde_json::json!(["/data"])),
@@ -186,19 +205,21 @@ fn a_policy_with_anything_unexpected_is_refused() {
             "denied_loopback_ports",
             serde_json::json!(vec![1; MAX_VAULT_FENCE_PATHS + 1]),
         ),
-        ("hidden_sockets", serde_json::json!(["bus"])),
+        (
+            "hidden_sockets",
+            serde_json::json!(["bus", "/run/herdr-core"]),
+        ),
     ] {
         let mut bad = good.clone();
         bad[field] = value;
         let refusal = read(&bad).expect_err(&bad.to_string());
         assert_eq!(refusal.reason, FenceUnavailable::Unsupported, "{bad}");
     }
-    let mut unprotected = good;
-    unprotected
-        .as_object_mut()
-        .unwrap()
-        .remove("read_only_paths");
-    assert!(read(&unprotected).is_err());
+    for field in ["read_only_paths", "host_program", "required_folders"] {
+        let mut missing = good.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(read(&missing).is_err(), "{field}");
+    }
 }
 
 #[test]
@@ -649,9 +670,15 @@ fn what_an_agent_plants_at_an_unused_name_does_not_stop_the_next_session() {
     symlink("nowhere", release.join("secrets")).unwrap();
     assert_eq!(home.steps(&policy), [cover(&data), cover(&release)]);
 
-    // In a folder the host knows, a secret saved through such a link would be visible.
-    let refusal = home.plan(&home.policy(&data));
-    refused(refusal, FenceUnavailable::Unsupported, "does not exist");
+    // The same in a folder the host knows. In the host's own, a secret saved through such a link would be visible.
+    let known = home.policy(&data);
+    assert_eq!(home.steps(&known), [cover(&data), cover(&release)]);
+    symlink("nowhere", data.join("secrets")).unwrap();
+    refused(
+        home.plan(&known),
+        FenceUnavailable::Unsupported,
+        "does not exist",
+    );
 }
 
 #[test]
@@ -795,6 +822,67 @@ fn the_installed_programs_are_read_only_wherever_they_are() {
 }
 
 #[test]
+fn the_folder_of_the_terminal_socket_must_be_there_from_the_start() {
+    let home = Home::new();
+    let policy = home.policy(&home.dir(".goat2"));
+    let folder = &home.terminal[0];
+    let plan = home.plan(&policy).unwrap();
+    assert!(plan.denied.contains(folder));
+    assert!((plan.mounts).contains(&hide(folder.clone(), HiddenKind::Folder)));
+
+    std::fs::remove_dir(folder).unwrap();
+    refused(
+        home.plan(&policy),
+        FenceUnavailable::Unsupported,
+        "herdr-core",
+    );
+    symlink(&home.path, folder).unwrap();
+    refused(
+        home.plan(&policy),
+        FenceUnavailable::Unsupported,
+        "herdr-core",
+    );
+    std::fs::remove_file(folder).unwrap();
+    std::fs::write(folder, "").unwrap();
+    refused(
+        home.plan(&policy),
+        FenceUnavailable::Unsupported,
+        "herdr-core",
+    );
+}
+
+#[test]
+fn a_second_name_of_the_host_or_the_launcher_must_be_read_only_too() {
+    let home = Home::new();
+    let data = home.dir(".goat2");
+    let launcher = home.install[0].join("launcher");
+    let check = || {
+        let plan = home.plan(&home.policy(&data)).unwrap();
+        plan.require_protected(Ok(launcher.clone()))
+    };
+    // Cargo keeps a second name in the same folder.
+    let deps = home.dir("install/deps");
+    std::fs::hard_link(&launcher, deps.join("launcher-1")).unwrap();
+    std::fs::hard_link(&home.host, deps.join("host-1")).unwrap();
+    check().unwrap();
+    for program in [&launcher, &home.host] {
+        let second = home.path.join("second");
+        std::fs::hard_link(program, &second).unwrap();
+        let refusal = check().unwrap_err();
+        assert!(refusal.detail.contains("3 names"), "{refusal}");
+        std::fs::remove_file(second).unwrap();
+    }
+    check().unwrap();
+
+    // A host that runs from another place than the policy protects.
+    let mut policy = home.policy(&data);
+    policy.host_program = home.file("elsewhere/goat2-host");
+    let plan = home.plan(&policy).unwrap();
+    let refusal = plan.require_protected(Ok(launcher)).unwrap_err();
+    assert!(refusal.detail.contains("the host"), "{refusal}");
+}
+
+#[test]
 fn a_secret_with_a_name_elsewhere_makes_the_fence_unavailable() {
     let home = Home::new();
     let data = home.dir(".goat2");
@@ -880,7 +968,8 @@ fn bubblewrap_gets_the_same_steps() {
     let disk = home.dir("disk");
     symlink(&disk, data.join("projects")).unwrap();
     let mut policy = home.policy(&data);
-    policy.hidden_sockets = vec![bus.clone()];
+    let terminal = home.terminal[0].clone();
+    policy.hidden_sockets = vec![bus.clone(), terminal.clone()];
     let mut plan = home.plan(&policy).unwrap();
     let args = build_vault_fence_bwrap_args(&plan, 9, &home.path).unwrap();
     // The folders above the home folder differ between machines.
@@ -894,6 +983,8 @@ fn bubblewrap_gets_the_same_steps() {
         "--dev-bind".as_ref(),
         "/".as_ref(),
         "/".as_ref(),
+        "--tmpfs".as_ref(),
+        terminal.as_os_str(),
         "--bind".as_ref(),
         home.path.as_os_str(),
         home.path.as_os_str(),
@@ -914,6 +1005,8 @@ fn bubblewrap_gets_the_same_steps() {
         "--bind".as_ref(),
         worktrees.as_os_str(),
         worktrees.as_os_str(),
+        "--remount-ro".as_ref(),
+        terminal.as_os_str(),
         "--remount-ro".as_ref(),
         data.as_os_str(),
         "--chdir".as_ref(),

@@ -1,0 +1,83 @@
+{
+  "$defs": {
+    "RemoteVaultItem": {
+      "additionalProperties": false,
+      "description": "A Vault item on another machine. Closed: a machine that sends any other field is refused, so a value, a user name or\nthe free-text description cannot travel with it.",
+      "properties": {
+        "allowCrossMachineAutoTransfer": {
+          "default": false,
+          "description": "The person allowed this item to be sent without a tap when both machines are protected. Off unless set.",
+          "type": "boolean"
+        },
+        "canonicalOrigin": {
+          "type": "string"
+        },
+        "hostId": {
+          "description": "Device id of the machine that holds it. The machine that asked fills this in from the connection.",
+          "type": "string"
+        },
+        "hostName": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/RemoteVaultItemKind"
+        },
+        "label": {
+          "description": "The name the person gave the item.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "itemId",
+        "label",
+        "canonicalOrigin",
+        "kind",
+        "hostId",
+        "hostName",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "RemoteVaultItemKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "secret"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of a remote_vault command with the action locate.",
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/$defs/RemoteVaultItem"
+      },
+      "type": "array"
+    },
+    "notReached": {
+      "description": "Names of machines that did not answer. They may hold an item too.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "items"
+  ],
+  "title": "RemoteVaultReply",
+  "type": "object"
+}

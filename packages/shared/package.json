@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./artifactLinks": {
+      "types": "./src/artifactLinks.ts",
+      "import": "./src/artifactLinks.ts"
+    },
     "./assistantReplyText": {
       "types": "./src/assistantReplyText.ts",
       "import": "./src/assistantReplyText.ts"
@@ -424,10 +428,6 @@
       "types": "./src/goatMcpToolPresentation.ts",
       "import": "./src/goatMcpToolPresentation.ts"
     },
-    "./turnThreadTargets": {
-      "types": "./src/turnThreadTargets.ts",
-      "import": "./src/turnThreadTargets.ts"
-    },
     "./Array": {
       "types": "./src/Array.ts",
       "import": "./src/Array.ts"
@@ -451,6 +451,14 @@
     "./codexFileCitations": {
       "types": "./src/codexFileCitations.ts",
       "import": "./src/codexFileCitations.ts"
+    },
+    "./themeCssHooks": {
+      "types": "./src/themeCssHooks.ts",
+      "import": "./src/themeCssHooks.ts"
+    },
+    "./inlineMarks": {
+      "types": "./src/inlineMarks.ts",
+      "import": "./src/inlineMarks.ts"
     },
     "./codexMarkdownDirectives": {
       "types": "./src/codexMarkdownDirectives.ts",
@@ -487,6 +495,10 @@
     "./markdownAssistantInsights": {
       "types": "./src/markdownAssistantInsights.ts",
       "import": "./src/markdownAssistantInsights.ts"
+    },
+    "./markdownHtmlParser": {
+      "types": "./src/markdownHtmlParser.ts",
+      "import": "./src/markdownHtmlParser.ts"
     },
     "./markdownPipeline": {
       "types": "./src/markdownPipeline.ts",
@@ -566,7 +578,7 @@
     "@types/mdast": "^4.0.4",
     "@types/node": "catalog:",
     "micromark-util-types": "catalog:",
-    "vite-plus": "1.4.0",
+    "vite-plus": "1.11.1",
     "typescript": "npm:@tsc-rs/typescript@0.8.0"
   }
 }

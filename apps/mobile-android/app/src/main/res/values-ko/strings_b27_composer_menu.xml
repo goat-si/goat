@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_menu_capabilities">기능</string>
+    <string name="b27_menu_skills">스킬</string>
+    <string name="b27_menu_apps">앱</string>
+    <string name="b27_menu_files_and_folders">파일 및 폴더</string>
+    <string name="b27_menu_models">모델</string>
+    <string name="b27_menu_commands">명령어</string>
+    <string name="b27_menu_categories">카테고리</string>
+    <string name="b27_menu_mentions">멘션</string>
+</resources>

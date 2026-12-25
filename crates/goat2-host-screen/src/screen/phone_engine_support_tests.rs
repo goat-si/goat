@@ -218,6 +218,7 @@ async fn blocked_open_app_stops_batch_with_structured_next_step() {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let reply = engine
         .call(
@@ -827,8 +828,13 @@ fn issue_6793_pause_refusal_names_each_pause_source() {
         ),
         (
             goat2_phone::PauseSource::SidecarTransition,
-            "sidecar transition",
+            "interrupted",
             "sidecar_transition",
+        ),
+        (
+            goat2_phone::PauseSource::Unknown,
+            "does not know by whom",
+            "unknown",
         ),
     ] {
         let err = pause_refusal("control_paused", Some(src));
@@ -839,6 +845,17 @@ fn issue_6793_pause_refusal_names_each_pause_source() {
             err.message()
         );
         assert_eq!(err.detail().map(|d| d.as_str()), Some(detail_tok));
+    }
+}
+
+/// The first refusal nobody can explain records no pause, so it names nobody (#7070).
+#[test]
+fn a_pause_refusal_without_a_known_pause_blames_nobody() {
+    let err = pause_refusal("control_paused", None);
+    assert_eq!(err.code(), "control_paused");
+    let text = format!("{} {}", err.message(), err.next_step().unwrap_or_default());
+    for word in ["person", "operator", "takeover", "emergency"] {
+        assert!(!text.contains(word), "{text}");
     }
 }
 
@@ -880,4 +897,89 @@ fn no_refusal_sends_the_agent_to_the_clipboard() {
             assert!(!text.contains(advice), "{raw} recommends {advice}: {text}");
         }
     }
+}
+
+/// A companion phone is bound, or refused, without the sidecar and without a wait for adb.
+#[tokio::test]
+async fn a_companion_phone_is_bound_only_while_it_is_connected() {
+    use crate::screen::phone_port::{AllowAllPhonePolicy, AppLimits};
+    use goat2_phone::CompanionDriverRegistrar as _;
+    use std::time::Duration;
+
+    let id = "bridge-0123456789abcdef";
+    let driver = Arc::new(goat2_phone::MockPhoneDriver::new(id));
+    let adapter = Arc::new(Goat2PhoneAdapter::default());
+    let engine =
+        Goat2PhoneEngine::with_access_policy(adapter.clone(), Arc::new(AllowAllPhonePolicy));
+    let bind = || {
+        let ctx = PhoneCallCtx {
+            thread: ThreadId::new("bind-test"),
+            run_id: goat2_contracts::RunId::new("bind-test"),
+            turn_id: "turn".into(),
+            cell_id: "cell".into(),
+            call_id: 1,
+            binding: None,
+            target_ref: None,
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(10),
+            secret_requests: None,
+            cursor_batch_hook: None,
+            upload_roots: Default::default(),
+        };
+        engine.call(
+            ctx,
+            PhoneMethod::PhoneBind,
+            serde_json::json!({ "deviceId": id }),
+        )
+    };
+    assert_eq!(bind().await.unwrap_err().code(), "device_not_found");
+    adapter
+        .register_companion(driver.descriptor(), driver.clone())
+        .await;
+    bind().await.unwrap();
+    adapter.unregister_companion(id).await;
+    assert_eq!(bind().await.unwrap_err().code(), "device_not_found");
+}
+
+/// The user name of a login belongs in an ordinary field, where a companion phone takes no vault value.
+#[tokio::test]
+async fn fill_login_is_refused_on_a_companion_phone() {
+    use crate::screen::phone_port::{AllowAllPhonePolicy, AppLimits};
+    use goat2_phone::CompanionDriverRegistrar as _;
+    use std::time::Duration;
+
+    let id = "bridge-0123456789abcdef";
+    let driver = Arc::new(goat2_phone::MockPhoneDriver::new(id));
+    driver.set_locked(false);
+    let adapter = Arc::new(Goat2PhoneAdapter::default());
+    adapter
+        .register_companion(driver.descriptor(), driver.clone())
+        .await;
+    let lease = adapter.claim_control(id, "login-test").await.unwrap();
+    let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
+    let ctx = PhoneCallCtx {
+        thread: ThreadId::new("login-test"),
+        run_id: goat2_contracts::RunId::new("login-test"),
+        turn_id: "turn".into(),
+        cell_id: "cell".into(),
+        call_id: 1,
+        binding: Some(PhoneBinding {
+            device_id: id.to_owned(),
+            control_epoch: Some(lease.control_epoch),
+            host: None,
+        }),
+        target_ref: None,
+        limits: AppLimits::default(),
+        deadline: tokio::time::Instant::now() + Duration::from_secs(10),
+        secret_requests: None,
+        cursor_batch_hook: None,
+        upload_roots: Default::default(),
+    };
+    let args = serde_json::json!({ "secretRef": "secret-ref-for-a-login" });
+    let refused = engine
+        .call(ctx, PhoneMethod::PhoneFillLogin, args)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "secret_fill_unsupported");
+    assert!(driver.filled_secret_sha256s().is_empty());
 }

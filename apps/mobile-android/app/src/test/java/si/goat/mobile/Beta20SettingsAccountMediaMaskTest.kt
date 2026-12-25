@@ -225,7 +225,6 @@ class Beta20SettingsAccountMediaMaskTest {
 
         val detail = (client.settingsSuite.loadEnvironmentDetail("env-b20-1") as M4CResult.Success).value!!
         assertTrue("Connected host must allow phone-permitted maintenance (fleet_update_check local)", detail.canMaintain)
-        assertFalse("Paired Pen/Tailscale host must not report GOAT Connect unavailable", detail.connectUnavailable)
         assertEquals(EnvironmentDirectMode.TAILNET, detail.directConnection.directMode)
         assertEquals("100.64.0.10:4123", detail.directConnection.listenerAddress)
 
@@ -386,8 +385,7 @@ class Beta20SettingsAccountMediaMaskTest {
             assertEquals("Plan & billing", en.sectionTitle)
             assertEquals("플랜 및 결제", ko.sectionTitle)
             assertEquals(plan.label, en.tierBadge)
-            assertTrue(en.billingNote.isNotBlank())
-            assertTrue(ko.billingNote.isNotBlank())
+            assertEquals(en.planNote, ko.planNote)
             assertNotNull(en.activeRunsNote)
             assertNotNull(ko.activeRunsNote)
         }

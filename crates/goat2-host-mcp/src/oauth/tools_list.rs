@@ -23,6 +23,8 @@ const INIT_ID: &str = "goat-host-verify-init";
 enum Failure {
     /// The server refused the request in a way that a missing session explains.
     NeedsSession(u16),
+    /// No answer came at all.
+    Unreachable,
     Other(String),
 }
 
@@ -31,20 +33,25 @@ struct Session {
     version: String,
 }
 
-/// The `tools/list` answer, with every page's tools in `result.tools`.
+/// The `tools/list` answer, with every page's tools in `result.tools`. `authorization` is the whole
+/// header value, `server` the name errors show.
 pub(super) async fn fetch(
     client: &reqwest::Client,
-    url: url::Url,
-    token: &str,
+    url: &url::Url,
+    server: &str,
+    authorization: &str,
 ) -> Result<Value, String> {
-    match list_all(client, &url, token, None).await {
+    let unreachable = || format!("Could not reach upstream MCP server '{server}' for tools/list.");
+    match list_all(client, url, authorization, None).await {
         Ok(value) => Ok(value),
+        Err(Failure::Unreachable) => Err(unreachable()),
         Err(Failure::Other(message)) => Err(message),
         Err(Failure::NeedsSession(_)) => {
-            let session = initialize(client, &url, token).await?;
-            let listed = list_all(client, &url, token, Some(&session)).await;
-            end_session(client, &url, token, &session).await;
+            let session = initialize(client, url, authorization).await?;
+            let listed = list_all(client, url, authorization, Some(&session)).await;
+            end_session(client, url, authorization, &session).await;
             listed.map_err(|failure| match failure {
+                Failure::Unreachable => unreachable(),
                 Failure::Other(message) => message,
                 Failure::NeedsSession(status) => {
                     format!("Upstream tools/list returned HTTP {status}.")
@@ -57,7 +64,7 @@ pub(super) async fn fetch(
 async fn list_all(
     client: &reqwest::Client,
     url: &url::Url,
-    token: &str,
+    authorization: &str,
     session: Option<&Session>,
 ) -> Result<Value, Failure> {
     let mut tools = Vec::new();
@@ -69,9 +76,9 @@ async fn list_all(
         };
         let body =
             json!({"jsonrpc": "2.0", "id": LIST_ID, "method": "tools/list", "params": params});
-        let resp = post(client, url, token, session, &body)
+        let resp = post(client, url, authorization, session, &body)
             .await
-            .map_err(Failure::Other)?;
+            .map_err(|_| Failure::Unreachable)?;
         let status = resp.status().as_u16();
         if !resp.status().is_success() {
             return Err(match status {
@@ -115,7 +122,7 @@ async fn list_all(
 async fn initialize(
     client: &reqwest::Client,
     url: &url::Url,
-    token: &str,
+    authorization: &str,
 ) -> Result<Session, String> {
     let body = json!({
         "jsonrpc": "2.0",
@@ -127,7 +134,10 @@ async fn initialize(
             "clientInfo": {"name": "GOAT", "version": env!("CARGO_PKG_VERSION")}
         }
     });
-    let resp = post(client, url, token, None, &body).await?;
+    let failed = |_| "Upstream MCP handshake failed.".to_owned();
+    let resp = post(client, url, authorization, None, &body)
+        .await
+        .map_err(failed)?;
     if !resp.status().is_success() {
         return Err(format!(
             "Upstream initialize returned HTTP {}.",
@@ -151,16 +161,23 @@ async fn initialize(
         .to_owned();
     let session = Session { id, version };
     let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-    post(client, url, token, Some(&session), &ready).await?;
+    post(client, url, authorization, Some(&session), &ready)
+        .await
+        .map_err(failed)?;
     Ok(session)
 }
 
 /// Best effort: a server that keeps sessions may drop this one now.
-async fn end_session(client: &reqwest::Client, url: &url::Url, token: &str, session: &Session) {
+async fn end_session(
+    client: &reqwest::Client,
+    url: &url::Url,
+    authorization: &str,
+    session: &Session,
+) {
     if let Some(id) = &session.id {
         let _ = client
             .delete(url.clone())
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::AUTHORIZATION, authorization)
             .header("mcp-session-id", id)
             .header("mcp-protocol-version", &session.version)
             .timeout(Duration::from_secs(5))
@@ -172,14 +189,14 @@ async fn end_session(client: &reqwest::Client, url: &url::Url, token: &str, sess
 async fn post(
     client: &reqwest::Client,
     url: &url::Url,
-    token: &str,
+    authorization: &str,
     session: Option<&Session>,
     body: &Value,
-) -> Result<reqwest::Response, String> {
+) -> reqwest::Result<reqwest::Response> {
     let mut request = client
         .post(url.clone())
         .header(header::ACCEPT, "application/json, text/event-stream")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, authorization)
         .json(body);
     if let Some(session) = session {
         request = request.header("mcp-protocol-version", &session.version);
@@ -187,10 +204,7 @@ async fn post(
             request = request.header("mcp-session-id", id);
         }
     }
-    request
-        .send()
-        .await
-        .map_err(|_| "Could not reach the app to list its tools.".to_owned())
+    request.send().await
 }
 
 /// The JSON-RPC answer to `id`. An event stream is read only until that answer arrives, since a
@@ -282,6 +296,8 @@ mod tests {
         Stream,
         /// Refuses everything before `initialize`.
         Session,
+        /// Both: wants a session and answers every request with an event stream.
+        SessionStream,
         Json,
         /// Every page points to another one.
         Endless,
@@ -310,9 +326,24 @@ mod tests {
         fake.methods.lock().unwrap().push(method.clone());
         if method == "initialize" {
             let answer = json!({"jsonrpc": "2.0", "id": req["id"], "result": {"protocolVersion": "2025-06-18"}});
+            if fake.kind == Kind::SessionStream {
+                let head = [
+                    ("content-type", "text/event-stream"),
+                    ("mcp-session-id", "s-1"),
+                ];
+                return (
+                    head,
+                    format!(
+                        "data: {answer}
+
+"
+                    ),
+                )
+                    .into_response();
+            }
             return ([("mcp-session-id", "s-1")], axum::Json(answer)).into_response();
         }
-        if fake.kind == Kind::Session
+        if matches!(fake.kind, Kind::Session | Kind::SessionStream)
             && (headers.get("mcp-session-id").is_none_or(|v| v != "s-1")
                 || headers
                     .get("mcp-protocol-version")
@@ -333,7 +364,7 @@ mod tests {
             (_, true) => json!({"tools": [tool("b")]}),
         };
         let answer = json!({"jsonrpc": "2.0", "id": req["id"], "result": result});
-        if fake.kind != Kind::Stream {
+        if !matches!(fake.kind, Kind::Stream | Kind::SessionStream) {
             return axum::Json(answer).into_response();
         }
         let note = json!({"jsonrpc": "2.0", "method": "notifications/message", "params": {}});
@@ -366,7 +397,12 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let listed = tokio::time::timeout(
             Duration::from_secs(20),
-            fetch(&reqwest::Client::new(), url.parse().unwrap(), "at-1"),
+            fetch(
+                &reqwest::Client::new(),
+                &url.parse().unwrap(),
+                "fake",
+                "Bearer at-1",
+            ),
         )
         .await
         .expect("the reader stops at the answer")
@@ -392,18 +428,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_that_wants_a_session_gets_one() {
-        let (tools, methods) = run(Kind::Session).await;
-        assert_eq!(tools.unwrap(), ["a", "b"]);
-        assert_eq!(
-            methods,
-            [
-                "tools/list",
-                "initialize",
-                "notifications/initialized",
-                "tools/list",
-                "tools/list"
-            ]
-        );
+        for kind in [Kind::Session, Kind::SessionStream] {
+            let (tools, methods) = run(kind).await;
+            assert_eq!(tools.unwrap(), ["a", "b"]);
+            assert_eq!(
+                methods,
+                [
+                    "tools/list",
+                    "initialize",
+                    "notifications/initialized",
+                    "tools/list",
+                    "tools/list"
+                ]
+            );
+        }
     }
 
     #[tokio::test]

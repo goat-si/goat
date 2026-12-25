@@ -37,6 +37,7 @@ use super::setup_script::{
 
 mod flow;
 mod setup;
+mod snapshot;
 
 use flow::*;
 pub use setup::*;
@@ -145,6 +146,30 @@ pub fn project_title_for_root(root: &Path, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_owned())
 }
 
+const SNAPSHOT_NOTE: (&str, &str) = ("Private snapshot of ", ". Changes here do not reach it.");
+
+/// The card note of a snapshot of `source`: shown to people, and read back by [snapshot_source].
+pub fn snapshot_note(source: &Path) -> WorkspaceNote {
+    let (before, after) = SNAPSHOT_NOTE;
+    // Within the note's limit of 2,000 also for a very long path.
+    let source = clip(&source.to_string_lossy(), 1900);
+    WorkspaceNote(format!("{before}{source}{after}"))
+}
+
+/// The folder a [WorkspaceStrategy::Snapshot] workspace was copied from; `None` for any other. It is
+/// the launch's folder, where `root` is the bare mirror for a checkout of a managed repository.
+pub fn snapshot_source(workspace: &ThreadWorkspace) -> Option<&str> {
+    let (before, after) = SNAPSHOT_NOTE;
+    let note = (workspace.note.as_ref())
+        .filter(|_| workspace.managed && workspace.mode == ThreadEnvMode::Worktree)?;
+    note.0.strip_prefix(before)?.strip_suffix(after)
+}
+
+/// Whether a workspace is a [WorkspaceStrategy::Snapshot] the host made.
+pub fn is_snapshot(workspace: &ThreadWorkspace) -> bool {
+    snapshot_source(workspace).is_some()
+}
+
 /// The workspace a strategy starts with, written by `start_thread` before preparation runs.
 pub fn initial_workspace(root: &Path, strategy: &WorkspaceStrategy) -> ThreadWorkspace {
     let root_s = root.to_string_lossy().into_owned();
@@ -180,6 +205,13 @@ pub fn initial_workspace(root: &Path, strategy: &WorkspaceStrategy) -> ThreadWor
             None,
             Some(WorktreePreparation::Preparing),
         ),
+        WorkspaceStrategy::Snapshot {} => (
+            ThreadEnvMode::Worktree,
+            None,
+            None,
+            Some("HEAD".to_owned()),
+            Some(WorktreePreparation::Preparing),
+        ),
     };
     ThreadWorkspace {
         mode,
@@ -187,9 +219,9 @@ pub fn initial_workspace(root: &Path, strategy: &WorkspaceStrategy) -> ThreadWor
         worktree_path,
         branch,
         base_ref,
-        managed: matches!(strategy, WorkspaceStrategy::Worktree { .. }),
+        managed: strategy.makes_worktree(),
         preparation,
-        note: None,
+        note: matches!(strategy, WorkspaceStrategy::Snapshot {}).then(|| snapshot_note(root)),
         repository: None,
         same_repository: None,
     }
@@ -198,6 +230,9 @@ pub fn initial_workspace(root: &Path, strategy: &WorkspaceStrategy) -> ThreadWor
 /// The strategy a stored workspace stands for, for Retry: what the card keeps (base, branch,
 /// path); options it does not keep take their defaults.
 pub fn strategy_of(workspace: &ThreadWorkspace) -> Option<WorkspaceStrategy> {
+    if is_snapshot(workspace) {
+        return Some(WorkspaceStrategy::Snapshot {});
+    }
     let value = match (
         &workspace.mode,
         &workspace.base_ref,
@@ -344,6 +379,7 @@ pub async fn prepare_with_approval(
         on_progress,
         None,
         false,
+        false,
     ))
     .await
 }
@@ -365,6 +401,7 @@ pub async fn prepare_cancellable(
         &SetupScriptApproval::FromDataDir,
         on_progress,
         Some(cancel),
+        false,
         false,
     ))
     .await
@@ -399,6 +436,7 @@ pub async fn prepare_deferred_setup(
         &|_| Ok(()),
         None,
         true,
+        false,
     ))
     .await
 }
@@ -414,6 +452,9 @@ mod deferred_setup_tests;
 
 #[cfg(test)]
 mod log_tests;
+
+#[cfg(test)]
+mod snapshot_tests;
 
 /// Resolves once a stop is requested; never without a cancel channel (or once its sender is gone).
 async fn stop_signal(cancel: Cancel) {

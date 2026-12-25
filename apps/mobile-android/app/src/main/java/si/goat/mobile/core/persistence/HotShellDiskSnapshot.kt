@@ -24,6 +24,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsPolicy
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.launched.ExternalJobRef
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
@@ -101,6 +102,7 @@ internal data class HotShellCardRecord(
     val providerId: String?,
     val pullRequestState: String?,
     val pullRequestNumber: Int?,
+    val externalJob: ExternalJobRef?,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -128,6 +130,7 @@ internal data class HotShellCardRecord(
         providerId?.let { put("providerId", it) }
         pullRequestState?.let { put("pullRequestState", it) }
         pullRequestNumber?.let { put("pullRequestNumber", it) }
+        externalJob?.let { put("externalJobId", it.jobId).put("externalJobEnvironmentId", it.environmentId) }
     }
 
     fun toThreadSummary(nowMs: Long, fallbackEnvName: String): ThreadSummary {
@@ -165,6 +168,7 @@ internal data class HotShellCardRecord(
             isSettled = isSettled,
             snoozedUntilEpochMs = snoozedUntilEpochMs,
             providerId = providerId,
+            externalJob = externalJob,
         )
     }
 
@@ -195,14 +199,11 @@ internal data class HotShellCardRecord(
                 childrenFailed = obj.optInt("childrenFailed", 0).coerceAtLeast(0),
                 threadStatus = obj.optString("threadStatus", "").takeIf { it.isNotBlank() && !obj.isNull("threadStatus") },
                 isSettled = obj.optBoolean("isSettled", false),
-                snoozedUntilEpochMs = if (obj.has("snoozedUntilEpochMs") && !obj.isNull("snoozedUntilEpochMs")) {
-                    obj.optLong("snoozedUntilEpochMs", 0L).takeIf { it > 0L }
-                } else null,
+                snoozedUntilEpochMs = obj.optLong("snoozedUntilEpochMs", 0L).takeIf { it > 0L },
                 providerId = obj.optString("providerId", "").takeIf { it.isNotBlank() && !obj.isNull("providerId") },
                 pullRequestState = obj.optString("pullRequestState", "").takeIf { it.isNotBlank() && !obj.isNull("pullRequestState") },
-                pullRequestNumber = if (obj.has("pullRequestNumber") && !obj.isNull("pullRequestNumber")) {
-                    obj.optInt("pullRequestNumber", 0).takeIf { it > 0 }
-                } else null,
+                pullRequestNumber = obj.optInt("pullRequestNumber", 0).takeIf { it > 0 },
+                externalJob = obj.optString("externalJobId").ifBlank { null }?.let { ExternalJobRef(obj.optString("externalJobEnvironmentId"), it) },
             )
         }
     }
@@ -215,8 +216,8 @@ private const val MAX_PREVIEW_CHARS: Int = 200
 private const val MAX_ENDPOINT_CHARS: Int = 128
 
 /**
- * Lightweight L1 cold-start shell snapshot (`B18-PERF-02`): top ~60 prioritized root thread cards
- * plus up to 30 machines, compacted to <= 256 KiB UTF-8 JSON so cold launch paints real cached
+ * Lightweight L1 cold-start shell snapshot (`B18-PERF-02`): top 200 prioritized root thread cards
+ * plus up to 30 machines, compacted to <= 512 KiB UTF-8 JSON so cold launch paints real cached
  * Threads List before `.so` / Keystore / SQLite live client hydration completes.
  */
 internal data class HotShellDiskSnapshot(
@@ -300,9 +301,11 @@ internal data class HotShellDiskSnapshot(
 
     companion object {
         const val SCHEMA_VERSION: Int = 1
-        const val MAX_CARDS: Int = 60
+        const val MAX_CARDS: Int = 200
         const val MAX_HOSTS: Int = 30
-        const val MAX_BYTES: Int = 256 * 1024
+
+        /** Room for [MAX_CARDS] cards and [MAX_HOSTS] machines whose texts are all Korean, at three bytes a character. */
+        const val MAX_BYTES: Int = 512 * 1024
         const val FILE_NAME: String = "goat-hot-shell-v1.json"
 
         fun fromWorkspace(snapshot: WorkspaceSnapshot, nowMs: Long): HotShellDiskSnapshot? {
@@ -322,10 +325,7 @@ internal data class HotShellDiskSnapshot(
             val prioritizedRootCards = snapshot.threads
                 .asSequence()
                 .filter { !it.isArchived && it.parentThreadId.isNullOrBlank() }
-                .sortedWith(
-                    compareBy<ThreadSummary>(::cardPriority)
-                        .thenByDescending { it.updatedEpochMs },
-                )
+                .sortedWith(compareBy<ThreadSummary>(::cardPriority).thenByDescending { it.updatedEpochMs })
                 .take(MAX_CARDS)
                 .map { t ->
                     HotShellCardRecord(
@@ -354,6 +354,7 @@ internal data class HotShellDiskSnapshot(
                         providerId = t.providerId,
                         pullRequestState = t.pullRequestState?.name,
                         pullRequestNumber = t.pullRequestNumber,
+                        externalJob = t.externalJob,
                     )
                 }
                 .toList()

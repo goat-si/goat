@@ -18,6 +18,7 @@ extension LiveGoatCoreClientFrames {
         }
         guard let frameType = root["type"] as? String else { return }
         onInboundActivity?(environmentID)
+        if groupsAndJobs.takeSheetFrame(frameType, root: root, environmentID: environmentID) { return }
         if let stale = fleetPages.checkStaleCardsSubID(frameType: frameType, root: root, environmentID: environmentID), stale.shouldIgnore {
             if let subToUnsub = stale.subIDToUnsubscribe { onFleetPageOneShotCompleted?(environmentID, socketID, subToUnsub) }
             return
@@ -25,7 +26,7 @@ extension LiveGoatCoreClientFrames {
         let routed = HostFrameRouter.route(rawJSON: rawJSON, preParsedRoot: root, environmentID: environmentID, socketID: socketID)
         if frameType != "phone_hello" {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
-            livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
+            livePreview.handleFrame(frameType, root: root, environmentID: environmentID, routed: routed)
         }
         threadList.facts.record(frameType: frameType, root: root, environmentID: environmentID,
                                 terminalNodeID: botSettings.terminalOutput.remoteNodeID(forSubID: root["subId"] as? String))
@@ -33,7 +34,10 @@ extension LiveGoatCoreClientFrames {
         var workspaceUrgent = (frameType == "bot_changed" || frameType == "bot_removed") && workspaceChanged
         var changedThreadsToNotify: [(environmentID: String, rawThreadID: String)] = []
         var cardsCaughtUpEnv: String?
-        if frameType == "settings" { threadList.updateSettings(from: root, environmentID: environmentID) }
+        if frameType == "settings" {
+            threadList.updateSettings(from: root, environmentID: environmentID)
+            if catalog.updateAccountSettings(from: root, environmentID: environmentID) { workspaceChanged = true }
+        }
 
         switch frameType {
         case "phone_hello":
@@ -84,17 +88,24 @@ extension LiveGoatCoreClientFrames {
                 onPushCapabilityAdvertised?(environmentID, socketID)
             }
             if pool { onHostStatusPoolOwnerUpdated?(environmentID, catalog.poolOwner(for: environmentID)) }
-            if caps || pool || tabs || pages { workspaceChanged = true }
+            let jobs = groupsAndJobs.updateJobSupport(root, environmentID: environmentID, socketID: socketID)
+            if caps || pool || tabs || pages || jobs { workspaceChanged = true }
+        case "group_rollups":
+            if fleetPages.mayCountGroups(for: environmentID), groupsAndJobs.applyRollups(root, rawJSON: rawJSON, environmentID: environmentID, catalog: catalog) { groupCountsChanged(); workspaceChanged = true }
+        case "external_jobs":
+            if groupsAndJobs.applyJobs(rawJSON: rawJSON, environmentID: environmentID) { workspaceChanged = true }
         case "cards_reset":
             handleCardsResetFrame(root, environmentID: environmentID); workspaceChanged = true
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
+                groupsAndJobs.noteAnswered(scopedCardIDs([card], environmentID: environmentID), environmentID: environmentID)
                 let outcome = upsertCardsWithChangeStatus([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
                 if outcome.didMutateWorkspace { workspaceChanged = true }
             }
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
+                groupsAndJobs.noteAnswered(scopedCardIDs(cards, environmentID: environmentID), environmentID: environmentID)
                 let outcome = upsertCardsWithChangeStatus(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
                 if outcome.didMutateWorkspace { workspaceChanged = true }
@@ -111,6 +122,7 @@ extension LiveGoatCoreClientFrames {
             if outcome.changed { workspaceChanged = true }
         case "cards_caught_up":
             if threadList.finishCatchUp(environmentID: environmentID) { workspaceChanged = true }
+            if dropUnansweredCards(root, environmentID: environmentID) { workspaceChanged = true }
             if handleCardsCaughtUpFrame(root, environmentID: environmentID) {
                 workspaceChanged = true; workspaceUrgent = true; cardsCaughtUpEnv = environmentID
             }
@@ -195,7 +207,7 @@ extension LiveGoatCoreClientFrames {
             else { pushSealSupportedEnvs.remove(environmentID) }
             pushCoalesceSupportedByEnv[environmentID] = supportsPush
         }
-        fleetPages.updateCapabilitiesFromPhoneHello(capabilities, environmentID: environmentID)
+        fleetPages.updateCapabilitiesFromPhoneHello(capabilities, environmentID: environmentID, socketID: socketID)
         _ = catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
         if let pushObj = root["push"] as? [String: Any],
            let baseURL = (pushObj["baseUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue,
@@ -203,6 +215,10 @@ extension LiveGoatCoreClientFrames {
             let entitlement = (pushObj["entitlement"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             onPushTargetUpdated?(environmentID, HostPushTarget(baseURL: baseURL, accountID: accountID, entitlement: entitlement))
         }
+        // What a host counted before means nothing once it says that it does not count.
+        if fleetPages.mayCountGroups(for: environmentID) { groupsAndJobs.refreshGroups(catalog: catalog) }
+        else { groupsAndJobs.resetRollups(environmentID: environmentID, nodeID: nil, catalog: catalog) }
+        groupCountsChanged()
         onPhoneHello?(environmentID, socketID)
         if supportsPush { onPushCapabilityAdvertised?(environmentID, socketID) }
         memory.handle("phone_hello", root: root, environmentID: environmentID, socketID: socketID)
@@ -250,6 +266,8 @@ extension LiveGoatCoreClientFrames {
             let updatedCursor = cardCursorStore.removeRemote(environmentID: environmentID, remoteNodeID: rawRemoteNode, remainingRawCards: remainingRawCards)
             rpcSession.updateSubscriptionCursor(environmentID: environmentID, topic: "subscribe_cards", cursor: updatedCursor)
         }
+        groupsAndJobs.resetRollups(environmentID: environmentID, nodeID: rawRemoteNode.nonEmptyFrameValue, catalog: catalog)
+        groupCountsChanged()
         let survivorKeys = Set(surviving.map(\.scopedID))
         for key in removedKeys where !survivorKeys.contains(key) { threadList.removeLifecycle(forScopedID: key) }
         for item in surviving { threadList.recordLifecycle(item.record, forScopedID: item.scopedID) }
@@ -290,7 +308,7 @@ extension LiveGoatCoreClientFrames {
             let rawCards: [String]? = baselineOverflowedEnvs.contains(environmentID) ? nil : Array((baselineRawCardJSONByEnv[environmentID] ?? [:]).values)
             return (cardCount, rawCards, !inserted)
         }
-        if fleetPages.hasPartialCoverage(for: environmentID) {
+        if fleetPages.hasPartialCoverage(for: environmentID) || fleetPages.supportsZeroIdle(for: environmentID) {
             cardCursorStore.clear(environmentID: environmentID)
             rpcSession.updateSubscriptionCursor(environmentID: environmentID, topic: "subscribe_cards", cursor: nil)
         } else if let cursorObj = root["cursor"] as? [String: Any],
@@ -507,20 +525,22 @@ extension LiveGoatCoreClientFrames {
     private func handleInboxFrame(_ root: [String: Any], environmentID: String, machineNameLookup: (String) -> String) -> Bool {
         let itemsArr = (root["items"] as? [[String: Any]]) ?? []
         let unreadable = root["unreadable"] as? [String: Any]
+        // Two subscriptions can send their parts at the same time.
+        let partsKey = InboxClientMemory.isFreshList(root["subId"] as? String) ? InboxClientMemory.freshPartsKey(environmentID) : environmentID
         let completedItems: [[String: Any]]? = lock.withLock {
-            guard let part = root["part"] as? [String: Any] else { pendingInboxParts.removeValue(forKey: environmentID); return itemsArr }
+            guard let part = root["part"] as? [String: Any] else { pendingInboxParts.removeValue(forKey: partsKey); return itemsArr }
             let snapshotID = (part["snapshotId"] as? String) ?? "", index = (part["index"] as? Int) ?? -1, last = (part["last"] as? Bool) ?? false
             // Only a whole list or the last part may carry `unreadable` (C5-31); anything else is a broken snapshot.
-            guard last || unreadable == nil else { pendingInboxParts.removeValue(forKey: environmentID); return nil }
+            guard last || unreadable == nil else { pendingInboxParts.removeValue(forKey: partsKey); return nil }
             let acc: PendingInboxParts
             if index == 0 { acc = PendingInboxParts(snapshotID: snapshotID, nextIndex: 1, items: itemsArr) }
-            else if var existing = pendingInboxParts[environmentID], existing.snapshotID == snapshotID, existing.nextIndex == index {
+            else if var existing = pendingInboxParts[partsKey], existing.snapshotID == snapshotID, existing.nextIndex == index {
                 existing.items.append(contentsOf: itemsArr); existing.nextIndex = index + 1; acc = existing
-            } else { pendingInboxParts.removeValue(forKey: environmentID); return nil }
-            if last { pendingInboxParts.removeValue(forKey: environmentID); return acc.items }
-            pendingInboxParts[environmentID] = acc; return nil
+            } else { pendingInboxParts.removeValue(forKey: partsKey); return nil }
+            if last { pendingInboxParts.removeValue(forKey: partsKey); return acc.items }
+            pendingInboxParts[partsKey] = acc; return nil
         }
-        guard let completedItems else { return false }
+        guard let completedItems, let report = applyInboxList(completedItems, environmentID: environmentID) else { return false }
         let envName = lock.withLock { hostLabelsByEnv[environmentID] } ?? machineNameLookup(environmentID)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
         var projected: [InboxDecisionItem] = [], metas: [InboxResolutionMeta] = [], dismissible: Set<String> = []
@@ -533,15 +553,12 @@ extension LiveGoatCoreClientFrames {
         let changed: Bool = lock.withLock {
             let didChange = (inboxByEnv[environmentID] != projected)
             inboxByEnv[environmentID] = projected
-            inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
-            for meta in metas {
-                inboxMetaByID[meta.itemID] = meta
-                if !meta.requestID.isEmpty { inboxMetaByID[meta.requestID] = meta }
-            }
-            return didChange
+            inboxMetasByEnv[environmentID] = Dictionary(metas.map { ($0.itemID, $0) }) { _, last in last }
+            return didChange || report.changed
         }
         threadList.facts.recordInbox(dismissible: dismissible, environmentID: environmentID)
         let feedChanged = threadList.recordInboxFeed(LiveInboxFeedRecord(unreadable: unreadable, metas: metas), environmentID: environmentID)
+        if let subID = root["subId"] as? String { InboxClientMemory.of(self).noteList(subID: subID) }
         if changed { GoatCoreLog.info("Inbox updated env=\(environmentID) openItems=\(projected.count)") }
         return changed || feedChanged
     }

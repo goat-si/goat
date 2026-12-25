@@ -197,6 +197,7 @@ mod tests {
                 },
                 engine_locator: None,
                 blob,
+                full_item: None,
             })),
         )
     }
@@ -352,6 +353,7 @@ mod tests {
                     engine: card.engine,
                     follow_up_mode: FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();

@@ -1,3 +1,4 @@
+import { ACCOUNT_DELETED_REASON, prepareAccountPurge } from "./accountDeletion.ts";
 import {
   constantTimeEqualText,
   isRecord,
@@ -33,6 +34,7 @@ interface RevocationMatchRow {
   readonly node_id: string;
   readonly revoked_at: number;
   readonly expires_at: number;
+  readonly reason: string;
 }
 
 interface PendingTerminationRow {
@@ -120,7 +122,8 @@ function revocationMatchesIdentity(
     return true;
   }
   if (row.sub.length > 0 && row.sub === identity.accountId) {
-    if (identity.iat <= 0 || identity.iat <= row.revoked_at) {
+    // Deletion is final: it ends every entitlement of the account whatever its issue time, as on the relays.
+    if (row.reason === ACCOUNT_DELETED_REASON || identity.iat <= 0 || identity.iat <= row.revoked_at) {
       return true;
     }
   }
@@ -141,7 +144,7 @@ export async function isIdentityRevoked(
   try {
     result = await db
       .prepare(
-        "SELECT jti, sub, node_id, revoked_at, expires_at FROM revocations " +
+        "SELECT jti, sub, node_id, revoked_at, expires_at, reason FROM revocations " +
           "WHERE expires_at > ? AND ((jti != '' AND jti = ?) OR (sub != '' AND sub = ?) OR (node_id != '' AND node_id = ?))",
       )
       .bind(nowSec, identity.jti, identity.accountId, identity.nodeId)
@@ -208,14 +211,18 @@ export async function ingestRevocationEvent(
       ? `${epoch || "default"}:${eventId}`
       : `push:${jti}:${sub}:${nodeId}:${revokedAt}:${expiresAt}`;
 
-  await db
+  const store = db
     .prepare(
       "INSERT INTO revocations (revocation_id, event_id, epoch, jti, sub, node_id, revoked_at, expires_at, reason) " +
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) " +
         "ON CONFLICT(revocation_id) DO UPDATE SET revoked_at = MAX(revoked_at, excluded.revoked_at), expires_at = MAX(expires_at, excluded.expires_at), reason = excluded.reason",
     )
-    .bind(revocationId, eventId, epoch, jti, sub, nodeId, revokedAt, expiresAt, reason)
-    .run();
+    .bind(revocationId, eventId, epoch, jti, sub, nodeId, revokedAt, expiresAt, reason);
+  if (reason === ACCOUNT_DELETED_REASON && sub.length > 0) {
+    await db.batch([store, ...prepareAccountPurge(db, sub)]);
+  } else {
+    await store.run();
+  }
 
   return {
     revocationId,
@@ -531,6 +538,13 @@ export async function syncRevocationFeed(
           : 0;
       const expiresAt = parseTimestampSec(ev.expiresAt);
       if (expiresAt === null || expiresAt <= nowSec) {
+        // The bridge was behind for longer than the event lived. Its entitlements are over, its stored data is not.
+        const deletedAccount =
+          ev.reason === ACCOUNT_DELETED_REASON && typeof ev.sub === "string" ? ev.sub.trim() : "";
+        if (deletedAccount.length > 0) {
+          // The cursor moves past this event for good, so one without a usable expiry erases what exists now.
+          await env.DB.batch(prepareAccountPurge(env.DB, deletedAccount, expiresAt ?? nowSec));
+        }
         if (evId > maxProcessedEventId) {
           maxProcessedEventId = evId;
         }
@@ -600,7 +614,7 @@ export async function registerHostSessionWithFence(
   const revokedAfterWrite = await isIdentityRevoked(db, identity, nowSec);
   const pendingRows = await db
     .prepare(
-      "SELECT r.jti, r.sub, r.node_id, r.revoked_at, r.expires_at FROM pending_terminations pt " +
+      "SELECT r.jti, r.sub, r.node_id, r.revoked_at, r.expires_at, r.reason FROM pending_terminations pt " +
         "INNER JOIN revocations r ON r.revocation_id = pt.revocation_id " +
         "WHERE pt.node_id = ? AND r.expires_at > ?",
     )

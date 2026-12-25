@@ -63,7 +63,7 @@ export function ReviewCommentChips({ threadId, comments }: { threadId: string; c
             <button
               type="button"
               aria-label={t("changes.removeComment", { label: reviewCommentChipLabel(comment) })}
-              className="inline-flex size-4 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
               onClick={() => useComposerDraftStore.getState().removeReviewComment(threadCommentTarget(threadId), comment.id)}
             >
               ×

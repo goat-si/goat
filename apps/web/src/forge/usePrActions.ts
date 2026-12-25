@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { MachineRef, PullRequestActionWireInput, PullRequestPermissionsResult, PullRequestRef, PullRequestUpdateWireInput } from "@goat2/contracts-rs";
-import { useWebT } from "../i18n/index.ts";
+import { useWebT, webT } from "../i18n/index.ts";
+import "../i18n/groups/prDetail.ts";
 import { newId } from "../host/client.ts";
 import type { ForgePort } from "./forgePort.ts";
+import { localizeForgeError } from "./localizeForgeError.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";
 import { raise } from "../lib/raise.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
@@ -43,7 +45,7 @@ export function usePrActions({ port, enabled, visible, version, refreshTick, cwd
     if (permissionsUnavailable) return;
     setPermissionSnapshot(null); setPermissionError(null);
     if (!canLoad || !scope || !port.getPrCapabilities) return;
-    void port.getPrCapabilities(scope).then((value) => { if (!cancelled) setPermissionSnapshot({ scope: scopeKey, version, value }); }).catch((error: unknown) => { if (!cancelled) { setPermissionError(error instanceof Error ? error.message : "Could not load permissions."); if (typeof error === "object" && error !== null && "reason" in error && error.reason === "owner_unavailable") setOwnerUnavailable("permissions"); } });
+    void port.getPrCapabilities(scope).then((value) => { if (!cancelled) setPermissionSnapshot({ scope: scopeKey, version, value }); }).catch((error: unknown) => { if (!cancelled) { setPermissionError(error instanceof Error ? localizeForgeError(error.message) : webT("prDetail.permissionsLoadFailed")); if (typeof error === "object" && error !== null && "reason" in error && error.reason === "owner_unavailable") setOwnerUnavailable("permissions"); } });
     return () => { cancelled = true; };
   }, [port, canLoad, cwd, threadId, machineNodeId, reference.host, reference.repository, reference.number, version, refresh, refreshTick, permissionsUnavailable]);
   // ratchet-allow react-effect-hooks -- a refocus re-reads forge account and PR permissions after external account changes.
@@ -60,20 +62,20 @@ export function usePrActions({ port, enabled, visible, version, refreshTick, cwd
     busy.current = scopeKey; setPending(true); setMessage(null);
     return runThenCleanup(async () => { try {
       const id = newId();
-      if (kind === "action") { if (!port.runPrAction) raise(new Error("Pull request actions unavailable on this host.")); await port.runPrAction({ ...scope, input: input as PullRequestActionWireInput }, id); }
-      else { if (!port.updatePr) raise(new Error("Pull request editing unavailable on this host.")); await port.updatePr({ ...scope, input: input as PullRequestUpdateWireInput }, id); }
+      if (kind === "action") { if (!port.runPrAction) raise(new Error(t("pullRequestPanel.actionsUnavailable"))); await port.runPrAction({ ...scope, input: input as PullRequestActionWireInput }, id); }
+      else { if (!port.updatePr) raise(new Error(t("pullRequestPanel.editingUnavailable"))); await port.updatePr({ ...scope, input: input as PullRequestUpdateWireInput }, id); }
       return isCurrent();
     } catch (error: unknown) {
       if (!isCurrent()) return false;
-      const failure = error instanceof Error ? error : new Error("Pull request action failed.");
+      const failure = error instanceof Error ? error : new Error(t("pullRequestPanel.actionFailed"));
       const details = typeof error === "object" && error !== null ? error as { code?: string; reason?: string; details?: unknown } : {};
       const count = details.details && typeof details.details === "object" && "acceptedRuns" in details.details ? details.details.acceptedRuns : undefined;
       if (details.code === "unknown_outcome" || details.reason === "unknown_outcome") {
         const isRerun = kind === "action" && "action" in input && input.action === "rerun-all-checks";
         setUncertain(isRerun && typeof count === "number" && Number.isSafeInteger(count) && count >= 0 && count <= 50 ? t("pullRequestPanel.actionUncertainAcceptedRuns", { count }) : t("pullRequestPanel.actionUncertain"));
       }
-      else if (details.reason === "owner_unavailable") { setOwnerUnavailable(kind); setMessage(failure.message); }
-      else setMessage(details.reason ? `${failure.message} (${details.reason})` : failure.message);
+      else if (details.reason === "owner_unavailable") { setOwnerUnavailable(kind); setMessage(localizeForgeError(failure.message)); }
+      else setMessage(details.reason ? `${localizeForgeError(failure.message)} (${details.reason})` : localizeForgeError(failure.message));
       return false;
     } }, () => { if (isCurrent()) { if (busy.current === scopeKey) busy.current = null; setPending(false); } });
   };

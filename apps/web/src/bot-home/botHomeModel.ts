@@ -2,6 +2,7 @@
 // search finds. Pins, unread marks and shared conversations come from the host, so web, desktop and the phone apps show
 // the same home. Everything here works on data already in memory.
 import type { BotProfile, BotRoom, ThreadCard } from "@goat2/contracts-rs";
+import { layoutDesktopRoster } from "@goat2/client/bot-roster";
 import { botPreviewLine, type BotRowData } from "../host/cardSelectors.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { openBotChats } from "./botChatTabs.ts";
@@ -33,6 +34,22 @@ export function shelfRows(rows: readonly BotRowData[]): BotRowData[] {
   const main = rows.filter((row) => row.role === "main");
   const pinned = pinnedBotIds(rows).flatMap((id) => rows.find((row) => row.botId === id) ?? []);
   return [...main, ...pinned];
+}
+
+/** When a conversation last moved. One without a readable time comes last. */
+function activityMs(at: string | null): number {
+  const ms = Date.parse(at ?? "");
+  return Number.isNaN(ms) ? -Infinity : ms;
+}
+
+/** Every bot not left out: the main bot, then the one with the latest message or run (layoutDesktopRoster, shared with the core). */
+export function rosterRows(rows: readonly BotRowData[], leftOut: readonly string[]): BotRowData[] {
+  const layout = layoutDesktopRoster(rows.map((row) => {
+    const at = activityMs(row.updatedAt);
+    return { key: row.botId, isMain: row.role === "main", ...(at === -Infinity ? {} : { lastActivityAtMs: at }) };
+  }), leftOut);
+  const byId = new Map(rows.map((row) => [row.botId, row]));
+  return layout.unpinnedKeys.flatMap((id) => byId.get(id) ?? []);
 }
 
 /** One open chat of a bot, beside its first one. */
@@ -97,16 +114,19 @@ export function roomItems(rooms: readonly BotRoom[], rows: readonly BotRowData[]
   });
 }
 
-/** The list: what waits for the person first, then the newest conversation. Bots on the shelf are not repeated. */
+/** The list, newest conversation first whatever each bot is doing. Bots on the shelf are not repeated. */
 export function homeItems(rows: readonly BotRowData[], rooms: readonly HomeItem[]): HomeItem[] {
   const shelf = new Set(shelfRows(rows).map((row) => row.botId));
   const bots: HomeItem[] = rows.filter((row) => !shelf.has(row.botId)).map((row) => ({ kind: "bot", key: "bot:" + row.botId, row, at: row.updatedAt ?? "" }));
   return sortItems([...bots, ...rooms]);
 }
 
+/** Newest first. Equal times go by key, so the order never depends on which one arrived first. */
 function sortItems(items: readonly HomeItem[]): HomeItem[] {
-  const waits = (item: HomeItem) => item.kind === "bot" && item.row.state === "needs-you";
-  return items.toSorted((a, b) => Number(waits(b)) - Number(waits(a)) || b.at.localeCompare(a.at));
+  return items
+    .map((item) => ({ item, at: activityMs(item.at) }))
+    .sort((a, b) => (a.at !== b.at ? (b.at > a.at ? 1 : -1) : a.item.key < b.item.key ? -1 : a.item.key > b.item.key ? 1 : 0))
+    .map(({ item }) => item);
 }
 
 /** Everything a search can open: every bot (shelf included), a bot's other chats, and shared conversations. */
@@ -124,5 +144,6 @@ export function searchHome(query: string, rows: readonly BotRowData[], chats: re
 
 /** Bots in the order the home shows them, for the previous and next bot shortcuts. */
 export function homeBotOrder(rows: readonly BotRowData[]): string[] {
-  return [...shelfRows(rows).map((row) => row.botId), ...homeItems(rows, []).flatMap((item) => (item.kind === "bot" ? [item.row.botId] : []))];
+  const shelf = shelfRows(rows).map((row) => row.botId);
+  return [...shelf, ...rosterRows(rows, shelf).map((row) => row.botId)];
 }
