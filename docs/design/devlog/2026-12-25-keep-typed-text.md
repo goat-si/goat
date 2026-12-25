@@ -42,6 +42,16 @@ and thing (`keptPlace`) for one owner (`keptOwner`), in memory only.
 - Two kept issues are for the same repository when folder, host and name agree (`issueRepositoryKey`). The letters of host
   and name and the title of the project do not count.
 
+After the review of that follow-up:
+
+- Two texts count as one only when they are equal or the longer one begins with the shorter one. This holds for the join and
+  for what stays after sending.
+- A memory edit goes on from its own save. Its base stands in the kept edit alone, a good save moves it, and a save that was
+  sent before the answer of the one before it is sent again on the new base. An open page closes its editor when all of its
+  text was saved by a save that began before the page was opened.
+- The lists of files that were not saved are united over a restart. In a narrow window the notice of the open file stands in
+  the file list, and Open file shows the file.
+
 ## Proof
 
 - Each new regression test failed on the base code and passes on the branch.

@@ -198,14 +198,14 @@ it("does not show the error of a late save in the editor of another file, where 
   expect(container.querySelector("[data-settings-list-detail]")?.getAttribute("data-settings-detail-open")).toBe("true");
 });
 
-/** An edit of USER.md whose save is on its way while the person left Memory and came back. */
-const savedAndBack = async () => {
+/** An edit whose save is on its way while the person left Memory and came back. */
+const savedAndBack = async (file = "USER.md") => {
   const made = await renderMemoryPage("memory");
   const { container, root, client, fake } = made;
   const page = (node: ReactNode) => act(async () => {
     root.render(createElement(HostProvider, { value: { client, rawTransport: fake, now: () => new Date(), desktop: false, build: null }, children: node }));
   });
-  await openFile(container, "USER.md");
+  await openFile(container, file);
   await waitForCondition(() => expect(findButton(container, "Edit")).toBeTruthy());
   await openEditor(container);
   await write(container, "First line");
@@ -223,7 +223,8 @@ const saveAndClose = async (container: HTMLElement) => {
 };
 
 it("goes on from its own save with what was written while it was on its way", async () => {
-  const { container, answer, page } = await savedAndBack();
+  // Another file than the one the page opens by itself.
+  const { container, answer, page } = await savedAndBack("MEMORY.md");
   await write(container, "Second line");
   await answer();
   expect(getEditorMarkdown(container)).toContain("Second line");
