@@ -171,11 +171,24 @@ async fn the_first_document_of_a_frame_is_watched_from_its_start() {
 #[tokio::test]
 async fn what_the_page_logs_while_a_frame_changes_its_document_is_shown() {
     let during = r#"f.contentWindow.addEventListener("pagehide", () => console.log("during"));"#;
-    let Some(read) = read_around_frame("f.src = '/plain'", during).await else {
-        return;
-    };
-    assert_eq!(texts(&read), ["before", "during", "after"], "{read}");
-    assert_eq!(read["dropped"], 0, "{read}");
+    let mut last = Value::Null;
+    // On a very loaded machine the document may have begun before it is noticed, and the line is withheld.
+    for _ in 0..5 {
+        let Some(read) = read_around_frame("f.src = '/plain'", during).await else {
+            return;
+        };
+        let shown = texts(&read);
+        assert_eq!(
+            shown.len() as u64 + read["dropped"].as_u64().unwrap(),
+            3,
+            "{read}"
+        );
+        if shown == ["before", "during", "after"] {
+            return;
+        }
+        last = read;
+    }
+    panic!("withheld every time: {last}");
 }
 
 /// Editable elements and shadow roots are only seen by the full read, so the last one is when the frame goes.
@@ -227,7 +240,7 @@ async fn what_a_removed_frame_could_not_keep_up_with_is_withheld() {
     assert_eq!(texts(&read).last().unwrap(), "after", "{read}");
 }
 
-/// When the history is late to notice the new document, the value is gone: only the lines of that time go.
+/// When the history is late to notice the new document, the value is gone, so the line is withheld and counted.
 #[tokio::test]
 async fn what_a_frame_logged_before_its_document_was_noticed_is_withheld() {
     let no_timers = r#"const w = f.contentWindow; w.addEventListener("pagehide", () => { for (let n = 1; n < 1000; n++) w.clearTimeout(n); });"#;

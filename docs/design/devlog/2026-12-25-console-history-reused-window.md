@@ -80,6 +80,11 @@ The same reviewer, 2026-12-25, on `0d270d0a21` with a probe of `bbfcdb4519`: 0 P
 | P2: two new tests asserted more than a very loaded machine gives | they accept lines that are withheld and counted |
 | P3: a clock set back | the history counts as incomplete |
 | P3: known limits | completed below |
+| P3: more than 64 frames cost all earlier lines | plain frames leave no gap since `bbfcdb4519` |
+| P3: the plain nested page was masked on the baseline too | kept as coverage, the nested editable page proves the fix |
+
+Final round on `94696a1c6b`: 0 P0, 0 P1, 1 P2, 4 P3. The P2 (the test of the switch could fail at 20x CPU throttling) and
+the texts are fixed after it.
 
 ## Known limits that stay
 
@@ -90,6 +95,7 @@ The history polls and listens, so it does not see every value. These were so bef
 - An editable element or shadow root field changed or filled by the markup and cleared by a script without an event
   within about 1 s (longer on a heavy page).
 - A value that is set and logged in a `pagehide` handler, after the history has read the fields.
+- A clock that is set back by less than the length of a gap while that gap is open.
 - Gaps and `since` apply to lines from before the console was on. Later lines are masked with the values known.
 
 New with the gaps: a page that keeps a value from inside a gap in a variable and logs it later is not covered. Gaps were
