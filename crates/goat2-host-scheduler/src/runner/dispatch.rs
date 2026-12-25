@@ -3,6 +3,7 @@
 
 use super::thread_defaults::{resolve_gate_context, resolve_new_thread_defaults};
 use super::*;
+use goat2_host_ports::scheduled_tasks::quiet_endings::consecutive_failures;
 
 /// A webhook delivery carried by a firing: its id (the firing id and input key) and the task and
 /// routing the delivery was decided with. The firing goes on only while the stored task still
@@ -377,8 +378,12 @@ impl Runner {
             );
         }
         drop(store);
-        // Someone who started it by hand sees the refusal there. Without a thread the alert would lead nowhere.
-        if automatic && let Some(thread) = thread {
+        // Someone who started it by hand sees the refusal there. Without a thread the alert would lead nowhere. The
+        // retries of a routine that keeps failing are not news.
+        if automatic
+            && consecutive_failures(&task.recent_runs) == 0
+            && let Some(thread) = thread
+        {
             let end = RoutineEnd {
                 title: &task.title,
                 run_id: None,

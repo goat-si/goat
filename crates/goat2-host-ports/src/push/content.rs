@@ -546,12 +546,12 @@ fn plain_line(line: &str) -> String {
             rest = after;
             continue;
         }
-        if out.ends_with(|b: char| !b.is_alphanumeric()) || out.is_empty() {
-            if let Some((host, after)) = address(rest) {
-                out.push_str(host);
-                rest = after;
-                continue;
-            }
+        if (out.is_empty() || out.ends_with(|b: char| !b.is_alphanumeric()))
+            && let Some((host, after)) = address(rest)
+        {
+            out.push_str(host);
+            rest = after;
+            continue;
         }
         if let Some((inner, after)) = emphasis(&out, rest) {
             out.push_str(&plain_line(inner));

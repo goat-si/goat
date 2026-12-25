@@ -329,8 +329,7 @@ fn a_routine_rings_when_it_fails_or_has_an_important_update() {
             };
             ring_for_routine(&doorbell, card, end, 9);
         }
-        let rang = rang.lock().unwrap().clone();
-        rang
+        rang.lock().unwrap().clone()
     };
     let (thread, bot) = (card("user"), card("bot"));
     let said = |kind, text: &str| vec![(kind, Some(text.to_owned()))];

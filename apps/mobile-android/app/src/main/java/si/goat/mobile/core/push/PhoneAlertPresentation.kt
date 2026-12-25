@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Paint
 import android.os.Build
 import android.os.SystemClock
+import android.service.notification.StatusBarNotification
 import android.util.TypedValue
 import java.text.BreakIterator
 import si.goat.mobile.R
@@ -192,6 +193,7 @@ internal object PhoneAlertGroups {
     const val ASKS = "goat.asks"
     private const val LINES = 5
     private const val SETTLED_MS = 5_000L
+    private const val POSTING_MS = 1_000L
 
     /** What was posted (or cancelled, null) a moment ago, by tag. */
     private val recent = HashMap<String, Pair<Notification?, Long>>()
@@ -219,6 +221,12 @@ internal object PhoneAlertGroups {
         if (alerts.isNotEmpty()) refresh(context, manager)
     }
 
+    @Synchronized
+    fun cancelIf(context: Context, covered: (StatusBarNotification) -> Boolean) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        cancel(context, manager.activeNotifications.filter(covered).map { it.tag to it.id })
+    }
+
     internal fun forgetForTests() = recent.clear()
 
     private fun remember(tag: String, notification: Notification?) {
@@ -230,9 +238,10 @@ internal object PhoneAlertGroups {
     /** The alerts that are shown, or will be once Android has caught up. */
     private fun shown(manager: NotificationManager): Map<String?, Notification> {
         val listed = manager.activeNotifications.associate { it.tag to it.notification }
-        val posted = recent.filterValues { it.first != null }.mapValues { it.value.first!! }
-        // One posted a moment ago and not listed may also have been swiped away already. A summary too many is mended
-        // by the next change; removing one takes its alerts with it.
+        // One that is not listed after a second was swiped away. Before that a summary too many is mended by the next
+        // change, while removing one would take its alerts with it.
+        val now = SystemClock.elapsedRealtime()
+        val posted = recent.filterValues { it.first != null && now - it.second < POSTING_MS }.mapValues { it.value.first!! }
         return (listed + posted).filterKeys { tag -> recent[tag]?.let { it.first != null } ?: true }
     }
 

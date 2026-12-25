@@ -488,17 +488,17 @@ class WaveParityAndroid2Test {
         val manager = context.getSystemService(NotificationManager::class.java)!!
         // Fail-closed on API 34 when POST_NOTIFICATIONS is not granted.
         postApproval("req-approve-1", "Secret deployment command")
-        assertTrue(manager.activeNotifications.isEmpty())
+        assertTrue(manager.phoneAlerts().isEmpty())
 
         shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         postApproval("req-approve-1", "Run deployment script?")
         NotificationBadgeSynchronizer.sync(context, 3)
-        assertEquals(1, manager.activeNotifications.size)
-        val postedNotification = manager.activeNotifications.single().notification
+        assertEquals(1, manager.phoneAlerts().size)
+        val postedNotification = manager.phoneAlerts().single().notification
         assertEquals(Notification.VISIBILITY_PRIVATE, postedNotification.visibility)
         assertFalse(postedNotification.publicVersion.extras.toString().contains("Run deployment script?"))
         assertTrue(postedNotification.publicVersion.actions.isNullOrEmpty())
-        val postedTag = manager.activeNotifications.single().tag
+        val postedTag = manager.phoneAlerts().single().tag
 
         val receiver = NotificationReplyActionReceiver()
 
@@ -518,7 +518,7 @@ class WaveParityAndroid2Test {
         assertEquals("thr-9", approveParams.getString("threadId"))
         assertEquals("req-approve-1", approveParams.getString("requestId"))
         assertEquals("accept", approveParams.getString("outcome"))
-        assertTrue("Notification should be cancelled after quick approve", manager.activeNotifications.isEmpty())
+        assertTrue("Notification should be cancelled after quick approve", manager.phoneAlerts().isEmpty())
 
         // 2. Quick Deny -> resolve_request outcome=decline
         val denyIntent = Intent(NotificationReplyActionReceiver.ACTION_QUICK_DENY).apply {
@@ -733,7 +733,7 @@ class WaveParityAndroid2Test {
         val manager = context.getSystemService(NotificationManager::class.java)!!
         postApproval("req-fail-1", "Private command")
         NotificationBadgeSynchronizer.sync(context, 3)
-        val postedTag = manager.activeNotifications.single().tag
+        val postedTag = manager.phoneAlerts().single().tag
 
         val receiver = NotificationReplyActionReceiver()
         // 1. Rejection clears SystemUI spinner by reposting a safe generic recovery notification without actions.
@@ -747,7 +747,7 @@ class WaveParityAndroid2Test {
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_ID, 0)
         }
         receiver.onReceive(context, failApprove)
-        val recovered = manager.activeNotifications.single { it.tag == postedTag }.notification
+        val recovered = manager.phoneAlerts().single { it.tag == postedTag }.notification
         assertEquals(Notification.VISIBILITY_PRIVATE, recovered.visibility)
         assertTrue(recovered.actions.isNullOrEmpty())
         assertTrue(recovered.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("Could not send your answer"))

@@ -83,7 +83,7 @@ Content (Slice 2)
 14. The host sends the event type in `detail` and the phone words it. Failure reasons use the existing account classifier plus exit and
    transport patterns. An unknown reason sends its first readable sentence.
 15. With previews hidden on the host it sends no title, subtitle or text, only the kind and `detail`.
-16. Routines ring on failure, also when the run never started, and on success only under "important updates". A stopped or cancelled run
+16. Routines ring on failure, also when the run never started (the first time in a row, since retries follow within minutes), and on success only under "important updates". A stopped or cancelled run
    does not ring. The doorbell records the runs that rang, so a run rings once however many firings share it and whoever joined it.
    Archived and snoozed threads stay silent. A failure without any thread has nowhere to lead and stays in the routine's history.
    A stall rings once per notice of the watchdog. Results of child threads stay silent and their requests ring, with their id and text.
@@ -94,6 +94,9 @@ Phones (Slices 3 and 4)
 18. One table decides title, subtitle, text, level, group and actions on both phones. The host and both phones read it from
    `crates/goat2-contracts/tests/fixtures/phone_alert_content_v1.json`.
 19. Approve and Deny need `detail: approval`, visible text and no `bodyCut`. Reply needs a bot reply or a question that is visible in full.
+   Android's pop-up alert shows the buttons next to one line of text and cuts the rest. So on Android a request has buttons only
+   when it has no line break and its measured width fits that line. Otherwise the alert opens the app. Codex adds the
+   working directory on a second line, so its approvals open the app on Android and keep their buttons on iOS.
    An alert of an older host has no `detail`, so a request from it only opens the app.
 20. Both routes use the same notification id, so a late push replaces the live copy. Android also stores the event ids it showed, since
    the tag now names the conversation and a swiped alert leaves no trace.
@@ -123,8 +126,40 @@ Phones (Slices 3 and 4)
 
 ## Verification Proofs
 
-In progress.
+Failing first. Six probes were added to an untouched copy of 039284051d and all failed there for the reason they
+name: the computer in use, a saved phoneOnlyWhenAway of true, an approval that loses ~ and _, two bots replying
+in one window, an unattended read, and the first input at an unchanged position. The same cases pass on the branch in
+doorbell_tests.rs, send_tests.rs, content_tests.rs, dismiss.rs and goat2-contracts/src/notifications.rs.
+
+Golden file. phone_alert_content_v1.json is replayed by goat2-host-ports (Rust), PhoneAlertPresentationTests
+(Swift) and PhoneAlertPresentationTest (Kotlin). The sealed vectors hold detail and bodyCut and are opened by all three.
+
+Independent review (two reviewers, round 1 on 57f17d78b1, round 2 on 93bf5c7ce2):
+
+| Finding | Fix |
+|---|---|
+| P1: the card filter could rewrite a command after it was called exact | It now ends exact, and the notice it leaves counts as a mark |
+| P1: a routine that never started was taken for read | It has no log position and goes by time |
+| P1: without a relay an answered request forgot an unread reply | Only an attended read forgets it |
+| P1: Android's pop-up offered Approve beside a cut request | Buttons need a request that fits its one line |
+| P1: an Android summary could outlive its last alert | One lock for all changes, which knows what was just posted or cancelled |
+| P1 (round 2): marking an external job read failed on older machines | The new member is left out |
+
+Final round: PENDING_ROUND
+
+PENDING_PROOFS
 
 ## Open Gaps
 
 - Slice 0: no shipped app can receive a real push until the owner supplies the Apple and Firebase credentials.
+- No phone was paired for this. The build Mac has neither the Rust iOS targets nor the Android NDK, so the captures are
+  headless renders from the head. The real lock screen, pop-up and sound need a look on both phones, on Android 16 too.
+- A read and a new reply within the same moment: the reply's live copy can be cleared unread (dismiss.rs, read).
+- A push whose answer from the relay timed out may still arrive after its thread was read.
+- Retries check who may be alerted again, but not quiet hours.
+- A short run that a person joined and a routine shares can use up the routine's "important updates" alert.
+- After a host restart an attended read at an unchanged position clears nothing.
+- iOS: a hidden choice copied from the old app after the first start reaches the client at the next start. A preference
+  document that cannot be read counts as "full".
+- Both phones: when a new push token cannot be registered, live copies are still left to the old one.
+- Web: a reply that lands within the browser's activation window after a click counts as attended.

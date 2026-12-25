@@ -84,11 +84,10 @@ internal class PhoneAlertPoster(
             )
         }.getOrNull()
         if (dismissAction == RustNotificationActionKind.IGNORE) return
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val last = frame.optInt("threadOpenAsks", -1) == 0
-        val gone = manager.activeNotifications.filter { active ->
-            val data = active.notification.extras
-            if (data.getString("goat.host") != host || data.getString("goat.thread") != thread) return@filter false
+        PhoneAlertGroups.cancelIf(context) { alert ->
+            val data = alert.notification.extras
+            if (data.getString("goat.host") != host || data.getString("goat.thread") != thread) return@cancelIf false
             val ask = data.getBoolean("goat.ask")
             when (frame.opt("reason")) {
                 "thread_read" -> !ask
@@ -96,7 +95,6 @@ internal class PhoneAlertPoster(
                 else -> false
             }
         }
-        PhoneAlertGroups.cancel(context, gone.map { it.tag to it.id })
     }
 
     private fun String.validId() = length in 1..256 && none { it.isWhitespace() || it.isISOControl() }
@@ -302,7 +300,7 @@ internal class PhoneAlertPoster(
                 mark?.putInto(this)
             })
         if (normalizedThreadId != null) {
-            val whole = PhoneAlertAction.APPROVE !in alert.actions || fitsPopUp(context, alert.body)
+            val whole = !alert.isRequest || fitsPopUp(context, alert.body)
             for (action in NotificationQuickActionBuilder.buildActions(
                 context = context,
                 environmentId = env,

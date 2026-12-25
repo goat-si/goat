@@ -449,7 +449,7 @@ impl JobAction {
                 thread_id: card.id.clone(),
                 machine,
                 seq: card.applied_seq,
-                attended: Some(true),
+                attended: None,
             },
             Self::StopRunning => Command::StopThread {
                 req_id: key.clone(),
@@ -571,4 +571,25 @@ pub async fn act<'a>(
         result.failed.extend(unseen_threads(host, store, id));
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A machine from before the member refuses a command that has it.
+    #[test]
+    fn marking_a_job_read_sends_nothing_an_older_machine_does_not_know() {
+        let mut card: ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        card.machine = Some(MachineRef {
+            node_id: "node-b".into(),
+            name: "Studio".into(),
+        });
+        let sent = serde_json::to_value(JobAction::MarkRead.command("c", &card)).unwrap();
+        assert_eq!(sent["machine"]["nodeId"], "node-b");
+        assert!(sent.get("attended").is_none(), "{sent}");
+    }
 }

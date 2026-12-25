@@ -1059,7 +1059,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             "sock-1",
             """{"type":"phone_alert","eventId":"ev-push-1","threadId":"t-1","kind":"bot_reply","preview":"Hi","viaPush":true}""",
         )
-        assertTrue("viaPush=true alert must be suppressed while FCM push is registered", manager.activeNotifications.isEmpty())
+        assertTrue("viaPush=true alert must be suppressed while FCM push is registered", manager.phoneAlerts().isEmpty())
 
         // Unregister FCM token via PenPairingService.unregisterPushDevice: local WS alert resumes
         assertEquals(CoreActionResult.Accepted, live.unregisterFcmPushToken())
@@ -1070,7 +1070,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             "sock-1",
             """{"type":"phone_alert","eventId":"ev-push-2","threadId":"t-1","kind":"bot_reply","preview":"Fallback","viaPush":true}""",
         )
-        assertEquals(1, manager.activeNotifications.size)
+        assertEquals(1, manager.phoneAlerts().size)
 
         // notification_dismissed updates badgeCount (needsYouCount) and clears unread/needsAttention
         bridge.emitInboundFrame(

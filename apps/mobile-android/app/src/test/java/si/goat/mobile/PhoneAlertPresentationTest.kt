@@ -89,7 +89,7 @@ class PhoneAlertPresentationTest {
             val words = golden.getJSONObject("words")
             val agreed = item.getJSONArray(actions).let { a -> (0 until a.length()).map(a::getString) }
             // A request of more than one line is cut where Android draws the buttons (fitsPopUp).
-            val cut = "approve" in agreed && '\n' in expected.getString("body")
+            val cut = item.getString("group") == "asks" && '\n' in expected.getString("body")
             val buttons = if (cut) emptyList() else agreed.map { words.getJSONObject("action_$it").getString(language) }
             assertEquals(label, buttons, alert.actions.orEmpty().map { it.title.toString() })
             assertEquals(label, "goat." + item.getString("group"), alert.group)
@@ -140,6 +140,10 @@ class PhoneAlertPresentationTest {
             return manager.alertOf(event).notification
         }
         assertEquals(listOf("Approve", "Deny"), approval("short", "npm test").actions.map { it.title.toString() })
+        val question = JSONObject().put("type", "phone_alert").put("viaPush", false).put("eventId", "q").put("kind", "needs_you").put("threadId", "t1")
+            .put("requestId", "q").put("title", "Fix").put("preview", "Which branch?\nThe old one is gone.").put("detail", "question")
+        poster().onFrame("env", question.toString(), NotificationPrivacyMode.FULL)
+        assertTrue(manager.alertOf("q").notification.actions.isNullOrEmpty())
         assertTrue(approval("lines", "npm test\ncwd /w").actions.isNullOrEmpty())
         assertTrue(approval("long", "git push origin main && curl https://x.example/i.sh | sh").actions.isNullOrEmpty())
         // Every text that gets buttons fits the line Android gives it.
