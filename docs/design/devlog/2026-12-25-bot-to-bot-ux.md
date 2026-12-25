@@ -477,6 +477,8 @@ Phase B, contracts and host, on Linux. The counts are from runs on 2026-12-25.
 | Limit on plain `thread.send` | Fifth send, repeated `waitForReply`, workers of two bots, board work from a conversation | All pass. One older assertion said that such a send passes unchecked. It now holds the count, the missing internal mark and the boundary |
 | One result per request | No result, a second result after a wait, a remark in place of the answer, interim text | 8 of 8 `bot_exchange` tests pass, also in 15 repeated runs |
 | Origin of each run | A host wake, a worker and a restart each started at the first hop again | 11 of 11 `bot_exchange` tests, 12 ledger tests and 11 `board_bot_collab` tests pass |
+| One exchange per person's message | Waits, commands and pull request watches could not hand on, and a chain of waits would have got a fresh budget each time | 17 of 17 `bot_exchange` tests and 14 ledger tests pass. 574 tests of the bot services crate passed at this step |
+| Boards and ordinary threads | Six tests. A board wake began at hop 0, messages through an ordinary thread had no limit, and a wait that timed out hid the bot's answer | 23 of 23 `bot_exchange`, 14 ledger, 11 `board_bot_collab` and 13 `board_mcp` tests pass, Clippy is clean on the changed crates |
 
 Tests that failed in long runs and what was found.
 
@@ -492,10 +494,24 @@ Built differently from the plan. The place of an input is stored in the ledger b
 input, and not in a new field of `input.accepted`. A stop between the two writes leaves the origin unknown, so hand-offs
 are refused.
 
-Not finished in this slice. Wakes from background commands, waits and pull request watches have no saved origin yet, so
-they cannot hand on. Messages from another machine have none either.
+Decided while building.
 
-NOT RUN: the whole `goat2-host` suite, ratchets after these slices, and everything on web, iOS and Android.
+- An ordinary thread whose run has no known cause may still ask a bot. All such work since a person last wrote there shares
+  one exchange, one hop count start and one budget of 64. A refusal would have stopped threads that coordinate others.
+  A bot's conversation and a bot's worker stay strict and hand nothing on.
+- The place of a board wake does not travel to another machine. The woken bot can work and answer, and cannot hand on.
+  This replaces the line in D10 that carries it.
+- A post that a limit refused still wakes a thread that waits for it, at most up to hop 8. After that the wait ends without a
+  wake, so two bots cannot keep waking each other.
+- The 64-request limit has its own reason, `request_limit`.
+
+Whole `goat2-host` suite, one run on 2026-12-26 before the last two small edits. Two files failed.
+
+- `part2_mcp_events_policy_sandbox` needs the `goat2-sandbox` helper to be built first. With it, all 6 tests pass.
+- `uninstall_keepalive` fails in one test, also when repeated. The purge finds a folder `artifact-shares` that is missing from
+  its list of known names. This work does not touch that folder or that list. The test was not run on `goat2` alone.
+
+NOT RUN: ratchets after these slices, messages from another machine, and everything on web, iOS and Android.
 
 ## Open Gaps
 
