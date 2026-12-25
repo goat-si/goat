@@ -208,10 +208,21 @@ opt-level = 2
 # The macOS release build (.github/workflows/goat2-release.yml, desktop_mac) adds CARGO_PROFILE_RELEASE_DEBUG=
 # line-tables-only and CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed. rustc then runs dsymutil before it strips, so
 # the shipped goat2-host stays stripped and its size while goat2-host-<commit>.dSYM.zip, a workflow artifact,
-# symbolizes sample and spindump addresses. Every other build writes no .dSYM or .pdb. For a symbolized local run:
-# CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release.
+# symbolizes sample and spindump addresses. Every other build writes no .dSYM or .pdb. For a symbolized local run
+# (goat2-host's own strip below wins over CARGO_PROFILE_RELEASE_STRIP):
+# CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release
+#   --config 'profile.release.package.goat2-host.strip="none"'.
 [profile.release]
 lto = "thin"
+strip = "symbols"
+
+# goat2-host and goat2 are built for size on every OS (P1-18). Their crate instantiates most of the host's async code,
+# so on macOS this alone took goat2-host from 384.9 to 348.0 MB with the same startup and /health times (devlog
+# 2026-12-17-macos-release-size). The crates below it (search, embeddings, parsers, crypto) keep opt-level 3. strip is
+# repeated because Cargo 1.95 left the symbol table in with only an opt-level override. The ceilings of the shipped
+# sizes are in scripts/release/host-size-budget.json. Dev and test builds do not read this.
+[profile.release.package.goat2-host]
+opt-level = "s"
 strip = "symbols"
 
 # The phone's Rust library (goat2-client-ffi staticlib/cdylib, P12-8): small over fast, one codegen unit for the

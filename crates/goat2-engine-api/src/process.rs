@@ -41,6 +41,9 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     // SB-04: this host's reclaim times; a host an agent starts keeps its own defaults.
     "GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS",
     "GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS",
+    // This host's telemetry collector and its credentials (goat2-host-diagnostics `otlp`).
+    "GOAT2_OTLP_ENDPOINT",
+    "GOAT2_OTLP_HEADERS",
     // This host's idle timeout for emulators it booted (goat2-host-device `emulator_idle`).
     "GOAT2_EMULATOR_IDLE_TIMEOUT_SECS",
     // GOAT 1 set these in its terminals and scripts. GOAT 2 no longer sets them, so a value inherited from there
