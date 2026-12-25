@@ -1,0 +1,92 @@
+# Console history follows a frame into its second document
+
+## Goal
+
+A value a sensitive field held in a frame is masked in what the page logged before the first `logs` read, also when
+the frame is gone again in the same turn. What nobody could see is withheld and counted, never shown.
+
+Work class: C4 (secret masking). Rust host and its injected scripts only, no wire change.
+
+## Baseline & Audit Evidence
+
+Baseline `c55889c822` (goat2, 2026-12-25), native Windows 11, Chrome 159.0.8154.113, headless.
+
+Observed: `cargo test --locked -p goat2-host-screen a_value_logged_and_cleared_before_the_first_read_stays_masked`
+fails (0 passed, 1 failed) on the page whose `srcdoc` frame is removed in its own `onload`. The line reads
+`got:hunter2secret`. Reported by the QA of Cut #5: 5 of 5 runs alone, at `1636d966ec1`.
+
+Observed with a throw-away CDP probe that loads the same scripts and writes down what runs where:
+
+1. The script registered with `Page.addScriptToEvaluateOnNewDocument` runs in the frame's initial `about:blank`. It does
+   not run again in the first same-origin document (`srcdoc` or `src`), because Chrome keeps the window, and with it
+   the script context, for that one navigation.
+2. In the kept window `document` is the new document. Timers and window listeners go on. The `MutationObserver`, the
+   `DOMContentLoaded` listener and the two live field lists of `sensitive_history.js` belong to the old document.
+3. So the history only sees the new document with a later event or the next 100 ms look, and by then the frame is gone.
+   It still answers `complete` with no gap (`values: [], complete: true, since: 0`), so the line is shown unmasked.
+4. `pagehide` reaches the window before the switch. A timer of 0 ms set there runs in the new document before it holds
+   any field (5 of 5 probe pages). `pagehide` comes again when the frame is removed, also when the document's own inline
+   script removes it, and the fields can still be read then.
+5. The second navigation of a frame gets a new window and the script runs at its start, as designed.
+
+Not a Windows rule: nothing in the cause depends on the system. Which browsers besides 159 do this was not measured.
+
+## Plan
+
+1. `js/sensitive_history.js`: every look first compares `document` with the one being watched. For another one it takes
+   the new field lists, observes the new document and reads everything. `pagehide` also sets a 0 ms timer for a look,
+   and `readystatechange` (which reaches the window) is a look, so the new document is noticed before its first field,
+   and at the latest before the `load` handler of the page around it.
+2. The time from the last look at the old document to the first at the new one was watched by nobody. The history keeps
+   it as a gap and hands it to the readable page around it, as it does with values, since a removed frame takes its
+   history along. The gap ends on the next millisecond of the clock, so a line of the same millisecond falls inside.
+   At most 64 gaps are kept. One more turns them all into "nothing before now is covered".
+3. `js/sensitive_history_read.js` answers the gaps of every document it visited. `ops_logs_console.rs` withholds a
+   replayed line inside a gap. An answer without a readable list of gaps covers nothing.
+
+4. (From the plan audit.) `pagehide` always reads everything, whatever the read allowance. Editable elements and shadow
+   roots are only seen by the full read, and this is the last one a removed frame gets.
+5. (From the plan audit.) What a frame's history missed for lack of allowance, or could not read completely, goes to the
+   page around it as well. It was forgotten with the frame.
+
+Only the gap is withheld, because every page with a same-origin frame has one. Moving `since` would withhold all
+lines such a page logged before its frame came.
+
+## Plan audit
+
+Claude Opus 5.6 (high), separate thread, 2026-12-25: 0 P0, 2 P1, 2 P2, 3 P3, with its own probe of the base and the draft.
+
+| Finding | Answer |
+|---|---|
+| P1: a value in an editable element or shadow root leaks when its frame is removed (3 of 3) | step 4, `a_value_still_in_a_frame_when_it_is_removed_stays_masked` |
+| P1: what a frame missed is forgotten when it is removed (19 of 20 lines raw) | step 5, `what_a_removed_frame_could_not_keep_up_with_is_withheld` |
+| P2: a value stored during a gap and logged after it is shown | known limit below |
+| P2: the known limits were too narrow | corrected below |
+| P3: the wait for the next millisecond had no end, a clock set back made an empty gap, `since` was rounded down | bounded, treated as "nothing before now is covered", one millisecond later |
+
+Both P1 leak on the baseline too. Their tests failed through the real host on the draft before steps 4 and 5.
+
+## Known limits that stay
+
+The history polls and listens, so it does not see every value. These were so before this change:
+
+- A value put in and taken out within one synchronous turn, with no event (`innerHTML`, `document.write`).
+- A plain field changed by a script without an event and cleared again within 100 ms.
+- An editable element or shadow root field changed or filled by the markup and cleared by a script without an event, in
+  a document that stays, for about 1 s (longer on a heavy page).
+- Gaps and `since` apply to lines from before the console was on. Later lines are masked with the values known.
+
+New with the gaps: a page that keeps a value from inside a gap in a variable and logs it later is not covered. Gaps were
+1 to 7 ms in the probes. It took a page that cancels all timers of the frame to get a value into one.
+
+## Verification Proofs
+
+On native Windows 11 with Chrome 159.0.8154.113.
+
+- Baseline: the reported test, 0 passed and 1 failed (`got:hunter2secret`).
+- Draft without steps 4 and 5: the two audit tests, 0 passed and 2 failed.
+- With the change: `cargo test --locked -p goat2-host-screen --lib ops_logs`, 19 passed and 0 failed.
+
+## Open Gaps
+
+None yet.
