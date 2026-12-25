@@ -97,7 +97,12 @@ before the 0 ms timer, and since the code review only that timer may skip the ga
 |---|---|---|
 | baseline | 96 of 96 | 0 |
 | `321a93cb4b` | 52 of 96, then 29 of 48 | 44, then 19 |
-| interval paused | 192 of 192 | 0 |
+| `a838ea8f49`, interval paused | 192 of 192 | 0 |
+| `3b2fc96408` | 192 of 192 | 0 |
+
+Last round on `a838ea8f49`: 0 P0, 0 P1, 1 P2, 2 P3. The P2 was a page that cancels only the timer of the switch, which
+stopped the interval for good. `3b2fc96408` starts it again as soon as the new document is noticed, as the reviewer
+proposed and probed. That line had no round of its own.
 
 ## Known limits that stay
 
@@ -108,11 +113,11 @@ The history polls and listens, so it does not see every value. These were so bef
 - An editable element or shadow root field changed or filled by the markup and cleared by a script without an event
   within about 1 s (longer on a heavy page).
 - A value that is set and logged in a `pagehide` handler, after the history has read the fields.
-- A clock that is set back by less than the length of a gap while that gap is open.
 - Gaps and `since` apply to lines from before the console was on. Later lines are masked with the values known.
 
 New with the gaps: a page that keeps a value from inside a gap in a variable and logs it later is not covered. Gaps were
-1 to 7 ms in the probes. It took a page that cancels all timers of the frame to get a value into one.
+1 to 7 ms in the probes. It took a page that cancels all timers of the frame to get a value into one. A clock that is set
+back by less than the length of a gap, while that gap is open, hides the end of it.
 
 ## Verification Proofs
 
@@ -120,8 +125,19 @@ On native Windows 11 with Chrome 159.0.8154.113.
 
 - Baseline: the reported test, 0 passed and 1 failed (`got:hunter2secret`).
 - Draft without steps 4 and 5: the two audit tests, 0 passed and 2 failed.
-- With the change: `cargo test --locked -p goat2-host-screen --lib ops_logs`, 19 passed and 0 failed.
+
+On `3b2fc96408`, the last change of code:
+
+- The reported test: 10 of 10 runs pass.
+- `cargo test --locked -p goat2-host-screen --lib ops_logs`: 20 passed, 0 failed.
+- `direct_cdp`: 341 passed and 0 failed in 3 of 4 runs. The fourth failed `waits_answer_the_shared_cases`.
+- `cargo clippy --locked -p goat2-host-screen --all-targets -- -D warnings` and `cargo fmt --check`: clean.
+
+NOT RUN: other systems, other versions of Chrome, the opt-in CI jobs.
 
 ## Open Gaps
 
-None yet.
+- A full parallel run of the crate is not green on the test machine, with or without this change: 1 to 3 tests fail per
+  run, not the same ones. The change was compared with the baseline for this. `waits_answer_the_shared_cases` (a wait of
+  400 ms) fails 13 of 72 loaded runs on the baseline and 5 of 72 with the change. Others are deadlines in
+  `shot_browser_tests` and `screen::tabs::tests`, and the cleanup of a Windows sandbox profile. They need their own work.
