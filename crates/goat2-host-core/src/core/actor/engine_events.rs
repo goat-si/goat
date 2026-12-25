@@ -55,9 +55,7 @@ impl Actor {
             // An engine that names a message's phase before its text ([EngineEvent::ItemStarted]).
             // The text itself streams, so it never becomes a running row.
             EngineEvent::ItemStarted { turn_id, item }
-                if matches!(item.body, TurnItemBody::AssistantMessage { .. }) =>
-            {
-                let note = matches!(
+                if matches!(
                     item.body,
                     TurnItemBody::AssistantMessage {
                         phase: Some(
@@ -66,9 +64,9 @@ impl Actor {
                         ),
                         ..
                     }
-                );
-                if note
-                    && let Phase::Running(run) = &mut self.phase
+                ) =>
+            {
+                if let Phase::Running(run) = &mut self.phase
                     && run.turn_id == turn_id
                     && self.host.mute_working_note(&self.id, &item.id)
                 {
