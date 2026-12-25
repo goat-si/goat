@@ -485,11 +485,19 @@ the hidden folders, sessions from before the switch were missing in the status, 
 became visible again. All are fixed. On Linux no session holds in full, so the page counts none and lists them under "GOAT asks before these
 sessions use a secret".
 
+Two more places in the temporary folder were closed after that review:
+
+- **Downloads of the headless browser.** GOAT moved a finished download by its path into a folder that the agent may write to. An agent could put a link to
+  a closed folder in its place, and GOAT, which runs without the fence, then made a file there with a name and content that the
+  agent chose. A test showed this. Now the browser saves into a `HostFolder`, and on Unix GOAT holds the tab's folder open and follows no link below it.
+- **Decommission.** The program that removes GOAT read its plan from the temporary folder and trusted it. It now gets the SHA-256 of the plan as an argument
+  and does nothing with another plan. Its receipt replaces what lies at the path and is not written through a link.
+
+The list of helper folders belongs to the whole process, so tests that ran side by side saw each other's folders and failed now and then. The
+fence now asks for that list through `HostEnv`, and only tests about these folders set it. Without it `vault_fence_host_folders` fails.
+
 Open, before the fence is made ready:
 
-- [ ] A download of the headless browser lies in the temporary folder until it is handed over, where agents can change it. The agent gets its path
-  afterwards, so it cannot simply move.
-- [ ] The plan of a decommission lies in the temporary folder until the host has ended.
 - [ ] The two tests for keyboard and mouse, see section 6.
 
-NOT RUN: what section 7 lists, the helpers of real phones with the fence on, and the settings page of a packaged app.
+NOT RUN: what section 7 lists, a real decommission, a download with the fence on in a real browser, the helpers of real phones with the fence on, and the settings page of a packaged app.

@@ -21,6 +21,7 @@ const PREFIXES: &[&str] = &[
     "goat2-claude-text-",
     "goat2-codex-text-",
     "goat2-cua-",
+    "goat2-dlin-",
     "goat2-install-",
     "goat2-sim-shot-",
     "goat2-up-",
