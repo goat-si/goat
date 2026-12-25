@@ -122,7 +122,14 @@ test("a message typed before a question docks comes back once the question is an
   await expect(drawer(page)).toContainText("Which branch?");
   await expect(box).toHaveText("");
   await choice(page, "release").click();
+  // The message field takes text here, and still the focus stays on the chosen option: the next Enter sends it.
+  await page.waitForTimeout(1000);
+  await expect(box).toBeEnabled();
+  await expect(choice(page, "release")).toBeFocused();
+  expect(await received(page, "resolve_request")).toEqual([]);
+  await page.keyboard.press("Enter");
   await expect(drawer(page)).toHaveCount(0);
+  expect(await received(page, "resolve_request")).toHaveLength(1);
   await expect(box).toHaveText("my long unsent message");
   // The timeline keeps the record (v1 system notice).
   await expect(page.locator("[data-timeline]")).toContainText("Asked: Which branch? · Answered: release");
