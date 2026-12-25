@@ -97,6 +97,34 @@ async fn an_unlocked_bound_mesh_admits_via_google_and_sends_its_set() {
     assert_eq!(refused(&again).0, "already a member");
 }
 
+/// Apple shares no email when the person hides it, so the assertion's is empty. The account still joins its own mesh, at
+/// once or after an approval. Views show no email, and the record's has the 1 to 254 bytes older nodes ask for.
+#[tokio::test]
+async fn an_account_without_an_email_joins_at_once_and_after_an_approval() {
+    for unlocked in [true, false] {
+        let fx = Fx::new(Setup {
+            unlocked,
+            ..Setup::default()
+        });
+        let b = ident(2);
+        let (served, joined) = join(&fx, &b, &assertion_of(&ident(9), &b, SUB, "", T0)).await;
+        served.unwrap();
+        let queued = joined.unwrap().queued_id;
+        assert_eq!(queued.is_empty(), unlocked);
+        if !unlocked {
+            fx.acct.approve(&b.fingerprint()).await.unwrap();
+        }
+        let m = fx.store.view().members[&b.sign_pub_b64()].clone();
+        assert_eq!((m.via.as_str(), m.email.as_str()), (VIA_GOOGLE, ""));
+        let signed = fx
+            .set()
+            .records()
+            .into_iter()
+            .find_map(|r| r.b.email.clone());
+        assert!(signed.is_some_and(|e| (1..=254).contains(&e.len())));
+    }
+}
+
 #[tokio::test]
 async fn a_locked_mesh_queues_the_request_with_a_qr_challenge() {
     let fx = Fx::new(Setup {

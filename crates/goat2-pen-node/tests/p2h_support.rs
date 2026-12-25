@@ -351,10 +351,15 @@ impl Registrations for RegsHandle {
     }
 }
 
+/// Makes [`Program`] wait for `later`, then answer `answer` and close its side while the phone's is open.
+pub const ANSWER_LATER: &[u8] = b"answer later";
+
 /// The program: records each identity line and echoes the stream after it.
 pub struct Program {
     pub addr: std::net::SocketAddr,
     pub lines: Arc<Mutex<Vec<String>>>,
+    /// Lets the program answer [`ANSWER_LATER`].
+    pub later: Arc<tokio::sync::Notify>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -370,9 +375,11 @@ impl Program {
         let addr = l.local_addr().unwrap();
         let lines = Arc::new(Mutex::new(Vec::new()));
         let rec = Arc::clone(&lines);
+        let later = Arc::new(tokio::sync::Notify::new());
+        let answer = Arc::clone(&later);
         let task = tokio::spawn(async move {
             while let Ok((c, _)) = l.accept().await {
-                let rec = Arc::clone(&rec);
+                let (rec, later) = (Arc::clone(&rec), Arc::clone(&answer));
                 tokio::spawn(async move {
                     let mut r = tokio::io::BufReader::new(c);
                     let mut j = String::new();
@@ -382,6 +389,11 @@ impl Program {
                     rec.lock().unwrap().push(j.trim_end().to_owned());
                     let mut buf = vec![0u8; 4096];
                     while let Ok(n) = r.read(&mut buf).await {
+                        if &buf[..n] == ANSWER_LATER {
+                            later.notified().await;
+                            let _ = r.get_mut().write_all(b"answer").await;
+                            break;
+                        }
                         if n == 0 || r.get_mut().write_all(&buf[..n]).await.is_err() {
                             break;
                         }
@@ -389,7 +401,12 @@ impl Program {
                 });
             }
         });
-        Program { addr, lines, task }
+        Program {
+            addr,
+            lines,
+            later,
+            task,
+        }
     }
 
     /// Waits for the `n`th identity line.

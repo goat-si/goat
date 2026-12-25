@@ -30,6 +30,10 @@
     h("span", { class: "sep" }, " · "),
     h("span", { class: "en" }, en),
   ];
+  // An account may share no email (Sign in with Apple).
+  const accountKo = (email) => email || "이메일 없는 계정";
+  const accountEn = (email) => email || "an account without an email";
+  const account = (email) => email || bi("이메일 없는 계정", "no email");
   const muted = (...k) => h("span", { class: "muted" }, ...k);
   function mono(a, ...k) {
     if (a && typeof a === "object" && !(a instanceof Node) && !Array.isArray(a)) {
@@ -707,7 +711,7 @@
               { class: "row-main" },
               h("strong", null, p.name),
               " ",
-              muted(p.email),
+              muted(account(p.email)),
               h(
                 "div",
                 { class: "sub" },
@@ -745,11 +749,11 @@
   async function deny(p) {
     const ok = await confirmDlg(
       "요청 거부 · Deny request",
-      p.name + " (" + p.email + ")의 요청을 버리고 24시간 동안 이 기기를 거부합니다.",
+      p.name + " (" + accountKo(p.email) + ")의 요청을 버리고 24시간 동안 이 기기를 거부합니다.",
       "Drops the request from " +
         p.name +
         " (" +
-        p.email +
+        accountEn(p.email) +
         ") and refuses that machine for 24 hours.",
       "거부 · Deny",
     );
@@ -772,7 +776,7 @@
       h("dt", null, bi("이름", "Name")),
       h("dd", null, p.name),
       h("dt", null, bi("계정", "Account")),
-      h("dd", null, p.email),
+      h("dd", null, account(p.email)),
       h("dt", null, bi("요청 ID", "Request id")),
       h("dd", null, mono(p.id)),
       h("dt", null, bi("요청 시각", "Requested")),
@@ -921,7 +925,7 @@
         kind = e.on ? ["계정 연결", "account bound"] : ["계정 해제", "account unbound"];
       let note = "";
       if (e.kind === "admit")
-        note = e.via === "google" ? "Google " + (e.email || "") : bi("초대", "invite");
+        note = e.via === "google" ? (e.email ? "Google " + e.email : account("")) : bi("초대", "invite");
       if (e.compromised) note = h("strong", null, bi("유출됨", "compromised"));
       return h(
         "tr",

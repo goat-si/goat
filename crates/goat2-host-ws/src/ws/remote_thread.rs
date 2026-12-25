@@ -5,12 +5,14 @@ use super::remote_thread_promote::{
     Promoter, SessionBinding, adopt_epoch, drop_seen_lines, relayed,
 };
 use super::{Tx, WsHost, error, send, warm_thread};
+use crate::mcp::remote_dispatch::PeerDialer;
 use crate::ws::peer::{
     MESH_CAP_UI_THREAD_CHILD_MACHINES, MESH_CAP_UI_THREAD_FIND,
     MESH_CAP_UI_THREAD_HISTORY_BACKFILL, MESH_CAP_UI_THREAD_VIEW, PEER_THREAD_PATH,
 };
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{ClientFrame, ItemId, MachineRef, ThreadCursor};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
@@ -38,14 +40,58 @@ async fn write(socket: &mut WebSocketStream<crate::ws::peer::PeerIo>, text: Stri
     )
 }
 
+async fn ping(socket: &mut WebSocketStream<crate::ws::peer::PeerIo>) -> bool {
+    let sent = socket.send(Message::Ping(Default::default()));
+    matches!(
+        tokio::time::timeout(Duration::from_secs(10), sent).await,
+        Ok(Ok(()))
+    )
+}
+
 pub(super) async fn forward(
     host: Arc<dyn WsHost>,
     tx: Tx,
     machine: MachineRef,
     frame: ClientFrame,
-    mut resync: Option<mpsc::UnboundedReceiver<ItemId>>,
+    resync: Option<mpsc::UnboundedReceiver<ItemId>>,
 ) {
-    let (sub, req, thread, expected_reply) = match &frame {
+    // A thread subscription is a person viewing the thread: the machines it started children on
+    // keep a card link on this host while it is open (the owner links them only on its own host).
+    let view = matches!(frame, ClientFrame::SubscribeThread { .. })
+        .then(|| host.open_remote_thread_view())
+        .flatten();
+    // The machines this host could link: the owner answers only with those (at most 64).
+    let devices = if view.is_some() {
+        host.mesh_bound_devices()
+    } else {
+        Vec::new()
+    };
+    if let Some(cards) = host.remote_cards() {
+        let thread_id = match &frame {
+            ClientFrame::SubscribeThread { thread_id, .. }
+            | ClientFrame::ReadPage { thread_id, .. }
+            | ClientFrame::HistoryBackfill { thread_id, .. }
+            | ClientFrame::FindInThread { thread_id, .. } => thread_id,
+            _ => return,
+        };
+        cards.pin_thread(&machine.node_id, thread_id.clone());
+    }
+    let Some(dialer) = host.peer_dialer() else {
+        let Some((sub, req, ..)) = asked(&frame) else {
+            return;
+        };
+        let message = format!("{} is offline or unreachable", machine.name);
+        error(&tx.unbounded(), sub, req, "remote_unreachable", message);
+        return;
+    };
+    forward_through(dialer, tx, machine, frame, resync, view, devices).await;
+}
+
+/// The subscription, the request, the thread and the frame that answers the request; None for any other frame.
+type Asked = (Option<String>, Option<String>, String, Option<&'static str>);
+
+fn asked(frame: &ClientFrame) -> Option<Asked> {
+    Some(match frame {
         ClientFrame::SubscribeThread {
             sub_id, thread_id, ..
         } => (Some(sub_id.clone()), None, thread_id.to_string(), None),
@@ -73,38 +119,27 @@ pub(super) async fn forward(
             thread_id.to_string(),
             Some("thread_find_matches"),
         ),
-        _ => return,
+        _ => return None,
+    })
+}
+
+/// [forward] once the host said how to reach the machine.
+async fn forward_through(
+    dialer: Arc<dyn PeerDialer>,
+    tx: Tx,
+    machine: MachineRef,
+    frame: ClientFrame,
+    mut resync: Option<mpsc::UnboundedReceiver<ItemId>>,
+    view: Option<Box<dyn crate::api::RemoteThreadView>>,
+    devices: Vec<String>,
+) {
+    let Some((sub, req, thread, expected_reply)) = asked(&frame) else {
+        return;
     };
-    // A thread subscription is a person viewing the thread: the machines it started children on
-    // keep a card link on this host while it is open (the owner links them only on its own host).
-    let view = sub
-        .is_some()
-        .then(|| host.open_remote_thread_view())
-        .flatten();
-    // The machines this host could link: the owner answers only with those (at most 64).
-    let devices = if view.is_some() {
-        host.mesh_bound_devices()
-    } else {
-        Vec::new()
-    };
-    if let Some(cards) = host.remote_cards() {
-        let thread_id = match &frame {
-            ClientFrame::SubscribeThread { thread_id, .. }
-            | ClientFrame::ReadPage { thread_id, .. }
-            | ClientFrame::HistoryBackfill { thread_id, .. }
-            | ClientFrame::FindInThread { thread_id, .. } => thread_id,
-            _ => unreachable!(),
-        };
-        cards.pin_thread(&machine.node_id, thread_id.clone());
-    }
     let fail = |code: &str, message: String| {
         error(&tx.unbounded(), sub.clone(), req.clone(), code, message)
     };
     let offline = || format!("{} is offline or unreachable", machine.name);
-    let Some(dialer) = host.peer_dialer() else {
-        fail("remote_unreachable", offline());
-        return;
-    };
     let Ok(mut encoded) = serde_json::to_string(&frame) else {
         fail("remote_unreachable", offline());
         return;
@@ -121,6 +156,7 @@ pub(super) async fn forward(
     // A warm stream first (one round trip to the owner, warm_thread.rs). One that turns out dead before the owner
     // answered is replaced by a fresh stream.
     let mut spare = warm_thread::take(&dialer, &machine).await;
+    let mut replacement = None;
     // P15-9: a subscription follows the machine's direct path (a page request is too short to move).
     let mut promoter = if sub.is_some() {
         Promoter::new(dialer.clone(), machine.clone())
@@ -129,8 +165,9 @@ pub(super) async fn forward(
     };
     loop {
         let from_spare = spare.is_some();
+        let from_pool = from_spare || replacement.is_some();
         let redialing = redials.failed > 0;
-        let opened = match spare.take() {
+        let opened = match spare.take().or_else(|| replacement.take()) {
             Some(opened) => opened,
             // One dial: the thread stream's own hello says whether the owner serves thread views.
             None => match tokio::time::timeout(
@@ -166,25 +203,36 @@ pub(super) async fn forward(
             },
         };
         let up = tokio::time::Instant::now();
-        match relay(
-            &tx,
-            opened,
-            &frame,
-            &encoded,
-            &want,
-            &mut resync,
-            from_spare,
-            view.as_deref(),
-            &devices,
-            &mut resume,
-            promoter.as_mut(),
-        )
-        .await
-        {
+        let heard = AtomicBool::new(false);
+        let relayed = tokio::select! {
+            biased;
+            relayed = relay(
+                &tx,
+                opened,
+                &frame,
+                &encoded,
+                &want,
+                &mut resync,
+                from_spare,
+                &heard,
+                view.as_deref(),
+                &devices,
+                &mut resume,
+                promoter.as_mut(),
+            ) => relayed,
+            // Nothing was relayed from a spare that never spoke, so ending it here loses nothing.
+            stream = replace_silent_spare(&dialer, &machine, &heard), if from_spare => {
+                tracing::info!(machine = %machine.node_id, "a warm thread stream was silent: a fresh one takes its place");
+                replacement = Some(stream);
+                continue;
+            }
+        };
+        match relayed {
             Relayed::Ended => return,
+            // Each comes once, and then a stream is dialed here.
             Relayed::Lost {
                 answered: false, ..
-            } if from_spare => continue,
+            } if from_pool => continue,
             // A subscription the owner was serving lost its stream (a Pen path change, a relay or sleep drop, an
             // idle close): the machine is usually still there, so dial it again and resubscribe after the last line
             // relayed (the owner's own Again::Resume does the same on one stream). Only when every re-dial fails
@@ -347,6 +395,44 @@ enum Relayed {
 /// A spare whose owner does not answer within this is replaced by a fresh stream (a healthy owner answers in about
 /// 0.3 s over the relay).
 const SPARE_ANSWER_WAIT: Duration = Duration::from_secs(5);
+/// A spare that gave no sign of life for this long after the request may be dead (its path went away and no end
+/// said so): a fresh stream is readied beside it. The ping sent with the request tells it from an owner that is
+/// only slow to read the thread.
+const SPARE_SILENT_WAIT: Duration = Duration::from_millis(750);
+
+/// Resolves with an open stream once a taken spare was silent for [SPARE_SILENT_WAIT] and still is; never when it
+/// spoke or nothing else opens. The pool began to dial the next spare when this one was taken, so usually only the
+/// rest of that dial is waited for.
+async fn replace_silent_spare(
+    dialer: &Arc<dyn PeerDialer>,
+    machine: &MachineRef,
+    heard: &AtomicBool,
+) -> CapableStream {
+    tokio::time::sleep(SPARE_SILENT_WAIT).await;
+    if !heard.load(Ordering::SeqCst) {
+        let stream = match warm_thread::take(dialer, machine).await {
+            Some(stream) => Some(stream),
+            None => tokio::time::timeout(
+                Duration::from_secs(10),
+                open_capable(
+                    &**dialer,
+                    machine,
+                    PEER_THREAD_PATH,
+                    MESH_CAP_UI_THREAD_VIEW,
+                ),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok),
+        };
+        if let Some(stream) = stream
+            && !heard.load(Ordering::SeqCst)
+        {
+            return stream;
+        }
+    }
+    std::future::pending().await
+}
 
 /// Each machine a relayed `thread_event` / `thread_event_batch` frame's `thread_created` items name
 /// (`targetMachine`, a valid [MachineRef]), with the line's time as written (`at`, RFC 3339).
@@ -506,6 +592,8 @@ async fn relay(
     want: &Want<'_>,
     resync: &mut Option<mpsc::UnboundedReceiver<ItemId>>,
     from_spare: bool,
+    // Set once anything arrived on the stream.
+    heard: &AtomicBool,
     view: Option<&dyn crate::api::RemoteThreadView>,
     devices: &[String],
     resume: &mut Resume,
@@ -562,6 +650,10 @@ async fn relay(
         answered,
         caught_up,
     };
+    // Before the request: the owner's WebSocket layer answers it while the thread is still being read.
+    if from_spare && !ping(&mut socket).await {
+        return lost(false, false);
+    }
     // Perf-R6d: an owner that advertises zstd on this stream sends large frames compressed once we
     // opt in, before the subscription so its replay is compressed too. An older owner gets nothing.
     let mut compressed = advertises_zstd(&hello);
@@ -742,6 +834,8 @@ async fn relay(
                 }
             }
             incoming = socket.next() => {
+                if matches!(incoming, Some(Ok(_))) { heard.store(true, Ordering::SeqCst); }
+                if matches!(incoming, Some(Ok(Message::Ping(_) | Message::Pong(_)))) { continue; }
                 let Some(text) = message_text(incoming, compressed).await else { return lost(answered, got_first) };
                 let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else { return lost(answered, got_first) };
                 let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
@@ -781,6 +875,10 @@ async fn relay(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "remote_thread_spare_tests.rs"]
+mod spare_tests;
 
 #[cfg(test)]
 mod tests {

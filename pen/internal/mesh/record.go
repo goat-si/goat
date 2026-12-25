@@ -35,6 +35,19 @@ const (
 // ViaGoogle marks an admit made for a Google account assertion.
 const ViaGoogle = "google"
 
+// NoEmail is the email of an admit for an account that shares none (Apple lets a person hide it). Every node refuses
+// an admit via google with an empty email, and older ones always will, so the signer writes this instead and readers
+// show no email (EmailOf).
+const NoEmail = "-"
+
+// EmailOf is the account email an admit's email member stands for ("" for NoEmail).
+func EmailOf(signed string) string {
+	if signed == NoEmail {
+		return ""
+	}
+	return signed
+}
+
 // recordPrefix and cardPrefix separate signatures by protocol: goat2-pen-mesh/1, or goat2-dev-pen-mesh/1 in a
 // Dev build (state.Proto), so neither node accepts the other's records or cards.
 func recordPrefix() string { return state.Proto() + "-mesh/1" }
