@@ -311,7 +311,8 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         let remoteLabel = frames.catalog.fleetPeer(nodeID: remoteNodeID, connectedTransports: lock.withLock { Set(socketIDByEnv.keys) })?.label ?? request.machineLabel.trimmedNonEmpty ?? remoteNodeID
         let remote = RemoteMachineWireTarget(nodeID: remoteNodeID, name: remoteLabel)
         let normalized = Self.normalizeNewTaskDraft(NewTaskDraftNormalizationRequest(draftID: request.threadId, text: request.text, attachmentIDs: request.uploadedAttachments.map(\.id)))
-        let params = try buildStartThreadParams(environmentID: remoteNodeID, transportEnvironmentID: transportEnvID, remoteMachine: remote, projectId: request.projectId, cwd: request.cwd, workspace: request.workspace, configuration: request.configuration, text: normalized.trimmedText, uploadedAttachments: request.uploadedAttachments)
+        var params = try buildStartThreadParams(environmentID: remoteNodeID, transportEnvironmentID: transportEnvID, remoteMachine: remote, projectId: request.projectId, cwd: request.cwd, workspace: request.workspace, configuration: request.configuration, text: normalized.trimmedText, uploadedAttachments: request.uploadedAttachments)
+        params = try await placedStart(params, transportEnvironmentID: transportEnvID) ?? params
         do {
             let rpcJSON = try await performCanonicalRPCWithStructuredError(environmentID: transportEnvID, method: "start_thread", paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params), clientRequestID: request.commandId)
             let resolvedID = Self.extractThreadID(from: rpcJSON) ?? request.threadId
@@ -448,8 +449,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             return LiveThreadTitleSeed.AttachmentInput(type: meta?.type ?? (att.mimeType.lowercased().hasPrefix("image/") ? "image" : "file"), name: meta?.name ?? att.fileName)
         })
         if let remoteMachine { params["machine"] = remoteMachine.wireObject }
-        if !projectId.isEmpty && projectId != newTaskNoProjectStartLocationID { params["projectId"] = projectId }
-        if let resolvedCwd = (workspace.worktreePath ?? cwd)?.trimmedNonEmpty { params["cwd"] = resolvedCwd }
+        StartThreadPlace(projectID: projectId, cwd: cwd, worktreePath: workspace.worktreePath).apply(to: &params)
         if !configuration.modelID.isEmpty, configuration.modelID != "default" {
             var sel: [String: Any] = ["instanceId": frames.catalog.providerInstanceID(forModelID: configuration.modelID, preferredInstanceID: configuration.providerInstanceID, environmentID: remoteMachine?.nodeID ?? environmentID) ?? "default", "model": configuration.modelID]
             if !configuration.optionSelections.isEmpty {
