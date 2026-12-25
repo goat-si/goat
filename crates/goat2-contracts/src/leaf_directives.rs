@@ -22,7 +22,7 @@ enum Line {
 /// `::artifact-template{...}` stay as they are. While `streaming`, a last line that may still become a
 /// leaked directive is left out too.
 pub fn strip_leaf_directives(text: &str, streaming: bool) -> Cow<'_, str> {
-    if !text.contains("::") && !(streaming && text.ends_with(':')) {
+    if !(text.contains("::") || (streaming && text.ends_with(':'))) {
         return Cow::Borrowed(text);
     }
     let mut fence: Option<(u8, usize)> = None;
