@@ -19,6 +19,7 @@ import { ChevronRightIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { BootBelow, BootStage } from "../shell/BootScreen.tsx";
 import { toastManager } from "../components/ui/toast";
+import { UpdateReadyBanner } from "./UpdateReadyBanner.tsx";
 
 const BANNER_CLICK_GUARD_MS = 500;
 const OVERLAY_ELAPSED_REVEAL_S = 5;
@@ -396,7 +397,7 @@ export function UpdateRecoveryBanner({
         ? `failed:${state?.notAppliedVersion ?? state?.lastInstallFailure?.version ?? ""}`
         : null;
 
-  if (bannerKey === null || dismissedKey === bannerKey || state === null) return null;
+  if (bannerKey === null || dismissedKey === bannerKey || state === null) return <UpdateReadyBanner desktop={desktop} nowMs={nowMs} />;
 
   return (
     <UpdateRecoveryBannerContent

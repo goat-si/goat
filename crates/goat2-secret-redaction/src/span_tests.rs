@@ -260,6 +260,7 @@ fn an_exhausted_format_table_fails_closed() {
             b"***",
             true,
             formats,
+            crate::cards::TextEdges::WHOLE,
         ))
         .unwrap_or_default()
     };

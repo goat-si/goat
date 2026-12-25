@@ -9,7 +9,7 @@ import { LiveVoiceStartError } from "./liveVoiceRecovery.ts";
 import "../i18n/groups/composerView.ts";
 import { webT } from "../i18n/index.ts";
 import { setLiveVoiceNoTransportAvailable } from "./liveVoiceStore.ts";
-import { isLiveV2TransportAllowed, parseLiveV2Capabilities } from "./liveVoiceV2.ts";
+import { parseLiveV2Capabilities } from "./liveVoiceV2.ts";
 
 export type LiveVoiceCapabilitiesStoreState =
   | { readonly phase: "idle" }
@@ -62,9 +62,9 @@ function isLiveCapabilitiesPayload(value: unknown): value is LiveVoiceCapabiliti
   );
 }
 
-/** The descriptor offers a route this browser may use on v2 (the Codex and OpenAI routes only when opted in). */
+/** The descriptor offers a v2 route, and v2 is not switched off in this browser. */
 export function liveV2Usable(descriptor: LiveV2Capabilities | null): boolean {
-  return descriptor !== null && descriptor.unavailableReason === undefined && descriptor.transports.some(isLiveV2TransportAllowed);
+  return descriptor !== null && descriptor.unavailableReason === undefined && descriptor.transports.length > 0 && isLiveV2Enabled();
 }
 
 export function getLiveVoiceCapabilitiesSnapshot(): LiveVoiceCapabilitiesStoreState {
@@ -280,6 +280,7 @@ export async function fetchLiveVoiceWsAuthQuery(httpBase: string): Promise<strin
   const response = await fetch(`${httpBase}/auth/ws-ticket`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(10_000),
   });
   if (response.ok) {
     const payload = (await response.json().catch(() => null)) as { ticket?: unknown } | null;
@@ -366,25 +367,20 @@ export async function postLiveVoiceStart(
 }
 
 /**
- * Asks the host to stop a session. Resolves when the host answered or could not be reached. The v2 wire has no
- * stop route: a v2 session ends with its event socket, which the caller closes.
+ * Asks the host to stop a session, attached or not. Resolves when the host answered (a v2 host answers once the
+ * microphone is free) or could not be reached. keepalive: a page that is going away still gets it out.
  */
 export function postLiveVoiceStop(base: string, sessionId: string, protocol: 1 | 2): Promise<void> {
-  if (protocol === 2) return Promise.resolve();
   return trackHostWork(
     fetch(`${base}${liveVoiceSessionsPath(protocol)}/${encodeURIComponent(sessionId)}/stop`, {
       method: "POST",
       headers: liveVoiceAuthHeaders(),
+      ...(protocol === 2 ? { keepalive: true } : {}),
     }).then(
       () => undefined,
       () => undefined, // The host also stops a session whose socket closes or never attaches.
     ),
   );
-}
-
-/** Counts work that lets go of a host session (the v2 attach-and-close) among what a refused start waits for. */
-export function trackLiveVoiceRelease(work: Promise<void>): Promise<void> {
-  return trackHostWork(work);
 }
 
 /** The HTTP form of "stop speaking", for a session whose event socket cannot carry it. Null when the host did not confirm. */

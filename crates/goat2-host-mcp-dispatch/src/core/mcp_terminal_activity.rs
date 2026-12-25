@@ -2,7 +2,7 @@
 //! from goat2-host-core.
 
 use goat2_host_ports::core::terminal_handles::issued_terminal;
-use goat2_host_terminal::terminal::TerminalActivity;
+use goat2_host_terminal::TerminalActivity;
 use serde_json::json;
 
 use super::Host;

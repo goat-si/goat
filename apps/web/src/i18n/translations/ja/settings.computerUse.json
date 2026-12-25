@@ -22,6 +22,8 @@
   "settings.computerUse.allowedApps.revokeError": "アプリのアクセスを取り消せませんでした。",
   "settings.computerUse.allowedApps.revoking": "取り消し中…",
   "settings.computerUse.allowedApps.title": "許可したアプリ",
+  "settings.computerUse.autoStage.description": "エージェントがアプリを前面に出すと、GOAT は画面の 38% に移り、残りをそのアプリが使います。エージェントが終わると、両方のウィンドウが元に戻ります。デフォルトでオフです。幅 1280 ポイント以上のディスプレイが必要です。",
+  "settings.computerUse.autoStage.title": "アプリの横に GOAT を並べる",
   "settings.computerUse.browser.access": "エージェントにブラウザの使用を許可",
   "settings.computerUse.browser.accessOff": "エージェントはブラウザを使えません。開いているタブは閉じられ、エージェントのブラウザ要求はすべて拒否されます。",
   "settings.computerUse.browser.accessOn": "エージェントは自分のブラウザタブを開いて操作できます。あなた自身のタブには影響しません。",

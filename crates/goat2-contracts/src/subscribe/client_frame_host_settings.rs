@@ -166,6 +166,16 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 automatic_server_updates: Option<bool>,
+                /// Sets [crate::HostSettings::automatic_update_window]. Absent leaves it; null waits for idle again.
+                /// A person's setting: this frame is the only way to change it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nullable"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Option<crate::AutomaticUpdateWindow>")]
+                automatic_update_window: Option<Option<crate::AutomaticUpdateWindow>>,
                 /// Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.
                 /// A person's setting: when false, computer use fails closed on the host.
                 #[serde(

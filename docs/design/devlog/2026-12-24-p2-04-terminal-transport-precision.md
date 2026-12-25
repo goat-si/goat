@@ -78,7 +78,8 @@ Baseline `origin/goat2` `c97eca55b2` (2026-12-24). Observed there unless marked 
 - **R3 search repair** (`goat2-thread-store` `sqlite_space.rs`, `goat2-host-search`). `heal_fts` runs FTS5's integrity check. Damage is
   repaired in one transaction by the caller's refill and checked again, or rolled back. The search worker runs it once after its backfill, and at once, without the check, when a write reports damage. Damage that
   is reported again marks the file for the next open. The check
-  has a time limit, and both stop with the host. Message text is in `messages`, so no thread is read again. When SQLite cannot even empty the
+  has a time limit, and both stop with the host. Message text is in `messages`, so no thread is read again. Document text
+  (added to this index by another change on 2026-12-25) is repaired the same way from `document_text`. When SQLite cannot even empty the
   damaged table, a mark in `meta` makes the next open recreate the file, which the backfill fills from the threads.
 - **R4 backup copy.** Copies go 4 MiB at a time and ask between pieces whether to stop. A stopped or failed copy leaves nothing behind.
   The copy before a card index rebuild gives up after 30 s: the index is rebuilt from the threads anyway. The artifact copy has no limit.

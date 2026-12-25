@@ -8,7 +8,7 @@ use goat2_thread_store::sqlite_space::{FtsCheck, FtsHealth, heal_fts, is_damage}
 use rusqlite::{Connection, Transaction, params};
 
 use super::{
-    DROP_PAIR_TRIGGER_SQL, PAIR_TRIGGER_SCHEMA, SearchError, SearchIndex, SearchResult,
+    DROP_PAIR_TRIGGER_SQL, PAIR_TRIGGER_SCHEMA, SearchError, SearchIndex, SearchResult, documents,
     index_pairs, lock,
 };
 
@@ -38,17 +38,31 @@ impl SearchIndex {
         }
     }
 
-    /// Checks both text indexes as far as `check` asks and fills them again from `messages` when one is damaged. No
-    /// thread is read. Runs on the backfill thread and ends at once with [SearchIndex::stop_backfill].
+    /// Checks the text indexes of messages and documents as far as `check` asks and fills damaged ones again from
+    /// `messages` and `document_text`. No thread and no document is read. Runs on the backfill thread and ends at once
+    /// with [SearchIndex::stop_backfill]. The answer is the messages' unless only the documents were not healthy.
     pub(super) fn heal(&self, check: FtsCheck) -> SearchResult<FtsHealth> {
-        let mut conn = lock(&self.write);
-        let health = heal_fts(
-            &mut conn,
-            &["message_search", "pair_search"],
+        let messages = self.heal_tables(&["message_search", "pair_search"], check, refill)?;
+        let documents = self.heal_tables(
+            &documents::queue::TEXT_INDEXES,
             check,
-            &self.stop,
-            refill,
+            documents::queue::refill,
         )?;
+        Ok(if messages == FtsHealth::Healthy {
+            documents
+        } else {
+            messages
+        })
+    }
+
+    fn heal_tables(
+        &self,
+        tables: &[&str],
+        check: FtsCheck,
+        refill: fn(&Transaction<'_>) -> rusqlite::Result<()>,
+    ) -> SearchResult<FtsHealth> {
+        let mut conn = lock(&self.write);
+        let health = heal_fts(&mut conn, tables, check, &self.stop, refill)?;
         match health {
             FtsHealth::Healthy => {}
             FtsHealth::Stopped => {

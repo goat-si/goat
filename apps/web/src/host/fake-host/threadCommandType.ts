@@ -10,7 +10,7 @@ export type ThreadCommandType =
   | "list_refs" | "search_threads" | "locate_thread" | "send_input" | "send_chat_approval" | "resolve_request" | "work_stall_stop"
   | "work_stall_wait" | "stop_thread" | "stop_held_turn" | "goal_control" | "persistence_control" | "stop_agents" | "resume_queue"
   | "hold_queue" | "list_queued" | "create_side_chat" | "pre_compact_fork"
-  | "edit_queued" | "cancel_queued" | "promote_to_steer" | "reorder_queued" | "change_thread" | "delete_thread"
+  | "edit_queued" | "cancel_queued" | "promote_to_steer" | "reorder_queued" | "change_thread" | "delete_thread" | "delete_finished_threads"
   | "list_delete_receipts" | "restore_deleted_thread" | "purge_delete_receipt" | "create_project" | "update_project"
   | "delete_project" | "open_project_folder" | "regenerate_thread_title" | "rename_thread" | "archive_thread" | "clear_session" | "rewind_branch" | "switch_branch"
   | "settle_thread" | "unsettle_thread" | "snooze_thread" | "unsnooze_thread" | "set_auto_settle" | "pin_thread"

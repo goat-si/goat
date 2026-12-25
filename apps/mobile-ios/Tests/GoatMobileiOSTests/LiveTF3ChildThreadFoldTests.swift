@@ -284,23 +284,8 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         }.first
         let unwrappedGroup = try XCTUnwrap(group)
         XCTAssertEqual(unwrappedGroup.parentID, parent.id)
-        XCTAssertFalse(unwrappedGroup.expanded)
-        XCTAssertEqual(unwrappedGroup.summary.count, 10, "Host children.total (10) > loaded children (4) must show 10 immediately")
-        XCTAssertEqual(unwrappedGroup.summary.running, 2, "Host children.running (2) > loaded running (1) must show 2 immediately")
-        XCTAssertEqual(unwrappedGroup.summary.attention, 1)
-        XCTAssertEqual(unwrappedGroup.summary.text, "10 threads · 2 running · 1 needs you")
-
-        // Expanded: children appear indented beneath parent, ordered attention -> working -> finished (newest first).
-        var expandedInput = collapsedInput
-        expandedInput.expandedLaunchGroups = [parent.id: true]
-        let expanded = ThreadListPartition.build(expandedInput)
-        let expandedIDs = expanded.rows.map(\.id)
-        XCTAssertEqual(
-            expandedIDs,
-            [parent.id, childNeedsYou.id, childRunning.id, childDone.id, childDirect.id, pinnedChild.id, forkThread.id]
-        )
-        let childDepths = expanded.rows.filter { [childNeedsYou.id, childRunning.id, childDone.id, childDirect.id].contains($0.id) }.map(\.depth)
-        XCTAssertEqual(childDepths, [1, 1, 1, 1])
+        XCTAssertEqual(unwrappedGroup.counts, LaunchedGroupCounts(total: 10, running: 2, needsYou: 1))
+        XCTAssertEqual(LaunchedText.summary(unwrappedGroup.counts, Locale(identifier: "en")), "10 threads · 1 needs you · 2 running")
 
         // Searching lists all matches flat (never hidden inside collapsed launch groups).
         var searchInput = collapsedInput
@@ -311,61 +296,6 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
     }
 
     // MARK: - 3. Toggle & Persistence Across Live Updates + Relaunch
-
-    @MainActor
-    func testLaunchGroupTogglePersistsAcrossLiveUpdatesAndStoreRelaunch() {
-        let suiteName = "LiveTF3ChildThreadFoldTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let parent = ThreadSummary(
-            id: "env-1::thr_p", title: "Parent", projectName: "goat", machineName: "Mac",
-            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-1"
-        )
-        let child = ThreadSummary(
-            id: "env-1::thr_c", title: "Child", projectName: "goat", machineName: "Mac",
-            previewText: "", runState: .running, unreadCount: 0, isPinned: false, machineID: "env-1",
-            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p", via: "thread_launch")
-        )
-
-        let store1 = ThreadListPreferencesStore(defaults: defaults)
-        let vm1 = ThreadsViewModel(preferences: store1)
-
-        // Default collapsed
-        let before = vm1.layout(threads: [parent, child], selectedThreadID: nil)
-        XCTAssertEqual(before.rows.map(\.id), [parent.id])
-
-        // Expand parent group
-        vm1.toggleLaunchGroup(parentID: parent.id, isExpanded: false, onRoute: false)
-        let afterExpand = vm1.layout(threads: [parent, child], selectedThreadID: nil)
-        XCTAssertEqual(afterExpand.rows.map(\.id), [parent.id, child.id])
-
-        // Live snapshot update arrives (child status changes running -> idle) — expansion MUST survive!
-        let updatedChild = ThreadSummary(
-            id: "env-1::thr_c", title: "Child", projectName: "goat", machineName: "Mac",
-            previewText: "Finished", runState: .idle, unreadCount: 1, isPinned: false, machineID: "env-1",
-            launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p", via: "thread_launch")
-        )
-        let mac = MachineSummary(id: "env-1", name: "Mac", transportLabel: "Pen", status: .online, activeThreadCount: 2)
-        vm1.noteWorkspace(WorkspaceSnapshot(
-            accountInitials: "G", activeMachine: mac, machines: [mac], bots: [],
-            threads: [parent, updatedChild], inboxItems: [], librarySections: []
-        ))
-        let afterLiveUpdate = vm1.layout(threads: [parent, updatedChild], selectedThreadID: nil)
-        XCTAssertEqual(afterLiveUpdate.rows.map(\.id), [parent.id, updatedChild.id])
-
-        // Fresh store/VM reading same UserDefaults (simulated app relaunch) MUST keep expansion!
-        let store2 = ThreadListPreferencesStore(defaults: defaults)
-        XCTAssertEqual(store2.preferences.threadListLaunchGroupsExpanded?[parent.id], true)
-        let vm2 = ThreadsViewModel(preferences: store2)
-        let afterRelaunch = vm2.layout(threads: [parent, updatedChild], selectedThreadID: nil)
-        XCTAssertEqual(afterRelaunch.rows.map(\.id), [parent.id, updatedChild.id])
-
-        // Collapse again
-        vm2.toggleLaunchGroup(parentID: parent.id, isExpanded: true, onRoute: false)
-        let afterCollapse = vm2.layout(threads: [parent, updatedChild], selectedThreadID: nil)
-        XCTAssertEqual(afterCollapse.rows.map(\.id), [parent.id])
-    }
 
     // MARK: - 4. 1,000-Child O(N) Grouping & Smooth Pagination (`+25 more`)
 
@@ -411,40 +341,15 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         let vm = ThreadsViewModel(preferences: ThreadListPreferencesStore(defaults: defaults))
 
         let start = Date()
-        let collapsed = vm.layout(threads: all, selectedThreadID: nil)
-        vm.toggleLaunchGroup(parentID: parent.id, isExpanded: false, onRoute: false)
-        let expandedPage1 = vm.layout(threads: all, selectedThreadID: nil)
-        vm.showMoreLaunchChildren(parentID: parent.id)
-        let expandedPage2 = vm.layout(threads: all, selectedThreadID: nil)
+        let layout = vm.layout(threads: all, selectedThreadID: nil)
         let elapsed = Date().timeIntervalSince(start)
 
-        XCTAssertLessThan(elapsed, 0.5, "1,000-child O(N) grouping + two layout passes must stay fast without stalling 120Hz scrolling (took \(elapsed)s)")
-        XCTAssertEqual(collapsed.rows.count, 1)
-
-        // Page 1: parent + 25 children (first 3 MUST be attention #777, then working #900, #500!)
-        XCTAssertEqual(expandedPage1.rows.count, 26)
-        XCTAssertEqual(expandedPage1.rows[1].id, "env-1::thr_child_777")
-        XCTAssertEqual(expandedPage1.rows[2].id, "env-1::thr_child_900")
-        XCTAssertEqual(expandedPage1.rows[3].id, "env-1::thr_child_500")
-        let more1 = expandedPage1.items.compactMap { item -> (String, Int)? in
-            if case .launchMore(let pid, _, let hidden) = item { return (pid, hidden) }
-            return nil
-        }.first
-        XCTAssertEqual(more1?.0, parent.id)
-        XCTAssertEqual(more1?.1, 975)
-
-        // Page 2: parent + 50 children, 950 hidden
-        XCTAssertEqual(expandedPage2.rows.count, 51)
-        let more2 = expandedPage2.items.compactMap { item -> (String, Int)? in
-            if case .launchMore(let pid, _, let hidden) = item { return (pid, hidden) }
-            return nil
-        }.first
-        XCTAssertEqual(more2?.1, 950)
-
-        // Display items build cleanly without losing launchGroup / launchMore markers!
-        let display = ThreadsListDisplayItems.build(items: expandedPage1.items, pending: [])
-        XCTAssertTrue(display.contains(where: { if case .launchGroup = $0 { return true }; return false }))
-        XCTAssertTrue(display.contains(where: { if case .launchMore = $0 { return true }; return false }))
+        XCTAssertLessThan(elapsed, 0.5, "1,000-child O(N) grouping must stay fast without stalling 120Hz scrolling (took \(elapsed)s)")
+        XCTAssertEqual(layout.rows.map(\.id), [parent.id])
+        let display = ThreadsListDisplayItems.build(items: layout.items, pending: [])
+        XCTAssertTrue(display.contains {
+            if case .launchGroup(let group) = $0 { group.counts == LaunchedGroupCounts(total: 1_000, running: 2, needsYou: 1) } else { false }
+        })
     }
 
     // MARK: - 5. Addendum Bug #1: Live `card_changed` Updates WorkspaceViewModel & ThreadsViewModel Immediately
@@ -715,30 +620,6 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         XCTAssertFalse(
             archivedLayout.items.contains(where: { if case .launchGroup = $0 { return true }; return false }),
             "Archived-only childCounts.total must not fabricate an empty phantom launchGroup row"
-        )
-
-        // Parent with 2 loaded children and host total 10: expanding shows the 2 loaded children with NO dead `+8 more`
-        let partialParent = ThreadSummary(
-            id: "env-1::thr_partial", title: "Partial host count", projectName: "goat", machineName: "Mac",
-            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-1",
-            updatedAt: base, childCounts: ThreadChildCounts(running: 1, total: 10, needsYou: 0)
-        )
-        let c1 = ThreadSummary(
-            id: "env-1::thr_c1", title: "C1", projectName: "goat", machineName: "Mac",
-            previewText: "", runState: .running, unreadCount: 0, isPinned: false, machineID: "env-1",
-            updatedAt: base, launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_partial", via: "thread_launch")
-        )
-        let c2 = ThreadSummary(
-            id: "env-1::thr_c2", title: "C2", projectName: "goat", machineName: "Mac",
-            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-1",
-            updatedAt: base, launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_partial", via: "thread_launch")
-        )
-        var expandedInput = ThreadListPartitionInput(threads: [partialParent, c1, c2])
-        expandedInput.expandedLaunchGroups = [partialParent.id: true]
-        let expanded = ThreadListPartition.build(expandedInput)
-        XCTAssertFalse(
-            expanded.items.contains(where: { if case .launchMore = $0 { return true }; return false }),
-            "Must not emit a dead +N more row when all loaded children are already shown"
         )
 
         // Overlapping host running=1 + needsYou=1 on total=1 must cap synthesized dots to 1 (never 2 dots for 1 thread)

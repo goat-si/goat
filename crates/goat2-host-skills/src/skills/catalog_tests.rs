@@ -1,0 +1,302 @@
+//! The kept skill catalog and its watcher, on real folders.
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use super::catalog::RootKey;
+use super::*;
+
+fn write(root: &Path, folder: &str, description: &str) {
+    fs::create_dir_all(root.join(folder)).unwrap();
+    fs::write(
+        root.join(folder).join("SKILL.md"),
+        format!("---\nname: {folder}\ndescription: {description}\n---\nbody"),
+    )
+    .unwrap();
+}
+
+/// Makes every file of a root look written a minute ago, so the catalog may keep it.
+fn wait_until_settled() {
+    // The change time cannot be set, so the settle time has to pass.
+    // discipline-allow: test-fixed-sleep the kernel sets a file's change time, so it has to pass
+    std::thread::sleep(Duration::from_millis(2100));
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    skills: GlobalSkills,
+    told: Arc<AtomicU64>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("project/.agents/skills")).unwrap();
+        let skills = GlobalSkills::for_data_dir(&dir.path().join("data"));
+        let told = Arc::new(AtomicU64::new(0));
+        let count = told.clone();
+        skills.on_change(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        Self { dir, skills, told }
+    }
+
+    fn project(&self) -> PathBuf {
+        self.dir.path().join("project")
+    }
+
+    fn root(&self) -> PathBuf {
+        self.project().join(".agents/skills")
+    }
+
+    fn list(&self) -> Vec<(String, Option<String>)> {
+        self.skills
+            .list_unified(&SkillListOptions {
+                cwd: Some(&self.project()),
+                ..SkillListOptions::default()
+            })
+            .skills
+            .into_iter()
+            .map(|s| (s.name, s.description))
+            .collect()
+    }
+
+    fn told(&self) -> u64 {
+        self.told.load(Ordering::SeqCst)
+    }
+
+    /// Waits until the watcher told `n` changes, without listing.
+    fn wait_told(&self, n: u64) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while self.told() < n {
+            // discipline-allow: test-wall-clock the bound of a poll
+            assert!(Instant::now() < until, "told {} of {n}", self.told());
+            // discipline-allow: test-fixed-sleep a poll with a deadline
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Waits until the watcher has nothing left to do.
+    fn wait_quiet(&self) -> u64 {
+        let wakeups = || self.skills.catalog.wakeups.load(Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let before = wakeups();
+            // discipline-allow: test-fixed-sleep proving that nothing happens needs a time in which it could
+            std::thread::sleep(Duration::from_millis(700));
+            if wakeups() == before {
+                return before;
+            }
+            // discipline-allow: test-wall-clock the bound of a poll
+            assert!(Instant::now() < until, "the watcher never rests");
+        }
+    }
+}
+
+fn named(name: &str, description: &str) -> (String, Option<String>) {
+    (name.to_owned(), Some(description.to_owned()))
+}
+
+#[test]
+fn an_unchanged_root_is_read_once() {
+    let f = Fixture::new();
+    write(&f.root(), "one", "first");
+    write(&f.root(), "two", "second");
+    wait_until_settled();
+    let first = f.list();
+    f.wait_quiet();
+    let scans = || f.skills.catalog.scans.load(Ordering::SeqCst);
+    let key = RootKey {
+        path: f.root(),
+        confinement: Some(f.project().canonicalize().unwrap()),
+    };
+    assert_eq!(f.skills.catalog.folders(&key).len(), 2);
+    let missing = 5; // The other workspace roots and the data folder's do not exist.
+    let before = scans();
+    for _ in 0..10 {
+        assert_eq!(f.list(), first);
+    }
+    assert_eq!(
+        scans() - before,
+        10 * missing,
+        "only roots that are not there"
+    );
+}
+
+#[test]
+fn a_listing_right_after_a_write_has_it() {
+    let f = Fixture::new();
+    write(&f.root(), "one", "aaaa");
+    for n in 0..50 {
+        // Same size, often within one tick of the file system's clock.
+        let text = format!("{n:04}");
+        write(&f.root(), "one", &text);
+        assert_eq!(f.list(), [named("one", &text)]);
+    }
+    fs::remove_dir_all(f.root().join("one")).unwrap();
+    assert!(f.list().is_empty());
+}
+
+#[test]
+fn added_edited_and_removed_skills_are_told_without_a_listing() {
+    let f = Fixture::new();
+    write(&f.root(), "one", "first");
+    assert_eq!(f.list(), [named("one", "first")]);
+    f.wait_quiet();
+    assert_eq!(f.told(), 0, "nothing changed yet");
+
+    write(&f.root(), "two", "second");
+    f.wait_told(1);
+    f.wait_quiet();
+    let told = f.told();
+    write(&f.root(), "two", "edited");
+    f.wait_told(told + 1);
+    f.wait_quiet();
+    let told = f.told();
+    fs::remove_dir_all(f.root().join("one")).unwrap();
+    f.wait_told(told + 1);
+    assert_eq!(f.list(), [named("two", "edited")]);
+}
+
+#[test]
+fn a_burst_of_changes_is_told_once() {
+    let f = Fixture::new();
+    write(&f.root(), "one", "first");
+    f.list();
+    f.wait_quiet();
+    for n in 0..40 {
+        write(&f.root(), "one", &format!("burst {n}"));
+    }
+    f.wait_told(1);
+    f.wait_quiet();
+    assert!(f.told() <= 2, "told {} times", f.told());
+}
+
+#[test]
+fn a_root_that_is_replaced_or_comes_later_is_followed() {
+    let f = Fixture::new();
+    write(&f.root(), "one", "first");
+    f.list();
+    f.wait_quiet();
+    // As a branch switch does.
+    fs::remove_dir_all(f.root()).unwrap();
+    write(&f.root(), "one", "other branch");
+    f.wait_told(1);
+    f.wait_quiet();
+    let told = f.told();
+    write(&f.root(), "one", "edited there");
+    f.wait_told(told + 1);
+    f.wait_quiet();
+    // `<project>/skills` did not exist at the first listing.
+    let told = f.told();
+    write(&f.project().join("skills"), "late", "came later");
+    f.wait_told(told + 1);
+}
+
+#[test]
+fn an_idle_watcher_takes_no_wakeups_and_ignores_other_files() {
+    let f = Fixture::new();
+    write(&f.root(), "one", "first");
+    f.list();
+    let quiet = f.wait_quiet();
+    let scans = f.skills.catalog.scans.load(Ordering::SeqCst);
+    // Reading a skill, and writing files that are no skill, are no changes.
+    fs::read(f.root().join("one/SKILL.md")).unwrap();
+    fs::write(f.root().join("one/notes.txt"), "x").unwrap();
+    fs::write(f.project().join("README.md"), "x").unwrap();
+    // discipline-allow: test-fixed-sleep proving that nothing happens needs a time in which it could
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(f.skills.catalog.wakeups.load(Ordering::SeqCst), quiet);
+    assert_eq!(f.skills.catalog.scans.load(Ordering::SeqCst), scans);
+}
+
+#[test]
+fn links_out_of_the_project_are_neither_listed_nor_watched() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let outside = f.dir.path().join("outside");
+    write(&outside, "secret", "outside");
+    write(&f.root(), "one", "first");
+    symlink(outside.join("secret"), f.root().join("secret")).unwrap();
+    symlink(&outside, f.project().join("skills")).unwrap();
+    assert_eq!(f.list(), [named("one", "first")]);
+    let quiet = f.wait_quiet();
+    write(&outside, "secret", "changed");
+    write(&outside, "another", "new");
+    // discipline-allow: test-fixed-sleep proving that nothing happens needs a time in which it could
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(f.skills.catalog.wakeups.load(Ordering::SeqCst), quiet);
+    assert_eq!(f.told(), 0);
+
+    // A folder that becomes a link out of the project is gone from the list.
+    fs::remove_dir_all(f.root().join("one")).unwrap();
+    symlink(outside.join("another"), f.root().join("one")).unwrap();
+    assert!(f.list().is_empty());
+}
+
+#[test]
+fn a_skill_that_is_a_link_deeper_into_its_root_is_followed() {
+    let f = Fixture::new();
+    write(&f.root().join(".store"), "real", "first");
+    std::os::unix::fs::symlink(f.root().join(".store/real"), f.root().join("linked")).unwrap();
+    assert_eq!(f.list(), [named("real", "first")]);
+    f.wait_quiet();
+    write(&f.root().join(".store"), "real", "edited");
+    f.wait_told(1);
+    assert_eq!(f.list(), [named("real", "edited")]);
+}
+
+#[test]
+fn the_watcher_ends_with_the_last_handle() {
+    let f = Fixture::new();
+    write(&f.root(), "one", "first");
+    f.list();
+    let weak = Arc::downgrade(&f.skills.catalog);
+    let started = Instant::now();
+    drop(f.skills);
+    assert!(weak.upgrade().is_none());
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// `cargo test -p goat2-host-skills --release catalog_bench -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn catalog_bench() {
+    let f = Fixture::new();
+    for n in 0..150 {
+        write(&f.root(), &format!("skill-{n}"), &"words ".repeat(20));
+        let path = f.root().join(format!("skill-{n}/SKILL.md"));
+        let mut text = fs::read_to_string(&path).unwrap();
+        text.push_str(&"line of a longer skill body\n".repeat(400));
+        fs::write(path, text).unwrap();
+    }
+    // discipline-allow: test-fixed-sleep the kernel sets a file's change time, so it has to pass
+    std::thread::sleep(Duration::from_millis(2100));
+    let time = |skills: &dyn Fn() -> usize| {
+        let mut took: Vec<Duration> = (0..30)
+            .map(|_| {
+                let at = Instant::now();
+                assert_eq!(skills(), 150);
+                at.elapsed()
+            })
+            .collect();
+        took.sort();
+        took[took.len() / 2]
+    };
+    let project = f.project();
+    let fresh = time(&|| {
+        GlobalSkills::for_data_dir(f.dir.path())
+            .list_unified(&SkillListOptions {
+                cwd: Some(&project),
+                ..SkillListOptions::default()
+            })
+            .skills
+            .len()
+    });
+    f.list();
+    let kept = time(&|| f.list().len());
+    println!("150 skills: read {fresh:?}, kept {kept:?} (median of 30)");
+}

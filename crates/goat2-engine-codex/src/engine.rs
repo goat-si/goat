@@ -336,6 +336,8 @@ struct Owned {
     positions: HashMap<String, (u32, Option<i64>)>,
     /// Live output of this turn's commands, by item id (src/output.rs).
     outputs: HashMap<String, crate::output::CommandOutput>,
+    /// Running MCP calls and the progress their servers report (engine/mcp_progress.rs).
+    mcp_progress: mcp_progress::McpProgress,
     /// Items of this turn that completed: output for them arriving later is dropped (its
     /// stream state, cap and held-back tail are gone).
     completed: HashSet<String>,
@@ -623,6 +625,7 @@ mod actor_notifications;
 mod actor_timers;
 mod actor_turns;
 mod hook_trust;
+mod mcp_progress;
 mod terminal_watch;
 
 /// The Codex thread a notification names when it carries turns or items of one.
@@ -692,6 +695,10 @@ mod compaction_tests;
 mod external_mcp_tests;
 #[cfg(test)]
 mod resume_fallback_tests;
+#[cfg(test)]
+mod test_actor;
+#[cfg(test)]
+mod turn_order_tests;
 
 #[cfg(test)]
 mod goal_mapping_tests {

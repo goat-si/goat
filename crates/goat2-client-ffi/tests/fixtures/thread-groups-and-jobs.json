@@ -1,0 +1,1286 @@
+{
+ "summaries": [
+  {
+   "isJob": false,
+   "counts": {
+    "total": 1475,
+    "running": 13,
+    "needsYou": 0,
+    "unread": 42
+   },
+   "parts": [
+    "threads 1475",
+    "running 13",
+    "unread 42"
+   ]
+  },
+  {
+   "isJob": false,
+   "counts": {
+    "total": 3,
+    "running": 0,
+    "needsYou": 0,
+    "unread": 0
+   },
+   "parts": [
+    "threads 3"
+   ]
+  },
+  {
+   "isJob": false,
+   "counts": {
+    "total": 0,
+    "running": 0,
+    "needsYou": 0,
+    "unread": 0
+   },
+   "parts": []
+  },
+  {
+   "isJob": true,
+   "counts": {
+    "total": 8,
+    "running": 2,
+    "needsYou": 1,
+    "unread": 0
+   },
+   "parts": [
+    "threads 8",
+    "needsYou 1",
+    "running 2",
+    "job"
+   ]
+  },
+  {
+   "isJob": true,
+   "counts": {
+    "total": 0,
+    "running": 0,
+    "needsYou": 0,
+    "unread": 0
+   },
+   "parts": [
+    "threads 0",
+    "job"
+   ]
+  }
+ ],
+ "initialPages": [
+  {
+   "capabilities": [],
+   "page": {
+    "kind": "initial",
+    "sort": "settled"
+   }
+  },
+  {
+   "capabilities": [
+    "launch_pages/2"
+   ],
+   "page": {
+    "kind": "initial",
+    "sort": "settled"
+   }
+  },
+  {
+   "capabilities": [
+    "launch_pages/1"
+   ],
+   "page": {
+    "kind": "initial",
+    "sort": "settled",
+    "launchChildren": true
+   }
+  },
+  {
+   "capabilities": [
+    "launch_pages/1",
+    "launch_pages/2"
+   ],
+   "page": {
+    "kind": "initial",
+    "sort": "settled",
+    "launchChildren": true,
+    "crossMachineLaunchChildren": true
+   }
+  },
+  {
+   "capabilities": [
+    "zero_idle_bootstrap/1",
+    "launch_pages/1"
+   ],
+   "page": {
+    "kind": "initial",
+    "zeroIdleChildren": true,
+    "initialBudget": 35
+   }
+  }
+ ],
+ "groupPages": [
+  {
+   "groupKey": "g",
+   "nodeId": null,
+   "filter": "active",
+   "before": null,
+   "page": {
+    "kind": "group",
+    "groupKey": "g",
+    "filter": "active",
+    "limit": 25,
+    "before": null
+   }
+  },
+  {
+   "groupKey": "g",
+   "nodeId": "b",
+   "filter": "completed",
+   "before": "c1",
+   "page": {
+    "kind": "group",
+    "groupKey": "g",
+    "nodeId": "b",
+    "filter": "completed",
+    "limit": 25,
+    "before": "c1"
+   }
+  }
+ ],
+ "groups": {
+  "steps": [
+   {
+    "apply": {
+     "type": "group_rollups",
+     "subId": "c",
+     "epoch": "e",
+     "seq": 1,
+     "rows": [
+      {
+       "groupKey": "g",
+       "kind": "thread",
+       "ownerThreadId": "own-g",
+       "total": 1,
+       "running": 13,
+       "needsYou": 0,
+       "failedUnread": 0,
+       "unread": 42,
+       "latestSeq": 1
+      }
+     ],
+     "totals": {
+      "total": 0,
+      "running": 0,
+      "needsYou": 0,
+      "failedUnread": 0,
+      "unread": 0
+     },
+     "groupCount": 1
+    },
+    "taken": false
+   },
+   {
+    "apply": {
+     "type": "group_rollups",
+     "subId": "c",
+     "epoch": "e",
+     "seq": 5,
+     "rows": [
+      {
+       "groupKey": "g",
+       "kind": "thread",
+       "ownerThreadId": "own-g",
+       "total": 10,
+       "running": 13,
+       "needsYou": 0,
+       "failedUnread": 0,
+       "unread": 42,
+       "latestSeq": 8
+      },
+      {
+       "groupKey": "h",
+       "kind": "thread",
+       "ownerThreadId": "own-h",
+       "total": 3,
+       "running": 13,
+       "needsYou": 0,
+       "failedUnread": 0,
+       "unread": 42,
+       "latestSeq": 2
+      },
+      {
+       "groupKey": "p",
+       "kind": "project",
+       "ownerThreadId": "own-p",
+       "total": 4,
+       "running": 13,
+       "needsYou": 0,
+       "failedUnread": 0,
+       "unread": 42,
+       "latestSeq": 2
+      }
+     ],
+     "totals": {
+      "total": 0,
+      "running": 0,
+      "needsYou": 0,
+      "failedUnread": 0,
+      "unread": 0
+     },
+     "groupCount": 3,
+     "reset": true
+    },
+    "taken": true,
+    "totals": {
+     "g": 10,
+     "h": 3
+    }
+   },
+   {
+    "apply": {
+     "type": "group_rollups",
+     "subId": "c",
+     "epoch": "e",
+     "seq": 4,
+     "rows": [
+      {
+       "groupKey": "g",
+       "kind": "thread",
+       "ownerThreadId": "own-g",
+       "total": 1,
+       "running": 13,
+       "needsYou": 0,
+       "failedUnread": 0,
+       "unread": 42,
+       "latestSeq": 1
+      }
+     ],
+     "totals": {
+      "total": 0,
+      "running": 0,
+      "needsYou": 0,
+      "failedUnread": 0,
+      "unread": 0
+     },
+     "groupCount": 1
+    },
+    "taken": false,
+    "totals": {
+     "g": 10,
+     "h": 3
+    }
+   },
+   {
+    "apply": {
+     "type": "group_rollups",
+     "subId": "c",
+     "epoch": "x",
+     "seq": 6,
+     "rows": [
+      {
+       "groupKey": "g",
+       "kind": "thread",
+       "ownerThreadId": "own-g",
+       "total": 1,
+       "running": 13,
+       "needsYou": 0,
+       "failedUnread": 0,
+       "unread": 42,
+       "latestSeq": 1
+      }
+     ],
+     "totals": {
+      "total": 0,
+      "running": 0,
+      "needsYou": 0,
+      "failedUnread": 0,
+      "unread": 0
+     },
+     "groupCount": 1
+    },
+    "taken": false,
+    "totals": {
+     "g": 10,
+     "h": 3
+    }
+   },
+   {
+    "apply": {
+     "type": "group_rollups",
+     "subId": "c",
+     "epoch": "e",
+     "seq": 6,
+     "rows": [
+      {
+       "groupKey": "g",
+       "kind": "thread",
+       "ownerThreadId": "own-g",
+       "total": 11,
+       "running": 13,
+       "needsYou": 0,
+       "failedUnread": 0,
+       "unread": 42,
+       "latestSeq": 9
+      },
+      {
+       "groupKey": "h",
+       "kind": "thread",
+       "ownerThreadId": "own-h",
+       "total": 0,
+       "running": 13,
+       "needsYou": 0,
+       "failedUnread": 0,
+       "unread": 42,
+       "latestSeq": 3
+      }
+     ],
+     "totals": {
+      "total": 0,
+      "running": 0,
+      "needsYou": 0,
+      "failedUnread": 0,
+      "unread": 0
+     },
+     "groupCount": 2
+    },
+    "taken": true,
+    "totals": {
+     "g": 11
+    }
+   },
+   {
+    "markRead": {
+     "groupKey": "g",
+     "machineName": null
+    },
+    "params": {
+     "groupKey": "g",
+     "untilSeq": 9,
+     "epoch": "e"
+    }
+   },
+   {
+    "markRead": {
+     "groupKey": "h",
+     "machineName": null
+    },
+    "params": null
+   }
+  ]
+ },
+ "groupSheets": [
+  {
+   "name": "order and filters",
+   "steps": [
+    {
+     "upsert": [
+      {
+       "machineId": "m",
+       "threadId": "old",
+       "running": false,
+       "needsYou": false,
+       "unread": false,
+       "archived": false,
+       "updatedAtMs": 4,
+       "cardSeq": 1
+      },
+      {
+       "machineId": "m",
+       "threadId": "new",
+       "running": false,
+       "needsYou": false,
+       "unread": false,
+       "archived": false,
+       "updatedAtMs": 9,
+       "cardSeq": 1
+      },
+      {
+       "machineId": "m",
+       "threadId": "unread",
+       "running": false,
+       "needsYou": false,
+       "unread": true,
+       "archived": false,
+       "updatedAtMs": 3,
+       "cardSeq": 1
+      },
+      {
+       "machineId": "m",
+       "threadId": "runs",
+       "running": true,
+       "needsYou": false,
+       "unread": false,
+       "archived": false,
+       "updatedAtMs": 2,
+       "cardSeq": 1
+      },
+      {
+       "machineId": "m",
+       "threadId": "asks",
+       "running": false,
+       "needsYou": true,
+       "unread": false,
+       "archived": false,
+       "updatedAtMs": 1,
+       "cardSeq": 1
+      },
+      {
+       "machineId": "m",
+       "threadId": "gone",
+       "running": false,
+       "needsYou": false,
+       "unread": false,
+       "archived": true,
+       "updatedAtMs": 99,
+       "cardSeq": 1
+      }
+     ]
+    },
+    {
+     "view": "all",
+     "threads": [
+      "asks",
+      "runs",
+      "unread",
+      "new",
+      "old"
+     ]
+    },
+    {
+     "view": "running",
+     "threads": [
+      "asks",
+      "runs"
+     ]
+    },
+    {
+     "view": "unread",
+     "threads": [
+      "unread"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "pages, a failure, and a stale page",
+   "steps": [
+    {
+     "begin": true,
+     "cursor": null
+    },
+    {
+     "begin": false
+    },
+    {
+     "upsert": [
+      {
+       "machineId": "m",
+       "threadId": "live",
+       "running": true,
+       "needsYou": false,
+       "unread": false,
+       "archived": false,
+       "updatedAtMs": 50,
+       "cardSeq": 7
+      }
+     ]
+    },
+    {
+     "remove": "gone"
+    },
+    {
+     "finish": [
+      {
+       "machineId": "m",
+       "threadId": "live",
+       "running": false,
+       "needsYou": false,
+       "unread": false,
+       "archived": false,
+       "updatedAtMs": 10,
+       "cardSeq": 1
+      },
+      {
+       "machineId": "m",
+       "threadId": "gone",
+       "running": false,
+       "needsYou": false,
+       "unread": false,
+       "archived": false,
+       "updatedAtMs": 9,
+       "cardSeq": 1
+      },
+      {
+       "machineId": "m",
+       "threadId": "a",
+       "running": false,
+       "needsYou": false,
+       "unread": false,
+       "archived": false,
+       "updatedAtMs": 8,
+       "cardSeq": 1
+      }
+     ],
+     "nextCursor": "c1",
+     "remaining": 2,
+     "taken": true
+    },
+    {
+     "view": "all",
+     "threads": [
+      "live",
+      "a"
+     ],
+     "hasMore": true,
+     "loadFailed": false
+    },
+    {
+     "begin": true,
+     "cursor": "c1"
+    },
+    {
+     "fail": true
+    },
+    {
+     "view": "all",
+     "threads": [
+      "live",
+      "a"
+     ],
+     "hasMore": true,
+     "loadFailed": true
+    },
+    {
+     "begin": true,
+     "cursor": "c1"
+    },
+    {
+     "finish": [
+      {
+       "machineId": "m",
+       "threadId": "b",
+       "running": false,
+       "needsYou": false,
+       "unread": false,
+       "archived": false,
+       "updatedAtMs": 7,
+       "cardSeq": 1
+      }
+     ],
+     "nextCursor": null,
+     "remaining": 0,
+     "taken": true
+    },
+    {
+     "view": "all",
+     "threads": [
+      "live",
+      "a",
+      "b"
+     ],
+     "hasMore": false,
+     "loadFailed": false
+    },
+    {
+     "begin": false
+    }
+   ]
+  },
+  {
+   "name": "closing",
+   "steps": [
+    {
+     "upsert": [
+      {
+       "machineId": "m",
+       "threadId": "a",
+       "running": false,
+       "needsYou": false,
+       "unread": false,
+       "archived": false,
+       "updatedAtMs": 1,
+       "cardSeq": 1
+      }
+     ]
+    },
+    {
+     "begin": true,
+     "cursor": null
+    },
+    {
+     "close": true
+    },
+    {
+     "finish": [
+      {
+       "machineId": "m",
+       "threadId": "late",
+       "running": false,
+       "needsYou": false,
+       "unread": false,
+       "archived": false,
+       "updatedAtMs": 2,
+       "cardSeq": 1
+      }
+     ],
+     "nextCursor": "c",
+     "remaining": 5,
+     "taken": false
+    },
+    {
+     "upsert": [
+      {
+       "machineId": "m",
+       "threadId": "b",
+       "running": false,
+       "needsYou": false,
+       "unread": false,
+       "archived": false,
+       "updatedAtMs": 1,
+       "cardSeq": 1
+      }
+     ]
+    },
+    {
+     "view": "all",
+     "threads": [],
+     "hasMore": false,
+     "loadFailed": false
+    }
+   ]
+  }
+ ],
+ "jobs": [
+  {
+   "supported": false,
+   "frame": {
+    "type": "external_jobs",
+    "subId": "j",
+    "active": [
+     {
+      "jobId": "a",
+      "jobKey": "a",
+      "grouping": "session",
+      "title": "Job a",
+      "originClient": {
+       "key": "k",
+       "label": "Client",
+       "kind": "other",
+       "transport": "mcp"
+      },
+      "createdAt": "2026-12-24T10:00:00Z",
+      "updatedAt": "2026-12-24T09:00:00Z",
+      "active": true,
+      "totalThreads": 8,
+      "runningThreads": 1,
+      "needsYouThreads": 0,
+      "doneThreads": 5,
+      "failedThreads": 0,
+      "unreadThreads": 0,
+      "prCount": 1,
+      "artifactCount": 1
+     }
+    ],
+    "activeTotal": 1,
+    "pastTotal": 4,
+    "archivedTotal": 0,
+    "changedJobIds": [
+     "a"
+    ]
+   },
+   "changed": null,
+   "active": [],
+   "places": [
+    {
+     "jobId": "a",
+     "quiet": true,
+     "pinned": false,
+     "place": "ownRow"
+    }
+   ]
+  },
+  {
+   "supported": true,
+   "frame": {
+    "type": "external_jobs",
+    "subId": "j",
+    "active": [
+     {
+      "jobId": "old",
+      "jobKey": "old",
+      "grouping": "session",
+      "title": "Job old",
+      "originClient": {
+       "key": "k",
+       "label": "Client",
+       "kind": "other",
+       "transport": "mcp"
+      },
+      "createdAt": "2026-12-24T10:00:00Z",
+      "updatedAt": "2026-12-24T09:00:00Z",
+      "active": true,
+      "totalThreads": 8,
+      "runningThreads": 1,
+      "needsYouThreads": 0,
+      "doneThreads": 5,
+      "failedThreads": 0,
+      "unreadThreads": 0,
+      "prCount": 1,
+      "artifactCount": 1
+     },
+     {
+      "jobId": "new",
+      "jobKey": "new",
+      "grouping": "session",
+      "title": "Job new",
+      "originClient": {
+       "key": "k",
+       "label": "Client",
+       "kind": "other",
+       "transport": "mcp"
+      },
+      "createdAt": "2026-12-24T10:00:00Z",
+      "updatedAt": "2026-12-24T11:00:00Z",
+      "active": true,
+      "totalThreads": 8,
+      "runningThreads": 1,
+      "needsYouThreads": 0,
+      "doneThreads": 5,
+      "failedThreads": 0,
+      "unreadThreads": 0,
+      "prCount": 1,
+      "artifactCount": 1
+     },
+     {
+      "jobId": "asks",
+      "jobKey": "asks",
+      "grouping": "session",
+      "title": "Job asks",
+      "originClient": {
+       "key": "k",
+       "label": "Client",
+       "kind": "other",
+       "transport": "mcp"
+      },
+      "createdAt": "2026-12-24T10:00:00Z",
+      "updatedAt": "2026-12-24T08:00:00Z",
+      "active": true,
+      "totalThreads": 8,
+      "runningThreads": 0,
+      "needsYouThreads": 1,
+      "doneThreads": 5,
+      "failedThreads": 0,
+      "unreadThreads": 0,
+      "prCount": 1,
+      "artifactCount": 1
+     }
+    ],
+    "activeTotal": 3,
+    "pastTotal": 4,
+    "archivedTotal": 0,
+    "changedJobIds": [
+     "a"
+    ]
+   },
+   "changed": [
+    "a"
+   ],
+   "active": [
+    "asks",
+    "new",
+    "old"
+   ],
+   "statuses": [
+    "needsYou",
+    "running",
+    "running"
+   ],
+   "places": [
+    {
+     "jobId": null,
+     "quiet": true,
+     "pinned": false,
+     "place": "ownRow"
+    },
+    {
+     "jobId": "old",
+     "quiet": false,
+     "pinned": false,
+     "place": "activeJob"
+    },
+    {
+     "jobId": "old",
+     "quiet": true,
+     "pinned": true,
+     "place": "ownRow"
+    },
+    {
+     "jobId": "gone",
+     "quiet": true,
+     "pinned": false,
+     "place": "endedJob"
+    },
+    {
+     "jobId": "gone",
+     "quiet": false,
+     "pinned": false,
+     "place": "ownRow"
+    }
+   ]
+  },
+  {
+   "supported": true,
+   "frame": {
+    "type": "external_jobs",
+    "subId": "j",
+    "active": [
+     {
+      "jobId": "a",
+      "jobKey": "a",
+      "grouping": "session",
+      "title": "Job a",
+      "originClient": {
+       "key": "k",
+       "label": "Client",
+       "kind": "other",
+       "transport": "mcp"
+      },
+      "createdAt": "2026-12-24T10:00:00Z",
+      "updatedAt": "2026-12-24T09:00:00Z",
+      "active": true,
+      "totalThreads": 8,
+      "runningThreads": 1,
+      "needsYouThreads": 0,
+      "doneThreads": 5,
+      "failedThreads": 0,
+      "unreadThreads": 0,
+      "prCount": 1,
+      "artifactCount": 1
+     }
+    ],
+    "activeTotal": 201,
+    "pastTotal": 4,
+    "archivedTotal": 0,
+    "changedJobIds": [
+     "a"
+    ]
+   },
+   "changed": [
+    "a"
+   ],
+   "active": [
+    "a"
+   ],
+   "places": [
+    {
+     "jobId": "gone",
+     "quiet": true,
+     "pinned": false,
+     "place": "ownRow"
+    }
+   ]
+  }
+ ],
+ "jobSheets": [
+  {
+   "name": "sections and pages",
+   "steps": [
+    {
+     "beginRefresh": true,
+     "cursor": null
+    },
+    {
+     "finish": {
+      "job": {
+       "jobId": "a",
+       "jobKey": "a",
+       "grouping": "session",
+       "title": "Job a",
+       "originClient": {
+        "key": "k",
+        "label": "Client",
+        "kind": "other",
+        "transport": "mcp"
+       },
+       "createdAt": "2026-12-24T10:00:00Z",
+       "updatedAt": "2026-12-24T12:00:00Z",
+       "active": true,
+       "totalThreads": 8,
+       "runningThreads": 1,
+       "needsYouThreads": 1,
+       "doneThreads": 5,
+       "failedThreads": 0,
+       "unreadThreads": 0,
+       "prCount": 1,
+       "artifactCount": 1
+      },
+      "activeThreads": [
+       {
+        "id": "runs",
+        "title": "runs",
+        "needsYou": null,
+        "openAsks": 0
+       },
+       {
+        "id": "asks",
+        "title": "asks",
+        "needsYou": {
+         "kind": "question"
+        },
+        "openAsks": 1
+       }
+      ],
+      "completedThreads": [
+       {
+        "id": "d1",
+        "title": "d1",
+        "needsYou": null,
+        "openAsks": 0
+       },
+       {
+        "id": "d2",
+        "title": "d2",
+        "needsYou": null,
+        "openAsks": 0
+       }
+      ],
+      "completedNextCursor": "c1",
+      "pullRequests": [
+       {
+        "threadId": "runs",
+        "pullRequest": {
+         "number": 12,
+         "url": "https://example.test/pull/12",
+         "state": "open",
+         "title": "Fix",
+         "isDraft": false
+        }
+       }
+      ],
+      "artifacts": [
+       {
+        "artifactId": "art",
+        "title": "Report",
+        "kind": "html"
+       }
+      ]
+     },
+     "taken": true
+    },
+    {
+     "view": true,
+     "needsYou": [
+      "asks"
+     ],
+     "running": [
+      "runs"
+     ],
+     "completed": [
+      "d1",
+      "d2"
+     ],
+     "hasMore": true,
+     "pullRequests": [
+      12
+     ],
+     "artifacts": [
+      "Report"
+     ]
+    },
+    {
+     "beginMore": true,
+     "cursor": "c1"
+    },
+    {
+     "finish": {
+      "job": {
+       "jobId": "a",
+       "jobKey": "a",
+       "grouping": "session",
+       "title": "Job a",
+       "originClient": {
+        "key": "k",
+        "label": "Client",
+        "kind": "other",
+        "transport": "mcp"
+       },
+       "createdAt": "2026-12-24T10:00:00Z",
+       "updatedAt": "2026-12-24T12:00:00Z",
+       "active": true,
+       "totalThreads": 8,
+       "runningThreads": 1,
+       "needsYouThreads": 1,
+       "doneThreads": 5,
+       "failedThreads": 0,
+       "unreadThreads": 0,
+       "prCount": 1,
+       "artifactCount": 1
+      },
+      "activeThreads": [],
+      "completedThreads": [
+       {
+        "id": "d3",
+        "title": "d3",
+        "needsYou": null,
+        "openAsks": 0
+       }
+      ],
+      "pullRequests": [],
+      "artifacts": []
+     },
+     "taken": true
+    },
+    {
+     "view": true,
+     "needsYou": [
+      "asks"
+     ],
+     "running": [
+      "runs"
+     ],
+     "completed": [
+      "d1",
+      "d2",
+      "d3"
+     ],
+     "hasMore": false,
+     "pullRequests": [
+      12
+     ],
+     "artifacts": [
+      "Report"
+     ]
+    },
+    {
+     "beginMore": false
+    }
+   ]
+  },
+  {
+   "name": "a refresh joins the loaded pages or starts over",
+   "steps": [
+    {
+     "beginRefresh": true,
+     "cursor": null
+    },
+    {
+     "finish": {
+      "job": {
+       "jobId": "a",
+       "jobKey": "a",
+       "grouping": "session",
+       "title": "Job a",
+       "originClient": {
+        "key": "k",
+        "label": "Client",
+        "kind": "other",
+        "transport": "mcp"
+       },
+       "createdAt": "2026-12-24T10:00:00Z",
+       "updatedAt": "2026-12-24T12:00:00Z",
+       "active": true,
+       "totalThreads": 8,
+       "runningThreads": 1,
+       "needsYouThreads": 1,
+       "doneThreads": 5,
+       "failedThreads": 0,
+       "unreadThreads": 0,
+       "prCount": 1,
+       "artifactCount": 1
+      },
+      "activeThreads": [],
+      "completedThreads": [
+       {
+        "id": "d1",
+        "title": "d1",
+        "needsYou": null,
+        "openAsks": 0
+       },
+       {
+        "id": "d2",
+        "title": "d2",
+        "needsYou": null,
+        "openAsks": 0
+       }
+      ],
+      "completedNextCursor": "c1",
+      "pullRequests": [],
+      "artifacts": []
+     },
+     "taken": true
+    },
+    {
+     "beginMore": true,
+     "cursor": "c1"
+    },
+    {
+     "finish": {
+      "job": {
+       "jobId": "a",
+       "jobKey": "a",
+       "grouping": "session",
+       "title": "Job a",
+       "originClient": {
+        "key": "k",
+        "label": "Client",
+        "kind": "other",
+        "transport": "mcp"
+       },
+       "createdAt": "2026-12-24T10:00:00Z",
+       "updatedAt": "2026-12-24T12:00:00Z",
+       "active": true,
+       "totalThreads": 8,
+       "runningThreads": 1,
+       "needsYouThreads": 1,
+       "doneThreads": 5,
+       "failedThreads": 0,
+       "unreadThreads": 0,
+       "prCount": 1,
+       "artifactCount": 1
+      },
+      "activeThreads": [],
+      "completedThreads": [
+       {
+        "id": "d3",
+        "title": "d3",
+        "needsYou": null,
+        "openAsks": 0
+       }
+      ],
+      "completedNextCursor": "c2",
+      "pullRequests": [],
+      "artifacts": []
+     },
+     "taken": true
+    },
+    {
+     "beginRefresh": true,
+     "cursor": null
+    },
+    {
+     "finish": {
+      "job": {
+       "jobId": "a",
+       "jobKey": "a",
+       "grouping": "session",
+       "title": "Job a",
+       "originClient": {
+        "key": "k",
+        "label": "Client",
+        "kind": "other",
+        "transport": "mcp"
+       },
+       "createdAt": "2026-12-24T10:00:00Z",
+       "updatedAt": "2026-12-24T12:00:00Z",
+       "active": true,
+       "totalThreads": 8,
+       "runningThreads": 1,
+       "needsYouThreads": 1,
+       "doneThreads": 5,
+       "failedThreads": 0,
+       "unreadThreads": 0,
+       "prCount": 1,
+       "artifactCount": 1
+      },
+      "activeThreads": [],
+      "completedThreads": [
+       {
+        "id": "d0",
+        "title": "d0",
+        "needsYou": null,
+        "openAsks": 0
+       },
+       {
+        "id": "d2",
+        "title": "d2",
+        "needsYou": null,
+        "openAsks": 0
+       }
+      ],
+      "completedNextCursor": "x1",
+      "pullRequests": [],
+      "artifacts": []
+     },
+     "taken": true
+    },
+    {
+     "view": true,
+     "needsYou": [],
+     "running": [],
+     "completed": [
+      "d0",
+      "d2",
+      "d3"
+     ],
+     "hasMore": true,
+     "pullRequests": [],
+     "artifacts": []
+    },
+    {
+     "beginMore": true,
+     "cursor": "c2"
+    },
+    {
+     "fail": true
+    },
+    {
+     "beginRefresh": true,
+     "cursor": null
+    },
+    {
+     "finish": {
+      "job": {
+       "jobId": "a",
+       "jobKey": "a",
+       "grouping": "session",
+       "title": "Job a",
+       "originClient": {
+        "key": "k",
+        "label": "Client",
+        "kind": "other",
+        "transport": "mcp"
+       },
+       "createdAt": "2026-12-24T10:00:00Z",
+       "updatedAt": "2026-12-24T12:00:00Z",
+       "active": true,
+       "totalThreads": 8,
+       "runningThreads": 1,
+       "needsYouThreads": 1,
+       "doneThreads": 5,
+       "failedThreads": 0,
+       "unreadThreads": 0,
+       "prCount": 1,
+       "artifactCount": 1
+      },
+      "activeThreads": [],
+      "completedThreads": [
+       {
+        "id": "n1",
+        "title": "n1",
+        "needsYou": null,
+        "openAsks": 0
+       }
+      ],
+      "completedNextCursor": "y1",
+      "pullRequests": [],
+      "artifacts": []
+     },
+     "taken": true
+    },
+    {
+     "view": true,
+     "needsYou": [],
+     "running": [],
+     "completed": [
+      "n1"
+     ],
+     "hasMore": true,
+     "pullRequests": [],
+     "artifacts": []
+    },
+    {
+     "beginMore": true,
+     "cursor": "y1"
+    }
+   ]
+  }
+ ]
+}

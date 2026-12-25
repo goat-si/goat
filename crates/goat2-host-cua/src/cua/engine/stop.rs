@@ -122,6 +122,8 @@ impl CuaAppEngine {
                 self.mark_unconfirmed_stop_locked(&mut inner);
             }
         }
+        // The helper that moved a window for the stage puts it back before it goes.
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.stage_restore()).await;
         let _ = tokio::time::timeout(
             Duration::from_secs(2),
             crate::cua::helper::HelperServiceManager::global().shutdown_all(),

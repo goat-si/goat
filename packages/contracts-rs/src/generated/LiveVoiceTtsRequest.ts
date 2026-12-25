@@ -4,4 +4,12 @@ import type { LiveVoiceByokProvider } from "./LiveVoiceByokProvider.ts";
 /**
  * Request payload for `POST /api/speech/live/tts` (Modular BYOK speaking).
  */
-export type LiveVoiceTtsRequest = { text: string, provider?: LiveVoiceByokProvider, voice?: string, model?: string, };
+export type LiveVoiceTtsRequest = { text: string, provider?: LiveVoiceByokProvider, voice?: string, model?: string,
+/**
+ * The Live Voice session this is spoken in. Its barge-in stops the synthesis.
+ */
+sessionId?: string,
+/**
+ * The turn the text answers. Text of a turn that is over is not spoken.
+ */
+turnId?: number, };

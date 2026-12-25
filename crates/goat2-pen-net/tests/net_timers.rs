@@ -25,6 +25,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// What the fake relay does with one connection.
 enum Script {
+    /// Take the TCP connection and never answer on it.
+    Silent,
     /// Drops the TCP connection at once.
     Refuse,
     /// Upgrades, sends a challenge, reads the answer, then serves until `hold` fires (answering "ping" with "pong"
@@ -47,6 +49,7 @@ async fn fake_relay(script: Vec<Script>) -> (String, mpsc::UnboundedReceiver<&'s
     let (tx, rx) = mpsc::unbounded_channel();
     let mut script: VecDeque<Script> = script.into();
     tokio::spawn(async move {
+        let mut held = Vec::new();
         while let Some(step) = script.pop_front() {
             let Ok((tcp, _)) = listener.accept().await else {
                 return;
@@ -55,6 +58,10 @@ async fn fake_relay(script: Vec<Script>) -> (String, mpsc::UnboundedReceiver<&'s
                 Script::Refuse => {
                     drop(tcp);
                     let _ = tx.send("refused");
+                }
+                Script::Silent => {
+                    held.push(tcp);
+                    let _ = tx.send("silent");
                 }
                 Script::PingFirst => {
                     let tx = tx.clone();
@@ -262,6 +269,28 @@ async fn uplink_backoff_draws_from_the_upper_half_and_resets_after_an_uplink_tha
     let _ = h2.send(());
     assert!(!node.next_state().await);
     assert_eq!(next_delay(&mut logs).await, "500ms");
+}
+
+/// A relay that takes the socket and never sends its challenge ends each attempt at AUTH_TIMEOUT. That time
+/// counted as an uplink that lasted, so the backoff started over on every attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uplink_backoff_keeps_doubling_when_the_relay_never_answers() {
+    let (url, mut events) = fake_relay((0..6).map(|_| Script::Silent).collect()).await;
+    let clock = ManualClock::new();
+    let (_node, mut logs) = logged_uplink(&url, clock.clone(), 1000);
+    for ms in [500u64, 1000, 2000, 4000, 8000] {
+        assert_eq!(events.recv().await, Some("silent"));
+        tokio::time::timeout(Duration::from_secs(10), clock.wait_for_sleepers(1))
+            .await
+            .expect("the attempt waits on its deadline");
+        // Past AUTH_TIMEOUT, and so past BACKOFF_RESET_AFTER.
+        clock.advance(BACKOFF_RESET_AFTER + Duration::from_millis(1));
+        assert_eq!(
+            next_delay(&mut logs).await,
+            format!("{:?}", Duration::from_millis(ms))
+        );
+        fire(&clock, Duration::from_millis(ms)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

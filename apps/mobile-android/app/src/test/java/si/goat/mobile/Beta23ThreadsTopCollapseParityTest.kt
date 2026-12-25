@@ -58,14 +58,10 @@ import si.goat.mobile.features.threads.list.ManualUnreadThreads
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
-import si.goat.mobile.features.threads.list.ThreadListV2LaunchChildState
-import si.goat.mobile.features.threads.list.ThreadListV2LaunchGroupRow
-import si.goat.mobile.features.threads.list.ThreadListV2LaunchMoreRow
 import si.goat.mobile.features.threads.list.ThreadsBotsFoldHold
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsViewModel
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
-import si.goat.mobile.features.threads.list.deriveLaunchPagesIndex
 import si.goat.mobile.features.threads.list.threadGroupsIndex
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -297,9 +293,7 @@ class Beta23ThreadsTopCollapseParityTest {
 
     // ---- child threads ----
 
-    private fun foldEntry(vararg states: ThreadListV2LaunchChildState) = ThreadListV2Entry.LaunchGroupRow(
-        parentKey = "env_1:env_1::thr_1", depth = 0, label = "12 threads", states = states.toList(), expanded = false, disabled = false,
-    )
+    // ---- threads a thread started ----
 
     /** The columns of [bitmap] that hold a pixel of [color], in dp. */
     private fun columnsOf(bitmap: Bitmap, color: Color): List<Float> {
@@ -312,58 +306,18 @@ class Beta23ThreadsTopCollapseParityTest {
     }
 
     @Test
-    fun theChildFoldIsOnePlainLineWithItsDotsAtTheRightEdge() {
-        val finished = ThreadListV2LaunchChildState.FINISHED
-        ComposeTestScreen {
-            colors = GoatTheme.colors
-            Column { ThreadListV2LaunchGroupRow(entry = foldEntry(finished, finished, finished), onToggle = { _, _ -> }) }
-        }.use { screen ->
-            val bitmap = screen.capture()
-            val dots = columnsOf(bitmap, colors.statusOnline)
-            assertEquals("The last dot ends at the 20 dp gutter", 391f, dots.max(), 1.5f)
-            assertEquals("Three 6 dp dots 2 dp apart", 22f, dots.max() - dots.min(), 1.5f)
-            assertEquals("No pill border", emptyList<Float>(), columnsOf(bitmap, colors.border))
-            assertEquals("A thin line", 30f, screen.boundsOf("12 threads").height / DENSITY, 1f)
-        }
-    }
-
-    @Test
-    fun theChildFoldDrawsUpToEightDotsFromTheHostsCounts() {
-        fun states(thread: ThreadSummary) = buildThreadListV2Partition(
-            ThreadListV2Input(
-                threads = listOf(thread), metadataByThreadId = mapOf(thread.id to meta(thread)), nowEpochMs = NOW,
-                launchPages = deriveLaunchPagesIndex(listOf(thread), emptyMap()),
-            ),
-        ).entries.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single().states
-        val working = ThreadListV2LaunchChildState.WORKING
-        val finished = ThreadListV2LaunchChildState.FINISHED
-        assertEquals(List(7) { working } + finished, states(thread("a", "A", children = 627, childrenRunning = 7)))
-        assertEquals(List(3) { working } + List(2) { finished }, states(thread("b", "B", children = 5, childrenRunning = 3)))
-    }
-
-    @Test
-    fun aTapOnTheChildFoldListsTheChildrenInPlace() {
+    fun aCoordinatorHasOneLineAndATapShowsItsThreadsInASheet() {
         val parent = thread("thr_1", "Launcher")
         val child = thread("thr_2", "Work it started")
         screen(client(parent, child, metadata = listOf(meta(parent), meta(child, launchedBy = "thr_1")))).use { screen ->
             screen.awaitText("1 thread")
-            assertFalse("Folded first", "Work it started" in screen.texts())
+            assertFalse("Nothing opens in place", "Work it started" in screen.texts())
             screen.tap("1 thread")
-            assertTrue("Listed under the line", screen.boundsOf("Work it started").top >= screen.boundsOf("1 thread").bottom)
-            assertEquals("One 16 dp step deeper", 16f, (screen.boundsOf("Work it started").left - screen.boundsOf("Launcher").left) / DENSITY, 0.6f)
-            screen.tap("1 thread")
+            screen.awaitText("Work it started")
+            assertTrue("The list below keeps its line", screen.texts().count { it == "1 thread" } == 2)
+            screen.tap("Close")
             assertFalse("Work it started" in screen.texts())
         }
-    }
-
-    @Test
-    fun theMoreLineSpeaksTheAppsLanguage() {
-        fun texts() = ComposeTestScreen {
-            ThreadListV2LaunchMoreRow(entry = ThreadListV2Entry.LaunchMoreRow("k", 0, 40), onShowMore = {})
-        }.use { it.texts() }
-        assertTrue("${texts()}", "+25 more" in texts())
-        speakKorean()
-        assertTrue("${texts()}", "25개 더 보기" in texts())
     }
 
     // ---- bots fold ----

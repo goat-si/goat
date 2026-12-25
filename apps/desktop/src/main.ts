@@ -144,7 +144,7 @@ let previewManager!: ReturnType<Subsystems["createPreviewManager"]>;
 let screenRelay!: ReturnType<Subsystems["createScreenRelay"]>;
 let shellEnvironment!: InstanceType<Subsystems["DesktopShellEnvironment"]>;
 let externalLauncher!: ReturnType<Subsystems["createExternalLauncher"]>;
-let cuaSafetyBridge!: ReturnType<Subsystems["createCuaSafetyBridge"]>;
+let cuaSafetyBridge!: ReturnType<Subsystems["withAutoStage"]>;
 let passkeyBridgeServer!: InstanceType<Subsystems["PasskeyBridgeServer"]>;
 let desktopUpdaterBackend!: ReturnType<Subsystems["createDesktopUpdaterBackend"]>;
 let macSnapShotIpc!: ReturnType<Subsystems["installMacSnapShotIpc"]>;

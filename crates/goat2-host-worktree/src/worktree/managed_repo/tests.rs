@@ -1373,6 +1373,7 @@ async fn nested_checkout_dir_inherits_managed_restrictions_persists_bare_owner_a
     // `safe.bareRepository=explicit` (including genuine `release` default-branch repo facts).
     let pending_facts = scanned[0].clone();
     let pending = crate::worktree::cleanup_core::PendingCheck {
+        restorable: false,
         facts: &pending_facts,
         owner: None,
         reason: crate::worktree::cleanup_core::Reason::Unchanged,

@@ -9,7 +9,7 @@ export function desktopSettingsDeps(event: IpcMainInvokeEvent, input: {
   readonly trustedInvoke: (event: { readonly sender: Electron.WebContents; readonly senderFrame: Electron.WebFrameMain | null }) => boolean;
   readonly lazy: Subsystems;
   readonly DATA_DIR: string;
-  readonly cuaSafetyBridge: ReturnType<Subsystems["createCuaSafetyBridge"]>;
+  readonly cuaSafetyBridge: ReturnType<Subsystems["withAutoStage"]>;
   readonly log: (line: string) => void;
 }) {
   const { trustedInvoke, lazy, DATA_DIR, cuaSafetyBridge, log } = input;
@@ -49,7 +49,7 @@ export function registerDesktopSettingsIpc(input: {
   readonly trustedInvoke: (event: { readonly sender: Electron.WebContents; readonly senderFrame: Electron.WebFrameMain | null }) => boolean;
   readonly getLazy: () => Subsystems;
   readonly DATA_DIR: string;
-  readonly getCuaSafetyBridge: () => ReturnType<Subsystems["createCuaSafetyBridge"]>;
+  readonly getCuaSafetyBridge: () => ReturnType<Subsystems["withAutoStage"]>;
   readonly log: (line: string) => void;
 }): void {
   const { ipcMain, trustedInvoke, getLazy, DATA_DIR, getCuaSafetyBridge, log } = input;
@@ -83,6 +83,13 @@ export function registerDesktopSettingsIpc(input: {
   // Both answers are constant and touch no state, so any sender gets the same false (no trust check needed).
   ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, () => false);
   ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_SET_ENABLED, () => false);
+  const autoStageOff = { supported: false, enabled: false };
+  ipcMain.handle(IPC_CHANNELS.AUTO_STAGE_GET, (event) =>
+    trustedInvoke(event) ? getCuaSafetyBridge().autoStage.state() : autoStageOff,
+  );
+  ipcMain.handle(IPC_CHANNELS.AUTO_STAGE_SET, (event, enabled: unknown) =>
+    trustedInvoke(event) && typeof enabled === "boolean" ? getCuaSafetyBridge().autoStage.setEnabled(enabled) : autoStageOff,
+  );
   ipcMain.handle(IPC_CHANNELS.LOGIN_ITEM_GET_STATE, (event) =>
     getLazy().handleDesktopLoginItemGet(event, trustedInvoke, log),
   );
