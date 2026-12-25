@@ -195,6 +195,7 @@
   "settings.projects.removeTitle": "프로젝트 제거",
   "settings.projects.renameFailed": "프로젝트 이름을 바꾸지 못했어요",
   "settings.projects.reset": "초기화",
+  "settings.projects.retry": "다시 시도",
   "settings.projects.saveFolder": "폴더 저장",
   "settings.projects.scriptIcon.build": "빌드",
   "settings.projects.scriptIcon.configure": "설정",

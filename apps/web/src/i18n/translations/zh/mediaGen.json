@@ -163,6 +163,7 @@
   "mediaGen.studio.mode": "模式",
   "mediaGen.studio.model": "模型",
   "mediaGen.studio.modelValue": "模型：{model}",
+  "mediaGen.studio.modelsFailed": "无法加载模型列表。",
   "mediaGen.studio.more": "更多",
   "mediaGen.studio.needsKey": "需要 API 密钥",
   "mediaGen.studio.noHost": "连接主机后即可创作",

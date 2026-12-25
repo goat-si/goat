@@ -280,12 +280,13 @@ export function RoutinesSidebar({
                 <span
                   data-routines-sidebar-count={filterItem}
                   className={
-                    filterItem === "failed" && count > 0
+                    filterItem === "failed" && loadState.kind === "ready" && count > 0
                       ? "rt-sb-count rt-sb-count--danger"
                       : "rt-sb-count"
                   }
                 >
-                  {count}
+                  {/* Only an answered list has counts. */}
+                  {loadState.kind === "ready" ? count : null}
                 </span>
               </button>
             );

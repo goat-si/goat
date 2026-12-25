@@ -103,3 +103,32 @@ it("renews file links every minute only while the window is visible, and once wh
   expect(libraryReads).toBe(afterLoad + 2);
   await act(async () => root.unmount());
 });
+
+it("a failed model list says so, and Retry loads it", async () => {
+  window.goat2Host = { wsUrl: "ws://127.0.0.1:41234/ws", token: "tok" };
+  let failing = true;
+  let reads = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = String(input);
+    if (!url.endsWith("/api/media-gen/capabilities")) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+    reads += 1;
+    return failing ? new Response("{}", { status: 500 }) : new Response(JSON.stringify({ models: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const { MediaStudioMode } = await import("./MediaStudioMode.tsx");
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, layout: { railWidth: 44, titlebarInsetLeft: 0 }, openSettings: () => undefined }));
+  });
+  const failed = () => container.querySelector("[data-media-models-failed]");
+  await vi.waitFor(async () => { await settle(); expect(failed()).not.toBeNull(); });
+  expect(failed()!.textContent).toContain("The model list did not load.");
+  failing = false;
+  const before = reads;
+  await act(async () => failed()!.querySelector("button")!.click());
+  await vi.waitFor(async () => { await settle(); expect(container.querySelector("[data-media-no-models]")).not.toBeNull(); });
+  expect(reads).toBe(before + 1);
+  expect(failed()).toBeNull();
+  await act(async () => root.unmount());
+});

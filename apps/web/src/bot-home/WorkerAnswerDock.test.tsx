@@ -51,7 +51,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-/** The client wakes its listeners on a timer, and a picked option is sent 200 ms later. */
+/** The client wakes its listeners on a timer. */
 const settle = (ms = 40) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
 function open(client: HostClient, key: string, onOpen = vi.fn()) {
@@ -104,7 +104,10 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     expect(answerArea(host)?.querySelector("[data-worker-answer-open]")).toBeNull();
     const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
     act(() => button(drawer(host)!, "Staging")!.click());
-    await settle(280);
+    await settle(1_000);
+    expect(command, "a choice alone sends nothing").not.toHaveBeenCalled();
+    act(() => button(answerArea(host)!, "Submit answer")!.click());
+    await settle();
     expect(command.mock.calls.map(([body]) => body)).toEqual([expect.objectContaining({ type: "resolve_request", threadId: "t-q", requestId: "req-1", outcome: "answered", answers: { env: "Staging" } })]);
 
     // The host's own state ends it: no close and reopen. The log line can come before the card: the old question must not
@@ -145,7 +148,8 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     await settle();
     const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
     act(() => button(drawer(host)!, "Plan B")!.click());
-    await settle(280);
+    act(() => button(answerArea(host)!, "Submit answer")!.click());
+    await settle();
     expect(command.mock.calls.map(([body]) => body)).toEqual([expect.objectContaining({ type: "resolve_request", threadId: "t-d", requestId: "req-d", outcome: "decided", optionId: "b" })]);
   });
 
@@ -208,14 +212,28 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     act(() => { askQuestion(feed(transport, "t-main"), "t-main"); askQuestion(feed(transport, "t-k2"), "t-k2"); });
     await settle();
     const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
-    const press = (el: Element) => act(() => { el.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true })); });
+    const press = (el: Element, key = "1") => act(() => { el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
     press(button(drawer(mounted.host)!, "Staging")!);
     await settle(280);
     expect(command).not.toHaveBeenCalled();
-    // The chat's own key still answers the chat.
+    // The chat's own keys still answer the chat.
     press(document.body);
     await settle(280);
+    expect(command).not.toHaveBeenCalled();
+    press(document.body, "Enter");
+    await settle();
     expect(command.mock.calls.map(([body]) => (body as { threadId: string }).threadId)).toEqual(["t-main"]);
+    // Both show a request with the same id. Enter on the option chosen in the panel answers the panel's task alone.
+    command.mockClear();
+    const own = button(answerArea(mounted.host)!, "Production")!;
+    act(() => own.click());
+    press(document.body, "Enter");
+    await settle();
+    expect(command.mock.calls.filter(([body]) => (body as { threadId: string }).threadId === "t-k2")).toEqual([]);
+    command.mockClear();
+    press(own, "Enter");
+    await settle();
+    expect(command.mock.calls.map(([body]) => body)).toEqual([expect.objectContaining({ threadId: "t-k2", answers: { env: "Production" } })]);
   });
 
   it("offers Resend and Drop for a run that could not start", async () => {
@@ -226,7 +244,8 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     await settle();
     const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
     act(() => button(drawer(host)!, "Resend")!.click());
-    await settle(280);
+    act(() => button(answerArea(host)!, "Submit answer")!.click());
+    await settle();
     expect(command.mock.calls.map(([body]) => body)).toEqual([expect.objectContaining({ type: "resolve_request", requestId: "req-f", outcome: "resend" })]);
   });
 

@@ -195,6 +195,7 @@
   "settings.projects.removeTitle": "Удалить проект",
   "settings.projects.renameFailed": "Не удалось переименовать проект",
   "settings.projects.reset": "Сбросить",
+  "settings.projects.retry": "Повторить",
   "settings.projects.saveFolder": "Сохранить папку",
   "settings.projects.scriptIcon.build": "Сборка",
   "settings.projects.scriptIcon.configure": "Настройка",

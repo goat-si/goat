@@ -17,6 +17,8 @@
   "app.demoCommit": "Demo · {commit}",
   "app.demoTooltip": "No hay ningún host de GOAT conectado: este prototipo ejecuta un host de demostración en la página.",
   "app.deviceRefused": "GOAT no aceptó este dispositivo.",
+  "app.deviceRefusedDesktopHint": "Puede que GOAT se haya reiniciado o sustituido en este equipo. Inténtalo de nuevo. Si continúa, cierra GOAT y vuelve a abrirlo.",
+  "app.deviceRefusedHint": "Puede que su acceso haya caducado o se haya quitado. Abre GOAT en el equipo al que te conectas y vuelve a añadir este dispositivo.",
   "app.disconnectedBots": "Sin conexión con el host de GOAT. Los mensajes que envíes esperarán aquí hasta que se conecte.",
   "app.errorBoundary.copied": "Detalles copiados",
   "app.errorBoundary.copyDetails": "Copiar detalles del error",
