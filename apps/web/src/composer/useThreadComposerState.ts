@@ -1,4 +1,5 @@
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { quoteArriving, quoteLeaving } from "../quote/quotedMessage.ts";
 import type { ComposerDraftChips } from "./composerDraftChips.ts";
 // Unified thread composer state hook combining persistent drafts, large-paste chips,
 // ArrowUp/ArrowDown sent prompt history, and Prompt Stash for GOAT 2's ThreadColumn.
@@ -108,6 +109,8 @@ export function useThreadComposerState(input: {
   readonly threadId: string | null;
   /** Optional explicit persistence key (e.g. `bot:${botId}`) for drafts and prompt history. */
   readonly draftKey?: string | null;
+  /** The threadKey of the chat, when draftKey is not it. */
+  readonly chatKey?: string | null;
   /** Optional timeline user prompts (oldest -> newest) merged with recorded sent history. */
   readonly timelinePrompts?: ReadonlyArray<string>;
   readonly editorRef: { readonly current: ComposerEditorHandle | null };
@@ -152,6 +155,7 @@ export function useThreadComposerState(input: {
   const draftKey = composerDraftKeyForThread(explicitDraftKey ?? threadId);
   const owner = useOptionalHostClient();
   const historyScopeKey = explicitDraftKey ?? threadId;
+  const chatKey = input.chatKey ?? historyScopeKey;
   const persisted = useComposerDraft(draftKey);
   const { text: draft, largePastes, contextRecords } = persisted;
 
@@ -479,6 +483,8 @@ export function useThreadComposerState(input: {
       context: { terminalFocus: false, editableFocus: true, composerFocus: true },
     }) ?? "";
 
+  const stashedQuote = () => (persisted.quotedMessage ? quoteLeaving(chatKey, persisted.quotedMessage) : null);
+
   const stashCurrentDraft = (): boolean => {
     if (suspended) return false;
     const text = draftRef.current;
@@ -490,7 +496,7 @@ export function useThreadComposerState(input: {
       }
       return false;
     }
-    const result = stashPromptAction({ prompt: text, largePastes: pastes, botTarget, quotedMessage: persisted.quotedMessage });
+    const result = stashPromptAction({ prompt: text, largePastes: pastes, botTarget, quotedMessage: stashedQuote() });
     if (!result.written) return false;
     for (const paste of pastes) {
       releasePasteUpload(paste.id);
@@ -508,7 +514,7 @@ export function useThreadComposerState(input: {
     // Atomically swap in storage before modifying the composer so QuotaExceededError never loses the active draft.
     const result = swapStashAction(
       entry.id,
-      hasCurrentDraft ? { prompt: currentText, largePastes: currentPastes, botTarget, quotedMessage: persisted.quotedMessage } : null,
+      hasCurrentDraft ? { prompt: currentText, largePastes: currentPastes, botTarget, quotedMessage: stashedQuote() } : null,
     );
     if (!result.written || !result.entry) return;
     for (const paste of currentPastes) {
@@ -517,7 +523,7 @@ export function useThreadComposerState(input: {
     setHistoryCursor(null);
     setDraftWithPastes(result.entry.prompt, result.entry.largePastes, botTargets ? result.entry.botTarget ?? null : null);
     // An empty composer keeps the quote it has, so a stashed text can answer it.
-    if (hasCurrentDraft || result.entry.quotedMessage) setQuotedMessage(result.entry.quotedMessage ?? null);
+    if (hasCurrentDraft || result.entry.quotedMessage) setQuotedMessage(result.entry.quotedMessage ? quoteArriving(chatKey, result.entry.quotedMessage) : null);
     for (const restoredPaste of result.entry.largePastes) {
       onPasteUploadRef.current?.(restoredPaste);
     }

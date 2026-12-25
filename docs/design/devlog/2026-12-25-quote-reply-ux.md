@@ -49,7 +49,10 @@ Revision 3, after audit rounds 1 and 2. "F1" to "F22" are round 1 findings, "R2"
      total, and quotes past that use the excerpt (F11).
    - The lookup starts at the ancestor when `sourceThreadId` names one, and otherwise at the thread itself. It stops after 20,000
      lines in total, then uses the excerpt (F11, R2: 4,000 was too few for threads with many tool calls).
-   - `selectedText` is always included whole, marked as the part the person chose, before the original (F6).
+   - `selectedText` is included whole, marked as the part the person chose, before the original (F6). It counts towards the
+     48,000 characters of the turn. One that no longer fits is replaced by its excerpt.
+   - Old ACP logs use one item id in several runs. The original is used only when the stored words tell which message was
+     quoted. Otherwise the model gets the excerpt. A notification must also hold the quoted words.
    - Attributes are escaped. An opening or closing tag of the block inside the content is neutralised whatever its case or
      spacing. The block says that it is quoted reference material and which form of the text it holds (F12).
    - The logged text never changes.

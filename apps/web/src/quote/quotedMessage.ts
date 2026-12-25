@@ -2,7 +2,8 @@
 // @goat2/client/quoted-reply, which every client shares.
 import type { QuotedMessageView } from "@goat2/contracts";
 import type { QuotedMessage } from "@goat2/contracts-rs";
-import { QUOTE_SELECTION_MAX, quoteExcerpt, splitLegacyQuote, withoutControls } from "@goat2/client/quoted-reply";
+import { isSlashCommand, QUOTE_SELECTION_MAX, quoteExcerpt, splitLegacyQuote, withoutControls } from "@goat2/client/quoted-reply";
+import { threadKeyParts } from "../host/threadIdentity.ts";
 
 const LABEL_MAX = 200;
 
@@ -44,7 +45,8 @@ export function shownQuote(
   quote: QuotedMessage | undefined,
   hasAttachments: boolean,
 ): { readonly text: string; readonly quotedMessage?: QuotedMessageView } {
-  if (quote) return { text, quotedMessage: quote };
+  // The model gets no quote with a command, also when a queued message was changed into one.
+  if (quote) return isSlashCommand(text) ? { text } : { text, quotedMessage: quote };
   const legacy = splitLegacyQuote(text, hasAttachments);
   if (!legacy) return { text };
   return { text: legacy.body, quotedMessage: { excerpt: legacy.excerpt, selectedText: legacy.quoted, legacy: true } };
@@ -55,6 +57,29 @@ export function quoteFor(receiver: string, quote: QuotedMessage, from: string | 
   const { sourceThreadId, ...rest } = quote;
   const source = sourceThreadId ?? from;
   return source === undefined || source === receiver ? rest : { ...rest, sourceThreadId: source };
+}
+
+const placeOf = (key: string) => threadKeyParts(key) ?? { threadId: key, nodeId: undefined };
+
+/** The quote with the thread of its message, for the stash, which every chat shares. key is the chat's threadKey. */
+export function quoteLeaving(key: string | null, quote: QuotedMessage): QuotedMessage {
+  if (key === null || quote.messageId === undefined) return quote;
+  const at = placeOf(key);
+  const machine = quote.sourceMachineId ?? at.nodeId;
+  return { ...quote, sourceThreadId: quote.sourceThreadId ?? at.threadId, ...(machine === undefined ? {} : { sourceMachineId: machine }) };
+}
+
+/** A quote out of the stash as the chat with this threadKey sends it. */
+export function quoteArriving(key: string | null, quote: QuotedMessage): QuotedMessage {
+  if (key === null) return quote;
+  const at = placeOf(key);
+  const { messageId, sourceThreadId, sourceMachineId, ...words } = quote;
+  if (sourceMachineId === at.nodeId) {
+    const { sourceMachineId: _here, ...rest } = quote;
+    return quoteFor(at.threadId, rest, undefined);
+  }
+  // Another machine cannot name a message of this one, which has no machine id here.
+  return sourceMachineId === undefined && sourceThreadId !== undefined ? words : quote;
 }
 
 const PROMPT_BLOCK = "\n\n<quoted_message ";

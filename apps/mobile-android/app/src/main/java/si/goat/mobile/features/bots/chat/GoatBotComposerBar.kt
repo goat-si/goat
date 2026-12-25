@@ -342,7 +342,7 @@ private fun GoatBotComposerBarContent(
         val dictationActive = voiceTranscriber != null &&
             isGoatBotDictationActive(slice.environmentId, slice.activeThreadId)
         val onPasteImages = ingestPastedUris.takeIf { slice.canAttach && !dictationActive }
-        val hasExtras = slice.attachments.isNotEmpty() || triggers.targetBot != null
+        val hasExtras = slice.hasExtras || triggers.targetBot != null
         BotTypedApprovalHint(typedApproval.word(slice.composerText, hasExtras))
         slice.followUpMode?.takeIf { triggers.targetBot == null }?.let { GoatBotFollowUpModeRow(it, viewModel::selectFollowUpMode) }
         if (slice.editsQueued) GoatBotQueuedEditRow(viewModel::cancelQueuedEdit)

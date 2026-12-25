@@ -11,6 +11,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.QuotedMessage
+import si.goat.mobile.core.rpc.InheritedHistoryParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LoggedQuotes
 import si.goat.mobile.core.rpc.QuotedReplies
@@ -141,5 +142,14 @@ class QuotedReplyLogTest {
         val row = rows(accepted("inp-1", ownersCase.getString("text"))).single()
         val made = quoteOfMessage(row, userMessageActionTarget("k", row, null).rawMarkdown, "나", "Assistant")!!
         assertEquals(QuotedMessage(row.body, "inp-1", authorLabel = "나", authorKind = QuotedMessage.PERSON), made)
+    }
+
+    @Test
+    fun aNoticeOfTheThreadBeforeAForkHasNoName() {
+        val at = """"at":"2026-12-22T10:00:00Z""""
+        val answer = """{"seq":3,$at,"type":"item.completed","runId":"r1","item":{"id":"i1","type":"assistant_message","messageId":"m1","text":"Fixed.","status":"completed"}}"""
+        val notice = """{"seq":50,$at,"type":"user.notified","text":"Build is green"}"""
+        val history = InheritedHistoryParser.parse(JSONObject("""{"segments":[{"threadId":"parent","lines":[$answer,$notice]}]}"""))
+        assertEquals(mapOf("Fixed." to "m1", "Build is green" to null), history.items.associate { it.body to it.hostMessageId })
     }
 }

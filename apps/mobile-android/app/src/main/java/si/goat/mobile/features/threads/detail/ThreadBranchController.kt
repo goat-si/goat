@@ -260,7 +260,7 @@ internal class ThreadBranchController(
         )
         // The computer keeps a quote that has a field of its own. One that was written above the words goes back there.
         val words = QuotedReplies.written(current.quote?.takeIf { it.isWrittenInText }, typed)
-        val request = ThreadBranchRequests.key(threadKey, current.runId, words, current.restore)
+        val request = ThreadBranchRequests.key(threadKey, current.runId, words, current.restore, current.inputId)
         val inputId = current.inputId?.takeIf { readsEditedInput() }
         dispatcher.editAndResend(current.runId, words, current.restore, ThreadBranchRequests.idFor(request), inputId) { outcome ->
             // Without an answer the same edit goes out under the same id, and the computer does not run it again.

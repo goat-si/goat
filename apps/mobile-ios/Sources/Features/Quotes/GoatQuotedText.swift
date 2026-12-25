@@ -10,7 +10,10 @@ struct GoatQuotedText: Equatable, Sendable {
 
     static func read(_ text: String, quote: GoatQuotedMessage?, hasAttachments: Bool) -> GoatQuotedText {
         // Only a message that starts with the mark can hold a quote, so every other one skips the core.
-        guard quote == nil, text.utf8.first == UInt8(ascii: ">") else { return GoatQuotedText(quote: quote, body: text) }
+        guard quote == nil, text.utf8.first == UInt8(ascii: ">") else {
+            // The model gets no quote with a command, also when a queued message was changed into one.
+            return GoatQuotedText(quote: quote.flatMap { GoatQuoteCore.isCommand(text) ? nil : $0 }, body: text)
+        }
         return LegacyQuoteCache.shared.split(text, hasAttachments: hasAttachments)
     }
 

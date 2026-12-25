@@ -519,9 +519,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       }
       return;
     }
-    const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
+    const ownText = appendSnapShotContextToMessage(text, uploads.items), outgoingText = snapshot.quotedMessage ? fallbackText(snapshot.quotedMessage, ownText) : ownText; // A start has no field for a quote.
     if (refusesInline(outgoingText)) return;
-    if (isNewMainThread && await sendToCloud(client, { text: outgoingText, attachments: sentAttachments.length, references: snapshot.contextRecords.length }, { sent: () => { setError(null); if (text) composer.recordSent(text); composer.clearAfterSend(snapshot.text, snapshot.largePastes); }, held: (message) => { if (mounted.current) setError(message); } })) return;
+    if (isNewMainThread && await sendToCloud(client, { text: outgoingText, attachments: sentAttachments.length, references: snapshot.contextRecords.length }, { sent: () => { setError(null); if (text) composer.recordSent(text); composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage); }, held: (message) => { if (mounted.current) setError(message); } })) return;
     // Fast stated for a model with a Fast switch, as the chip shows it (v1 withImplicitFastModeDefault).
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
     const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
@@ -559,7 +559,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       if (newTarget.generation !== readNewThreadDraft().generation) return;
       const createdKey = threadKey(r.value.threadId, newTarget.machine ?? undefined);
       if (text) composer.recordSent(text, createdKey);
-      composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+      composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage);
       moveNewThreadSecrets(createdKey);
       if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
       if (mounted.current) setNewSelection(null);

@@ -538,6 +538,7 @@ export declare const V1ComposerStashMenu: ComponentType<{
 export declare function useV1ThreadComposerState(input: {
   readonly threadId: string | null;
   readonly draftKey?: string | null;
+  readonly chatKey?: string | null;
   readonly timelinePrompts?: ReadonlyArray<string>;
   readonly editorRef: { readonly current: V1ComposerEditorHandle | null };
   readonly suspended?: boolean;

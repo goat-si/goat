@@ -59,7 +59,7 @@ internal class GoatBotWaitingMessages(
     fun edit(entryId: String) {
         val target = message(entryId)?.takeIf { it.canReturnToComposer } ?: return
         val now = state()
-        if (now.composerText.isNotBlank() || now.attachments.isNotEmpty()) {
+        if (now.composerText.isNotBlank() || now.attachments.isNotEmpty() || now.composerQuote != null) {
             update { it.copy(draftOccupiedAlertVisible = true) }
             return
         }

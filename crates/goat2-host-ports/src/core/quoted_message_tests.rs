@@ -138,10 +138,10 @@ fn a_notification_is_found_by_its_line() {
             "type": "user.notified", "runId": "r1", "kind": "result", "text": "whole result",
         }),
     );
-    let quote = |seq: u64| json!({ "excerpt": "stored", "messageId": format!("notify:{seq}") });
+    let quote = |seq: u64| json!({ "excerpt": "whole…", "messageId": format!("notify:{seq}") });
     assert!(block(&store, &t, quote(seq)).contains("whole result"));
     for other in [seq - 1, seq + 1, u64::MAX] {
-        assert!(block(&store, &t, quote(other)).contains("stored"));
+        assert!(!block(&store, &t, quote(other)).contains("whole result"));
     }
 }
 
@@ -278,6 +278,45 @@ Nowon · Arts Center",
         assert!(block.contains(r#"text="excerpt""#), "{block}");
         assert!(!block.contains("tests pass"), "{block}");
     }
+}
+
+#[test]
+fn signs_and_numbers_do_not_pass_for_each_other() {
+    let (_dir, store) = store();
+    let t = create(&store, "t", None);
+    for (run, sign, number) in [("r1", "👍", "1.5"), ("r2", "👎", "15")] {
+        add(&store, &t, answer_of(run, "sign", sign));
+        add(&store, &t, answer_of(run, "number", number));
+    }
+    for (id, excerpt) in [("sign", "👍"), ("number", "1.5")] {
+        let block = block(&store, &t, json!({ "excerpt": excerpt, "messageId": id }));
+        assert!(
+            block.contains(&format!("<original>\n{excerpt}\n</original>")),
+            "{block}"
+        );
+    }
+}
+
+#[test]
+fn a_notification_counts_only_with_the_quoted_words() {
+    let (_dir, store) = store();
+    let t = create(&store, "t", None);
+    let seq = add(
+        &store,
+        &t,
+        json!({ "type": "user.notified", "runId": "r1", "kind": "result", "text": "The **No**won show is ready.\n\n| a | b |\n|---|---|\n| 1 | 2 |" }),
+    );
+    let quoted = |excerpt: &str| {
+        block(
+            &store,
+            &t,
+            json!({ "excerpt": excerpt, "messageId": format!("notify:{seq}") }),
+        )
+    };
+    assert!(quoted("The Nowon show is ready.\na · b").contains("| 1 | 2 |"));
+    let other = quoted("A result of another chat.");
+    assert!(other.contains(r#"text="excerpt""#), "{other}");
+    assert!(!other.contains("Nowon"), "{other}");
 }
 
 /// Every text a later model reads as history carries the excerpt of a quote, or "fix this" is all that is

@@ -401,6 +401,7 @@ class ThreadViewModel(
     }
 
     fun showFeedback(message: String) = chrome.update { it.copy(feedbackMessage = message) }
+    internal fun showApprovalNeedsTap() = showFeedback(resolveComposerText(ComposerAttachText.Res(R.string.b24m_approval_needs_tap)))
     fun setHasBoard(available: Boolean) = chrome.update { if (it.hasBoard == available) it else it.copy(hasBoard = available) }
     fun applySuggestion(suggestion: ComposerSuggestion) { chrome.update { it.copy(feedbackMessage = null) }; replaceActiveTrigger(suggestion.insertText) }
     fun openModelPicker() { if (uiState.value.hasSnapshot && uiState.value.availableModels.isNotEmpty()) chrome.update { it.copy(showModelPickerSheet = true) } }
@@ -597,7 +598,7 @@ class ThreadViewModel(
             finally { store.finishSend(threadId, reservation, clearDraftIfUnchanged = answer == TypedApprovalAnswer.Sent) }
             when (val it = answer) {
                 TypedApprovalAnswer.Sent -> Unit
-                TypedApprovalAnswer.NeedsTap -> if (!otherwise()) showFeedback(resolveComposerText(ComposerAttachText.Res(R.string.b24m_approval_needs_tap)))
+                TypedApprovalAnswer.NeedsTap -> if (!otherwise()) showApprovalNeedsTap()
                 TypedApprovalAnswer.CardChanged -> showFeedback(resolveComposerText(ComposerAttachText.Res(R.string.b24m_approval_changed)))
                 is TypedApprovalAnswer.Refused -> showFeedback(it.message.ifBlank { say(ThreadNotice.GENERIC) })
             }
@@ -725,9 +726,9 @@ class ThreadViewModel(
         runReservedAction(actionId = outboxId) {
             var removed = false
             var before: ThreadDraftEntry? = null
-            var tooMany = false
-            val merged = store.mutate(threadId) { current -> before = current; mergePendingEditDraft(current, item.copy(text = ComposerContextDisplay.forDraft(item.text)), MAX_COMPOSER_ATTACHMENTS) ?: run { tooMany = true; current } }
-            if (tooMany) { showFeedback(say(ThreadNotice.EDIT_FILES)); return@runReservedAction null }
+            var refused: ThreadNotice? = null
+            val merged = store.mutate(threadId) { current -> before = current; mergePendingEditDraft(current, item.copy(text = ComposerContextDisplay.forDraft(item.text)), MAX_COMPOSER_ATTACHMENTS) ?: run { refused = if (current.holdsAnotherQuote(item)) ThreadNotice.EDIT_QUOTE else ThreadNotice.EDIT_FILES; current } }
+            refused?.let { showFeedback(say(it)); return@runReservedAction null }
             try { handleActionResult(withContext(NonCancellable) { coreClient.cancelOutboxItem(threadId, outboxId).also { removed = it == CoreActionResult.Accepted } }) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Throwable) { showFeedback(say(ThreadNotice.EDIT_FAILED)) }

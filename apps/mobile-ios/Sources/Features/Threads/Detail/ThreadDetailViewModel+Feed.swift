@@ -641,11 +641,15 @@ extension ThreadDetailViewModel {
             persistDraft()
         }
         if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Nothing new was written, so the message comes back as it was, with its own quote.
             draftText = rawDraft
+            composerQuote = quote
         } else {
-            draftText = "\(rawDraft)\n\(draftText)"
+            // The newer words keep the quote chosen for them. Another one stays above the words it was sent with.
+            let isOther = composerQuote != nil && composerQuote != quote
+            draftText = "\(isOther ? quote?.fallbackText(rawDraft) ?? rawDraft : rawDraft)\n\(draftText)"
+            if composerQuote == nil { composerQuote = quote }
         }
-        if composerQuote == nil { composerQuote = quote }
         if stagedAttachments.isEmpty {
             stagedAttachments = attachments
         } else {

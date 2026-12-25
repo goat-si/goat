@@ -145,7 +145,7 @@ final class GoatBotChatApprovalController {
     }
 
     private func isAnswer(_ viewModel: GoatBotFullViewModel) -> Bool {
-        viewModel.botWorkClient != nil && viewModel.attachments.isEmpty && viewModel.addressedBotTarget == nil
+        viewModel.botWorkClient != nil && viewModel.attachments.isEmpty && viewModel.composerQuote == nil && viewModel.addressedBotTarget == nil
             && Self.soleCard(viewModel) != nil && GoatBotTypedApproval.isAnswer(viewModel.composerText)
     }
 
@@ -166,7 +166,8 @@ final class GoatBotChatApprovalController {
             }
         }
         // What was typed must still be the answer to the card still shown.
-        guard let target, viewModel.generation == opened, viewModel.composerText == text, Self.soleCard(viewModel) == card else {
+        guard let target, viewModel.generation == opened, viewModel.composerText == text, viewModel.composerQuote == nil,
+              Self.soleCard(viewModel) == card else {
             return .refused
         }
         viewModel.approvalsInFlight.insert(card.requestID)

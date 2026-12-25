@@ -141,11 +141,24 @@ class QuotedReplyDraftTest {
         val waiting = OutboxMessageItem("outbox-1", "t", "Why?", status = OutboxStatus.FAILED, quote = quote)
         val merged = mergePendingEditDraft(ThreadDraftEntry(), waiting, 8)!!
         assertEquals("Why?" to quote, merged.draftText to merged.quote)
-        val plain = mergePendingEditDraft(ThreadDraftEntry(draftText = "Also", quote = quote), waiting.copy(quote = null), 8)!!
-        assertEquals("A message without a quote takes none away", quote, plain.quote)
+        val chosen = ThreadDraftEntry(draftText = "Also", quote = quote)
+        assertEquals("The same quote stays", quote, mergePendingEditDraft(chosen, waiting, 8)!!.quote)
+        assertNull("Its words would get the quote of the draft", mergePendingEditDraft(chosen, waiting.copy(quote = null), 8))
+        assertNull("One of two quotes would be lost", mergePendingEditDraft(chosen, waiting.copy(quote = quote.copy(messageId = "other")), 8))
     }
 
     // ---- Bot chat ----
+
+    @Test
+    fun aQuoteAloneIsADraftThatEditDoesNotReplace() = runTest(dispatcher) {
+        val failed = GoatBotEntry.User("m-1", "First", 1L, GoatBotDelivery.FAILED)
+        val model = opened(chatWith(failed))
+        model.setQuote(quote)
+        assertTrue(buildGoatBotComposerRenderSlice(model.uiState.value, "GOAT").hasExtras)
+        model.editFailedMessage("m-1"); advanceUntilIdle()
+        assertEquals("" to quote, model.uiState.value.composerText to model.uiState.value.composerQuote)
+        assertTrue(model.uiState.value.draftOccupiedAlertVisible)
+    }
 
     private val chat = GoatBotFullFixtures.snapshot(0L).copy(activeThreadId = "thr_a", environmentId = "env-hub")
 

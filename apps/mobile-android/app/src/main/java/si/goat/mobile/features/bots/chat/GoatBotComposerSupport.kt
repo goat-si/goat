@@ -191,6 +191,8 @@ internal data class GoatBotComposerRenderSlice(
     /** What the text quotes. While a held message is edited, it is the quote of that one. */
     val quote: QuotedMessage? = null,
 ) {
+    /** The draft is more than its words, so a "yes" in it never answers an open request. */
+    val hasExtras: Boolean get() = attachments.isNotEmpty() || quote != null
     val canAttach: Boolean get() = canType && attachmentsSupported && !editsQueued
 }
 

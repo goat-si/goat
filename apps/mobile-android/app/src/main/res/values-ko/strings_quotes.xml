@@ -8,4 +8,5 @@
     <string name="quote_original_away">원본 메시지는 여기에 표시되지 않습니다.</string>
     <string name="quote_author_you">나</string>
     <string name="quote_author_assistant">어시스턴트</string>
+    <string name="quote_edit_blocked">이 메시지를 수정하려면 먼저 입력창의 인용을 취소하세요.</string>
 </resources>

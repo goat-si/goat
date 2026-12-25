@@ -19,7 +19,10 @@ export function quotedRow(entries: readonly TimelineEntry[], messageId: string, 
   return { messageId: entry.message.hostMessageId ?? messageId, ...(source && source !== threadId ? { sourceThreadId: source } : {}) };
 }
 
-/** The row of the message a quote names. Old logs use one id in several runs, so the copy with the quoted words wins. */
+const letters = (text: string): string => text.replace(/[^\p{L}\p{N}]/gu, "");
+
+/** The row of the message a quote names; -1 when there is none, or when several runs of an old log use its id and the quoted
+ * words do not tell which is meant. */
 export function quotedRowIndex(rows: readonly MessagesTimelineRow[], quote: QuotedMessageView, threadId: string | undefined): number {
   const id = quote.messageId;
   if (id === undefined || quote.sourceMachineId !== undefined) return -1;
@@ -32,8 +35,10 @@ export function quotedRowIndex(rows: readonly MessagesTimelineRow[], quote: Quot
     const holder = projectedItem?.item.threadId;
     return names && (source === undefined || source === threadId || holder === undefined || holder === source) ? [{ index, message }] : [];
   });
-  const exact = found.length > 1 ? found.find(({ message }) => quoteExcerpt(message.text) === quote.excerpt) : undefined;
-  return (exact ?? found.at(-1))?.index ?? -1;
+  if (found.length < 2) return found[0]?.index ?? -1;
+  const selected = letters(quote.selectedText ?? "");
+  const [only, another] = found.filter(({ message }) => (selected ? letters(message.text).includes(selected) : quoteExcerpt(message.text) === quote.excerpt));
+  return only && !another ? only.index : -1;
 }
 
 /** False when the message has no row now: not loaded, gone, or folded away. */

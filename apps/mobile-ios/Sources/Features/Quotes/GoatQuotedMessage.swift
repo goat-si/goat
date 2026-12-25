@@ -86,10 +86,15 @@ extension GoatQuotedMessage {
         #endif
     }
 
-    /// Nil when the quote breaks a limit of the host.
+    /// Nil when the quote breaks a limit of the host. A quote taken out of an old message can be longer than a selection may be, and
+    /// then keeps its excerpt.
     var json: String? {
         #if canImport(GoatClientCore)
-        return quotedReplyToJson(quote: ffi)
+        if let json = quotedReplyToJson(quote: ffi) { return json }
+        guard selectedText != nil else { return nil }
+        var short = self
+        short.selectedText = nil
+        return quotedReplyToJson(quote: short.ffi)
         #else
         return (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) }
         #endif

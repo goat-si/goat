@@ -184,11 +184,16 @@ internal fun resolveLatestSubagentRevealTarget(
     return SubagentRevealTarget(groupId = groupId, foldToExpand = foldToExpand)
 }
 
+/** A draft has one quote, so a message with another one, or with none, cannot join it. */
+internal fun ThreadDraftEntry.holdsAnotherQuote(item: OutboxMessageItem): Boolean = quote != null && quote != item.quote
+
+/** Null when the message cannot join the draft without losing a file or a quote. */
 internal fun mergePendingEditDraft(
     current: ThreadDraftEntry,
     item: OutboxMessageItem,
     maxAttachments: Int,
 ): ThreadDraftEntry? {
+    if (current.holdsAnotherQuote(item)) return null
     val text = when {
         item.text.isEmpty() -> current.draftText
         current.draftText.isEmpty() -> item.text
@@ -197,7 +202,7 @@ internal fun mergePendingEditDraft(
     }
     val attachments = item.attachments.filterNot { it in current.attachments }
     if (current.attachments.size + attachments.size > maxAttachments) return null
-    return current.appendDraftFiles(attachments).copy(draftText = text, quote = item.quote ?: current.quote)
+    return current.appendDraftFiles(attachments).copy(draftText = text, quote = item.quote)
 }
 
 internal fun actionResultFeedback(result: CoreActionResult): String? = when (result) {

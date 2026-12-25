@@ -238,7 +238,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const composer = useV1ThreadComposerState({
     botTargets: canAddressBots,
     threadId: bot.threadId,
-    draftKey: botDraftKey,
+    draftKey: botDraftKey, chatKey,
     timelinePrompts,
     editorRef: inputRef,
     suspended: editing !== null,

@@ -27,6 +27,7 @@ import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useQueueCasControl } from "./useQueueControl.ts";
 import "../i18n/groups/threadView.ts";
 import { QuoteBlock } from "../quote/QuoteBlock.tsx";
+import { shownQuote } from "../quote/quotedMessage.ts";
 import { quoteAuthor } from "../quote/quoteAuthor.ts";
 
 export type QueuedCommand = Parameters<HostClient["command"]>[0];
@@ -307,7 +308,8 @@ export function ComposerQueuedMessages({
         <ComposerBanner.Scroll className={cn("max-h-32", !expanded && "hidden")}>
           <ComposerBanner.Children render={<ol />} id={queueListId}>
             {queued.map((q, index) => {
-              const preview = displayText ? displayText(q.text) : q.text;
+              const { text: words, quotedMessage: quote } = shownQuote(q.text, q.quotedMessage, false);
+              const preview = displayText ? displayText(words) : words;
               if (q.source.kind === "child") {
                 // A queued report from a launched thread reads as its reports, never the frame written for the agent.
                 const reports = parseRemoteReports(q.text)?.reports ?? null;
@@ -504,13 +506,13 @@ export function ComposerQueuedMessages({
                     </ComposerBanner.Icon>
                     <ComposerBanner.Content className="text-foreground/80">
                       {isEditing ? <span className="sr-only">{webT("composer.queued.editingPrefix")} </span> : null}
-                      {q.quotedMessage ? <QuoteIcon role="img" aria-label={webT("threadView.quotedMessage")} className="size-3 shrink-0 text-muted-foreground" /> : null}
+                      {quote ? <QuoteIcon role="img" aria-label={webT("threadView.quotedMessage")} className="size-3 shrink-0 text-muted-foreground" /> : null}
                       <Tooltip>
                         <TooltipTrigger render={<span className="min-w-0 flex-1 truncate" />}>
                           {preview}
                         </TooltipTrigger>
                         <TooltipPopup side="top" className="max-w-96 break-words">
-                          {q.quotedMessage ? <QuoteBlock author={quoteAuthor(q.quotedMessage, webT)} excerpt={q.quotedMessage.excerpt} className="mb-1" /> : null}
+                          {quote ? <QuoteBlock author={quoteAuthor(quote, webT)} excerpt={quote.excerpt} className="mb-1" /> : null}
                           {preview}
                         </TooltipPopup>
                       </Tooltip>

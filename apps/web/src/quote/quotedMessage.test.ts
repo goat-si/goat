@@ -4,7 +4,8 @@ import { deriveMessagesTimelineRows } from "../components/chat/MessagesTimeline.
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../session-logic.ts";
 import { composeGoat2History } from "../timeline/projectThread.ts";
 import { projectGoat2Thread } from "../timeline/testing/projectGoat2Thread.ts";
-import { quoteFor, quoteMessage, sanitizeQuotedMessage, shownQuote, storedQuoteText } from "./quotedMessage.ts";
+import { threadKey } from "../host/threadIdentity.ts";
+import { quoteArriving, quoteFor, quoteLeaving, quoteMessage, sanitizeQuotedMessage, shownQuote, storedQuoteText } from "./quotedMessage.ts";
 import { quotedRow, quotedRowIndex } from "./revealMessage.ts";
 
 const LEGACY = [
@@ -107,6 +108,10 @@ describe("quoted messages in the timeline", () => {
     };
     expect(textAt("The first answer.")).toBe("The **first** answer.");
     expect(textAt("Another answer.")).toBe("Another answer.");
+    // A selection is a part of one of them. Words that both lack open the stored quote instead.
+    const selected = twice[quotedRowIndex(twice, { excerpt: "first answer", selectedText: "first answer", messageId: "a-1" }, "t")];
+    expect(selected?.kind === "message" ? selected.message.text : undefined).toBe("The **first** answer.");
+    expect(textAt("Neither of them.")).toBeUndefined();
     // A quote made right after sending names the request.
     expect(quotedRowIndex(twice, { excerpt: "x", messageId: "c-1" }, "t")).toBe(quotedRowIndex(twice, { excerpt: "x", messageId: "i-1" }, "t"));
   });
@@ -136,5 +141,29 @@ describe("quoteMessage", () => {
     expect(sanitizeQuotedMessage(JSON.parse(JSON.stringify(quote)))).toEqual(quote);
     expect(sanitizeQuotedMessage({ messageId: "a-1" })).toBeUndefined();
     expect(shownQuote("Hello", undefined, false)).toEqual({ text: "Hello" });
+  });
+});
+
+describe("a quote in the stash", () => {
+  const quote = { excerpt: "Fixed.", messageId: "notify:57" };
+  const there = threadKey("t-a", { nodeId: "studio" });
+
+  it("comes back to its own chat as it was", () => {
+    for (const key of ["t-a", there]) expect(quoteArriving(key, quoteLeaving(key, quote))).toEqual(quote);
+  });
+  it("names its thread in another chat, and its machine on another one", () => {
+    expect(quoteArriving("t-b", quoteLeaving("t-a", quote))).toEqual({ ...quote, sourceThreadId: "t-a" });
+    expect(quoteArriving(threadKey("t-b", { nodeId: "studio" }), quoteLeaving(there, quote))).toEqual({ ...quote, sourceThreadId: "t-a" });
+    expect(quoteArriving("t-a", quoteLeaving(there, quote))).toEqual({ ...quote, sourceThreadId: "t-a", sourceMachineId: "studio" });
+  });
+  it("names no message when the other machine could not know which is meant", () => {
+    expect(quoteArriving(there, quoteLeaving("t-a", quote))).toEqual({ excerpt: "Fixed." });
+  });
+});
+
+describe("a command", () => {
+  it("shows no quote, because the model gets none", () => {
+    expect(shownQuote("/goal pause", { excerpt: "Fixed." }, false)).toEqual({ text: "/goal pause" });
+    expect(shownQuote("/tmp/a.log is new", { excerpt: "Fixed." }, false).quotedMessage).toBeDefined();
   });
 });

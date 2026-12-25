@@ -95,6 +95,32 @@ final class QuotedReplySendTests: XCTestCase {
         XCTAssertEqual(screen.composerQuote, quote)
     }
 
+    /// The person chose another quote while the first message was on its way, and that message is refused.
+    func testARefusedMessageNeverGetsANewerQuote() async throws {
+        let host = try await host(knowsQuotes: true), screen = host.screen()
+        await screen.load()
+        let newer = GoatQuotedMessage(excerpt: "Second answer.", messageId: "m3")
+        struct Refused: Error {}
+        screen.composerQuote = newer
+        screen.restoreFailedDraft(rawDraft: "Why?", attachments: [], quote: quote, error: Refused())
+        XCTAssertEqual(screen.draftText, "Why?")
+        XCTAssertEqual(screen.composerQuote, quote)
+
+        screen.draftText = "And this?"
+        screen.composerQuote = newer
+        screen.restoreFailedDraft(rawDraft: "Why?", attachments: [], quote: quote, error: Refused())
+        XCTAssertEqual(screen.draftText, asText + "\nAnd this?")
+        XCTAssertEqual(screen.composerQuote, newer)
+    }
+
+    /// An old message can quote more than a selection may hold.
+    func testAQuoteThatIsTooLongKeepsItsExcerpt() {
+        let long = GoatQuotedMessage(excerpt: "Fixed the login.", selectedText: String(repeating: "word ", count: 2_000))
+        let saved = long.json.flatMap { GoatQuotedMessage(json: $0) }
+        XCTAssertEqual(saved?.excerpt, "Fixed the login.")
+        XCTAssertNil(saved?.selectedText)
+    }
+
     /// The first try left as text and its answer was lost. The host was updated meanwhile.
     func testARetryKeepsTheFormOfTheFirstTry() async throws {
         let host = try await host(knowsQuotes: false)

@@ -59,7 +59,8 @@ internal object QuotedReplies {
 
     /** Takes a quote that was written above the words out of [text]. A message with a [logged] quote keeps its text as it is. */
     fun read(text: String, hasAttachments: Boolean, logged: QuotedMessage?): QuotedWords {
-        if (logged != null || !text.startsWith('>')) return QuotedWords(text, logged)
+        // The model gets no quote with a command, also when a queued message was changed into one.
+        if (logged != null || !text.startsWith('>')) return QuotedWords(text, logged?.takeUnless { isCommand(text) })
         val old = ask { it.splitLegacy(text, hasAttachments) } ?: return QuotedWords(text, null)
         return QuotedWords(old.body, QuotedMessage(excerpt = old.excerpt, selectedText = old.quoted, isWrittenInText = true))
     }

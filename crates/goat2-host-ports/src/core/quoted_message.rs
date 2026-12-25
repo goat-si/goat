@@ -147,7 +147,10 @@ fn find_in(
     left: &mut usize,
 ) -> Found {
     if let Some(seq) = id.strip_prefix("notify:") {
-        return notification(store, thread, end, seq).map_or(Found::Nothing, Found::Text);
+        // A line number exists in every thread, so the words have to agree too.
+        return notification(store, thread, end, seq)
+            .filter(|text| surely_quoted(text, excerpt) || holds_words(text, excerpt))
+            .map_or(Found::Nothing, Found::Text);
     }
     let mut edits: HashMap<InputId, String> = HashMap::new();
     // Old ACP logs use one item ID in several runs, so a message counts at once only when its words
@@ -226,33 +229,35 @@ fn notification(store: &dyn ThreadStore, thread: &ThreadId, end: u64, seq: &str)
     })
 }
 
-/// Whether `text` has just the letters of the excerpt, or all words of a long one.
+/// Whether `text` reads exactly as the excerpt, or has all words of a long one.
 fn surely_quoted(text: &str, excerpt: &str) -> bool {
     const SURE_LETTERS: usize = 80;
-    let letters = |s: &str| {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .collect::<String>()
-    };
-    let wanted = letters(excerpt);
-    letters(text) == wanted
-        || (wanted.chars().count() >= SURE_LETTERS && holds_words(text, excerpt))
+    let solid = |s: &str| s.split_whitespace().collect::<String>();
+    solid(text) == solid(excerpt)
+        || (words(excerpt).next().is_some() && words(text).eq(words(excerpt)))
+        || (words(excerpt).map(|w| w.chars().count()).sum::<usize>() >= SURE_LETTERS
+            && holds_words(text, excerpt))
 }
 
 /// Whether the words of the excerpt occur in `text` in their order. The excerpt leaves marks, link
-/// targets and table rows out.
+/// targets and table rows out. One without a word tells nothing.
 fn holds_words(text: &str, excerpt: &str) -> bool {
-    let mut rest = text;
-    excerpt
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .all(|word| match rest.find(word) {
+    // Marks can stand inside a word, as in "**No**won".
+    let letters: String = words(text).collect();
+    let mut rest = letters.as_str();
+    words(excerpt).next().is_some()
+        && words(excerpt).all(|word| match rest.find(word) {
             Some(at) => {
                 rest = &rest[at + word.len()..];
                 true
             }
             None => false,
         })
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
 }
 
 fn names(item: &goat2_contracts::TurnItem, id: &str) -> bool {
