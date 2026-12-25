@@ -31,6 +31,8 @@ Baseline `e1b432fe3f` (`goat2`, 2026-12-25). Findings were read in the code at t
 | E16 | The run id is made after the input is accepted. | `crates/goat2-host-core/src/core/actor/begin_run.rs` |
 | E17 | A board post by a thread that is not a bot conversation always opens a new flow at hop 0, and the record of who wrote a post is kept in memory only. | `crates/goat2-host-bot/src/bot/board_collab.rs` `admit_board_wake`, `note_post` |
 | E18 | A child result can go to the parent's board, or be recorded without waking the parent. | `crates/goat2-host-core/src/core/actor/finish.rs` |
+| E19 | Normal inputs of a thread are written by one function in its actor. | `crates/goat2-host-core/src/core/actor/accept.rs` |
+| E20 | A wake for a satisfied `board.wait` never looks up who wrote the post and opens hop 0. A refused post that also answers a wait falls back to hop 0. A board wake on another machine is a plain system input. | `crates/goat2-host-bot/src/bot/board_collab.rs` `admit_board_wake`, `crates/goat2-host-core/src/mcp/remote_dispatch/board_rpc.rs` |
 
 Work class C4: wire and disk contracts, permissions, persisted state.
 
@@ -65,6 +67,14 @@ run has reached, and that is the highest of its own hop, the hops of all inputs 
 sent that has settled. Only a person's message, or a routine a person set up, starts at 0. The table says which exchange and
 which request a new piece of work belongs to. Its hop always follows this rule.
 
+**Refused unless known.** The actor that accepts an input (E19) looks for its recorded cause. If there is none, the run
+works and answers as usual, but it cannot hand anything on until a person writes. A route this plan has missed therefore
+ends, and does not start a new count.
+
+**A budget for the whole exchange.** The limit of 64 counts every message between different participants, also one that a
+hop rule treats wrongly. It is counted at the same place and is never reset except by a person's message, which starts a new
+exchange. The hop limit is what a person normally sees. The budget makes sure that no chain can go on without end.
+
 **How it is set.** The host records the place in the ledger under the thread and key of the coming input, or under the kind
 and id of the work, before that input or work is created. This is the way internal marks already work. The target actor
 looks it up when it accepts the input and writes it to a host-only `exchange` field on `input.accepted`. No tool, client or
@@ -78,29 +88,37 @@ peer argument can set it, and the callers' input type does not change.
 | A worker's report, a remote completion | The place its task had, with the hop the reporting run reached when that is higher |
 | The automatic wake with a result | The asker's own place, root or request, raised to the hop of the settled request |
 | Wake from a process, wait or pull request watch | The place saved when that work was created |
+| Any wake a board post causes, a satisfied `board.wait` included | Internal, at 1 plus the higher hop of the author and the woken thread. A wait that times out keeps the waiter's place |
 | Routine | One made by a person, or in a run a person started, is a new root each time it fires, with its own exchange. Any other keeps the place saved when it was created |
 | Usage-limit retry, resend, continuation, answer to a question | The place of the input it continues |
-| Bot message without a place, from an outdated machine or accepted before the update | Hop 1 of a new exchange |
-| Host wake without a record, for example from before the update | Hop 1 of a new exchange, at most 20 in 5 minutes for each bot |
+| Bot message without a place, from an outdated machine or accepted before the update | Hop 1. All such messages from one sending thread share one exchange and its budget until a person writes |
+| Host wake without a record, for example from before the update | None. The run cannot hand on |
 
 A test lists every call that sends a wake or a message into a thread, so a new kind without a place is noticed. Another test
 builds random chains from all rows and checks that no hop goes down.
 
 Request places live in the exchange's file and go with it. An exchange keeps at most 1,024 of them, and past that its
-hand-offs are refused. A root place is written on its input. For a process, wait, watch or routine it is saved in
-`<dataDir>/bot-places.json` and removed with that work. If it cannot be saved there, the work counts as a host wake without
-a record.
+hand-offs are refused. A root place is written on its input. For a process, wait, watch or routine the place, root or
+request, is saved in `<dataDir>/bot-places.json` and removed with that work, so it outlives the exchange. If the exchange
+is gone by then, the work cannot hand on. If the place cannot be saved, it counts as unknown.
 
 **A run with several inputs.** An internal place wins (D1). Otherwise the request place with the highest hop decides where
 the run's hand-offs belong, also when a person's message is in the same run. A person's message that starts its own run
-is a root again. Each request in the run is still settled by its own input.
+is a root again. Each request in the run is still settled by its own input. Work that such a mixed run starts keeps the
+person's root place beside the request place. Stop takes away only the request place, so the person still gets the result.
 
-**What counts as a hand-off.** Every agent message into a bot's conversation counts, whoever sends it and also between two
-conversations of one bot. The only exception is a message between a worker and its direct parent. The first hand-off of a
-run a person started is hop 1.
+Internal and conversation work never share a run. An internal input is not steered into a run with a person's message, a
+bot's request or a result, and none of these is steered into an internal run. It waits in the queue, and a new run does not
+take both kinds at once. Otherwise one internal input would hide the answer of the whole run.
 
-**Who takes part.** A worker counts as the bot that owns it. An ordinary thread counts as itself, by thread id. Two
-conversations of one bot are told apart by thread id. The ring and crossing checks compare these participants.
+**Who takes part.** A bot's conversation counts as that bot. A worker, and any other thread a bot started, counts as the
+bot that started it. An ordinary thread counts as itself, by thread id. Two conversations of one bot are told apart by
+thread id. The ring and crossing checks compare these participants.
+
+**What counts as a hand-off.** Every agent message between two different participants counts when one of them is a bot,
+whatever kind of thread receives it. A message to another bot's worker therefore counts. Messages between a bot and the
+threads it started do not, so a bot can coordinate its own work as today. Messages between two ordinary threads are not
+part of this change. The first hand-off of a run a person started is hop 1.
 
 **Where the card goes.** The card is in the bot conversation where the exchange started, or in the conversation of the bot
 whose worker started it. An exchange that starts in an ordinary thread is counted and limited, but it has no card. That
@@ -116,7 +134,9 @@ escalations, board posts, and sends by workers and ordinary threads. If no mesh 
 exchange data travels with the message and the receiving host decides.
 
 **Board posts.** Work from a board stays internal, whoever wrote the post. A post by a run that has a place continues the
-count. It opens an internal flow at the next hop, and that flow records the exchange it continues. Stop reaches it, and no
+count. It opens an internal flow at the next hop, and that flow records the exchange it continues. The same holds for a post that
+satisfies a wait. A refused post never falls back to hop 0. If it also answers a wait, the waiter is still woken, and that
+run cannot hand on. Stop reaches it, and no
 text from it is shown in the conversation. This holds for workers and ordinary threads too. Only a post by a run without a
 place opens a flow at hop 0, as today. The place of the author is saved with the post, so a restart cannot lose it (E17).
 
@@ -131,6 +151,7 @@ fifth hop is refused.
 **When a request settles.** `ReplyWatch` follows the request's own input in the target log. When the run that consumed it
 ends, the request is held while any of these is open for the same request id, in whichever run it began.
 
+- a run that carries the request, from its start to its end
 - an input that carries the request and is queued, or a wake for it that is still being delivered
 - a question or an approval
 - a usage-limit retry or a wait
@@ -173,6 +194,9 @@ restart no longer holds anything.
 `answer` is a fourth purpose that the specification does not have. Without it, "Started, I will report" would be returned
 as the result, or a real answer would be sent twice. An `answer` owes no result itself. If the hop limit refuses it, the
 automatic wake delivers it.
+
+The text of an `answer`, and of one the hop limit refused, is first written to the target's own log as a host-only event.
+The ledger refers to that line, so the text survives a restart before the tool call has ended.
 
 **Returning it.** `return` is `none`, `owed`, `done` or `dropped`.
 
@@ -252,7 +276,7 @@ Request states are stored. The exchange state is computed, first match wins.
 
 | State | Rule |
 |---|---|
-| `stopping`, `stopped` | A stop is saved, and something is or is not still open |
+| `stopping`, `stopped` | A stop is saved, and something is or is not still open. A machine that cannot confirm a stop keeps it at `stopping` |
 | `waiting_person` | An open request's thread needs the person, or a send waits for approval |
 | `active` | A request is queued, sent or working on a machine that can be reached, or a return is owed |
 | `limit_reached` | The hop limit or the 64-request limit refused the last hand-off. The second has its own reason `request_limit` and no Continue |
@@ -300,6 +324,7 @@ together.
 - A machine reports its onward requests, their states and refusals to the machine it got the request from, up to the owner
   of the exchange. The card can then show them.
 - The private-output mark travels with messages and results in both directions.
+- Board calls and board wakes between machines carry the place as well. Without it, the woken run cannot hand on.
 - A peer without the capability gets the first request only. The next one is refused with `remote_outdated`, and the card
   says that machine needs an update.
 - A bot message without exchange data is hop 1 of a new exchange and uses up that machine's one allowed request. A machine
@@ -416,11 +441,27 @@ board work internal.
 Approved by the coordinating thread on 2026-12-25: the purpose `answer`, and no card for exchanges that start in an ordinary
 thread, on the condition that `TurnThreadCards` there does not change. A test in B0 holds that condition.
 
+Round 4, the reviewer of round 3, 2026-12-25, on `7c17b2d1c2`, one extra round approved by the coordinating thread. FAIL
+with 2 P0 and 5 P1. Six of the eight findings of round 3 were closed.
+
+| Finding | Answer |
+|---|---|
+| N1 loops through `board.wait` and boards on other machines | D2 table and board posts, D10 |
+| N2 loop through the workers of two bots | D2 participants and hand-offs |
+| N3 the test ran during an active run | D4 list of holders |
+| N4 the text of an `answer` could be lost | D4, text written to the log first |
+| N5 work outlived its place | D2, places in `bot-places.json` |
+| N6 Stop discarded a person's result from a mixed run | D2 run with several inputs |
+| N7 one internal input hid a normal reply | D2, kinds of work never share a run |
+
+Every round found one more route that an earlier list had missed. D2 now refuses a run whose cause is not known and gives
+each exchange one budget, so a missed route is a wrong refusal and no longer an endless loop.
+
 ## Active Branches/SHAs
 
 | Branch | Scope | Tip |
 |---|---|---|
-| `goat/20dafff8` | This entry | Plan, revised after audit round 3, not yet audited again |
+| `goat/20dafff8` | This entry | Plan, revised after audit round 4, not yet audited again |
 
 ## Verification Proofs
 
