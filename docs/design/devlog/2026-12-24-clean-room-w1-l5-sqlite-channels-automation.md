@@ -163,7 +163,7 @@ To keep `goat2-host-core/src` from growing, the capability refusals in `ui_contr
 
 ## Verification
 
-Final code commit `7a7cc4acb6`. Commits after it change this file only. `CARGO_BUILD_JOBS=2`, `--test-threads=2`.
+Before the merges with `goat2`, on `7a7cc4acb6`. `CARGO_BUILD_JOBS=2`, `--test-threads=2`.
 
 | Check | Result |
 |---|---|
@@ -185,6 +185,24 @@ Final code commit `7a7cc4acb6`. Commits after it change this file only. `CARGO_B
 
 With the review fixes switched off, the two new Stop tests and the client cache test fail.
 The other new tests were written with their code and were not run against the base first.
+
+### After the merges
+
+The branch took `goat2` in twice, at `bd6059e164` and at `a0ded6bad1`. Each time a file of this change had a conflict.
+
+- The first merge hid the drafts without a conflict. `goat2` had moved the visible text of a streamed message behind a new step that
+  removes inline mark syntax. The draft tests failed, and drafts now take that step.
+- The second merge met the refusal table in `ui_control.rs`. The table now asks `ThreadCommandKind::capability` as `goat2` does.
+
+Run again on `81d7f9b06f`: Clippy on the changed crates, all lib tests of the host kit (453), channels (507), client cache (62), contracts
+(275) and peer (93), selected tests of six more host crates (495), 657 web unit tests, 19 web browser tests, the web typecheck and every gate
+in the table. All pass. `goat2-client-core` passes 781 tests and fails 2.
+
+Those two fail because of `goat2` at `a0ded6bad1`: the new frame `delete_finished_threads` is missing from the phone client's tables. This
+branch does not touch it.
+
+The independent review covers the code up to `454c6ac7dd`. The draft step, the two conflict resolutions and a test helper without
+`expect` came later and had no second reader.
 
 NOT RUN:
 
