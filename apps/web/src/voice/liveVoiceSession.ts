@@ -79,7 +79,6 @@ import {
   createLiveToolApprovals,
   sendByokDataChannelJson,
   stopMediaStream,
-  wireByokDataChannel,
   type ByokChannelHandle,
 } from "./liveVoiceByokChannel.ts";
 import { createHeldWorkNotifier, isOutsideLiveTextField, LIVE_VOICE_IDLE_SNAPSHOT, liveVoiceCallIdentity, liveVoiceInputOf, resolveLiveVoiceKey } from "./liveVoiceStateMachine.ts";
@@ -130,6 +129,8 @@ let activeSocket: WebSocket | null = null;
 let activePeer: RTCPeerConnection | null = null;
 let activeDataChannel: RTCDataChannel | null = null;
 let activeByok: ByokChannelHandle | null = null;
+/** Set before the first call on the OpenAI Realtime channel is wired, and kept (openWebRtc). */
+let wireByokDataChannel: typeof import("./liveVoiceByokEvents.ts").wireByokDataChannel | null = null;
 let activeV2: LiveV2Channel | null = null;
 let activePcm: LivePcmPlayer | null = null;
 let activeCapture: VoiceCapture | null = null;
@@ -585,7 +586,7 @@ async function startPcmCapture(gen: number, send: (frame: Uint8Array) => void, m
 
 function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, initialItems: ReturnType<typeof buildLiveVoiceInitialItems>, v2: boolean): void {
   // Attach DataChannel listeners BEFORE setRemoteDescription so open/events never race.
-  activeByok = wireByokDataChannel(channel, mode, initialItems, {
+  activeByok = wireByokDataChannel!(channel, mode, initialItems, {
     isCurrent: () => gen === activeGeneration,
     getState: () => getLiveVoiceSnapshot(),
     getAudioElement: () => activeAudioElement,
@@ -617,7 +618,10 @@ function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, ini
   });
 }
 
-async function openWebRtc(gen: number): Promise<string | undefined> {
+async function openWebRtc(gen: number, providerEvents: boolean): Promise<string | undefined> {
+  // Loads while the microphone opens. The channel is wired as soon as this returns, before the answer is applied.
+  const wiring = providerEvents && !wireByokDataChannel ? import("./liveVoiceByokEvents.ts").then((m) => { wireByokDataChannel = m.wireByokDataChannel; }) : undefined;
+  wiring?.catch(() => undefined); // reported below, once the microphone it would leave open is known
   const devices = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
   const created = await createLiveWebRtcOffer({
     isMuted: () => micMuted,
@@ -629,9 +633,18 @@ async function openWebRtc(gen: number): Promise<string | undefined> {
     // The host may be out of reach too. A close that is not final waits for it, and onReattach looks at the peer again.
     onFailed: () => (gen === activeGeneration && activeSocket ? activeSocket.close(4000) : handleSocketClosed(gen)),
   });
-  if (gen !== activeGeneration) {
+  const discard = () => {
     stopMediaStream(created?.media ?? null);
     created?.peer.close();
+  };
+  try {
+    await wiring;
+  } catch (err) {
+    discard();
+    throw err;
+  }
+  if (gen !== activeGeneration) {
+    discard();
     return undefined;
   }
   if (!created) return undefined;
@@ -654,7 +667,7 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
   try {
     let sdpOffer: string | undefined;
     if (transport === "codex_webrtc_v3_byos" || transport === "byok_realtime") {
-      sdpOffer = await openWebRtc(gen);
+      sdpOffer = await openWebRtc(gen, transport === "byok_realtime");
       if (gen !== activeGeneration) return;
       if (transport === "byok_realtime" && activeDataChannel) wireByok(gen, activeDataChannel, input.mode, initialItems, false);
     }
@@ -732,7 +745,7 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     targetRef: liveV2TargetOf(input),
     voice,
     locale: voiceLocale(readVoicePreferences()),
-    openWebRtc: () => openWebRtc(gen),
+    openWebRtc: () => openWebRtc(gen, transport === "openai_webrtc"),
     wireProviderChannel: () => {
       // The host seeds the history and sets the instructions on v2 (v2/startup.rs, byok.rs, #6170): no items from here.
       if (activeDataChannel) wireByok(gen, activeDataChannel, input.mode, [], true);
