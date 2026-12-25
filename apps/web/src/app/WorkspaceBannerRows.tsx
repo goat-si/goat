@@ -1,7 +1,7 @@
-// Apart from workspaceParts.tsx, which the entry loads for the boot screen: these rows need the lazy surfaces.
+// Apart from workspaceParts.tsx, which the entry loads for the boot screen: these rows belong to the workspace alone.
 import type { DesktopUpdatesStore } from "../desktop/desktopUpdates.ts";
 import { UpdateReadyBanner } from "../desktop/RestartCoordinators.tsx";
-import { V1Boundary } from "../surfaces.ts";
+import { V1Boundary } from "../surfaces.shell.ts";
 import { WorkspaceStatusBannerFallback } from "./workspaceParts.tsx";
 
 /**
