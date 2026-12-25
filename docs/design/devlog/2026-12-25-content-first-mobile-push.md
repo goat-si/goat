@@ -1,0 +1,130 @@
+# Content-first mobile push that always reaches the phone
+
+## Goal
+
+A phone alert says what the agent said, and it reaches the phone while the computer is on and in use. Approvals show the
+exact request or offer no Approve button. Covers Slices 1 to 4 of the push spec. Slice 0 (Apple and Firebase
+credentials, embedding the iOS extension) waits for the owner and is not touched.
+
+## Baseline & Audit Evidence
+
+Baseline `039284051d` (`goat2`, 2026-12-25), the commit the spec was audited on. All findings below are from reading code
+at that commit.
+
+- Any input on the computer in the last 60 s drops finished, failed and bot-reply alerts
+  (`crates/goat2-host-ports/src/push/doorbell.rs:797`). An ask waits up to 30 s (`:763`).
+- Only one bot reply can wait per computer, so a second bot replaces the first (`doorbell.rs`, `Replies`).
+- `preview.rs` removes every `_`, `~` and `*`, so an approval can show another path than the one approved. Both phones
+  remove them again (`HostPhoneAlertCoordinator.swift`, `PhoneAlertPreview.kt`).
+- Not in the spec: request summaries reach the doorbell already cut to 200 characters without a mark
+  (`crates/goat2-contracts/src/text.rs:4`, `engine_events.rs:338`, `inner_control.rs:453`). The full prompt is on the approval
+  item: in the same append for a request inside a run, on the request itself for one without a run.
+- Not in the spec: iOS drops the fallback copy of an alert in two places. The frame reader also remembers event ids
+  (`LiveGoatCoreClientFrames+Ingestion.swift`, `handlePhoneAlertFrame`), before `LiveGoatCoreClient+BotHydration.swift:10`.
+- Not in the spec: an open thread sends no read while replies arrive, only when it opens and when it is left
+  (`ThreadMode.tsx:213`). Until now that did not matter because the viewing check dropped the alert.
+- The relay forgets a device it did not queue (rate limit, full queue, no provider) and answers "duplicate" for one it did, so an
+  alert may be sent again under the same event id (`goat2-pen-relay/src/extensions/push/service/notify.rs:419-452`). A device gets
+  one token every 3 s and a burst of 10.
+
+## Decisions
+
+The independent plan audit (2026-12-25) found 12 blockers in round 1 and 3 in round 2. The decisions below include the fixes for all of them.
+
+Delivery (Slice 1)
+
+1. `HostNotificationSettings.phoneDelivery` is `always` or `when_away`, and `phoneOnlyWhenAway` is its mirror for older apps. Both are
+   optional until one merge function has the current value, so "absent" is never mistaken for a choice. Loading a file:
+   `phoneDelivery`, else `always`. Updating: a pair that agrees is taken. A pair that disagrees follows the mirror, because only an
+   older app writes one member alone. One member alone is taken. None keeps the current value. The host stores and sends
+   a matching pair, and new apps send one.
+2. In `always` the presence checks do not run. In `when_away` an alert that would have been dropped is held, checked again when
+   the away time could have passed, and sent once the person is away. A full hold queue hands back the entry it evicts,
+   which is sent at once without another presence check. Nothing is dropped there.
+3. Admitting an alert and sending it to the relay are two workers. A slow relay does not delay the live connection.
+4. Bot replies merge per conversation on the live connection and in sealed pushes. For phones without a key the relay still merges
+   them itself. That stays, because no shipped app can receive a push yet.
+5. An alert the relay did not take for every device is sent again under the same event id after 5, 15, 45, 120 and 300 s. That covers rate
+   limits, a full relay queue, 429, 5xx, no connection and unreadable credentials. Clears are sent again
+   on the same schedule. Delivery state is kept per structural key, no longer per thread, and the first send ends its state before
+   the wait. A waiting retry is dropped when it was read or answered, or when a newer alert has the same key. A new alert replaces
+   only a waiting clear of its own key. One relay worker sends everything, so a clear never overtakes its alert.
+6. Every alert carries its log position, and the doorbell keeps the newest one per thread, also without a relay. A read cancels or
+   clears only alerts at or below the position it names, and the live clear waits when a newer alert is out.
+7. An answered or withdrawn request clears only its own alert. Replies and results are cleared by an attended read alone.
+   Phones without a key know only whole threads. They get the thread clear when the last request closes and no reply or result is
+   outstanding there, otherwise at the next attended read.
+8. `mark_read` and `mark_read_many` take `attended` (absent means true), announced by host status `readAttended` and, between
+   machines, by `ui_thread_control.read_attended/1`. `attended: false` moves the read mark and nothing else. The next attended read
+   clears the phone even at the same position. The internal function takes the value as a required argument, and a silent routine
+   passes false. An unattended read for a machine without the capability is answered as done and not
+   forwarded, since that machine would take it as attended.
+9. Web: reads made by an effect are unattended. Opening counts as attended while the browser reports a live user gesture. One hook, used by
+   threads and bot chats, local or on another machine, sends an attended read on the first trusted input after something
+   arrived, or after the conversation opened, in the focused window. It sends at most one every 3 s, with a last one at the end of the window, and sends again
+   after a failure. It does not go through the queue for remote read marks, which skips positions it has confirmed.
+   Unattended remote reads never share a batch with attended ones.
+10. iOS remembers an event only once it is shown, in both places. On both phones an alert is left to the push only when this phone registered
+   its own token for that alert's computer.
+
+Content (Slice 2)
+
+11. `push/content.rs` replaces `preview.rs` with the rules of spec 5.3. Redaction runs on the first 8 KiB, before any cut.
+12. A request keeps its text, line breaks included. The spec would collapse them. That would join a command and its working
+   directory into one line. `bodyCut` is set when the phone's text differs from the request in anything but white space at its
+   ends: shortened here or upstream, redacted, or freed of invisible, direction-changing or other control characters.
+13. `bodyCut` starts as true for every approval. It becomes false only when the source says its text is the whole action:
+   `ApprovalRequest.exact`, a new optional member that only two producers set, or an agent's own `request.ask` that was not
+   shortened. Codex sets it for a non-empty command of kind `command` or none, without network context, network amendment, added
+   permissions or any member GOAT does not know. Claude sets it for the Bash tool when the prompt is the command, the sandbox
+   stays on and no blocked path or unknown input member is there. An agent's ask needs a summary under the limit, no detail and no
+   options. A redaction marker in the text also keeps `bodyCut` true. The reason is shown on a line of its own and counts toward the limit. A `context`, a warning on an option, or options
+   without a plain Accept keep it true. A table test has one case per producer.
+14. The host sends the event type in `detail` and the phone words it. Failure reasons use the existing account classifier plus exit and
+   transport patterns. An unknown reason sends its first readable sentence.
+15. With previews hidden on the host it sends no title, subtitle or text, only the kind and `detail`.
+16. Routines ring on failure, also when the run never started, and on success only under "important updates". A stopped or cancelled run
+   does not ring. The doorbell records the runs that rang, so a run rings once however many firings share it and whoever joined it.
+   Archived and snoozed threads stay silent. A failure without any thread has nowhere to lead and stays in the routine's history.
+   A stall rings once per notice of the watchdog. Results of child threads stay silent and their requests ring, with their id and text.
+17. `SealedPushPayload` stays `v: 1` with the two new members. No shipped app can receive a sealed push yet.
+
+Phones (Slices 3 and 4)
+
+18. One table decides title, subtitle, text, level, group and actions on both phones. The host and both phones read it from
+   `crates/goat2-contracts/tests/fixtures/phone_alert_content_v1.json`.
+19. Approve and Deny need `detail: approval`, visible text and no `bodyCut`. Reply needs a bot reply or a question that is visible in full.
+   An alert of an older host has no `detail`, so a request from it only opens the app.
+20. Both routes use the same notification id, so a late push replaces the live copy. Android also stores the event ids it showed, since
+   the tag now names the conversation and a swiped alert leaves no trace.
+21. Previews are on by default. iOS keeps a stored choice, because it stores one only when the person chose. Android wrote
+   `safe_generic` with every settings change. It moves to previews on once, when the app is opened and shows the notice with
+   `내용 숨기기`, never from a background start. The iOS app writes the choice for the extension on every launch, and the extension
+   still treats "unset" as hidden.
+
+## Work order and files
+
+1. Contracts: `notifications.rs`, `settings.rs`, `sealed_push.rs`, `read_marks.rs`, `turn_item/body.rs`, the frames, fixtures,
+   `scripts/sealed-push-vectors.ts`, generated TypeScript.
+2. Host: `goat2-host-kit/src/push/{held_queue,phone_threads}.rs`, `goat2-host-ports/src/push/*` (new `content.rs` and `deliver.rs`),
+   `goat2-host-ports/src/bot/attention.rs`, `goat2-host-peer` (capability, allowlist), `goat2-host-scheduler` (`watch.rs`, `dispatch.rs`,
+   `quiet.rs`), the Codex and Claude approval producers. `goat2-host-core` only passes values on. `ring_needs_you` moves to
+   `goat2-host-ports/src/push/ring.rs` and pays for the added lines.
+3. Clients, in parallel: `packages/goat2-client` with `apps/web`, `goat2-client-core` with `apps/mobile-ios`, `apps/mobile-android`.
+4. Tests that encode the old rule and change: `presence`, `n1_hold_cancel_lock_override_and_turn_complete`,
+   `without_a_relay_the_host_still_keeps_alerts_off_the_phone_while_the_person_is_at_the_desktop`, the `Done` case in `ring_tests.rs`,
+   and `resolved_*` cases of the dismiss tests.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `feat/push-content-always` | PUSH-IMPL-RICH-ALWAYS | Slices 1 to 4 | in progress (2026-12-25) |
+
+## Verification Proofs
+
+In progress.
+
+## Open Gaps
+
+- Slice 0: no shipped app can receive a real push until the owner supplies the Apple and Firebase credentials.

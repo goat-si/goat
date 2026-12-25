@@ -17,8 +17,11 @@ impl OutputGate for Titled {
     fn badge_hint(&self, _: PushKind) -> Option<u32> {
         Some(3)
     }
-    fn thread_title(&self, _: &ThreadId) -> Option<String> {
-        Some(TITLE.into())
+    fn alert_names(&self, _: &ThreadId) -> AlertNames {
+        AlertNames {
+            title: Some(TITLE.into()),
+            subtitle: None,
+        }
     }
 }
 
@@ -86,7 +89,7 @@ fn doorbell(url: String, fx: &Fx, enabled: bool) -> Doorbell {
 fn ask(request: &str) -> DoorbellEvent {
     let mut ev = event(PushKind::NeedsYou);
     ev.request_id = Some(request.into());
-    ev.preview = Some(PREVIEW.into());
+    ev.content.body = Some(PREVIEW.into());
     ev
 }
 
@@ -341,28 +344,29 @@ async fn sealed_push_bot_replies_merge_before_they_are_sealed() {
             ThreadId::new(thread),
             Some("main".into()),
         );
-        ev.preview = Some(text.into());
+        ev.content.body = Some(text.into());
         ev
     };
-    d.ring(reply("thr_opaque_1", "one"));
+    d.ring(reply("thr_a", "one"));
     assert_eq!(
         open(&fx, &receive(&mut rx).await.1).body.as_deref(),
         Some("one")
     );
-    d.ring(reply("thr_two", "two"));
-    d.ring(reply("thr_three", "three"));
+    wait_for(&d, |s| s.sent == 1).await;
+    d.ring(reply("thr_a", "two"));
+    d.ring(reply("thr_a", "three"));
+    d.ring(reply("thr_b", "another bot"));
     d.ring(ask("req-1"));
-    // An ask never waits for the window.
-    assert_eq!(open(&fx, &receive(&mut rx).await.1).kind, "needs_you");
+    // An ask never waits for the window, and one conversation never takes another's place.
+    let mut now = vec![
+        open(&fx, &receive(&mut rx).await.1).body.unwrap(),
+        open(&fx, &receive(&mut rx).await.1).body.unwrap(),
+    ];
+    now.sort();
+    assert_eq!(now, [PREVIEW, "another bot"]);
     let last = open(&fx, &receive(&mut rx).await.1);
     assert_eq!(last.body.as_deref(), Some("three"));
-    assert_eq!(last.structural_key, "env:env_1/bot:main/thr:thr_three");
-    wait_for(&d, |s| s.sent == 3).await;
-    // The merged-away reply is settled: reading its thread sends no clear; the delivered one's does.
-    d.dismiss(&ThreadId::new("thr_two"), 0);
-    d.dismiss(&ThreadId::new("thr_three"), 0);
-    let clear = open(&fx, &receive(&mut rx).await.1);
-    assert_eq!(clear.structural_key, "env:env_1/thr:thr_three");
+    assert_eq!(last.structural_key, "env:env_1/bot:main/thr:thr_a");
     task.abort();
 }
 
@@ -371,14 +375,16 @@ async fn sealed_push_waiting_reply_is_dropped_when_its_thread_is_read() {
     let fx = sealed_host();
     let (url, mut rx, task) = relay(vec![roster(1, "")]).await;
     let d = doorbell(url, &fx, true);
-    d.ring(event(PushKind::BotReply));
-    check_sealed(&receive(&mut rx).await.1);
     let two = ThreadId::new("thr_two");
-    d.ring(DoorbellEvent::new(PushKind::BotReply, two.clone(), None));
+    let reply = || DoorbellEvent::new(PushKind::BotReply, two.clone(), None);
+    d.ring(reply());
+    check_sealed(&receive(&mut rx).await.1);
+    wait_for(&d, |s| s.sent == 1).await;
+    d.ring(reply());
     // The worker takes events in order: once the ask is out, the reply before it waits for its window.
     d.ring(ask("req-1"));
     assert_eq!(open(&fx, &receive(&mut rx).await.1).kind, "needs_you");
-    d.cancel_thread_read(&two);
+    d.cancel_thread_read(&two, 0);
     wait_for(&d, |s| s.held_cancelled == 1).await;
     assert!(rx.try_recv().is_err());
     task.abort();

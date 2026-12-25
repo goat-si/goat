@@ -45,6 +45,7 @@ import { hasVisibleBotChatActivity, localizeAskAnswer } from "../bot-home/botCha
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "../surfaces.ts";
 import { Face } from "../bot-home/Face.tsx";
 import { executeReturnToBotAction, sendComputerUseControl } from "../threads/thread-mode/computerUse.ts";
+import { readByPerson, useAttendedRead } from "../threads/attendedRead.ts";
 import { clearThreadManualUnread, isThreadManuallyUnread } from "../threads/useReadBaselines.ts";
 import { QueuedMessages } from "../threads/QueuedMessages.tsx";
 import { buildGoalControlCommand } from "@goat2/client/goal-control";
@@ -183,8 +184,9 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     if (!card || card.machine) return;
     if (isThreadManuallyUnread(id)) return;
     clearThreadManualUnread(id);
-    void client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq }).catch(() => undefined);
+    void client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq, ...(client.readAttended() && !readByPerson() ? { attended: false } : {}) }).catch(() => undefined);
   });
+  useAttendedRead(chatKey);
   // ratchet-allow react-effect-hooks -- Mark the visible bot chat read on open, card arrival, focus return, and leave so host unread state stays synced.
   useEffect(() => {
     const id = bot.threadId;

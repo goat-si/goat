@@ -286,6 +286,8 @@ export abstract class HostClientThreads extends HostClientCommands {
   remoteMarkRead(): boolean | null { return this.hostFlags.remoteMarkReadSupported; }
   /** host_status markReadMany: one command marks many threads of one machine. */
   markReadMany(): boolean { return this.hostFlags.markReadMany; }
+  /** host_status readAttended: a read made by an open window can say that nobody was there. */
+  readAttended(): boolean { return this.hostFlags.readAttended; }
   /** host_status remoteThreadCommands: change_thread, queue edits, rename, settle/snooze/pin (REMOTE_THREAD_OPS). */
   remoteThreadCommands(): boolean | null { return this.hostFlags.remoteThreadCommandsSupported; }
   /** host_status remoteSkills: a remote thread's skills are read from its machine. */

@@ -358,12 +358,14 @@ impl Runner {
     /// Record a firing that failed before its run started; an automatic one gets its retry.
     pub(super) fn record_failed_firing(
         &self,
+        host: &Host,
         task: &TaskRecord,
         now_ms: i64,
         failed_run: LastRunRecord,
         err_msg: &str,
         automatic: bool,
     ) {
+        let thread = failed_run.thread_id.clone();
         let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
         let _ = store.record_dispatch_failed(&task.id, now_ms, failed_run, err_msg);
         if automatic {
@@ -373,6 +375,17 @@ impl Runner {
                 self.now_ms(),
                 (&task.schedule, &task.timing),
             );
+        }
+        drop(store);
+        // Someone who started it by hand sees the refusal there. Without a thread the alert would lead nowhere.
+        if automatic && let Some(thread) = thread {
+            let end = RoutineEnd {
+                title: &task.title,
+                run_id: None,
+                result: Err(err_msg),
+                important_updates: false,
+            };
+            super::watch::ring_routine(host, &ThreadId::new(thread), end);
         }
     }
 
@@ -441,6 +454,7 @@ impl Runner {
         if let Err(err) = resolve_gate_context(host, &task) {
             let err_msg = err.to_string();
             self.record_failed_firing(
+                host,
                 &task,
                 now_ms,
                 mk_failed(None, &err_msg),
@@ -510,7 +524,7 @@ impl Runner {
                         notification_suppressed: None,
                         nothing_to_do: None,
                     };
-                    self.record_failed_firing(&task, now_ms, failed_run, &error, automatic);
+                    self.record_failed_firing(host, &task, now_ms, failed_run, &error, automatic);
                     // Terminal and before admission: a webhook delivery is finished as failed
                     // instead of retried (Internal means "maybe admitted, reconcile and retry").
                     return Err(ScheduleError::InvalidRequest(error));
@@ -634,6 +648,7 @@ impl Runner {
                         .iter()
                         .any(|step| step.status == crate::team_routines::TeamStepStatus::Succeeded);
                     self.record_failed_firing(
+                        host,
                         &task,
                         now_ms,
                         failed_run,
@@ -661,7 +676,7 @@ impl Runner {
                 if bound.is_none() {
                     let err_msg = "bound thread not found";
                     let failed_run = mk_failed(Some(bound_id.clone()), err_msg);
-                    self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
+                    self.record_failed_firing(host, &task, now_ms, failed_run, err_msg, automatic);
                     return Err(ScheduleError::NotFound(format!(
                         "bound thread '{}' not found",
                         bound_id
@@ -672,7 +687,7 @@ impl Runner {
                 {
                     let err_msg = "bound bot is archived";
                     let failed_run = mk_failed(Some(bound_id.clone()), err_msg);
-                    self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
+                    self.record_failed_firing(host, &task, now_ms, failed_run, err_msg, automatic);
                     return Err(ScheduleError::PermissionDenied(
                         "bound bot is archived; restore the bot before running this scheduled task"
                             .to_owned(),
@@ -682,7 +697,7 @@ impl Runner {
                 if bound.is_some_and(|c| c.archived_at.is_some()) {
                     let err_msg = "bound thread is archived";
                     let failed_run = mk_failed(Some(bound_id.clone()), err_msg);
-                    self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
+                    self.record_failed_firing(host, &task, now_ms, failed_run, err_msg, automatic);
                     return Err(ScheduleError::PermissionDenied(
                         "bound thread is archived; unarchive it before running this scheduled task"
                             .to_owned(),
@@ -708,7 +723,7 @@ impl Runner {
                             let err_msg = err.to_string();
                             let failed_run = mk_failed(None, &err_msg);
                             self.record_failed_firing(
-                                &task, now_ms, failed_run, &err_msg, automatic,
+                                host, &task, now_ms, failed_run, &err_msg, automatic,
                             );
                             return Err(err);
                         }
@@ -745,7 +760,7 @@ impl Runner {
                         notification_suppressed: None,
                         nothing_to_do: None,
                     };
-                    self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
+                    self.record_failed_firing(host, &task, now_ms, failed_run, &err_msg, automatic);
                     ScheduleError::Internal(err_msg)
                 })?;
 
@@ -823,7 +838,7 @@ impl Runner {
                 notification_suppressed: None,
                 nothing_to_do: None,
             };
-            self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
+            self.record_failed_firing(host, &task, now_ms, failed_run, &err_msg, automatic);
             return Err(ScheduleError::Internal(err_msg));
         }
 
@@ -844,7 +859,7 @@ impl Runner {
                     notification_suppressed: None,
                     nothing_to_do: None,
                 };
-                self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
+                self.record_failed_firing(host, &task, now_ms, failed_run, &err_msg, automatic);
                 return Err(if refusal.code == crate::api::Reason::ThreadRunning {
                     ScheduleError::Conflict(err_msg)
                 } else {
@@ -866,7 +881,7 @@ impl Runner {
                     notification_suppressed: None,
                     nothing_to_do: None,
                 };
-                self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
+                self.record_failed_firing(host, &task, now_ms, failed_run, &err_msg, automatic);
                 return Err(ScheduleError::Internal(err_msg));
             }
         };

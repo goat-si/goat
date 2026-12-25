@@ -2,7 +2,7 @@
 
 use super::*;
 use goat2_contracts::PromptSuggestion;
-use goat2_host_ports::push::{dismiss::Settle, ring::ring_for_lines};
+use goat2_host_ports::push::{dismiss::Settle, ring};
 
 fn send_live_text(
     tx: &broadcast::Sender<ThreadLive>,
@@ -96,20 +96,8 @@ impl Host {
         self.inner.doorbell.set(doorbell)
     }
 
-    pub(crate) fn ring_needs_you(&self, id: &ThreadId) {
-        if let Some(doorbell) = self.inner.doorbell.get() {
-            let bot_id = self
-                .inner
-                .store
-                .card(id)
-                .and_then(|c| c.bot_id)
-                .map(|b| b.as_str().to_owned());
-            doorbell.ring(crate::push::doorbell::DoorbellEvent::new(
-                crate::push::sign::PushKind::NeedsYou,
-                id.clone(),
-                bot_id,
-            ));
-        }
+    pub fn doorbell(&self) -> Option<&crate::push::doorbell::Doorbell> {
+        self.inner.doorbell.get()
     }
     pub(crate) fn note_run_inputs(&self, inputs: &[goat2_contracts::QueuedInput]) {
         self.inner.doorbell.get().inspect(|d| d.note_inputs(inputs));
@@ -592,12 +580,8 @@ impl Host {
         }
         if ring && let Some(doorbell) = self.inner.doorbell.get() {
             let card = &appended.card;
-            let quiet = card.archived_at.is_some()
-                || card.snoozed_until.as_deref().is_some_and(|until| {
-                    crate::thread_actions::rules::parse_ms(until)
-                        .is_some_and(|ms| ms > crate::thread_actions::rules::now_ms())
-                });
-            ring_for_lines(doorbell, id, card, &appended.lines, quiet, |request| {
+            let quiet = ring::is_quiet(card);
+            ring::ring_for_lines(doorbell, id, card, &appended.lines, quiet, |request| {
                 request.item_id.as_ref().is_some_and(|item| {
                     item.as_str()
                         .starts_with(actor::SESSION_REQUEST_ITEM_PREFIX)

@@ -1216,7 +1216,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         provider_order: f.provider_order,
         model_favorites: f.model_favorites,
         remote_live_access: f.remote_live_access,
-        notifications: f.notifications.normalized(),
+        notifications: f.notifications.loaded(),
         proactive_bot: f.proactive_bot.normalized(),
         allowed_model_providers: f.allowed_model_providers,
         driver_default_accounts: f.driver_default_accounts,

@@ -736,6 +736,11 @@ macro_rules! client_frame_providers_bots {
                 #[ts(as = "u64")]
                 #[schemars(with = "u64")]
                 seq: u64,
+                /// Whether a person was there (host_status readAttended); absent means true. false only moves the read
+                /// mark: the person's phone keeps its alert until an attended read, which may name the same seq.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                attended: Option<bool>,
             },
             /// mark_read for many threads of one machine at once (host_status markReadMany). The threads are
             /// marked in one step and their cards go out together. A thread that is gone fails alone, in
@@ -760,6 +765,11 @@ macro_rules! client_frame_providers_bots {
                 #[serde(deserialize_with = "crate::read_marks::bounded_read_marks")]
                 #[schemars(length(min = 1, max = 500))]
                 entries: Vec<crate::ReadMark>,
+                /// Whether a person was there (host_status readAttended); absent means true. false only moves the read
+                /// mark: the person's phone keeps its alert until an attended read, which may name the same seq.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                attended: Option<bool>,
             },
             /// Rereads detail every time, never cached; a readable subagent transcript may add reply-only subagentActivity.
             GetTurnItem {

@@ -85,14 +85,47 @@ fn human() -> Value {
 }
 
 #[test]
-fn a_persons_top_level_turn_rings_with_the_first_line_of_its_answer() {
+fn a_persons_top_level_turn_rings_with_what_its_answer_says() {
     assert_eq!(
         turn(
             &card("user"),
             human(),
             "## Done\n**PR #12** is open and green."
         ),
-        vec![(PushKind::TurnCompleted, Some("Done".to_owned()))]
+        vec![(
+            PushKind::TurnCompleted,
+            Some("PR #12 is open and green.".to_owned())
+        )]
+    );
+}
+
+#[test]
+fn what_an_engine_says_while_it_works_is_never_the_alert() {
+    let said = |phase: &str, text: &str| {
+        let mut event = answer("run_1", text);
+        event["item"]["phase"] = json!(phase);
+        event
+    };
+    let directive = "::browser-complete{title=\"Checked browser availability only\"}";
+    let rang = Rang::default();
+    let doorbell = Doorbell::recording_previews(rang.clone());
+    let lines = [
+        line(1, accepted("in_1", human())),
+        line(2, started("run_1", &["in_1"])),
+        line(3, said("final_answer", "The browser works.")),
+        line(4, said("commentary", "Let me look at the browser first.")),
+        line(5, said("partial_answer", "The bro")),
+        line(6, answer("run_1", directive)),
+        line(7, finished("run_1", "completed")),
+    ];
+    let id = ThreadId::new("thr_1");
+    ring_for_lines(&doorbell, &id, &card("user"), &lines, false, |_| false);
+    assert_eq!(
+        *rang.lock().unwrap(),
+        vec![(
+            PushKind::TurnCompleted,
+            Some("The browser works.".to_owned())
+        )]
     );
 }
 
@@ -146,7 +179,7 @@ fn a_turn_no_person_started_ends_quietly_but_its_ask_still_rings() {
     );
     assert_eq!(
         *rang.lock().unwrap(),
-        vec![(PushKind::NeedsYou, Some("Merge PR #12 now?".to_owned()))]
+        vec![(PushKind::NeedsYou, Some("**Merge** PR #12 now?".to_owned()))]
     );
 }
 
@@ -266,4 +299,79 @@ fn a_queued_message_the_durable_queue_names_keeps_its_person() {
     ];
     ring_for_lines(&doorbell, &id, &card("user"), &lines, false, |_| false);
     assert_eq!(*rang.lock().unwrap(), vec![(PushKind::TurnCompleted, None)]);
+}
+
+#[test]
+fn a_stalled_worker_rings_once_per_notice() {
+    let rang = Rang::default();
+    let doorbell = Doorbell::recording_previews(rang.clone());
+    let notice = json!({ "type": "user.notified", "runId": null, "kind": "notice", "text": "No progress for 20 minutes.",
+        "source": "watchdog", "stall": { "threadId": "thr_w", "runId": "run_w", "lastActivityAt": "2026-12-12T10:00:00Z" } });
+    let id = ThreadId::new("thr_1");
+    let lines = [line(1, notice)];
+    ring_for_lines(&doorbell, &id, &card("bot"), &lines, false, |_| false);
+    assert_eq!(*rang.lock().unwrap(), vec![(PushKind::TurnFailed, None)]);
+}
+
+#[test]
+fn a_routine_rings_when_it_fails_or_has_an_important_update() {
+    let run = RunId::new("run_1");
+    let rings = |card: &ThreadCard, result, important_updates| {
+        let rang = Rang::default();
+        let doorbell = Doorbell::recording_previews(rang.clone());
+        for _ in 0..2 {
+            // A second firing that shared the run does not ring again.
+            let end = RoutineEnd {
+                title: "Nightly check",
+                run_id: Some(&run),
+                result,
+                important_updates,
+            };
+            ring_for_routine(&doorbell, card, end, 9);
+        }
+        let rang = rang.lock().unwrap().clone();
+        rang
+    };
+    let (thread, bot) = (card("user"), card("bot"));
+    let said = |kind, text: &str| vec![(kind, Some(text.to_owned()))];
+    for important in [true, false] {
+        assert_eq!(
+            rings(&thread, Err("The disk is full."), important),
+            said(PushKind::TurnFailed, "The disk is full.")
+        );
+    }
+    assert_eq!(
+        rings(&bot, Ok(Some("Done.\nTwo invoices are overdue.")), true),
+        said(PushKind::BotReply, "Two invoices are overdue.")
+    );
+    assert_eq!(
+        rings(&thread, Ok(None), true),
+        vec![(PushKind::TurnCompleted, None)]
+    );
+    assert!(rings(&thread, Ok(Some("All good.")), false).is_empty());
+    let mut archived = card("user");
+    archived.archived_at = Some("2026-12-12T10:00:00Z".into());
+    assert!(rings(&archived, Err("x failed"), true).is_empty());
+}
+
+#[test]
+fn a_run_a_person_joined_and_a_routine_shares_rings_once() {
+    let rang = Rang::default();
+    let doorbell = Doorbell::recording_previews(rang.clone());
+    let (id, top) = (ThreadId::new("thr_1"), card("user"));
+    let lines = [
+        line(1, accepted("in_1", human())),
+        line(2, started("run_1", &["in_1"])),
+        line(3, finished("run_1", "failed")),
+    ];
+    ring_for_lines(&doorbell, &id, &top, &lines, false, |_| false);
+    let run = RunId::new("run_1");
+    let end = RoutineEnd {
+        title: "Nightly check",
+        run_id: Some(&run),
+        result: Err("failed"),
+        important_updates: false,
+    };
+    ring_for_routine(&doorbell, &top, end, 3);
+    assert_eq!(rang.lock().unwrap().len(), 1);
 }

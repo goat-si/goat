@@ -50,6 +50,25 @@ pub fn command_prompt(p: &CommandApprovalParams) -> Option<String> {
     }
     joined(v)
 }
+/// Whether [command_prompt] is the whole action: a plain command, and nothing in the request that would allow more than
+/// running it (added permissions, network access, terminal input, or a member this build does not know).
+pub fn command_is_exact(p: &CommandApprovalParams) -> bool {
+    /// Members that only describe the command or offer another answer.
+    const HARMLESS: [&str; 3] = [
+        "commandActions",
+        "startedAtMs",
+        "proposedExecpolicyAmendment",
+    ];
+    p.command.as_deref().and_then(nonempty).is_some()
+        && p.kind.as_deref().is_none_or(|kind| kind == "command")
+        && p.network_approval_context.is_none()
+        && p.proposed_network_policy_amendments
+            .as_ref()
+            .is_none_or(Vec::is_empty)
+        && p.other
+            .iter()
+            .all(|(key, value)| value.is_null() || HARMLESS.contains(&key.as_str()))
+}
 // GOAT v1 apps/server/src/orchestration-v2/Adapters/CodexApprovalResponses.ts:8-25
 pub fn file_change_prompt(changes: &[(String, Value)], grant_root: Option<&str>) -> Option<String> {
     let mut c = changes.to_vec();
@@ -496,6 +515,7 @@ pub fn approval_item(
             prompt,
             reason: reason.and_then(nonempty).map(str::to_owned),
             options,
+            exact: false,
         },
     )
 }
@@ -593,6 +613,40 @@ pub fn summary(item: &TurnItem) -> String {
 }
 
 #[cfg(test)]
+mod exact_command_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_plain_command_is_the_whole_action() {
+        let exact = |more: Value| {
+            let mut raw = json!({ "threadId": "t", "turnId": "u", "itemId": "i", "command": "npm test", "cwd": "/w",
+                "commandActions": [], "startedAtMs": 1, "additionalPermissions": null });
+            raw.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            command_is_exact(&serde_json::from_value(raw).unwrap())
+        };
+        assert!(exact(json!({})));
+        assert!(exact(
+            json!({ "kind": "command", "reason": "Run the tests" })
+        ));
+        for more in [
+            json!({ "additionalPermissions": { "fileSystem": { "write": ["/"] } } }),
+            json!({ "kind": "writeStdin" }),
+            json!({ "command": null }),
+            json!({ "command": " " }),
+            json!({ "networkApprovalContext": {} }),
+            json!({ "proposedNetworkPolicyAmendments": [{ "host": "example.test", "action": "allow" }] }),
+            json!({ "environmentId": "remote_1" }),
+            json!({ "somethingNew": true }),
+        ] {
+            assert!(!exact(more.clone()), "{more}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod strict_mcp_approval_tests {
     use super::*;
     use crate::protocol::server::UserInputOption;
@@ -675,6 +729,7 @@ mod bot_api_confinement_decline_tests {
             network_approval_context: None,
             proposed_network_policy_amendments: None,
             available_decisions: None,
+            other: Default::default(),
         })
     }
 

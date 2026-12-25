@@ -31,13 +31,16 @@ use crate::{
     LastRunRecord, RunSettlement, ScheduleClock, ScheduleError, ScheduleStore, StoredSchedule,
     TaskRecord, WebhookDeliveryRecord,
 };
+use goat2_host_ports::push::ring::{RoutineEnd, ring_for_routine};
 use goat2_host_ports::scheduled_tasks::guards::{
     ActiveRunGuard, DispatchGuard, MAX_TICK_SLEEP, RunningGuard, ScheduleWakes, add_wake,
     next_tick_backoff,
 };
 pub(crate) use goat2_host_ports::scheduled_tasks::run_log::run_reply_and_notified;
 use goat2_host_ports::scheduled_tasks::run_log::{WatchedFiring, check_already_settled};
-use goat2_host_ports::scheduled_tasks::{RunNowOutcome, ScheduledTaskService};
+use goat2_host_ports::scheduled_tasks::{
+    RunNowOutcome, ScheduledTaskService, StoredNotificationPolicy,
+};
 
 /// Interval between periodic non-blocking SQLite vacuum + WAL checkpoint passes.
 const STORE_MAINTENANCE_INTERVAL_MS: i64 = 5 * 60 * 1000;

@@ -16,6 +16,12 @@ export const REMOTE_READ_RETRY_MS = 30_000;
 /** Commands with remote read marks on the way at once, across machines: each opens a Pen stream to its machine. */
 export const MAX_REMOTE_READS_IN_FLIGHT = 4;
 
+/** Remote reads that no person made (attendedRead.ts): sent as such, and never in one command with a person's own. */
+const unattended = new Set<string>();
+export function attendRemoteReads(keys: readonly string[], attended: boolean): void {
+  for (const key of keys) if (attended) unattended.delete(key); else unattended.add(key);
+}
+
 interface RemoteReadCard {
   readonly id: string;
   readonly machine?: { readonly nodeId: string; readonly name: string } | null | undefined;
@@ -135,6 +141,7 @@ export class RemoteReadSync {
 }
 
 interface RemoteReadClient {
+  readAttended(): boolean;
   command(body: CommandBody, clientRequestId?: string, options?: { readonly timeoutMs?: number }): Promise<CommandResult>;
 }
 
@@ -157,7 +164,7 @@ export function sendRemoteRead(
   const machine = card.machine;
   if (!machine) return Promise.resolve();
   sync.begin(key);
-  const body = { type: "mark_read", threadId: card.id, seq, machine: { nodeId: machine.nodeId, name: machine.name } } as CommandBody;
+  const body = { type: "mark_read", threadId: card.id, seq, machine: { nodeId: machine.nodeId, name: machine.name }, ...(unattended.has(key) && client.readAttended() ? { attended: false } : {}) } as CommandBody;
   return client.command(body).then((r) => {
     if (r.ok) { sync.synced(key, machine.nodeId, seq); return; }
     const notice = sync.failed(key, machine, classifyRemoteReadFailure(r.error), now(), seq);
@@ -204,7 +211,7 @@ export function remoteReadCommands<C extends RemoteReadCard>(reads: ReadonlyArra
   const commands = new Map<string, Array<PendingRemoteRead<C>>>();
   for (const read of reads) {
     const nodeId = read.card.machine?.nodeId ?? "";
-    const id = batch && sync.batches(nodeId) ? batchOf(nodeId) : "read:" + read.key;
+    const id = batch && sync.batches(nodeId) ? batchOf(nodeId) + unattended.has(read.key) : "read:" + read.key;
     const command = commands.get(id);
     if (command) command.push(read); else commands.set(id, [read]);
   }
@@ -224,7 +231,7 @@ export async function sendRemoteReads(
   if (!first || !machine) return;
   if (reads.length === 1) return sendRemoteRead(client, sync, first.key, first.card, first.seq, notify, now);
   for (const { key } of reads) sync.begin(key, batchOf(machine.nodeId));
-  const errors = await sendReadMarkBatch(client, reads.map(({ card, seq }) => ({ threadId: card.id, seq })), { nodeId: machine.nodeId, name: machine.name }, REMOTE_BATCH_TIMEOUT_MS);
+  const errors = await sendReadMarkBatch(client, reads.map(({ card, seq }) => ({ threadId: card.id, seq })), { nodeId: machine.nodeId, name: machine.name }, REMOTE_BATCH_TIMEOUT_MS, unattended.has(first.key) && client.readAttended());
   if (errors === "refused") { sync.batchRefused(machine.nodeId, reads.map(({ key }) => key)); return; }
   reads.forEach(({ key, seq }, i) => {
     const error = errors[i];

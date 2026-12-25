@@ -19,19 +19,45 @@ pub struct Settle<'a> {
     pub open_asks: u32,
 }
 
+/// One thread's read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadRead {
+    /// The log position it was read up to.
+    pub seq: u64,
+    /// A person was there; false for a window that marks its thread read by itself and for the host's own marks.
+    pub attended: bool,
+    /// The stored mark moved.
+    pub advanced: bool,
+}
+
+#[cfg(test)]
+impl ThreadRead {
+    pub(super) fn new(seq: u64, attended: bool, advanced: bool) -> Self {
+        Self {
+            seq,
+            attended,
+            advanced,
+        }
+    }
+}
+
 impl Settle<'_> {
-    /// Live log lines were published: every resolved request cancels its held push and is dismissed
-    /// on every surface; the phone gets one silent dismiss once no ask is left.
+    /// Live log lines were published: every resolved request cancels its held push and is dismissed on every surface.
+    /// Phones drop that ask alone while others are open or a reply waits unread, else everything of the thread.
     pub fn resolved(&self, lines: &[LogLine]) {
         let resolved = resolved_request_ids(lines);
         if resolved.is_empty() {
             return;
         }
         let badge = self.gate.badge_hint(PushKind::Dismiss);
+        let alone = self.open_asks > 0
+            || self
+                .doorbell
+                .is_some_and(|d| d.has_unread_talk(self.thread));
         for request in resolved {
             if let Some(doorbell) = self.doorbell {
                 doorbell.cancel_request(self.thread, request.as_str());
-                if self.open_asks > 0 {
+                if alone {
                     doorbell.clear_request(self.thread, request.as_str());
                 }
             }
@@ -43,19 +69,31 @@ impl Settle<'_> {
                 badge,
             );
         }
-        if let Some(doorbell) = self.doorbell {
+        if let Some(doorbell) = self.doorbell.filter(|_| !alone) {
             doorbell.dismiss(self.thread, self.open_asks);
         }
     }
 
-    /// `mark_read`: held thread pushes are cancelled; when the read mark moved, every surface drops
-    /// the thread's non-ask notifications and the phone may get its silent dismiss. `badge` is counted
-    /// once for all threads of a batch: reading changes no open ask.
-    pub fn read(&self, advanced: bool, badge: &mut Option<Option<u32>>) {
-        if let Some(doorbell) = self.doorbell {
-            doorbell.cancel_thread_read(self.thread);
+    /// `mark_read` up to a log position. Only a person's own read (attended) concerns notifications: it cancels the
+    /// thread's held pushes up to there, and every surface and phone drops the thread's non-ask notifications, unless
+    /// a newer one is out. An open window that marks its thread read by itself moves the mark and nothing else, so the
+    /// next attended read clears the phone even at the same position. badge is counted once for all threads of a
+    /// batch: reading changes no open ask.
+    pub fn read(&self, read: &ThreadRead, badge: &mut Option<Option<u32>>) {
+        let ThreadRead {
+            seq,
+            attended,
+            advanced,
+        } = *read;
+        if !attended {
+            return;
         }
-        if !advanced {
+        let mut alerted = None;
+        if let Some(doorbell) = self.doorbell {
+            doorbell.cancel_thread_read(self.thread, seq);
+            alerted = doorbell.alerted_up_to(self.thread);
+        }
+        if alerted.is_some_and(|newest| newest > seq) || !(advanced || alerted.is_some()) {
             return;
         }
         self.hub.emit(
@@ -128,9 +166,14 @@ mod tests {
             thread: &thread,
             open_asks: 1,
         };
-        settle.read(false, &mut None);
+        settle.read(&ThreadRead::new(5, true, false), &mut None);
         assert!(rx.try_recv().is_err());
-        settle.read(true, &mut None);
+        settle.read(&ThreadRead::new(5, false, true), &mut None);
+        assert!(
+            rx.try_recv().is_err(),
+            "a window that marks itself read clears nothing"
+        );
+        settle.read(&ThreadRead::new(5, true, true), &mut None);
         let got = rx.try_recv().unwrap();
         assert_eq!(got.reason, NotificationDismissReason::ThreadRead);
         assert_eq!(

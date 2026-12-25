@@ -225,19 +225,23 @@ impl Runner {
 enum FiringOutcome {
     Succeeded,
     Failed(String),
+    /// Someone stopped the run: recorded as failed, but nobody has to hear of it.
+    Stopped(String),
     Cancelled,
 }
 
 fn finish_outcome(finished: &goat2_contracts::RunFinished) -> FiringOutcome {
     if finished.outcome == RunOutcome::Completed {
-        FiringOutcome::Succeeded
+        return FiringOutcome::Succeeded;
+    }
+    let reason = finished
+        .reason
+        .clone()
+        .unwrap_or_else(|| format!("run ended with outcome {}", finished.outcome.as_str()));
+    if finished.outcome == RunOutcome::Interrupted {
+        FiringOutcome::Stopped(reason)
     } else {
-        FiringOutcome::Failed(
-            finished
-                .reason
-                .clone()
-                .unwrap_or_else(|| format!("run ended with outcome {}", finished.outcome.as_str())),
-        )
+        FiringOutcome::Failed(reason)
     }
 }
 
@@ -252,7 +256,7 @@ fn recover_settlement(
     tracked: Option<&RunId>,
 ) -> goat2_host_store::StoreResult<Option<Settlement>> {
     let settled = own_settlement(store, thread, input, tracked)?;
-    let Some((Some(run), FiringOutcome::Failed(_))) = &settled else {
+    let Some((Some(run), FiringOutcome::Failed(_) | FiringOutcome::Stopped(_))) = &settled else {
         return Ok(settled);
     };
     // The run failed or was stopped. When its thread moved to another account, the firing ends with the run there.
@@ -318,6 +322,14 @@ fn own_settlement(
     }
 }
 
+/// Tells the person's phone how a firing ended, when the thread it belongs to still exists.
+pub(super) fn ring_routine(host: &Host, thread: &ThreadId, end: RoutineEnd<'_>) {
+    if let (Some(doorbell), Some(card)) = (host.doorbell(), host.store().card(thread)) {
+        let seq = host.store().last_seq(thread).unwrap_or(card.applied_seq);
+        ring_for_routine(doorbell, &card, end, seq);
+    }
+}
+
 async fn finish_watched_run(
     host: &Host,
     store: &Arc<Mutex<ScheduleStore>>,
@@ -328,9 +340,10 @@ async fn finish_watched_run(
 ) {
     let succeeded = outcome == FiringOutcome::Succeeded;
     let cancelled = outcome == FiringOutcome::Cancelled;
+    let stopped = matches!(outcome, FiringOutcome::Stopped(_));
     let error = match outcome {
         FiringOutcome::Succeeded => None,
-        FiringOutcome::Failed(reason) => Some(reason),
+        FiringOutcome::Failed(reason) | FiringOutcome::Stopped(reason) => Some(reason),
         FiringOutcome::Cancelled => Some("scheduled input was cancelled".into()),
     };
     let thread_id = &firing.thread_id;
@@ -393,6 +406,20 @@ async fn finish_watched_run(
         }
     }
     drop(fence);
+    if notify && !stopped {
+        let result = match &error {
+            Some(reason) => Err(reason.as_str()),
+            None => Ok(reply_text.as_deref()),
+        };
+        let end = RoutineEnd {
+            title: &firing.task_title,
+            run_id,
+            result,
+            important_updates: firing.notification_policy
+                == StoredNotificationPolicy::ImportantUpdates,
+        };
+        ring_routine(host, thread_id, end);
+    }
     if nothing_to_do {
         quiet::keep_read_after_silent_run(host, thread_id, firing_id, run_id).await;
     }

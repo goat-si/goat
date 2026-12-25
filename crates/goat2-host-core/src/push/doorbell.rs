@@ -7,6 +7,7 @@ use futures_util::future::BoxFuture;
 use goat2_contracts::{AgentNotificationScope, GoatBotAlerts, HostNotificationSettings, ThreadId};
 use std::sync::Weak;
 
+use goat2_host_ports::push::content::{AlertNames, alert_names};
 pub use goat2_host_ports::push::doorbell::{
     CredentialSource, Doorbell, DoorbellEvent, DoorbellStats, MAX_BADGE_HINT, OutputGate,
     PenCredentials, Timeouts,
@@ -102,8 +103,10 @@ impl OutputGate for HostOutputGate {
             .unwrap_or_default()
     }
 
-    fn thread_title(&self, thread: &ThreadId) -> Option<String> {
-        self.0.upgrade()?.store.card(thread).map(|card| card.title)
+    fn alert_names(&self, thread: &ThreadId) -> AlertNames {
+        self.0.upgrade().map_or_else(AlertNames::default, |i| {
+            alert_names(i.store.card(thread), |id| i.store.card(id))
+        })
     }
 
     fn bot_alerts_enabled(&self) -> bool {
@@ -116,14 +119,5 @@ impl OutputGate for HostOutputGate {
         self.0
             .upgrade()
             .is_some_and(|inner| inner.bot.presence().has_active_desktop())
-    }
-
-    fn is_viewing_thread(&self, thread: &ThreadId) -> bool {
-        self.0.upgrade().is_some_and(|inner| {
-            inner
-                .bot
-                .presence()
-                .is_viewing_thread_on_desktop_at(thread.as_str(), std::time::Instant::now())
-        })
     }
 }

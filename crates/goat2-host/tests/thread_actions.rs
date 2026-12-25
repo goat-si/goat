@@ -2710,6 +2710,7 @@ async fn timer_wake_woke_at_persists_through_restart_clears_on_mark_read_and_ski
             client_request_id: "mr-1".into(),
             thread_id: id_dismissed.clone(),
             seq: seq_dismissed,
+            attended: None,
         })
         .await
         .unwrap();
@@ -2863,6 +2864,7 @@ async fn settled_then_snoozed_wakes_active_pin_clears_wake_and_expired_mark_read
                         client_request_id: "mr-race".into(),
                         thread_id: tid,
                         seq: race_seq,
+                        attended: None,
                     })
                     .await
                     .unwrap();

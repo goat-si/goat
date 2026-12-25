@@ -314,6 +314,7 @@ pub fn foreground_card(
                 option(goat2_contracts::ApprovalDecision::Accept, "Approve"),
                 option(goat2_contracts::ApprovalDecision::Decline, "Decline"),
             ]),
+            exact: false,
         },
     }));
     let opened = RequestOpened {

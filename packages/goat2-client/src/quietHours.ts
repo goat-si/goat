@@ -6,12 +6,21 @@ export const REDACTED_NOTIFICATION_PREVIEW = "New update from GOAT";
 
 export const DEFAULT_HOST_NOTIFICATION_SETTINGS: Readonly<HostNotificationSettings> = {
   turnCompleteMode: "unfocused",
-  phoneOnlyWhenAway: true,
+  phoneDelivery: "always",
+  phoneOnlyWhenAway: false,
   awayAfterSecs: 60,
   heldEscalationSecs: 30,
   muteExemptNeedsYou: true,
   hidePreviews: false,
 };
+
+/** Whether phone alerts wait while the person uses this computer. A host before phoneDelivery follows the older member. */
+export const phoneWaitsUntilAway = (s: HostNotificationSettings): boolean =>
+  s.phoneDelivery === undefined ? s.phoneOnlyWhenAway !== false : s.phoneDelivery === "when_away";
+
+/** Both members, so hosts and apps of either age read the same choice. */
+export const withPhoneWaiting = (s: HostNotificationSettings, wait: boolean): HostNotificationSettings =>
+  ({ ...s, phoneDelivery: wait ? "when_away" : "always", phoneOnlyWhenAway: wait });
 
 /** Parses strict 24-hour HH:MM into minutes since midnight (0..1439). */
 export function parseQuietHoursTime(raw: string): number | null {
