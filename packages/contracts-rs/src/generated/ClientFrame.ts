@@ -48,6 +48,7 @@ import type { DiffFileChangeType } from "./DiffFileChangeType.ts";
 import type { DiffScope } from "./DiffScope.ts";
 import type { DirectMode } from "./DirectMode.ts";
 import type { EnvironmentThemeRecord } from "./EnvironmentThemeRecord.ts";
+import type { Epoch } from "./Epoch.ts";
 import type { ExpectedPoolOwner } from "./ExpectedPoolOwner.ts";
 import type { FleetRoutingRequest } from "./FleetRoutingRequest.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
@@ -900,7 +901,23 @@ lastActivityAt: string, } | { "type": "work_stall_stop", reqId: string, clientRe
  * Machine that owns the thread; omitted for this host. A remote thread's read state lives on its
  * own machine, so the person's desktop, phone and reloads all see the same read state.
  */
-machine?: MachineRef, seq: number, } | { "type": "mark_read_many", reqId: string, clientRequestId: string,
+machine?: MachineRef, seq: number, } | { "type": "mark_group_read", reqId: string, clientRequestId: string,
+/**
+ * `groupKey` of the row.
+ */
+groupKey: string,
+/**
+ * `latestSeq` of the row the person saw.
+ */
+untilSeq: number,
+/**
+ * `epoch` of the frame that carried the row.
+ */
+epoch: Epoch,
+/**
+ * Machine of the row; omitted for this host.
+ */
+machine?: MachineRef, } | { "type": "mark_read_many", reqId: string, clientRequestId: string,
 /**
  * Machine that owns the threads; omitted for this host. This host answers remote_outdated,
  * with nothing sent, when that machine does not take the batch: send single mark_read then.
