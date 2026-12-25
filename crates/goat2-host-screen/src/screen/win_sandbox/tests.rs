@@ -323,7 +323,7 @@ fn stand_in_host() -> (std::process::Child, ProfileOwner) {
     use std::process::{Command, Stdio};
     let mut host = Command::new("cmd")
         // Waits on its own stdin: a program started here would outlive the kill of cmd.
-        .args(["/Q", "/C", "echo ready& set /p wait="])
+        .args(["/Q", "/C", "echo ready& >NUL set /p wait="])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

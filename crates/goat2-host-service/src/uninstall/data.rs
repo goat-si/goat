@@ -24,6 +24,7 @@ const KNOWN: &[&str] = &[
     "agent-downloads",
     "antigravity-tmp",
     "approved-setup-scripts.json",
+    "artifact-ai",
     "artifact-shares",
     "artifacts",
     "attachment-uploads",

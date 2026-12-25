@@ -262,11 +262,11 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 /// Detailed mobile / `Phone` topic notes for `goat_describe { path: "screen.run", topic: "phone" }`.
 pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (screen-target/36): iPhone, iOS Simulator and Android via screen.phone().
 // Bind: const phone = await screen.phone(deviceId? | { deviceId?, host? }).
-// host: a virtual phone on another trusted machine whose Remote access for Devices allows it (live_access_off, live_access_view_only). Secrets, waitAuth, gestures, openUrl, clipboard, record, files, holdMs, coordSpace and emergencyStop({ all: true }) stay here.
+// host: a virtual phone on another trusted machine that allows it (live_access_off, live_access_view_only). Secrets, waitAuth, gestures, openUrl, clipboard, record, files, holdMs, coordSpace and emergencyStop({ all: true }) stay here.
 // Wi-Fi phones are read-only until the person enables them.
 // ARG-ORDER TRAP: phone.type(target, text) is TARGET FIRST (tab.type/app.type: text first). target = "@eN" | { ref, snapshotId? } | obs.ref(n) (never { x, y }).
 // - phone.describe(): geometry, orientation, lock/control state.
-// - phone.observe({ includeMedia?, screenshot?, annotate?, ifChangedSince?, maxElements?, skipUnchanged? }): { snapshotId, elements, ref(idOrIndex) }; maxElements 1..512. annotate: numbered marks. ifChangedSince: earlier snapshotId; unchanged: true has no elements, its refs stand. skipUnchanged omits the same screenshot. Keep earlier screenshots with screen.emitImage(obs).
+// - phone.observe({ includeMedia?, screenshot?, annotate?, ifChangedSince?, maxElements?, skipUnchanged? }): { snapshotId, elements, ref(idOrIndex) }; annotate: numbered marks. ifChangedSince: earlier snapshotId; unchanged: true without elements: its refs stand. skipUnchanged omits the same screenshot (unchangedFromImageRef). Keep earlier screenshots with screen.emitImage(obs).
 // - phone.tap(target, { coordSpace?, holdMs? }): a target or { x, y }; options need { x, y }: coordSpace logical or screenshot, holdMs 1..10000.
 // - phone.type(target, text): read back before submit.
 // - phone.swipe({ x, y }, { x, y }, { durationMs?, motion?, edge?, coordSpace? }): motion flick or place; edge top, bottom, left or right; 60..5000 ms.
@@ -278,16 +278,16 @@ pub const SCREEN_TARGET_API_PHONE: &str = r#"// screen.run topic=phone (screen-t
 // - phone.listApps({ query?, filter? }): { apps: [{ bundleId, name }] }; filter: user, system or all.
 // - phone.openApp(app): ID or Korean/English name. ambiguous_app, app_not_found: see candidates.
 // - phone.assert({ text?, gone?, label?, role?, value?, enabled?, foregroundBundle? }): all must hold, else assertion_failed. On a password screen only foregroundBundle.
-// - phone.openUrl(url, { targetBundleId?, waitPackage?, timeoutMs? }): http(s). waitPackage: waits for that app in front.
+// - phone.openUrl(url, { targetBundleId?, waitPackage?, timeoutMs? }): http(s). waitPackage: waits for that app in front (waited.reached).
 // - phone.syslog({ bundleId, lines?, sinceMs? }): one app's last log lines (adb, iOS Simulator). Untrusted text.
-// - phone.record({ action, maxMs? }): start, then stop for { path }. Up to 120 s. Deleted when the lease ends.
+// - phone.record({ action, maxMs? }): start, then stop for { path }. Up to 120 s. Deleted when a protected app shows or the lease ends.
 // - phone.dnd({ enabled? }): do not disturb (adb). Without enabled it only reads.
 // - phone.voiceover({ enabled? }): VoiceOver (simulator) or TalkBack (adb).
-// - phone.files({ action, id?, path? }): list, pull, remove or push GOAT Bridge files (16 MB).
+// - phone.files({ action, id?, path? }): list, pull, remove shared files (GOAT Bridge); push a workspace file.
 // - phone.clipboard({ action, text?, scope? }): refused by default (clipboard_scope_denied).
 // - phone.batch(steps, { expectedForegroundBundle?, finalObserve? }): 1..16 { method, target?, args? }: tap, type, swipe, press, pressKey, openApp, waitFor, waitGone, waitStable, assert, sleep ({ ms } up to 5000), observe; all checked first, stops at the first failure. finalObserve: true or { includeMedia?, screenshot?, annotate?, ifChangedSince?, maxElements? }.
-// - phone.fillSecret(handle, mode?, target?): mode keypad, ax_press or text (omit: GOAT picks); target: the secure field or keypad.
-// - phone.waitFor(text, { timeoutMs? }): until shown (1..60000 ms).
+// - phone.fillSecret(handle, mode?, target?): mode keypad, ax_press or text; target: the secure field or keypad.
+// - phone.waitFor(text, { timeoutMs? }): until shown.
 // - phone.waitGone(text, { timeoutMs? }): until gone.
 // - phone.waitStable({ stableMs?, timeoutMs? }): until the screen is still.
 // - phone.waitAuth(reason, { timeoutMs? }): hands a locked phone to the person.
