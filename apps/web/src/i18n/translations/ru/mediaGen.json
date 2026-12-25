@@ -163,6 +163,7 @@
   "mediaGen.studio.mode": "Режим",
   "mediaGen.studio.model": "Модель",
   "mediaGen.studio.modelValue": "Модель: {model}",
+  "mediaGen.studio.modelsFailed": "Не удалось загрузить список моделей.",
   "mediaGen.studio.more": "Ещё",
   "mediaGen.studio.needsKey": "Нужен ключ API",
   "mediaGen.studio.noHost": "Подключите хост, чтобы создавать",
