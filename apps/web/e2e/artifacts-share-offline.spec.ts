@@ -44,7 +44,7 @@ for (const scheme of ["light", "dark"] as const) {
     await share.click();
     const dialog = page.locator("[data-artifact-share-dialog]");
     await expect(dialog.locator("[data-artifact-share-review]")).toBeVisible();
-    await expect(dialog.locator(".artifact-share-changes")).toContainText("[path removed]");
+    await expect(dialog.locator(".artifact-share-changes")).toContainText("~/work/api-server");
     await shot(page, `${scheme}-share-review`);
     await dialog.locator("[data-artifact-share-create]").click();
     await expect(dialog.locator("[data-artifact-share-link]")).toHaveCount(1);

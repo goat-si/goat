@@ -117,8 +117,7 @@ pub fn announce_write(out: &WriteOutcome) -> Option<(goat2_contracts::ArtifactRe
     (!out.replayed).then(|| (out.artifact.clone(), false))
 }
 
-/// `artifact_share`: under the artifact write order, so a delete cannot fall between reading an
-/// artifact and keeping a copy of it.
+/// `artifact_share`. A change runs in the artifact write order: no delete falls inside it.
 async fn share(
     host: &Host,
     artifact: goat2_contracts::ArtifactId,
@@ -129,8 +128,12 @@ async fn share(
     let shared = tokio::task::spawn_blocking(move || {
         let files = &host.inner.files;
         let shares = files.artifact_shares()?.clone();
-        let track = |task| host.track(&task);
-        Some(files.with_artifact_write_order(|| shares.run(&artifact, action, track)))
+        let changes = action.changes();
+        let run = || shares.run(&artifact, action, |task| host.track(&task));
+        Some(match changes {
+            true => files.with_artifact_write_order(run),
+            false => run(),
+        })
     });
     match shared.await {
         Ok(Some(value)) => Ok(crate::api::CommandValue {

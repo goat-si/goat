@@ -214,6 +214,12 @@ impl PublishedSnapshotStore {
         // The list is made with the store, before its snapshots folder exists, and never after.
         let revocations = RevocationStore::open(dir, RevocationScope::Published, fresh)?;
         std::fs::create_dir_all(&snapshots).map_err(io)?;
+        // A create the host did not live to finish; no id names one.
+        for entry in std::fs::read_dir(&snapshots).map_err(io)?.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(".staging-") {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
         Ok(Self {
             dir: dir.to_path_buf(),
             signing,

@@ -20,6 +20,8 @@
   "artifactShare.link": "版本 {version}，有效期至 {date}",
   "artifactShare.links": "有效链接",
   "artifactShare.local": "此设备未设置公开地址，因此链接只能在此设备上打开。",
+  "artifactShare.network": "此设备在线时，网络中任何能访问此设备地址的人都可以打开链接。",
+  "artifactShare.notListening": "此设备上的另一个程序正在使用链接地址，因此这些链接目前无法打开。",
   "artifactShare.problem.address": "此设备上的另一个程序正在使用链接地址。请关闭它后重试。",
   "artifactShare.problem.changed": "产物已更改。请查看新的检查结果，然后创建链接。",
   "artifactShare.problem.copy": "无法复制链接。",

@@ -20,6 +20,8 @@
   "artifactShare.link": "버전 {version}, {date}까지",
   "artifactShare.links": "사용 중인 링크",
   "artifactShare.local": "이 기기에 공개 주소가 설정되지 않아 이 기기에서만 링크가 열려요.",
+  "artifactShare.network": "이 기기가 온라인이면 네트워크에서 이 기기의 주소에 접속할 수 있는 누구나 링크를 열 수 있어요.",
+  "artifactShare.notListening": "이 기기의 다른 프로그램이 주소를 쓰고 있어 지금은 링크가 열리지 않아요.",
   "artifactShare.problem.address": "이 기기의 다른 프로그램이 링크 주소를 쓰고 있어요. 그 프로그램을 닫고 다시 시도해 주세요.",
   "artifactShare.problem.changed": "아티팩트가 바뀌었어요. 새 검토 내용을 확인한 뒤 링크를 만들어 주세요.",
   "artifactShare.problem.copy": "링크를 복사하지 못했어요.",

@@ -20,6 +20,8 @@
   "artifactShare.link": "Version {version}, jusqu'au {date}",
   "artifactShare.links": "Liens actifs",
   "artifactShare.local": "Aucune adresse publique n'est définie pour cette machine : le lien s'ouvre uniquement sur celle-ci.",
+  "artifactShare.network": "Le lien s'ouvre pour toute personne pouvant joindre l'adresse de cette machine sur son réseau, tant qu'elle est en ligne.",
+  "artifactShare.notListening": "Ces liens ne s'ouvrent pas pour le moment, car un autre programme de cette machine utilise leur adresse.",
   "artifactShare.problem.address": "Un autre programme de cette machine utilise l'adresse du lien. Fermez-le et réessayez.",
   "artifactShare.problem.changed": "L'artefact a changé. Consultez la nouvelle vérification, puis créez le lien.",
   "artifactShare.problem.copy": "Impossible de copier le lien.",

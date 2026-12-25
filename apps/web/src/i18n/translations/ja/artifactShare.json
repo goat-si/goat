@@ -20,6 +20,8 @@
   "artifactShare.link": "バージョン {version}、{date} まで",
   "artifactShare.links": "有効なリンク",
   "artifactShare.local": "このマシンに公開アドレスが設定されていないため、リンクはこのマシンでのみ開けます。",
+  "artifactShare.network": "このマシンがオンラインの間、ネットワーク上でこのマシンのアドレスに接続できる人は誰でもリンクを開けます。",
+  "artifactShare.notListening": "このマシンの別のプログラムがアドレスを使用しているため、現在これらのリンクは開けません。",
   "artifactShare.problem.address": "このマシンの別のプログラムがリンクのアドレスを使用しています。終了してからもう一度お試しください。",
   "artifactShare.problem.changed": "アーティファクトが変更されました。新しい確認内容を見てからリンクを作成してください。",
   "artifactShare.problem.copy": "リンクをコピーできませんでした。",

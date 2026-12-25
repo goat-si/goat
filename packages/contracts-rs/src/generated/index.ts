@@ -83,6 +83,7 @@ export type * from "./ArtifactShareAction.ts";
 export type * from "./ArtifactShareFinding.ts";
 export type * from "./ArtifactShareFindingKind.ts";
 export type * from "./ArtifactShareLink.ts";
+export type * from "./ArtifactShareReach.ts";
 export type * from "./ArtifactShareReview.ts";
 export type * from "./ArtifactSharesValue.ts";
 export type * from "./ArtifactShellKind.ts";

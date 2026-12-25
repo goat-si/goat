@@ -210,7 +210,8 @@ async fn a_link_ends_with_revoke_expiry_and_delete_and_is_the_same_when_copied_a
     let (first, second) = (f.share(&id).unwrap(), f.share(&id).unwrap());
     let kept = f.share(&other).unwrap();
     let listed = f.run(&id, ArtifactShareAction::List {}).unwrap();
-    assert!(!listed.is_public);
+    assert_eq!(listed.reach, ArtifactShareReach::ThisMachine);
+    assert!(listed.listening);
     assert_eq!(listed.shares.len(), 2);
     assert!(listed.shares.contains(&first) && listed.shares.contains(&second));
 
@@ -435,11 +436,23 @@ async fn links_keep_their_address_over_a_restart_and_a_taken_one_is_an_error() {
     let listed = blocked
         .run(&id, ArtifactShareAction::List {}, |_| ())
         .unwrap();
+    // The link is still the person's to end, and the window can say that it does not open now.
     assert_eq!(listed.shares, [link.clone()]);
+    assert!(!listed.listening);
     drop(taken);
-    let shares = reopened();
+    // Looking at the links again is enough once the address is free.
     let tasks = f.tasks.clone();
-    shares.start(move |t| lock(&tasks).push(t));
+    let listed = blocked.run(&id, ArtifactShareAction::List {}, move |t| {
+        lock(&tasks).push(t)
+    });
+    assert!(listed.unwrap().listening);
+    assert_eq!(open(&link).await.status(), 200);
+    stop();
+    while std::net::TcpListener::bind(addr).is_err() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let tasks = f.tasks.clone();
+    reopened().start(move |t| lock(&tasks).push(t));
     assert_eq!(open(&link).await.status(), 200);
 }
 
@@ -456,5 +469,88 @@ async fn a_public_address_is_in_the_link_and_a_host_without_links_does_not_liste
         link.url
             .starts_with("https://share.example.com/goat/share/artifact#g2s2.")
     );
-    assert!(f.run(&id, ArtifactShareAction::List {}).unwrap().is_public);
+    let listed = f.run(&id, ArtifactShareAction::List {}).unwrap();
+    assert_eq!(listed.reach, ArtifactShareReach::Public);
+}
+
+#[tokio::test]
+async fn a_listener_other_machines_reach_is_never_called_local() {
+    let reach = |listen: &str| {
+        fixture_at(ShareAddress {
+            public: PublishGate::default(),
+            listen: Some(listen.parse().unwrap()),
+        })
+        .shares
+        .reach()
+    };
+    assert_eq!(reach("127.0.0.1:0"), ArtifactShareReach::ThisMachine);
+    assert_eq!(reach("192.168.0.2:7000"), ArtifactShareReach::Network);
+    // Every interface names no address for a link, so it needs a public one.
+    let everywhere = "0.0.0.0:0";
+    assert_eq!(reach(everywhere), ArtifactShareReach::ThisMachine);
+    let f = fixture_at(ShareAddress {
+        public: PublishGate::from_setting(Some("https://share.example.com")).unwrap(),
+        listen: Some(everywhere.parse().unwrap()),
+    });
+    assert_eq!(f.shares.reach(), ArtifactShareReach::Public);
+    assert!(f.shares.address.listen.is_some());
+}
+
+#[tokio::test]
+async fn an_idle_connection_ends_and_lets_the_next_guest_in() {
+    use tokio::io::AsyncReadExt as _;
+    let f = fixture();
+    let tcp = listener::bind(loopback(0)).unwrap();
+    let addr = tcp.local_addr().unwrap();
+    let one = listener::GuestConnections::new(tcp, 1, Duration::from_millis(300));
+    let router = listener::router(f.shares.clone());
+    let task = tokio::spawn(async move { axum::serve(one, router).await.unwrap() });
+    lock(&f.tasks).push(task);
+    let mut idle = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let page = reqwest::get(format!("http://{addr}{}", listener::PAGE_ROUTE));
+    let page = tokio::time::timeout(Duration::from_secs(20), page).await;
+    assert_eq!(page.expect("the slot came free").unwrap().status(), 200);
+    let ended = tokio::time::timeout(Duration::from_secs(20), idle.read(&mut [0; 1])).await;
+    assert!(matches!(ended.unwrap(), Ok(0) | Err(_)));
+}
+
+#[tokio::test]
+async fn host_start_ends_links_whose_artifact_went_while_it_was_down() {
+    let f = fixture();
+    let id = f.create(ArtifactKind::Code, "t", "one", false);
+    f.share(&id).unwrap();
+    let folder = f.dir.path().join("artifact-shares/snapshots");
+    let copies = || std::fs::read_dir(&folder).unwrap().count();
+    std::fs::create_dir(folder.join(".staging-left")).unwrap();
+    assert_eq!(copies(), 2);
+    f.artifacts
+        .delete(&DeleteArtifact {
+            request: None,
+            artifact_id: id,
+            expected_version: None,
+        })
+        .unwrap();
+    let again = open_shares(
+        f.dir.path(),
+        &f.artifacts,
+        &f.approved,
+        &f.now,
+        ShareAddress::default(),
+    );
+    again.start(|_| panic!("no link is left"));
+    assert_eq!(copies(), 0);
+}
+
+#[tokio::test]
+async fn reading_a_link_often_keeps_one_ticket() {
+    let f = fixture();
+    let id = f.create(ArtifactKind::Html, "Page", "<p>hi</p>", false);
+    let (_, secret) = split(&f.share(&id).unwrap());
+    let view = || f.shares.open_link(&secret).unwrap().view.unwrap();
+    let first = view();
+    assert_eq!(view(), first);
+    f.now.fetch_add(TICKET_TTL_MS / 2, Ordering::SeqCst);
+    // Renewed while the first still opens the frame it was given for.
+    assert_ne!(view(), first);
+    assert!(f.shares.open_view(&first).is_ok());
 }

@@ -2091,6 +2091,21 @@
       ],
       "type": "object"
     },
+    "ArtifactShareReach": {
+      "anyOf": [
+        {
+          "enum": [
+            "this_machine",
+            "network",
+            "public"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ArtifactShareReview": {
       "description": "What a link to one version would show.",
       "properties": {
@@ -2154,9 +2169,12 @@
           ],
           "description": "The link `create` made."
         },
-        "isPublic": {
-          "description": "The links use the public address the owner set. Otherwise they open on this machine only.",
+        "listening": {
+          "description": "The links' listener runs. False with live links means that another program holds its address\nand that they do not open now.",
           "type": "boolean"
+        },
+        "reach": {
+          "$ref": "#/$defs/ArtifactShareReach"
         },
         "review": {
           "anyOf": [
@@ -2178,7 +2196,8 @@
       },
       "required": [
         "shares",
-        "isPublic"
+        "reach",
+        "listening"
       ],
       "type": "object"
     },

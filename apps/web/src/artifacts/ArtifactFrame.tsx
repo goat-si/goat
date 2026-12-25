@@ -306,7 +306,7 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
       // Before the frame, which may call at once. Without its chunk the page's calls find no bridge.
       const bridge = answer.ok && answer.value.capabilities.ai === true ? await loadAiBridge() : null;
       if (cancelled) return;
-      if (!answer.ok) { setError({ message: answer.message, offline: target !== null && isMachineOfflineReason(answer.reason) }); return; }
+      if (!answer.ok) { setError({ message: answer.message, offline: (target !== null || isHostedWeb()) && isMachineOfflineReason(answer.reason) }); return; }
       // The hosted web reads the document through its Pen session into its own frame page; elsewhere the frame loads the
       // host's render route.
       const hosted = isHostedWeb() ? hostedHttp() : null;

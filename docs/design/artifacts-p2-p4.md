@@ -68,7 +68,7 @@ A call is written down before the model runs.
 | Limit | Value |
 |---|---|
 | Calls of one artifact | 6 a minute, 100 in 24 hours, one at a time |
-| Bytes of one artifact, prompts and answers | 1 MiB in 24 hours |
+| Bytes of one artifact, prompts, schemas and answers | 1 MiB in 24 hours |
 | The same prompt | 3 times in 10 minutes |
 | Calls of the machine at once | 2 |
 | Prompt, schema, answer | 64 KiB, 16 KiB, 256 KiB |
@@ -106,7 +106,7 @@ checked against its `contentSha256` when saved and when read, in this browser's 
   its artifacts: a delete or a newer version drops the copy. When a feed starts, all copies of that machine are asked
   about in pages of 25, the ones checked longest ago first.
 - **Whose.** Copies belong to the signed-in account. A temporary web session saves nothing. Signing out deletes the
-  database, and a write that began before it is refused inside its transaction.
+  database and leaves a mark that every window reads inside its write, so no window saves a copy for a sign-in from before it.
 - **Fallback.** Without IndexedDB nothing is saved and nothing else changes. When the browser gives less than the cap, the
   less used half goes and the write is tried once more.
 - **Reading.** The viewer shows the copy when the artifact's machine is out of reach, and the screen for "every machine is

@@ -20,6 +20,8 @@
   "artifactShare.link": "Versión {version}, hasta el {date}",
   "artifactShare.links": "Enlaces activos",
   "artifactShare.local": "Este equipo no tiene una dirección pública, así que el enlace solo se abre en este equipo.",
+  "artifactShare.network": "El enlace se abre para cualquiera que pueda acceder a la dirección de este equipo en su red, mientras esté en línea.",
+  "artifactShare.notListening": "Estos enlaces no se abren ahora porque otro programa de este equipo usa su dirección.",
   "artifactShare.problem.address": "Otro programa de este equipo usa la dirección del enlace. Ciérralo e inténtalo de nuevo.",
   "artifactShare.problem.changed": "El artefacto ha cambiado. Consulta la nueva revisión y crea el enlace.",
   "artifactShare.problem.copy": "No se pudo copiar el enlace.",

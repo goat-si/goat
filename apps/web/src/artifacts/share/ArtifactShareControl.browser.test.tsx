@@ -35,7 +35,8 @@ async function mount(texts: Record<number, string>) {
   cleanup.push(() => { root.unmount(); element.remove(); });
   const artifact = { artifactId: "a", machine: null };
   await act(async () => root.render(<V1I18n><ArtifactShareControl client={client} artifact={artifact} title="Report" version={2} /></V1I18n>));
-  return { host, copied };
+  const show = (version: number) => act(async () => root.render(<V1I18n><ArtifactShareControl client={client} artifact={artifact} title="Report" version={version} /></V1I18n>));
+  return { host, copied, show };
 }
 
 it("shows what is taken out, creates a link, says that it is shared, copies it again and ends it", async () => {
@@ -45,7 +46,7 @@ it("shows what is taken out, creates a link, says that it is shared, copies it a
   await shown('[data-artifact-share-review="1"]');
   const changes = find(".artifact-share-changes")!.textContent!;
   expect(changes).toContain("/Users/someone/notes.md");
-  expect(changes).toContain("[path removed]");
+  expect(changes).toContain("~/notes.md");
   expect(changes).not.toContain("Done");
   await click('[data-artifact-share-life="1"]');
   await click("[data-artifact-share-create]");
@@ -58,6 +59,17 @@ it("shows what is taken out, creates a link, says that it is shared, copies it a
   await click("[data-artifact-share-end]");
   await vi.waitFor(() => expect(find("[data-artifact-share-link]")).toBeNull());
   expect(find("[data-artifact-share]")!.dataset.artifactShare).toBe("0");
+});
+
+it("names and shares the reviewed version when a newer one arrives meanwhile", async () => {
+  const { host, show } = await mount({ 2: "two", 3: "three" });
+  await click("[data-artifact-share]");
+  await shown('[data-artifact-share-review="0"]');
+  await show(3);
+  expect(find("[data-artifact-share-dialog]")!.textContent).toContain("can read version 2");
+  await click("[data-artifact-share-create]");
+  await shown("[data-artifact-share-link]");
+  expect(host.sent.at(-1)).toMatchObject({ op: "create", version: 2 });
 });
 
 it("shows the new review instead of a link when the artifact changed meanwhile", async () => {

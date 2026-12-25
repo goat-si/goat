@@ -39,6 +39,7 @@ const signedIn = (mode?: string, account = "acc"): HostedAuthSnapshot => ({
 }) as unknown as HostedAuthSnapshot;
 
 beforeEach(async () => {
+  localStorage.removeItem(OFFLINE_DATABASE);
   await new Promise<void>((resolve) => { indexedDB.deleteDatabase(OFFLINE_DATABASE).onsuccess = () => resolve(); });
 });
 afterEach(() => { setHostedHttpSource(null); __resetHostedAuthStoreForTests(); });
@@ -135,4 +136,46 @@ it("follows a machine once however often it is asked to", async () => {
   followCopies(host.client);
   followCopies(host.client);
   await vi.waitFor(() => expect(host.listeners.size).toBe(1));
+});
+
+it("saves nothing more in this window once another one signed out", async () => {
+  setHostedHttpSource(() => null);
+  __resetHostedAuthStoreForTests({ snapshot: signedIn() });
+  const host = machine({ a: { version: 1, text: "a" }, b: { version: 1, text: "b" } });
+  let answer = () => {};
+  host.wait(new Promise((resolve) => { answer = resolve; }));
+  const saving = keepCopy(host.client, { artifactId: "a", machine: null }, host.record("a"));
+  await vi.waitFor(() => expect(host.asked.at(-1)).toBe("artifact_read_text:a"));
+  // What signOutHostedAuth does in the other window: this one's person still looks signed in.
+  localStorage.setItem(OFFLINE_DATABASE, String(Date.now() + 1));
+  indexedDB.deleteDatabase(OFFLINE_DATABASE);
+  answer();
+  expect(await saving).toBe(false);
+  expect(await keepCopy(host.client, { artifactId: "b", machine: null }, host.record("b"))).toBe(false);
+  expect(await savedCopies()).toEqual([]);
+});
+
+it("keeps the account's copies when a temporary session ends", async () => {
+  setHostedHttpSource(() => null);
+  __resetHostedAuthStoreForTests({ snapshot: signedIn() });
+  const host = machine({ a: { version: 1, text: "a" } });
+  expect(await keepCopy(host.client, { artifactId: "a", machine: null }, host.record("a"))).toBe(true);
+  __resetHostedAuthStoreForTests({ snapshot: signedIn("temporary_web_session") });
+  signOutHostedAuth();
+  __resetHostedAuthStoreForTests({ snapshot: signedIn() });
+  expect(await savedCopies()).toHaveLength(1);
+});
+
+it("does not keep a copy of an artifact that was deleted while its text was on its way", async () => {
+  const artifacts: Record<string, { version: number; text: string }> = { a: { version: 1, text: "a" } };
+  const host = machine(artifacts);
+  const record = host.record("a");
+  const command = host.client.command.bind(host.client);
+  vi.spyOn(host.client, "command").mockImplementation(async (...args) => {
+    const answer = await command(...args);
+    if ((args[0] as { type: string }).type === "artifact_read_text") delete artifacts.a;
+    return answer;
+  });
+  await keepCopy(host.client, { artifactId: "a", machine: ATLAS }, record);
+  expect(await savedCopies()).toEqual([]);
 });

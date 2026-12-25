@@ -3,7 +3,7 @@
 // answers nothing and every write is dropped: the cache is never needed for anything else to work.
 import { copyBytes, evictionOrder, expired, OFFLINE_CAP_BYTES, planPut, type OfflineEntry, type OfflineMeta } from "./offlinePlan.ts";
 
-/** hostedAuth.ts deletes this database by name when the person signs out. */
+/** hostedAuth.ts deletes this database by name when the person signs out, and keeps when under the same name. */
 export const OFFLINE_DATABASE = "goat2-artifact-offline";
 const ENTRIES = "entries";
 const TEXTS = "texts";
@@ -121,10 +121,13 @@ export async function takeCopy(key: string, nowMs: number): Promise<{ readonly e
   return outcome.ok ? outcome.value : null;
 }
 
-/** Every copy that has not expired, last used first. */
+/** Every copy, last used first. Deletes the ones that expired. */
 export async function listCopies(nowMs: number): Promise<readonly OfflineEntry[]> {
-  const outcome = await transact<readonly OfflineEntry[]>("readonly", (entries, _texts, done) => {
-    allEntries(entries, (all) => done(all.filter((entry) => !expired(entry, nowMs)).sort((a, b) => -evictionOrder(a, b))));
+  const outcome = await transact<readonly OfflineEntry[]>("readwrite", (entries, texts, done) => {
+    allEntries(entries, (all) => {
+      for (const { key } of all.filter((entry) => expired(entry, nowMs))) { entries.delete(key); texts.delete(key); }
+      done(all.filter((entry) => !expired(entry, nowMs)).sort((a, b) => -evictionOrder(a, b)));
+    });
   });
   return outcome.ok ? outcome.value : [];
 }

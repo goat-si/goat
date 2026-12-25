@@ -4,6 +4,8 @@ import type { HostClient } from "../../host/client.ts";
 import { readArtifactText, shareArtifact, type ArtifactAnswer, type ArtifactRef } from "../api.ts";
 
 export interface ShareView {
+  /** The version the dialog is about: the reviewed one, whatever the viewer shows since. */
+  readonly version: number | null;
   /** null until the host answered. */
   readonly shares: ArtifactSharesValue | null;
   /** What a link to the reviewed version would show, with that version's own text; null while it is checked. */
@@ -14,7 +16,7 @@ export interface ShareView {
 }
 
 export class ArtifactShareStore {
-  private view: ShareView = { shares: null, review: null, busy: false, problem: null };
+  private view: ShareView = { version: null, shares: null, review: null, busy: false, problem: null };
   private readonly listeners = new Set<() => void>();
   private asked = false;
   private reviews = 0;
@@ -48,7 +50,7 @@ export class ArtifactShareStore {
   /** Reads what a link to `version` would show. */
   async review(version: number, problem: ShareView["problem"] = null): Promise<void> {
     const mine = ++this.reviews;
-    this.set({ review: null, problem });
+    this.set({ version, review: null, problem });
     const [answer, source] = await Promise.all([this.send({ op: "review", version }), readArtifactText(this.client, this.artifact, version)]);
     if (mine !== this.reviews) return;
     if (!answer.ok) { this.set({ problem: answer }); return; }

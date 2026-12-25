@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use goat2_contracts::{ArtifactCapabilities, ArtifactSnapshotErrorCode as Code, CommandError};
+use goat2_contracts::{
+    ArtifactCapabilities, ArtifactId, ArtifactSnapshotErrorCode as Code, CommandError,
+};
 use goat2_host_assets::artifact_ai::gate::ArtifactAiGate;
 use goat2_host_assets::artifact_ai::{
     ArtifactAiProvider, CompletionChannel, IsolatedCompletionRequest, IsolatedTextCompletion,
@@ -50,6 +52,20 @@ pub fn open_shares(
         .map(Arc::new)
         .inspect_err(|e| tracing::warn!(code = e.code, "artifact links are not available"))
         .ok()
+}
+
+/// Ends the links and the AI consent of an artifact that was deleted.
+pub fn forget(
+    shares: Option<&Arc<ArtifactShares>>,
+    render: &Option<Arc<ArtifactRenderService>>,
+    artifact: &ArtifactId,
+) {
+    if let Some(shares) = shares {
+        shares.end_for(artifact);
+    }
+    if let Some(render) = render {
+        render.forget_ai(artifact);
+    }
 }
 
 /// A refused share action as a command error.

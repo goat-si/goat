@@ -27,6 +27,8 @@ const PROBLEMS = {
   share_limit: "artifactShare.problem.limit",
 } as const;
 
+const REACH = { this_machine: "artifactShare.local", network: "artifactShare.network", public: "artifactShare.public" } as const;
+
 async function writeClipboard(text: string): Promise<boolean> {
   try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
 }
@@ -53,16 +55,16 @@ export function ArtifactShareControl(props: ArtifactShareControlProps) {
         <ArtifactShareIcon />
         {count > 0 ? <span className="artifact-share-count" aria-hidden="true">{count}</span> : null}
       </button>
-      {open ? <ShareDialog store={store} title={props.title} version={props.version} onClose={() => setOpen(false)} /> : null}
+      {open ? <ShareDialog store={store} title={props.title} onClose={() => setOpen(false)} /> : null}
     </>
   );
 }
 
-function ShareDialog(props: { readonly store: ArtifactShareStore; readonly title: string; readonly version: number; readonly onClose: () => void }) {
+function ShareDialog(props: { readonly store: ArtifactShareStore; readonly title: string; readonly onClose: () => void }) {
   const t = useWebT();
   const locale = useWebLocale();
-  const { store, version } = props;
-  const { shares, review, busy, problem: refused } = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const { store } = props;
+  const { version, shares, review, busy, problem: refused } = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [days, setDays] = useState(7);
   const [ended, setEnded] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
@@ -93,11 +95,12 @@ function ShareDialog(props: { readonly store: ArtifactShareStore; readonly title
       <DialogPopup data-artifact-share-dialog="" className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{t("artifactShare.title", { title: props.title })}</DialogTitle>
-          <DialogDescription>{t("artifactShare.description", { version })}</DialogDescription>
+          <DialogDescription>{t("artifactShare.description", { version: version ?? 0 })}</DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <div className="artifact-share-body">
-            {shares ? <p className="artifact-share-note" data-artifact-share-address={shares.isPublic ? "public" : "local"}>{t(shares.isPublic ? "artifactShare.public" : "artifactShare.local")}</p> : null}
+            {shares ? <p className="artifact-share-note" data-artifact-share-address={shares.reach}>{t(REACH[shares.reach as keyof typeof REACH] ?? "artifactShare.network")}</p> : null}
+            {shares && links.length > 0 && !shares.listening ? <p role="alert" data-artifact-share-closed="">{t("artifactShare.notListening")}</p> : null}
             {review === null && problem === null ? <p className="artifact-share-note" role="status">{t("artifactShare.checking")}</p> : null}
             {blocked ? <p data-artifact-share-blocked="">{t("artifactShare.blocked")}</p> : null}
             {review && !blocked ? (

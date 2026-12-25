@@ -41,11 +41,14 @@ signature, the revocation list, the expiry, the copy's hash and that the artifac
 |---|---|
 | neither | a loopback port the host keeps while a link is live: links open on this machine only |
 | `GOAT2_ARTIFACTS_PUBLISH_ENDPOINT` | the owner's `https` address in front of the listener; links name it |
-| `GOAT2_ARTIFACT_SHARE_LISTEN_ADDR` | `ip:port` the listener uses instead, for the owner's own proxy or network |
+| `GOAT2_ARTIFACT_SHARE_LISTEN_ADDR` | `ip:port` the listener uses instead, for the owner's own proxy or network; every interface (`0.0.0.0`) only together with the public address |
 
 The listener starts with the first link and at host start while one is live. When another program holds the kept port,
-sharing answers `share_address_in_use` and keeps the port, because existing links name it. The listener is bound before a
-copy is kept, so a failed bind leaves no copy behind. The dialog says which of the two reaches a link has.
+sharing answers `share_address_in_use` and keeps the port, because existing links name it. The listener starts as soon as
+the port is free (tried every 15 seconds and whenever the links are listed), and until then the dialog says that the links
+do not open. The listener is bound before a
+copy is kept, so a failed bind leaves no copy behind. It serves 64 connections at
+a time, each for at most a minute. The dialog says who can open a link: this machine, its network, or anyone.
 
 ## 4. Review before a link exists
 

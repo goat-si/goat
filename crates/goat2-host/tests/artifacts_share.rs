@@ -226,6 +226,9 @@ async fn a_guest_reads_the_reviewed_copy_until_the_link_ends_or_the_artifact_goe
         .command(json!({"type": "artifact_delete", "artifactId": id, "expectedVersion": 1}))
         .await;
     assert_eq!(deleted["ok"], true, "{deleted}");
+    // The copy went with the delete itself, before any guest asked.
+    let copies = live.dir.path().join("artifact-shares/snapshots");
+    assert_eq!(std::fs::read_dir(copies).unwrap().count(), 0);
     assert_eq!(open(&again).await.status(), 404);
 }
 
@@ -300,4 +303,13 @@ async fn an_artifact_asks_a_model_only_after_a_person_allows_it() {
         reviewed["value"]["artifactShares"]["review"]["blocked"],
         "capability_not_publishable"
     );
+
+    // Consent and usage go with the artifact.
+    let ledger = live.dir.path().join("artifact-ai/ai.json");
+    assert!(std::fs::read_to_string(&ledger).unwrap().contains(&id));
+    let deleted = live
+        .command(json!({"type": "artifact_delete", "artifactId": id, "expectedVersion": 1}))
+        .await;
+    assert_eq!(deleted["ok"], true, "{deleted}");
+    assert!(!std::fs::read_to_string(&ledger).unwrap().contains(&id));
 }

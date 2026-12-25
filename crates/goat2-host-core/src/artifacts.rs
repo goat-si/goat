@@ -197,12 +197,8 @@ impl Host {
         deleted: bool,
     ) {
         if deleted {
-            if let Some(shares) = self.inner.files.artifact_shares() {
-                shares.end_for(&artifact.artifact_id);
-            }
-            if let Some(render) = self.inner.files.artifact_render() {
-                render.forget_ai(&artifact.artifact_id);
-            }
+            let (files, id) = (&self.inner.files, &artifact.artifact_id);
+            artifact_host::forget(files.artifact_shares(), files.artifact_render(), id);
         }
         let _ = self
             .inner

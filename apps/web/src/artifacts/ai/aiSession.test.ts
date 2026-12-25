@@ -69,6 +69,8 @@ describe("window.goat.ai in the shell", () => {
     expect(most).toBe(1);
     expect(replies.filter((reply) => reply.code === "busy")).toHaveLength(2);
     expect((await h.session.call(message("complete", { prompt: "after" }))).ok).toBe(true);
+    const limits = await Promise.all(Array.from({ length: 50 }, (_, i) => h.session.call(message("limits", {}, i))));
+    expect(limits.filter((reply) => reply.ok)).toHaveLength(MAX_WAITING_CALLS);
   });
 
   it("answers every waiting call when its frame goes", async () => {

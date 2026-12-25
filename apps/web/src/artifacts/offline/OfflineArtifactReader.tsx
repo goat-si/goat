@@ -1,6 +1,6 @@
 // Reads one saved copy without any machine: HTML in the sandboxed frame page with no bridge, SVG as an image, everything
 // else with the renderer the viewer uses. It only reads: there is nothing to edit, restore or share offline.
-import { useCallback, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ARTIFACT_IFRAME_PERMISSIONS_POLICY } from "@goat2/client";
 import "../../i18n/groups/artifactOffline.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
@@ -22,9 +22,7 @@ function OfflineFrame({ copy }: { readonly copy: SavedCopy }) {
   const t = useWebT();
   const [failed, setFailed] = useState(false);
   // Listens from the moment the frame is in the page, before its document can say that it is ready.
-  const attach = useCallback((iframe: HTMLIFrameElement | null) => (
-    iframe ? attachHostedDocument(iframe, Promise.resolve(offlineDocument(copy.text)), () => setFailed(true)) : undefined
-  ), [copy]);
+  const attach = (iframe: HTMLIFrameElement | null) => (iframe ? attachHostedDocument(iframe, Promise.resolve(offlineDocument(copy.text)), () => setFailed(true)) : undefined);
   if (failed) return <div className="artifact-frame-empty" role="alert">{t("artifactOffline.unreadable")}</div>;
   return <iframe ref={attach} className="artifact-frame" data-offline-frame="" data-shown="true" title={copy.entry.title} sandbox="allow-scripts allow-forms" allow={ARTIFACT_IFRAME_PERMISSIONS_POLICY} referrerPolicy="no-referrer" src={ARTIFACT_SHELL_PATH} />;
 }

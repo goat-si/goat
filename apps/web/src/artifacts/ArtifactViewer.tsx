@@ -26,6 +26,8 @@ import { artifactCodeLanguage, artifactLineCount, comparesVisually, fenced, prev
 import type { SavedCopyFallbackProps } from "./offline/SavedCopyFallback.tsx";
 import { keepOpenedArtifact } from "./offline/deferredCopies.ts";
 import { deferredSurface } from "../deferredSurface.ts";
+import { isHostedWeb } from "../hosted/hostedHttp.ts";
+import { connectedHostName } from "./artifactMachines.ts";
 import "./artifacts.css";
 
 // Not part of the panel's own chunk: sharing, and the copy shown while a machine is offline. Without its chunk the share
@@ -259,12 +261,13 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const text = useVersionText(client, artifact, shown, wantText, attempt);
   const baseText = useVersionText(client, artifact, diffBase, tab === "diff", attempt);
   const remote = artifact.machine !== null;
-  const offline = remote && (
+  // On the hosted web the connected machine is another device, too.
+  const offline = (remote || isHostedWeb()) && (
     props.machineOffline === true ||
     isMachineOfflineReason(loadError?.reason) ||
     (text !== null && "error" in text && isMachineOfflineReason(text.reason))
   );
-  const machineLabel = props.machineLabel ?? artifact.machine?.name ?? artifact.machine?.nodeId ?? "";
+  const machineLabel = props.machineLabel ?? artifact.machine?.name ?? artifact.machine?.nodeId ?? connectedHostName();
   const retry = () => { setLoadError(null); setAttempt((n) => n + 1); };
   const offlineState = (
     <SavedCopyFallback key={artifact.artifactId + "@" + machineKey} machine={artifact.machine} artifactId={artifact.artifactId} renderMarkdown={props.renderMarkdown}

@@ -80,7 +80,7 @@ impl ArtifactRenderService {
     /// The artifact is gone, and so is the person's consent. A running call ends.
     pub fn forget_ai(&self, artifact: &goat2_contracts::ArtifactId) {
         if let Some(bridge) = self.ai.get() {
-            let _ = bridge.gate.stop(artifact);
+            let _ = bridge.gate.forget(artifact);
         }
     }
 
@@ -143,15 +143,18 @@ impl ArtifactRenderService {
             "status" => status(bridge, &handle, &record),
             "allow" => {
                 let version = shown_version(self, &handle).await?;
-                gate.allow(artifact, version)?;
+                let id = artifact.clone();
+                change(gate, move |gate| gate.allow(&id, version)).await?;
                 status(bridge, &handle, &record)
             }
             "stop" => {
-                gate.stop(artifact)?;
+                let id = artifact.clone();
+                change(gate, move |gate| gate.stop(&id)).await?;
                 status(bridge, &handle, &record)
             }
             "pause" | "resume" => {
-                gate.set_paused(op == "pause")?;
+                let paused = op == "pause";
+                change(gate, move |gate| gate.set_paused(paused)).await?;
                 status(bridge, &handle, &record)
             }
             _ => return Err(StorageRefusal::INVALID),
@@ -189,7 +192,8 @@ impl ArtifactRenderService {
         let free_text_json = op == "json" && schema.is_none();
         let gate = bridge.gate.clone();
         let (artifact, asked) = (handle.artifact_id.clone(), prompt.clone());
-        let admission = tokio::task::spawn_blocking(move || gate.admit(&artifact, &asked))
+        let more = schema.as_ref().map_or(0, |s| s.to_string().len());
+        let admission = tokio::task::spawn_blocking(move || gate.admit(&artifact, &asked, more))
             .await
             .map_err(|_| StorageRefusal::INTERNAL)??;
         let completion = bridge.provider.complete(capabilities, prompt, schema);
@@ -227,6 +231,18 @@ impl ArtifactRenderService {
         }
         Ok(answer)
     }
+}
+
+/// A person's change of consent or pause, which the gate writes to disk.
+async fn change(
+    gate: &Arc<ArtifactAiGate>,
+    change: impl FnOnce(&ArtifactAiGate) -> Result<(), GateRefusal> + Send + 'static,
+) -> Result<(), StorageRefusal> {
+    let gate = gate.clone();
+    tokio::task::spawn_blocking(move || change(&gate))
+        .await
+        .map_err(|_| StorageRefusal::INTERNAL)?
+        .map_err(StorageRefusal::from)
 }
 
 /// The number of the version the frame shows; a version pruned since is stale.

@@ -8,7 +8,7 @@ import { getHostedWorkspaceSnapshot } from "../../hosted/hostedRuntime.ts";
 import { isHostedWeb } from "../../hosted/hostedHttp.ts";
 import { getArtifact, readArtifactText, type ArtifactRef } from "../api.ts";
 import { utf8, type OfflineEntry } from "./offlinePlan.ts";
-import { dropCopy, listCopies, markChecked, putCopy, takeCopy } from "./offlineStore.ts";
+import { dropCopy, listCopies, markChecked, OFFLINE_DATABASE, putCopy, takeCopy } from "./offlineStore.ts";
 
 /** Copies asked about at a time after a feed starts. */
 const CHECK_PAGE = 25;
@@ -27,9 +27,20 @@ export function copyOwner(): string | null {
   return status === "authenticated" && session && session.mode !== "temporary_web_session" ? "account:" + session.account.accountId : null;
 }
 
-/** Rises when the person signs out: a write that began before that never lands, whoever signs in next. */
-let signOuts = 0;
-subscribeHostedAuth(() => { if (copyOwner() === null) signOuts += 1; });
+/** When this window's person signed in: before it loaded, or when their account last appeared here. */
+let signedInAt = performance.timeOrigin;
+let signedIn = copyOwner() !== null;
+subscribeHostedAuth(() => {
+  const now = copyOwner() !== null;
+  if (now && !signedIn) signedInAt = Math.max(Date.now(), signedOutAt() + 1);
+  signedIn = now;
+});
+
+/** When any window of this browser last signed out (hosted/hostedAuth.ts). */
+function signedOutAt(): number {
+  if (!isHostedWeb()) return 0;
+  try { return Number(localStorage.getItem(OFFLINE_DATABASE) ?? 0); } catch { return Infinity; }
+}
 
 /** The machine an artifact lives on, when that is not this device. */
 export function copyNode(machine: MachineRef | null): { readonly nodeId: string; readonly name: string } | null {
@@ -56,8 +67,10 @@ export async function keepCopy(client: HostClient, ref: ArtifactRef, record: Art
   const node = copyNode(ref.machine);
   if (!owner || !node) return false;
   // The account that asked is the only one this write is for, however long the read takes.
-  const began = signOuts;
-  const allowed = () => signOuts === began && copyOwner() === owner;
+  // Asked again at the write: a sign-out since, here or in another window, leaves nothing behind.
+  const since = signedInAt;
+  const allowed = () => signedOutAt() < since && copyOwner() === owner;
+  if (!allowed()) return false;
   const key = copyKey(owner, node.nodeId, ref.artifactId);
   const now = Date.now();
   const held = (await listCopies(now)).find((entry) => entry.key === key);
@@ -72,8 +85,11 @@ export async function keepCopy(client: HostClient, ref: ArtifactRef, record: Art
     key, owner, nodeId: node.nodeId, machineName: node.name, artifactId: ref.artifactId, version: version.version,
     contentSha256: version.contentSha256, title: artifact.title, kind: artifact.kind, savedAtMs: Date.now(),
   }, bytes, Date.now(), allowed);
-  if (saved) followCopies(client);
-  return saved;
+  if (!saved) return false;
+  followCopies(client);
+  // A delete or a newer version that came while the text was on its way had no copy to drop yet.
+  await checkCopy(client, ref.machine, node.nodeId, { key, owner, artifactId: ref.artifactId, version: version.version });
+  return true;
 }
 
 /** The saved copy of an artifact, checked against its hash; a damaged one is dropped. */
@@ -123,7 +139,8 @@ export function followCopies(client: HostClient): void {
   followed.set(client, known);
   void machinesWithCopies().then((machines) => {
     for (const [nodeId, machine] of machines) {
-      const key = (copyOwner() ?? "") + "\u0000" + nodeId;
+      // A machine this window connected to and one it reaches through another are different feeds.
+      const key = [copyOwner() ?? "", nodeId, machine ? "remote" : "connected"].join("\u0000");
       if (known.has(key)) continue;
       known.set(key, () => undefined);
       known.set(key, client.watchArtifactUpdates(machine, (event) => {
@@ -139,24 +156,27 @@ export function followCopies(client: HostClient): void {
 
 const checking = new Map<string, symbol>();
 
+/** Asks a machine about one copy: drops it when it is gone or older. Answers whether the machine answered. */
+async function checkCopy(client: HostClient, machine: MachineRef | null, nodeId: string, entry: Pick<OfflineEntry, "key" | "owner" | "artifactId" | "version">): Promise<boolean> {
+  const answer = await getArtifact(client, { artifactId: entry.artifactId, machine });
+  if (copyOwner() !== entry.owner || copyNode(machine)?.nodeId !== nodeId) return false;
+  if (answer.ok) {
+    if (answer.value.artifact.latestVersion > entry.version) await dropCopy(entry.key, answer.value.artifact.latestVersion);
+    else await markChecked(entry.key, Date.now());
+    return true;
+  }
+  if (answer.reason !== "not_found" && answer.reason !== "artifact_not_found") return false;
+  await dropCopy(entry.key);
+  return true;
+}
+
 /** Asks a machine about all its copies, the ones checked longest ago first, and drops what is gone or older. */
 export async function checkCopies(client: HostClient, machine: MachineRef | null, nodeId: string): Promise<void> {
   const run = Symbol(nodeId);
   checking.set(nodeId, run);
   const mine = (await savedCopies()).filter((entry) => entry.nodeId === nodeId).sort((a, b) => a.checkedAtMs - b.checkedAtMs || (a.key < b.key ? -1 : 1));
   for (let from = 0; from < mine.length; from += CHECK_PAGE) {
-    const reached = await Promise.all(mine.slice(from, from + CHECK_PAGE).map(async (entry) => {
-      const answer = await getArtifact(client, { artifactId: entry.artifactId, machine });
-      if (copyOwner() !== entry.owner || copyNode(machine)?.nodeId !== nodeId) return false;
-      if (answer.ok) {
-        if (answer.value.artifact.latestVersion > entry.version) await dropCopy(entry.key, answer.value.artifact.latestVersion);
-        else await markChecked(entry.key, Date.now());
-        return true;
-      }
-      if (answer.reason !== "not_found" && answer.reason !== "artifact_not_found") return false;
-      await dropCopy(entry.key);
-      return true;
-    }));
+    const reached = await Promise.all(mine.slice(from, from + CHECK_PAGE).map((entry) => checkCopy(client, machine, nodeId, entry)));
     // A machine that stopped answering is asked again when its feed starts anew.
     if (reached.includes(false) || checking.get(nodeId) !== run) return;
   }

@@ -37,7 +37,7 @@ impl Fixture {
         self.now.fetch_add(ms, Ordering::SeqCst);
     }
     fn call(&self, artifact: &ArtifactId, prompt: &str) -> Result<(), GateRefusal> {
-        self.gate.admit(artifact, prompt).map(|a| a.answered(0))
+        self.gate.admit(artifact, prompt, 0).map(|a| a.answered(0))
     }
 }
 
@@ -79,7 +79,7 @@ fn the_minute_the_day_and_the_bytes_are_bounded() {
     assert_eq!(f.call(&art(1), "next"), Ok(()));
 
     f.gate.allow(&art(2), 1).unwrap();
-    let admitted = f.gate.admit(&art(2), "big").unwrap();
+    let admitted = f.gate.admit(&art(2), "big", 0).unwrap();
     admitted.answered(BYTES_PER_DAY as usize - 10);
     assert_eq!(
         f.call(&art(2), "12345678"),
@@ -108,13 +108,19 @@ fn one_call_per_artifact_and_two_per_machine_run_at_once() {
     for n in 1..=3 {
         f.gate.allow(&art(n), 1).unwrap();
     }
-    let first = f.gate.admit(&art(1), "a").unwrap();
-    assert_eq!(f.gate.admit(&art(1), "b").unwrap_err(), GateRefusal::Busy);
-    let _second = f.gate.admit(&art(2), "a").unwrap();
-    assert_eq!(f.gate.admit(&art(3), "a").unwrap_err(), GateRefusal::Busy);
+    let first = f.gate.admit(&art(1), "a", 0).unwrap();
+    assert_eq!(
+        f.gate.admit(&art(1), "b", 0).unwrap_err(),
+        GateRefusal::Busy
+    );
+    let _second = f.gate.admit(&art(2), "a", 0).unwrap();
+    assert_eq!(
+        f.gate.admit(&art(3), "a", 0).unwrap_err(),
+        GateRefusal::Busy
+    );
     // A call that was dropped (its window closed) frees its place too.
     drop(first);
-    assert!(f.gate.admit(&art(3), "a").is_ok());
+    assert!(f.gate.admit(&art(3), "a", 0).is_ok());
 }
 
 #[test]

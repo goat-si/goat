@@ -4,8 +4,10 @@ import "../../index.css";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import type { ArtifactRecord } from "@goat2/contracts-rs";
+import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
+import { __resetHostedAuthStoreForTests, type HostedAuthSnapshot } from "../../hosted/hostedAuth.ts";
+import { setHostedHttpSource } from "../../hosted/hostedHttp.ts";
 import { EMPTY_ARTIFACTS_FEED } from "../../host/artifacts.ts";
 import { ArtifactViewer } from "../ArtifactViewer.tsx";
 import { OFFLINE_DATABASE } from "./offlineStore.ts";
@@ -16,13 +18,15 @@ import { savedCopies } from "./offlineCopies.ts";
 const cleanup: Array<() => void> = [];
 afterEach(async () => {
   for (const fn of cleanup.splice(0)) await act(async () => fn());
+  setHostedHttpSource(null);
+  __resetHostedAuthStoreForTests();
   await new Promise<void>((resolve) => { indexedDB.deleteDatabase(OFFLINE_DATABASE).onsuccess = () => resolve(); });
 });
 
 const TEXT = "Saved words";
 const record = { artifactId: "a", title: "Report", kind: "markdown", latestVersion: 1, capabilities: { storage: false, ai: false } } as unknown as ArtifactRecord;
 
-async function mount(reach: { yes: boolean }) {
+async function mount(reach: { yes: boolean }, machine: MachineRef | null = { nodeId: "atlas", name: "Atlas" }) {
   const contentSha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(TEXT))), (b) => b.toString(16).padStart(2, "0")).join("");
   const version = { version: 1, contentSha256, pinned: false };
   const client = {
@@ -38,7 +42,7 @@ async function mount(reach: { yes: boolean }) {
   const unmount = () => { root.unmount(); element.remove(); };
   cleanup.push(unmount);
   await act(async () => root.render(
-    <ArtifactViewer client={client} artifact={{ artifactId: "a", machine: { nodeId: "atlas", name: "Atlas" } }} record={null} machineLabel="Atlas" placement="well" renderMarkdown={(text) => <article>{text}</article>} confirmDelete={async () => false} />,
+    <ArtifactViewer client={client} artifact={{ artifactId: "a", machine }} record={null} machineLabel={machine?.name ?? null} placement="well" renderMarkdown={(text) => <article>{text}</article>} confirmDelete={async () => false} />,
   ));
   return { element, unmount };
 }
@@ -64,4 +68,15 @@ it("shows what it saved while the machine was there, and only that the machine i
   await act(async () => { offline.element.querySelector<HTMLButtonElement>("[data-artifact-offline-retry]")!.click(); });
   await settle(() => expect(offline.element.querySelector("[data-offline-copy]")).toBeNull());
   expect(offline.element.textContent).toContain(TEXT);
+});
+
+it("counts the machine the hosted web is connected to as out of reach, too", async () => {
+  setHostedHttpSource(() => null);
+  const session = { account: { accountId: "acc" }, hosts: [], localSign: { privateKey: new Uint8Array(1) }, localNoise: { privateKey: new Uint8Array(1) } };
+  __resetHostedAuthStoreForTests({ snapshot: { status: "authenticated", activeNodeId: "home", error: null, nowMs: 0, session } as unknown as HostedAuthSnapshot });
+  const online = await mount({ yes: true }, null);
+  await settle(async () => expect((await savedCopies()).map((entry) => entry.nodeId)).toContain("home"));
+  await act(async () => online.unmount());
+  const offline = await mount({ yes: false }, null);
+  await settle(() => expect(offline.element.querySelector('[data-offline-copy="a"] article')?.textContent).toBe(TEXT));
 });

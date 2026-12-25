@@ -20,6 +20,8 @@
   "artifactShare.link": "Version {version}, bis {date}",
   "artifactShare.links": "Aktive Links",
   "artifactShare.local": "Für diesen Rechner ist keine öffentliche Adresse festgelegt, daher lässt sich der Link nur auf diesem Rechner öffnen.",
+  "artifactShare.network": "Der Link lässt sich von allen öffnen, die die Adresse dieses Rechners in seinem Netzwerk erreichen, solange der Rechner online ist.",
+  "artifactShare.notListening": "Diese Links lassen sich gerade nicht öffnen, weil ein anderes Programm auf diesem Rechner ihre Adresse verwendet.",
   "artifactShare.problem.address": "Ein anderes Programm auf diesem Rechner verwendet die Adresse des Links. Schließe es und versuche es erneut.",
   "artifactShare.problem.changed": "Das Artefakt hat sich geändert. Sieh dir die neue Prüfung an und erstelle dann den Link.",
   "artifactShare.problem.copy": "Der Link konnte nicht kopiert werden.",

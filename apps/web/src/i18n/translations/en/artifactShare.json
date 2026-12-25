@@ -20,6 +20,8 @@
   "artifactShare.link": "Version {version}, until {date}",
   "artifactShare.links": "Active links",
   "artifactShare.local": "No public address is set for this machine, so the link opens only on this machine.",
+  "artifactShare.network": "The link opens for anyone who can reach this machine's address on its network, while this machine is online.",
+  "artifactShare.notListening": "These links don't open right now because another program on this machine uses their address.",
   "artifactShare.problem.address": "Another program on this machine uses the link's address. Close it and try again.",
   "artifactShare.problem.changed": "The artifact changed. Check the new review, then create the link.",
   "artifactShare.problem.copy": "Couldn't copy the link.",

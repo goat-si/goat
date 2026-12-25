@@ -131,13 +131,14 @@ export class ArtifactAiSession {
 
   /** One call of the frame. */
   call(message: AiMessage): Promise<AiReply> {
-    if (message.op === "limits") return this.post("limits");
     if (this.closed) return Promise.resolve({ ok: false, code: "stale_frame" });
     if (this.waiting >= MAX_WAITING_CALLS) return Promise.resolve({ ok: false, code: "busy" });
+    this.waiting += 1;
+    // Limits need no turn: a page may ask while the person decides.
+    if (message.op === "limits") return this.post("limits").finally(() => { this.waiting -= 1; });
     const args: Record<string, unknown> = {};
     if (typeof message.args.prompt === "string") args.prompt = message.args.prompt;
     if (message.op === "json" && message.args.schema !== undefined) args.schema = message.args.schema;
-    this.waiting += 1;
     const run = this.tail.then(() => this.run(message.op, args)).finally(() => { this.waiting -= 1; });
     this.tail = run;
     return run;

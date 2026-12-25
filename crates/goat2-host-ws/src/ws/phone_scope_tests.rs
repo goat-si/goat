@@ -1467,3 +1467,75 @@ mod live_port {
         assert!(!authority.sync_scope(caller_authority::still_allowed));
     }
 }
+
+/// `window.goat.ai` spends the owner's model budget: a device that may only read sees its state and
+/// nothing more.
+#[tokio::test]
+async fn artifact_ai_needs_the_right_to_act_and_only_its_state_is_open_to_a_reader() {
+    let phones = Arc::new(Phones::in_memory());
+    for (who, scopes) in [
+        (READER, vec!["orchestration:read".into()]),
+        (
+            OPERATOR,
+            vec!["orchestration:read".into(), "orchestration:operate".into()],
+        ),
+    ] {
+        let owner = goat2_contracts::PhoneTrustLevel::Owner;
+        phones.add_phone_with_grant_for_test(who.0, who.1, owner, scopes);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
+        crate::store::LaneAStore::open_unsynced(tmp.path())
+            .unwrap()
+            .0,
+    );
+    let host: Arc<dyn WsHost> = Arc::new(NullWsHost {
+        store,
+        cards_tx: tokio::sync::broadcast::channel(4).0,
+        thread_tx: tokio::sync::broadcast::channel(4).0,
+    });
+    let artifacts = Router::new()
+        .route("/api/artifacts/ai/{op}", post(|| async { "reached" }))
+        .route("/api/artifacts/storage/{op}", post(|| async { "reached" }));
+    let services = PhoneServices {
+        artifacts: Some(artifacts),
+        ..PhoneServices::default()
+    };
+    let gate = PhoneGate::new();
+    let router = phone_router_with_services(host, phones, gate, WsOptions::default(), services)
+        .layer(axum::middleware::from_fn(
+            |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                let reads = req
+                    .headers()
+                    .get("x-test-phone")
+                    .is_some_and(|v| v == "reader");
+                let who = if reads { READER } else { OPERATOR };
+                req.extensions_mut()
+                    .insert(ConnectInfo(PhoneAddr(client(who.0, who.1, false))));
+                next.run(req).await
+            },
+        ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let ask = async |who: &str, route: &str| {
+        reqwest::Client::new()
+            .post(format!("http://{addr}/api/artifacts/{route}"))
+            .header("x-test-phone", who)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    for op in [
+        "allow", "stop", "pause", "resume", "complete", "json", "anything",
+    ] {
+        assert_eq!(ask("reader", &format!("ai/{op}")).await, 403, "{op}");
+        assert_eq!(ask("operator", &format!("ai/{op}")).await, 200, "{op}");
+    }
+    for route in ["ai/status", "ai/limits", "storage/get"] {
+        assert_eq!(ask("reader", route).await, 200, "{route}");
+    }
+    server.abort();
+}

@@ -40,6 +40,13 @@ pub enum ArtifactShareAction {
     },
 }
 
+impl ArtifactShareAction {
+    /// Whether it makes or ends a link.
+    pub fn changes(&self) -> bool {
+        matches!(self, Self::Create { .. } | Self::Revoke { .. })
+    }
+}
+
 crate::open_enum! {
     /// Why a line changes in the shared copy.
     pub enum ArtifactShareFindingKind => ArtifactShareFindingKindKnown {
@@ -93,14 +100,27 @@ pub struct ArtifactShareLink {
     pub url: String,
 }
 
+crate::open_enum! {
+    /// Who can open this machine's links, by where their listener is.
+    pub enum ArtifactShareReach => ArtifactShareReachKnown {
+        ThisMachine => "this_machine",
+        /// Whoever reaches the address the owner chose for the listener.
+        Network => "network",
+        /// The owner's public address in front of the listener.
+        Public => "public",
+    }
+}
+
 /// The answer to `artifact_share`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactSharesValue {
     /// The artifact's live links, newest first.
     pub shares: Vec<ArtifactShareLink>,
-    /// The links use the public address the owner set. Otherwise they open on this machine only.
-    pub is_public: bool,
+    pub reach: ArtifactShareReach,
+    /// The links' listener runs. False with live links means that another program holds its address
+    /// and that they do not open now.
+    pub listening: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub review: Option<ArtifactShareReview>,

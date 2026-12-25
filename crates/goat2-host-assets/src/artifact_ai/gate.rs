@@ -259,6 +259,22 @@ impl ArtifactAiGate {
         })
     }
 
+    /// The artifact is gone: nothing of it is kept, and a running call ends.
+    pub fn forget(&self, artifact: &ArtifactId) -> Result<(), GateRefusal> {
+        // Most artifacts never asked a model: deleting one of those writes nothing.
+        if !self
+            .state()
+            .ledger
+            .artifacts
+            .contains_key(artifact.as_str())
+        {
+            return Ok(());
+        }
+        self.change(true, |ledger| {
+            ledger.artifacts.remove(artifact.as_str());
+        })
+    }
+
     /// Pauses or resumes AI for every artifact on this machine.
     pub fn set_paused(&self, paused: bool) -> Result<(), GateRefusal> {
         self.change(paused, |ledger| ledger.paused = paused)
@@ -296,15 +312,18 @@ impl ArtifactAiGate {
         self.changed.subscribe()
     }
 
-    /// Counts one call and lets it run, or says why not.
+    /// Counts one call and lets it run, or says why not. `more` is what goes to the model besides the
+    /// prompt.
     pub fn admit(
         self: &Arc<Self>,
         artifact: &ArtifactId,
         prompt: &str,
+        more: usize,
     ) -> Result<Admission, GateRefusal> {
         self.may_run(artifact)?;
         let now = (self.clock)();
         let prompt_sha = sha256_hex(prompt.as_bytes());
+        let asked = prompt.len().saturating_add(more) as u64;
         let mut state = self.state();
         if state.ledger.paused {
             return Err(GateRefusal::Paused);
@@ -320,7 +339,7 @@ impl ArtifactAiGate {
             .filter(|e| e.consent.is_some())
             .ok_or(GateRefusal::ConsentRequired)?;
         let (today, bytes) = used(Some(entry), now, DAY_MS);
-        if today >= CALLS_PER_DAY || bytes.saturating_add(prompt.len() as u64) > BYTES_PER_DAY {
+        if today >= CALLS_PER_DAY || bytes.saturating_add(asked) > BYTES_PER_DAY {
             return Err(GateRefusal::BudgetExhausted);
         }
         if used(Some(entry), now, MINUTE_MS).0 >= CALLS_PER_MINUTE {
@@ -341,7 +360,7 @@ impl ArtifactAiGate {
             entry.calls.retain(|c| now.saturating_sub(c.at_ms) < DAY_MS);
             entry.calls.push(Call {
                 at_ms: now,
-                bytes: prompt.len() as u64,
+                bytes: asked,
                 prompt: prompt_sha,
             });
         }

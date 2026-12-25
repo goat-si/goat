@@ -13,11 +13,13 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use goat2_contracts::{
     ARTIFACT_MAX_LIVE_SHARES, ArtifactErrorCode, ArtifactId, ArtifactKind, ArtifactShareAction,
-    ArtifactShareFinding, ArtifactShareFindingKind, ArtifactShareLink, ArtifactShareReview,
-    ArtifactSharesValue, ArtifactSnapshotErrorCode, PublishedSnapshotId, PublishedSnapshotRecord,
+    ArtifactShareFinding, ArtifactShareFindingKind, ArtifactShareLink, ArtifactShareReach,
+    ArtifactShareReview, ArtifactSharesValue, ArtifactSnapshotErrorCode, PublishedSnapshotId,
+    PublishedSnapshotRecord,
 };
 use goat2_host_assets::artifact_render::guest_document;
 use goat2_host_assets::artifact_snapshot::SnapshotError;
@@ -39,7 +41,8 @@ pub const SHARE_LISTEN_ENV: &str = "GOAT2_ARTIFACT_SHARE_LISTEN_ADDR";
 pub const MIN_SHARE_TTL_MS: u64 = 60 * 1000;
 /// How long a guest's page may take to open the frame it was told about.
 const TICKET_TTL_MS: u64 = 5 * 60 * 1000;
-const MAX_TICKETS: usize = 256;
+/// How often a listener whose address was taken tries again.
+const LISTEN_AGAIN: Duration = Duration::from_secs(15);
 const ROOT_SECRET_NAME: &str = "artifact-publish-root";
 const PORT_FILE: &str = "listener.json";
 
@@ -74,7 +77,8 @@ impl From<ArtifactStoreError> for ShareRefusal {
 pub struct ShareAddress {
     /// The owner's public address in front of the listener.
     pub public: PublishGate,
-    /// Where the listener listens; none is a loopback port it keeps.
+    /// Where the listener listens; none is a loopback port it keeps. Every interface (`0.0.0.0`) is
+    /// used only with a public address: a link has to name one address.
     pub listen: Option<SocketAddr>,
 }
 
@@ -117,9 +121,18 @@ pub struct GuestCopy {
     /// The text of a kind that is read as text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// Names the frame of a kind that is drawn, once and for a few minutes.
+    /// Names the frame of a kind that is drawn, for a few minutes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
+}
+
+/// Why a guest reads nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestMiss {
+    /// No such copy, whatever the cause.
+    Gone,
+    /// The copy could not be read now.
+    Busy,
 }
 
 /// The links of this machine's artifacts.
@@ -146,9 +159,14 @@ impl ArtifactShares {
         secrets: &dyn SecretStore,
         artifacts: ArtifactStore,
         approved: Arc<ApprovalValues>,
-        address: ShareAddress,
+        mut address: ShareAddress,
         clock: Clock,
     ) -> Result<Self, ShareRefusal> {
+        let everywhere = address.listen.is_some_and(|a| a.ip().is_unspecified());
+        if everywhere && !address.public.is_configured() {
+            tracing::warn!("links need a public address to listen on every interface; not used");
+            address.listen = None;
+        }
         let no_key = || refusal("internal", "the keys of artifact links are not available");
         let root = zeroize::Zeroizing::new(
             secrets
@@ -179,9 +197,9 @@ impl ArtifactShares {
         })
     }
 
-    /// Runs one action of a person (blocking). The caller holds the host's artifact write order, so a
-    /// delete cannot slip between reading the artifact and keeping its copy. `track` takes the
-    /// listener's task when this action starts it.
+    /// Runs one action of a person (blocking). For `create` and `revoke` the caller holds the host's
+    /// artifact write order, so a delete cannot slip between reading the artifact and keeping its copy.
+    /// `track` takes the listener's task when this action starts it.
     pub fn run(
         self: &Arc<Self>,
         artifact: &ArtifactId,
@@ -227,13 +245,16 @@ impl ArtifactShares {
             }
         }
         let live = self.snapshots.live()?;
+        // The program that held the address may be gone.
+        let listening = !live.is_empty() && self.listen(false, &track).is_ok();
         let mut shares = Vec::new();
         for record in live.iter().filter(|r| &r.artifact_id == artifact) {
             shares.push(self.link(record)?);
         }
         Ok(ArtifactSharesValue {
             shares,
-            is_public: self.is_public(),
+            reach: self.reach(),
+            listening,
             review,
             created,
         })
@@ -292,24 +313,23 @@ impl ArtifactShares {
         }
     }
 
-    fn is_public(&self) -> bool {
-        self.address.public.is_configured()
-            || self
-                .address
-                .listen
-                .is_some_and(|a| !a.ip().is_loopback() && !a.ip().is_unspecified())
+    fn reach(&self) -> ArtifactShareReach {
+        if self.address.public.is_configured() {
+            return ArtifactShareReach::Public;
+        }
+        match self.address.listen {
+            Some(addr) if !addr.ip().is_loopback() => ArtifactShareReach::Network,
+            _ => ArtifactShareReach::ThisMachine,
+        }
     }
 
     fn base_url(&self) -> String {
         if let Ok(public) = self.address.public.target() {
             return public.url().as_str().trim_end_matches('/').to_owned();
         }
-        let mut addr = (*lock(&self.bound))
+        let addr = (*lock(&self.bound))
             .or(self.address.listen)
             .unwrap_or_else(|| loopback(self.kept_port().unwrap_or(0)));
-        if addr.ip().is_unspecified() {
-            addr = loopback(addr.port());
-        }
         format!("http://{addr}")
     }
 
@@ -320,29 +340,66 @@ impl ArtifactShares {
             .map(|kept| kept.port)
     }
 
-    /// Starts the listener if a link is live (host start).
+    /// Host start: ends the links whose artifact went while the host was down, and starts the listener
+    /// if a link is live, as soon as its address is free.
     pub fn start(self: &Arc<Self>, track: impl Fn(JoinHandle<()>)) {
-        match self.snapshots.live() {
-            Ok(live) if live.is_empty() => {}
-            Ok(_) => {
-                if let Err(e) = self.listen(false, &track) {
-                    tracing::warn!(code = e.code, "artifact links cannot be opened now");
-                }
+        let live = match self.snapshots.live() {
+            Ok(live) => live,
+            Err(e) => {
+                tracing::warn!(code = e.code.as_str(), "artifact links are not available");
+                return;
             }
-            Err(e) => tracing::warn!(code = e.code.as_str(), "artifact links are not available"),
+        };
+        let mut left = false;
+        for record in live {
+            match self.artifacts.get(&record.artifact_id) {
+                Err(e) if e.code == ArtifactErrorCode::NotFound => {
+                    let _ = self.snapshots.revoke(&record.snapshot_id);
+                }
+                _ => left = true,
+            }
+        }
+        if left && let Err(e) = self.listen(false, &track) {
+            tracing::warn!(code = e.code, "artifact links cannot be opened yet");
+            track(tokio::spawn(self.clone().listen_later()));
         }
     }
 
-    /// Binds and serves the listener unless it already runs. Links name the port, so it is kept for as
-    /// long as one is live: when another program has taken it then, that is an error, not a new port.
+    /// Serves the listener once its address is free, unless an action did so first or no link is left.
+    async fn listen_later(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(LISTEN_AGAIN).await;
+            let shares = self.clone();
+            let live = tokio::task::spawn_blocking(move || shares.snapshots.live()).await;
+            if matches!(live, Ok(Ok(live)) if live.is_empty()) {
+                return;
+            }
+            match self.bind(false) {
+                Ok(Some(listener)) => return listener::serve(listener, self.clone()).await,
+                Ok(None) => return,
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Binds and serves the listener unless it already runs.
     fn listen(
         self: &Arc<Self>,
         may_move: bool,
         track: &impl Fn(JoinHandle<()>),
     ) -> Result<(), ShareRefusal> {
+        if let Some(listener) = self.bind(may_move)? {
+            track(tokio::spawn(listener::serve(listener, self.clone())));
+        }
+        Ok(())
+    }
+
+    /// Binds the listener; none when it is bound already. Links name the port, so it is kept for as
+    /// long as one is live: when another program has taken it then, that is an error, not a new port.
+    fn bind(&self, may_move: bool) -> Result<Option<tokio::net::TcpListener>, ShareRefusal> {
         let mut bound = lock(&self.bound);
         if bound.is_some() {
-            return Ok(());
+            return Ok(None);
         }
         let in_use = |_| {
             refusal(
@@ -365,29 +422,35 @@ impl ArtifactShares {
                 .map_err(|_| refusal("internal", "encode"))?;
             std::fs::write(self.dir.join(PORT_FILE), kept).map_err(not_kept)?;
         }
-        track(tokio::spawn(listener::serve(listener, self.clone())));
         *bound = Some(addr);
-        Ok(())
+        Ok(Some(listener))
     }
 
     /// The live copy of a snapshot whose artifact still exists.
-    fn live_copy(&self, id: &PublishedSnapshotId) -> Option<(PublishedSnapshotRecord, String)> {
-        let (record, text) = self.snapshots.serve(id).ok()?;
+    fn live_copy(
+        &self,
+        id: &PublishedSnapshotId,
+    ) -> Result<(PublishedSnapshotRecord, String), GuestMiss> {
+        let (record, text) = self.snapshots.serve(id).map_err(|e| match e.code {
+            ArtifactSnapshotErrorCode::IoError
+            | ArtifactSnapshotErrorCode::RevocationUnavailable => GuestMiss::Busy,
+            _ => GuestMiss::Gone,
+        })?;
         match self.artifacts.get(&record.artifact_id) {
-            Ok(_) => Some((record, text)),
-            Err(e) => {
-                if e.code == ArtifactErrorCode::NotFound {
-                    let _ = self.snapshots.revoke(id);
-                }
-                None
+            Ok(_) => Ok((record, text)),
+            Err(e) if e.code == ArtifactErrorCode::NotFound => {
+                let _ = self.snapshots.revoke(id);
+                Err(GuestMiss::Gone)
             }
+            Err(_) => Err(GuestMiss::Busy),
         }
     }
 
     /// What the guest with `link` reads (blocking).
-    pub fn open_link(&self, link: &str) -> Option<GuestCopy> {
+    pub fn open_link(&self, link: &str) -> Result<GuestCopy, GuestMiss> {
         let now = (self.clock)();
-        let (record, text) = self.live_copy(&self.signer.verify(link, now)?)?;
+        let snapshot = self.signer.verify(link, now).ok_or(GuestMiss::Gone)?;
+        let (record, text) = self.live_copy(&snapshot)?;
         let framed = matches!(record.kind, ArtifactKind::Html | ArtifactKind::Svg);
         let view = framed.then(|| {
             let ticket = rand::random::<[u8; 32]>()
@@ -395,14 +458,14 @@ impl ArtifactShares {
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>();
             let mut tickets = lock(&self.tickets);
+            // A copy has one ticket, renewed at half its life: reading one link often holds no more
+            // than reading it once, and never ends another guest's.
             tickets.retain(|_, t| t.expires_at_ms > now);
-            if tickets.len() >= MAX_TICKETS
-                && let Some(oldest) = tickets
-                    .iter()
-                    .min_by_key(|(_, t)| t.expires_at_ms)
-                    .map(|(k, _)| k.clone())
-            {
-                tickets.remove(&oldest);
+            let held = tickets.iter().find(|(_, t)| {
+                t.snapshot == record.snapshot_id && t.expires_at_ms - now > TICKET_TTL_MS / 2
+            });
+            if let Some((held, _)) = held {
+                return held.clone();
             }
             tickets.insert(
                 ticket.clone(),
@@ -413,7 +476,7 @@ impl ArtifactShares {
             );
             ticket
         });
-        Some(GuestCopy {
+        Ok(GuestCopy {
             title: record.title,
             kind: record.kind,
             created_at_ms: record.created_at_ms,
@@ -424,14 +487,15 @@ impl ArtifactShares {
     }
 
     /// The document of the frame a guest's page was told about (blocking).
-    pub fn open_view(&self, ticket: &str) -> Option<String> {
+    pub fn open_view(&self, ticket: &str) -> Result<String, GuestMiss> {
         let now = (self.clock)();
         let snapshot = lock(&self.tickets)
             .get(ticket)
             .filter(|t| t.expires_at_ms > now)
-            .map(|t| t.snapshot.clone())?;
+            .map(|t| t.snapshot.clone())
+            .ok_or(GuestMiss::Gone)?;
         let (record, text) = self.live_copy(&snapshot)?;
-        guest_document(&record.kind, &text)
+        guest_document(&record.kind, &text).ok_or(GuestMiss::Gone)
     }
 }
 
