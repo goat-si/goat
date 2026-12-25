@@ -10,7 +10,7 @@ use goat2_engine_api::vault_fence::{
 };
 
 use super::super::fence::Able;
-use super::super::{SessionFence, SessionInput, VAULT_FENCE_READY, for_session};
+use super::super::{SessionFence, SessionInput, VAULT_FENCE_OFFERED, for_session};
 use super::super::{current, vault_fence_for_this_thread};
 use super::{Host, file, link, policy_of, session};
 
@@ -134,7 +134,7 @@ fn a_session_is_fenced_only_when_everything_allows_it() {
 
 #[test]
 fn this_build_does_not_fence_yet() {
-    const { assert!(!VAULT_FENCE_READY) };
+    const { assert!(!VAULT_FENCE_OFFERED) };
     assert!(current().is_none());
 }
 

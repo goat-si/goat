@@ -14,7 +14,7 @@ use goat2_host_kit::settings::SettingsStore;
 use tokio::net::TcpListener;
 
 use super::fence::{AskChosen, FenceConfig, VaultFence};
-use super::{VAULT_FENCE_READY, policy::PRIVATE_STARTS, programs::Programs};
+use super::{VAULT_FENCE_OFFERED, policy::PRIVATE_STARTS, programs::Programs};
 
 /// The fence that is installed in this process, None while the setting is off.
 pub fn current() -> Option<Arc<VaultFence>> {
@@ -74,7 +74,7 @@ struct Early {
 /// It cannot fail and changes nothing about when a host refuses to start: a port that was set by hand is only denied here
 /// and bound later, after the check for another host. `chosen` is asked before this returns, on this thread.
 pub fn start_early(data_dir: &Path, port: u16, chosen: AskChosen) {
-    if VAULT_FENCE_READY {
+    if VAULT_FENCE_OFFERED {
         let place: Place = Arc::new(everywhere);
         let early = start_early_in(&place, FenceConfig::of_this_host(data_dir, chosen), port);
         *EARLY.lock().unwrap_or_else(PoisonError::into_inner) = early;
@@ -134,18 +134,18 @@ fn is_on_unread(settings: &SettingsStore, data_dir: &Path) -> bool {
 
 /// Whether a person can turn the fence on here.
 pub fn is_offered() -> bool {
-    VAULT_FENCE_READY || current().is_some()
+    VAULT_FENCE_OFFERED || current().is_some()
 }
 
 /// Listen on the main port, deny it to fenced agents, and keep the fence in step with the setting from now on. Without
-/// [VAULT_FENCE_READY] this is [bind_exclusive]. Call it once this host holds its data folder.
+/// [VAULT_FENCE_OFFERED] this is [bind_exclusive]. Call it once this host holds its data folder.
 pub fn serve(
     port: u16,
     data_dir: &Path,
     settings: &SettingsStore,
     chosen: AskChosen,
 ) -> Result<(TcpListener, PortGuard), String> {
-    if !VAULT_FENCE_READY {
+    if !VAULT_FENCE_OFFERED {
         return bind_exclusive(port);
     }
     let early = (EARLY.lock().unwrap_or_else(PoisonError::into_inner))

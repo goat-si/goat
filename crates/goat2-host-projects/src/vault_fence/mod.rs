@@ -15,7 +15,7 @@
 //! - `eligibility` answers for one session, and later says whether its fence holds.
 //! - `running` lists what runs behind the fence, for as long as this process lives.
 //!
-//! While the setting is off, or [VAULT_FENCE_READY] is false, nothing here makes a folder or starts a program, and every
+//! While the setting is off, or [VAULT_FENCE_OFFERED] is false, nothing here makes a folder or starts a program, and every
 //! answer is the one GOAT gives without a fence.
 
 mod binary;
@@ -59,9 +59,10 @@ pub use {
     switch::{ThreadVaultFence, vault_fence_for_this_thread},
 };
 
-/// Whether this build may put agents behind the fence. It becomes true with the last part of the feature. Until then the
-/// setting has no effect.
-pub const VAULT_FENCE_READY: bool = false;
+/// Whether the fence is finished. It becomes true with the last part of the feature.
+const VAULT_FENCE_READY: bool = false;
+/// Whether this build may put agents behind the fence. Until then the setting has no effect. There is none on Windows.
+pub const VAULT_FENCE_OFFERED: bool = VAULT_FENCE_READY && cfg!(unix);
 
 #[cfg(all(test, unix))]
 mod tests;

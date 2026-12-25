@@ -1766,10 +1766,12 @@ async fn the_window_turns_the_vault_fence_on_and_off_for_its_own_machine() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
     assert!(!vault_fence(&mesh.a.host));
+    // A build that cannot put agents behind the fence does not save that somebody wants it. Off always works.
+    let is_offered = goat2_host_projects::vault_fence::is_offered();
     for on in [true, false] {
         let reply = set_vault_fence(&mut ws, &format!("own-{on}"), on, None).await;
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(vault_fence(&mesh.a.host), on);
+        assert_eq!(reply["ok"], !on || is_offered, "{reply}");
+        assert_eq!(vault_fence(&mesh.a.host), on && is_offered);
     }
     mesh.close().await;
 }

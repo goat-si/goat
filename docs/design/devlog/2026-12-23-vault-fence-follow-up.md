@@ -557,4 +557,12 @@ Part 2 is #7403. This work is on top of it.
 - **Folders of earlier hosts.** On macOS the fence hides everything whose name begins like a folder of GOAT's helpers, so their number does not matter. GOAT's own tools look at
   4,096 of them and open no file for a fenced agent when there are more.
 - **The log of a decommission** is opened without following a link.
+- **Programs without the fence.** They look for other programs in folders that agents cannot write to before the person's own ones, so a planted `git` does not
+  stand in for the system's. Git runs no `core.fsmonitor` program there, and agents only read `~/.gitconfig` and `~/.config/git`.
+- **The setting** is refused by a build that cannot put agents behind the fence. It would come on later with an update.
+
+An independent audit of all open boxes (Opus 5.6, high) at 8b80aafe29 found most of them done. **One decision is open:** what `Enforced` promises while an agent session without the fence, such as
+Claude on macOS, works on the same files. Such a session can run a project file that a fenced agent changed, for example a test script, and no rule of GOAT prevents that. The
+owner was asked on 2026-12-26 to choose between naming the limit in Settings, refusing such sessions, and asking the person each time. These points of the audit wait for it: MCP
+servers of such a session, scripts that settings of Codex and Claude name, files that a shell's startup files load, and programs that a fenced agent leaves running.
 
