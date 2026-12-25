@@ -144,7 +144,7 @@ public struct LibraryTabView: View {
             )
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(ThreadRNFeedStyle.threadCanvas(for: palette).color.ignoresSafeArea())
+        .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
         .overlay(alignment: .bottom) { noticeToast }
         .onAppear {
             if isTabActive {
