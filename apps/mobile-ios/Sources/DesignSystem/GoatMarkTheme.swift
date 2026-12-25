@@ -1,6 +1,50 @@
 import Foundation
 import SwiftUI
 
+protocol GoatMarkColorKey {
+    /// 0 to 3.
+    var slot: Int { get }
+}
+
+/// Ranks count from 1.
+extension Int: GoatMarkColorKey { var slot: Int { self - 1 } }
+extension InlineMark.Tone: GoatMarkColorKey { var slot: Int { Int(rawValue) } }
+
+/// The colors of the ranks or the tones, without a dictionary. Every view reads the palette, and SwiftUI tells at once that two are the same
+/// only while they are plain bytes. With a dictionary in it, each piece of a reply built all messages on screen again in the first chat
+/// that the app opened.
+struct GoatMarkColors<Key: GoatMarkColorKey>: Hashable, Sendable, ExpressibleByDictionaryLiteral {
+    private var first: GoatHexColor?
+    private var second: GoatHexColor?
+    private var third: GoatHexColor?
+    private var fourth: GoatHexColor?
+
+    init(dictionaryLiteral elements: (Key, GoatHexColor)...) {
+        for (key, color) in elements { self[key] = color }
+    }
+
+    subscript(key: Key) -> GoatHexColor? {
+        get {
+            switch key.slot {
+            case 0: first
+            case 1: second
+            case 2: third
+            case 3: fourth
+            default: nil
+            }
+        }
+        set {
+            switch key.slot {
+            case 0: first = newValue
+            case 1: second = newValue
+            case 2: third = newValue
+            case 3: fourth = newValue
+            default: break
+            }
+        }
+    }
+}
+
 /// How marks (InlineMark) are drawn: the `marks` tokens of the computer's theme (Android GoatMarkTheme.kt). Without them, which
 /// is `plain`, marks read as plain text.
 public struct GoatMarkTheme: Hashable, Sendable {
@@ -24,8 +68,8 @@ public struct GoatMarkTheme: Hashable, Sendable {
 
     var shape = Shape.highlighter
     var intensity = Intensity.low
-    var ranks: [Int: GoatHexColor] = [:]
-    var tones: [InlineMark.Tone: GoatHexColor] = [:]
+    var ranks: GoatMarkColors<Int> = [:]
+    var tones: GoatMarkColors<InlineMark.Tone> = [:]
 
     public static let plain = GoatMarkTheme(shape: .none)
 

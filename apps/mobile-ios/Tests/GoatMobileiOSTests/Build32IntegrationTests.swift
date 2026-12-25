@@ -54,4 +54,13 @@ final class Build32IntegrationTests: XCTestCase {
         model.quoteReply(text: ":mark[x]{rank=1}", limit: nil)
         XCTAssertTrue(model.composerText.hasPrefix("> :mark[x]{rank=1}"), model.composerText)
     }
+
+    /// SwiftUI compares a palette at once only while it is plain bytes. Otherwise a reply that is being written builds every message on
+    /// screen again (Build32BotRowBuildTests, when it runs first).
+    func testThePaletteIsPlainBytes() {
+        XCTAssertTrue(_isPOD(GoatColorPalette.self))
+        var marks = GoatMarkTheme(shape: .plate, intensity: .high)
+        for rank in 1...3 { marks.ranks[rank] = GoatHexColor(hex: UInt32(rank)) }
+        XCTAssertEqual((0...4).map { marks.ranks[$0]?.blue }, [nil, 1, 2, 3, nil])
+    }
 }

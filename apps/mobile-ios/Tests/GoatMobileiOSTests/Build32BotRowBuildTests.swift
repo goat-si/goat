@@ -57,7 +57,7 @@ final class Build32BotRowBuildTests: XCTestCase {
     /// The screen holds what the rows tell it, and must not hold itself through that.
     func testAClosedChatIsGivenBack() async throws {
         let screen = try await Build32BotChatScreen(Build32BotChatScreen.conversation(6))
-        weak var keeper = Build30StreamingFeedTests.all(GoatBotFeedLayoutProbeView.self, in: screen.screen.window).first?.keeper
+        weak let keeper = Build30StreamingFeedTests.all(GoatBotFeedLayoutProbeView.self, in: screen.screen.window).first?.keeper
         XCTAssertNotNil(keeper)
         screen.close()
         for _ in 0..<40 where keeper != nil { try await screen.settle(0.05) }

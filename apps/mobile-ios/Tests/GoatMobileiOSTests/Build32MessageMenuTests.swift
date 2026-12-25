@@ -175,8 +175,9 @@ extension Build32InlineSelectionTests {
             let (_, screen) = try await botChat([one])
             let buttons = moreButtons(in: screen)
             XCTAssertEqual(buttons.count, 1, one.id)
-            XCTAssertGreaterThanOrEqual(buttons.first?.accessibilityFrame.width ?? 0, 43.9, one.id)
-            XCTAssertGreaterThanOrEqual(buttons.first?.accessibilityFrame.height ?? 0, 43.9, one.id)
+            // 44 points, of which the edges of the screen's pixels can take one.
+            XCTAssertGreaterThanOrEqual(buttons.first?.accessibilityFrame.width ?? 0, 43.6, one.id)
+            XCTAssertGreaterThanOrEqual(buttons.first?.accessibilityFrame.height ?? 0, 43.6, one.id)
             screen.close()
         }
     }
