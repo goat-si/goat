@@ -113,6 +113,30 @@ final class SealedPushTests: XCTestCase {
         return c
     }
 
+    func testAPushWithoutAnEnvelopeIsSaidInThePhonesLanguage() throws {
+        let c = UNMutableNotificationContent()
+        c.title = "GOAT"; c.body = "Needs your attention"; c.threadIdentifier = "env_1:thr_1"; c.badge = 3
+        for (kind, korean, english) in [
+            ("bot_reply", "새 답장이 있어요", "New reply"), ("needs_you", "확인이 필요해요", "Needs you"),
+            ("turn_completed", "새 결과가 있어요", "New result"), ("turn_failed", "중단된 작업이 있어요", "A task stopped"),
+        ] {
+            c.userInfo = ["v": 1, "kind": kind, "eventId": "ev", "threadId": "thr_1", "environmentId": "env_1"]
+            for (language, body) in [("ko", korean), ("en", english)] {
+                let shown = SealedPushContent.unsealed(c, words: try words(language))
+                XCTAssertEqual([shown.title, shown.subtitle, shown.body], ["GOAT", "", body], kind)
+                XCTAssertEqual(shown.threadIdentifier, "env_1:thr_1")
+                XCTAssertEqual(shown.badge, 3)
+                XCTAssertEqual(shown.userInfo["threadId"] as? String, "thr_1", "a tap still opens the conversation")
+                XCTAssertEqual(shown.interruptionLevel, kind == "needs_you" ? .timeSensitive : .active)
+                XCTAssertFalse(shown.categoryIdentifier.contains("APPROVAL"), "nothing to approve is on screen")
+            }
+            let burst = SealedPushContent.unsealed(c, quietBurst: { true }, words: try words("en"))
+            XCTAssertEqual(burst.sound == nil, kind != "needs_you", kind)
+        }
+        c.userInfo = ["kind": "something_new"]
+        XCTAssertEqual(SealedPushContent.unsealed(c, words: try words("ko")).body, "Needs your attention", "an unknown kind keeps the relay's words")
+    }
+
     func testVectorsDeriveAndOpen() throws {
         let f = try fixture()
         XCTAssertEqual(f.vectors.count, 2)

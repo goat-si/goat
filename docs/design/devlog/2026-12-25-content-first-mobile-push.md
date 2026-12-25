@@ -110,6 +110,10 @@ Phones (Slices 3 and 4)
    `내용 숨기기`, never from a background start. The iOS app writes the choice for the extension on every launch, and the extension
    still treats "unset" as hidden.
 
+22. A phone without a key gets the relay's fixed English sentence. The relay marks such an alert `mutable-content`, and the iOS extension
+   says it in the phone's language from the kind alone. It takes effect once the extension is embedded (Slice 0) and the relay is
+   deployed. The older Go relay is unchanged.
+
 ## Work order and files
 
 1. Contracts: `notifications.rs`, `settings.rs`, `sealed_push.rs`, `read_marks.rs`, `turn_item/body.rs`, the frames, fixtures,
