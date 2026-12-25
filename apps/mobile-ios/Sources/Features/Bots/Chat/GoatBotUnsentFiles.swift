@@ -91,9 +91,9 @@ extension GoatBotFullViewModel {
     func importPickedFiles(_ files: [ComposerPickedFile]) -> Task<Void, Never>? {
         guard !files.isEmpty else { return nil }
         let home = openAttachmentHome
-        return unsentFiles.imports.start(files, home: home.chat) { [self] result in
+        return unsentFiles.imports.start(files, home: home.chat) { [self] result, isWanted in
             switch result {
-            case .success(let url): await stagePicked(url, in: home)
+            case .success(let url): await stagePicked(url, in: home, isWanted: isWanted)
             case .failure(let error):
                 unsentFiles[home.chat].alert = GoatBotAlertMessage(title: GoatBotChatCopy.attachFailed, message: error.localizedDescription)
             }

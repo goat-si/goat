@@ -29,11 +29,12 @@ final class ComposerAttachmentImports {
     @ObservationIgnored private var running: [String: (pick: UUID, task: Task<Void, Never>)] = [:]
 
     /// Copies the files one after another, in the order they were picked, and hands each one over. The copy is deleted afterwards.
+    /// `deliver` may take a while. It asks its second argument right before it adds the file, since the person can remove it until then.
     @discardableResult
     func start(
         _ files: [ComposerPickedFile],
         home: String = "",
-        deliver: @escaping @MainActor (Result<URL, any Error>) async -> Void
+        deliver: @escaping @MainActor (Result<URL, any Error>, _ isWanted: @MainActor () -> Bool) async -> Void
     ) -> Task<Void, Never> {
         let queue = files.map { (item: Item(id: UUID(), isVideo: $0.isVideo, home: home), file: $0) }
         items += queue.map(\.item)
@@ -47,7 +48,9 @@ final class ComposerAttachmentImports {
                 copies[item.id] = nil
                 let url = try? result.get()
                 if isWaiting(item.id) {
-                    await deliver(result.flatMap { $0.map(Result.success) ?? .failure(ComposerPickedFileError.nothingToCopy) })
+                    await deliver(result.flatMap { $0.map(Result.success) ?? .failure(ComposerPickedFileError.nothingToCopy) }) {
+                        isWaiting(item.id)
+                    }
                     items.removeAll { $0.id == item.id }
                 }
                 if let url { try? FileManager.default.removeItem(at: url) }

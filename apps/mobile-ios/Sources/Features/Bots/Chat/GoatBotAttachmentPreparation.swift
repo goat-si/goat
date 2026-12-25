@@ -72,11 +72,12 @@ extension GoatBotFullViewModel {
     }
 
     /// Stages the copy of a picked photo or video. A video can be large, so it is read away from the main thread.
-    func stagePicked(_ url: URL, in home: GoatBotAttachmentHome) async {
+    func stagePicked(_ url: URL, in home: GoatBotAttachmentHome, isWanted: @MainActor () -> Bool) async {
         let name = url.lastPathComponent, mimeType = Self.mimeType(for: url), limit = home.maxUploadBytes
         let read = await Task.detached(priority: .userInitiated) {
             Result { try GoatBotAttachmentPreparation.read(url, mimeType: mimeType, maxUploadBytes: limit) }
         }.value
+        guard isWanted() else { return }
         do {
             stageData(try read.get(), fileName: name, mimeType: mimeType, failureTitle: GoatBotChatCopy.attachFailed, in: home)
         } catch {

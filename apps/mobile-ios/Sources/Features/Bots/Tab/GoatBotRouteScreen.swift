@@ -116,7 +116,7 @@ public struct GoatBotRouteScreen: View {
         })
     }
 
-    private static func makeViewModel(
+    static func makeViewModel(
         route: GoatRoute,
         workspace: WorkspaceViewModel,
         state: GoatBotRouteState

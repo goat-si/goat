@@ -150,6 +150,27 @@ final class Build33NoteTypingTests: XCTestCase {
         XCTAssertFalse(open(store()).isEditing)
     }
 
+    /// Review round 2: the disk was full for a moment, and nothing was typed after that.
+    func testAFailedWriteIsMadeAgain() async throws {
+        try Data().write(to: folder)
+        let note = await type("Half a thought")
+        await typing.writing?.value
+        typing.flush()
+        try FileManager.default.removeItem(at: folder)
+        // The failure comes back to the main actor in a task of its own.
+        for _ in 0..<1000 where !typing.isWaitingToWrite { await Task.yield() }
+        typing.flush()
+        XCTAssertEqual(open(store()).body, "Half a thought")
+        withExtendedLifetime(note) {}
+    }
+
+    /// What the app builds for the route, not a model with a store of the test.
+    func testTheNoteScreenOfTheAppKeepsTyping() {
+        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient())
+        let note = NoteDetailRouteScreen.makeViewModel(environmentID: "b33-env", path: "b33.md", workspace: workspace)
+        XCTAssertTrue(note.typing === NoteTypingStore.shared)
+    }
+
     func testARemovedComputerTakesItsTypingAlong() async {
         _ = await type("Half a thought")
         typing.flush()
@@ -166,7 +187,7 @@ final class Build33NoteTypingTests: XCTestCase {
         let navigator = GoatNavigator(registry: registry, effects: .none, onUnregisteredRoute: { XCTFail("\($0)") })
         let route = GoatRoute.note(environmentId: Self.env, path: Self.path)
         navigator.path = [.notes, route]
-        navigator.askBeforeLeaving(route, owner: note) { [weak note] in note?.storeTypingBeforeLeaving() ?? true }
+        NoteDetailRouteScreen.storeBeforeLeaving(note, navigator: navigator)
         return navigator
     }
 

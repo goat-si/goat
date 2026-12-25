@@ -52,9 +52,31 @@ Its other findings and what became of them:
 | P3 | With a note open twice, leaving the older page brings back text that was saved on the newer one. | Leaving only writes what the store still holds. |
 | P3 | Bot Chat reads a picked file on the main thread. | Files from the photo picker are read away from it. The file importer still reads on it, as before. |
 
-## Checks of the fixes
+## Review round 2
 
-- `swift build --build-tests`: 0 warnings, on macOS.
-- 428 tests in the classes around this change, with all of `Build33*`: 1 skipped, 0 failures.
+Opus 5.6 (high) at `84936c5e79`, without builds: PASS, 0 P0 and 0 P1, with 2 P2 and 5 P3. The answers below came after it and were not
+reviewed again.
+
+| | Finding | Answer |
+|---|---|---|
+| P2-1 | A photo that is removed while its copy is being read or made smaller joins the draft anyway. | It is asked for once more right before it is added. |
+| P2-2 | In Bot Chat, a photo of the draft still blocks Send of a queued message that is being changed. | It no longer does. A queued message needs words. |
+| P3-1 | A failed background write of note typing is not made again. | The next write or the way to the background makes it again. |
+| P3-4 | No test covers the lines that give the app's screens the shared stores. | Tests build the models as the routes do. That the note screen registers its leave check when it appears is still not tested. |
+| P3-2 | The reason why a note stays on screen can be scrolled out of view. | Open. |
+| P3-3 | Work that is still running can bring back a file or note text of a computer that was removed meanwhile. | Open. |
+| P3-5 | `discardStagedAttachments` is only called by tests now. | Open. |
+
+## Checks
+
+- At the reviewed commit `84936c5e79`: the full `swift test` with 7,109 XCTest tests (94 skipped) and 904 Swift Testing tests, 0 failures, without
+  the three known tests that hang.
+- With the answers to round 2: `swift build --build-tests` with 0 warnings, 471 tests in the classes around this change with 2 skipped and
+  0 failures, and a type check of 1,930 files for the iOS Simulator with 0 errors and 0 warnings.
+- `Build25PairingNotesRemoteBranchTests`: 20 repeats, 0 failures. The cause of its two earlier failures on the other, very busy Mac is not
+  known.
 - Native ratchets and discipline: 0 findings.
-- NOT RUN: the Simulator and a real iPhone.
+- NOT RUN: the full `swift test` with the answers to round 2. It was stopped after 526 tests without a failure, because test runs filled the
+  disk of the build Mac.
+- NOT RUN: the tests added since round 1 against the old behaviour. The five proofs of round 1 were made at `4e6790e1fa`.
+- NOT RUN: the Simulator and a real iPhone. The placeholder tile has not been looked at.

@@ -510,12 +510,18 @@ public struct NoteDetailRouteScreen: View {
         self.workspace = workspace
         self.environmentID = environmentID
         self.path = path
-        _viewModel = State(initialValue: NoteDetailViewModel(
-            environmentID: environmentID,
-            path: path,
-            client: workspace.client,
-            typing: .shared
-        ))
+        _viewModel = State(initialValue: Self.makeViewModel(environmentID: environmentID, path: path, workspace: workspace))
+    }
+
+    static func makeViewModel(environmentID: String, path: String, workspace: WorkspaceViewModel) -> NoteDetailViewModel {
+        NoteDetailViewModel(environmentID: environmentID, path: path, client: workspace.client, typing: .shared)
+    }
+
+    /// Whatever takes the note off the screen stores its unsaved text first.
+    static func storeBeforeLeaving(_ note: NoteDetailViewModel, navigator: GoatNavigator) {
+        navigator.askBeforeLeaving(.note(environmentId: note.environmentID, path: note.path), owner: note) { [weak note] in
+            note?.storeTypingBeforeLeaving() ?? true
+        }
     }
 
     public var body: some View {
@@ -542,11 +548,6 @@ public struct NoteDetailRouteScreen: View {
             workspace: workspace
         )
         .notesOutboxWorker(workspace: workspace)
-        .onAppear {
-            let note = viewModel
-            workspace.navigator.askBeforeLeaving(.note(environmentId: environmentID, path: path), owner: note) { [weak note] in
-                note?.storeTypingBeforeLeaving() ?? true
-            }
-        }
+        .onAppear { Self.storeBeforeLeaving(viewModel, navigator: workspace.navigator) }
     }
 }

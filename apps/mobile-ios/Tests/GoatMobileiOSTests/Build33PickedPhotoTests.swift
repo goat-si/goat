@@ -135,6 +135,33 @@ final class Build33PickedPhotoTests: XCTestCase {
         XCTAssertTrue(model.canSendDraft)
     }
 
+    /// Review round 2: the copy is here and is being read or made smaller when the person removes it.
+    func testAPhotoRemovedInTheLastStepStaysRemoved() async throws {
+        let model = await thread()
+        let staged = FileManager.default.temporaryDirectory.appendingPathComponent("b33-late-\(UUID().uuidString).txt")
+        try Data("late".utf8).write(to: staged)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        await model.stageImportedFileURLsAsync([staged], isWanted: { false })
+        XCTAssertEqual(model.stagedAttachments, [])
+        XCTAssertTrue(model.canSendDraft)
+
+        let bot = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        await bot.stagePicked(staged, in: bot.openAttachmentHome, isWanted: { false })
+        XCTAssertEqual(bot.attachments, [])
+        XCTAssertNil(bot.attachmentAlert)
+
+        let imports = ComposerAttachmentImports()
+        var answers: [Bool] = []
+        let copying = imports.start([library.pick("photo")]) { _, isWanted in
+            answers.append(isWanted())
+            imports.cancel(imports.items[0].id)
+            answers.append(isWanted())
+        }
+        try await library.arrive("photo")
+        await copying.value
+        XCTAssertEqual(answers, [true, false])
+    }
+
     func testPicksKeepTheirOrder() async throws {
         let model = await thread()
         model.importPickedFiles([library.pick("a"), library.pick("b")])
@@ -383,6 +410,32 @@ final class Build33PickedPhotoTests: XCTestCase {
         model.cancelAllTasks()
     }
 
+    /// Review round 2: Bot Chat had the same wait for a photo that a queued message does not take.
+    func testAPhotoOfTheDraftDoesNotBlockAQueuedBotEdit() async throws {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        let copying = model.importPickedFiles([library.pick("photo")])
+        model.queuedEdit = GoatBotQueuedEdit(rowID: "q1", fileCount: 0, original: "Queued")
+        model.composerText = "Queued, changed"
+        XCTAssertTrue(model.canSubmit)
+        model.composerText = " "
+        XCTAssertFalse(model.canSubmit, "a queued message needs words")
+        model.cancelQueuedEdit()
+        model.composerText = "Look at this"
+        XCTAssertFalse(model.canSubmit, "the draft waits")
+        try await library.arrive("photo")
+        await copying?.value
+        XCTAssertTrue(model.canSubmit)
+    }
+
+    /// What the app builds for the route, not a model with a store of the test.
+    func testEveryBotScreenOfTheAppUsesTheSameFiles() {
+        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient())
+        let models = (0..<2).map { _ in
+            GoatBotRouteScreen.makeViewModel(route: .goatBot(botId: nil, rosterEnvironmentId: nil), workspace: workspace, state: GoatBotRouteState())
+        }
+        XCTAssertTrue(models.allSatisfy { $0.unsentFiles === GoatBotUnsentFiles.shared })
+    }
+
     func testASlowPhotoInOneChatDoesNotHoldUpAnother() async throws {
         let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
         let slow = model.importPickedFiles([library.pick("slow")])
@@ -404,7 +457,7 @@ final class Build33PickedPhotoTests: XCTestCase {
         let gone = GoatBotFullViewModel.chatKeyPrefix(machineID: "env") + "main\nthr", kept = GoatBotFullViewModel.chatKeyPrefix(machineID: "env2") + "main\nthr"
         files[gone].attachments = [item]
         files[kept].attachments = [photo("kept")]
-        files.imports.start([library.pick("late")], home: gone) { _ in XCTFail("nobody wants it any more") }
+        files.imports.start([library.pick("late")], home: gone) { _, _ in XCTFail("nobody wants it any more") }
         files.removeAll(machineID: "env")
         XCTAssertTrue(files[gone].attachments.isEmpty)
         XCTAssertEqual(files.imports.items, [])

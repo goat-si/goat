@@ -31,6 +31,7 @@ final class NoteTypingStore {
     /// Notes whose file was read, so opening a note reads it once.
     private var read: Set<NoteDeliveryKey> = []
     private var unwritten: Set<NoteDeliveryKey> = []
+    var isWaitingToWrite: Bool { !unwritten.isEmpty }
     private(set) var writing: Task<Void, Never>?
     private let disk: NoteTypingDisk
     private let delay: Duration
@@ -117,8 +118,18 @@ final class NoteTypingStore {
     private func write() {
         writing?.cancel()
         writing = nil
-        for key in unwritten { if let record = records[key] { disk.write(record) } }
+        for key in unwritten {
+            guard let record = records[key] else { continue }
+            disk.write(record) { [weak self] in
+                // Written with the next change, or when the app goes to the background.
+                Task { @MainActor in self?.writeAgain(key) }
+            }
+        }
         unwritten = []
+    }
+
+    private func writeAgain(_ key: NoteDeliveryKey) {
+        if records[key] != nil { unwritten.insert(key) }
     }
 }
 
@@ -146,9 +157,12 @@ private final class NoteTypingDisk: Sendable {
         }
     }
 
-    func write(_ record: NoteTypingRecord) {
+    func write(_ record: NoteTypingRecord, onFailure: @escaping @Sendable () -> Void) {
         queue.async { [self] in
-            do { try put(record) } catch { GoatCoreLog.warning("Unsaved note text could not be stored: \(type(of: error))") }
+            do { try put(record) } catch {
+                GoatCoreLog.warning("Unsaved note text could not be stored: \(type(of: error))")
+                onFailure()
+            }
         }
     }
 

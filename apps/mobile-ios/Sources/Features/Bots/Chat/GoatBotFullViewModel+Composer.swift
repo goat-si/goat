@@ -193,8 +193,13 @@ extension GoatBotFullViewModel {
     }
 
     /// RN canSubmit: the chat can send and there is a draft (text or attachments). A photo that is still being copied or made
-    /// smaller belongs to it.
-    public var canSubmit: Bool { chatCanCompose && hasDraft && attachmentsBeingPrepared == 0 }
+    /// smaller belongs to it. A queued message that is being changed keeps its own files, so it needs words and waits for nothing.
+    public var canSubmit: Bool {
+        guard queuedEdit == nil else {
+            return chatCanCompose && !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return chatCanCompose && hasDraft && attachmentsBeingPrepared == 0
+    }
 
     /// RN showStopAction: no draft and a turn is running (GoatBotComposer.tsx:114).
     public var showsStop: Bool { !hasDraft && turnRunning }
