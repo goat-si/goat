@@ -22,6 +22,7 @@ mod companion;
 mod cover;
 #[cfg(test)]
 mod curtain_epoch_tests;
+mod device_tools;
 mod engine;
 #[cfg(all(test, unix))]
 mod false_pause_tests;
@@ -83,6 +84,10 @@ pub use adb_addr::{resolve_adb_server_addr, resolve_adb_server_addr_from};
 pub use assertion::{AssertVerdict, ScreenAssertion};
 pub use companion::{COMPANION_ID_PREFIX, CompanionDriverRegistrar, is_companion_id};
 pub use cover::{CoverRecheck, FieldIdentity, RefoundField};
+pub use device_tools::{
+    DEFAULT_RECORD_MS, MAX_LOG_LINES, MAX_PHONE_FILE_BYTES, MAX_RECORD_MS, PhoneDeviceTools,
+    PhoneSetting, PhoneToolCall, PhoneToolError, PhoneToolRequest, ToolFence,
+};
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
     ALLOW_FLAG_SECURE_ARG, ALLOW_SENSITIVE_APPS_ARG, ControlLockDenied, ControlLockLease,
