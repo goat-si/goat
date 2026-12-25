@@ -148,14 +148,12 @@ pub mod named_by_git {
     use std::fs::File;
     use std::io::{Error, ErrorKind, Result};
     use std::path::Path;
-    #[cfg(unix)]
-    use std::sync::Arc;
     use std::time::SystemTime;
 
     use super::{FenceRule, FencedCaller, FencedFiles};
-    #[cfg(unix)]
-    use crate::anchored::HeldFolder;
     use crate::data_folders::FolderRefusal;
+    #[cfg(unix)]
+    use crate::held_tree::HeldTree;
 
     fn files() -> Result<Option<FencedFiles>> {
         let Some(caller) = FencedCaller::any() else {
@@ -198,13 +196,13 @@ pub mod named_by_git {
         Ok(modified)
     }
 
-    /// Hold a folder that agents may write to, before GOAT writes or removes something below it. Refused when that could reach
-    /// something hidden, or something that agents cannot change.
+    /// Hold a folder that agents may write to, before GOAT writes or removes something below it. Refused when it is hidden,
+    /// when agents cannot change it, and when it holds such a thing.
     #[cfg(unix)]
-    pub fn hold(path: &Path) -> Result<Arc<HeldFolder>> {
+    pub fn hold(path: &Path) -> Result<HeldTree> {
         match files()? {
-            None => HeldFolder::at(path).map(Arc::new),
-            Some(files) => (files.tree(path).map(|root| root.held())).map_err(error),
+            None => HeldTree::at(path),
+            Some(files) => files.tree(path).map_err(error),
         }
     }
 
@@ -249,7 +247,8 @@ impl FencedFiles {
     }
 
     /// [Self::folder] for [DataFolderGuard::check_tree].
-    pub fn tree(&self, path: &Path) -> Checked<CheckedRoot> {
+    #[cfg(unix)]
+    pub fn tree(&self, path: &Path) -> Checked<crate::held_tree::HeldTree> {
         self.guard.check_tree(&self.resolve(path)?)
     }
 

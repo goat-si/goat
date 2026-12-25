@@ -88,24 +88,17 @@ fn file_systems_of_open_files_and_processes_are_recognised_by_their_type() {
 
 #[cfg(unix)]
 #[test]
-fn removing_and_moving_follow_no_link() {
+fn moving_a_file_in_follows_no_link() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().canonicalize().unwrap();
     let [closed, open] = ["closed", "open"].map(|name| path.join(name));
-    std::fs::create_dir_all(open.join("tree/deep")).unwrap();
+    std::fs::create_dir(&open).unwrap();
     std::fs::create_dir(&closed).unwrap();
     std::fs::write(closed.join("kept"), "kept").unwrap();
-    std::fs::write(open.join("tree/deep/file"), "x").unwrap();
-    std::os::unix::fs::symlink(&closed, open.join("tree/deep/link")).unwrap();
-    std::os::unix::fs::symlink(&closed, open.join("way")).unwrap();
     let folder = HeldFolder::at(&open).unwrap();
-    folder.remove_all(OsStr::new("tree")).unwrap();
-    folder.remove_all(OsStr::new("never there")).unwrap();
-    assert!(!open.join("tree").exists());
     // The path leads elsewhere now, and the held folder is still the old one.
     std::fs::rename(&open, path.join("moved")).unwrap();
     std::os::unix::fs::symlink(&closed, &open).unwrap();
-    folder.remove_all(OsStr::new("kept")).unwrap();
     std::fs::write(path.join("new"), "new").unwrap();
     let source = HeldFolder::at(&path).unwrap();
     let [new, kept] = ["new", "kept"].map(OsStr::new);

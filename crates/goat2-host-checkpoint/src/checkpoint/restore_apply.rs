@@ -17,9 +17,11 @@ use std::path::{Component, Path, PathBuf};
 
 use goat2_contracts::CheckpointRedoPhase;
 #[cfg(unix)]
-use goat2_host_kit::anchored::{EntryKind, HeldFolder};
+use goat2_host_kit::anchored::EntryKind;
 #[cfg(unix)]
 use goat2_host_kit::fenced_files::named_by_git;
+#[cfg(unix)]
+use goat2_host_kit::held_tree::HeldTree;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
@@ -505,7 +507,7 @@ pub(crate) fn apply_changes(
     #[cfg(unix)]
     let held = named_by_git::hold(root).map_err(|err| (0, err))?;
     #[cfg(unix)]
-    let to: &HeldFolder = &held;
+    let to: &HeldTree = &held;
     #[cfg(not(unix))]
     let to = root;
     for (done, change) in changes.iter().enumerate() {
@@ -555,7 +557,7 @@ fn names_of(path: &str) -> std::io::Result<(&OsStr, Vec<&OsStr>)> {
 /// Opens the folder `name`, or creates it; a link, a file, or a differently cased folder in the way is
 /// an error (never followed, never written into under another spelling).
 #[cfg(unix)]
-fn enter(folder: &HeldFolder, name: &OsStr, path: &str) -> std::io::Result<HeldFolder> {
+fn enter(folder: &HeldTree, name: &OsStr, path: &str) -> std::io::Result<HeldTree> {
     match folder.entry(name)?.map(|entry| entry.kind) {
         None => folder.make_child(name)?,
         Some(EntryKind::Folder) if folder.names()?.iter().any(|exact| exact == name) => {}
@@ -574,7 +576,7 @@ fn enter(folder: &HeldFolder, name: &OsStr, path: &str) -> std::io::Result<HeldF
 }
 
 #[cfg(unix)]
-fn write_atomic(root: &HeldFolder, path: &str, mode: u32, bytes: &[u8]) -> std::io::Result<()> {
+fn write_atomic(root: &HeldTree, path: &str, mode: u32, bytes: &[u8]) -> std::io::Result<()> {
     let (name, parents) = names_of(path)?;
     let mut above = None;
     for parent in parents {
@@ -605,9 +607,9 @@ fn write_atomic(root: &HeldFolder, path: &str, mode: u32, bytes: &[u8]) -> std::
 
 /// Removes the file or link and then the folders above it that are empty now.
 #[cfg(unix)]
-fn remove_path(root: &HeldFolder, path: &str) -> std::io::Result<()> {
+fn remove_path(root: &HeldTree, path: &str) -> std::io::Result<()> {
     let (name, parents) = names_of(path)?;
-    let mut chain: Vec<HeldFolder> = Vec::with_capacity(parents.len());
+    let mut chain: Vec<HeldTree> = Vec::with_capacity(parents.len());
     for parent in &parents {
         match chain.last().unwrap_or(root).child(parent) {
             Ok(folder) => chain.push(folder),

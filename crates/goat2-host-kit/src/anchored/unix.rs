@@ -447,35 +447,6 @@ impl HeldFolder {
         check(code)
     }
 
-    /// Remove `name` with everything in it. Links are removed, never followed.
-    pub fn remove_all(&self, name: &OsStr) -> io::Result<()> {
-        self.remove_below(name, 0)
-    }
-
-    /// What somebody else removes meanwhile is gone too.
-    fn remove_below(&self, name: &OsStr, depth: usize) -> io::Result<()> {
-        match self.try_remove_below(name, depth) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            removed => removed,
-        }
-    }
-
-    fn try_remove_below(&self, name: &OsStr, depth: usize) -> io::Result<()> {
-        // Each level holds a descriptor.
-        const DEEPEST: usize = 64;
-        match self.entry(name)?.map(|entry| entry.kind) {
-            None => return Ok(()),
-            Some(EntryKind::Folder) if depth < DEEPEST => {}
-            Some(EntryKind::Folder) => return Err(io::Error::other("too many folders in folders")),
-            Some(_) => return self.remove(name),
-        }
-        let folder = self.child(name)?;
-        for inner in folder.names()? {
-            folder.remove_below(&inner, depth + 1)?;
-        }
-        self.remove_empty(name)
-    }
-
     /// Move the file `from` of the folder `source` here as `to`. What had that name is dropped. Between disks it is copied.
     pub fn take(&self, source: &Self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let (old, new) = (c_name(from)?, c_name(to)?);

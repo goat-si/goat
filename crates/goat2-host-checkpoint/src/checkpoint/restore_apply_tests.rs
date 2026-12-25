@@ -9,7 +9,7 @@ fn a_restore_writes_and_removes_nothing_through_a_link() {
     std::fs::create_dir_all(tree.join("sub")).unwrap();
     std::fs::create_dir_all(closed.join("sub")).unwrap();
     std::fs::write(closed.join("sub/old"), "the person's").unwrap();
-    let root = HeldFolder::at(&tree).unwrap();
+    let root = HeldTree::at(&tree).unwrap();
     // The working tree itself.
     std::fs::rename(&tree, path.join("moved")).unwrap();
     std::os::unix::fs::symlink(&closed, &tree).unwrap();

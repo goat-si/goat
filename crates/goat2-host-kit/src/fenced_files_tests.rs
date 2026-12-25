@@ -236,12 +236,28 @@ fn a_folder_that_holds_something_guarded_is_not_held_for_changes() {
     std::fs::create_dir_all(home.at("dotfiles/shell")).unwrap();
     std::fs::write(home.at("dotfiles/shell/env"), "start").unwrap();
     symlink(home.at("dotfiles/shell/env"), home.at(".zshenv")).unwrap();
+    // A chain of links, a link to a folder that lacks the rest, and one to nothing.
+    for folder in ["mid", "end", "config", "broken"] {
+        std::fs::create_dir_all(home.at("links").join(folder)).unwrap();
+    }
+    symlink("../end/rc", home.at("links/mid/rc")).unwrap();
+    std::fs::write(home.at("links/end/rc"), "start").unwrap();
+    symlink("links/mid/rc", home.at(".profile")).unwrap();
+    symlink("links/config", home.at(".config")).unwrap();
+    symlink("links/broken/rc", home.at(".bashrc")).unwrap();
     symlink(home.path.parent().unwrap(), home.at("ws/up")).unwrap();
     let files = FencedFiles::new(FolderList {
         private: vec![home.at(".goat2")],
-        read_only: ["Library/LaunchAgents", ".zshenv", "never/made/file"]
-            .map(|name| home.at(name))
-            .into(),
+        read_only: [
+            "Library/LaunchAgents",
+            ".zshenv",
+            "never/made/file",
+            ".profile",
+            ".config/fish/config.fish",
+            ".bashrc",
+        ]
+        .map(|name| home.at(name))
+        .into(),
         ..FolderList::default()
     })
     .unwrap();
@@ -256,9 +272,38 @@ fn a_folder_that_holds_something_guarded_is_not_held_for_changes() {
         "Library/LaunchAgents",
         "dotfiles",
         "dotfiles/shell",
+        "links",
+        "links/mid",
+        "links/end",
+        "links/config",
+        "links/broken",
     ] {
         assert!(files.tree(&home.at(refused)).is_err(), "{refused:?}");
     }
     std::fs::create_dir_all(home.at("never/made")).unwrap();
     assert!(files.tree(&home.at("never")).is_err());
+}
+
+/// macOS shows the same folders below another path as well, and no folder above that one is above the home folder.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_second_path_to_the_home_folder_leads_to_nothing_guarded() {
+    let home = Home::new();
+    let Ok(mut tree) = home.files().tree(Path::new("/System/Volumes/Data")) else {
+        return;
+    };
+    assert!(
+        home.at(".goat2").starts_with("/private"),
+        "the walk below starts right"
+    );
+    for step in home.at(".goat2/keys").strip_prefix("/").unwrap() {
+        match tree.child(step) {
+            Ok(next) => tree = next,
+            Err(err) => {
+                assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{step:?}");
+                return;
+            }
+        }
+    }
+    panic!("the data folder was entered");
 }
