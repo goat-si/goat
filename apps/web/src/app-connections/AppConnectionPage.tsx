@@ -11,10 +11,10 @@ import { ConnectorBrandChip } from "../settings/connectors/ConnectorBrandChip.ts
 import type { McpOAuthSnapshot } from "../settings/mcp/mcpOAuthClient.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { appDescription, problemText } from "./appConnectionsCopy.ts";
-import { isGoogleClientId, type AppEntry } from "./appConnectionsModel.ts";
+import { isGoogleClientId, usesSignIn, type AppEntry } from "./appConnectionsModel.ts";
 import { GoogleConsent, useGoogleAi } from "./GoogleConsent.tsx";
 import { openLink } from "./openLink.ts";
-import { allowApp, cancelConnect, connectApp, confirmAi, disconnectApp, showApp, turnOnApp } from "./appConnectionsStore.ts";
+import { allowApp, cancelConnect, connectApp, confirmAi, disconnectApp, showApp, turnOffApp, turnOnApp } from "./appConnectionsStore.ts";
 
 /** Google's one-page setup for a client that works only for the person's own account, with a desktop app preselected. */
 export const GOOGLE_SETUP_URL = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
@@ -197,7 +197,11 @@ function Review(props: PageProps) {
         <>
           {/* The host read the list before it restarted. Nobody allows what they cannot see, so it is read again. */}
           <p className="ac-block-body">{t("appConnections.review.unknown", { name: entry.name })}</p>
-          <SignInAgain {...props} />
+          {usesSignIn(entry) ? <SignInAgain {...props} /> : (
+            <div className="ac-block-actions">
+              <Button disabled={!live} data-app-primary="" onClick={props.onOpenAdvanced}>{t("appConnections.action.openSettings")}</Button>
+            </div>
+          )}
         </>
       )}
     </section>
@@ -210,26 +214,34 @@ function Connected(props: PageProps) {
   const locale = useWebLocale();
   const accounts = entry.record?.accounts ?? [];
   const signedInAt = entry.connection?.updatedAtMs ?? null;
+  const signsIn = usesSignIn(entry);
   // The question above is about the same thing: it is answered first.
   const { askAgain } = useGoogleAi(entry.id);
   return (
     <>
       {entry.isGoogle ? <GoogleAskAgain entry={entry} live={live} onSwitchAi={onSwitchAi} /> : null}
-      <section className="ac-block">
-        <h3 className="ac-block-title">{t("appConnections.account.title")}</h3>
-        <dl className="ac-facts" data-app-accounts="">
-          {(accounts.length > 0 ? accounts : [{ id: "default", label: "default", needsSignIn: false }]).map((account) => (
-            <div key={account.id} className="ac-fact">
-              {/* The host repeats the slot id when the app did not say who signed in. */}
-              <dt className="ac-account">{account.label !== account.id ? account.label : t("appConnections.account.unnamed", { name: entry.name })}</dt>
-              <dd>{account.needsSignIn ? t("appConnections.account.signedOut") : signedInAt !== null && accounts.length <= 1
-                ? t("appConnections.account.since", { date: new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(signedInAt) })
-                : t("appConnections.account.signedIn")}</dd>
-            </div>
-          ))}
-        </dl>
-        {entry.isGoogle && askAgain ? null : <SignInAgain {...props} quiet />}
-      </section>
+      {signsIn ? (
+        <section className="ac-block">
+          <h3 className="ac-block-title">{t("appConnections.account.title")}</h3>
+          <dl className="ac-facts" data-app-accounts="">
+            {(accounts.length > 0 ? accounts : [{ id: "default", label: "default", needsSignIn: false }]).map((account) => (
+              <div key={account.id} className="ac-fact">
+                {/* The host repeats the slot id when the app did not say who signed in. */}
+                <dt className="ac-account">{account.label !== account.id ? account.label : t("appConnections.account.unnamed", { name: entry.name })}</dt>
+                <dd>{account.needsSignIn ? t("appConnections.account.signedOut") : signedInAt !== null && accounts.length <= 1
+                  ? t("appConnections.account.since", { date: new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(signedInAt) })
+                  : t("appConnections.account.signedIn")}</dd>
+              </div>
+            ))}
+          </dl>
+          {entry.isGoogle && askAgain ? null : <SignInAgain {...props} quiet />}
+        </section>
+      ) : (
+        <Block body={t("appConnections.saved.body")}>
+          <Button variant="outline" disabled={!live || busy} data-app-turn-off="" onClick={() => void turnOffApp(entry)}>{t("appConnections.action.turnOff")}</Button>
+          <Button variant="ghost-muted" className="ac-text-action" data-app-settings="" onClick={onOpenAdvanced}>{t("appConnections.action.openSettings")}</Button>
+        </Block>
+      )}
       {tools !== null && tools.length > 0 ? (
         <section className="ac-block">
           <h3 className="ac-block-title">{t("appConnections.access.title")}</h3>
@@ -239,7 +251,7 @@ function Connected(props: PageProps) {
           </div>
         </section>
       ) : null}
-      <Disconnect entry={entry} live={live} busy={busy} />
+      {signsIn ? <Disconnect entry={entry} live={live} busy={busy} /> : null}
     </>
   );
 }
@@ -259,6 +271,8 @@ function Disconnect({ entry, live, busy }: Pick<PageProps, "entry" | "live" | "b
     <section className="ac-block" role="alertdialog" aria-label={t("appConnections.disconnect.title", { name: entry.name })} data-app-disconnect-confirm="">
       <h3 className="ac-block-title">{t("appConnections.disconnect.title", { name: entry.name })}</h3>
       <p className="ac-block-body">{t("appConnections.disconnect.body")}</p>
+      {/* A sign-out deletes nothing. The host only notes that the data stayed. */}
+      {entry.isGoogle ? <p className="ac-block-body" data-app-data-stays="">{t("appConnections.disconnect.googleData")}</p> : null}
       <div className="ac-block-actions">
         <Button variant="destructive-outline" autoFocus disabled={!live || busy} data-app-disconnect-yes="" onClick={() => void disconnectApp(entry, ai)}>{t("appConnections.disconnect.action")}</Button>
         <Button variant="ghost-muted" className="ac-text-action" data-app-disconnect-no="" onClick={() => setAsking(false)}>{t("appConnections.disconnect.keep")}</Button>

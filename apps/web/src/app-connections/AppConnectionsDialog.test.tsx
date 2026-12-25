@@ -402,3 +402,65 @@ describe("Google data and the AI it goes to", () => {
     expect(posts()).toEqual(["connectors/install", "mcp/oauth/login"]);
   });
 });
+
+describe("an app that works without a sign-in", () => {
+  const plain = (id: string, state: string, health: string, spec: Record<string, unknown> = {}) =>
+    ({ ...record(id, state, health), spec: { tierKind: "mcp", oauth_supported: false, ...spec } }) as unknown as ConnectorManifestRecord;
+  const off = (connectorId: string) => ({ path: "/api/connectors/update", body: expect.objectContaining({ connectorId, enabled: false }) as unknown });
+
+  it("is switched off, because a sign-out would leave its saved key or header working", async () => {
+    const cases = [
+      { app: plain("home", "connected", "healthy"), connections: [] },
+      // Takes a sign-in by itself, but is set up with its own Authorization header: the host reports no sign-in for it.
+      { app: record("linear", "connected", "healthy"), connections: [status("linear", "signed_out")] },
+    ];
+    for (const { app, connections } of cases) {
+      start({ connectors: [app] }, connections);
+      await show(app.id);
+      expect(q("[data-app-disconnect], [data-app-relogin]"), app.id).toBeNull();
+      await press("[data-app-turn-off]");
+      expect(host.calls, app.id).toEqual([off(app.id)]);
+      close();
+    }
+  });
+
+  it("goes off before the sign-out when an older account is listed beside its own header", async () => {
+    const app = { ...record("linear", "connected", "healthy"), accounts: [{ id: "default", label: "me", needsSignIn: false }] } as unknown as ConnectorManifestRecord;
+    start({ connectors: [app] }, [status("linear", "signed_out")]);
+    await show("linear");
+    await press("[data-app-disconnect]");
+    await press("[data-app-disconnect-yes]");
+    expect(host.calls[0]).toEqual(off("linear"));
+    expect(posts()).toEqual(["connectors/update", "mcp/oauth/revoke"]);
+  });
+
+  it("stays on and says so when the host cannot switch it off", async () => {
+    start({ connectors: [plain("home", "connected", "healthy")] });
+    host.answers["/api/connectors/update"] = () => ({ status: 500, body: {} });
+    await show("home");
+    await press("[data-app-turn-off]");
+    expect(q("[data-app-problem]")).not.toBeNull();
+    expect(q("[data-app-turn-off]")).not.toBeNull();
+  });
+
+  it("sends a missing key and an unread tool list to Settings, never to a sign-in", async () => {
+    for (const app of [plain("home", "needs_auth", "needs_auth"), plain("home", "needs_reconsent", "needs_reconsent")]) {
+      settings.onOpenAdvanced.mockClear();
+      start({ connectors: [app] });
+      await show("home");
+      expect(q("[data-app-relogin]"), app.onboardingState).toBeNull();
+      await press("[data-app-primary]");
+      expect(settings.onOpenAdvanced, app.onboardingState).toHaveBeenCalledOnce();
+      expect(posts(), app.onboardingState).toEqual([]);
+      close();
+    }
+  });
+
+  it("still only signs out an app with a live sign-in", async () => {
+    start({ connectors: [record("notion", "connected", "healthy")] }, [status("notion", "connected")]);
+    await show("notion");
+    await press("[data-app-disconnect]");
+    await press("[data-app-disconnect-yes]");
+    expect(posts()).toEqual(["mcp/oauth/revoke"]);
+  });
+});

@@ -23,7 +23,7 @@ export type AppState =
   | "off"
   /** A bot asked for this app; the person approves or declines it in Settings. */
   | "approval"
-  /** Installed without a sign-in: the host has not checked it yet. */
+  /** Installed without a sign-in: the host has not seen it work yet. It may still wait for its key. */
   | "added"
   | "unavailable";
 
@@ -99,6 +99,15 @@ export function connectorState(
 
 /** Where a connector the person added connects to. */
 export const recordUrl = (record: ConnectorManifestRecord): string | null => (record.spec.tierKind === "mcp" ? record.spec.url ?? null : null);
+
+/**
+ * Whether the app works through a sign-in that can be ended here. One with a saved key or its own header works without: a
+ * sign-out would leave it working, so it is switched off instead.
+ */
+export function usesSignIn({ record, connection }: Pick<AppEntry, "record" | "connection">): boolean {
+  if (record?.spec.tierKind !== "mcp" || !record.spec.oauth_supported) return false;
+  return record.accounts.length > 0 || (connection !== null && connection.state !== "signed_out");
+}
 
 /** The Google app this is, which decides what is sent and what the host keeps the agreement under, whatever name the server was saved under. */
 export const googleAppId = (entry: Pick<AppEntry, "record" | "presetId">): string => googleAppOf("", entry.record && recordUrl(entry.record)) ?? entry.presetId;

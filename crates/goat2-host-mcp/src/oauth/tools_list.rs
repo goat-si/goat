@@ -214,7 +214,11 @@ async fn read_answer(mut resp: reqwest::Response, id: &str) -> Result<Value, Str
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim_start().starts_with("text/event-stream"));
+        .is_some_and(|v| {
+            v.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/event-stream")
+        });
     let mut bytes = Vec::new();
     let mut scanned = 0;
     while let Some(chunk) = resp
@@ -378,7 +382,7 @@ mod tests {
             futures_util::stream::pending(),
         );
         (
-            [("content-type", "text/event-stream")],
+            [("content-type", "Text/Event-Stream; charset=utf-8")],
             axum::body::Body::from_stream(stream),
         )
             .into_response()

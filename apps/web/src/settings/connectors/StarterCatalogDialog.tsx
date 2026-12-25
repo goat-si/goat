@@ -176,7 +176,7 @@ export function StarterCatalogDialog({
                           <StatusPill label={t("settings.connectors.catalog.phase2Badge")} />
                         ) : installed ? (
                           <StatusPill dot tone="ready" label={t("settings.connectors.catalog.installedBadge")} />
-                        ) : (
+                        ) : entry.unavailableReason ? null : (
                           <Button
                             size="sm"
                             disabled={busyKey !== null || remoteMachineId !== null}

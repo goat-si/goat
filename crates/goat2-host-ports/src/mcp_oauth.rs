@@ -96,7 +96,6 @@ pub trait McpOAuthApi: Send + Sync + 'static {
     fn has_sealed_connector_secret(&self, _slot_key: &str) -> bool {
         false
     }
-    /// Resolves a live upstream Gmail draft via the executing peer's OAuth broker + NetGuard.
     /// Deletes every saved secret of a removed declarative connector.
     fn remove_connector_install_secrets(&self, _server: &str) -> Result<(), McpOAuthErrorCode> {
         Err(McpOAuthErrorCode::Store)

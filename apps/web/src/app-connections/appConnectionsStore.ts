@@ -13,7 +13,7 @@ import {
 } from "../settings/connectors/connectorsStore.ts";
 import { isGoogleAiFailure, sharedMcpOAuthStore, useMcpOAuth, type McpOAuthSnapshot, type McpOAuthStore } from "../settings/mcp/mcpOAuthClient.ts";
 import { agreedFingerprint, asksBeforeSignIn, recordAgreement, type AiTransfer } from "./aiTransfer.ts";
-import { googleAppId, type AppEntry, type AppFlow, type AppProblem } from "./appConnectionsModel.ts";
+import { googleAppId, usesSignIn, type AppEntry, type AppFlow, type AppProblem } from "./appConnectionsModel.ts";
 import {
   closeAppConnections,
   getAppConnectionsState,
@@ -225,8 +225,21 @@ export async function turnOnApp(entry: AppEntry, agreedTo: AiTransfer | null = n
   return problem === null;
 }
 
+/** Switches an app off: the host refuses every call to it until it is on again. */
+export async function turnOffApp(entry: AppEntry): Promise<boolean> {
+  if (!entry.record) return false;
+  const result = await updateConnector(null, { connectorId: entry.record.id, enabled: false });
+  setFlow(entry.id, result.ok ? null : { kind: "failed", code: saveProblem(result.code) });
+  return result.ok;
+}
+
 /** Signs the app out on this computer and, when the app supports it, at the app. Its settings stay for next time. */
 export async function disconnectApp(entry: AppEntry, ai: AiTransfer | null = null): Promise<boolean> {
+  // The host reports no sign-in for a server with its own header, even when an older account is still listed. That header
+  // outlives a sign-out, so the app goes off first.
+  const live = entry.connection !== null && entry.connection.state !== "signed_out";
+  if (!live && !(await turnOffApp(entry))) return false;
+  if (!usesSignIn(entry)) return true;
   const done = await sharedMcpOAuthStore().signOut(entry.id);
   // The next connection asks again. The sign-out already happened, so a host that cannot record this changes nothing.
   if (done && entry.isGoogle) recordAgreement(entry.id, null);
