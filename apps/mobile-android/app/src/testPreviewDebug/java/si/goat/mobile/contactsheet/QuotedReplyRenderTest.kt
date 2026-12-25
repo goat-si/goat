@@ -112,11 +112,11 @@ class QuotedReplyRenderTest {
         shown(dark, { GoatBotChatScreen(viewModel = model, onBack = {}, onOpenArtifact = null) }) { verify(model) }
     }
 
-    private fun thread(dark: Boolean, verify: (ThreadDraftStore) -> Unit) {
+    private fun thread(dark: Boolean, fillers: Int = 30, verify: (ThreadDraftStore) -> Unit) {
         val client = PreviewGoatCoreClient()
         val id = "thread-m3b"
         val old = ThreadFeedItem("a-0", ThreadMessageKind.ASSISTANT, "Assistant", "The first answer, which the quote is about.", "9:00", createdAtEpochMs = 1L, hostMessageId = "msg-0")
-        val filler = List(30) { ThreadFeedItem("a-${it + 1}", ThreadMessageKind.ASSISTANT, "Assistant", "Answer number ${it + 1}", "9:01", createdAtEpochMs = 2L + it, hostMessageId = "msg-${it + 1}") }
+        val filler = List(fillers) { ThreadFeedItem("a-${it + 1}", ThreadMessageKind.ASSISTANT, "Assistant", "Answer number ${it + 1}", "9:01", createdAtEpochMs = 2L + it, hostMessageId = "msg-${it + 1}") }
         val mine = ThreadFeedItem("inp-1", ThreadMessageKind.USER, "You", "곡은 같은데? 가격 때문에 공연 수준이 많이 떨어질까?", "9:41", createdAtEpochMs = 90L, hostMessageId = "inp-1", quote = quote)
         val snapshot = client.observeThread(id).value!!
         client.updatePreviewSnapshot(snapshot.copy(
@@ -183,10 +183,10 @@ class QuotedReplyRenderTest {
         assertTrue(ui.isShowing("The first answer, which the quote is about."))
     }
 
-    private fun quoteReplyInAThreadPutsTheQuoteInTheComposerAndTheCloseButtonTakesItOff() = thread(dark = false) { drafts ->
+    private fun quoteReplyInAThreadPutsTheQuoteInTheComposerAndTheCloseButtonTakesItOff() = thread(dark = false, fillers = 0) { drafts ->
         val key = PreviewGoatCoreClient().threadKey("host-mac-lan", "thread-m3b")
         drafts.mutate(key) { it.copy(draftText = "Draft") }; ui.settle()
-        ui.click("Message actions")
+        ui.click("Message actions", occurrence = 1)
         ui.click("Quote reply")
         val made = drafts.get(key).quote!!
         assertEquals("Draft", drafts.get(key).draftText)
