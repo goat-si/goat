@@ -465,11 +465,27 @@ the budget. A new reviewer must find 0 P0 and 0 P1 in that code before work on t
 
 | Branch | Scope | Tip |
 |---|---|---|
-| `goat/20dafff8` | This entry | Plan, revised after audit round 4, not yet audited again |
+| `goat/20dafff8` | This entry | Contracts and host in work |
 
 ## Verification Proofs
 
-NOT RUN: everything. No code is written yet.
+Phase B, contracts and host, on Linux. The counts are from runs on 2026-12-25.
+
+| Slice | Failing first | Result |
+|---|---|---|
+| Visibility apart from counting | A run that took work of a conversation became internal | 11 ledger tests and 11 `board_bot_collab` tests pass |
+| Limit on plain `thread.send` | Fifth send, repeated `waitForReply`, workers of two bots, board work from a conversation | All pass. One older assertion said that such a send passes unchecked. It now holds the count, the missing internal mark and the boundary |
+| One result per request | No result, a second result after a wait, a remark in place of the answer, interim text | 8 of 8 `bot_exchange` tests pass, also in 15 repeated runs |
+
+Tests that failed in long runs and what was found.
+
+- Two `headless_browser_host_tests` fail with and without the limit on this machine.
+- `auto_hub_idle_passes_send_no_heartbeats` also fails without the results slice, once in 8 runs.
+- `auto_hub_standby_is_off_until_a_person_turns_it_on_with_three_voters`, three `offload` tests and one stall monitor test
+  failed once each while other builds ran. The offload group then passed 24 of 24 runs with the change and 24 of 24 without
+  it, side by side. The cause is not known.
+
+NOT RUN: the whole `goat2-host` suite, ratchets after these slices, and everything on web, iOS and Android.
 
 ## Open Gaps
 
