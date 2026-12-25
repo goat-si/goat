@@ -101,6 +101,7 @@ public struct MediaStudioScreen: View {
                 }
             }
         }
+        .modifier(AIDataConsentPrompt(scope: viewModel.aiDataScope))
         .task {
             await viewModel.loadInitial()
         }

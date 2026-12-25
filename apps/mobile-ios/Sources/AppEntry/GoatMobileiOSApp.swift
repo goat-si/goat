@@ -7,6 +7,8 @@ struct GoatMobileiOSApp: App {
     @UIApplicationDelegateAdaptor(GoatAppDelegate.self) private var appDelegate
     #endif
 
+    init() { AIDataConsentGate.shared.requireConsent() }
+
     var body: some Scene {
         WindowGroup {
             #if canImport(UIKit)

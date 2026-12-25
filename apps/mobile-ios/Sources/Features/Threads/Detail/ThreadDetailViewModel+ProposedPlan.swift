@@ -25,6 +25,7 @@ extension ThreadDetailViewModel {
     /// execution to the host.
     @discardableResult
     public func approveProposedPlan(_ plan: ThreadProposedPlanCard) async -> Bool {
+        guard await agreesToAIData(in: aiDataFeedScope) else { return false }
         guard !isDecisionBusy(plan.planID) else { return false }
         requestKeyboardDismissal()
         sendErrorMessage = nil
@@ -86,7 +87,8 @@ extension ThreadDetailViewModel {
             )
             return false
         }
-        guard ComposerSecretState.shared.allowsText(trimmed, in: SecretAnswerText.scope(plan.planID, in: "plan")) else { return false }
+        guard ComposerSecretState.shared.allowsText(trimmed, in: SecretAnswerText.scope(plan.planID, in: "plan")),
+              await agreesToAIData(in: SecretAnswerText.scope(plan.planID, in: "plan")) else { return false }
         requestKeyboardDismissal()
         sendErrorMessage = nil
         inFlightDecisionIDs.insert(plan.planID)

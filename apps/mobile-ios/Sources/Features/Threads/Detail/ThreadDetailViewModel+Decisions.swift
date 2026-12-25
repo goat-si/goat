@@ -63,7 +63,7 @@ extension ThreadDetailViewModel {
     public func answerInlineAsk(decisionID: String, answer: String) async {
         guard !isDecisionBusy(decisionID) else { return }
         let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, await agreesToAIData(in: aiDataFeedScope) else { return }
         requestKeyboardDismissal()
         sendErrorMessage = nil
 

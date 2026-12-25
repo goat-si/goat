@@ -121,6 +121,7 @@ public struct GoatBotChatView: View {
             Text(GoatBotChatCopy.resetMemoryMessage(viewModel.bot?.name ?? ""))
         }
         .modifier(viewModel.composerKeyWarning)
+        .problemReports()
         .alert(item: Binding(get: { viewModel.alert }, set: { if $0 == nil { viewModel.dismissAlert() } })) { alert in
             Alert(title: Text(alert.title), message: Text(alert.message))
         }

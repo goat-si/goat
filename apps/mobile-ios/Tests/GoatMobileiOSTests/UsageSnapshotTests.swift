@@ -41,7 +41,7 @@ final class UsageSnapshotTests: XCTestCase {
             if name == "usage-tokens-1d" { model.selectRange(.oneDay) }
             for scheme in [ColorScheme.light, .dark] {
                 let palette = GoatColorPalette.resolved(for: scheme)
-                let view = NavigationStack { UsageScreenView(viewModel: model, onSelectMachine: { _ in }, onManageChatGPTUsage: {}) }
+                let view = NavigationStack { UsageScreenView(viewModel: model, onSelectMachine: { _ in }) }
                     .environment(\.goatPalette, palette)
                     .tint(palette.focus.color)
                 let suffix = scheme == .dark ? "dark" : "light"

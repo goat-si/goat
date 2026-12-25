@@ -74,6 +74,7 @@ extension GoatBotFullViewModel {
                     self.banner = SecretVaultL10n.cardHoldsKey()
                     return
                 }
+                guard self.allowsAIData(resume: { $0.enqueueMessage(text, attachments: []) }) else { return }
                 self.enqueueMessage(text, attachments: [])
             },
             composerPrefill: { [weak self] command in

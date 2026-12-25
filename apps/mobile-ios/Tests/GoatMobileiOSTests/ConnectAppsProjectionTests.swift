@@ -217,7 +217,7 @@ final class ConnectAppsProjectionTests: XCTestCase {
         guard case let .detailed(_, _, _, _, builtIns, catalog) = F.olderComputer() else { return XCTFail("no details") }
         XCTAssertEqual(builtIns.map(\.platform), ["slack", "discord", "telegram"], "no card under Built-in integrations")
         let projection = ConnectAppsProjection.make(ConnectAppsInput(builtIns: builtIns, catalog: catalog))
-        XCTAssertEqual(projection.apps.map(\.brandID).sorted(), F.entries.map(\.id).sorted())
+        XCTAssertEqual(projection.apps.map(\.brandID).sorted(), F.entries.map(\.id).filter { !ConnectAppsGoogle.isWorkspaceApp($0) }.sorted())
         XCTAssertEqual(projection.connectedCount, 1, "Slack")
         XCTAssertFalse(projection.sections.flatMap(\.apps).contains { $0.brandID == "github" })
         XCTAssertTrue(projection.matching("github", topic: nil) { ConnectAppsWords.search($0, locale: Locale(identifier: "en")) }.isEmpty)

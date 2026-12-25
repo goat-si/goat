@@ -112,7 +112,7 @@ final class Build25ConversationActionsTests: XCTestCase {
     func testTheMenuOffersQuoteAndReadAloud() {
         XCTAssertEqual(
             ThreadMessageContextMenuSpec.actions(role: .assistant, text: "Hello", hasFork: false, canRead: false, canQuote: true, canReadAloud: true),
-            [.copy, .selectText, .share, .quoteReply, .readAloud]
+            [.copy, .selectText, .share, .quoteReply, .readAloud, .report]
         )
         XCTAssertFalse(ThreadMessageContextMenuSpec.actions(role: .user, text: "Hello", hasFork: false, canRead: false, canQuote: true, canReadAloud: true).contains(.readAloud))
         XCTAssertTrue(ThreadMessageContextMenuSpec.actions(role: .assistant, text: " ", hasFork: false, canRead: false, canQuote: true, canReadAloud: true).isEmpty)

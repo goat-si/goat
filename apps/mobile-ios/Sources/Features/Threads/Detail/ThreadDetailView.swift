@@ -261,6 +261,8 @@ public struct ThreadDetailView: View {
             }
         }
         .modifier(ThreadDetailLiveStateModifier(viewModel: viewModel))
+        .modifier(AIDataConsentPrompt(scope: viewModel.aiDataFeedScope))
+        .problemReports()
         .stopsReadingAloud(leaving: viewModel.threadID)
         .sheet(isPresented: $worktreeSetup.isSheetPresented) {
             if let snapshot = worktreeSetup.heldSnapshot {

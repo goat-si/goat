@@ -52,6 +52,7 @@ struct ThreadMcpAppView: View {
         if isFullscreen {
             app
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .modifier(AIDataConsentPrompt(scope: viewModel.aiDataAppScope))
                 // A request for the person must not wait behind the app (RN McpAppFullscreenScreen.tsx).
                 .onChange(of: ThreadMcpAppScreen.needsPerson(viewModel)) { _, needed in
                     if needed { runtime.screen?.close() }

@@ -309,7 +309,9 @@ extension GoatBotFullViewModel {
               let answers = resolvedQuestionAnswers(for: request),
               let bot,
               let chatID,
-              SecretAnswerText.allows(answers, in: questionSecretScope(request.requestID)) else {
+              SecretAnswerText.allows(answers, in: questionSecretScope(request.requestID)),
+              await AIDataConsentGate.shared.confirm(aiDataRecipient, in: questionSecretScope(request.requestID)),
+              self.chatID == chatID, canRespond(to: request) else {
             return
         }
         let requestID = request.requestID
@@ -528,7 +530,7 @@ extension GoatBotFullViewModel {
     /// Inline bot question choice tap (RN `GoatBotQuestionCard` `onPick`).
     public func pickInlineQuestionOption(_ option: String) {
         let trimmed = option.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, chatCanSend else { return }
+        guard !trimmed.isEmpty, chatCanSend, allowsAIData(resume: { $0.pickInlineQuestionOption(option) }) else { return }
         enqueueMessage(trimmed, attachments: [])
     }
 

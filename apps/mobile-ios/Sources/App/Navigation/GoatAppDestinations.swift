@@ -398,6 +398,12 @@ public enum GoatAppDestinations {
         }
     }
 
+    /// Pair a machine as a sheet. With a computer saved on this phone it adds another one and never replaces the first.
+    static func openPairingSheet(for workspace: WorkspaceViewModel) {
+        let hasMachines = workspace.snapshot?.machines.isEmpty == false
+        workspace.navigator.navigate(.connectionsNew(hasMachines ? GoatRouteParams(AddEnvironmentRoute(intent: .addServer).settingsParams) : .none))
+    }
+
     /// The Environments sheet's model, started from the workspace's machines when it has them; + opens Pair a machine
     /// over it (RN `navigate("ConnectionsNew")`).
     static func connectionsModel(workspace: WorkspaceViewModel) -> ConnectionsSheetModel {
@@ -407,7 +413,7 @@ public enum GoatAppDestinations {
             showsRouting: PullRequestRoutingSwitch.showsSection(for: workspace.client),
             editor: LiveConnectionsEnvironmentEditor(client: workspace.client),
             onRemoved: { [weak workspace] in await workspace?.refresh() },
-            onAdd: { [weak workspace] in workspace?.navigator.navigate(.connectionsNew(.none)) }
+            onAdd: { [weak workspace] in workspace.map(openPairingSheet) }
         )
         if let machines = workspace.snapshot?.machines { model.adopt(machines) }
         return model
