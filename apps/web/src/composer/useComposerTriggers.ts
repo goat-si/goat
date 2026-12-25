@@ -34,6 +34,7 @@ import type {
 } from "./composerCatalogTypes.ts";
 import { parseMentionQuery } from "./mentionSections.ts";
 import { isTriggerAtPromptStart } from "./composerSkillSlashSources.ts";
+import { isPinShortcut, togglePinnedSkill, type PinnedSkill } from "./pinnedSkills.ts";
 import { recordMentionPick } from "./mentionUsageStore.ts";
 import type {
   ComposerEditorHandle,
@@ -117,6 +118,8 @@ export interface UseComposerTriggersResult {
   readonly emptyMessage: string;
   readonly errorText?: string | undefined;
   readonly onRetrySearch?: (() => void) | undefined;
+  /** The pinned skills this thread offers, for the composer footer. */
+  readonly pinnedSkills: ReadonlyArray<PinnedSkill>;
   readonly onTriggerEvent: (event: ComposerTriggerEditorEvent) => void;
   readonly onEditorKeyDown: (event: KeyboardEvent) => boolean;
   readonly selectItem: (item: ComposerTriggerItem) => void;
@@ -175,7 +178,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     () => EMPTY_EXPANDED_HARNESSES,
   );
 
-  const { items, itemsStaleForQuery, isLoading, emptyMessage, errorText, onRetrySearch, issueSearchAvailable } = useComposerTriggerSources({
+  const { items, itemsStaleForQuery, isLoading, emptyMessage, errorText, onRetrySearch, issueSearchAvailable, pinnedSkills } = useComposerTriggerSources({
     trigger: activeTrigger,
     cwd,
     pullRequestCwd,
@@ -594,6 +597,14 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         return true;
       }
     }
+    // Alt+P pins or unpins the highlighted skill. By key code: Option+P types a letter on macOS.
+    const highlighted = renderedIsLive ? s.items[s.highlightedIndex] : undefined;
+    if (isOpen && highlighted?.kind === "skill" && isPinShortcut(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      togglePinnedSkill(highlighted);
+      return true;
+    }
     const retryNavigable = s.hasRetryAction && !s.isLoading;
     const action = routeTriggerMenuKeyDown({
       open: isOpen,
@@ -653,6 +664,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     emptyMessage,
     errorText,
     onRetrySearch,
+    pinnedSkills,
     onTriggerEvent,
     onEditorKeyDown,
     selectItem,

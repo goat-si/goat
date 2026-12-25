@@ -24,6 +24,8 @@
   "settings.notifications.modeAria": "알림 방식",
   "settings.notifications.modeDescription": "GOAT가 열려 있을 때 이 기기에서 시스템 배너, 소리 또는 둘 다 사용할지 선택해요.",
   "settings.notifications.modeTitle": "알림 방식",
+  "settings.notifications.mutedDescription": "{name} 알림은 이 앱에서 {time}까지 조용해요. 확인이 필요한 요청은 소리 없이 계속 보여요.",
+  "settings.notifications.mutedTitle": "잠시 음소거함",
   "settings.notifications.os.appOff": "시스템 설정에서 GOAT 알림이 꺼져 있어요.",
   "settings.notifications.os.checking": "시스템에서 허용하는 항목을 확인하는 중…",
   "settings.notifications.os.granted": "시스템이 GOAT 알림을 허용하고 있어요. 집중 모드나 방해 금지 모드에서는 배너가 보류될 수 있어요.",

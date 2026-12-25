@@ -24,6 +24,8 @@
   "settings.notifications.modeAria": "通知スタイル",
   "settings.notifications.modeDescription": "GOAT を開いている間に、このデバイスでシステムバナーの表示、サウンド、またはその両方を使うかを選びます。",
   "settings.notifications.modeTitle": "通知スタイル",
+  "settings.notifications.mutedDescription": "{name} の通知はこのアプリで {time} まで静かになります。対応が必要な依頼は音なしで表示されます。",
+  "settings.notifications.mutedTitle": "一時ミュート中",
   "settings.notifications.os.appOff": "システム設定でGOATからの通知がオフになっています。",
   "settings.notifications.os.checking": "システムで許可されている内容を確認しています…",
   "settings.notifications.os.granted": "システムはGOATからの通知を許可しています。集中モードやおやすみモードではバナーが保留されることがあります。",

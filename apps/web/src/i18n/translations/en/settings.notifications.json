@@ -24,6 +24,8 @@
   "settings.notifications.modeAria": "Alert style",
   "settings.notifications.modeDescription": "Choose whether this device shows system banners, plays a sound, or both while GOAT is open.",
   "settings.notifications.modeTitle": "Alert style",
+  "settings.notifications.mutedDescription": "{name} is quiet in this app until {time}. Requests that need you still show without sound.",
+  "settings.notifications.mutedTitle": "Muted for now",
   "settings.notifications.os.appOff": "Notifications from GOAT are turned off in your system settings.",
   "settings.notifications.os.checking": "Checking what your system allows…",
   "settings.notifications.os.granted": "Your system allows notifications from GOAT. Focus or Do Not Disturb can still hold banners.",

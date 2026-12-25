@@ -24,6 +24,8 @@
   "settings.notifications.modeAria": "Hinweisstil",
   "settings.notifications.modeDescription": "Lege fest, ob dieses Gerät bei geöffnetem GOAT Systembanner anzeigt, einen Ton abspielt oder beides.",
   "settings.notifications.modeTitle": "Hinweisstil",
+  "settings.notifications.mutedDescription": "{name} ist in dieser App bis {time} stumm. Anfragen, die Sie brauchen, erscheinen weiter ohne Ton.",
+  "settings.notifications.mutedTitle": "Vorübergehend stumm",
   "settings.notifications.os.appOff": "Benachrichtigungen von GOAT sind in deinen Systemeinstellungen ausgeschaltet.",
   "settings.notifications.os.checking": "Prüfe, was dein System erlaubt …",
   "settings.notifications.os.granted": "Dein System erlaubt Benachrichtigungen von GOAT. Fokus oder „Nicht stören“ können Banner trotzdem zurückhalten.",

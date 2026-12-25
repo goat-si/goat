@@ -12,12 +12,15 @@ import { shortcutLabelForCommand } from "../keybindings.ts";
 import { useResolvedKeybindings } from "../keybindingsStore.ts";
 import { poolMainReaderFor } from "./poolMainBot.ts";
 import { BotChatTabBar } from "./BotChatTabBar.tsx";
-import { botChatTabRows, chatAfterClose, hasClosedBotChat, rememberBotChat, useActiveBotChat } from "./botChatTabs.ts";
+import { BOT_CHAT_TABS_OPEN_MAX, botChatTabRows, canOpenBotChat, chatAfterClose, closedBotChatRows, hasClosedBotChat, rememberBotChat, useActiveBotChat } from "./botChatTabs.ts";
+import { setBotTabColor, useBotTabColors } from "./botChatTabColors.ts";
+import type { BotChatExportTarget } from "./BotChatExportDialog.tsx";
+import { BotChatExportDialog, BotClosedChatsPicker } from "./deferredBotChatTools.ts";
 
 type Action =
   | { readonly op: "open" }
   | { readonly op: "close"; readonly threadId: string }
-  | { readonly op: "reopen" };
+  | { readonly op: "reopen"; readonly threadId?: string };
 
 export function BotChatTabs({ bot, activeThreadId, target, split }: {
   bot: BotProfile;
@@ -36,7 +39,18 @@ export function BotChatTabs({ bot, activeThreadId, target, split }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const tabs = botChatTabRows(bot, cards, machine);
+  const colors = useBotTabColors();
+  const colorOf = (threadId: string) => colors[threadKey(threadId, machine)] ?? null;
+  const [closedAnchor, setClosedAnchor] = useState<HTMLElement | null>(null);
+  const [exporting, setExporting] = useState<BotChatExportTarget | null>(null);
+  // Reopen brings back the last closed chat by itself; the list is for the ones before it.
+  const closedChats = (bot.chatTabs?.filter((tab) => tab.closedAt).length ?? 0) > 1;
   const run = async (action: Action) => {
+    // Only open chats count (#6599): the closed ones are the history, however many there are.
+    if (action.op !== "close" && !canOpenBotChat(bot)) {
+      setError(webT("app.botChatTabs.openLimit", { count: BOT_CHAT_TABS_OPEN_MAX }));
+      return;
+    }
     setBusy(true);
     setError(null);
     // Promise.finally keeps the busy reset on any throw (sync ones too, via then); React Compiler cannot compile
@@ -83,6 +97,7 @@ export function BotChatTabs({ bot, activeThreadId, target, split }: {
           close: webT("app.botChatTabs.close"),
           reopen: webT("app.botChatTabs.reopen"),
           rename: webT("app.botChatTabs.rename"),
+          closedChats: webT("app.botChatTabs.closedChats"),
         }}
         shortcuts={{ newChat: chordOf("botTab.new"), reopen: chordOf("botTab.reopen") }}
         onSelect={(threadId) => rememberBotChat(chatKey, threadId === bot.sessionThreadId ? null : threadId)}
@@ -90,7 +105,23 @@ export function BotChatTabs({ bot, activeThreadId, target, split }: {
         onClose={(threadId) => void run({ op: "close", threadId })}
         onReopen={() => void run({ op: "reopen" })}
         onRename={(threadId, title) => void rename(threadId, title)}
+        colorOf={(threadId) => {
+          const color = colorOf(threadId);
+          return color && { color, label: (title) => webT("app.botChatTabs.colored", { title, color: webT(`app.botChatTabs.color.${color}`) }) };
+        }}
+        onColor={(threadId, color) => setBotTabColor(threadKey(threadId, machine), color)}
+        onExport={(threadId) => setExporting({ threadId, machine: machine ?? null, botId: bot.botId, botName: bot.name })}
+        onClosedChats={closedChats ? setClosedAnchor : undefined}
+        closedChatsOpen={closedAnchor !== null}
       />
+      <BotClosedChatsPicker
+        anchor={closedAnchor}
+        chats={closedAnchor ? closedBotChatRows(bot, cards, machine) : []}
+        colorOf={colorOf}
+        onReopen={(threadId) => void run({ op: "reopen", threadId })}
+        onDismiss={() => setClosedAnchor(null)}
+      />
+      <BotChatExportDialog target={exporting} onClose={() => setExporting(null)} />
       {error ? <div role="alert" className="bct-error">{error}</div> : null}
     </>
   );
