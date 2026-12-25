@@ -630,6 +630,7 @@ impl UsageLedgerService {
     pub fn record_run_token_usage(
         &self,
         driver: &str,
+        instance_id: &str,
         thread_id: &str,
         run_id: &str,
         model: &str,
@@ -714,13 +715,16 @@ impl UsageLedgerService {
             timestamp: Some(Utc::now()),
             tokens,
             reported_cost_usd,
+            accepted: true,
+            credential_header_id: super::refused::credential_header_id(driver, instance_id),
         });
     }
 
     /// Record a direct engine-emitted usage event (for providers without local session logs),
     /// persisting it to SQLite and refreshing the resident wire snapshot in the background.
     pub fn record_direct_event(&self, event: UsageEvent) {
-        if (event.tokens.is_zero() && event.reported_cost_usd.is_none())
+        if !event.accepted
+            || (event.tokens.is_zero() && event.reported_cost_usd.is_none())
             || self.inner.is_shutting_down()
         {
             return;

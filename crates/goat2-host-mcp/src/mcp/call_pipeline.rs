@@ -165,10 +165,9 @@ impl Service {
         if let Some(error) = safety_gate::enforce_mcp_call_safety_gate(&args) {
             return error;
         }
-        if let Some(error) = decode::validate_decoding(path, args.clone(), e) {
-            return error;
-        }
-        if let Some(error) = validate::validate_args(path, args.clone(), e) {
+        let refused = decode::validate_decoding(path, args.clone(), e)
+            .or_else(|| validate::validate_args(path, args.clone(), e));
+        if let Some(error) = check_input_loop(breaker, &grant.thread_id, path, &args, refused) {
             return error;
         }
         if let Some(error) = outbound_upload_guard::check_mcp_call_outbound_upload(path, &args) {

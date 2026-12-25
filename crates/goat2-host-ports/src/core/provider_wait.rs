@@ -93,6 +93,12 @@ pub enum Check {
     GiveUp(RetryEnd),
 }
 
+/// A failure no retry can fix (an unpaid account, an exhausted quota): the host gives up at its first
+/// signal.
+fn is_terminal(failure: &ProviderFailure) -> bool {
+    goat2_host_kit::harness::TerminalUsagePolicy.is_terminal(failure)
+}
+
 /// The wait of one run.
 #[derive(Debug, Clone)]
 pub struct ProviderWatch {
@@ -174,7 +180,9 @@ impl ProviderWatch {
         // A connection retry gives up after silence since this signal (and its announced delay);
         // any other cause after a fixed budget from the episode's first signal, held open past an
         // announced retry (its delay capped at that budget) plus a grace, and never moved earlier.
-        let (deadline, gives_up_ms) = if is_connection(&failure) {
+        let (deadline, gives_up_ms) = if is_terminal(&failure) {
+            (now.at, now.wall_ms)
+        } else if is_connection(&failure) {
             let window = self.connection_window(delay.unwrap_or_default());
             (now.at + window, now.wall_ms + ms(window))
         } else {
@@ -381,6 +389,13 @@ impl ProviderWatch {
 
 /// The failure a run ends with when the host gave up on its retry.
 pub fn exhausted_failure(end: &RetryEnd, budgets: &WaitBudgets) -> ProviderFailure {
+    if is_terminal(&end.failure) {
+        return ProviderFailure {
+            retryable: Some(false),
+            log: None,
+            ..end.failure.clone()
+        };
+    }
     let why = if is_connection(&end.failure) {
         format!(
             "No answer from the provider for {} after a connection retry",
@@ -448,6 +463,35 @@ mod tests {
 
     fn watch(base: Instant) -> ProviderWatch {
         ProviderWatch::new(RunId::new("run_1"), budgets(), at(base, 0))
+    }
+
+    #[test]
+    fn a_retry_the_account_cannot_pay_for_is_given_up_at_once_and_keeps_its_cause() {
+        let base = Instant::now();
+        let with_code = |code: &str| ProviderFailure {
+            code: Some(code.into()),
+            message: "The account needs credits.".into(),
+            ..failure(ProviderFailureClass::ProviderError)
+        };
+        let mut w = watch(base);
+        w.on_retry(
+            at(base, 10),
+            with_code("insufficient_quota"),
+            retry(1, Some(60_000)),
+        );
+        let Check::GiveUp(end) = w.check(at(base, 10), false) else {
+            panic!("gives up at the first check")
+        };
+        let shown = exhausted_failure(&end, &budgets());
+        assert_eq!(shown.message, "The account needs credits.");
+        assert_eq!(shown.retryable, Some(false));
+
+        let mut w = watch(base);
+        w.on_retry(at(base, 10), with_code("rate_limit_error"), retry(1, None));
+        assert!(
+            !matches!(w.check(at(base, 60), false), Check::GiveUp(_)),
+            "a limit that lifts by itself keeps its budget"
+        );
     }
 
     #[test]

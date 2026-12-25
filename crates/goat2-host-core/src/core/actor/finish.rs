@@ -477,6 +477,7 @@ impl Actor {
                 .unwrap_or_else(|| card.engine.provider_instance_id.as_str());
             self.host.inner.usage_ledger.record_run_token_usage(
                 driver,
+                card.engine.provider_instance_id.as_str(),
                 self.id.as_str(),
                 run.run_id.as_str(),
                 &card.engine.model_selection.model,

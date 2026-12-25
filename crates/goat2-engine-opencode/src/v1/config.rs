@@ -11,6 +11,10 @@ pub(super) fn resolve_config_content(
     skill_dirs: &[String],
 ) -> String {
     let base = launch.or(inherited).unwrap_or("{}");
+    crate::common::thinking_titles::with_beta(with_skills(base, skill_dirs))
+}
+
+fn with_skills(base: &str, skill_dirs: &[String]) -> String {
     let extra: Vec<&str> = skill_dirs
         .iter()
         .map(|s| s.trim())

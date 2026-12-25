@@ -11,6 +11,7 @@ const RUNTIME_MODE_ENV = "GOAT_PI_RUNTIME_MODE";
 const INTERACTION_MODE_ENV = "GOAT_PI_INTERACTION_MODE";
 const SERVICE_TIER_COMMAND = "goat-service-tier";
 const PROFILE_ENV = "GOAT_PI_PROFILE";
+const THINKING_TITLES_BETA = "thinking-display-titles-2026-12-01";
 const EXTENSION_PATH_ENV = "GOAT_PI_MCP_EXTENSION_PATH";
 const CUA_ENV = "GOAT_CUA_MCP";
 const CUA_GATE_ENV = "GOAT_CUA_GATE";
@@ -855,6 +856,14 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
     if (serviceTier !== undefined && Array.isArray(tiers) && tiers.some((tier) => tier?.id === serviceTier)) {
       replacement.service_tier = serviceTier;
       changed = true;
+    }
+    // Claude refuses `display: "titles"` without its beta. Pi sends `betas` as the header.
+    if ((replacement.thinking as { readonly display?: unknown } | null | undefined)?.display === "titles") {
+      const betas = Array.isArray(replacement.betas) ? replacement.betas : [];
+      if (!betas.includes(THINKING_TITLES_BETA)) {
+        replacement.betas = [...betas, THINKING_TITLES_BETA];
+        changed = true;
+      }
     }
     if (changed) return replacement;
   });

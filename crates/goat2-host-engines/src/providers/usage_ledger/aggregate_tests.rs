@@ -32,6 +32,8 @@ fn make_event(
         timestamp: timestamp.map(parse_utc),
         tokens,
         reported_cost_usd,
+        accepted: true,
+        credential_header_id: None,
     }
 }
 

@@ -10893,6 +10893,13 @@
             }
           ]
         },
+        "parentToolCallId": {
+          "description": "The tool call that started the agent whose call asks (a subagent's request), when named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "questions": {
           "items": {
             "$ref": "#/$defs/UserInputQuestion"
@@ -10904,6 +10911,13 @@
         },
         "threadId": {
           "$ref": "#/$defs/ThreadId"
+        },
+        "toolCallId": {
+          "description": "The engine's id of the tool call that asks, when the engine names one ([Self::new]). Absent for\nother requests and from hosts that predate the field.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

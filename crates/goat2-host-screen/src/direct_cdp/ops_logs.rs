@@ -13,6 +13,14 @@ use super::tab::TabHandle;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+#[path = "ops_logs_console.rs"]
+mod console;
+use console::Unjudged;
+pub(crate) use console::{
+    Covered, HISTORY_SCRIPT, enable as enable_console, enable_if_wanted, read_history, unjudged,
+    withhold_orphan,
+};
+
 /// Entries kept per tab (observation.ts LOG_BUFFER_LIMIT); older ones are dropped and counted.
 pub(crate) const LOG_BUFFER_LIMIT: usize = 600;
 const MAX_ENTRIES: usize = 100;
@@ -61,6 +69,35 @@ struct LogEntry {
     network: Option<NetworkInfo>,
     /// The child frame whose field values must be known to mask it (None: the tab's own).
     child: Option<String>,
+    /// Set until a read has found whose request this is.
+    unjudged: Option<Unjudged>,
+    /// Set on a message from before the console was on, until a read has settled whether it can be masked.
+    replayed: Option<Replayed>,
+}
+
+#[derive(Clone)]
+struct Replayed {
+    logged_at: f64,
+    /// The document (CDP loader id) shown when it arrived.
+    document: Option<String>,
+}
+
+/// Where a Runtime or Network event came from.
+#[derive(Default)]
+pub(crate) struct LogOrigin<'a> {
+    pub(crate) session: &'a str,
+    pub(crate) of_child_session: bool,
+    /// The child frame it belongs to; the end of a request keeps the one of its start.
+    pub(crate) child: Option<&'a str>,
+    pub(crate) unjudged: Option<Unjudged>,
+    pub(crate) document: Option<String>,
+}
+
+/// Whose request it is, as told by its start.
+#[derive(Clone, Default)]
+struct RequestOwner {
+    child: Option<String>,
+    unjudged: Option<Unjudged>,
 }
 
 /// One tab's recorded log entries (no Debug: entries may hold page secrets until read).
@@ -70,19 +107,20 @@ pub(crate) struct LogBuffer {
     last_seq: u64,
     dropped: u64,
     requests: TrackedRequests,
+    console: console::Console,
 }
 
 /// The method, URL and child frame of requests in flight by request id, at most [MAX_TRACKED_REQUESTS]: a new one
 /// past the cap drops the one tracked longest.
 #[derive(Default)]
 struct TrackedRequests {
-    by_id: HashMap<String, (u64, String, String, Option<String>)>,
+    by_id: HashMap<String, (u64, String, String, RequestOwner)>,
     order: BTreeMap<u64, String>,
     next: u64,
 }
 
 impl TrackedRequests {
-    fn insert(&mut self, id: &str, method: &str, url: &str, child: Option<&str>) {
+    fn insert(&mut self, id: &str, method: &str, url: &str, owner: RequestOwner) {
         self.remove(id);
         while self.by_id.len() >= MAX_TRACKED_REQUESTS {
             let Some((_, oldest)) = self.order.pop_first() else {
@@ -93,12 +131,7 @@ impl TrackedRequests {
         self.order.insert(self.next, id.to_owned());
         self.by_id.insert(
             id.to_owned(),
-            (
-                self.next,
-                method.to_owned(),
-                url.to_owned(),
-                child.map(str::to_owned),
-            ),
+            (self.next, method.to_owned(), url.to_owned(), owner),
         );
         self.next += 1;
     }
@@ -109,14 +142,19 @@ impl TrackedRequests {
             .map(|(_, method, url, _)| (method.as_str(), url.as_str()))
     }
 
-    fn remove(&mut self, id: &str) -> Option<(String, String, Option<String>)> {
-        let (at, method, url, child) = self.by_id.remove(id)?;
+    fn remove(&mut self, id: &str) -> Option<(String, String, RequestOwner)> {
+        let (at, method, url, owner) = self.by_id.remove(id)?;
         self.order.remove(&at);
-        Some((method, url, child))
+        Some((method, url, owner))
     }
 }
 
 impl LogBuffer {
+    /// A child frame was removed.
+    pub(crate) fn frame_left(&mut self, frame: &str) {
+        self.console.frame_left(frame);
+    }
+
     /// Console errors and uncaught exceptions among the entries kept.
     pub(crate) fn error_count(&self) -> usize {
         self.entries
@@ -127,10 +165,11 @@ impl LogBuffer {
 
     fn push(
         &mut self,
-        child: Option<&str>,
+        owner: RequestOwner,
         kind: &'static str,
         text: String,
         network: Option<NetworkInfo>,
+        logged: Option<(f64, Option<Replayed>)>,
     ) {
         self.last_seq += 1;
         let text = capped(text, MAX_STORED_TEXT_BYTES);
@@ -141,13 +180,20 @@ impl LogBuffer {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
+        // A replayed message is older than its arrival.
+        let (timestamp, replayed) = match logged {
+            Some((at, replayed)) if at > 0.0 => ((at.ceil() as u64).min(timestamp), replayed),
+            _ => (timestamp, None),
+        };
         self.entries.push_back(LogEntry {
             seq: self.last_seq,
             timestamp,
             kind,
             text,
             network,
-            child: child.map(str::to_owned),
+            child: owner.child,
+            unjudged: owner.unjudged,
+            replayed,
         });
         if self.entries.len() > LOG_BUFFER_LIMIT {
             self.entries.pop_front();
@@ -165,22 +211,34 @@ impl LogBuffer {
     /// Records one Runtime or Network event of the tab's own session.
     #[cfg(test)]
     pub(crate) fn record(&mut self, method: &str, params: &Value) {
-        self.record_from(None, None, method, params);
+        self.record_from(&LogOrigin::default(), method, params);
     }
 
-    /// Records one Runtime or Network event of the tab's own session, or of the child session given.
-    /// `child` is the child frame it belongs to; the end of a request keeps the one of its start.
-    pub(crate) fn record_from(
-        &mut self,
-        session: Option<&str>,
-        child: Option<&str>,
-        method: &str,
-        params: &Value,
-    ) {
+    /// Records one Runtime or Network event.
+    pub(crate) fn record_from(&mut self, from: &LogOrigin<'_>, method: &str, params: &Value) {
         // Request ids are only unique within one session.
-        let request_key = |id: &str| match session {
-            Some(session) => format!("{session}:{id}"),
-            None => id.to_owned(),
+        let request_key = |id: &str| match from.of_child_session {
+            true => format!("{}:{id}", from.session),
+            false => id.to_owned(),
+        };
+        let owner = RequestOwner {
+            child: from.child.map(str::to_owned),
+            unjudged: from.unjudged.clone(),
+        };
+        // The page's time of a console message, or None when the ring already holds it.
+        let logged = if method.starts_with("Runtime.") {
+            let at = params["timestamp"].as_f64().unwrap_or(0.0);
+            let Some(replayed) = self.console.admit(from.session, from.child, at) else {
+                return;
+            };
+            let document = from.document.clone();
+            let replayed = replayed.then_some(Replayed {
+                logged_at: at,
+                document,
+            });
+            Some((at, replayed))
+        } else {
+            None
         };
         let text_at = |pointer: &str| params.pointer(pointer).and_then(Value::as_str);
         match method {
@@ -198,11 +256,11 @@ impl LogBuffer {
                     .map(remote_object_text)
                     .collect::<Vec<_>>()
                     .join(" ");
-                self.push(child, kind, text, None);
+                self.push(owner, kind, text, None, logged);
             }
             "Runtime.exceptionThrown" => {
                 let details = &params["exceptionDetails"];
-                self.push(child, "exception", exception_message(details), None);
+                self.push(owner, "exception", exception_message(details), None, logged);
             }
             "Network.requestWillBeSent" => {
                 if let (Some(id), Some(method), Some(url)) = (
@@ -210,7 +268,7 @@ impl LogBuffer {
                     text_at("/request/method"),
                     text_at("/request/url"),
                 ) {
-                    self.requests.insert(&request_key(id), method, url, child);
+                    self.requests.insert(&request_key(id), method, url, owner);
                 }
             }
             "Network.responseReceived" => {
@@ -230,7 +288,7 @@ impl LogBuffer {
                             .map(|(_, u)| u.to_owned())
                     });
                     self.push(
-                        child,
+                        owner,
                         "network_failed",
                         format!("HTTP {status}"),
                         Some(NetworkInfo {
@@ -238,16 +296,17 @@ impl LogBuffer {
                             status: Some(status),
                             url: url.unwrap_or_default(),
                         }),
+                        None,
                     );
                 }
             }
             "Network.loadingFailed" => {
                 if let Some(id) = text_at("/requestId")
-                    && let Some((method, url, child)) = self.requests.remove(&request_key(id))
+                    && let Some((method, url, owner)) = self.requests.remove(&request_key(id))
                 {
                     let reason = text_at("/errorText").unwrap_or("request_failed").to_owned();
                     self.push(
-                        child.as_deref(),
+                        owner,
                         "network_failed",
                         reason,
                         Some(NetworkInfo {
@@ -255,6 +314,7 @@ impl LogBuffer {
                             status: None,
                             url,
                         }),
+                        None,
                     );
                 }
             }
@@ -361,28 +421,43 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
             None => return refused("params_not_allowed"),
         },
     };
+    console::enable(handle).await;
     let Some(mut secrets) = super::ops::known_secrets(handle).await else {
         return refused("redaction_refused");
     };
+    let covered = console::read_history(handle).await;
+    console::judge_requests(handle);
     // A child frame's lines are only shown when its own field values are known too.
     let has_child_entries = handle.with_tab(|t| t.logs.entries.iter().any(|e| e.child.is_some()));
     let swept = if has_child_entries == Some(true) {
         super::oopif::sweep_secrets(handle).await
     } else {
-        std::collections::HashSet::new()
+        HashMap::new()
     };
+    console::settle_replayed(handle, covered.as_ref(), &swept);
     // Values the page held earlier (and may have cleared since) stay masked in what it logged then.
     let Some(seen) = super::ops::seen_secrets(handle) else {
         return refused("redaction_refused");
     };
     secrets.sensitive_values.extend(seen);
+    let held = handle.with_tab(|t| t.logs.console.secrets().map(<[String]>::to_vec));
+    let Some(held) = held.flatten() else {
+        return refused("redaction_refused");
+    };
+    secrets.sensitive_values.extend(held);
     let redactor = DynamicSecretRedactor::new(&secrets);
     let Some((entries, dropped, tab_ref)) = handle.with_tab(|t| {
         let kept: Vec<LogEntry> = t
             .logs
             .entries
             .iter()
-            .filter(|e| e.child.as_ref().is_none_or(|child| swept.contains(child)))
+            // One that arrived after the settling above waits for the next read.
+            .filter(|e| e.unjudged.is_none() && e.replayed.is_none())
+            .filter(|e| {
+                e.child
+                    .as_ref()
+                    .is_none_or(|child| swept.contains_key(child))
+            })
             .cloned()
             .collect();
         let withheld = (t.logs.entries.len() - kept.len()) as u64;
@@ -652,3 +727,7 @@ fn strip_data_urls(text: &str) -> String {
     out.push_str(&text[at..]);
     out
 }
+
+#[cfg(test)]
+#[path = "ops_logs_console_tests.rs"]
+mod console_tests;

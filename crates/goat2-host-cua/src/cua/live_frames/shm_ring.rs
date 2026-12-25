@@ -1,13 +1,22 @@
-//! Host side of the driver's shared frame file: pictures the driver leaves in an 8 MiB file in its private
-//! state folder, so they need not travel over the socket as text.
+//! Host side of the shared frame file (`shm_ring_8mib/1`, driver/window_reads.rs): pictures a driver leaves in
+//! an 8 MiB file in its private state folder, so they need not travel over the socket as text. No released
+//! driver writes one yet. This is the layout a driver must write.
 //!
-//! PROVISIONAL: the pinned driver has no such file. Check this layout against the driver's own before a
-//! pin that advertises shm_ring_8mib/1.
+//! All numbers are little endian. The file is exactly [RING_BYTES] long for as long as the daemon runs.
 //!
-//! The driver maps the file; the host only reads it with ordinary reads, so a file that shrinks or holds
-//! nonsense is an error here and never a fault. Header, little endian: magic, slot count, slot size.
-//! Each slot: generation (odd while it is being written), length, CRC-32, then the picture. A frame counts only
-//! when its generation is the one the reply named both before and after the picture was copied.
+//! | Bytes | Content |
+//! |---|---|
+//! | 0..8 | `GOATSHM1` |
+//! | 8..12 | slot count, 1 to 64 |
+//! | 12..16 | slot size, more than 32 bytes; 64 + count * size fits the file |
+//! | 64 + n * size | slot n: generation (8), length (4), CRC-32 (4), 16 unused bytes, then the picture |
+//!
+//! A writer takes the slots in turn. It makes the generation odd, writes length, checksum and picture, and
+//! then sets the next even generation, each step visible before the next. A generation never comes back
+//! in a slot. The driver may map the file. The host only reads it with ordinary reads, so a file that shrinks
+//! or holds nonsense is an error here and never a fault. A frame counts only when its generation is the one the
+//! reply named, both before and after the picture was copied, and the checksum fits. Whatever the
+//! numbers say, the host never reads outside the slot and never takes more memory than one slot.
 
 use std::fs::File;
 use std::path::Path;
@@ -196,6 +205,176 @@ pub(crate) fn write_test_ring(state_dir: &Path, generation: u64, picture: &[u8])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A driver's side of the file, as the module text describes it.
+    struct Writer {
+        file: File,
+        slots: u32,
+        slot_size: u32,
+        frames: u64,
+    }
+
+    fn write_at(file: &File, bytes: &[u8], at: u64) {
+        #[cfg(unix)]
+        std::os::unix::fs::FileExt::write_all_at(file, bytes, at).unwrap();
+        #[cfg(windows)]
+        assert_eq!(
+            std::os::windows::fs::FileExt::seek_write(file, bytes, at).unwrap(),
+            bytes.len()
+        );
+    }
+
+    impl Writer {
+        fn new(dir: &Path, slots: u32, slot_size: u32) -> Self {
+            let path = dir.join(RING_FILE);
+            let mut bytes = vec![0u8; RING_BYTES as usize];
+            bytes[..8].copy_from_slice(MAGIC);
+            bytes[8..12].copy_from_slice(&slots.to_le_bytes());
+            bytes[12..16].copy_from_slice(&slot_size.to_le_bytes());
+            std::fs::write(&path, bytes).unwrap();
+            goat2_engine_api::private_fs::restrict_file(&path).unwrap();
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            Self {
+                file,
+                slots,
+                slot_size,
+                frames: 0,
+            }
+        }
+
+        fn write(&mut self, picture: &[u8]) -> FrameRef {
+            let slot = (self.frames % u64::from(self.slots)) as u32;
+            let generation = (self.frames / u64::from(self.slots) + 1) * 2;
+            self.frames += 1;
+            let at = HEADER + u64::from(slot) * u64::from(self.slot_size);
+            let len = picture.len() as u32;
+            write_at(&self.file, &(generation - 1).to_le_bytes(), at);
+            write_at(&self.file, &len.to_le_bytes(), at + 8);
+            write_at(&self.file, &crc32(picture).to_le_bytes(), at + 12);
+            write_at(&self.file, picture, at + SLOT_HEADER);
+            write_at(&self.file, &generation.to_le_bytes(), at);
+            FrameRef {
+                slot,
+                generation,
+                len,
+            }
+        }
+    }
+
+    #[test]
+    fn a_lap_keeps_every_newer_frame_and_loses_only_the_replaced_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = Writer::new(dir.path(), 4, 1024);
+        let ring = ShmRing::open(dir.path()).unwrap();
+        let frames: Vec<_> = (0..10u8).map(|n| (n, writer.write(&[n; 100]))).collect();
+        for (n, frame) in frames {
+            let read = ring.read(frame);
+            if n < 6 {
+                assert_eq!(read, Err(RingError::Torn), "frame {n} was replaced");
+            } else {
+                assert_eq!(read.unwrap(), [n; 100]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_largest_file_layouts_hold_a_full_slot_and_nothing_past_it() {
+        for slots in [1, 3, MAX_SLOTS] {
+            let dir = tempfile::tempdir().unwrap();
+            let size = ((RING_BYTES - HEADER) / u64::from(slots)) as u32;
+            let mut writer = Writer::new(dir.path(), slots, size);
+            let ring = ShmRing::open(dir.path()).unwrap();
+            let full = vec![7u8; size as usize - SLOT_HEADER as usize];
+            // The last slot ends where the file does.
+            let last = (0..slots).map(|_| writer.write(&full)).last().unwrap();
+            assert_eq!(last.slot, slots - 1);
+            assert_eq!(ring.read(last).unwrap(), full);
+            assert_eq!(
+                ring.read(FrameRef {
+                    len: last.len + 1,
+                    ..last
+                }),
+                Err(RingError::Bounds)
+            );
+            assert_eq!(
+                ring.read(FrameRef {
+                    slot: u32::MAX,
+                    ..last
+                }),
+                Err(RingError::Bounds)
+            );
+            assert_eq!(
+                ring.read(FrameRef {
+                    len: u32::MAX,
+                    ..last
+                }),
+                Err(RingError::Bounds)
+            );
+        }
+    }
+
+    #[test]
+    fn a_layout_that_leaves_the_file_never_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let room = (RING_BYTES - HEADER) as u32;
+        for (slots, size, opens) in [
+            (1, room, true),
+            (1, room + 1, false),
+            (2, room / 2 + 1, false),
+            (MAX_SLOTS, 33, true),
+            (MAX_SLOTS + 1, 33, false),
+            (1, 32, false),
+            (u32::MAX, u32::MAX, false),
+        ] {
+            Writer::new(dir.path(), slots, size);
+            assert_eq!(ShmRing::open(dir.path()).is_ok(), opens, "{slots} x {size}");
+        }
+    }
+
+    #[test]
+    fn a_file_cut_short_while_it_is_used_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = Writer::new(dir.path(), 2, 4096);
+        let ring = ShmRing::open(dir.path()).unwrap();
+        let frame = writer.write(b"picture");
+        writer.file.set_len(HEADER + SLOT_HEADER + 3).unwrap();
+        assert_eq!(ring.read(frame), Err(RingError::File("unreadable")));
+    }
+
+    /// The host reads while the driver keeps replacing frames: it gets the frame it was told of or an
+    /// error, never parts of two.
+    #[test]
+    fn a_picture_is_never_mixed_from_two_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = Writer::new(dir.path(), 2, 256 * 1024);
+        let ring = ShmRing::open(dir.path()).unwrap();
+        let (tell, told) = std::sync::mpsc::sync_channel::<(u8, FrameRef)>(1);
+        let driver = std::thread::spawn(move || {
+            for n in 0..2_000u32 {
+                let n = (n % 251) as u8;
+                let frame = writer.write(&vec![n; 200 * 1024]);
+                // Never waits for the reader, so frames are replaced while they are read.
+                if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) =
+                    tell.try_send((n, frame))
+                {
+                    return;
+                }
+            }
+        });
+        let (mut whole, mut replaced) = (0, 0);
+        for (n, frame) in told {
+            match ring.read(frame) {
+                Ok(picture) => {
+                    assert!(picture.len() == 200 * 1024 && picture.iter().all(|b| *b == n));
+                    whole += 1;
+                }
+                Err(RingError::Torn | RingError::Bounds | RingError::Checksum) => replaced += 1,
+                Err(other) => panic!("{other}"),
+            }
+        }
+        driver.join().unwrap();
+        assert!(whole + replaced > 0);
+    }
 
     const FRAME: FrameRef = FrameRef {
         slot: 1,
