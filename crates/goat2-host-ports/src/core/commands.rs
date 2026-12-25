@@ -256,6 +256,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::OffloadThread { .. }
         | Command::DeleteFinishedThreads { .. }
         | Command::MarkRead { .. }
+        | Command::MarkReadMany { .. }
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
         | Command::ClearSession { .. }

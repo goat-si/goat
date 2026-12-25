@@ -353,6 +353,8 @@ pub enum CardUpdate {
     /// move, so it goes only to subscribers that already have this version (CardsSeen::has); one
     /// that does not gets the state with the card itself.
     Refreshed(Arc<ThreadCard>),
+    /// Several [CardUpdate::Refreshed] cards at once (`mark_read_many`), one per thread.
+    RefreshedMany(Arc<[Arc<ThreadCard>]>),
     BotRemoved {
         bot_id: goat2_contracts::BotId,
     },
@@ -365,6 +367,26 @@ pub enum CardUpdate {
     ProactiveChanged {
         status: Arc<goat2_contracts::ProactiveStatusSnapshot>,
     },
+}
+
+impl CardUpdate {
+    /// The update for cards served again; None without a card.
+    pub fn refreshed(mut cards: Vec<Arc<ThreadCard>>) -> Option<Self> {
+        match cards.len() {
+            0 => None,
+            1 => cards.pop().map(Self::Refreshed),
+            _ => Some(Self::RefreshedMany(cards.into())),
+        }
+    }
+
+    /// The cards this update carries: the changed one, or every refreshed one. Empty for the rest.
+    pub fn cards(&self) -> &[Arc<ThreadCard>] {
+        match self {
+            Self::Changed(card) | Self::Refreshed(card) => std::slice::from_ref(card),
+            Self::RefreshedMany(cards) => cards,
+            _ => &[],
+        }
+    }
 }
 
 /// A live thread change, broadcast to every `subscribe_thread` of that thread.

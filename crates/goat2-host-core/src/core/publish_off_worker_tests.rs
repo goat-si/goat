@@ -84,6 +84,49 @@ fn appends_waiting_for_a_publish_order_leave_the_async_workers_free() {
     assert_eq!(host.inner.store.card(&id).unwrap().applied_seq, 3);
 }
 
+/// A batch refresh never waits for a publish order while it holds others: the free threads go out
+/// at once, a deleted one never, and the busy one follows when its order is free.
+#[test]
+fn a_batch_refresh_goes_out_past_a_busy_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _) = host_over(dir.path());
+    let ids: Vec<ThreadId> = ["a", "busy", "c", "gone"].map(ThreadId::from).to_vec();
+    for id in &ids {
+        host.create(id, created()).unwrap();
+    }
+    assert!(host.delete_published(&ids[3]).1.is_ok());
+    let mut updates = host.inner.cards_tx.subscribe();
+    let order = host.publish_order(&ids[1]);
+    let held = order.lock().unwrap();
+    let (batch_host, batch) = (host.clone(), ids.clone());
+    let refresh = std::thread::spawn(move || batch_host.publish_refreshed_many(&batch));
+    // A refresh of these threads, whatever else the relay still sends.
+    let mut refreshed = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match updates.try_recv() {
+                Ok(CardUpdate::RefreshedMany(cards)) => {
+                    break cards.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+                }
+                Ok(CardUpdate::Refreshed(card)) => break vec![card.id.clone()],
+                Ok(_) => {}
+                // discipline-allow: test-fixed-sleep bounded poll (10 s) for the refresh
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+            // discipline-allow: test-wall-clock deadline of the bounded poll above
+            assert!(std::time::Instant::now() < deadline, "no refresh");
+        }
+    };
+    assert_eq!(refreshed(), [ids[0].clone(), ids[2].clone()]);
+    assert!(
+        !refresh.is_finished(),
+        "the busy thread waits for its order"
+    );
+    drop(held);
+    refresh.join().unwrap();
+    assert_eq!(refreshed(), [ids[1].clone()]);
+}
+
 /// An append held inside its disk sync is a publication in flight. A registration of a new value is
 /// live for redaction at once but returns only after that append was published; meanwhile another
 /// thread's append is redacted and written (it reaches the sync barrier) instead of queueing behind

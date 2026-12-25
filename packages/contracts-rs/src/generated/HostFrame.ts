@@ -159,6 +159,11 @@ remotePanels?: boolean,
  */
 remoteMarkRead?: boolean,
 /**
+ * This host takes mark_read_many, for its own threads and for another machine's. A client sends
+ * single mark_read to a host without this field. Omitted when false.
+ */
+markReadMany?: boolean,
+/**
  * This host forwards the thread commands that name another machine (change_thread, queue edits,
  * retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
  * to that machine. A host before this field ignores `machine` on the open frames and would act

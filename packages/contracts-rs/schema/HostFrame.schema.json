@@ -9047,6 +9047,10 @@
             "null"
           ]
         },
+        "markReadMany": {
+          "$ref": "#/$defs/MarkReadManyResult",
+          "description": "Result of mark_read_many."
+        },
         "mcpCallTool": {
           "anyOf": [
             {
@@ -19657,6 +19661,22 @@
       ],
       "type": "object"
     },
+    "MarkReadManyResult": {
+      "additionalProperties": false,
+      "description": "Result of mark_read_many: every thread of the batch absent from failed was marked.",
+      "properties": {
+        "failed": {
+          "items": {
+            "$ref": "#/$defs/ReadMarkFailure"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "failed"
+      ],
+      "type": "object"
+    },
     "McpAppCallToolResult": {
       "description": "v1 `McpAppCallToolResult`.",
       "properties": {
@@ -29925,6 +29945,27 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "ReadMarkFailure": {
+      "additionalProperties": false,
+      "description": "A thread of the batch that was not marked, with the code and reason mark_read would refuse it with.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/AgentSurfaceErrorCode"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "code",
+        "reason"
+      ],
       "type": "object"
     },
     "RemoteCardCursor": {
@@ -45275,6 +45316,10 @@
         },
         "machineInvite": {
           "description": "True when this host answers `machine_invite_create` and `machine_join_invite` (Pen 2 desktop-to-desktop\ninvite token pairing). Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "markReadMany": {
+          "description": "This host takes mark_read_many, for its own threads and for another machine's. A client sends\nsingle mark_read to a host without this field. Omitted when false.",
           "type": "boolean"
         },
         "mobileRoutineCrud": {

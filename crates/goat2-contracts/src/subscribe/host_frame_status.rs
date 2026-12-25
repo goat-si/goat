@@ -184,6 +184,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_mark_read: bool,
+                /// This host takes mark_read_many, for its own threads and for another machine's. A client sends
+                /// single mark_read to a host without this field. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                mark_read_many: bool,
                 /// This host forwards the thread commands that name another machine (change_thread, queue edits,
                 /// retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
                 /// to that machine. A host before this field ignores `machine` on the open frames and would act

@@ -1272,6 +1272,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         workspace_files_thread_scope: false,
         remote_panels: false,
         remote_mark_read: false,
+        mark_read_many: false,
         remote_delete_archive: false,
         multi_folder_threads: false,
         remote_side_chat_fork: false,
