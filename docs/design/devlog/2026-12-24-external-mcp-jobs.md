@@ -1,6 +1,6 @@
 # External MCP jobs (Phase 3 Lane 3A)
 
-Status: contract locked after the plan audit, in build. Base `0c1534da02` (`goat2`).
+Status: built and reviewed, in #7302 together with the web half. Base `0c1534da02` (`goat2`).
 
 ## Goal
 
@@ -214,6 +214,24 @@ is shorter with the same facts, and `job.create` explains the grouping.
 `goat2` gained `foldDescendants` (#7292) while this was in review. Both folds can be asked for together: `foldExternalJobs`
 also applies to the root pages of a `foldDescendants` subscription, and one test runs both ways. This merge came after the code
 review, so the review did not read it.
+
+## Merge with the mobile apps and newer `goat2` (2026-12-25)
+
+- `archivedPages` (#7293), `foldDescendants` (#7292) and `foldExternalJobs` can be asked for together, and one websocket
+  test does so.
+- A launch with the `snapshot` workspace (#7311) is grouped with the branch of the checkout that it copies.
+- The mobile apps (#7319) landed first. The iOS switches over `FfiHostFrameRouteKind` and `FfiHostFrameDomain` have the
+  `external_jobs` case, the Android list of frame types names it, and both count tests expect 90. Both apps read the frame
+  by its type before that router, so no screen changes.
+- The origin hash is keyed once when the store opens, and a key that cannot be used is an error there. The keys are the same.
+- Newer text in `thread.launch` put its full description over 7,500 B. One example that another one covers and two repeated
+  sentences are gone.
+
+### Host changes after the security review
+
+The review read `752f57f6d9`. The difference in the job store, the job tools, the websocket handlers and the MCP policy was
+read again on the merged branch. It holds the fixes of the review's own findings, the `snapshot` case and the hash above.
+None of it widens what a token can read or do. This was the author's reading, and no second independent review was made.
 
 ## Known failures that are not from this change (macOS)
 

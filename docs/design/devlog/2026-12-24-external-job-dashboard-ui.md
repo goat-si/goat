@@ -201,7 +201,15 @@ Round 1, independent Opus 5.6 (high), 2026-12-24: no P0, five P1, nine P2, four 
 - P3: previous and next thread from a job behave as they do from a new chat. Row count: Sidebar 7. Topbar: hidden. Empty
   sections: left out, with the reason above.
 
-## Open
+## On-demand code (2026-12-25)
 
-- The iOS and Android wire tests expect 89 host frame types, and there are now 90. The iOS app also needs an `external_jobs` case in `HostFrameRouteKind` and
-  `HostFrameDomain` before it is built with the new bindings. That belongs to the mobile lane.
+After `goat2` was merged at `aa43d2b51b`, the first screen "threads with a terminal drawer" was 2,966,181 B gzip, over its
+2,960,000 B ceiling. `goat2` alone was 2,954,050 B, so the job code had added 12,131 B, and most people have no job.
+
+- The row, the row menu, the past list, the card projection, the page reads and their strings are one chunk
+  (`sidebarJobs.ts`). `jobsCode.ts` loads it when the host sends its first job list.
+- `jobsStore.ts` publishes no job before the chunk is there, so no view sees a job without its code. While it loads only the
+  newest list is kept, and a host that stops serving jobs in that time leaves none.
+- When the chunk does not load, the sidebar stays as on a host without jobs. The next frame tries again, and a reconnect
+  brings one.
+- Result: 2,958,711 B gzip. The ceiling is unchanged.
