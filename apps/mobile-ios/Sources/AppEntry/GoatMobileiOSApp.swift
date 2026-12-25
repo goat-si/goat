@@ -7,6 +7,10 @@ struct GoatMobileiOSApp: App {
     @UIApplicationDelegateAdaptor(GoatAppDelegate.self) private var appDelegate
     #endif
 
+    init() {
+        DemoModeController.shared.recoverAtLaunch()
+    }
+
     var body: some Scene {
         WindowGroup {
             #if canImport(UIKit)
@@ -17,10 +21,10 @@ struct GoatMobileiOSApp: App {
                 )
                 GoatAppRootView(client: PreviewGoatCoreClient(), identity: GoatPreviewDemoLaunch.identity())
             } else {
-                liveRootView
+                rootView
             }
             #else
-            liveRootView
+            rootView
             #endif
             #else
             GoatAppRootView(
@@ -32,6 +36,10 @@ struct GoatMobileiOSApp: App {
     }
 
     #if canImport(UIKit)
+    private var rootView: some View {
+        DemoModeRoot(identity: appDelegate.bootstrap.identity) { liveRootView }
+    }
+
     private var liveRootView: GoatAppRootView {
         GoatAppRootView(
             client: appDelegate.bootstrap.coreClient,

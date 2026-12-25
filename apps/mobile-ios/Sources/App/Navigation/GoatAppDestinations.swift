@@ -363,6 +363,13 @@ public enum GoatAppDestinations {
     /// with their intent params, the account menu's Pair a machine, the Machines sheet, empty states) opens this
     /// route directly or through `WorkspaceViewModel.presentPairing(route:)`, so one page draws them all.
     static func registerAddEnvironment(into registry: GoatDestinationRegistry, workspace: WorkspaceViewModel) {
+        // Sample data cannot pair: every way to the pairing form ends the demo and opens the real one.
+        if (workspace.client as? PreviewGoatCoreClient)?.demoMode != nil {
+            for name in [GoatRouteName.settingsEnvironmentNew, .pair, .connectionsNew] {
+                registry.register(name) { _ in DemoModePairingGate() }
+            }
+            return
+        }
         registry.register(.settingsEnvironmentNew) { [weak workspace] route in
             if let workspace {
                 let params = route.pairingParams?.values ?? [:]

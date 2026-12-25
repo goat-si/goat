@@ -195,6 +195,9 @@ struct AddEnvironmentContent: View {
             IncomingPenLinkCard(viewModel: viewModel)
             PairingViewCard(viewModel: viewModel, onOpenSettings: onOpenSettings, hasFace: hasFace)
             VStack(alignment: .leading, spacing: 26) {
+                if showsIntroduction {
+                    hint(DemoModeText.whatGoatDoes.string(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                }
                 if let accountCard = viewModel.accountCard {
                     CloudAccountCardView(viewModel: accountCard, isDisabled: viewModel.accountCardDisabled)
                 }
@@ -222,7 +225,15 @@ struct AddEnvironmentContent: View {
             }
             PairingManualSection(viewModel: viewModel)
                 .id(Self.manualAnchor)
+            if viewModel.isFirstConnection, viewModel.incomingLink == nil, !viewModel.penPairingActive {
+                FirstLaunchOptions { DemoModeController.shared.enter() }
+            }
         }
+    }
+
+    /// Also while the page still loads for a first computer, so the room for the face is measured with this line.
+    private var showsIntroduction: Bool {
+        viewModel.isFirstConnection || !viewModel.pairingReady && viewModel.route.intent == .hub && viewModel.machines.isEmpty
     }
 
     private func hint(_ text: String) -> some View {

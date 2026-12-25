@@ -25,6 +25,7 @@ public struct SettingsHubView: View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let sections = SettingsHubModel.filtered(model.sections(locale: effectiveLocale), query: searchQuery)
         List {
+            DemoModeSettingsSection()
             if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 SettingsChecklistSection(model: model)
             } else if sections.isEmpty {

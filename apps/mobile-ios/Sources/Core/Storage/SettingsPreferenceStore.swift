@@ -111,6 +111,16 @@ public final class SettingsPreferences {
         isHydrated = true
     }
 
+    /// Reads the storage again after something else put it back (the end of Demo Mode).
+    func reloadFromStorage() {
+        hydrationTask?.cancel()
+        hydrationTask = nil
+        let object = Self.decodeObject(storage.loadData())
+        storedObject = object
+        document = SettingsPreferenceDocument(jsonObject: object)
+        isHydrated = true
+    }
+
     /// Applies `change` and saves the merged document. Keys this type does not know are kept.
     public func update(_ change: (inout SettingsPreferenceDocument) -> Void) {
         ensureHydratedSynchronouslyIfNeeded()

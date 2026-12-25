@@ -471,6 +471,7 @@ public struct GoatAppRootView: View {
             )
             #endif
             .onAppear {
+                resumeAfterDemoMode()
                 if let pending = PendingNotificationDeepLinkStore.shared.takePending() { openNotificationLink(pending) }
                 let pendingShare = PendingIncomingShareHandoffStore.shared.takePending()
                 if pendingShare.hasPending {
@@ -573,13 +574,26 @@ public struct GoatAppRootView: View {
         presentIncomingShareIfPending()
     }
 
+    /// The real shell after Demo Mode: the pairing page, or the link that ended the demo.
+    private func resumeAfterDemoMode() {
+        let demo = DemoModeController.shared
+        if let link = demo.takePendingLink() {
+            openAppLink(link)
+        } else if demo.takePairingRequest() {
+            workspaceViewModel.presentPairing(route: AddEnvironmentRoute(intent: .hub))
+        }
+    }
+
     private func openAppLink(_ url: URL) {
         workspaceViewModel.markColdStartUserInteraction()
+        // A link from outside is about the real workspace. It opens there after the demo.
+        if DemoModeController.shared.phase == .active { return DemoModeController.shared.exit(link: url) }
         guard let link = workspaceViewModel.navigator.link(from: url) else { return }
         openNotificationLink(link, namesMachine: GoatDeepLink.namesMachine(url))
     }
 
     private func openUniversalLink(_ userActivity: NSUserActivity) {
+        if DemoModeController.shared.phase == .active, let url = userActivity.webpageURL { return DemoModeController.shared.exit(link: url) }
         _ = UniversalLinkActivityRouter.handle(userActivity: userActivity) { link in
             openNotificationLink(link, namesMachine: userActivity.webpageURL.map(GoatDeepLink.namesMachine) ?? false)
         }

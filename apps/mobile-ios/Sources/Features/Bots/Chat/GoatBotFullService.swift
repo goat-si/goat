@@ -138,9 +138,17 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
 
     private static func key(_ botID: String, _ chatID: String) -> String { "\(botID)/\(chatID)" }
 
+    /// Set when the workspace is Demo Mode's: its own main bot and chats, and replies that are finished and kept.
+    private var isDemoMode: Bool { (workspaceClient as? PreviewGoatCoreClient)?.demoMode != nil }
+
     private func snapshot(_ botID: String, _ chatID: String) -> GoatBotChatSnapshot {
         let normalized = HostScopedThreadID.rawThreadID(from: botID)
         if let stored = chats[Self.key(botID, chatID)] ?? chats[Self.key(normalized, chatID)] { return stored }
+        if isDemoMode {
+            let sample = DemoModeFixtures.botChat(botID: botID, chatID: chatID)
+            chats[Self.key(botID, chatID)] = sample
+            return sample
+        }
         let fresh = (rosterMembers[botID] ?? rosterMembers[normalized]).map { Self.memberChat($0, chatID: chatID) }
             ?? GoatBotFullFixtures.chat(botID: normalized, chatID: chatID)
         chats[Self.key(botID, chatID)] = fresh
@@ -180,7 +188,7 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
                 )
             }
         rosterMembers = Dictionary(members.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return Array(GoatBotFullFixtures.bots.prefix(1)) + members
+        return (isDemoMode ? [DemoModeFixtures.mainBot] : Array(GoatBotFullFixtures.bots.prefix(1))) + members
     }
 
     private static func memberChat(_ bot: GoatBotFullBot, chatID: String) -> GoatBotChatSnapshot {
@@ -231,6 +239,7 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
         clientKey: String
     ) async throws {
         emit(botID, chatID, .delivery(rowID: clientKey, .sent))
+        if isDemoMode { return replyInDemo(botID: botID, chatID: chatID, text: text, clientKey: clientKey) }
         let reply = GoatBotChatRow(
             id: "reply-\(clientKey)",
             kind: .bot,
@@ -246,6 +255,31 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
 
     public func cancelQueued(botID: String, chatID: String, inputID: String) async throws {
         emit(botID, chatID, .removeRow(rowID: inputID))
+    }
+
+    /// The answer comes at once and the chat keeps both messages, so they are still there when the chat opens again.
+    private func replyInDemo(botID: String, chatID: String, text: String, clientKey: String) {
+        let now = Date(), current = snapshot(botID, chatID)
+        let words = DemoModeText.sampleReply.string()
+        func reply(_ text: String, isStreaming: Bool) -> GoatBotChatRow {
+            GoatBotChatRow(id: "reply-\(clientKey)", kind: .bot, text: text, createdAt: now.addingTimeInterval(1), isStreaming: isStreaming)
+        }
+        chats[Self.key(botID, chatID)] = GoatBotChatSnapshot(
+            botID: botID,
+            chatID: chatID,
+            rows: current.rows + [
+                GoatBotChatRow(id: clientKey, kind: .user, text: text, createdAt: now, delivery: .sent), reply(words, isStreaming: false),
+            ],
+            approvals: current.approvals,
+            questions: current.questions
+        )
+        emit(botID, chatID, .insertRow(reply("", isStreaming: true)))
+        emit(botID, chatID, .appendText(rowID: "reply-\(clientKey)", offset: 0, text: words))
+        emit(botID, chatID, .finishRow(rowID: "reply-\(clientKey)"))
+    }
+
+    public func reopenChat(botID: String, chatID: String) async throws -> GoatBotChat {
+        GoatBotChat(id: chatID, title: rosterMembers[botID]?.name ?? "GOAT Bot")
     }
 
     public func stopTurn(botID: String, chatID: String) async throws {
