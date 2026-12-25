@@ -90,6 +90,12 @@ function askApproval(f: ReturnType<typeof feed>, threadId: string) {
 const button = (root: ParentNode, text: string) => [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(text)) ?? null;
 const answerArea = (host: ParentNode) => host.querySelector<HTMLElement>("[data-worker-answer]");
 const drawer = (host: ParentNode) => answerArea(host)?.querySelector<HTMLElement>('[data-chat-composer-top-drawer="true"]') ?? null;
+/** jsdom cannot type into the composer's editor, so its text is set in the editor itself. */
+async function typeAnswer(host: ParentNode, words: string) {
+  const { editor } = host.querySelector('[data-goat2-composer-editor="true"]') as unknown as { editor: { commands: { insertContent(text: string): boolean } } };
+  await act(async () => { editor.commands.insertContent(words); });
+  await settle();
+}
 const accepted = { type: "command_result", reqId: "q", ok: true } as never;
 
 describe("WorkerPanel answers a task that needs the person (#7221)", () => {
@@ -163,6 +169,28 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
     await act(async () => { button(drawer(host)!, "Approve")!.click(); });
     expect(command.mock.calls.map(([body]) => body)).toEqual([expect.objectContaining({ type: "resolve_request", threadId: "t-same", machine: STUDIO, requestId: "req-1", outcome: "accept" })]);
+  });
+
+  it("answers a question that is only a summary in the person's words, also on another machine", async () => {
+    const { client, transport } = connectedClient(asking("t-same", "approval", "Local ask"));
+    const cards = transport.sent.find((s) => s.type === "subscribe_cards") as { subId: string };
+    transport.emit({ type: "card_changed", subId: cards.subId, card: asking("t-same", "question", "What should it be called?", { title: "Remote twin", machine: STUDIO }) });
+    const key = threadKey("t-same", STUDIO);
+    const host = open(client, key);
+    const f = feed(transport, "t-same", STUDIO);
+    act(() => {
+      f.event(1, { type: "request.opened", requestId: "ask_1", runId: null, itemId: null, kind: "question", summary: "What should it be called?", origin: "agent" } as never);
+      f.caughtUp(1);
+    });
+    await settle();
+    expect(drawer(host)?.textContent).toContain("What should it be called?");
+    expect(answerArea(host)?.querySelector("[data-worker-answer-open]")).toBeNull();
+    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    expect(button(answerArea(host)!, "Submit answer")!.disabled).toBe(true);
+    await typeAnswer(host, "Canary");
+    act(() => button(answerArea(host)!, "Submit answer")!.click());
+    await settle();
+    expect(command.mock.calls.map(([body]) => body)).toEqual([expect.objectContaining({ type: "resolve_request", threadId: "t-same", machine: STUDIO, requestId: "ask_1", outcome: "answered", text: "Canary", answers: { ask_1: "Canary" } })]);
   });
 
   it("shows the host's refusal and keeps the controls", async () => {
