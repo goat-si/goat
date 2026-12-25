@@ -41,10 +41,10 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 /** Tells a phone that had the app before that its alerts now show their content, once, with the way back. */
 @Composable
 internal fun PreviewNoticeHost(client: GoatCoreClient, store: SharedPreferencesAppPreferencesStore, modifier: Modifier = Modifier) {
-    val hidesByOldDefault by store.hidesByOldDefault.collectAsStateWithLifecycle()
-    LaunchedEffect(client, hidesByOldDefault) {
+    LaunchedEffect(client, store) {
+        store.hidesByOldDefault.first { it }
         // A client that is still starting refuses, so this waits for its next change.
-        if (hidesByOldDefault) client.workspace.first { client.setNotificationPrivacy(NotificationPrivacyMode.FULL) == CoreActionResult.Accepted }
+        client.workspace.first { client.setNotificationPrivacy(NotificationPrivacyMode.FULL) == CoreActionResult.Accepted }
     }
     val pending by store.previewNotice.collectAsStateWithLifecycle()
     if (!pending) return

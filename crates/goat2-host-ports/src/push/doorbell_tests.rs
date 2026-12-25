@@ -509,7 +509,6 @@ async fn a_read_clears_only_what_it_covers() {
     settle.read(&ThreadRead::new(7, false, true), &mut None);
     settle.read(&ThreadRead::new(6, true, true), &mut None);
     assert!(dismissed.try_recv().is_err());
-    assert_eq!(d.alerted_up_to(&thread), Some(7));
     // The person touches the conversation: the mark does not move any more, and the phone is cleared.
     settle.read(&ThreadRead::new(7, true, false), &mut None);
     assert!(dismissed.try_recv().is_ok());
@@ -892,6 +891,59 @@ async fn without_a_relay_every_alert_it_lets_through_reaches_the_phone_feed_alon
     assert!(rx.try_recv().is_err());
     assert_eq!(d.stats().sent, 0);
     assert_eq!(d.stats().skipped_creds, 0);
+}
+#[tokio::test]
+async fn without_a_relay_the_first_input_clears_a_reply_that_outlived_an_answered_ask() {
+    let hub = PhoneAlertHub::default();
+    let mut rx = hub.subscribe();
+    let d = phone_only(Arc::new(Gate::allow(true)), None, &hub);
+    let mut reply = event(PushKind::BotReply);
+    reply.seq = 7;
+    d.ring(reply);
+    next_alert(&mut rx).await;
+    let dismissals = goat2_host_kit::notification_dismiss::DismissHub::default();
+    let mut dismissed = dismissals.subscribe();
+    let (gate, thread) = (Gate::allow(true), tid());
+    let settle = crate::push::dismiss::Settle {
+        hub: &dismissals,
+        doorbell: Some(&d),
+        gate: &gate,
+        thread: &thread,
+        open_asks: 0,
+    };
+    settle.resolved(&[serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/log_line/request_resolved_saved.json"
+    ))
+    .unwrap()]);
+    let answered = dismissed.try_recv().unwrap();
+    assert_eq!(
+        answered.reason,
+        goat2_contracts::NotificationDismissReason::RequestResolved
+    );
+    // An open window moved the mark there before the person came back.
+    settle.read(&ThreadRead::new(7, false, true), &mut None);
+    settle.read(&ThreadRead::new(7, true, false), &mut None);
+    let read = dismissed.try_recv().unwrap();
+    assert_eq!(
+        read.reason,
+        goat2_contracts::NotificationDismissReason::ThreadRead
+    );
+}
+#[tokio::test]
+async fn an_alert_without_a_log_line_is_not_taken_for_read() {
+    let hub = PhoneAlertHub::default();
+    let mut rx = hub.subscribe();
+    let d = phone_only(Arc::new(Gate::allow(true)), None, &hub);
+    // The thread was read to its end before a routine failed to start there.
+    d.cancel_thread_read(&tid(), 7);
+    let mut written = event(PushKind::TurnFailed);
+    written.seq = 7;
+    d.ring(written);
+    let mut never_started = event(PushKind::TurnFailed);
+    never_started.content.subtitle = Some("Morning check".into());
+    d.ring(never_started);
+    let alert = next_alert(&mut rx).await;
+    assert_eq!(alert.shown.subtitle.as_deref(), Some("Morning check"));
 }
 #[tokio::test]
 async fn the_preview_reaches_the_phone_socket_and_never_the_push_relay() {

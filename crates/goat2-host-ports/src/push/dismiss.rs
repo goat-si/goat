@@ -3,7 +3,7 @@
 //! presence-registered surface and the silent phone dismiss.
 
 use super::{
-    doorbell::{Doorbell, OutputGate},
+    doorbell::{Doorbell, OutputGate, ReadAlerts},
     sign::PushKind,
 };
 use goat2_contracts::{LogLine, NotificationDismissReason, ThreadId};
@@ -88,12 +88,10 @@ impl Settle<'_> {
         if !attended {
             return;
         }
-        let mut alerted = None;
-        if let Some(doorbell) = self.doorbell {
-            doorbell.cancel_thread_read(self.thread, seq);
-            alerted = doorbell.alerted_up_to(self.thread);
-        }
-        if alerted.is_some_and(|newest| newest > seq) || !(advanced || alerted.is_some()) {
+        let alerts = self.doorbell.map_or(ReadAlerts::Nothing, |doorbell| {
+            doorbell.cancel_thread_read(self.thread, seq)
+        });
+        if alerts == ReadAlerts::Newer || (alerts == ReadAlerts::Nothing && !advanced) {
             return;
         }
         self.hub.emit(

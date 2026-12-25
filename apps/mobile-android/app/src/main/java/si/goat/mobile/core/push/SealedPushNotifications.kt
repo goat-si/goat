@@ -67,7 +67,7 @@ internal object SealedPushNotifications {
      */
     fun clear(context: Context, cleared: SealedPushPayload, clear: SealedPushMark, pairedAs: String) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        for (active in manager.activeNotifications) {
+        val gone = manager.activeNotifications.filter { active ->
             val extras = active.notification.extras
             val host = extras.getString("goat.host")?.let { if (it == pairedAs) cleared.environmentId else it }
             val thread = extras.getString("goat.thread")
@@ -82,8 +82,8 @@ internal object SealedPushNotifications {
             } else {
                 active.notification.`when` > cleared.tsMs
             }
-            if (covered && !later) manager.cancel(active.tag, active.id)
+            covered && !later
         }
-        PhoneAlertGroups.refresh(context)
+        PhoneAlertGroups.cancel(context, gone.map { it.tag to it.id })
     }
 }

@@ -3,7 +3,10 @@ package si.goat.mobile.core.push
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import android.graphics.Paint
 import android.os.Build
+import android.os.SystemClock
+import android.util.TypedValue
 import java.text.BreakIterator
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.NotificationPrivacyMode
@@ -166,40 +169,95 @@ internal object PhoneAlertBurst {
     }
 }
 
-/** The two stacks alerts are kept in, each with a summary of its newest five from the second alert on. */
+/**
+ * Whether a request is on screen as a whole wherever Android draws its buttons. The alert that pops up over another app
+ * has them next to one line of text and cuts the rest, so a request that needs more than that line has none.
+ */
+internal fun fitsPopUp(context: Context, text: String): Boolean {
+    if ('\n' in text) return false
+    val resources = context.resources
+    val paint = Paint().apply { textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics) }
+    // The card's own edges, the icon and the margins, on a card no wider than a phone.
+    val widthDp = minOf(resources.configuration.smallestScreenWidthDp, 411) - 150
+    return paint.measureText(text) * 1.1f <= widthDp * resources.displayMetrics.density
+}
+
+/**
+ * The two stacks alerts are kept in, each with a summary of its newest five from the second alert on. Every change of
+ * an alert goes through here, one at a time in the whole app: Android posts and cancels later than it returns, so its
+ * list of what is shown is behind.
+ */
 internal object PhoneAlertGroups {
     const val UPDATES = "goat.updates"
     const val ASKS = "goat.asks"
     private const val LINES = 5
+    private const val SETTLED_MS = 5_000L
+
+    /** What was posted (or cancelled, null) a moment ago, by tag. */
+    private val recent = HashMap<String, Pair<Notification?, Long>>()
 
     fun of(isRequest: Boolean): String = if (isRequest) ASKS else UPDATES
 
     fun isSummary(notification: Notification): Boolean = notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
 
-    /** Brings the summaries in line with the alerts that are left. */
-    fun refresh(context: Context) {
+    /** Throws what [NotificationManager.notify] throws. */
+    @Synchronized
+    fun post(context: Context, tag: String, id: Int, notification: Notification) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.notify(tag, id, notification)
+        remember(tag, notification)
+        refresh(context, manager)
+    }
+
+    @Synchronized
+    fun cancel(context: Context, alerts: List<Pair<String?, Int>>) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        for ((tag, id) in alerts) {
+            manager.cancel(tag, id)
+            tag?.let { remember(it, null) }
+        }
+        if (alerts.isNotEmpty()) refresh(context, manager)
+    }
+
+    internal fun forgetForTests() = recent.clear()
+
+    private fun remember(tag: String, notification: Notification?) {
+        val now = SystemClock.elapsedRealtime()
+        recent.values.removeAll { now - it.second !in 0..SETTLED_MS }
+        recent[tag] = notification to now
+    }
+
+    /** The alerts that are shown, or will be once Android has caught up. */
+    private fun shown(manager: NotificationManager): Map<String?, Notification> {
+        val listed = manager.activeNotifications.associate { it.tag to it.notification }
+        val posted = recent.filterValues { it.first != null }.mapValues { it.value.first!! }
+        // One posted a moment ago and not listed may also have been swiped away already. A summary too many is mended
+        // by the next change; removing one takes its alerts with it.
+        return (listed + posted).filterKeys { tag -> recent[tag]?.let { it.first != null } ?: true }
+    }
+
+    /** Brings the summaries in line with the alerts that are left. */
+    private fun refresh(context: Context, manager: NotificationManager) {
+        val all = shown(manager)
         for (group in listOf(UPDATES, ASKS)) {
-            val shown = manager.activeNotifications.filter { it.notification.group == group }
-            val alerts = shown.filterNot { isSummary(it.notification) }.sortedByDescending { it.notification.`when` }
-            val hasSummary = shown.size > alerts.size
+            val alerts = all.values.filter { it.group == group && !isSummary(it) }.sortedByDescending { it.`when` }
+            val hasSummary = group in all
             if (alerts.isEmpty()) {
                 if (hasSummary) manager.cancel(group, 0)
                 continue
             }
             // Android removes a stack with its summary, so an existing one stays until the last alert has gone.
             if (alerts.size < 2 && !hasSummary) continue
-            val channel = alerts.first().notification
+            val newest = alerts.first()
             @Suppress("DEPRECATION")
-            fun builder() = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel.channelId) else Notification.Builder(context))
+            fun builder() = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, newest.channelId) else Notification.Builder(context))
                 .setSmallIcon(R.drawable.ic_goat_bots).setContentTitle("GOAT")
             val style = Notification.InboxStyle()
             alerts.take(LINES).forEach { alert ->
-                val extras = alert.notification.extras
-                style.addLine("${extras.getCharSequence(Notification.EXTRA_TITLE)}  ${extras.getCharSequence(Notification.EXTRA_TEXT)}")
+                style.addLine("${alert.extras.getCharSequence(Notification.EXTRA_TITLE)}  ${alert.extras.getCharSequence(Notification.EXTRA_TEXT)}")
             }
             val hidden = context.phoneAlertWord(if (group == ASKS) "hidden_request" else "hidden_unopened")
-            val summary = builder().setContentText(alerts.first().notification.extras.getCharSequence(Notification.EXTRA_TEXT))
+            val summary = builder().setContentText(newest.extras.getCharSequence(Notification.EXTRA_TEXT))
                 .setStyle(style).setGroup(group).setGroupSummary(true).setAutoCancel(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(builder().setContentText(hidden).build())
             if (Build.VERSION.SDK_INT >= 26) summary.setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)

@@ -86,18 +86,17 @@ internal class PhoneAlertPoster(
         if (dismissAction == RustNotificationActionKind.IGNORE) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val last = frame.optInt("threadOpenAsks", -1) == 0
-        for (active in manager.activeNotifications) {
+        val gone = manager.activeNotifications.filter { active ->
             val data = active.notification.extras
-            if (data.getString("goat.host") != host || data.getString("goat.thread") != thread) continue
+            if (data.getString("goat.host") != host || data.getString("goat.thread") != thread) return@filter false
             val ask = data.getBoolean("goat.ask")
-            val remove = when (frame.opt("reason")) {
+            when (frame.opt("reason")) {
                 "thread_read" -> !ask
                 "request_resolved" -> ask && (last || (request != null && request == data.getString("goat.request")))
                 else -> false
             }
-            if (remove) manager.cancel(active.tag, active.id)
         }
-        PhoneAlertGroups.refresh(context)
+        PhoneAlertGroups.cancel(context, gone.map { it.tag to it.id })
     }
 
     private fun String.validId() = length in 1..256 && none { it.isWhitespace() || it.isISOControl() }
@@ -303,13 +302,14 @@ internal class PhoneAlertPoster(
                 mark?.putInto(this)
             })
         if (normalizedThreadId != null) {
+            val whole = PhoneAlertAction.APPROVE !in alert.actions || fitsPopUp(context, alert.body)
             for (action in NotificationQuickActionBuilder.buildActions(
                 context = context,
                 environmentId = env,
                 threadId = normalizedThreadId,
                 requestId = request,
                 alertKind = shownKind,
-                actions = alert.actions,
+                actions = if (whole) alert.actions else emptyList(),
                 notificationTag = tag,
                 notificationId = 0,
             )) {
@@ -321,9 +321,8 @@ internal class PhoneAlertPoster(
             notification.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
         }
         try {
-            manager.notify(tag, 0, notification.build())
+            PhoneAlertGroups.post(context, tag, 0, notification.build())
             PhoneAlertShown.add(context, key)
-            PhoneAlertGroups.refresh(context)
         } catch (_: SecurityException) {
             // Permission can be revoked between check and notify.
         }

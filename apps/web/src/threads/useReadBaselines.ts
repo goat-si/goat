@@ -208,6 +208,8 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
  * marks its open conversation read without one moves the unread dot and leaves the phone's alert alone. */
 export const readByPerson = (): boolean => !!navigator.userActivation?.isActive;
 
+const loadAttendedReads = () => import("./attendedReadWatch.ts");
+
 /** Reads the open conversation once the person is really there: the first real input clears the phone. */
 export function useAttendedRead(key: string | null | undefined): void {
   const client = useClient();
@@ -215,7 +217,7 @@ export function useAttendedRead(key: string | null | undefined): void {
   useEffect(() => {
     if (!key) return;
     let stop: (() => void) | null | undefined;
-    void import("./attendedReadWatch.ts").then((m) => { if (stop !== null) stop = m.watchAttendedReads(client, key); });
+    void loadAttendedReads().then((m) => { if (stop !== null) stop = m.watchAttendedReads(client, key); });
     return () => { stop?.(); stop = null; };
   }, [client, key]);
 }

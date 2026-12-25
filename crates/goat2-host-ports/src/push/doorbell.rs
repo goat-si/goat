@@ -130,6 +130,16 @@ impl Default for Timeouts {
         }
     }
 }
+/// What phones show of a thread that was just read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadAlerts {
+    /// No reply or result went out since the last read.
+    Nothing,
+    /// All that went out was read.
+    Covered,
+    /// One went out that the read does not cover.
+    Newer,
+}
 const TOMBSTONE_TTL: Duration = Duration::from_secs(300);
 const TOMBSTONE_MAX: usize = 512;
 struct State {
@@ -139,7 +149,7 @@ struct State {
     cancelled_requests: HashMap<(String, String), Instant>,
     /// How far each thread was read, by position and time.
     reads: HashMap<String, (u64, Instant)>,
-    /// The newest reply or result that went out for a thread and was not cleared since, also without a relay.
+    /// The newest reply or result that went out for a thread and was not read since, also without a relay.
     newest: HashMap<String, (u64, Instant)>,
     outbox: Outbox,
     stats: DoorbellStats,
@@ -388,9 +398,12 @@ impl Doorbell {
                 .clear_request(thread_id.as_str(), request_id, now)
         });
     }
-    /// The person read the thread up to a log position: replies and results up to there do not go out any more.
-    pub fn cancel_thread_read(&self, thread_id: &ThreadId, seq: u64) {
-        let Some(shared) = &self.shared else { return };
+    /// The person read the thread up to a log position: replies and results up to there do not go out any more. Says
+    /// what of the thread phones still have.
+    pub fn cancel_thread_read(&self, thread_id: &ThreadId, seq: u64) -> ReadAlerts {
+        let Some(shared) = &self.shared else {
+            return ReadAlerts::Nothing;
+        };
         let read = (seq, Instant::now());
         let gone = |e: &DoorbellEvent| {
             e.thread_id == *thread_id
@@ -410,11 +423,14 @@ impl Doorbell {
             .or_insert(read);
         *last = (last.0.max(read.0), read.1);
         state.stats.held_cancelled += removed as u64;
-    }
-    /// The position of the newest reply or result of a thread that went to phones and was not cleared since.
-    pub fn alerted_up_to(&self, thread_id: &ThreadId) -> Option<u64> {
-        let state = lock(&self.shared.as_ref()?.state);
-        state.newest.get(thread_id.as_str()).map(|(seq, _)| *seq)
+        match state.newest.get(thread_id.as_str()) {
+            None => ReadAlerts::Nothing,
+            Some((newest, _)) if *newest > seq => ReadAlerts::Newer,
+            Some(_) => {
+                state.newest.remove(thread_id.as_str());
+                ReadAlerts::Covered
+            }
+        }
     }
     /// Whether phones show, or are about to get, a reply or result of the thread that nobody read.
     pub fn has_unread_talk(&self, thread_id: &ThreadId) -> bool {
@@ -429,7 +445,6 @@ impl Doorbell {
             return;
         }
         self.outgoing(|state, now| {
-            state.newest.remove(thread_id.as_str());
             state.outbox.clear_thread(thread_id.as_str(), now);
         });
     }

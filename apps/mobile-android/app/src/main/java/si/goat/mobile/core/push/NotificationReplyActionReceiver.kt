@@ -249,9 +249,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
     private fun cancelHandledNotification(context: Context, tag: String?, id: Int) {
         if (tag.isNullOrBlank() && id == 0) return
         runCatching {
-            val manager = context.getSystemService(NotificationManager::class.java)
-            manager?.cancel(tag, id)
-            PhoneAlertGroups.refresh(context)
+            PhoneAlertGroups.cancel(context, listOf(tag to id))
         }
     }
 
@@ -268,7 +266,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            runCatching { manager.cancel(tag, id) }
+            cancelHandledNotification(context, tag, id)
             return
         }
         val tapUri = Uri.parse("${BuildConfig.APP_SCHEME}://threads").buildUpon()
@@ -305,8 +303,8 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
             .setContentIntent(tapPi)
             .setAutoCancel(true)
             .build()
-        runCatching { manager.notify(tag, id, notification) }
-            .onFailure { runCatching { manager.cancel(tag, id) } }
+        runCatching { if (tag == null) manager.notify(null, id, notification) else PhoneAlertGroups.post(context, tag, id, notification) }
+            .onFailure { cancelHandledNotification(context, tag, id) }
     }
 
     private fun resolveClient(context: Context): GoatCoreClient? {

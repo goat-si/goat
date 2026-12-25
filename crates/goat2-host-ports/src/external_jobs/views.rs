@@ -449,6 +449,7 @@ impl JobAction {
                 thread_id: card.id.clone(),
                 machine,
                 seq: card.applied_seq,
+                attended: Some(true),
             },
             Self::StopRunning => Command::StopThread {
                 req_id: key.clone(),

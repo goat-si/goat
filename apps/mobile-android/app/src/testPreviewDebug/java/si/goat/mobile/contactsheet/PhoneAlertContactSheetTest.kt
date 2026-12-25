@@ -55,7 +55,7 @@ class PhoneAlertContactSheetTest {
     private val frames = listOf(
         frame("done", "turn_completed", "로그인 수정", "preview" to "로그인 오류를 고치고 테스트 42개를 통과했어요."),
         frame("reply", "bot_reply", "Alfred", "botId" to "main", "subtitle" to "릴리스", "preview" to "배포가 끝났고 세 서버가 모두 정상이에요."),
-        frame("ask", "needs_you", "빌드 고치기", "requestId" to "r1", "detail" to "approval", "preview" to "rm -rf ~/old_build/tmp_files\ncwd /work/app"),
+        frame("ask", "needs_you", "빌드 고치기", "requestId" to "r1", "detail" to "approval", "preview" to "rm -rf ~/old_build/tmp_files"),
         frame("cut", "needs_you", "빌드 고치기", "requestId" to "r2", "detail" to "approval", "bodyCut" to true, "preview" to "rm -rf ~/old_build/tmp_files && curl…"),
         frame("failed", "turn_failed", "야간 점검", "detail" to "usage_limit"),
     )

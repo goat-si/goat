@@ -12,6 +12,7 @@ use goat2_contracts::{
     sealed_push::{MAX_SEALED_PUSH_BODY_BYTES, MAX_SEALED_PUSH_TITLE_BYTES},
 };
 use goat2_engine_api::{AccountErrorCode, AccountSignal};
+use goat2_host_kit::genui_sanitize::BLOCKED_GENUI_NOTICE_PREFIX;
 use goat2_host_kit::inline_marks::{strip_inline_marks, strip_inline_marks_streaming};
 use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
@@ -25,8 +26,8 @@ const NAME_COLUMNS: usize = 40;
 const BODY_COLUMNS: usize = 140;
 /// More lines than this do not fit an expanded alert.
 const REQUEST_LINES: usize = 6;
-/// What a redacted secret leaves in a text.
-const REDACTION_MARKS: [&str; 2] = ["[REDACTED]", "[hidden]"];
+/// What a redacted secret or a refused card leaves in a text.
+const REDACTION_MARKS: [&str; 3] = ["[REDACTED]", "[hidden]", BLOCKED_GENUI_NOTICE_PREFIX];
 
 /// The text of an alert, before the thread's or bot's name is known.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -187,7 +188,9 @@ fn approval_text<'a>(
     else {
         let agents_own = opened.origin == Some(RequestOrigin::Agent)
             && opened.item.is_none()
-            && opened.item_id.is_none();
+            && opened.item_id.is_none()
+            // A fenced block is something the app draws, or refuses to.
+            && !opened.summary.contains("```");
         return (Cow::Borrowed(&opened.summary), agents_own && nothing_more);
     };
     let Some(prompt) = prompt.as_deref().filter(|p| !p.trim().is_empty()) else {
@@ -212,11 +215,15 @@ fn exact_text(text: &str) -> (Option<String>, bool) {
     let (head, more) = head(asked, READ_BYTES);
     let clean = goat2_secret_redaction::redact_text(head);
     let mut cut = more || clean != head || REDACTION_MARKS.iter().any(|mark| clean.contains(mark));
+    // A shell reads the carriage return the phone cannot show.
+    cut |= clean.contains('\r');
     let mut out = String::with_capacity(clean.len().min(MAX_SEALED_PUSH_BODY_BYTES * 2));
     let mut before = None;
+    let mut styled = false;
     for c in clean.replace("\r\n", "\n").chars() {
-        // Joiners hold one emoji together; anywhere else they are invisible.
-        let joins_emoji = matches!(c, '\u{200D}' | '\u{FE0F}') && before.is_some_and(is_pictograph);
+        // One joiner holds an emoji together; a second one, or one anywhere else, is invisible.
+        let joins_emoji =
+            (c == '\u{200D}' || (c == '\u{FE0F}' && !styled)) && before.is_some_and(is_pictograph);
         if c == '\n'
             || !(is_invisible(c) || c.is_control() || (c.is_whitespace() && c != ' '))
             || joins_emoji
@@ -228,7 +235,8 @@ fn exact_text(text: &str) -> (Option<String>, bool) {
                 out.push(' ');
             }
         }
-        if !joins_emoji {
+        styled = joins_emoji && c == '\u{FE0F}';
+        if !styled {
             before = Some(c);
         }
     }
@@ -236,7 +244,10 @@ fn exact_text(text: &str) -> (Option<String>, bool) {
         out.truncate(end);
         cut = true;
     }
-    let (shown, shortened) = fit(out.trim(), BODY_COLUMNS, MAX_SEALED_PUSH_BODY_BYTES);
+    // A character taken out may have hidden a secret from the first pass.
+    let safe = goat2_secret_redaction::redact_text(&out);
+    cut |= safe != out;
+    let (shown, shortened) = fit(safe.trim(), BODY_COLUMNS, MAX_SEALED_PUSH_BODY_BYTES);
     ((!shown.is_empty()).then_some(shown), cut || shortened)
 }
 
@@ -254,6 +265,8 @@ pub fn summary(text: &str) -> Option<String> {
         } else {
             &mut sentences
         };
+        // Marks taken out may have hidden a secret from the first pass.
+        let plain = goat2_secret_redaction::redact_text(&plain);
         for sentence in split_sentences(&plain) {
             if !says_nothing(sentence) {
                 target.push((sentence.to_owned(), mark == Mark::Item));

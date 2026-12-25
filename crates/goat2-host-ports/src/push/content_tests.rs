@@ -133,7 +133,7 @@ fn request_text_is_the_request_or_marked_as_cut() {
         let shown = body.unwrap_or_default();
         assert!(shown.len() <= MAX_SEALED_PUSH_BODY_BYTES, "{asked:?}");
         if !cut {
-            assert_eq!(shown, asked.trim().replace("\r\n", "\n"), "{asked:?}");
+            assert_eq!(shown, asked.trim(), "{asked:?}");
         }
     }
 }
@@ -147,6 +147,28 @@ fn a_secret_across_the_cut_never_shows_in_part() {
     }
     let (body, cut) = exact_text(&format!("curl -H 'x-api-key: {key}'"));
     assert!(cut && !body.unwrap().contains("A1b2"));
+    // Split by something that is taken out later.
+    let (body, cut) = exact_text(&key.replace("ant-api03", "ant\u{200b}-api03"));
+    assert!(cut && !body.unwrap().contains("A1b2"));
+    let split = key.replace("ant-api03", "**ant**-api03");
+    assert!(
+        !summary(&format!("The key is {split} now."))
+            .unwrap()
+            .contains("A1b2")
+    );
+}
+
+#[test]
+fn joiners_and_carriage_returns_are_never_hidden() {
+    for (asked, hidden) in [
+        ("Ship 👨‍👩‍👧 build?", false),
+        ("Ship ❤️ build?", false),
+        ("Ship 👨\u{200d}\u{200d}\u{200d} build?", true),
+        ("Ship ❤\u{fe0f}\u{fe0f} build?", true),
+        ("rm a\r\nrm b", true),
+    ] {
+        assert_eq!(exact_text(asked).1, hidden, "{asked:?}");
+    }
 }
 
 #[test]
@@ -177,10 +199,10 @@ fn approval(change: impl FnOnce(&mut Value, &mut Value)) -> AlertContent {
         .extend(body.as_object().unwrap().clone());
     let line = json!({ "v": 1, "seq": 1, "at": "2026-12-25T00:00:00Z", "type": "item.completed", "runId": "run_1",
         "engineLocator": null, "item": item });
-    AlertContent::request(
-        &serde_json::from_value(request).unwrap(),
-        &[serde_json::from_value(line).unwrap()],
-    )
+    // As the host writes it to the log.
+    let mut line = serde_json::from_value(line).unwrap();
+    goat2_host_kit::genui_sanitize::sanitize_log_line(&mut line);
+    AlertContent::request(&serde_json::from_value(request).unwrap(), &[line])
 }
 
 #[test]
@@ -197,7 +219,10 @@ fn an_approval_is_whole_only_when_its_source_says_so() {
     let accept = json!({ "decision": "accept", "label": "Allow" });
     assert!(!approval(|_, body| body["options"] = json!([accept])).body_cut);
     type Change = fn(&mut Value, &mut Value);
-    let not_whole: [(&str, Change); 7] = [
+    let not_whole: [(&str, Change); 8] = [
+        ("a command that looks like a refused card", |_, body| {
+            body["prompt"] = json!("echo ok\n```genui\nrm -rf x\n```")
+        }),
         ("a fixed label", |_, body| {
             body["prompt"] = json!("OpenCode bash approval");
             body["exact"] = json!(false);

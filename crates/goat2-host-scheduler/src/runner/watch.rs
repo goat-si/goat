@@ -325,7 +325,12 @@ fn own_settlement(
 /// Tells the person's phone how a firing ended, when the thread it belongs to still exists.
 pub(super) fn ring_routine(host: &Host, thread: &ThreadId, end: RoutineEnd<'_>) {
     if let (Some(doorbell), Some(card)) = (host.doorbell(), host.store().card(thread)) {
-        let seq = host.store().last_seq(thread).unwrap_or(card.applied_seq);
+        // A firing that never started wrote nothing to the thread, so reading the thread says nothing about it: 0 goes by
+        // time.
+        let seq = match end.run_id {
+            Some(_) => host.store().last_seq(thread).unwrap_or(card.applied_seq),
+            None => 0,
+        };
         ring_for_routine(doorbell, &card, end, seq);
     }
 }
