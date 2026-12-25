@@ -82,7 +82,10 @@ Work class C4: authentication, a protocol contract and connection handling.
   as no other frame is being written, outside the queue and the flow limit. Any message from the phone within 10 s of
   that ping keeps the socket. 10 s is the phone's own pong timeout (`KEEPALIVE_PONG_TIMEOUT_MS`).
 - While a frame is being written, the connection can neither ping nor read. A slow link may need a while for a large
-  page, so a socket whose ping cannot be written gets 30 s from the challenge.
+  page, so a socket whose ping cannot be written gets 30 s from the challenge. So does a phone
+  that had bytes left to read when the ping was written.
+- One ping can answer several challenges, when more sockets open within the 10 s. An answer settles all of them. Time in
+  which the host itself stood still does not count.
 - The new socket never waits for this. Sockets that answer all stay.
 - Dropping a socket ends its subscriptions, its presence, its live view holds and its thread searches (a drop guard sets
   their cancel flags). The Pen slot returns through the node rule below.
@@ -147,22 +150,64 @@ Independent, Opus 5.6 at high effort.
 - Round 2: PASS with 0 P0, 0 P1, 3 P2 and 5 P3. The P2 findings are in the text above: the heir rule, the start of the
   30 s, and the 45 s gap.
 
+## Code review
+
+Independent, Opus 5.6 at high effort, by reading only.
+
+- Round 1 on `8b3ea688af`: FAIL with 0 P0, 1 P1, 3 P2 and 7 P3. The P1 was that a healthy older socket was dropped when
+  two newer ones opened within 10 s. All were fixed except one P3, which is listed under Open Gaps.
+- Round 2 on `522881423b`: PASS with 0 P0, 0 P1, 0 P2 and 3 P3. One asked for this devlog update, two are listed under
+  Open Gaps.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/b23f9182` | host and Pen lane | all of the above | in progress |
+| `goat/b23f9182` | host and Pen lane | all of the above | code complete at `522881423b` (2026-12-25), not pushed |
 
 ## Verification Proofs
 
-None yet.
+On `522881423b`, Linux, Rust with plain cargo (this machine has no kache), Go 1.26.0.
+
+| Command | Result |
+|---|---|
+| `cargo test -p goat2-host-ws` | 801 passed, 0 failed, 1 ignored |
+| `cargo test -p goat2-pen-node` | 517 passed, 0 failed |
+| `cargo test -p goat2-pen-cli` | 170 passed, 0 failed |
+| `cargo test -p goat2-pen-proto` | 127 passed, 0 failed |
+| `cargo clippy` on these four crates, `--all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --check` | exit 0 |
+| `go vet ./...` and `go test ./...` in `pen/` | exit 0, no failure |
+| `pnpm check:ratchets` | exit 0 |
+| `node scripts/check-discipline.ts <merge base> HEAD` | 0 findings |
+| `cargo metadata` into `scripts/check-layers.py` | 0 layer violations |
+
+- Go must be the version `go.mod` names and first on `PATH` for the Rust tests that build Go programs, because they set
+  `GOTOOLCHAIN=local`.
+- **Red first.** H1 at the baseline: 132 card frames came before the opened thread. Apple at the baseline: the signer
+  refused the admit. With the new slot rules switched off: the silent session stayed, a full path answered 4429, and a
+  session outlived its program (Go and Rust). With the fix for the P1, the `heard` call or the byte share undone, its
+  test fails.
+- **Under load.** The socket tests of `goat2-host-ws`, the phone tests of `p2h_admission` and the new Go session tests
+  passed 50 of 50 runs each, with a busy loop on each of the 4 cores.
+- `git merge-tree` with `origin/goat2` at `1d2d7d3f35` has no conflict.
+
+NOT RUN: a real phone, Simulator or emulator over a relay, so the effect on the "slow connection" label is not measured.
+NOT RUN: tests on the merge result with `1d2d7d3f35`, or with #7365.
+NOT RUN: macOS and Windows, CI, `go test -race` on the last commit (the session tests passed it before the review fixes).
+NOT RUN: a visual check of the dashboard's text for an account without an email (`node --check` only).
 
 ## Open Gaps
 
-- `goat2-pen login` and `approve` still print an empty name where an account has no email.
 - When every path of a phone is full, a dead session of its own that was idle counts as silent only 45 s after its last
   record. Until then the phone is refused 4429, and the host cannot help because no newer socket connects.
 - Results of `start_thread` and `resolve_request` still wait behind the cards queued before them.
 - With a full window the node cannot see that the program closed, so only a new session of the same phone, or the relay's
   90 s limit, ends such a session.
 - Streams of one machine share its Pen uplink. A card sync between two machines can still slow a thread stream there.
+- A program that closes only its writing side and reads the last of an upload for more than 30 s loses the rest, if the
+  phone sends nothing in that time. The review found no current program that does this.
+- The 30 s for a blocked write in `phone_sockets.rs` do not subtract the time the host stood still. Next step: use
+  `awake_for` there too.
+- `stalled_ms_since` adds up stalls that overlap, so on an overloaded host a dead older socket can stay longer, as with
+  the heartbeat. Next step: cap the extension.
