@@ -5,8 +5,16 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
 const chunk = vi.hoisted(() => ({ offline: true }));
-vi.mock("../components/chat/ComposerPendingApprovalPanel.tsx", () => ({ ComposerPendingApprovalPanel: () => <p>Run npm test</p> }));
-vi.mock("../components/chat/ComposerPendingApprovalActions.tsx", () => ({ ComposerPendingApprovalActions: () => <button type="button">Approve</button> }));
+// The whole chunk: loading the real one can take longer than a wait on a busy machine.
+vi.mock("./dockPanels.ts", () => {
+  const Other = () => null;
+  return {
+    ComposerPendingApprovalPanel: () => <p>Run npm test</p>,
+    ComposerPendingApprovalActions: () => <button type="button">Approve</button>,
+    ComposerPendingUserInputPanel: Other, HandoffCard: Other,
+    ComputerUseApprovalDock: Other, ComputerUsePermissionDock: Other, ComputerUseResumeDock: Other,
+  };
+});
 vi.mock("../deferredSurface.ts", async (original) => {
   const actual = await original<typeof import("../deferredSurface.ts")>();
   type Args = Parameters<typeof actual.deferredSurface>;
