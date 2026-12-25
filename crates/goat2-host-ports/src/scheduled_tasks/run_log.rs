@@ -2,6 +2,7 @@
 //! and whether it was notified, and the outcome a card shows. Moved out of goat2-host-core's
 //! scheduled_tasks/runner.rs (host-core extraction Wave F).
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -100,10 +101,12 @@ pub fn run_reply_and_notified(
                             )
                         )
                     {
-                        let shown = strip_leaf_directives(text, false);
-                        if text.trim().is_empty() || !shown.trim().is_empty() {
-                            reply = Some(shown.into_owned());
-                        }
+                        reply = match strip_leaf_directives(text, false) {
+                            Cow::Owned(rest) if rest.trim().is_empty() => None,
+                            // The line break before a directive goes with it.
+                            Cow::Owned(rest) => Some(rest.trim_end().to_owned()),
+                            Cow::Borrowed(whole) => Some(whole.to_owned()),
+                        };
                     }
                 }
                 LogEvent::UserNotified(n)
