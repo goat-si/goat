@@ -103,6 +103,165 @@ async fn a_value_logged_and_cleared_before_the_first_read_stays_masked() {
     }
 }
 
+/// Reads the console of a page that logs "before", adds the frame `f`, and logs "after" when the frame is done.
+async fn read_around_frame(frame: &str, set_up: &str) -> Option<Value> {
+    let port = port_or_skip()?;
+    let body = format!(
+        r#"<body><p id=p></p><script>console.log("before"); const f = document.createElement("iframe"); {frame};
+        setTimeout(() => {{ document.body.append(f); {set_up} }}, 100); // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+        const end = () => {{ if (globalThis.busy) return void setTimeout(end, 50); console.log("after"); p.textContent = "page done"; }};
+        setTimeout(end, 900)</script>"# // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+    );
+    let emptied = format!("{CLEARS}<script>document.documentElement.remove()</script>");
+    let server = Server::start(std::sync::Arc::new(move |path: &str| {
+        let body = match path {
+            "/frame" => CLEARS,
+            "/emptied" => &emptied,
+            "/plain" => "<p>plain</p>",
+            _ => &body,
+        };
+        ("text/html".to_owned(), Vec::new(), body.to_owned())
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    assert!(read_until(&port, &tab, "page done").await);
+    let read = logs(&port, &tab).await;
+    port.shutdown().await;
+    Some(read)
+}
+
+/// A frame's document that logs its password into the page's console and clears it at once.
+const CLEARS: &str = r#"<input id=v type=password value="hunter2secret"><script>top.console.log("got:" + v.value); v.value = ""; if (top.gone) top.document.querySelector('iframe').remove()</script>"#;
+
+/// Chrome keeps the window of a new frame, and the scripts in it, for the frame's first real document. The
+/// history has to move on to that document by itself.
+#[tokio::test]
+async fn the_first_document_of_a_frame_is_watched_from_its_start() {
+    let srcdoc = |html: &str| {
+        let html = serde_json::to_string(html).unwrap();
+        format!("f.srcdoc = {}", html.replace("</script>", r"<\/script>"))
+    };
+    let nested = format!(
+        r#"<iframe srcdoc="{}"></iframe>"#,
+        CLEARS.replace('"', "&quot;")
+    );
+    for frame in [
+        srcdoc(CLEARS),
+        "f.src = '/frame'".to_owned(),
+        srcdoc(&nested),
+    ] {
+        for gone in ["", "globalThis.gone = true; "] {
+            let Some(read) = read_around_frame(&format!("{gone}{frame}"), "").await else {
+                return;
+            };
+            assert!(
+                !read.to_string().contains("hunter2secret"),
+                "{frame}: {read}"
+            );
+            let shown = texts(&read);
+            // Masked. A machine that is too loaded to keep up withholds lines instead, and counts them.
+            let withheld = read["dropped"].as_u64().unwrap();
+            assert_eq!(shown.len() as u64 + withheld, 3, "{frame}: {read}");
+        }
+    }
+}
+
+/// Pages with frames log while those load. A new document that is noticed before it has anything in it costs
+/// no line, not even one from the moment of the switch.
+#[tokio::test]
+async fn what_the_page_logs_while_a_frame_changes_its_document_is_shown() {
+    let during = r#"f.contentWindow.addEventListener("pagehide", () => console.log("during"));"#;
+    let mut last = Value::Null;
+    // On a very loaded machine the document may have begun before it is noticed, and the line is withheld.
+    for _ in 0..5 {
+        let Some(read) = read_around_frame("f.src = '/plain'", during).await else {
+            return;
+        };
+        let shown = texts(&read);
+        assert_eq!(
+            shown.len() as u64 + read["dropped"].as_u64().unwrap(),
+            3,
+            "{read}"
+        );
+        if shown == ["before", "during", "after"] {
+            return;
+        }
+        last = read;
+    }
+    panic!("withheld every time: {last}");
+}
+
+/// Editable elements and shadow roots are only seen by the full read, so the last one is when the frame goes.
+#[tokio::test]
+async fn a_value_still_in_a_frame_when_it_is_removed_stays_masked() {
+    let editable = r#"<div id=v contenteditable aria-label="API key">hunter2secret</div>"#;
+    let shadow = r#"<div id=h><template shadowrootmode=open><input type=password value="hunter2secret"></template></div>"#;
+    let nested = format!(
+        r#"<iframe id=n srcdoc="{}"></iframe>"#,
+        editable.replace('"', "&quot;")
+    );
+    for (html, value) in [
+        (editable, "d.getElementById('v').textContent"),
+        (shadow, "d.getElementById('h').shadowRoot.firstChild.value"),
+        (
+            nested.as_str(),
+            "d.getElementById('n').contentDocument.getElementById('v').textContent",
+        ),
+    ] {
+        let frame = format!(
+            "f.srcdoc = {}; f.onload = () => {{ const d = f.contentDocument; console.log('got:' + {value}); f.remove(); }}",
+            serde_json::to_string(html).unwrap()
+        );
+        let Some(read) = read_around_frame(&frame, "").await else {
+            return;
+        };
+        assert!(!read.to_string().contains("hunter2secret"), "{read}");
+        let shown = texts(&read);
+        assert_eq!(shown.len(), 3, "{html}: {read}");
+        assert!(shown[1].starts_with("got:") && shown[1].len() > 4, "{read}");
+    }
+}
+
+/// What a frame's history missed is still missing when the frame, and its history, are gone.
+#[tokio::test]
+async fn what_a_removed_frame_could_not_keep_up_with_is_withheld() {
+    let frame = r#"globalThis.busy = true; f.srcdoc = "<input id=v type=password><div id=d></div>"; f.onload = () => {
+        const d = f.contentDocument, v = d.getElementById("v"); let n = 0;
+        d.getElementById("d").innerHTML = "<div contenteditable>text</div>".repeat(20000);
+        const t = setInterval(() => { v.value = "hunter2secret" + n; console.log("got:" + v.value); v.dispatchEvent(new Event("input", {bubbles: true}));
+          v.value = ""; if (++n === 20) { clearInterval(t); f.remove(); globalThis.busy = false; } }, 5); }"#;
+    let Some(read) = read_around_frame(frame, "").await else {
+        return;
+    };
+    assert!(!read.to_string().contains("hunter2secret"), "{read}");
+    let dropped = read["dropped"].as_u64().unwrap();
+    assert!(dropped > 0, "{read}");
+    assert_eq!(texts(&read).len() as u64 + dropped, 22, "{read}");
+    assert_eq!(texts(&read).last().unwrap(), "after", "{read}");
+}
+
+/// When the history is late to notice the new document, the value is gone, so the line is withheld and counted.
+#[tokio::test]
+async fn what_a_frame_logged_before_its_document_was_noticed_is_withheld() {
+    let no_timers = r#"const w = f.contentWindow; w.addEventListener("pagehide", () => { for (let n = 1; n < 1000; n++) w.clearTimeout(n); });"#;
+    // The second document has no element left when it is noticed.
+    for path in ["/frame", "/emptied"] {
+        let Some(read) = read_around_frame(&format!("f.src = '{path}'"), no_timers).await else {
+            return;
+        };
+        let shown = texts(&read);
+        assert!(
+            !shown.iter().any(|t| t.starts_with("got:")),
+            "{path}: {read}"
+        );
+        assert_eq!(
+            shown.len() as u64 + read["dropped"].as_u64().unwrap(),
+            3,
+            "{path}: {read}"
+        );
+    }
+}
+
 /// The history of a heavy page that changes its field all the time may not take all the page's time. It then
 /// misses values, and the lines from before it caught up are withheld.
 #[tokio::test]

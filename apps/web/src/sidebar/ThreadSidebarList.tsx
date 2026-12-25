@@ -10,6 +10,7 @@ import { useSidebarRowActions } from "./useSidebarRowActions.ts";
 export { VISIBLE_CARDS_INTERVAL_MS } from "./useSidebarListProps.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { cardRunGoing } from "../host/cardSelectors.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -595,7 +596,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           rowSlots={rowVariant === "card" ? rowSlots : undefined}
           navigationParent={parentKey ?? (section === "settled" || section === "snoozed" ? `shelf:${section}` : undefined)}
           variantAction={variantAction}
-          settlementSupported
+          settlementSupported={variantAction !== "settle" || !cardRunGoing(card)}
           snoozeSupported
           pinningSupported
           isPinned={thread.pinnedAt != null}

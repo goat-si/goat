@@ -7,7 +7,9 @@ use std::sync::atomic::Ordering;
 use goat2_client_core::domains::terminal::{
     TERMINAL_WS_BINARY_CAP, decode_terminal_output, is_terminal_binary_frame,
 };
-use goat2_contracts::{CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP, CLIENT_WS_ZSTD_DICT_PREFIX};
+use goat2_contracts::{
+    CLIENT_PING_CAP, CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP, CLIENT_WS_ZSTD_DICT_PREFIX,
+};
 use goat2_mobile_transport::capability::{
     CODEC_SCHEMA_BINARY_V1, FLOW_CREDIT_WINDOW_V1, MAX_OFFER_TOKENS,
 };
@@ -36,9 +38,11 @@ pub(super) struct TerminalBinaryNegotiation {
     offered_zstd: bool,
     offered_zstd_dict: bool,
     offered_schema_binary: bool,
+    offered_client_ping: bool,
     /// Latched once any matched `transport_negotiated` reply settles this socket's negotiation.
     settled: bool,
     granted: bool,
+    client_ping_granted: bool,
     /// An offer with `client_ws.zstd/1` left this socket, whichever path sent it. Stays set after the reply.
     has_offered_zstd: bool,
 }
@@ -53,6 +57,10 @@ impl TerminalBinaryNegotiation {
 
     pub(super) fn is_granted(&self) -> bool {
         self.granted
+    }
+
+    pub(super) fn is_client_ping_granted(&self) -> bool {
+        self.client_ping_granted
     }
 
     pub(super) fn record_zstd_offer(&mut self) {
@@ -80,6 +88,7 @@ impl TerminalBinaryNegotiation {
             self.offered_zstd = false;
             self.offered_zstd_dict = false;
             self.offered_schema_binary = false;
+            self.offered_client_ping = false;
         }
         if self.external_offer_req_id.as_deref() == Some(req_id) {
             self.external_offer_req_id = None;
@@ -96,13 +105,14 @@ pub(super) fn record_transport_capabilities_offer(
     include_zstd: bool,
     include_schema_binary: bool,
     include_terminal_binary: bool,
+    include_client_ping: bool,
 ) -> Result<String, PenTransportError> {
     if req_id.is_empty() || req_id.len() > MAX_REQ_ID_BYTES {
         return Err(PenTransportError::InvalidArgument {
             reason: format!("offer reqId must be 1..={MAX_REQ_ID_BYTES} bytes"),
         });
     }
-    if !include_zstd && !include_schema_binary && !include_terminal_binary {
+    if !include_zstd && !include_schema_binary && !include_terminal_binary && !include_client_ping {
         return Err(PenTransportError::InvalidArgument {
             reason: "at least one transport capability must be offered".into(),
         });
@@ -134,8 +144,15 @@ pub(super) fn record_transport_capabilities_offer(
         None
     };
 
+    let mut switches = Vec::new();
+    if include_terminal_binary {
+        switches.push(TERMINAL_WS_BINARY_CAP);
+    }
+    if include_client_ping {
+        switches.push(CLIENT_PING_CAP);
+    }
     let frame = match base_frame {
-        Some(raw) if include_terminal_binary => {
+        Some(raw) if !switches.is_empty() => {
             let mut val: Value = serde_json::from_str(&raw).map_err(|e| {
                 neg.withdraw_offer(&req_id);
                 PenTransportError::Internal {
@@ -143,7 +160,7 @@ pub(super) fn record_transport_capabilities_offer(
                 }
             })?;
             if let Some(arr) = val.get_mut("offer").and_then(Value::as_array_mut) {
-                arr.push(Value::String(TERMINAL_WS_BINARY_CAP.to_owned()));
+                arr.extend(switches.iter().map(|cap| json!(cap)));
             }
             val.to_string()
         }
@@ -151,14 +168,15 @@ pub(super) fn record_transport_capabilities_offer(
         None => json!({
             "type": "transport_negotiate",
             "reqId": req_id,
-            "offer": [TERMINAL_WS_BINARY_CAP],
+            "offer": switches,
         })
         .to_string(),
     };
 
-    if include_terminal_binary {
+    if include_terminal_binary || include_client_ping {
         term.offered_req_id = Some(req_id);
-        term.offered_terminal_binary = true;
+        term.offered_terminal_binary = include_terminal_binary;
+        term.offered_client_ping = include_client_ping;
         term.offered_zstd = include_zstd;
         term.offered_zstd_dict = include_zstd;
         term.offered_schema_binary = include_schema_binary;
@@ -232,11 +250,13 @@ pub(super) fn observe_socket_text_grant(
     let offered_zstd = term.offered_zstd;
     let offered_zstd_dict = term.offered_zstd_dict;
     let offered_sb = term.offered_schema_binary;
+    let offered_ping = term.offered_client_ping;
     term.offered_req_id = None;
     term.offered_terminal_binary = false;
     term.offered_zstd = false;
     term.offered_zstd_dict = false;
     term.offered_schema_binary = false;
+    term.offered_client_ping = false;
     term.settled = true;
 
     if reply.error.is_some() {
@@ -262,6 +282,9 @@ pub(super) fn observe_socket_text_grant(
     if offered_sb {
         offered_set.insert(CODEC_SCHEMA_BINARY_V1);
         offered_set.insert(FLOW_CREDIT_WINDOW_V1);
+    }
+    if offered_ping {
+        offered_set.insert(CLIENT_PING_CAP);
     }
     let mut seen_tokens = HashSet::<&str>::with_capacity(reply.granted.len());
     for token in &reply.granted {
@@ -307,14 +330,14 @@ pub(super) fn observe_socket_text_grant(
         return;
     }
 
-    // Strip `terminal_ws.binary/1` when forwarding to `SocketNegotiationState` (which does not
-    // know about `terminal_ws.binary/1`), while keeping the original text intact for listeners.
+    // Strip `terminal_ws.binary/1` and `client-ping/1` when forwarding to `SocketNegotiationState` (which does not
+    // know them), while keeping the original text intact for listeners.
     if offered_zstd || offered_sb {
         let filtered_granted: Vec<&str> = reply
             .granted
             .iter()
             .map(String::as_str)
-            .filter(|t| *t != TERMINAL_WS_BINARY_CAP)
+            .filter(|t| ![TERMINAL_WS_BINARY_CAP, CLIENT_PING_CAP].contains(t))
             .collect();
         let filtered_reply = json!({
             "type": "transport_negotiated",
@@ -329,6 +352,7 @@ pub(super) fn observe_socket_text_grant(
     if granted_terminal && !neg.schema_binary_granted() {
         term.granted = true;
     }
+    term.client_ping_granted = seen_tokens.contains(CLIENT_PING_CAP);
 }
 
 /// Demultiplexes an inbound WebSocket binary frame across speech PCM16, `/ws/device-stream`
@@ -408,6 +432,7 @@ impl PenTransportManager {
         include_zstd: bool,
         include_schema_binary: bool,
         include_terminal_binary: bool,
+        include_client_ping: bool,
     ) -> Result<(), PenTransportError> {
         guard_ffi(Some(&self.inner.panics_caught), || {
             if include_zstd
@@ -442,6 +467,7 @@ impl PenTransportManager {
                     include_zstd,
                     include_schema_binary,
                     include_terminal_binary,
+                    include_client_ping,
                 )?
             };
             if let Err(e) = slot.outbound.try_push(OutboundWsFrame::Text(frame)) {

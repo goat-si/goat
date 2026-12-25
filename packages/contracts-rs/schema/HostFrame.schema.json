@@ -8472,6 +8472,206 @@
       ],
       "type": "object"
     },
+    "CodexCatalog": {
+      "additionalProperties": false,
+      "description": "One page of `list_codex_threads` (`command_result.value.codexCatalog`), newest first.",
+      "properties": {
+        "alreadyImported": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "homeFound": {
+          "description": "False when this computer has no Codex home.",
+          "type": "boolean"
+        },
+        "leftOut": {
+          "$ref": "#/$defs/CodexCatalogLeftOut"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodexCatalogCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null on the last page."
+        },
+        "projects": {
+          "description": "The projects the rows of this page name.",
+          "items": {
+            "$ref": "#/$defs/CodexCatalogProject"
+          },
+          "type": "array"
+        },
+        "recentlyDeleted": {
+          "description": "Imported before and deleted in GOAT 2 a short time ago: restore these instead.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threads": {
+          "items": {
+            "$ref": "#/$defs/CodexCatalogThread"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "homeFound",
+        "threads",
+        "projects",
+        "alreadyImported",
+        "recentlyDeleted",
+        "leftOut"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogCursor": {
+      "additionalProperties": false,
+      "description": "Where the next catalog page starts: the last row of the page before it.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "updatedAt",
+        "id"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogLeftOut": {
+      "additionalProperties": false,
+      "description": "Session files the catalog leaves out, by reason.",
+      "properties": {
+        "automated": {
+          "description": "`codex exec` runs.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inGoat": {
+          "description": "Sessions a GOAT 2 thread already runs on.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "otherApps": {
+          "description": "Sessions another app drove through Codex.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subagents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadable": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "subagents",
+        "automated",
+        "otherApps",
+        "inGoat",
+        "unreadable"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogProject": {
+      "additionalProperties": false,
+      "description": "A Codex project, or the folder its conversations ran in.",
+      "properties": {
+        "exists": {
+          "description": "The folder is still there. Without it the conversations come without a project.",
+          "type": "boolean"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "key": {
+          "description": "Stable within one Codex home; rows name it in `projectKey`.",
+          "type": "string"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The GOAT 2 project of the same folder, when there is one already."
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "folder",
+        "exists"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogThread": {
+      "additionalProperties": false,
+      "description": "A Codex conversation that is not in GOAT 2 yet.",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "projectKey": {
+          "description": "Absent (null) for a conversation without a project.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sizeBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "archived",
+        "updatedAt",
+        "sizeBytes"
+      ],
+      "type": "object"
+    },
     "CodexHookErrorInfo": {
       "description": "One error reported by Codex while loading hooks for a working directory.",
       "properties": {
@@ -8757,6 +8957,110 @@
           "type": "string"
         }
       ]
+    },
+    "CodexImportProblem": {
+      "additionalProperties": false,
+      "description": "One conversation the import did not bring over. No path and no message text.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/CodexImportProblemReason"
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "CodexImportProblemReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "in_use",
+            "not_found",
+            "too_large",
+            "unreadable",
+            "recently_deleted",
+            "folder_not_responding",
+            "not_written"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CodexImportReport": {
+      "additionalProperties": false,
+      "description": "Answer of `import_codex_threads` (`command_result.value.codexImport`).",
+      "properties": {
+        "alreadyPresent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "imported": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "itemsImported": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "itemsSkipped": {
+          "description": "Lines and items that could not be read or have no GOAT 2 item.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notReached": {
+          "description": "Ids the batch stopped before; send them again. The first id is always handled.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "At most one for each requested id.",
+          "items": {
+            "$ref": "#/$defs/CodexImportProblem"
+          },
+          "type": "array"
+        },
+        "projectsCreated": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runsImported": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "imported",
+        "alreadyPresent",
+        "projectsCreated",
+        "runsImported",
+        "itemsImported",
+        "itemsSkipped",
+        "problems",
+        "notReached"
+      ],
+      "type": "object"
     },
     "CommandAction": {
       "description": "v1 `OrchestrationV2CommandAction`: what a read-only shell command does.",
@@ -9105,9 +9409,17 @@
           "$ref": "#/$defs/CodeJoinStarted",
           "description": "Result of `code_join_start`."
         },
+        "codexCatalog": {
+          "$ref": "#/$defs/CodexCatalog",
+          "description": "Result of `list_codex_threads`. Absent-only."
+        },
         "codexHooks": {
           "$ref": "#/$defs/CodexHooksResult",
           "description": "Result of `codex_hooks` (`list` or `update`)."
+        },
+        "codexImport": {
+          "$ref": "#/$defs/CodexImportReport",
+          "description": "Result of `import_codex_threads`. Absent-only."
         },
         "computerUseApps": {
           "$ref": "#/$defs/ComputerUseApps",
@@ -16567,14 +16879,14 @@
         },
         "heldEscalationSecs": {
           "default": 30,
-          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding).",
+          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding). Used only with `when_away`.",
           "format": "uint32",
           "maximum": 300,
           "minimum": 0,
           "type": "integer"
         },
         "hidePreviews": {
-          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners, replacing them with a generic calm placeholder while keeping\nthread routing and notification delivery intact (default `false`).",
+          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners while keeping thread routing and notification delivery intact\n(default `false`). Phones get no text at all and word the alert themselves.",
           "type": "boolean"
         },
         "muteExemptNeedsYou": {
@@ -16582,10 +16894,23 @@
           "description": "When `true` (default), `needs_you` asks bypass quiet hours.",
           "type": "boolean"
         },
+        "phoneDelivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhoneDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When alerts go to the phone; absent means `always`. A host that knows this member always sends it."
+        },
         "phoneOnlyWhenAway": {
-          "default": true,
-          "description": "Only send non-urgent mobile pushes when the person is away from desktop (default `true`).",
-          "type": "boolean"
+          "description": "The mirror of [Self::phone_delivery] for apps that predate it: true means `when_away`. A host always sends\nit; an app that writes [Self::phone_delivery] writes both.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "quietHours": {
           "anyOf": [
@@ -17156,7 +17481,8 @@
             "awayAfterSecs": 60,
             "heldEscalationSecs": 30,
             "muteExemptNeedsYou": true,
-            "phoneOnlyWhenAway": true,
+            "phoneDelivery": "always",
+            "phoneOnlyWhenAway": false,
             "turnCompleteMode": "unfocused"
           },
           "description": "Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing)."
@@ -23912,6 +24238,30 @@
       ],
       "type": "object"
     },
+    "PhoneAlertDetail": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval",
+            "question",
+            "decision",
+            "signin",
+            "secret",
+            "handoff",
+            "resend",
+            "usage_limit",
+            "auth",
+            "network",
+            "crashed",
+            "stalled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "PhoneAlertKind": {
       "description": "What a phone alert is about (the push doorbell kinds that alert; a silent dismiss is never one).",
       "enum": [
@@ -23938,6 +24288,21 @@
         "max"
       ],
       "type": "object"
+    },
+    "PhoneDelivery": {
+      "description": "When this computer's alerts go to the person's phone ([HostNotificationSettings::phone_delivery]).",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Right away, also while the computer is on or in use.",
+          "type": "string"
+        },
+        {
+          "const": "when_away",
+          "description": "Alerts wait while the person uses this computer and go out once they step away.",
+          "type": "string"
+        }
+      ]
     },
     "PhoneInvite": {
       "additionalProperties": false,
@@ -40449,6 +40814,15 @@
             "null"
           ]
         },
+        "projectId": {
+          "description": "The project the thread moved to, null for no project (#7315). A changed working folder is\nin workspace, on the same line.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "providerInstanceId": {
           "anyOf": [
             {
@@ -42535,6 +42909,10 @@
         },
         {
           "properties": {
+            "exact": {
+              "description": "`prompt` and `reason` are the whole action the person is asked about: nothing else would run or be\nallowed. Only then may a surface that shows just this text approve it. Omitted when false.",
+              "type": "boolean"
+            },
             "options": {
               "items": {
                 "$ref": "#/$defs/ApprovalOption"
@@ -46464,6 +46842,10 @@
           "description": "This host takes `send_input.quotedMessage` and `rewind_branch.editedInputId`\n([crate::QUOTED_REPLY_CAPABILITY]). Omitted when false.",
           "type": "boolean"
         },
+        "readAttended": {
+          "description": "This host takes `attended` on mark_read and mark_read_many. A client leaves the member out for a host\nwithout this field. Omitted when false.",
+          "type": "boolean"
+        },
         "remoteArtifactLibrary": {
           "description": "This host forwards those frames to the machine they name. Omitted when false.",
           "type": "boolean"
@@ -46980,12 +47362,25 @@
       "type": "object"
     },
     {
-      "description": "An alert the host let through for the phone (capability `phone_alerts/1`): the same decision as\nits push doorbell (output gate, bot alerts, finished-turn mode, quiet hours, desktop hold and\npresence), sent the moment it is admitted, so a `notification_dismissed` for it always comes\nafter. Host-wide and unsolicited, sent only to paired phone connections that sent\n`set_client_presence` and may read orchestration; older clients drop the unknown frame type.\n`viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a\nphone registered there can leave it to the push.\n`preview` is the first line of the reply, answer or ask as plain text (at most 160 characters),\nabsent when there is none or the host predates it. It travels only on this end-to-end encrypted\nsocket: the push relay's doorbells never carry message text.",
+      "description": "An alert the host let through for the phone (capability `phone_alerts/1`): the same decision as\nits push doorbell (output gate, bot alerts, finished-turn mode, quiet hours, desktop hold and\npresence), sent the moment it is admitted, so a `notification_dismissed` for it always comes\nafter. Host-wide and unsolicited, sent only to paired phone connections that sent\n`set_client_presence` and may read orchestration; older clients drop the unknown frame type.\n`viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a\nphone registered there can leave it to the push.\n`title` (a thread or bot name) and `subtitle` (a side chat or routine name) are at most 120 bytes.\n`preview` is the summary of the reply or answer, the reason a run ended or the exact text of a request,\nat most 240 bytes. An alert without `title` and `preview` hides its text (`hidePreviews`). `detail` is\nthe kind of request or cause, for the phone to word. `bodyCut` says that `preview` is not the whole\nrequest, so nothing on the phone may approve it. All of it travels only on this end-to-end encrypted\nsocket and in sealed pushes: the push relay never reads message text.",
       "properties": {
+        "bodyCut": {
+          "type": "boolean"
+        },
         "botId": {
           "type": [
             "string",
             "null"
+          ]
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhoneAlertDetail"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "eventId": {
@@ -47010,8 +47405,20 @@
             }
           ]
         },
+        "subtitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "threadId": {
           "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "type": {
           "const": "phone_alert",

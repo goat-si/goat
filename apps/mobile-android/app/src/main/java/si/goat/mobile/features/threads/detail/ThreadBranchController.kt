@@ -112,7 +112,10 @@ internal data class ThreadBranchEdit(
     val quote: QuotedMessage? = null,
     /** The computer's own id of the message. */
     val inputId: String? = null,
+    /** The message as it was sent. */
+    val original: String = draft.text,
 ) {
+    val hasEdits: Boolean get() = draft.text != original
     val restore: ThreadBranchRestore?
         get() = (plan as? ThreadBranchFilePlan.Ready)?.takeIf { restoresFiles }?.let { ready -> checkpointTurn?.let { ThreadBranchRestore(it, ready.hash) } }
 }

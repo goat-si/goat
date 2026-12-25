@@ -482,6 +482,8 @@ fn ui_thread_commands_are_accepted_for_this_host_s_own_thread_only() {
         json!({"type":"set_thread_parent", "reqId":"r", "clientRequestId":"c", "threadId":"t", "parentThreadId":"p"}),
         json!({"type":"set_thread_parent", "reqId":"r", "clientRequestId":"c", "threadId":"t", "parentThreadId":null}),
         json!({"type":"set_thread_parent", "reqId":"r", "clientRequestId":"c", "threadId":"t", "parentThreadId":null, "detach":true}),
+        json!({"type":"set_thread_project", "reqId":"r", "clientRequestId":"c", "threadId":"t", "projectId":"p"}),
+        json!({"type":"set_thread_project", "reqId":"r", "clientRequestId":"c", "threadId":"t", "projectId":null}),
         json!({"type":"get_turn_item", "reqId":"r", "clientRequestId":"c", "threadId":"t", "itemId":"it"}),
         json!({"type":"revert_checkpoint", "reqId":"r", "clientRequestId":"c", "threadId":"t", "turn": 1, "restoreFiles": true}),
         // ui_thread_control.more_commands/1.

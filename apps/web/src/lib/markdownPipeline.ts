@@ -15,18 +15,21 @@
 // 4. P0-03.1 (GOAT 1 #3302): `data-alert` on a blockquote survives sanitizing only with a known alert kind. v1 allowed any
 //    value (markdownPipeline.ts:245), so raw HTML `<blockquote data-alert="constructor">` reached ChatMarkdown, whose
 //    GITHUB_ALERT_PRESENTATIONS lookup returned Object.prototype.constructor and crashed the renderer.
+// 5. #7315: a Codex app link to a session (codex://threads/<uuid>) survives; any other codex: link is stripped.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import type { Pluggable, PluggableList } from "unified";
 import * as v1 from "@goat2/shared/markdownPipeline";
 import {
+  CODEX_THREAD_LINK_PREFIX,
   COMPOSER_THREAD_LINK_PREFIX,
   CONVERSATION_LINK_HREF_PREFIX,
   CONVERSATION_LINK_PROTOCOL,
   parseComposerThreadLinkHref,
   parseConversationLinkHref,
 } from "./threadLinks.ts";
+import { codexSessionOfHref } from "@goat2/client/thread-link-paste";
 import { parseThreadAppLinkHref } from "./threadAppLinks.ts";
 import { ARTIFACT_LINK_PROTOCOL } from "@goat2/shared/artifactLinks";
 
@@ -53,6 +56,7 @@ interface HastNodeLike {
 }
 
 const CONVERSATION_SCHEME_RE = /^[\u0000-\u0020]*conversation:/i;
+const CODEX_SCHEME_RE = /^[\u0000-\u0020]*codex:/i;
 const COMPOSER_THREAD_LINK_PROTOCOL = "thread";
 const COMPOSER_THREAD_SCHEME_RE = /^[\u0000-\u0020]*thread:/i;
 // #5665: a desktop channel's thread link (goat2-nightly://threads/<id>) in a message is GOAT's thread link: it is turned
@@ -96,6 +100,9 @@ function rehypeNormalizeConversationLinks() {
             ...node.properties,
             href: normalizeComposerThreadHref(href),
           };
+        } else if (typeof href === "string" && CODEX_SCHEME_RE.test(href)) {
+          const session = codexSessionOfHref(href.trim());
+          node.properties = { ...node.properties, href: session === null ? undefined : CODEX_THREAD_LINK_PREFIX + session };
         } else if (typeof href === "string" && CHANNEL_THREAD_SCHEME_RE.test(href)) {
           const link = parseThreadAppLinkHref(href.trim());
           node.properties = {
@@ -132,7 +139,7 @@ function withConversationLinkSanitizer(plugins: PluggableList): PluggableList {
         hrefProtocols.push(COMPOSER_THREAD_LINK_PROTOCOL);
       }
       // goat-artifact://v1/<id>: ChatMarkdown's URL transform keeps only a well-formed one.
-      hrefProtocols.push(ARTIFACT_LINK_PROTOCOL);
+      hrefProtocols.push(ARTIFACT_LINK_PROTOCOL, "codex");
       out.push(rehypeNormalizeConversationLinks);
       out.push([
         rehypeSanitize,

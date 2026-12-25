@@ -96,14 +96,14 @@ internal class LiveGoatCoreClientActions(
             ?.firstOrNull { it.ask?.askId == askId }?.ask?.questionId
             ?.takeIf { it.isNotBlank() }
             ?: runtime.frames.askQuestionId(askId)
-            ?: askId
         val answerValue = trimmed
         val params = JSONObject().apply {
             put("threadId", scoped.threadId)
             put("requestId", askId)
             put("outcome", "answered")
             put("text", answerValue)
-            put("answers", JSONObject().apply { put(questionId, answerValue) })
+            // Under a wrong id an answer counts as none given.
+            questionId?.let { put("answers", JSONObject().put(it, answerValue)) }
         }
         val result = resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params)
         if (result == CoreActionResult.Accepted) {

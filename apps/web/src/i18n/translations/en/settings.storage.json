@@ -66,6 +66,7 @@
   "settings.storage.manualCleanupTitle": "Manual cleanup",
   "settings.storage.manualCleanupUnavailable": "Manual cleanup is not available on this host yet.",
   "settings.storage.remotePreviewPending": "Worktrees waiting for a confirmation are confirmed on {environment}.",
+  "settings.storage.retention.notSaved": "Not on until you save",
   "settings.storage.unavailable": "Storage settings are not available on this host.",
   "settings.storage.worktreeCleanupFailed": "Worktree cleanup settings failed.",
   "settings.storage.worktreeLocationUnavailable": "Worktree location is not available on this host yet.",

@@ -6064,6 +6064,15 @@
             "null"
           ]
         },
+        "projectId": {
+          "description": "The project the thread moved to, null for no project (#7315). A changed working folder is\nin workspace, on the same line.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "providerInstanceId": {
           "anyOf": [
             {
@@ -6911,6 +6920,10 @@
         },
         {
           "properties": {
+            "exact": {
+              "description": "`prompt` and `reason` are the whole action the person is asked about: nothing else would run or be\nallowed. Only then may a surface that shows just this text approve it. Omitted when false.",
+              "type": "boolean"
+            },
             "options": {
               "items": {
                 "$ref": "#/$defs/ApprovalOption"

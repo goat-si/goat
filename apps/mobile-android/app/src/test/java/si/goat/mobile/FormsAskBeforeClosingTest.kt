@@ -1,0 +1,179 @@
+package si.goat.mobile
+
+import android.os.Looper
+import androidx.activity.ComponentDialog
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+import si.goat.mobile.features.bots.tab.BotsNewBotSheet
+import si.goat.mobile.features.devtools.diff.ReviewAddCommentModalSheet
+import si.goat.mobile.features.issues.IssueCreateScreen
+import si.goat.mobile.features.issues.IssueDetail
+import si.goat.mobile.features.issues.IssueEditSheet
+import si.goat.mobile.features.issues.IssueEditorState
+import si.goat.mobile.features.issues.IssueState
+import si.goat.mobile.features.issues.IssuesHostCalls
+import si.goat.mobile.features.issues.IssuesViewModel
+import si.goat.mobile.features.prs.review.PRInlineReviewContent
+import si.goat.mobile.features.prs.review.ReviewDecisionsUiState
+import si.goat.mobile.features.threads.ReportAiOutputSheet
+
+/** Text a person typed goes only when they say so: every way out of a form asks first. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "en-w411dp-h1800dp")
+class FormsAskBeforeClosingTest {
+    private var openUi: Beta26Ui? = null
+    private var closed = 0
+    private val question = "Discard changes?"
+    private lateinit var pageBack: OnBackPressedDispatcher
+
+    @Before
+    fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After
+    fun tearDown() {
+        openUi?.close()
+        Dispatchers.resetMain()
+    }
+
+    /** As in the app: over a page that hands its own Back down. */
+    private fun page(content: @Composable () -> Unit) = Beta26Ui {
+        val page = LocalLifecycleOwner.current
+        val owner = remember {
+            object : OnBackPressedDispatcherOwner {
+                override val lifecycle = page.lifecycle
+                override val onBackPressedDispatcher = OnBackPressedDispatcher { closed += 1 }.also { pageBack = it }
+            }
+        }
+        CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides owner) { content() }
+    }.also { openUi = it }
+
+    private fun Beta26Ui.back() {
+        val sheet = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
+        (sheet?.onBackPressedDispatcher ?: pageBack).onBackPressed()
+        shadowOf(Looper.getMainLooper()).idle()
+        repeat(4) { settle() }
+    }
+
+    /** Back asks, Keep editing keeps the form, and [close] asks as well until the person throws the text away. */
+    private fun Beta26Ui.assertAsks(close: String) {
+        back()
+        assertTrue("Back asks: ${texts()}", has(question))
+        assertEquals(0, closed)
+        click("Keep editing")
+        assertFalse(has(question))
+        click(close)
+        assertTrue("$close asks: ${texts()}", has(question))
+        assertEquals(0, closed)
+        click("Discard")
+        assertEquals(1, closed)
+    }
+
+    private fun Beta26Ui.assertClosesOnBack() {
+        back()
+        assertFalse("${texts()}", has(question))
+        assertEquals(1, closed)
+    }
+
+    private fun inlineComment(draft: String) = page {
+        PRInlineReviewContent(
+            ReviewDecisionsUiState(composerOpen = true, commentDraft = draft), onLongPressLine = { _, _ -> }, onTapLine = { _, _ -> }, onRevealFile = {},
+            onOpenComposer = {}, onDismissComposer = { closed += 1 }, onCommentChange = {}, onSubmit = {}, onDismissAlert = {},
+        )
+    }
+
+    @Test
+    fun anInlineReviewComment() = inlineComment("Use a lock here").assertAsks("Close")
+
+    @Test
+    fun anEmptyInlineReviewCommentClosesAtOnce() = inlineComment(" ").assertClosesOnBack()
+
+    private fun diffComment(draft: String) = page {
+        ReviewAddCommentModalSheet(target = null, commentText = draft, onCommentTextChange = {}, onDismiss = { closed += 1 }, onSubmit = {})
+    }
+
+    @Test
+    fun aCommentOnADiff() = diffComment("Use a lock here").assertAsks("Close")
+
+    @Test
+    fun anEmptyCommentOnADiffClosesAtOnce() = diffComment("").assertClosesOnBack()
+
+    private fun newBot() = page {
+        BotsNewBotSheet(initialName = "Ada", machineName = "Mac", busy = false, error = null, onClose = { closed += 1 }, onCreate = { _, _, _ -> })
+    }
+
+    @Test
+    fun aNewBotWithANameOfItsOwn() {
+        val ui = newBot()
+        ui.type("Name", "Lantern keeper")
+        ui.assertAsks("Cancel")
+    }
+
+    @Test
+    fun aNewBotThatWasNotTouchedClosesAtOnce() = newBot().assertClosesOnBack()
+
+    @Test
+    fun theWordsOfAReport() {
+        val ui = page { ReportAiOutputSheet(null, onDismiss = { closed += 1 }) }
+        ui.type("Details (optional)", "It told me to drink paint")
+        ui.assertAsks("Cancel")
+    }
+
+    private val issue = IssueDetail("github.com", "goat-si/goat", 7, "https://github.com/goat-si/goat/issues/7", "Lantern", IssueState.OPEN, body = "It flickers")
+
+    private fun issues() = IssuesViewModel(
+        java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(IssuesHostCalls::class.java)) { _, _, _ -> null } as IssuesHostCalls,
+        "mac", "/work", scope = CoroutineScope(Job().apply { cancel() }),
+    )
+
+    @Test
+    fun anEditedIssue() {
+        val editor = IssueEditorState.of(issue, canEditMetadata = false)
+        assertFalse(editor.hasEdits)
+        assertTrue("an emptied title counts too", editor.copy(title = "").hasEdits)
+        val ui = page { IssueEditSheet(editor.copy(body = "It flickers at night"), isSaving = false, locale = Locale.US, viewModel = issues()) }
+        ui.back()
+        assertTrue("Back asks: ${ui.texts()}", ui.has(question))
+        ui.click("Keep editing")
+        ui.click("Close")
+        assertTrue("Close asks: ${ui.texts()}", ui.has(question))
+    }
+
+    @Test
+    fun aNewIssue() {
+        val viewModel = issues()
+        val ui = page { IssueCreateScreen(viewModel, "goat", onNavigateBack = { closed += 1 }, onCreated = { _, _ -> }) }
+        ui.type("Title", "The lantern flickers")
+        ui.assertAsks("Back")
+    }
+
+    @Test
+    fun aNewIssueWithoutTextClosesAtOnce() {
+        val viewModel = issues()
+        page { IssueCreateScreen(viewModel, "goat", onNavigateBack = { closed += 1 }, onCreated = { _, _ -> }) }.assertClosesOnBack()
+    }
+}

@@ -78,6 +78,8 @@ export interface MemoryStatusFeed {
   readonly state: "loading" | "ready" | "unavailable" | "disconnected";
   readonly status: MemoryStatusSnapshot | null;
   readonly message: string | null;
+  /** On an unavailable feed: asks the host again. */
+  readonly retry?: () => void;
 }
 
 export type MemoryWriteFileOutcome =
@@ -200,6 +202,7 @@ export class MemoryStatusFeedController<Handle = unknown> {
       state: "unavailable",
       status: null,
       message: trimmed && trimmed.length > 0 ? trimmed : DEFAULT_UNAVAILABLE_MESSAGE,
+      retry: this.retry,
     });
   }
 
@@ -212,13 +215,21 @@ export class MemoryStatusFeedController<Handle = unknown> {
         this.replyTimer = null;
         if (this.watchers.size === 0 || this.subId !== nextSubId) return;
         if (this.lastStatus === null) {
-          this.publish({ state: "unavailable", status: null, message: DEFAULT_UNAVAILABLE_MESSAGE });
+          this.publish({ state: "unavailable", status: null, message: DEFAULT_UNAVAILABLE_MESSAGE, retry: this.retry });
         }
       }, this.timeoutMs);
       this.replyTimer = { handle };
     }
     this.send({ type: "subscribe_memory", subId: nextSubId });
   }
+
+  /** Asks the host again after it refused the feed or never answered. */
+  private readonly retry = (): void => {
+    if (this.watchers.size === 0 || this.connectionState !== "open" || this.feed.state !== "unavailable") return;
+    if (this.subId !== null) this.send({ type: "unsubscribe", subId: this.subId });
+    this.publish({ state: "loading", status: null, message: null });
+    this.subscribe();
+  };
 
   watch(cb: (feed: MemoryStatusFeed) => void): () => void {
     const firstWatcher = this.watchers.size === 0;

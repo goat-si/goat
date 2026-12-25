@@ -347,6 +347,7 @@ impl McpThreadPrompts for HostThreadPrompts {
             RequestKind::Approval,
             texts,
             |id| TurnItemBody::ApprovalRequest {
+                exact: false,
                 request_id: id.clone(),
                 request_kind: ProviderRequestKind::Permission,
                 prompt: Some(prompt.title.clone()),

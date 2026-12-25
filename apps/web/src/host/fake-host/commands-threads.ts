@@ -948,6 +948,20 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         }
         return this.ok({ threadId: t.card.id });
       }
+      case "set_thread_project": {
+        const t = this.world.threads[frame.threadId];
+        if (!t || t.card.machine?.nodeId !== frame.machine?.nodeId) return this.fail("thread_not_found", "No such thread.");
+        const block = t.card.sideChatOf ? "A side chat moves with its main thread. Move the main thread." : t.card.archivedAt ? "Thread is archived. Restore it before moving it." : null;
+        if (block) return this.fail("not_allowed", block);
+        if (t.card.activeRunId) return this.fail("thread_running", "Stop the thread before moving it to another project.");
+        for (const thread of Object.values(this.world.threads)) {
+          if (thread !== t && thread.card.sideChatOf !== t.card.id) continue;
+          if (thread.card.projectId === frame.projectId) continue;
+          this.append(thread, { type: "thread.changed", projectId: frame.projectId });
+          this.touch(thread, { projectId: frame.projectId });
+        }
+        return this.ok({ threadId: t.card.id });
+      }
       case "pin_thread":
       case "unpin_thread":
       case "reorder_pinned_thread": {

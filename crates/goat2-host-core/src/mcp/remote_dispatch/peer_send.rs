@@ -69,6 +69,7 @@ pub(super) async fn handle_remote_organize(
         Op(OrganizeOp),
         DisplayParent(Option<(ThreadId, RuntimeMode)>),
         Detach,
+        SetProject(Option<goat2_contracts::ProjectId>),
         Direct(goat2_contracts::ThreadOrganizeInput),
     }
     let archiving = matches!(input, In::Archive { .. });
@@ -81,6 +82,7 @@ pub(super) async fn handle_remote_organize(
         },
         In::Unparent { .. } => Act::DisplayParent(None),
         In::Detach { .. } => Act::Detach,
+        In::SetProject { project_id, .. } => Act::SetProject(project_id),
         In::Settle { .. } => Act::Op(OrganizeOp::Settle {
             settled_at: None,
             expected_latest_run_id: None,
@@ -120,6 +122,10 @@ pub(super) async fn handle_remote_organize(
         };
     let result = match act {
         Act::Detach => settled(host.detach_thread(&card.id, Some(ceiling.clone())).await),
+        Act::SetProject(project) => settled(
+            Box::pin(host.set_thread_project(&card.id, project.as_ref(), Some(ceiling.clone())))
+                .await,
+        ),
         Act::DisplayParent(parent) => host.set_thread_parent(
             &card.id,
             parent.as_ref().map(|(id, _)| id),

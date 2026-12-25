@@ -541,6 +541,24 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::Goat1ImportReport")]
             pub goat1_import: Option<Box<crate::Goat1ImportReport>>,
+            /// Result of `list_codex_threads`. Absent-only.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::CodexCatalog")]
+            pub codex_catalog: Option<Box<crate::CodexCatalog>>,
+            /// Result of `import_codex_threads`. Absent-only.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::CodexImportReport")]
+            pub codex_import: Option<Box<crate::CodexImportReport>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",

@@ -193,7 +193,7 @@ it("shows a request to connect inside the guide, once, and keeps an answer on it
   await ui.click('[data-admission-action="allow"]');
   await ui.click("[data-replace-wizard-done]");
   expect(ui.find("[data-recovery-dialog]")).toBeNull();
-  const buttons = [...ui.container.querySelectorAll<HTMLButtonElement>("[data-admission-request-id] button")];
+  const buttons = [...ui.container.querySelectorAll<HTMLButtonElement>("[data-admission-request-id] [data-admission-action]")];
   expect(buttons.length).toBeGreaterThan(0);
   expect(buttons.every((b) => b.disabled), "answered, so not to be answered again").toBe(true);
   expect(answerJoin).toHaveBeenCalledOnce();

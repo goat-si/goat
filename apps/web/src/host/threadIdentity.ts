@@ -2,6 +2,7 @@
 export {
   LOCAL_HOST_ENVIRONMENT_ID,
   THREAD_LINK_AMBIGUOUS,
+  codexThreadLinkKey,
   findThreadCard,
   keyMachine,
   machineForNode,

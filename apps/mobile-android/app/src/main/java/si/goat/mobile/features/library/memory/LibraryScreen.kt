@@ -32,6 +32,7 @@ import si.goat.mobile.features.library.GoatLibraryClient
 import si.goat.mobile.features.library.GoatMemoryClient
 import si.goat.mobile.features.library.LibraryProject
 import si.goat.mobile.core.transport.fleetMachines
+import si.goat.mobile.designsystem.components.fittingLabelStyle
 import si.goat.mobile.designsystem.components.GoatLibraryCard
 import si.goat.mobile.designsystem.components.GoatLibraryRow
 import si.goat.mobile.designsystem.components.GoatFilterPill
@@ -136,9 +137,15 @@ fun LibraryScreen(
                 }) else null,
             )
         }
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            LibrarySegment.entries.forEachIndexed { index, segment ->
-                SegmentedButton(selected = current.segment == segment, onClick = { search.segment = segment }, shape = SegmentedButtonDefaults.itemShape(index, LibrarySegment.entries.size), icon = {}) { Text(libraryText(segment.title)) }
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            val titles = LibrarySegment.entries.map { libraryText(it.title) }
+            val titleStyle = fittingLabelStyle(titles, MaterialTheme.typography.labelLarge, maxWidth / titles.size - SegmentTitleInset * 2)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                LibrarySegment.entries.forEachIndexed { index, segment ->
+                    SegmentedButton(selected = current.segment == segment, onClick = { search.segment = segment }, shape = SegmentedButtonDefaults.itemShape(index, titles.size), icon = {}) {
+                        Text(titles[index], style = titleStyle, maxLines = 1)
+                    }
+                }
             }
         }
         val label = host?.name ?: remoteName ?: libraryText("No machine")
@@ -175,6 +182,9 @@ fun LibraryScreen(
         }
     }
 }
+
+/** Side padding inside a segment, and a little for its border. */
+private val SegmentTitleInset = 13.dp
 
 /** RN features/workspace/LibraryTabScreen.tsx:547-627. */
 @Composable

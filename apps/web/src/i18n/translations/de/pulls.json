@@ -63,6 +63,7 @@
   "pulls.noProjectsTitle": "Keine Projekte in diesem Arbeitsbereich",
   "pulls.noRepoDescription": "Kein Projekt dieses Arbeitsbereichs verweist auf einen eingerichteten Git-Forge-Remote.",
   "pulls.noRepoTitle": "Keine Forge-Repositorys gefunden",
+  "pulls.offlineDescription": "Die Liste erscheint wieder, sobald die Verbindung steht.",
   "pulls.openExternalAria": "PR #{number} auf {host} öffnen",
   "pulls.refreshAria": "Pull Requests aktualisieren",
   "pulls.resetFilters": "Filter zurücksetzen",

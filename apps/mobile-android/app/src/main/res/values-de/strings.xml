@@ -211,7 +211,7 @@
 
     <!-- Pull Requests -->
     <string name="pr_title">Pull Requests</string>
-    <string name="pr_status_open">Öffnen</string>
+    <string name="pr_status_open">Offen</string>
     <string name="pr_status_merged">Gemergt</string>
     <string name="pr_status_closed">Geschlossen</string>
     <string name="pr_status_draft">Entwurf</string>
@@ -333,7 +333,7 @@
     <string name="notifications_delivery_quiet_hours">Zustellung &amp; Ruhezeiten</string>
     <string name="notifications_empty">Keine Benachrichtigungen</string>
     <string name="notifications_lock_screen_hide_title">Inhalte auf dem Sperrbildschirm ausblenden</string>
-    <string name="notifications_lock_screen_hide_detail">Hinweise auf diesem Gerät zeigen nur GOAT und die Art der Neuigkeit. Ausschalten, um Thread-Namen und Nachrichtenvorschauen zu sehen.</string>
+    <string name="notifications_lock_screen_hide_detail">Wenn aktiviert, zeigen Hinweise auf diesem Gerät nur ihre Art. Wenn deaktiviert, zeigen sie Namen und Text der Unterhaltung.</string>
     <string name="notifications_agent_alerts_title">Hinweise von Agenten</string>
     <string name="notifications_agent_scope_all">Alle Agenten</string>
     <string name="notifications_agent_scope_all_detail">Deine Threads, deine Bots und Agenten, die andere mit dir teilen.</string>
@@ -342,9 +342,6 @@
     <string name="notifications_agent_scope_update_host">Aktualisiere diesen Computer, um zu wählen, welche Agenten dich benachrichtigen.</string>
     <string name="notifications_generic_bot_reply">Neue Bot-Antwort</string>
     <string name="notifications_generic_needs_attention">Braucht deine Aufmerksamkeit</string>
-    <string name="notifications_generic_turn_finished">Durchlauf fertig</string>
-    <string name="notifications_generic_turn_failed">Durchlauf fehlgeschlagen</string>
-    <string name="notifications_generic_sealed">Neue Benachrichtigung</string>
     <string name="settings_host_setting_not_saved">Der Computer hat die Einstellung nicht gespeichert.</string>
 
     <!-- Diagnostics -->

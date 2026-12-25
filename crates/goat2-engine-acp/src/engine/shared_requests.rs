@@ -690,6 +690,7 @@ impl Shared {
                         .as_ref()
                         .map(approval_identity::ToolIdentity::label),
                     options: Some(approval_options),
+                    exact: false,
                 },
             );
             state.pending.insert(

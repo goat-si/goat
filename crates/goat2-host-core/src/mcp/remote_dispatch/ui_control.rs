@@ -54,6 +54,12 @@ pub(crate) async fn ui_thread_control(
         ));
     }
     use goat2_host_peer::thread_commands::{ThreadCommandKind, clear_thread_command_machine};
+    // That machine would take it for the person's own read and clear their phone.
+    if let Some(done) =
+        goat2_host_peer::thread_commands::skipped_read(&frame, |cap| client.supports(cap))
+    {
+        return Ok(done);
+    }
     let outdated = |message: &str| goat2_contracts::CommandError {
         code: ErrorCode::FailedPrecondition,
         reason: "remote_outdated".into(),

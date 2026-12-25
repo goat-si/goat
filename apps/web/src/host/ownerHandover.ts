@@ -9,9 +9,12 @@
 // What is typed while nobody is confirmed belongs to the window's own unverified client. It goes to the confirmed
 // account when that is the one this window had before, or on a cold start when the answer is the first thing this
 // window hears about the account. After a sign-in, a sign-out or another account it may be someone else's: it is dropped.
+//
+// Someone who uses the app without signing in is an owner like any other (hostIdentity.ts localUseScope). What was typed
+// in this window while nobody was signed in is theirs, also when they choose local use only after the host answered.
 import type { StoragePort } from "@goat2/client";
 import type { HostClient } from "./client.ts";
-import { hostAccountAnswered, hostOwnerScopes } from "./hostIdentity.ts";
+import { hostAccountAnswered, hostOwnerScopes, localUseScope } from "./hostIdentity.ts";
 import type { OutboxEntry } from "./outbox.ts";
 import { ownerStores, priorOwnerStores } from "./secureSnapshot.ts";
 
@@ -28,7 +31,8 @@ export function registerTypedCarrier(carrier: TypedCarrier): void {
  * For a store that keeps typed text in memory per host client (a dialog, a form) and has no owner scope of its own.
  *
  * `presentOwner(client)` names the account a client's host confirmed: an opaque id, the same after a host restart and
- * another one after a sign-out. Null while nobody is confirmed, for a ?host= page and in the hosted browser.
+ * another one after a sign-out. Use without an account has an id of its own, always the same. Null while nobody is
+ * confirmed, for a ?host= page and in the hosted browser.
  *
  * `onSameOwner(listener)` calls `listener(from, to)` when `to` is this window's new client and what the person typed
  * under `from` is theirs there too: `from` had the same confirmed owner before a host restart, or nobody was confirmed
@@ -81,7 +85,7 @@ export function createOwnerHandover(outboxKey: (storageScope: string) => string)
       const unanswered = !owner && restarted;
       const prior = kept;
       if (!unanswered) kept = null;
-      const same = prior ? unanswered || prior.owner === owner : !hostAccountAnswered() && (owner !== undefined || unanswered);
+      const same = prior ? unanswered || prior.owner === owner : owner === localUseScope() || (!hostAccountAnswered() && (owner !== undefined || unanswered));
       if (same && prior && owner) {
         priorOwnerStores.set(next, prior);
         next.adoptOutboxEntries(prior.entries);

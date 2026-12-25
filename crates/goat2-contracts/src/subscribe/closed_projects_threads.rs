@@ -356,6 +356,19 @@ closed_frame!(closed_set_thread_parent, (String, String, ThreadId, Option<Thread
     r.detach,
     r.machine,
 ));
+closed_frame!(closed_set_thread_project, (String, String, ThreadId, Option<crate::ProjectId>, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: crate::ProjectText,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")] project_id: Option<crate::ProjectText>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (
+    r.req_id,
+    r.client_request_id,
+    ThreadId::from(r.thread_id.as_str()),
+    r.project_id.map(|id| crate::ProjectId::new(id.as_str())),
+    r.machine,
+));
 closed_frame!(closed_regenerate_thread_title, (String, String, ThreadId, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine));

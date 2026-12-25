@@ -119,10 +119,10 @@
     <string name="settings_suite_word_break">Retour à la ligne</string>
     <string name="settings_suite_quiet_hours">Heures calmes</string>
     <string name="settings_suite_needs_you_bypasses">Les demandes urgentes ignorent les heures calmes</string>
-    <string name="settings_suite_only_when_away">Notifier le mobile uniquement absent</string>
+    <string name="settings_suite_only_when_away">Notifier mon téléphone seulement en mon absence</string>
     <string name="settings_suite_delivery_quiet_hours">Livraison et heures calmes</string>
     <string name="settings_suite_finished_turns">Tours terminés</string>
-    <string name="settings_suite_desktop_grace">Délai bureau avant alerte mobile</string>
+    <string name="settings_suite_desktop_grace">Attente avant l’envoi des demandes</string>
     <string name="settings_suite_allow_notifications">Autoriser les notifications</string>
     <string name="settings_suite_send_test_notification">Envoyer une notification de test</string>
     <string name="settings_suite_open_system_notifications">Ouvrir les réglages de notifications système</string>

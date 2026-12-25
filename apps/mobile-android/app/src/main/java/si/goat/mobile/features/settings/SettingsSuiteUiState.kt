@@ -70,7 +70,7 @@ data class SettingsSuiteUiState(
     val channelPlatformFilter: SettingsChannelPlatform? = null,
     val archivedEnvironmentId: String? = null,
     /** This device's lock-screen preview choice (AppPreferences.notificationPrivacy, R13-01). */
-    val lockScreenPreview: NotificationPrivacyMode = NotificationPrivacyMode.SAFE_GENERIC,
+    val lockScreenPreview: NotificationPrivacyMode = NotificationPrivacyMode.FULL,
     val agentScopePending: SettingsAgentAlertScope? = null,
     val agentScopeSaving: Boolean = false,
     val agentScopeError: SettingsAgentScopeError? = null,
@@ -92,28 +92,30 @@ data class SettingsSuiteUiState(
             return if (snapshot.projectGroups.any { it.key == project }) scope else scope.copy(selectedProjectKey = null)
         }
 
-    val hubSections: List<SettingsHubSectionRows>
-        get() {
-            val snapshot = visibleSnapshot ?: return emptyList()
-            val visibility = SettingsSurface.resolve(
-                snapshot.environments,
-                effectiveScope,
-                snapshot.hasCloudConfig,
-                snapshot.goatConnectEnabled,
-                snapshot.legacyPrimarySelection,
-            )
-            val chosen = effectiveScope
-            val projectLabel = if (chosen.selectedProjectKey == null) {
-                snapshot.hubInputs.selectedProjectLabel
-            } else {
-                SettingsScopeFilter.projectTitle(chosen.selectedProjectKey, snapshot.projectGroups)
-            }
-            val inputs = snapshot.hubInputs.copy(
-                languageValue = SettingsLocale.hubValue(appLocale ?: snapshot.locale),
-                selectedProjectLabel = projectLabel,
-            )
-            return SettingsSearch.filter(SettingsHub.build(visibility, inputs), query, snapshot.goatConnectEnabled)
+    val hubSections: List<SettingsHubSectionRows> get() = hubSections { it }
+
+    /** The Settings list as searched by [query]. [nameOnScreen] gives the shown name of a page or section. */
+    fun hubSections(nameOnScreen: (String) -> String): List<SettingsHubSectionRows> {
+        val snapshot = visibleSnapshot ?: return emptyList()
+        val visibility = SettingsSurface.resolve(
+            snapshot.environments,
+            effectiveScope,
+            snapshot.hasCloudConfig,
+            snapshot.goatConnectEnabled,
+            snapshot.legacyPrimarySelection,
+        )
+        val chosen = effectiveScope
+        val projectLabel = if (chosen.selectedProjectKey == null) {
+            snapshot.hubInputs.selectedProjectLabel
+        } else {
+            SettingsScopeFilter.projectTitle(chosen.selectedProjectKey, snapshot.projectGroups)
         }
+        val inputs = snapshot.hubInputs.copy(
+            languageValue = SettingsLocale.hubValue(appLocale ?: snapshot.locale),
+            selectedProjectLabel = projectLabel,
+        )
+        return SettingsSearch.filter(SettingsHub.build(visibility, inputs), query, snapshot.goatConnectEnabled, nameOnScreen)
+    }
 
     fun effectiveMemoryV2Config(environmentId: String?): SettingsMemoryV2Config {
         val envId = environmentId?.trim().orEmpty()

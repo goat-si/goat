@@ -171,6 +171,7 @@ impl Translator {
                         option(ApprovalDecision::Cancel, "Cancel"),
                     ]
                 }),
+                exact: false,
             };
             let opened = self.open_request(
                 turn,
@@ -197,6 +198,7 @@ impl Translator {
                     prompt: Some("Screen tool".to_owned()),
                     reason: detail.map(str::to_owned),
                     options: None,
+                    exact: false,
                 }
             } else {
                 let file = matches!(title, "Allow edit?" | "Allow write?");
@@ -210,6 +212,7 @@ impl Translator {
                     prompt: Some(summary.clone()),
                     reason: None,
                     options: None,
+                    exact: false,
                 }
             }
         } else {

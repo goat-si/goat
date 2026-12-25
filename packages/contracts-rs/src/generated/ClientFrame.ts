@@ -41,6 +41,7 @@ import type { ClientPreferencesPatch } from "./ClientPreferencesPatch.ts";
 import type { ClientSurfaceKind } from "./ClientSurfaceKind.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
 import type { CloudAgentRequest } from "./CloudAgentRequest.ts";
+import type { CodexCatalogCursor } from "./CodexCatalogCursor.ts";
 import type { CodexHooksRequest } from "./CodexHooksRequest.ts";
 import type { ComposerContextRecord } from "./ComposerContextRecord.ts";
 import type { CursorNameLabel } from "./CursorNameLabel.ts";
@@ -917,7 +918,12 @@ lastActivityAt: string, } | { "type": "work_stall_stop", reqId: string, clientRe
  * Machine that owns the thread; omitted for this host. A remote thread's read state lives on its
  * own machine, so the person's desktop, phone and reloads all see the same read state.
  */
-machine?: MachineRef, seq: number, } | { "type": "mark_group_read", reqId: string, clientRequestId: string,
+machine?: MachineRef, seq: number,
+/**
+ * Whether a person was there (host_status readAttended); absent means true. false only moves the read
+ * mark: the person's phone keeps its alert until an attended read, which may name the same seq.
+ */
+attended?: boolean, } | { "type": "mark_group_read", reqId: string, clientRequestId: string,
 /**
  * `groupKey` of the row.
  */
@@ -938,7 +944,12 @@ machine?: MachineRef, } | { "type": "mark_read_many", reqId: string, clientReque
  * Machine that owns the threads; omitted for this host. This host answers remote_outdated,
  * with nothing sent, when that machine does not take the batch: send single mark_read then.
  */
-machine?: MachineRef, entries: Array<ReadMark>, } | { "type": "get_turn_item", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, entries: Array<ReadMark>,
+/**
+ * Whether a person was there (host_status readAttended); absent means true. false only moves the read
+ * mark: the person's phone keeps its alert until an attended read, which may name the same seq.
+ */
+attended?: boolean, } | { "type": "get_turn_item", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
@@ -1597,7 +1608,7 @@ machine?: MachineRef, } | { "type": "set_thread_parent", reqId: string, clientRe
  * True, with a null parentThreadId, also cuts the thread off its parent or
  * launcher: it reports there no more and no longer keeps it from being deleted.
  */
-detach?: boolean, machine?: MachineRef, } | { "type": "rename_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+detach?: boolean, machine?: MachineRef, } | { "type": "set_thread_project", reqId: string, clientRequestId: string, threadId: ThreadId, projectId: ProjectId | null, machine?: MachineRef, } | { "type": "rename_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
@@ -1861,7 +1872,15 @@ from?: string,
 /**
  * Report what an import would do and write nothing.
  */
-dryRun?: boolean, } | { "type": "pull_request_run_action", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestActionWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_update", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestUpdateWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_comment", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestCommentWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_update_comment", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestCommentUpdateWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_submit_review", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestSubmitReviewWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_reply_thread", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestThreadReplyWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_set_thread_resolution", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestThreadResolutionWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_set_reaction", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestReactionWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_set_file_viewed", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestFileViewedWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_request_reviewers", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestReviewerRequestWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_set_labels", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestLabelChangeWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_reviewer_candidates", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestReviewerCandidatesWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_label_candidates", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestLabelCandidatesWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_base_candidates", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestLabelCandidatesWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_capabilities", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, expectedAccountId?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_workflow_runs", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, runId?: number, includeWorkflows?: boolean, artifacts?: PullRequestArtifactQuery, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_check_log", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, checkUrl: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_timeline", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_viewed_files", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_diff", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, cursor?: string, commit?: string, path?: string, revision?: PullRequestDiffRevision,
+dryRun?: boolean, } | { "type": "list_codex_threads", reqId: string, clientRequestId: string,
+/**
+ * Only archived conversations, or only active ones; absent lists both.
+ */
+archived?: boolean,
+/**
+ * Rows after this one (`codexCatalog.next`); absent for the first page.
+ */
+before?: CodexCatalogCursor, machine?: MachineRef, } | { "type": "import_codex_threads", reqId: string, clientRequestId: string, threadIds: Array<string>, machine?: MachineRef, } | { "type": "pull_request_run_action", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestActionWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_update", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestUpdateWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_comment", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestCommentWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_update_comment", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestCommentUpdateWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_submit_review", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestSubmitReviewWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_reply_thread", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestThreadReplyWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_set_thread_resolution", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestThreadResolutionWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_set_reaction", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestReactionWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_set_file_viewed", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestFileViewedWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_request_reviewers", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestReviewerRequestWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_set_labels", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestLabelChangeWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_reviewer_candidates", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestReviewerCandidatesWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_label_candidates", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestLabelCandidatesWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_base_candidates", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestLabelCandidatesWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_capabilities", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, expectedAccountId?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_workflow_runs", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, runId?: number, includeWorkflows?: boolean, artifacts?: PullRequestArtifactQuery, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_check_log", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, checkUrl: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_timeline", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_viewed_files", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_diff", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, cursor?: string, commit?: string, path?: string, revision?: PullRequestDiffRevision,
 /**
  * Also return this page's merge hazard report (`PullRequestDiffResult.mergeProof`).
  */

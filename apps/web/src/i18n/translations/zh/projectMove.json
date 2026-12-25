@@ -1,0 +1,13 @@
+{
+  "projectMove.blockedRunning": "移动前请先停止此线程。",
+  "projectMove.blockedWorktree": "此线程在项目的工作树中工作。请先将其切换到项目文件夹。",
+  "projectMove.close": "关闭",
+  "projectMove.failed": "无法移动线程",
+  "projectMove.loading": "正在加载项目…",
+  "projectMove.noMatch": "没有匹配的项目",
+  "projectMove.none": "无项目",
+  "projectMove.noneDetail": "在默认文件夹中工作",
+  "projectMove.note": "消息保持不变，工作文件夹会改为项目的文件夹。Codex 以外的智能体会带着最近的历史记录在新会话中继续。",
+  "projectMove.search": "搜索项目",
+  "projectMove.title": "移至项目"
+}

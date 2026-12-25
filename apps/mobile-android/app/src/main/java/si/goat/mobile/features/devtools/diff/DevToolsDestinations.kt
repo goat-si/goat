@@ -5,6 +5,7 @@ import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.richcontent.markdown.fileRoutePathSegments
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -20,6 +21,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatDiscardDialog
+import si.goat.mobile.designsystem.components.rememberDiscardGuard
 import si.goat.mobile.features.devtools.files.FilesBrowserScreen
 import si.goat.mobile.features.devtools.files.ProjectFilesScreen
 import si.goat.mobile.features.devtools.terminal.TerminalScreen
@@ -30,6 +33,7 @@ import si.goat.mobile.navigation.GoatTerminalTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.sheet
+import si.goat.mobile.navigation.GoatBeforeRemove
 
 internal data class ResolvedThreadReviewArgs(
     val environmentId: String,
@@ -185,6 +189,15 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
         val activeSelection = remember { ReviewCommentSelectionStore.get() }
         var draft by remember { mutableStateOf("") }
         val images = rememberReviewCommentImages(coreClient, draftStore)
+        val leave = {
+            ReviewCommentSelectionStore.clear()
+            navigator.goBack()
+        }
+        val hasComment = draft.isNotBlank() || images.attachments.isNotEmpty()
+        val discard = rememberDiscardGuard(isDirty = hasComment, onClose = { leave() })
+        BackHandler(enabled = hasComment, onBack = discard::close)
+        GoatBeforeRemove { discard.holds() }
+        GoatDiscardDialog(discard)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -206,10 +219,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
                 onPasteImageFromClipboard = images::paste,
                 onAddImage = images::pick,
                 onRemoveAttachment = images::remove,
-                onDismiss = {
-                    ReviewCommentSelectionStore.clear()
-                    navigator.goBack()
-                },
+                onDismiss = discard::close,
                 onSubmit = {
                     val trimmed = draft.trim()
                     if (draftStore == null) {
@@ -228,8 +238,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
                         val appended = DiffReviewCommentDispatcher.appendToDraft(draftStore, key, formatted, images.attachments)
                         if (appended.rejectedImages > 0) Toast.makeText(context, appended.notice, Toast.LENGTH_LONG).show()
                     }
-                    ReviewCommentSelectionStore.clear()
-                    navigator.goBack()
+                    leave()
                 },
                 showGrabber = false,
                 modifier = Modifier.weight(1f),

@@ -60,6 +60,7 @@ fn approval(thread: &ThreadId, options: Option<Vec<ApprovalOption>>) -> LogEvent
         prompt: Some("cargo test".into()),
         reason: None,
         options,
+        exact: false,
     };
     LogEvent::RequestOpened(RequestOpened {
         response_mode: None,

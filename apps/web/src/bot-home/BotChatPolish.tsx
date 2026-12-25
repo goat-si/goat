@@ -1,6 +1,10 @@
 // W3-Chat S2g (Grok Bot hands-on RM-05/11): the bot chat's unread tracking state, and the layer around the v1 timeline
 // that holds the message actions and unread pill. BotChat owns the composer and the quote a reply puts on it.
 import { useReducer, useState, type ReactNode } from "react";
+import { useHostContext } from "../host/HostProvider.tsx";
+import { localizeHostError } from "../i18n/hostErrors.ts";
+import { useWebT } from "../i18n/index.ts";
+import { ThreadReadError } from "../threads/ThreadReadError.tsx";
 import type { BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
 import type { LogLine } from "../host/wire.ts";
 import { botAnswers, latestReadUserMessage, type BotAnswer } from "./botChatText.ts";
@@ -62,6 +66,13 @@ export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, onRepl
     dispatchUnread,
     groupBreakIds,
   };
+}
+
+/** Above a bot chat whose log could not be read: why, and Retry (threads/ThreadReadError.tsx). */
+export function BotChatReadError({ threadId, error }: { readonly threadId: string; readonly error: string | null | undefined }) {
+  const webT = useWebT();
+  const { client } = useHostContext();
+  return error ? <ThreadReadError onRetry={() => client.retryThreadView(threadId)}>{webT("botChat.readFailed", { reason: localizeHostError(error) })}</ThreadReadError> : null;
 }
 
 /** Wraps the v1 timeline: places the bot chat's actions in its rows and overlays the empty state and unread pill. */

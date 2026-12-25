@@ -905,7 +905,6 @@ class Beta18iOSParityBoardLiveQaNestedTest {
             terminalsStore = LiveThreadsTerminalsStore(runtime),
             missingKeyText = { "Missing key for $it" },
             isVisible = { true },
-            onPushStateSynced = {},
             clockMs = { 300_000L },
         )
 

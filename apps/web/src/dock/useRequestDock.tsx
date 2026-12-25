@@ -964,7 +964,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     if (isDeferred) return true;
     if (isSecret || isHandoff) return false;
     if (isSignin) { if (!disabled) await acceptSignin(); return false; }
-    if (userInput) { if (!disabled) onAdvance(); return false; }
+    if (userInput) { if (!disabled && text.trim().length > 0) onAdvance(); return false; }
     return true;
   };
 

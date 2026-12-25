@@ -36,6 +36,8 @@ internal data class ThreadChromeUiState(
     val runStopPhase: ThreadRunStopPhase = ThreadRunStopPhase.NONE,
     val isForceStopping: Boolean = false,
     val feedbackMessage: String? = null,
+    /** The last message that told of a success, so [feedbackMessage] is only shown as a warning when it is one. */
+    val goodNews: String? = null,
     val isRetryingLoad: Boolean = false,
     val loadErrorMessage: String? = null,
     val dismissedPopoverTrigger: ActiveTriggerQuery? = null,

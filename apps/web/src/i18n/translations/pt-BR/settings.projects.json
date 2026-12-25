@@ -195,6 +195,7 @@
   "settings.projects.removeTitle": "Remover projeto",
   "settings.projects.renameFailed": "Não foi possível renomear o projeto",
   "settings.projects.reset": "Redefinir",
+  "settings.projects.retry": "Tentar novamente",
   "settings.projects.saveFolder": "Salvar pasta",
   "settings.projects.scriptIcon.build": "Compilar",
   "settings.projects.scriptIcon.configure": "Configurar",

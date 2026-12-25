@@ -110,6 +110,47 @@
     },
     {
       "additionalProperties": false,
+      "description": "Move the thread and its side chats to a project of its machine; null takes it out of its\nproject. The working folder follows.",
+      "properties": {
+        "action": {
+          "const": "set_project",
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "projectId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "projectId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "properties": {
         "action": {
           "const": "pin",

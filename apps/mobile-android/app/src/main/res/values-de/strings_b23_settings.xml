@@ -1108,7 +1108,8 @@
     <string name="b23_set_preview_scale">Nachrichten, Beschriftungen und Überschriften skalieren mit dieser Größe.</string>
     <string name="b23_set_quiet_hours_desc">Nicht dringende Hinweise während der geplanten Ruhezeit stummschalten.</string>
     <string name="b23_set_needs_you_desc">Bei Genehmigungen, Fragen und Anmeldecodes trotzdem benachrichtigen.</string>
-    <string name="b23_set_only_away_desc">Dein Telefon bleibt ruhig, während du GOAT am Desktop aktiv nutzt.</string>
+    <string name="b23_set_only_away_desc">Dein Smartphone erhält Hinweise auch, wenn der Computer an ist oder benutzt wird.</string>
+    <string name="b23_set_only_away_on_desc">Hinweise warten, solange du den Computer benutzt, und kommen an, wenn du weggehst.</string>
     <string name="b23_set_hide_previews">Benachrichtigungsvorschau ausblenden</string>
     <string name="b23_set_hide_previews_desc">Nachrichtenauszüge in Push- und Desktop-Benachrichtigungen ausblenden und stattdessen einen allgemeinen Hinweis zeigen.</string>
     <string name="b23_set_themes_light">Themes (Hell)</string>

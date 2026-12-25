@@ -374,6 +374,7 @@ pub(super) async fn host_status(
                         remote_panels: true,
                         remote_mark_read: true,
                         mark_read_many: true,
+                        read_attended: true,
                         remote_thread_commands: true,
                         remote_delete_archive: true,
                         multi_folder_threads: true,

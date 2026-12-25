@@ -669,8 +669,8 @@ pub(crate) async fn write_bot_notes(
 }
 
 /// Marks the threads read and sends their cards again. Returns the threads this host does not have.
-pub(crate) fn mark_read(host: &Host, marks: Vec<goat2_contracts::ReadMark>) -> Vec<ThreadId> {
-    let (marked, missing) = attention::mark_read(host, marks);
+pub(crate) fn mark_read(host: &Host, reading: attention::Reading) -> Vec<ThreadId> {
+    let (marked, missing) = attention::mark_read(host, reading);
     // A subscriber whose link was down now (a phone, another machine's card link) resumes from a
     // cursor this cardSeq-less change is at or past: it is sent again then (ws cards_answer).
     // Recorded before the publish, so a subscriber starting between the two cannot miss both.
@@ -1111,7 +1111,13 @@ mod tests {
             thread_id: thread.clone(),
             seq: 1,
         };
-        let (marked, missing) = super::attention::mark_read(&host, vec![mark]);
+        let (marked, missing) = super::attention::mark_read(
+            &host,
+            super::attention::Reading {
+                marks: vec![mark],
+                attended: true,
+            },
+        );
         assert_eq!((marked, missing), (vec![thread.clone()], vec![]));
         // ...then the thread is deleted before the refresh goes out.
         let (seq, deleted) = host.delete_published(&thread);
