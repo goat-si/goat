@@ -15,8 +15,7 @@ use goat2_phone::{PhoneToolCall, PhoneToolError, ToolFence};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::process::Child;
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use super::super::actions_android::{keyguard_shown, shown_apps};
@@ -52,8 +51,16 @@ type Outcome = Result<Value, PhoneToolError>;
 
 struct Recording {
     owner: String,
-    stop: oneshot::Sender<()>,
-    task: JoinHandle<Outcome>,
+    stop: Option<oneshot::Sender<()>>,
+    /// None while it runs. The result waits here, also when the call that asked for it was dropped.
+    result: watch::Receiver<Option<Outcome>>,
+}
+
+impl Recording {
+    /// A task that ended without a result counts as finished too.
+    fn is_finished(&self) -> bool {
+        self.result.borrow().is_some() || self.result.has_changed().is_err()
+    }
 }
 
 pub(super) struct Recordings {
@@ -83,13 +90,14 @@ impl Recordings {
         create_private_dir(&self.folder).map_err(|_| refused("recording_failed"))?;
         let (started_tx, started_rx) = oneshot::channel();
         let (stop_tx, stop_rx) = oneshot::channel();
+        let (result_tx, result_rx) = watch::channel(None);
         {
             let mut open = self.open();
-            if open
-                .get(&call.device_id)
-                .is_some_and(|known| !known.task.is_finished())
-            {
-                return Err(refused("recording_active"));
+            match open.get(&call.device_id) {
+                Some(known) if !known.is_finished() => return Err(refused("recording_active")),
+                // Nobody asked for the earlier one.
+                Some(_) => forget(open.remove(&call.device_id)),
+                None => {}
             }
             if open.is_empty() {
                 prune(&self.folder);
@@ -106,9 +114,13 @@ impl Recordings {
             };
             let recording = Recording {
                 owner: call.owner,
-                stop: stop_tx,
-                task: tokio::spawn(job.run(started_tx, stop_rx)),
+                stop: Some(stop_tx),
+                result: result_rx,
             };
+            tokio::spawn(async move {
+                let outcome = job.run(started_tx, stop_rx).await;
+                let _ = result_tx.send(Some(outcome));
+            });
             open.insert(call.device_id.clone(), recording);
         }
         match started_rx.await {
@@ -122,21 +134,33 @@ impl Recordings {
     }
 
     pub(super) async fn stop(&self, device_id: &str, owner: &str) -> Outcome {
-        let recording = {
+        let mut result = {
             let mut open = self.open();
-            if open.get(device_id).is_none_or(|r| r.owner != owner) {
-                return Err(refused("recording_not_found"));
+            let recording = open
+                .get_mut(device_id)
+                .filter(|r| r.owner == owner)
+                .ok_or(refused("recording_not_found"))?;
+            if let Some(stop) = recording.stop.take() {
+                let _ = stop.send(());
             }
-            open.remove(device_id)
+            recording.result.clone()
         };
-        let Some(recording) = recording else {
-            return Err(refused("recording_not_found"));
+        let outcome = match result.wait_for(Option::is_some).await {
+            Ok(outcome) => outcome.clone(),
+            Err(_) => None,
         };
-        let _ = recording.stop.send(());
-        recording
-            .task
-            .await
-            .unwrap_or_else(|_| Err(refused("recording_failed")))
+        self.open().remove(device_id);
+        outcome.unwrap_or(Err(refused("recording_failed")))
+    }
+}
+
+/// Deletes the file of a finished recording that nobody took.
+fn forget(recording: Option<Recording>) {
+    if let Some(recording) = recording
+        && let Some(Ok(value)) = &*recording.result.borrow()
+        && let Some(path) = value["path"].as_str()
+    {
+        let _ = std::fs::remove_file(path);
     }
 }
 

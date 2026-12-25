@@ -257,6 +257,10 @@ impl PhoneEngine for Goat2PhoneEngine {
         Some(self.adapter.clone())
     }
 
+    fn attach_device_tools(&self, tools: Arc<dyn goat2_phone::PhoneDeviceTools>) {
+        self.set_device_tools(tools);
+    }
+
     async fn admit_companion_control(
         &self,
         device_id: &str,

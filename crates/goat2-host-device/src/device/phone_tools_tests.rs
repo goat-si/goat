@@ -208,6 +208,17 @@ async fn a_protected_app_on_the_screen_ends_and_deletes_the_recording() {
 }
 
 #[tokio::test]
+async fn a_stop_that_was_dropped_can_be_asked_again() {
+    let studio = Studio::new(events(&[]));
+    studio.start().await.unwrap();
+    let mut dropped = Box::pin(studio.stop());
+    assert!(futures_util::poll!(dropped.as_mut()).is_pending());
+    drop(dropped);
+    let done = studio.stop().await.unwrap();
+    assert!(Path::new(done["path"].as_str().unwrap()).exists());
+}
+
+#[tokio::test]
 async fn a_protected_app_between_two_looks_deletes_the_recording() {
     let studio = Studio::new(events(&[(BANK, 1001.2), (NOTES, 1001.4)]));
     studio.start().await.unwrap();

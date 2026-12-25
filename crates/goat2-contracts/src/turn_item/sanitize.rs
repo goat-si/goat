@@ -138,6 +138,11 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         "phone_bind" | "phone_describe" | "phone_observe" | "phone_wait_for"
         | "phone_wait_gone" | "phone_wait_stable" | "phone_wait_auth" | "phone_list_apps"
         | "phone_assert" => "observe",
+        "phone_syslog" => "read log",
+        "phone_record" => "record",
+        "phone_dnd" | "phone_voiceover" => "change setting",
+        "phone_files" => "exchange files",
+        "phone_open_url" => "open link",
         "phone_tap" => "tap",
         "phone_type" => "type",
         "phone_swipe" => "swipe",

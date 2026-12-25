@@ -216,6 +216,7 @@ pub async fn serve_remote_phone_call(
         deadline: tokio::time::Instant::now() + timeout,
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let args = Value::Object(request.args);
     let result = engine.call(ctx, cell_method(method), args).await;
@@ -262,6 +263,8 @@ fn needs_own_lease(method: RemotePhoneMethod) -> bool {
             | RemotePhoneMethod::PressKey
             | RemotePhoneMethod::OpenApp
             | RemotePhoneMethod::Batch
+            | RemotePhoneMethod::Dnd
+            | RemotePhoneMethod::Voiceover
     )
 }
 
