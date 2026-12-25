@@ -5,7 +5,7 @@ import rehypeRaw from "rehype-raw";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadMarkdownHtmlParser, markdownHtmlParserState, resetMarkdownHtmlParserForTest } from "@goat2/shared/markdownHtmlParser";
+import { loadMarkdownHtmlParser, markdownHtmlParserState, setMarkdownHtmlParserLoader } from "@goat2/shared/markdownHtmlParser";
 import { searchableMessageSegments } from "@goat2/shared/threadFindText";
 import { CHAT_MARKDOWN_REHYPE_PLUGINS, CHAT_MARKDOWN_REMARK_PLUGINS } from "../../lib/markdownPipeline.ts";
 import { renderMarkdownWithParser, useMarkdownHtmlParserState } from "./markdownHtmlParserState.tsx";
@@ -44,14 +44,14 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
-  resetMarkdownHtmlParserForTest();
+  setMarkdownHtmlParserLoader(async () => rehypeRaw);
   await loadMarkdownHtmlParser();
 });
 
 describe("markdown that needs the HTML parser", () => {
   it("does not ask for the parser without HTML", async () => {
     const chunk = deferredLoad();
-    resetMarkdownHtmlParserForTest(chunk.load);
+    setMarkdownHtmlParserLoader(chunk.load);
     await show("plain **text** and `<b>code</b>`");
     expect(chunk.load).not.toHaveBeenCalled();
     expect(isProvisionalMarkdown(render("plain **text** and `<b>code</b>`"))).toBe(false);
@@ -59,7 +59,7 @@ describe("markdown that needs the HTML parser", () => {
 
   it("leaves the raw tags out while it loads, then draws them, and keeps only the second result", async () => {
     const chunk = deferredLoad();
-    resetMarkdownHtmlParserForTest(chunk.load);
+    setMarkdownHtmlParserLoader(chunk.load);
     await show(HTML);
     expect(chunk.load).toHaveBeenCalledTimes(1);
     expect(host.querySelector("strong")?.textContent).toBe("bold");
@@ -87,7 +87,7 @@ describe("markdown that needs the HTML parser", () => {
     const second = deferredLoad();
     const chunks = [first, second];
     const load = vi.fn(() => (chunks.shift() ?? second).load());
-    resetMarkdownHtmlParserForTest(load);
+    setMarkdownHtmlParserLoader(load);
     await show(HTML);
     await act(async () => { first.fail(); });
     expect(markdownHtmlParserState()).toBe("failed");
@@ -107,7 +107,7 @@ describe("markdown that needs the HTML parser", () => {
 
   it("counts text inside HTML for thread find once it is there", async () => {
     const chunk = deferredLoad();
-    resetMarkdownHtmlParserForTest(chunk.load);
+    setMarkdownHtmlParserLoader(chunk.load);
     const segments = () => (searchableMessageSegments({ role: "assistant", text: "<div>needle</div>", streaming: false, context: undefined }) ?? []).join(" ");
     expect(segments()).not.toContain("<div>");
     await act(async () => { chunk.arrive(); });

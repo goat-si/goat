@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { CALL_TOOL_NAME, DESCRIBE_TOOL_NAME } from "./callArguments.ts";
-import { agentSurfaceNameKeys, resolveAgentSurfaceName } from "./names.ts";
+import { AGENT_SURFACE_OTHER_NAMES, AGENT_SURFACE_RENAMED_PATHS, AGENT_SURFACE_VERBS } from "./names.gen.ts";
+import { resolveAgentSurfaceName } from "./names.ts";
 import { agentSurfaceRegistry, type AgentSurfaceRegistryEntry } from "./registry.ts";
 import { canonicalToolName, legacyAgentSurfacePaths, resolveAgentSurfaceEntry } from "./resolve.ts";
 import { metaSurfaceEntries } from "./surfaceEntries.ts";
@@ -13,7 +14,13 @@ const keys = new Set([
 
 describe("agent surface names", () => {
   it("knows exactly the names the registry resolves (else node scripts/agent-surface-names-codegen.ts --write)", () => {
-    expect([...agentSurfaceNameKeys()].sort()).toEqual([...keys].sort());
+    const paths = AGENT_SURFACE_VERBS.flatMap(([resource, verbs]) => verbs.split(" ").map((verb) => [resource, verb] as const));
+    const table = new Set([
+      ...paths.flatMap(([resource, verb]) => [resource + "." + verb, "goat_" + resource + "_" + verb]),
+      ...AGENT_SURFACE_OTHER_NAMES.flatMap(([, names]) => names.split(" ")),
+      ...AGENT_SURFACE_RENAMED_PATHS.map(([legacy]) => legacy),
+    ]);
+    expect([...table].sort()).toEqual([...keys].sort());
   });
 
   it("resolves every name to the registry entry's path, resource and shipped name", () => {

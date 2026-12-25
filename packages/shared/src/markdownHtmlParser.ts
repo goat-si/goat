@@ -6,11 +6,10 @@ import type { Processor } from "unified";
 type HtmlParser = (typeof import("rehype-raw"))["default"];
 export type MarkdownHtmlParserState = "idle" | "loading" | "ready" | "failed";
 
-const importRehypeRaw = (): Promise<HtmlParser> => import("rehype-raw").then((module) => module.default);
-let importParser = importRehypeRaw;
-let parser: HtmlParser | null = null;
-let state: MarkdownHtmlParserState = "idle";
-let pending: Promise<void> | null = null;
+let importParser: () => Promise<HtmlParser>;
+let parser: HtmlParser | null;
+let state: MarkdownHtmlParserState;
+let pending: Promise<void> | null;
 const listeners = new Set<() => void>();
 
 function setState(next: MarkdownHtmlParserState): void {
@@ -60,10 +59,12 @@ export function runMarkdownHtmlParser<Tree>(processor: Processor, tree: Tree, fi
   return transform(tree, file);
 }
 
-/** Tests: forget the parser, and optionally replace how it loads. */
-export function resetMarkdownHtmlParserForTest(load: () => Promise<HtmlParser> = importRehypeRaw): void {
+/** Sets where the parser comes from; one that was loaded before is forgotten. */
+export function setMarkdownHtmlParserLoader(load: () => Promise<HtmlParser>): void {
   parser = null;
   pending = null;
   importParser = load;
   setState("idle");
 }
+
+setMarkdownHtmlParserLoader(() => import("rehype-raw").then((module) => module.default));

@@ -27,6 +27,3 @@ for (const [legacy, path] of AGENT_SURFACE_RENAMED_PATHS) {
 
 /** The entry a path, canonical name, legacy tool name, or renamed path names, as far as a client needs it. */
 export const resolveAgentSurfaceName = (pathOrName: string): AgentSurfaceName | undefined => byName.get(pathOrName);
-
-/** Every name that resolves (names.test.ts). */
-export const agentSurfaceNameKeys = (): ReadonlyArray<string> => [...byName.keys()];
