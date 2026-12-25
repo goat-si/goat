@@ -57,7 +57,7 @@ impl FenceDecision {
 /// The folders GOAT must not open for a fenced agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FolderList {
-    /// GOAT's data folders.
+    /// GOAT's data folders, then the folders of its helpers that lie elsewhere.
     pub private: Vec<PathBuf>,
     /// Folders for managed worktrees inside them. Agents work there.
     pub worktrees: Vec<PathBuf>,

@@ -8,8 +8,9 @@
   "settings.vaultFence.change.updates": "GOAT는 Homebrew나 bun으로 설치한 도구와 스스로 업데이트하는 도구 대부분을 업데이트하지 않아요. 이런 도구는 터미널에서 업데이트해 주세요.",
   "settings.vaultFence.changes": "켜져 있는 동안 달라지는 점",
   "settings.vaultFence.description": "전체 접근 권한의 Codex 세션이 GOAT 데이터 폴더를 읽지 못하게 해요. 울타리가 온전히 유지되는 세션은 매번 묻지 않고 저장된 시크릿을 사용해요.",
-  "settings.vaultFence.enforced": "지금 울타리 안에서 실행 중인 세션: {count}개",
-  "settings.vaultFence.gaps": "울타리 없이 실행 중이라 시크릿을 쓰기 전에 GOAT가 물어봐요",
+  "settings.vaultFence.enforced": "지금 울타리가 완전히 지켜지는 세션: {count}개",
+  "settings.vaultFence.gaps": "이 세션들이 시크릿을 쓰기 전에 GOAT가 물어봐요",
   "settings.vaultFence.saveFailed": "볼트 울타리를 바꾸지 못했어요. 다시 시도해 주세요.",
+  "settings.vaultFence.secretUse": "에이전트는 웹 요청에 시크릿을 써 달라고 GOAT에 요청할 수 있어요. GOAT는 에이전트에게 값을 보여 주지 않고, 세션의 울타리가 완전히 지켜질 때만 빼고 먼저 물어봐요.",
   "settings.vaultFence.title": "볼트 울타리"
 }

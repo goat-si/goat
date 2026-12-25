@@ -44,7 +44,9 @@ pub use command::{
     is_loader_variable, probe_machine,
 };
 pub use error::{FenceFailure, FenceStartError};
-pub use host_folder::{HostFolder, hide_from_agents, open_host_folders};
+pub use host_folder::{
+    HostFolder, hide_from_agents, hide_left_folders, open_host_folders, own_host_folders,
+};
 pub use launch::{
     ProgramFence, StartedProgram, copy, open_program, open_program_blocking, refuse_unasked,
     start_program,

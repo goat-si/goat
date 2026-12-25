@@ -387,18 +387,24 @@ impl Host {
         if !self.inner.settings.get().vault_fence_enabled {
             return Some(status);
         }
-        let sessions: Vec<(ThreadId, StartedFence, u64)> = (self.sessions_table().lock())
+        let sessions: Vec<(ThreadId, Option<StartedFence>, u64)> = (self.sessions_table().lock())
             .unwrap_or_else(PoisonError::into_inner)
             .keys()
             .filter_map(|thread| {
                 let now = self.runtime_of(thread).filter(|now| now.session_alive)?;
-                Some((thread.clone(), *now.vault_fence?, now.process_generation))
+                let fence = now.vault_fence.map(|fence| *fence);
+                Some((thread.clone(), fence, now.process_generation))
             })
             .collect();
         let store = self.inner.store.clone();
         let asked = tokio::task::spawn_blocking(move || {
             for (thread_id, started, generation) in sessions {
-                match session_status(&started.state, generation) {
+                // It started while the setting was off, and goes on without the fence until it starts again.
+                let before = FenceStatus::Unavailable {
+                    reason: FenceUnavailable::ModeChanged,
+                };
+                let now = started.map_or(before, |fence| session_status(&fence.state, generation));
+                match now {
                     FenceStatus::Enforced => status.enforced += 1,
                     FenceStatus::Unavailable { reason }
                         if status.not_enforced.len() < MOST_GAPS =>

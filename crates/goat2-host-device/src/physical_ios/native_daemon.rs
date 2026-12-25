@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-#[cfg(unix)]
 use goat2_engine_api::vault_fence::HostFolder;
+#[cfg(unix)]
 use goat2_phone::GRACEFUL_SHUTDOWN_GRACE;
 use goat2_phone::provision::{dev_bin_override_from_env, dev_dex_override_from_env};
 use goat2_phone::{
@@ -132,6 +132,21 @@ fn default_data_dir() -> PathBuf {
     goat2_engine_api::home::host_home()
         .map(|home| home.join(".goat2"))
         .unwrap_or_else(|| std::env::temp_dir().join("goat2"))
+}
+
+/// A folder that nobody else made or can open.
+fn is_own_private_dir(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: infallible query.
+        let is_own = meta.uid() == unsafe { libc::geteuid() };
+        meta.file_type().is_dir() && is_own && meta.mode() & 0o777 == 0o700
+    }
+    #[cfg(not(unix))]
+    {
+        meta.file_type().is_dir()
+    }
 }
 
 /// A short private runtime folder, which the first start makes ([NativeDaemon::create_run_dir]).
@@ -540,7 +555,7 @@ impl NativeDaemon {
         // Non-recursive create: fails if anything already sits at the random path. A Vault fence may have made the folder
         // itself, because it can hide only what is there.
         let is_made = self.folder.is_some()
-            && (self.run_dir.symlink_metadata()).is_ok_and(|meta| meta.file_type().is_dir());
+            && (self.run_dir.symlink_metadata()).is_ok_and(|meta| is_own_private_dir(&meta));
         if !is_made {
             builder
                 .create(&self.run_dir)

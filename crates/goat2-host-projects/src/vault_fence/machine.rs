@@ -50,6 +50,11 @@ impl Machine {
         self.answer_after(0)
     }
 
+    /// The last answer, when there is one and nobody is asking now.
+    pub(super) fn known(&self) -> Option<MachineFence> {
+        self.answer.try_lock().ok()?.clone()
+    }
+
     /// How often the launcher had been asked when a start began to wait.
     pub(super) fn ticket(&self) -> u64 {
         self.asked.load(Ordering::SeqCst)

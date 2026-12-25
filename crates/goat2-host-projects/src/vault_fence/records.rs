@@ -287,7 +287,7 @@ impl Records {
 /// A helper that starts later makes its folder itself. The fence on Linux can hide it only when it is there already.
 fn make_open_host_folders() {
     #[cfg(target_os = "linux")]
-    for folder in goat2_engine_api::vault_fence::open_host_folders() {
+    for folder in goat2_engine_api::vault_fence::own_host_folders() {
         if let Err(error) = make_missing(&folder, 0o700) {
             tracing::warn!(%error, "a folder for GOAT's helpers was not made");
         }

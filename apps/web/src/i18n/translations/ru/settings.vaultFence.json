@@ -8,8 +8,9 @@
   "settings.vaultFence.change.updates": "GOAT не обновляет инструменты из Homebrew и bun, а также большинство инструментов, которые обновляются сами. Обновляйте их в терминале.",
   "settings.vaultFence.changes": "Что меняется, пока оно включено",
   "settings.vaultFence.description": "Сеансы Codex с полным доступом не могут читать папку данных GOAT. Там, где ограждение действует полностью, они используют сохранённые секреты, не спрашивая вас каждый раз.",
-  "settings.vaultFence.enforced": "Сеансов за ограждением сейчас: {count}",
-  "settings.vaultFence.gaps": "Работают без него, поэтому GOAT спрашивает перед использованием секрета",
+  "settings.vaultFence.enforced": "Сеансов, где ограждение сейчас держится полностью: {count}",
+  "settings.vaultFence.gaps": "GOAT спрашивает, прежде чем эти сеансы используют секрет",
   "settings.vaultFence.saveFailed": "Ограждение Vault не изменено. Попробуйте ещё раз.",
+  "settings.vaultFence.secretUse": "Агент может попросить GOAT использовать секрет в веб-запросе. GOAT не показывает значение агенту и сначала спрашивает вас, если только ограждение сеанса не держится полностью.",
   "settings.vaultFence.title": "Ограждение Vault"
 }

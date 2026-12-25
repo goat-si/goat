@@ -232,7 +232,7 @@ impl Desktop {
         })
         .await;
         let solo = host
-            .host_status_for_feed()
+            .host_status_for_feed(true)
             .await
             .unwrap()
             .pool_owner
@@ -299,8 +299,8 @@ async fn assert_projection(local: &Desktop, remote: &Desktop, expected: &str) ->
         },
     )
     .await;
-    let here = local.host.host_status_for_feed().await.unwrap();
-    let there = remote.host.host_status_for_feed().await.unwrap();
+    let here = local.host.host_status_for_feed(true).await.unwrap();
+    let there = remote.host.host_status_for_feed(true).await.unwrap();
     let applied = here.pool_owner.unwrap();
     assert_eq!(applied, there.pool_owner.unwrap());
     assert_eq!(applied.phase, PoolOwnerPhase::Ready);
@@ -384,7 +384,7 @@ async fn earlier_founder_joins_richer_desktop_over_proved_pen_deliveries() {
         "Fleet Hub request declined"
     );
     assert_eq!(
-        b.host.host_status_for_feed().await.unwrap().pool_owner,
+        b.host.host_status_for_feed(true).await.unwrap().pool_owner,
         Some(joined.clone())
     );
     let change = a

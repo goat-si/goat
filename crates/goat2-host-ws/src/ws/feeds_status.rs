@@ -334,7 +334,7 @@ pub(super) async fn host_status(
     let mut last: Option<HostStatusSnapshot> = None;
     loop {
         rx.borrow_and_update();
-        if let Some(value) = host.host_status_for_feed().await {
+        if let Some(value) = host.host_status_for_feed(local).await {
             let dev_import = host.dev_import_status();
             // Connections on this network change on their own watch (lease, Pen's report): part of the compared value,
             // so that wake sends (slice 2b review r1).

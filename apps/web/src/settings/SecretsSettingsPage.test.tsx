@@ -542,7 +542,7 @@ describe("SecretsSettingsPage honest vault status (agents use stored secrets onl
 
     const status = container.querySelector<HTMLElement>('[data-secrets-agent-access="through-goat"]');
     expect(status).not.toBeNull();
-    expect(status?.textContent).toContain("Used only through GOAT");
+    expect(status?.textContent).toContain("Agents ask GOAT to use a secret");
     expect(status?.textContent).toContain("GOAT asks you first and doesn't show the value to the agent.");
 
     const text = container.textContent ?? "";
@@ -579,7 +579,7 @@ describe("SecretsSettingsPage honest vault status (agents use stored secrets onl
     document.documentElement.lang = "ko";
     await flush();
     const status = container.querySelector<HTMLElement>('[data-secrets-agent-access="through-goat"]');
-    expect(status?.textContent).toContain("GOAT를 통해서만 사용돼요");
+    expect(status?.textContent).toContain("에이전트는 GOAT에 시크릿 사용을 요청해요");
     expect(container.textContent).not.toContain("암호화해 저장");
     expect(container.textContent).not.toContain("에이전트에는 허용된 범위 내에서만 전달돼요");
   });
@@ -591,7 +591,7 @@ describe("SecretsSettingsPage honest vault status (agents use stored secrets onl
     const read = (locale: string, file: string): Record<string, string> =>
       JSON.parse(fs.readFileSync(path.join(dir, locale, file), "utf8")) as Record<string, string>;
     const enSecrets = read("en", "settings.secrets.json");
-    expect(enSecrets["settings.secrets.agentAccessTitle"]).toBe("Used only through GOAT");
+    expect(enSecrets["settings.secrets.agentAccessTitle"]).toBe("Agents ask GOAT to use a secret");
     // The claims the vault cannot back today (encrypted at rest, agents get runtime access, revoking stops a live
     // integration, a replacement for tokens in config files, "safely"), as each locale phrased them before.
     const deniedClaims: Readonly<Record<string, readonly string[]>> = {

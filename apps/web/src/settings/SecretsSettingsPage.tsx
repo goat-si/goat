@@ -16,7 +16,7 @@ import { createHostSecretsStore } from "./secrets/hostAdapter.ts";
 import { OnePasswordAccounts } from "./secrets/OnePasswordAccounts.tsx";
 import { SecretCreatePanel } from "./secrets/SecretCreatePanel.tsx";
 import { SecretRowCard } from "./secrets/SecretRowCard.tsx";
-import { VaultFenceCard } from "./secrets/VaultFenceCard.tsx";
+import { useVaultFenceIsOn, VaultFenceCard } from "./secrets/VaultFenceCard.tsx";
 import { SETTINGS_SECRETS_PATH } from "./SettingsMode.tsx";
 import { PasskeysStatusRow } from "./PasskeysStatusRow.tsx";
 import { ForgetSecretValueOnFailure } from "./secrets/forgetOnFailure.ts";
@@ -130,6 +130,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
   const locale = useWebLocale();
   const webT = useWebT();
   const copy = getSecretsCopy(locale);
+  const isFenced = useVaultFenceIsOn() && !remoteVault;
   const hostClient = useOptionalHostClient();
   const searchId = useId();
 
@@ -304,7 +305,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
             }}
           >
             <StatusPill dot tone="muted" label={copy.agentAccessTitle} />
-            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.agentAccessBody}</p>
+            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{isFenced ? webT("settings.vaultFence.secretUse") : copy.agentAccessBody}</p>
           </div>
         </section>
 

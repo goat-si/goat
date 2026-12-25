@@ -62,6 +62,13 @@ const CHANGES: readonly WebTranslationKey[] = [
 const NOTE = { ...text(12, MUTED), margin: 0, maxWidth: "65ch" } as const;
 const COLUMN = { display: "flex", flexDirection: "column", gap: 4 } as const;
 
+/** Whether the fence is on here. Then GOAT does not ask before every use of a secret. */
+export function useVaultFenceIsOn(): boolean {
+  const store = fenceStore(useOptionalHostClient());
+  const { status, on } = useSyncExternalStore(store.subscribe, store.get, store.get);
+  return status !== null && on === true;
+}
+
 export function VaultFenceCard() {
   const t = useWebT();
   const client = useOptionalHostClient();

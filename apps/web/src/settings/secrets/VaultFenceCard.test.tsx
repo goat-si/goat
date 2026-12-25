@@ -85,6 +85,6 @@ describe("the switch of the Vault fence", () => {
     fake.refuseVaultFence = refused;
     await press();
     expect(toggle()?.getAttribute("aria-checked")).toBe("false");
-    expect(document.querySelector("[role=alert]")?.textContent).toContain("Vault fence");
+    expect(document.querySelector("[role=alert]")?.textContent).toContain("on this computer");
   });
 });

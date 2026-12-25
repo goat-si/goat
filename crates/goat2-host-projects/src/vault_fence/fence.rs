@@ -8,7 +8,7 @@ use std::time::Duration;
 use goat2_engine_api::private_fs::create_private_dir_all;
 use goat2_engine_api::vault_fence::{
     AccountChange, FenceDecision, FenceRequest, FenceScope, FenceStartError, FolderList, HostFence,
-    InstallHold, PrivateFolder, ProgramRefusal, SignInCheck, UnfencedStart,
+    InstallHold, PrivateFolder, ProgramRefusal, SignInCheck, UnfencedStart, open_host_folders,
 };
 use goat2_sandbox::{FenceUnavailable, VaultFencePolicy};
 
@@ -441,17 +441,21 @@ impl HostFence for VaultFence {
         if self.cannot() {
             return FolderList::default();
         }
-        let private = data_folders(&self.config.data_dir, self.config.env.home.as_deref());
+        let mut private = data_folders(&self.config.data_dir, self.config.env.home.as_deref());
         let below = |name: &str| private.iter().map(|dir| dir.join(name)).collect();
         let read_only = self.common_policy().map(|policy| {
             let mut paths = policy.read_only_paths;
             paths.extend(policy.startup_paths);
             paths
         });
+        let [worktrees, projects, repositories] =
+            ["worktrees", "projects", policy::REPOSITORIES].map(below);
+        // GOAT must not open for an agent what the policy hides from it.
+        private.extend(open_host_folders());
         FolderList {
-            worktrees: below("worktrees"),
-            projects: below("projects"),
-            repositories: below(policy::REPOSITORIES),
+            worktrees,
+            projects,
+            repositories,
             read_only: read_only.unwrap_or_default(),
             private,
         }
@@ -503,7 +507,9 @@ impl HostFence for VaultFence {
     }
 
     fn private_folder(&self) -> std::io::Result<Option<PrivateFolder>> {
-        if self.cannot() {
+        // Without waiting for the launcher, because this is asked for on the runtime too. A folder that nobody had to hide does
+        // no harm.
+        if matches!(self.machine.known(), Some(MachineFence::Cannot(_))) {
             return Ok(None);
         }
         // Short, because sockets lie in some of them and their paths have a limit.

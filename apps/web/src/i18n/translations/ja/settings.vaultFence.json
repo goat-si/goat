@@ -8,8 +8,9 @@
   "settings.vaultFence.change.updates": "Homebrew や bun で入れたツールと、自分で更新するツールの多くは GOAT では更新しません。ターミナルで更新してください。",
   "settings.vaultFence.changes": "オンの間に変わること",
   "settings.vaultFence.description": "フルアクセスの Codex セッションが GOAT のデータフォルダーを読めないようにします。フェンスが完全に有効なセッションは、保存済みのシークレットを毎回確認せずに使います。",
-  "settings.vaultFence.enforced": "現在フェンス内のセッション: {count}",
-  "settings.vaultFence.gaps": "フェンスなしで実行中のため、シークレットを使う前に GOAT が確認します",
+  "settings.vaultFence.enforced": "現在フェンスが完全に機能しているセッション: {count}",
+  "settings.vaultFence.gaps": "これらのセッションがシークレットを使う前に GOAT が確認します",
   "settings.vaultFence.saveFailed": "Vault フェンスを変更できませんでした。もう一度お試しください。",
+  "settings.vaultFence.secretUse": "エージェントは、Web リクエストでシークレットを使うよう GOAT に依頼できます。GOAT はエージェントに値を見せず、セッションのフェンスが完全に機能している場合を除いて先に確認します。",
   "settings.vaultFence.title": "Vault フェンス"
 }

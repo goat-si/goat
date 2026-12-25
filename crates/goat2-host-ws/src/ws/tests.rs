@@ -483,6 +483,36 @@ async fn host_status_forwards_auto_hub_roster_only_changes() {
     assert_eq!(next["poolOwner"]["roster"]["a/helper"], "helper");
 }
 
+/// It names threads, so neither a phone nor another machine gets it.
+#[tokio::test]
+async fn only_a_window_of_this_host_hears_of_the_vault_fence() {
+    let (_dir, host, _url) = setup().await;
+    let mut status = host_status_fixture();
+    status.vault_fence = Some(goat2_contracts::VaultFenceHostStatus {
+        enforced: 2,
+        ..Default::default()
+    });
+    *host.test_host_status.lock().unwrap() = Some(status);
+    for local in [true, false] {
+        let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let tx = outgoing::Tx::new(sender, 64 << 20).for_subscription();
+        let changes = tokio::sync::watch::channel(0).1;
+        let scope = feeds_status::StatusScope {
+            push: false,
+            local,
+            thread_groups: false,
+            external_jobs: false,
+        };
+        let feed =
+            feeds_status::host_status(host.clone(), changes, tx, "s".into(), scope, Arc::default());
+        let feed = tokio::spawn(feed);
+        let first = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+        let first = format!("{:?}", first.unwrap().unwrap());
+        assert_eq!(first.contains("enforced"), local, "{first}");
+        feed.abort();
+    }
+}
+
 // pen-lan-off slice 2b review r1: a change of connections on this network alone (a lease, Pen's report) sends a
 // new host_status; it is part of the value the loop compares.
 #[tokio::test]

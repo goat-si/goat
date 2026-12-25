@@ -8,8 +8,9 @@
   "settings.vaultFence.change.updates": "GOAT doesn't update tools from Homebrew or bun, and most tools that update themselves. Update those in a terminal.",
   "settings.vaultFence.changes": "What changes while it is on",
   "settings.vaultFence.description": "Codex sessions with full access can't read GOAT's data folder. Where the fence holds, they use saved secrets without asking you each time.",
-  "settings.vaultFence.enforced": "Sessions behind the fence now: {count}",
-  "settings.vaultFence.gaps": "Running without it, so GOAT asks before a secret is used",
+  "settings.vaultFence.enforced": "Sessions whose fence holds in full now: {count}",
+  "settings.vaultFence.gaps": "GOAT asks before these sessions use a secret",
   "settings.vaultFence.saveFailed": "The Vault fence was not changed. Try again.",
+  "settings.vaultFence.secretUse": "An agent can ask GOAT to use a secret in a web request. GOAT doesn't show the value to the agent, and asks you first unless the session's Vault fence holds in full.",
   "settings.vaultFence.title": "Vault fence"
 }

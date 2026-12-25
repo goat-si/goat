@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
+use goat2_engine_api::vault_fence::hide_left_folders;
 use goat2_host_kit::net::{PortGuard, bind_exclusive};
 use goat2_host_kit::settings::SettingsStore;
 use tokio::net::TcpListener;
@@ -175,6 +176,7 @@ fn serve_in(
     port: u16,
     settings: &SettingsStore,
 ) -> Result<(TcpListener, PortGuard), String> {
+    hide_left_folders();
     remove_left_folders(
         &config.data_dir,
         early

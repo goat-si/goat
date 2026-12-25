@@ -766,11 +766,13 @@ impl WsHost for Host {
         })
     }
 
-    async fn host_status_for_feed(&self) -> Option<crate::api::HostStatusValue> {
+    async fn host_status_for_feed(&self, local: bool) -> Option<crate::api::HostStatusValue> {
         // A busy state machine must never look like a transition back to standalone.
         loop {
             if let Some(mut status) = self.host_status() {
-                status.vault_fence = self.vault_fence_status().await;
+                if local {
+                    status.vault_fence = self.vault_fence_status().await;
+                }
                 return Some(status);
             }
             if let Some(node) = self.control_plane().node() {

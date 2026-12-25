@@ -469,7 +469,8 @@ Part 1 is on `goat2` as fc2c717d1b (#7362). `VAULT_FENCE_READY` is still false, 
 - **Folders of helpers.** Agents run as the same user, so a folder with mode 0700 in the temporary folder is open to them. A program behind the fence
   connected to a socket there, read a file next to it and changed it (`vault_fence_host_folders` without the new rule). Now `HostFolder` puts such a
   folder into GOAT's data folder while a fence is installed. A folder that was made before stays where it is, and the policy of every later start hides
-  it by its name. It is used for the sockets of the phone and device helpers, the profile of the headless browser, files on their way into an upload,
+  it by its name, and GOAT's own tools do not open it for a fenced agent either. What could not be removed stays hidden, and so does what an
+  earlier host left in the temporary folders. It is used for the sockets of the phone and device helpers, the profile of the headless browser, files on their way into an upload,
   the script that catches Claude's sign-in page, the settings of Claude's text generation and of Codex without the fence, an installer's work
   folder, the socket that hands a terminal its environment, screenshots of a simulator and answers of `codesign`.
 - **Not used** for folders that a program behind the fence reads itself (text generation of the other providers, images, memory), and not for
@@ -479,9 +480,15 @@ Part 1 is on `goat2` as fc2c717d1b (#7362). `VAULT_FENCE_READY` is still false, 
 - The install script for another machine goes through a file that `scp` reads behind the fence, so agents can change it. With a fence GOAT compares its
   SHA-256 over there before it runs.
 
+An independent review (Opus 5.6, high) of 674450824a found one P1, an import that broke the build on Windows, and four P2: GOAT's upload tools opened
+the hidden folders, sessions from before the switch were missing in the status, the texts were wrong for Linux, and a folder that could not be removed
+became visible again. All are fixed. On Linux no session holds in full, so the page counts none and lists them under "GOAT asks before these
+sessions use a secret".
+
 Open, before the fence is made ready:
 
-- [ ] While the fence is on, "GOAT asks you first" on the Secrets page is not true for sessions behind it. The card below says so, the first text does not.
+- [ ] A download of the headless browser lies in the temporary folder until it is handed over, where agents can change it. The agent gets its path
+  afterwards, so it cannot simply move.
 - [ ] The plan of a decommission lies in the temporary folder until the host has ended.
 - [ ] The two tests for keyboard and mouse, see section 6.
 

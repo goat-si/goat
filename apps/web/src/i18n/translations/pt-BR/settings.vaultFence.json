@@ -8,8 +8,9 @@
   "settings.vaultFence.change.updates": "O GOAT não atualiza ferramentas do Homebrew ou do bun nem a maioria das que se atualizam sozinhas. Atualize-as em um terminal.",
   "settings.vaultFence.changes": "O que muda enquanto está ativada",
   "settings.vaultFence.description": "As sessões do Codex com acesso total não conseguem ler a pasta de dados do GOAT. Onde a barreira se mantém por completo, elas usam os segredos salvos sem perguntar a cada vez.",
-  "settings.vaultFence.enforced": "Sessões atrás da barreira agora: {count}",
-  "settings.vaultFence.gaps": "Em execução sem ela, então o GOAT pergunta antes de usar um segredo",
+  "settings.vaultFence.enforced": "Sessões cuja barreira está totalmente ativa agora: {count}",
+  "settings.vaultFence.gaps": "O GOAT pergunta antes de estas sessões usarem um segredo",
   "settings.vaultFence.saveFailed": "A barreira do Vault não foi alterada. Tente novamente.",
+  "settings.vaultFence.secretUse": "Um agente pode pedir ao GOAT para usar um segredo em uma solicitação web. O GOAT não mostra o valor ao agente e pergunta a você primeiro, a menos que a barreira da sessão esteja totalmente ativa.",
   "settings.vaultFence.title": "Barreira do Vault"
 }
