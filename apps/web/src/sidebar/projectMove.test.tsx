@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "@goat2/contracts-rs";
+import { V1I18n } from "../i18n.tsx";
 import { movableProjects, ProjectMoveDialog, type MoveCard } from "./projectMove.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -18,7 +19,7 @@ function show(over: Partial<MoveCard>, answer: object = { ok: true }) {
   const onClose = vi.fn();
   const element = document.body.appendChild(document.createElement("div"));
   root = createRoot(element);
-  act(() => root?.render(<ProjectMoveDialog client={{ command, watchProjects: vi.fn() } as never} card={{ ...card, ...over }} feed={{ projects, unavailable: null }} onClose={onClose} />));
+  act(() => root?.render(<V1I18n><ProjectMoveDialog client={{ command, watchProjects: vi.fn() } as never} card={{ ...card, ...over }} feed={{ projects, unavailable: null }} onClose={onClose} /></V1I18n>));
   const click = (target: string) => act(async () => { document.querySelector<HTMLElement>('[data-project-move-target="' + target + '"]')?.click(); });
   return { command, onClose, click };
 }

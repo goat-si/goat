@@ -43,7 +43,9 @@ describe("pastedThreadChipAttrs", () => {
     const link = findPastedThreadLinks("codex://threads/" + session)[0]!;
     expect(pastedThreadChipAttrs(link, cards)).toBeNull();
     const imported = { id: "codex-" + session, title: "From Codex" };
-    expect(pastedThreadChipAttrs(link, { ...cards, [imported.id]: imported })).toMatchObject({ threadId: imported.id, title: "From Codex", host: null });
+    const made = pastedThreadChipAttrs(link, { ...cards, [imported.id]: imported });
+    expect(made).toMatchObject({ threadId: imported.id, title: "From Codex" });
+    expect(made).not.toHaveProperty("host");
   });
   it("leaves a link two other machines hold as text", () => {
     expect(pastedThreadChipAttrs(findPastedThreadLinks("goat-thread://v1/thr_twice")[0]!, cards)).toBeNull();

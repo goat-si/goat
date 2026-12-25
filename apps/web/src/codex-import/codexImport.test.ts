@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ClientFrame, CodexCatalog, CodexCatalogThread, CodexImportReport, CommandResult } from "@goat2/contracts-rs";
+import type { ClientFrame, CodexCatalog, CodexCatalogThread, CodexImportReport } from "@goat2/contracts-rs";
+import type { CommandResult } from "../host/wire.ts";
 import { createCodexImport, IMPORT_BATCH, importGroups, type ImportClient } from "./codexImport.ts";
 
 const thread = (n: number, extra: Partial<CodexCatalogThread> = {}): CodexCatalogThread =>

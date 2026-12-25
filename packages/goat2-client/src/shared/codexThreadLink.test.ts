@@ -26,12 +26,12 @@ describe("Codex app links", () => {
   it("names the imported thread, else the one loaded thread on that session", () => {
     const studio = { nodeId: "studio" };
     const imported = { id: "codex-" + SESSION, machine: null };
-    const running = { id: "thr_a", machine: null, engineRef: { driver: "codex", id: SESSION } };
-    const other = { id: "thr_b", machine: studio, engineRef: { driver: "codex", id: SESSION } };
+    const running = { id: "thr_a", machine: null, engineRef: { driver: "codex" as const, id: SESSION } };
+    const other = { id: "thr_b", machine: studio, engineRef: { driver: "codex" as const, id: SESSION } };
     expect(codexThreadLinkKey({ [imported.id]: imported, thr_a: running }, SESSION, null)).toBe(imported.id);
     expect(codexThreadLinkKey({ thr_a: running }, SESSION, null)).toBe("thr_a");
     expect(codexThreadLinkKey({ [threadKey("thr_b", studio)]: other }, SESSION, null)).toBe(threadKey("thr_b", studio));
     expect(codexThreadLinkKey({ thr_a: running, [threadKey("thr_b", studio)]: other }, SESSION, null)).toBeNull();
-    expect(codexThreadLinkKey({ thr_c: { id: "thr_c", engineRef: { driver: "claude", id: SESSION } } }, SESSION, null)).toBeNull();
+    expect(codexThreadLinkKey({ thr_c: { id: "thr_c", engineRef: { driver: "claudeAgent", id: SESSION } } }, SESSION, null)).toBeNull();
   });
 });
