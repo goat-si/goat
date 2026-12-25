@@ -16,6 +16,7 @@ fn wait(profiles: &CompiledProfiles) {
     // discipline-allow: test-wall-clock only bounds a wait for a thread of this test
     let deadline = Instant::now() + Duration::from_secs(10);
     while profiles.is_working() {
+        // discipline-allow: test-wall-clock the bound of that wait
         assert!(Instant::now() < deadline, "still compiling");
         // discipline-allow: test-fixed-sleep pause between two looks, with a deadline
         std::thread::sleep(Duration::from_millis(1));
