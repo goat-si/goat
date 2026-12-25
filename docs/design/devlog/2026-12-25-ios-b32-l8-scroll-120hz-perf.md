@@ -123,7 +123,17 @@ were corrected after it.
 
 `swift test` on `1d0ca86e26` (load 26 to 82 on the same Mac): 6,906 XCTest tests, 92 skipped, 2 failures, and 904 Swift Testing tests, 0 failures.
 The failures were `testP0_3_…` from the table above and `testARefreshThatGetsAnOlderAnswerCatchesUpByItself`, a history test that was not compared
-with the baseline. A quiet Mac with Xcode still has to show a run without a failure.
+with the baseline.
+
+The Native iOS job on a GitHub Mac (run 51746109232, `aff7b029d1`, macOS runner with Xcode 27.2): the build with warnings as errors passed. 6,909 XCTest
+tests, 93 skipped, 3 failures, and 904 Swift Testing tests, 0 failures. The six tests that failed now and then on the loaded Mac passed, and so did the three that hang there. The failures:
+
+- `HostMarksRenderTests.testThreadRowsInTheComputersArrangement`: ImageRenderer on macOS 27.2, corrected on the Build 32 branch (see
+  `2026-12-25-ios-build32-ship.md`). This branch is older than that.
+- `Build28PerfPacingTests`, two tests just over a limit of time: 0.102 s of 0.1 s, and 12 page reads of 11. They test the pace of events and not the feed.
+  They were not compared with the baseline.
+
+The job stopped there, so its iOS Simulator build has no result. No run of this branch has been free of failures.
 
 NOT RUN: a benchmark against the baseline with this change, a Release build, and a real iPhone.
 
