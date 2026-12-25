@@ -117,6 +117,9 @@ pub struct Flow {
     /// The hop cap stopped it: nothing more passes in it.
     #[serde(default)]
     pub halted: bool,
+    /// Hand-offs of the board flows that go on with this one. They use up the same budget.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub linked: usize,
     #[serde(default)]
     pub hops: Vec<Hop>,
     pub updated_at_ms: i64,
@@ -145,19 +148,33 @@ pub struct InternalWorker {
 #[serde(rename_all = "camelCase")]
 pub struct Placed<Id> {
     pub id: Id,
-    /// None: it leads back to a person, and nothing of an exchange is in between.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at: Option<Cursor>,
+    pub at: Cursor,
     pub at_ms: i64,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// How the id of an exchange a person started begins. The rest is the id of the person's message.
+const ROOT_PREFIX: &str = "root_";
+
 /// Places kept at most, for inputs and for runs (the oldest go first). What lost its place hands nothing on.
 pub const PLACES_MAX: usize = 4096;
+
+/// Waits, processes and watches whose place is kept, at most, and for how long. A wait or a watch can take weeks.
+pub const WORK_MAX: usize = 1024;
+pub const WORK_TTL_MS: i64 = 90 * FLOW_TTL_MS;
 
 /// Internal workers kept at most (the oldest go first).
 pub const WORKERS_MAX: usize = 1024;
 
 impl Flow {
+    /// The hand-offs that count against [FLOW_HOPS_MAX]. Reports of workers and a board delivery do not.
+    fn spent(&self) -> usize {
+        self.linked + (self.hops.iter().filter(|h| !h.carried && h.hop > 0)).count()
+    }
+
     fn hop(&self, delivery: &str) -> Option<&Hop> {
         self.hops.iter().find(|h| h.delivery == delivery)
     }
@@ -187,11 +204,30 @@ pub struct Cursor {
     pub parent: Option<String>,
 }
 
+impl Cursor {
+    /// The start of the exchange that the person's message `input` leads to. The exchange itself opens with its first
+    /// hand-off. All work the message caused has this id, so it shares one count and one budget.
+    pub fn root(input: &InputId) -> Self {
+        Self {
+            flow: format!("{ROOT_PREFIX}{input}"),
+            hop: 0,
+            parent: None,
+        }
+    }
+
+    /// Whether this work leads back to a person with no hand-off in between.
+    pub fn is_root(&self) -> bool {
+        self.parent.is_none() && self.flow.starts_with(ROOT_PREFIX)
+    }
+}
+
 /// Why a hand-off between bots was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// The flow reached its hop cap; it stays stopped and only the person starts a new one.
     HopLimitExceeded { hop: u32, max: u32 },
+    /// The exchange used up its hand-offs, also when no single chain in it got long.
+    RequestLimit { max: usize },
     /// The target already handed work along this chain: the work would go round.
     RingDetected { to: BotId },
     /// The target's message to the sender in this flow is still on its way.
@@ -215,6 +251,7 @@ impl Refusal {
     pub fn code(&self) -> &'static str {
         match self {
             Self::HopLimitExceeded { .. } => "board_hop_limit_exceeded",
+            Self::RequestLimit { .. } => "board_request_limit",
             Self::RingDetected { .. } => "board_ring_detected",
             Self::Crossed { .. } => "board_crossed_message",
             Self::ExternalBoundary => "board_external_boundary",
@@ -224,6 +261,7 @@ impl Refusal {
             Self::Unavailable(_) => "board_state_unavailable",
             Self::InConversation(refusal) => match refusal.as_ref() {
                 Self::HopLimitExceeded { .. } => "hop_limit",
+                Self::RequestLimit { .. } => "request_limit",
                 Self::RingDetected { .. } => "ring",
                 Self::Crossed { .. } => "crossed",
                 Self::ExternalBoundary => "external_boundary",
@@ -240,6 +278,9 @@ impl Refusal {
         match self {
             Self::HopLimitExceeded { hop, max } => format!(
                 "This bot-to-bot exchange reached its limit of {max} hand-offs (this would be hop {hop}) and is stopped; only the person can start a new one."
+            ),
+            Self::RequestLimit { max } => format!(
+                "This bot-to-bot exchange used all of its {max} hand-offs and is stopped. A new one starts when a person writes."
             ),
             Self::RingDetected { to } => format!(
                 "Bot {to} already handed work along this exchange; sending it there would go round in a ring. Answer the bot that sent you the work instead."
@@ -299,6 +340,9 @@ pub struct Ledger {
     /// Where runs in an exchange stood, for work that goes on after they ended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stood: Vec<Placed<RunId>>,
+    /// Where waits, background processes and pull request watches go on when they wake their thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work: Vec<Placed<String>>,
 }
 
 impl Ledger {
@@ -306,6 +350,44 @@ impl Ledger {
     /// stores that too).
     pub fn admit(&mut self, r: &HopRequest<'_>) -> Result<Admitted, Refusal> {
         self.prune(r.now_ms);
+        // The first hand-off of a person's work opens its exchange.
+        let opened = (r.cursor)
+            .filter(|c| c.is_root() && !self.flows.iter().any(|f| f.id == c.flow))
+            .map(|c| c.flow.clone());
+        if let Some(id) = &opened {
+            self.flows.push(Flow {
+                id: id.clone(),
+                origin: r.from.clone(),
+                visibility: Visibility::Conversation,
+                continues: None,
+                external: false,
+                halted: false,
+                linked: 0,
+                hops: Vec::new(),
+                updated_at_ms: r.now_ms,
+            });
+        }
+        let result = self.admit_known(r);
+        if let Some(id) = &opened
+            && result.is_err()
+        {
+            // A refusal opens nothing, except one that stops the exchange.
+            self.flows.retain(|f| &f.id != id || f.halted);
+        }
+        if result.is_ok() {
+            self.prune(r.now_ms);
+        }
+        result
+    }
+
+    /// The flow that pays for the hand-offs of `flow`: the conversation it goes on with, else itself. None: that
+    /// conversation is gone.
+    fn payer(&self, flow: &Flow) -> Option<usize> {
+        let id = flow.continues.as_ref().unwrap_or(&flow.id);
+        self.flows.iter().position(|f| &f.id == id)
+    }
+
+    fn admit_known(&mut self, r: &HopRequest<'_>) -> Result<Admitted, Refusal> {
         let found = match r.cursor {
             Some(c) => Some((
                 self.flows
@@ -334,20 +416,34 @@ impl Ledger {
                     continues: None,
                     external: false,
                     halted: false,
+                    linked: 0,
                     hops: Vec::new(),
                     updated_at_ms: r.now_ms,
                 });
                 (self.flows.len() - 1, 1, None)
             }
         };
+        let payer = self.payer(&self.flows[index]).ok_or(Refusal::FlowUnknown)?;
+        let again = self.flows[index].hop(r.delivery).is_some();
+        if !again && self.flows[payer].spent() >= FLOW_HOPS_MAX {
+            return Err(self.used_up(payer, r.now_ms));
+        }
         let result = Self::admit_in(&mut self.flows[index], r, hop, parent);
         if found.is_none() && result.is_err() {
             self.flows.pop();
         }
-        if result.is_ok() {
-            self.prune(r.now_ms);
+        if result.is_ok() && !again && payer != index {
+            self.flows[payer].linked += 1;
+            self.flows[payer].updated_at_ms = r.now_ms;
         }
         result
+    }
+
+    /// Stops the exchange at `payer`, whose budget is spent.
+    fn used_up(&mut self, payer: usize, now_ms: i64) -> Refusal {
+        self.flows[payer].halted = true;
+        self.flows[payer].updated_at_ms = now_ms;
+        Refusal::RequestLimit { max: FLOW_HOPS_MAX }
     }
 
     /// Board work from the conversation at `index`, whose sending run stands at `c`.
@@ -364,6 +460,9 @@ impl Ledger {
                 flow: id,
                 hop: done.hop,
             });
+        }
+        if self.flows[index].spent() >= FLOW_HOPS_MAX {
+            return Err(self.used_up(index, r.now_ms));
         }
         let hop = c.hop.saturating_add(1);
         let from = &mut self.flows[index];
@@ -382,12 +481,14 @@ impl Ledger {
             continues: Some(from.id.clone()),
             external: from.external,
             halted: false,
+            linked: 0,
             hops: Vec::new(),
             updated_at_ms: r.now_ms,
         };
         let admitted = Self::admit_in(&mut flow, r, hop, None)?;
+        self.flows[index].linked += 1;
+        self.flows[index].updated_at_ms = r.now_ms;
         self.flows.push(flow);
-        self.prune(r.now_ms);
         Ok(admitted)
     }
 
@@ -400,7 +501,8 @@ impl Ledger {
             .unwrap_or(0)
     }
 
-    pub fn place(&mut self, input: &InputId, at: Option<Cursor>, now_ms: i64) -> bool {
+    /// `input` stands at `at`. The first place it got stays.
+    pub fn place(&mut self, input: &InputId, at: Cursor, now_ms: i64) -> bool {
         if self.inputs.iter().any(|p| &p.id == input) {
             return false;
         }
@@ -418,13 +520,13 @@ impl Ledger {
     /// `run` stands at `at`.
     pub fn stand(&mut self, run: &RunId, at: &Cursor, now_ms: i64) -> bool {
         if let Some(known) = self.stood.iter_mut().find(|p| &p.id == run) {
-            let changed = known.at.as_ref() != Some(at);
-            known.at = Some(at.clone());
+            let changed = &known.at != at;
+            known.at = at.clone();
             return changed;
         }
         self.stood.push(Placed {
             id: run.clone(),
-            at: Some(at.clone()),
+            at: at.clone(),
             at_ms: now_ms,
         });
         if self.stood.len() > PLACES_MAX {
@@ -435,7 +537,33 @@ impl Ledger {
 
     /// Where `run` stood, also after it ended.
     pub fn stood(&self, run: &RunId) -> Option<Cursor> {
-        self.stood.iter().find(|p| &p.id == run)?.at.clone()
+        (self.stood.iter().find(|p| &p.id == run)).map(|p| p.at.clone())
+    }
+
+    /// A run standing at `at` set up `work`. The first place it got stays.
+    pub fn start_work(&mut self, work: &str, at: Cursor, now_ms: i64) -> bool {
+        if self.work.iter().any(|p| p.id == work) {
+            return false;
+        }
+        self.work.push(Placed {
+            id: work.to_owned(),
+            at,
+            at_ms: now_ms,
+        });
+        if self.work.len() > WORK_MAX {
+            self.work.remove(0);
+        }
+        true
+    }
+
+    pub fn work_at(&self, work: &str) -> Option<Cursor> {
+        (self.work.iter().find(|p| p.id == work)).map(|p| p.at.clone())
+    }
+
+    pub fn end_work(&mut self, work: &str) -> bool {
+        let before = self.work.len();
+        self.work.retain(|p| p.id != work);
+        self.work.len() != before
     }
 
     /// The input `again` carries on what `original` was for.
@@ -592,6 +720,7 @@ impl Ledger {
                 continues: None,
                 external,
                 halted: false,
+                linked: 0,
                 hops: vec![Hop {
                     delivery: delivery.to_owned(),
                     from: to.clone(),
@@ -629,7 +758,7 @@ impl Ledger {
                 hop: done.hop,
             });
         }
-        if flow.halted || hop > MAX_AUTO_HOPS || flow.hops.len() >= FLOW_HOPS_MAX {
+        if flow.halted || hop > MAX_AUTO_HOPS {
             flow.halted = true;
             flow.updated_at_ms = r.now_ms;
             return Err(Refusal::HopLimitExceeded {
@@ -691,10 +820,19 @@ impl Ledger {
         let before = self.flows[index].hops.len();
         self.flows[index].hops.retain(|h| h.delivery != delivery);
         let changed = self.flows[index].hops.len() != before;
-        if self.flows[index].hops.is_empty() && !self.flows[index].halted {
-            self.flows.remove(index);
+        let continues = self.flows[index].continues.clone();
+        self.drop_if_empty(flow);
+        if changed && let Some(id) = continues {
+            if let Some(payer) = self.flows.iter_mut().find(|f| f.id == id) {
+                payer.linked = payer.linked.saturating_sub(1);
+            }
+            self.drop_if_empty(&id);
         }
         changed
+    }
+
+    fn drop_if_empty(&mut self, flow: &str) {
+        (self.flows).retain(|f| f.id != flow || f.halted || f.linked > 0 || !f.hops.is_empty());
     }
 
     /// `thread` accepted the input `delivery` made.
@@ -709,9 +847,12 @@ impl Ledger {
         changed
     }
 
-    /// Whether the work of `flow` is hidden from the person. A flow the host no longer has counts as hidden.
+    /// Whether the work of `flow` is hidden from the person. A flow the host no longer has counts as hidden, except one
+    /// a person's message starts, which may not have opened yet.
     pub fn is_internal(&self, flow: &str) -> bool {
-        (self.flows.iter().find(|f| f.id == flow)).is_none_or(|f| f.visibility.is_internal())
+        (self.flows.iter().find(|f| f.id == flow)).map_or(!flow.starts_with(ROOT_PREFIX), |f| {
+            f.visibility.is_internal()
+        })
     }
 
     /// A run took `inputs`: the hops they carry are no longer on their way. Returns whether anything changed and where
@@ -864,6 +1005,8 @@ impl Ledger {
             .retain(|p| now_ms.saturating_sub(p.at_ms) < FLOW_TTL_MS);
         self.stood
             .retain(|p| now_ms.saturating_sub(p.at_ms) < FLOW_TTL_MS);
+        self.work
+            .retain(|p| now_ms.saturating_sub(p.at_ms) < WORK_TTL_MS);
     }
 
     /// Read them; a missing file is none.

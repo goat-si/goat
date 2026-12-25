@@ -392,7 +392,7 @@ async fn hand_offs_fence_the_boundary_unknown_flows_and_own_conversations() {
     );
     for run in ["run-person", "run-person-ext"] {
         let input = InputId::new(format!("in_{run}"));
-        origin::place(&host, &input, None);
+        origin::place(&host, &input, Some(Cursor::root(&input)));
         bound(&host, &RunId::new(run), &[input]);
     }
     // A person's run that is not board work starts a conversation: counted from hop 1 and never marked internal.
@@ -579,6 +579,7 @@ fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
         continues: None,
         external: false,
         halted: false,
+        linked: 0,
         hops: vec![hop(id, at)],
         updated_at_ms: 1,
     };
@@ -644,4 +645,59 @@ fn board_work_from_a_conversation_is_internal_and_goes_on_counting() {
         past.unwrap_err(),
         Refusal::HopLimitExceeded { hop: 5, max: 4 }
     );
+}
+
+/// One message of a person pays for 64 hand-offs in all, board work included, however short each chain is.
+#[test]
+fn everything_a_person_started_shares_one_budget() {
+    let mut w = World::new();
+    let start = Cursor::root(&InputId::new("in_person"));
+    let mut send = |at: &Cursor, visibility: Visibility| {
+        w.next += 1;
+        let delivery = format!("d{}", w.next);
+        w.ledger.admit(&HopRequest {
+            cursor: Some(at),
+            from: &bot("a"),
+            to: &bot("b"),
+            to_thread: &thread("b"),
+            delivery: &delivery,
+            visibility,
+            from_run: None,
+            from_thread: None,
+            from_external: false,
+            to_external: false,
+            now_ms: w.now,
+        })
+    };
+    for n in 0..FLOW_HOPS_MAX {
+        let visibility = match n % 2 {
+            0 => Visibility::Conversation,
+            _ => Visibility::Internal,
+        };
+        assert_eq!(send(&start, visibility).unwrap().hop, 1, "hand-off {n}");
+    }
+    for visibility in [Visibility::Conversation, Visibility::Internal] {
+        assert_eq!(
+            send(&start, visibility).unwrap_err(),
+            Refusal::RequestLimit { max: FLOW_HOPS_MAX }
+        );
+    }
+    // Another message of the person is another exchange.
+    let next = Cursor::root(&InputId::new("in_person_2"));
+    assert_eq!(send(&next, Visibility::Conversation).unwrap().hop, 1);
+}
+
+/// A hand-off that was not sent gives its part of the budget back and leaves no empty exchange.
+#[test]
+fn unsent_board_work_leaves_no_exchange_behind() {
+    let mut w = World::new();
+    let start = Cursor::root(&InputId::new("in_person"));
+    let (delivery, admitted) = w.send(Some(&start), "a", "b").unwrap();
+    assert_eq!(
+        w.ledger.flows.len(),
+        2,
+        "the conversation and its board work"
+    );
+    assert!(w.ledger.revoke(&admitted.flow, &delivery));
+    assert!(w.ledger.flows.is_empty(), "{:?}", w.ledger.flows);
 }

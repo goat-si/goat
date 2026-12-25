@@ -6,7 +6,7 @@
 //! place. That run works and answers, and hands nothing on, so a route nobody thought of ends instead of starting a new
 //! count.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use goat2_contracts::{
     Actor, DeliveryOutcome, InputAccepted, InputId, InputSource, LogEvent, RequestId, RunId,
@@ -19,18 +19,10 @@ use goat2_host_ports::scheduled_tasks::is_scheduled_firing_id;
 use super::{Cursor, is_answered, owning_bot, run_cursor, with_flows};
 use crate::core::Host;
 
-/// What a run was caused by.
-pub(super) enum Origin {
-    /// A person or a routine, with nothing of an exchange in between.
-    Person,
-    /// Work that stands in an exchange.
-    Work(Cursor),
-    Unknown,
-}
-
-/// Where `run` stands, at the hop of the highest answer it already has.
-pub(super) fn reached(host: &Host, run: &RunId) -> Option<Cursor> {
-    let at = run_cursor(host, run)?;
+/// What caused `run` of `thread`: its place in an exchange, at the hop of the highest answer it already has. None: the
+/// host does not know.
+pub(super) fn of_run(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Cursor> {
+    let at = run_cursor(host, run).or_else(|| person_in_log(host, thread, run))?;
     let answered = with_flows(host, |f| {
         let highest = f.ledger.reached_by(run, |hop| is_answered(host, hop));
         (false, highest)
@@ -42,32 +34,15 @@ pub(super) fn reached(host: &Host, run: &RunId) -> Option<Cursor> {
     })
 }
 
-/// What caused `run` of `thread`.
-pub(super) fn of_run(host: &Host, thread: &ThreadId, run: &RunId) -> Origin {
-    if let Some(at) = reached(host, run) {
-        return Origin::Work(at);
-    }
-    if with_flows(host, |f| (false, f.from_person.contains(run))).0
-        || person_in_log(host, thread, run)
-    {
-        return Origin::Person;
-    }
-    Origin::Unknown
-}
-
-/// Whether a person's message or a routine is among the inputs of `run`, read from the thread's log. A log that cannot be
-/// read says no.
-fn person_in_log(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
-    let Ok(lines) = host.store().read_after(thread, 0) else {
-        return false;
-    };
+/// The exchange of the newest message of a person, or routine firing, among the inputs of `run`, read from the thread's
+/// log. A log that cannot be read says none.
+fn person_in_log(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Cursor> {
+    let lines = host.store().read_after(thread, 0).ok()?;
     let mut taken: HashSet<&InputId> = HashSet::new();
-    let mut accepted: HashMap<&InputId, &InputAccepted> = HashMap::new();
+    let mut accepted: Vec<&InputAccepted> = Vec::new();
     for line in &lines {
         match &line.event {
-            LogEvent::InputAccepted(i) => {
-                accepted.insert(&i.input_id, i);
-            }
+            LogEvent::InputAccepted(i) => accepted.push(i),
             LogEvent::RunStarted(s) if &s.run_id == run => taken.extend(&s.input_ids),
             LogEvent::InputDelivered(d) if &d.run_id == run => match d.outcome {
                 DeliveryOutcome::Accepted => {
@@ -80,7 +55,20 @@ fn person_in_log(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
             _ => {}
         }
     }
-    (taken.into_iter()).any(|id| accepted.get(id).is_some_and(|i| starts_afresh(i)))
+    (accepted.into_iter().rev())
+        .find(|i| taken.contains(&i.input_id) && starts_afresh(i))
+        .map(|i| Cursor::root(&first_sent(&i.input_id)))
+}
+
+/// The id `input` had before a usage limit made the host send it again. It is the same message, not a new one.
+fn first_sent(input: &InputId) -> InputId {
+    let mut id = input.as_str();
+    while let Some((_, original)) =
+        (id.strip_prefix(RETRY_INPUT_PREFIX)).and_then(|rest| rest.split_once(':'))
+    {
+        id = original;
+    }
+    InputId::new(id)
 }
 
 /// Whether this input alone leads back to a person: their own message, or a routine firing.
@@ -108,13 +96,21 @@ pub(super) fn accepted(host: &Host, thread: &ThreadId, input: &InputAccepted) {
     let key = input.client_request_id.as_str();
     // The person answered a question. The work it belongs to goes on where it stood.
     if let Some(request) = key.strip_prefix("answer:") {
-        let at = asked_by(host, thread, &RequestId::new(request))
-            .and_then(|run| with_flows(host, |f| (false, f.ledger.stood(&run))).0);
+        let at = asked_by(host, thread, &RequestId::new(request)).and_then(|run| {
+            let stood = with_flows(host, |f| (false, f.ledger.stood(&run))).0;
+            stood.or_else(|| of_run(host, thread, &run))
+        });
         return place(host, &input.input_id, at);
     }
-    // The host asks for the reply a person's message is still owed.
-    if input.from == InputSource::System && key.starts_with("reply-owed:") {
-        return place(host, &input.input_id, None);
+    if input.from == InputSource::System {
+        // The host asks for the reply a person's message is still owed. The key names that message.
+        let owed = (key.strip_prefix(&format!("reply-owed:{thread}:")))
+            .and_then(|rest| rest.rsplit_once(':'))
+            .map(|(message, _)| Cursor::root(&first_sent(&InputId::new(message))));
+        let at = owed.or_else(|| work_behind(host, key));
+        if at.is_some() {
+            return place(host, &input.input_id, at);
+        }
     }
     let sender = match (&input.created_by, &input.sender_thread_id) {
         (Some(Actor::Agent), Some(sender)) => sender,
@@ -129,17 +125,49 @@ pub(super) fn accepted(host: &Host, thread: &ThreadId, input: &InputAccepted) {
     let Some(run) = host.runtime_of(sender).and_then(|rt| rt.active_run) else {
         return;
     };
-    match of_run(host, sender, &run) {
-        Origin::Person => place(host, &input.input_id, None),
-        Origin::Work(at) => place(host, &input.input_id, Some(at)),
-        Origin::Unknown => {}
-    }
+    let at = of_run(host, sender, &run);
+    place(host, &input.input_id, at);
 }
 
-/// `input` stands at `at`, or leads back to a person (None).
+/// `input` stands at `at`. None: its cause is not known, and it gets no place.
 pub(super) fn place(host: &Host, input: &InputId, at: Option<Cursor>) {
+    let Some(at) = at else { return };
     let now_ms = chrono::Utc::now().timestamp_millis();
     with_flows(host, |f| (f.ledger.place(input, at, now_ms), ()));
+}
+
+/// `run` of `thread` set up `work` that wakes the thread later: a wait (`wait_...`), a background process (`proc_...`) or a
+/// pull request watch (`pr-watch_...`). Its wakes go on from where the run stands now, also after a restart.
+pub fn work_started(host: &Host, thread: &ThreadId, run: &RunId, work: &str) {
+    if !crate::bot::runtime::installed(host) || owning_bot(host, thread).is_none() {
+        return;
+    }
+    let Some(at) = of_run(host, thread, run) else {
+        return;
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    with_flows(host, |f| (f.ledger.start_work(work, at, now_ms), ()));
+}
+
+/// `work` wakes nobody any more.
+pub fn work_ended(host: &Host, work: &str) {
+    with_flows(host, |f| (f.ledger.end_work(work), ()));
+}
+
+/// The place saved for the work whose wake has the key `key`. A wait and a finished process wake once, so theirs goes.
+fn work_behind(host: &Host, key: &str) -> Option<Cursor> {
+    let (work, last) = if let Some(rest) = key.strip_prefix("bot-wait:") {
+        (rest.split(':').next()?, true)
+    } else if let Some(rest) = key.strip_prefix("bgproc:") {
+        (rest.split(':').next()?, rest.ends_with(":done"))
+    } else {
+        return None;
+    };
+    with_flows(host, |f| {
+        let at = f.ledger.work_at(work);
+        (last && f.ledger.end_work(work), at)
+    })
+    .0
 }
 
 /// The run that opened `request` on `thread`.

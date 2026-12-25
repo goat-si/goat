@@ -676,6 +676,7 @@ pub async fn wait_until(
         return error(ErrorCode::Unavailable, "waits_unwritable", e.to_string());
     }
     drop(state);
+    super::board_collab::work_started(host, &caller.thread_id, &caller.run_id, &entry.wait_id);
     host.bot_services().waits_wake.notify_one();
     watching(&entry)
 }

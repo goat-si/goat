@@ -7,6 +7,7 @@ use goat2_contracts::{
     BotRole, ClientFrame, InputId, InputMode, LogEvent, NotifyKind, RunId, ThreadId,
 };
 use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadSendArgs, WsHost};
+use goat2_host::bot::board_collab::{FLOWS_FILE, Flow, Ledger};
 use goat2_host::bot::guards::GuardOptions;
 use goat2_host::bot::registry;
 use goat2_host::core::actor::{Msg, NewInput};
@@ -98,6 +99,18 @@ impl World {
         host.shutdown().await;
         drop(host);
         Self::open(dir, fake, generation + 1).await
+    }
+
+    /// A folder of this test's own.
+    pub fn folder(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+
+    /// The stored exchanges.
+    pub fn flows(&self) -> Vec<Flow> {
+        Ledger::load(&self.dir.path().join(FLOWS_FILE))
+            .unwrap()
+            .flows
     }
 
     /// The chats of the main bot and of two member bots.

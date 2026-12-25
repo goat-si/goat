@@ -866,7 +866,9 @@ fn board_hop_refusal(refusal: &goat2_host_bot::bot::board_collab::Refusal) -> Su
         other => other,
     };
     let (code, retryable) = match inner {
-        Refusal::HopLimitExceeded { .. } => (ErrorCode::ResourceExhausted, false),
+        Refusal::HopLimitExceeded { .. } | Refusal::RequestLimit { .. } => {
+            (ErrorCode::ResourceExhausted, false)
+        }
         Refusal::RingDetected { .. } => (ErrorCode::FailedPrecondition, false),
         Refusal::Crossed { .. } => (ErrorCode::Conflict, false),
         Refusal::ExternalBoundary => (ErrorCode::PermissionDenied, false),

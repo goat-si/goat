@@ -41,6 +41,7 @@ mod ledger;
 mod origin;
 mod returns;
 pub use ledger::*;
+pub use origin::{work_ended, work_started};
 pub(crate) use returns::recheck;
 pub use returns::{Awaited, expect_reply};
 
@@ -55,8 +56,6 @@ pub struct Flows {
     dirty: bool,
     ledger: Ledger,
     runs: HashMap<RunId, Cursor>,
-    /// Runs that lead back to a person through an agent's message ([origin]).
-    from_person: std::collections::HashSet<RunId>,
     /// Reports of internal workers not yet taken by a run ([bound] marks that run internal).
     reports: std::collections::HashSet<InputId>,
     /// The run that wrote each recent bot post and where it stood then ([note_post]).
@@ -100,7 +99,7 @@ pub fn note_post(
     if !is_bot_conversation(host, thread) {
         return false;
     }
-    let standing = run_standing(host, run);
+    let standing = run_standing(host, thread, run);
     with_flows(host, |f| {
         if f.posts.iter().any(|p| p.is(board, request, thread)) {
             return (false, false);
@@ -323,7 +322,7 @@ pub fn prepare(
     if !super::runtime::installed(host) {
         return Ok(None);
     }
-    let standing = run_standing(host, from_run);
+    let standing = run_standing(host, from_thread, from_run);
     prepare_from(
         host,
         from_thread,
@@ -336,9 +335,9 @@ pub fn prepare(
 }
 
 /// Where `run` stands now: its place in a flow and whether it is internal work.
-fn run_standing(host: &Host, run: &RunId) -> (Option<Cursor>, bool) {
+fn run_standing(host: &Host, thread: &ThreadId, run: &RunId) -> (Option<Cursor>, bool) {
     let internal = reply_sink::run_sink(host, run) == ReplySink::InternalBoard;
-    (run_cursor(host, run), internal)
+    (origin::of_run(host, thread, run), internal)
 }
 
 /// [prepare] with the sending run's standing given: a board post's wake uses the standing the run
@@ -384,22 +383,9 @@ fn prepare_from(
         true => Refusal::InConversation(Box::new(refusal)),
         false => refusal,
     };
-    // What the run learned from its own answered hand-offs counts, however it read the answer.
-    let cursor = match cursor {
-        Some(at) => {
-            let reached = origin::reached(host, from_run).map_or(0, |now| now.hop);
-            Some(Cursor {
-                hop: at.hop.max(reached),
-                ..at
-            })
-        }
-        None if in_conversation => match origin::of_run(host, from_thread, from_run) {
-            origin::Origin::Unknown => return Err(refuse(Refusal::UnknownOrigin)),
-            origin::Origin::Work(at) => Some(at),
-            origin::Origin::Person => None,
-        },
-        None => None,
-    };
+    if in_conversation && cursor.is_none() {
+        return Err(refuse(Refusal::UnknownOrigin));
+    }
     let request = HopRequest {
         cursor: cursor.as_ref(),
         from: &from.bot_id,
@@ -424,7 +410,7 @@ fn prepare_from(
     let admitted = match admitted {
         // The stop must outlive a restart: unstored, it is refused as unavailable (the stop
         // stays in memory and its write is tried again on next use).
-        Err(Refusal::HopLimitExceeded { .. }) if !stored => {
+        Err(Refusal::HopLimitExceeded { .. } | Refusal::RequestLimit { .. }) if !stored => {
             return Err(refuse(Refusal::Unavailable(
                 "the stop of this bot-to-bot exchange could not be stored".to_owned(),
             )));
@@ -650,14 +636,12 @@ fn worker_started(host: &Host, thread: &ThreadId, worker: &ThreadId, by_item: &s
     else {
         return;
     };
-    let cursor = origin::reached(host, &run);
     let hidden = reply_sink::run_sink(host, &run) == ReplySink::InternalBoard;
-    // A worker of a bot's run that leads back to a person is on record too, so its report does.
-    if cursor.is_none()
-        && !hidden
-        && (owning_bot(host, thread).is_none()
-            || !matches!(origin::of_run(host, thread, &run), origin::Origin::Person))
-    {
+    let cursor = match hidden || owning_bot(host, thread).is_some() {
+        true => origin::of_run(host, thread, &run),
+        false => run_cursor(host, &run),
+    };
+    if cursor.is_none() && !hidden {
         return;
     }
     let visibility = match hidden || cursor.as_ref().is_some_and(|c| flow_is_internal(host, c)) {
@@ -687,8 +671,14 @@ fn worker_reported(host: &Host, thread: &ThreadId, worker: &ThreadId, input: &In
         }
         with_flows(host, |f| (false, f.reports.insert(input.clone())));
     }
-    if found.flow.is_none() && !found.visibility.is_internal() {
-        return origin::place(host, input, None);
+    let at = found.flow.clone().map(|flow| Cursor {
+        flow,
+        hop: found.hop,
+        parent: found.parent.clone(),
+    });
+    // The exchange of a person's work may not have opened yet, so the report has nothing to be recorded in.
+    if at.as_ref().is_some_and(Cursor::is_root) {
+        return origin::place(host, input, at);
     }
     let Some(bot) = conversation_bot(host, thread) else {
         return;
@@ -730,10 +720,7 @@ pub(crate) fn bound(host: &Host, run: &RunId, inputs: &[InputId]) {
         let hidden = |f: &Flows, at: &Cursor| f.ledger.is_internal(&at.flow);
         let mut cursor = cursor;
         for placed in f.ledger.inputs.iter().filter(|p| inputs.contains(&p.id)) {
-            let Some(at) = placed.at.clone() else {
-                f.from_person.insert(run.clone());
-                continue;
-            };
+            let at = placed.at.clone();
             let hop = cursor.as_ref().map_or(at.hop, |c| c.hop.max(at.hop));
             let first = cursor
                 .as_ref()
@@ -782,7 +769,6 @@ pub(crate) fn unbound(host: &Host, run: &RunId, inputs: &[InputId]) {
 pub(crate) fn run_ended(host: &Host, run: &RunId) {
     with_flows(host, |f| {
         f.runs.remove(run);
-        f.from_person.remove(run);
         (f.ledger.read_for_good(run), ())
     });
 }

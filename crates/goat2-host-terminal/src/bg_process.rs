@@ -54,6 +54,9 @@ pub trait BgProcessWakeSink: Send + Sync + 'static {
     ) -> WakeFuture;
 
     fn notify_changed(&self, thread_id: &ThreadId);
+
+    /// The process runs, and none of its wakes has been sent yet.
+    fn started(&self, _process_id: &str) {}
 }
 
 /// Public snapshot of one host-managed background process.
@@ -471,6 +474,7 @@ impl BgProcessManager {
             reservation.committed = true;
         }
         reservation.notify.notify_waiters();
+        sink.started(&process_id);
 
         // Snapshot initial Running state before launching the supervisor so `waitMs == 0`
         // returns `Running` consistently while the supervisor owns the completion wake.

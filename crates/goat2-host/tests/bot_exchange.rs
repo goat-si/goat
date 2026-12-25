@@ -289,3 +289,92 @@ async fn a_restart_does_not_reset_the_count() {
     );
     w.host.shutdown().await;
 }
+
+/// The bot of `caller` waits for a file. When it appears, the host wakes the bot.
+async fn wait_for_file(w: &World, caller: &Caller, path: &std::path::Path) {
+    let waiting = (w.host.mcp())
+        .bot_wait_until(
+            caller,
+            goat2_host::api::BotWaitUntilArgs {
+                condition: goat2_host::api::WaitCondition::FileExists {
+                    path: path.display().to_string(),
+                },
+                ttl_seconds: None,
+                label: Some("the price list".into()),
+                client_request_id: None,
+            },
+        )
+        .await;
+    ok(&waiting);
+}
+
+/// A person asked for work that has to wait. When the wait ends, the bot may still ask another bot.
+#[tokio::test]
+async fn a_wait_a_person_asked_for_may_hand_work_on() {
+    let w = World::new().await;
+    let (a, b, _) = w.bots();
+    let list = w.folder().join("prices.txt");
+    w.person(&a, "tell Scout when the list is there").await;
+    wait_for_file(&w, &w.caller(&a).await, &list).await;
+    w.finish(&a, "I will tell Scout.").await;
+    std::fs::write(&list, "42").unwrap();
+    w.read(&a, "(file_exists) ended").await;
+    let ca = w.caller(&a).await;
+    ok(&w.send(&ca, &b, "the list is there").await);
+    w.host.shutdown().await;
+}
+
+/// A wait keeps the count of the run that started it, so waiting is no way back to the first hop.
+#[tokio::test]
+async fn a_wait_goes_on_with_the_count_of_its_run() {
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    let list = w.folder().join("prices.txt");
+    w.person(&a, "compare the prices").await;
+    let ca = w.caller(&a).await;
+    ok(&w.send(&ca, &b, "hop one").await);
+    w.read(&b, "hop one").await;
+    wait_for_file(&w, &w.caller(&b).await, &list).await;
+    w.finish(&b, "I will look when it is there.").await;
+    std::fs::write(&list, "42").unwrap();
+    w.read(&b, "(file_exists) ended").await;
+    let cb = w.caller(&b).await;
+    ok(&w.send(&cb, &c, "hop two").await);
+    w.read(&c, "hop two").await;
+    let cc = w.caller(&c).await;
+    ok(&w.send(&cc, &b, "hop three").await);
+    w.read(&b, "hop three").await;
+    ok(&w.send(&cb, &c, "hop four").await);
+    w.read(&c, "hop four").await;
+    assert_eq!(outcome(&w.send(&cc, &b, "hop five").await), "hop_limit");
+    w.host.shutdown().await;
+}
+
+/// Everything one message of a person leads to shares one exchange, so a bot that keeps setting up waits gets no fresh
+/// budget.
+#[tokio::test]
+async fn waits_of_one_request_share_one_exchange() {
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    let (first, second) = (w.folder().join("first"), w.folder().join("second"));
+    w.person(&a, "watch both lists").await;
+    wait_for_file(&w, &w.caller(&a).await, &first).await;
+    w.finish(&a, "I am watching.").await;
+    std::fs::write(&first, "1").unwrap();
+    w.read(&a, "(file_exists) ended").await;
+    let ca = w.caller(&a).await;
+    ok(&w.send(&ca, &b, "the first is there").await);
+    wait_for_file(&w, &ca, &second).await;
+    w.finish(&a, "One is there.").await;
+    std::fs::write(&second, "2").unwrap();
+    eventually("the second wake", || {
+        w.inputs(&a, "(file_exists) ended").len() == 2
+    })
+    .await;
+    let ca = w.caller(&a).await;
+    ok(&w.send(&ca, &c, "the second is there").await);
+    let flows = w.flows();
+    assert_eq!(flows.len(), 1, "{flows:?}");
+    assert_eq!(flows[0].hops.len(), 2, "{flows:?}");
+    w.host.shutdown().await;
+}
