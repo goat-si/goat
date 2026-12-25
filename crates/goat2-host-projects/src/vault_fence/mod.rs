@@ -56,7 +56,7 @@ pub use switch::{current, is_offered, serve, start_early};
 pub use {
     compiled::Compile,
     fence::FenceConfig,
-    records::HostEnv,
+    records::{HostEnv, HostFolders},
     running::Running,
     switch::{ThreadVaultFence, vault_fence_for_this_thread},
 };

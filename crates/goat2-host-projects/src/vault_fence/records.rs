@@ -41,7 +41,7 @@ pub struct HostEnv {
     pub missing_names_stay_open: bool,
     /// Asks for the folders of GOAT's helpers outside the data folder. The whole process shares that list, so a test that is
     /// not about them leaves this out.
-    pub host_folders: Option<fn() -> Vec<PathBuf>>,
+    pub host_folders: Option<HostFolders>,
 }
 
 impl HostEnv {
@@ -65,34 +65,81 @@ impl HostEnv {
             aws_credentials_file: path("AWS_SHARED_CREDENTIALS_FILE"),
             op_config_dir: path("OP_CONFIG_DIR"),
             missing_names_stay_open: !cfg!(target_os = "macos"),
-            host_folders: Some(goat2_engine_api::vault_fence::open_host_folders),
+            host_folders: Some(HostFolders::OF_THIS_PROCESS),
         }
     }
 
     pub(super) fn open_host_folders(&self) -> Vec<PathBuf> {
-        self.host_folders.map(|ask| ask()).unwrap_or_default()
+        self.host_folders
+            .map(|all| (all.open)())
+            .unwrap_or_default()
     }
 
     /// The same, as many as a policy takes.
     pub(super) fn host_folders_for_policy(&self) -> Vec<PathBuf> {
-        let folders = goat2_engine_api::vault_fence::host_folders_for_policy;
-        self.host_folders.map(|_| folders()).unwrap_or_default()
+        self.host_folders
+            .map(|all| (all.for_policy)())
+            .unwrap_or_default()
     }
 
     pub(super) fn knows_all_host_folders(&self) -> bool {
-        self.host_folders.is_none() || goat2_engine_api::vault_fence::knows_all_host_folders()
+        self.host_folders.is_none_or(|all| (all.knows_all)())
     }
 
     /// How the paths of all such folders begin, also of those that earlier hosts left or later ones make.
     pub(super) fn host_folder_names(&self) -> Vec<PathBuf> {
-        let names = goat2_engine_api::vault_fence::host_folder_names;
-        self.host_folders.map(|_| names()).unwrap_or_default()
+        self.host_folders
+            .map(|all| (all.names)())
+            .unwrap_or_default()
     }
 
     /// Where a person's own services lie when `XDG_CONFIG_HOME` is set. They start at sign-in without the fence.
     pub(super) fn units_folder(&self) -> Option<PathBuf> {
         let config = self.config_home.as_ref().filter(|dir| dir.is_absolute());
         Some(config?.join("systemd/user"))
+    }
+
+    fn config_folder(&self) -> Option<PathBuf> {
+        let set = self.config_home.clone().filter(|dir| dir.is_absolute());
+        set.or_else(|| Some(self.home.as_ref()?.join(".config")))
+    }
+
+    /// Where Git looks for settings and hooks of the person, which it also uses in a program without the fence.
+    fn git_folder(&self) -> Option<PathBuf> {
+        Some(self.config_folder()?.join("git"))
+    }
+
+    /// Where a desktop on Linux writes down the person's own folders.
+    fn user_folders_file(&self) -> Option<PathBuf> {
+        let is_there = !cfg!(target_os = "macos");
+        is_there
+            .then(|| self.config_folder())?
+            .map(|dir| dir.join("user-dirs.dirs"))
+    }
+
+    /// Where GOAT's extension saves an agent's downloads, below the folder that a browser uses. The browser would follow a
+    /// link there, also into a folder that is closed to agents. Another folder that the person chose in the browser is not known.
+    fn browser_downloads(&self) -> Option<PathBuf> {
+        let home = self.home.as_deref()?;
+        let named = (self.user_folders_file())
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .and_then(|text| download_folder(&text, home));
+        Some(
+            named
+                .unwrap_or_else(|| home.join("Downloads"))
+                .join("goat-downloads"),
+        )
+    }
+
+    /// What agents only read besides the places that are the same for everybody.
+    pub(super) fn read_only_places(&self) -> Vec<PathBuf> {
+        let places = [
+            self.units_folder(),
+            self.git_folder(),
+            self.user_folders_file(),
+            self.browser_downloads(),
+        ];
+        places.into_iter().flatten().collect()
     }
 
     /// Where a program that GOAT starts without the fence looks for its settings.
@@ -109,6 +156,40 @@ impl HostEnv {
             Tool::Op => env.op_settings(),
         }
     }
+}
+
+/// What this process says about folders for GOAT's helpers ([goat2_engine_api::vault_fence::HostFolder]).
+#[derive(Debug, Clone, Copy)]
+pub struct HostFolders {
+    pub open: fn() -> Vec<PathBuf>,
+    pub for_policy: fn() -> Vec<PathBuf>,
+    pub knows_all: fn() -> bool,
+    pub names: fn() -> Vec<PathBuf>,
+}
+
+impl HostFolders {
+    pub const OF_THIS_PROCESS: Self = Self {
+        open: goat2_engine_api::vault_fence::open_host_folders,
+        for_policy: goat2_engine_api::vault_fence::host_folders_for_policy,
+        knows_all: goat2_engine_api::vault_fence::knows_all_host_folders,
+        names: goat2_engine_api::vault_fence::host_folder_names,
+    };
+}
+
+/// `XDG_DOWNLOAD_DIR` from the text of `user-dirs.dirs`. A desktop writes it as a path below `$HOME` or a full one.
+fn download_folder(text: &str, home: &Path) -> Option<PathBuf> {
+    let mut found = None;
+    for line in text.lines() {
+        let Some(value) = line.trim().strip_prefix("XDG_DOWNLOAD_DIR=") else {
+            continue;
+        };
+        let value = value.trim().trim_matches('"');
+        found = match value.strip_prefix("$HOME") {
+            Some(rest) => Some(home.join(rest.trim_start_matches('/'))),
+            None => Some(PathBuf::from(value)).filter(|path| path.is_absolute()),
+        };
+    }
+    found
 }
 
 /// GOAT's terminal server looks there too when `XDG_RUNTIME_DIR` is not set. Also when it is missing now: a host can
@@ -205,6 +286,14 @@ impl Records {
         }
         self.make_tmux_folders();
         make_open_host_folders();
+        // Only a folder that exists can be protected there.
+        #[cfg(target_os = "linux")]
+        for folder in [self.env.git_folder(), self.env.browser_downloads()] {
+            let made = folder.map_or(Ok(()), |folder| make_missing(&folder, 0o755));
+            made.map_err(|error| {
+                FenceStartError::refused("startup_folder_unusable", error.to_string())
+            })?;
+        }
         Ok(())
     }
 

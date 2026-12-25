@@ -98,7 +98,7 @@ pub(super) fn build(
         .flat_map(|tool| env.settings_of(tool))
         .chain(account_settings.iter().cloned())
         .chain(goat2_sandbox::system_tool_paths())
-        .chain(env.units_folder())
+        .chain(env.read_only_places())
         .collect();
     let mut policy = VaultFencePolicy::for_host(&FenceInputs {
         data_dirs: &records.data_dirs,

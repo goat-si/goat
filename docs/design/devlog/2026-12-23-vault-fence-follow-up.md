@@ -178,7 +178,7 @@ Open:
   names. On macOS a session is refused when a container service lies in a folder that holds its work folder, because the
   service would stay reachable.
 - [x] **Claude on macOS runs without the fence, and reads hooks and commands from the work folder, where a fenced agent can
-  leave one.** Decided on 2026-12-24, not built yet: with the setting on, GOAT starts Claude with `--setting-sources user`. In
+  leave one.** Decided on 2026-12-24 and built: with the setting on, GOAT starts Claude with `--setting-sources user`. In
   Claude Code 2.1.353 this stopped the project's hooks, MCP servers, commands, skills and `apiKeyHelper`. When the flag is
   given twice the last one counts, so GOAT puts its own last and refuses a person's. The home of the account becomes read-only
   for fenced agents. If something in a project cannot be turned off, the session is refused.
@@ -526,7 +526,7 @@ Open, before the fence is made ready:
 - [x] Downloads in the desktop app (`apps/desktop/src/preview/Downloads.ts`) and in the person's Chrome (`apps/chrome-extension/src/downloads.ts`) go to a
   path that an agent can turn into a link. The review saw this in GOAT's code. Whether Electron and Chrome then write through the link was not
   tried. If they do, this is a P1.
-- [x] At most 64 folders of earlier hosts are hidden. An agent can make more with such names, so that after a restart of the host a real one may stay visible.
+- [ ] At most 64 folders of earlier hosts are hidden (macOS: done, Linux: open). An agent can make more with such names, so that after a restart of the host a real one may stay visible.
   The host should say so and not count the fence as holding.
 - [x] The log of a decommission is opened again by its path when the finalizer starts, so an agent has a moment to put a link there.
 - [ ] The two tests for keyboard and mouse, see section 6.
@@ -552,13 +552,17 @@ These fail as well, in code that this branch does not change:
 
 Part 2 is #7403. This work is on top of it.
 
-- **Downloads in the app and in the person's Chrome.** Agents only read `agent-downloads` now, and `~/Downloads/goat-downloads`, where the extension saves. So
+- **Downloads in the app and in the person's Chrome.** The host makes the folder on Linux, where a missing one could not be protected, and takes the
+  person's own download folder from `user-dirs.dirs`. Agents only read `agent-downloads` now, and `~/Downloads/goat-downloads`, where the extension saves. So
   no agent can put a link there, and none can replace `~/Downloads`. Another download folder that the person chose in Chrome is not known to GOAT.
 - **Folders of earlier hosts.** On macOS the fence hides everything whose name begins like a folder of GOAT's helpers, so their number does not matter. GOAT's own tools look at
-  4,096 of them and open no file for a fenced agent when there are more.
-- **The log of a decommission** is opened without following a link.
+  4,096 of them and open no file for a fenced agent when there are more, or when the temporary folder cannot be read. On Linux a policy still names at most 64 of them, so
+  with more an agent there can open the others.
+  A fenced agent that works on GOAT itself cannot make such folders in the temporary folder either. Tests and development hosts there need another `TMPDIR`.
+- **The log of a decommission** is opened without following a link, and not when it is a pipe.
 - **Programs without the fence.** They look for other programs in folders that agents cannot write to before the person's own ones, so a planted `git` does not
-  stand in for the system's. Git runs no `core.fsmonitor` program there, and agents only read `~/.gitconfig` and `~/.config/git`.
+  stand in for the system's. Git runs no `core.fsmonitor` program there, and agents only read `~/.gitconfig`, `~/.config/git` and the same folder below
+  `XDG_CONFIG_HOME`. On Linux an agent can still make a `~/.gitconfig` that is missing.
 - **Programs that agents leave running (macOS).** Every fence profile denies the lookup of one service that does not exist. The kernel answers for each process whether it
   denies that name and no other, so GOAT finds such a program without a list, also after the host has started again. Before GOAT writes a program down it asks whether one of
   them may write to it, and it installs nothing while one runs. A development server that an agent left running therefore holds up an install, and not the programs that were
@@ -573,7 +577,7 @@ servers of such a session, scripts that settings of Codex and Claude name, files
 That audit read the code at 8b80aafe29 and named the code and a test for each box above that is ticked without a note. It ran no test.
 
 **A real Codex session behind the fence (2026-12-26, macOS).** A scratch host was built from bfffff33ef with `VAULT_FENCE_READY` set to true for this run only, which was not committed. It had its own data
-folder and port, and the setting was on in its settings file. The person's own Codex account ran one turn in full access (`gpt-6.1-terra`) with a script that tries each route. The
+folder and port, and the setting was on in its settings file. The person's own Codex account ran one turn in full access (`gpt-6.1-terra`) with a script that tries the routes in this table. The
 host status went from 0 enforced sessions to 1.
 
 | Tried by the agent | Without the fence | Behind it |
@@ -586,3 +590,7 @@ host status went from 0 enforced sessions to 1.
 
 NOT RUN in this live test: Linux, a saved secret used without asking, a second turn or a resumed session, turning the setting on in the settings page, a packaged app, and a
 Claude session beside the fenced one.
+
+**Review of these changes** (Opus 5.6, high) at e82fdf8d80 found two P1, and both are fixed. On macOS the rule for names of helper folders also hid two folders that programs behind
+the fence have to read: the one for text by Codex, which has another name now, and the script that GOAT sends to a new machine. That script now lies in a folder that only its own upload
+sees, so no agent can change it on the way. On Linux an agent could make the folder for the extension's downloads itself.

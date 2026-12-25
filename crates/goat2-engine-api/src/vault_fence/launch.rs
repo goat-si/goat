@@ -248,10 +248,16 @@ fn look_in_first(command: &mut std::process::Command, closed: &[PathBuf]) {
 /// Git runs the program that a repository names here on every `git status`, and agents can write to the repository. A setting in the
 /// environment counts more. The hooks and filters of a project are left alone, because people see and expect those.
 fn keep_git_from_starting_others(command: &mut std::process::Command) {
-    let count = value_of(command, "GIT_CONFIG_COUNT");
-    let count = count
-        .and_then(|count| count.to_str()?.parse::<usize>().ok())
-        .unwrap_or(0);
+    let count = value_of(command, "GIT_CONFIG_COUNT").unwrap_or_default();
+    // Git reads it like this. With anything else it starts nothing and says why, so that is left as it is.
+    let count = match count.to_str().map(str::trim_ascii_start) {
+        Some("") => 0,
+        Some(count) => match count.parse::<usize>() {
+            Ok(count) => count,
+            Err(_) => return,
+        },
+        None => return,
+    };
     command
         .env(format!("GIT_CONFIG_KEY_{count}"), "core.fsmonitor")
         .env(format!("GIT_CONFIG_VALUE_{count}"), "false")

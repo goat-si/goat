@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use super::super::test_support::FixedFence;
@@ -104,7 +105,7 @@ fn what_an_earlier_host_left_is_hidden_and_not_touched() {
     for folder in [&left, &other] {
         std::fs::create_dir(folder).unwrap();
     }
-    let parents = [root.path().to_path_buf()];
+    let parents = BTreeSet::from([root.path().to_path_buf()]);
     assert!(hide_left_in(&parents, 1));
     assert!(is_listed(&left) && left.is_dir());
     assert!(!is_listed(&other));
@@ -119,15 +120,49 @@ fn a_policy_names_few_of_the_left_folders_and_the_list_says_when_it_is_not_all()
     for number in 0..MAX_LEFT_IN_POLICY + 9 {
         std::fs::create_dir(root.path().join(format!("g2p-{number:016}"))).unwrap();
     }
-    let parents = [root.path().to_path_buf()];
+    // A name that is always the same does not compete with them.
+    let known = root.path().join("zz-known");
+    hide_from_agents(&known).unwrap();
+    let parents = BTreeSet::from([root.path().to_path_buf()]);
     assert!(!hide_left_in(&parents, 9));
     assert!(hide_left_in(&parents, MAX_LEFT));
     let here = |list: Vec<PathBuf>| {
         let here = list.iter().filter(|path| path.starts_with(root.path()));
         here.count()
     };
-    assert_eq!(here(open_host_folders()), MAX_LEFT_IN_POLICY + 10);
+    assert_eq!(here(open_host_folders()), MAX_LEFT_IN_POLICY + 11);
     let in_policy = host_folders_for_policy();
-    assert!(in_policy.iter().any(|path| path == own.path()));
-    assert!(here(in_policy) <= MAX_LEFT_IN_POLICY + 1);
+    for ours in [own.path(), &known] {
+        assert!(in_policy.iter().any(|path| path == ours), "{ours:?}");
+    }
+    assert!(
+        !own_host_folders().contains(&known),
+        "what uses it makes it"
+    );
+    assert!(here(in_policy) <= MAX_LEFT_IN_POLICY + 2);
+}
+
+/// An agent owns the temporary folder too, and can close it until the host starts again.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_does_not_count_as_empty() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("g2p-8899aabbccddeeff")).unwrap();
+    let parents = BTreeSet::from([root.path().to_path_buf(), root.path().join("missing")]);
+    let mode = |mode| std::fs::set_permissions(root.path(), PermissionsExt::from_mode(mode));
+    mode(0o300).unwrap();
+    let knows_all = hide_left_in(&parents, MAX_LEFT);
+    mode(0o700).unwrap();
+    assert!(!knows_all);
+    assert!(hide_left_in(&parents, MAX_LEFT));
+}
+
+#[test]
+fn a_temporary_folder_counts_once() {
+    let mut names = super::host_folder_names();
+    let all = names.len();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), all);
 }

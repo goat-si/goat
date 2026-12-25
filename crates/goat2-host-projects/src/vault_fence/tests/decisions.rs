@@ -451,6 +451,64 @@ fn the_folder_of_a_helper_is_hidden_by_every_policy_and_from_goats_own_tools() {
     assert_eq!(hides(), [false, false]);
 }
 
+/// GOAT opens no file for an agent while it cannot say which folders of helpers there are, and the fence closes them by name.
+#[test]
+fn what_is_known_of_the_helpers_folders_reaches_the_policy_and_goats_own_tools() {
+    use super::super::HostFolders;
+
+    let mut host = Host::new();
+    let known = |knows_all| HostFolders {
+        open: Vec::new,
+        for_policy: || vec!["/tmp/g2p-left".into()],
+        knows_all: if knows_all { || true } else { || false },
+        names: || vec!["/tmp/g2p-".into()],
+    };
+    host.env.host_folders = Some(known(true));
+    let fence = host.fence();
+    let policy = policy_of(&fence, &session("t1"));
+    assert!(policy.hidden_sockets.contains(&"/tmp/g2p-left".into()));
+    assert_eq!(
+        policy.hidden_prefixes,
+        [std::path::PathBuf::from("/tmp/g2p-")]
+    );
+    assert!(!fence.folders().is_incomplete);
+
+    host.env.host_folders = Some(known(false));
+    assert!(host.fence().folders().is_incomplete);
+}
+
+/// Git and a person's browser use these without the fence.
+#[test]
+fn agents_only_read_gits_settings_and_where_the_browser_saves_their_downloads() {
+    let mut host = Host::new();
+    let config = host.home.join("settings");
+    host.env.config_home = Some(config.clone());
+    file(
+        &config.join("user-dirs.dirs"),
+        r#"XDG_MUSIC_DIR="$HOME/Musik"
+XDG_DOWNLOAD_DIR="$HOME/Geladen""#,
+    );
+    let policy = policy_of(&host.fence(), &session("t1"));
+    let downloads = if cfg!(target_os = "macos") {
+        "Downloads"
+    } else {
+        "Geladen"
+    };
+    let downloads = host.home.join(downloads).join("goat-downloads");
+    for path in [
+        host.home.join(".gitconfig"),
+        host.home.join(".config/git"),
+        config.join("git"),
+        downloads.clone(),
+    ] {
+        assert!(policy.startup_paths.contains(&path), "{path:?}");
+    }
+    // On Linux a missing folder could not be protected.
+    let is_made = cfg!(target_os = "linux");
+    assert_eq!(downloads.is_dir(), is_made);
+    assert_eq!(config.join("git").is_dir(), is_made);
+}
+
 /// An agent can keep GOAT from finding its own installation, for example with the permissions of a folder above it.
 #[test]
 fn files_are_refused_while_the_fence_cannot_say_what_it_protects() {

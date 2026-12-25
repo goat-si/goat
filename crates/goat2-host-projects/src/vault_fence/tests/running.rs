@@ -438,6 +438,7 @@ async fn a_program_left_running_counts_although_no_list_has_it() {
 
     // Nobody says when it ends, and whoever waits finds out.
     let ends = async {
+        // discipline-allow: test-fixed-sleep the program ends while the other side already waits, and any order passes
         tokio::time::sleep(Duration::from_millis(50)).await;
         left.set(false);
     };
@@ -466,7 +467,9 @@ fn a_real_program_left_running_cannot_choose_what_is_trusted_later() {
     let settles = |ask: &dyn Fn() -> bool| {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !ask() {
-            assert!(Instant::now() < deadline, "{:?}", start());
+            if Instant::now() > deadline {
+                panic!("{:?}", start());
+            }
             // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -511,4 +514,35 @@ impl Drop for Killed {
         // SAFETY: a process that this test left running.
         unsafe { libc::kill(self.0, libc::SIGKILL) };
     }
+}
+
+/// Needs the launcher of this checkout.
+#[tokio::test]
+#[ignore = "starts the real launcher: run cargo build -p goat2-sandbox first"]
+async fn a_program_reads_the_folder_that_goat_made_for_it_and_no_other_program_does() {
+    use goat2_engine_api::vault_fence::HostFolder;
+    use goat2_host_kit::fenced_start::{spawn_behind_fence, spawn_behind_fence_with};
+
+    let host = Host::new();
+    let fence = VaultFence::new(host.with_the_real_launcher());
+    let _fence = goat2_engine_api::vault_fence::fence_for_this_thread(Some(fence));
+    let folder = HostFolder::new("goat2-install-").unwrap();
+    assert!(
+        folder.path().starts_with(&host.data),
+        "agents see nothing there"
+    );
+    let script = folder.path().join("install.sh");
+    std::fs::write(&script, "for another machine").unwrap();
+    let read = || {
+        let mut command = tokio::process::Command::new("/bin/cat");
+        command.arg(&script).current_dir("/");
+        command
+    };
+    let own = spawn_behind_fence_with(&mut read(), folder.path()).await;
+    let own = own.unwrap().wait_with_output().await.unwrap();
+    let said = String::from_utf8_lossy(&own.stderr).into_owned();
+    assert_eq!(own.stdout, b"for another machine", "{said}");
+    let other = spawn_behind_fence(&mut read()).await.unwrap();
+    let other = other.wait_with_output().await.unwrap();
+    assert!(!other.status.success() && other.stdout.is_empty());
 }

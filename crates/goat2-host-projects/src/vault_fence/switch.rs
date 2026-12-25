@@ -181,7 +181,7 @@ fn serve_in(
 ) -> Result<(TcpListener, PortGuard), String> {
     if !hide_left_folders() {
         tracing::warn!(
-            "the temporary folder holds too many folders with names of GOAT's helpers, so GOAT opens no files for fenced agents"
+            "the temporary folder cannot be read, or holds too many folders with names of GOAT's helpers, so GOAT opens no files for fenced agents"
         );
     }
     remove_left_folders(

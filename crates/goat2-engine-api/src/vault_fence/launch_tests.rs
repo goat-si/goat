@@ -175,6 +175,41 @@ fn a_start_without_the_fence_finds_the_systems_programs_before_those_agents_can_
     assert_eq!(value_of(&command, "PATH"), None);
 }
 
+/// The start itself does what the two tests around this one ask of its parts.
+#[tokio::test]
+async fn a_real_start_without_the_fence_has_the_order_of_folders_and_the_setting_for_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let _fence = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    let program = folder.join("agent");
+    let says = r#"echo "$PATH|$GIT_CONFIG_COUNT|$GIT_CONFIG_KEY_1=$GIT_CONFIG_VALUE_1""#;
+    write_script(&program, says);
+    let mut command = Command::new(&program);
+    let planted = folder.join("planted");
+    std::fs::create_dir(&planted).unwrap();
+    let path = std::env::join_paths([planted.clone(), "/usr/bin".into()]).unwrap();
+    command.env("PATH", path).env("GIT_CONFIG_COUNT", " 1");
+    let command = open_program(&unfenced(None, &[]), command).await;
+    let output = { command.unwrap() }.output().await.unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    let (path, git) = said.trim_end().split_once('|').unwrap();
+    assert_eq!(git, "2|core.fsmonitor=false");
+    let folders: Vec<PathBuf> = std::env::split_paths(path).collect();
+    let place = |folder: &Path| folders.iter().position(|one| one == folder);
+    assert!(place(Path::new("/usr/bin")) < place(&planted), "{path}");
+}
+
+#[test]
+fn a_count_that_git_refuses_is_left_to_git() {
+    let mut command = std::process::Command::new("git");
+    command.env("GIT_CONFIG_COUNT", "one");
+    keep_git_from_starting_others(&mut command);
+    assert_eq!(value_of(&command, "GIT_CONFIG_COUNT").unwrap(), "one");
+    command.env("GIT_CONFIG_COUNT", "");
+    keep_git_from_starting_others(&mut command);
+    assert_eq!(value_of(&command, "GIT_CONFIG_COUNT").unwrap(), "1");
+}
+
 /// The real git, with a repository whose settings name a program.
 #[test]
 fn git_starts_no_program_that_a_repository_names_for_every_status() {

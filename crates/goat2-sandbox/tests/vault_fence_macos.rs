@@ -613,7 +613,9 @@ fn a_program_that_an_agent_leaves_running_is_found_with_what_it_may_change() {
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while find(pid).is_some() {
-        assert!(Instant::now() < deadline, "it has ended and is still found");
+        if Instant::now() > deadline {
+            panic!("it has ended and is still found");
+        }
         // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
         std::thread::sleep(Duration::from_millis(10));
     }
