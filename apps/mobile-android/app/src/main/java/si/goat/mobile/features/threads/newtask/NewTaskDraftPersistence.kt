@@ -142,6 +142,9 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
     private fun decode(json: JSONObject): Pair<NewTaskDraftState, Long> {
         val environmentId = json.optText("environmentId")
         val projectId = json.optText("projectId")
+        val sent = json.optJSONObject("sent")?.let { NewTaskSentStart(it.getLong("at"), it.optText("params")) }
+        // Earlier versions sent a folder as a project. A host only ever refused that, so the draft is as good as unsent.
+        val isRefusedFolderStart = sent?.params?.let { runCatching { isStartLocationId(JSONObject(it).optString("projectId")) }.getOrDefault(false) } == true
         val draft = NewTaskDraftState(
             requestId = json.getString("requestId"),
             commandId = json.optText("commandId") ?: java.util.UUID.randomUUID().toString(),
@@ -196,8 +199,8 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
                     failedUploads = it.optInt("failedUploads", 0),
                 )
             },
-            sent = json.optJSONObject("sent")?.let { NewTaskSentStart(it.getLong("at"), it.optText("params")) },
-            startKey = json.optText("startKey") ?: json.getString("requestId"),
+            sent = sent.takeUnless { isRefusedFolderStart },
+            startKey = if (isRefusedFolderStart) java.util.UUID.randomUUID().toString() else json.optText("startKey") ?: json.getString("requestId"),
             contextRecords = NewTaskContextWireCodec.decodeContextRecordsJson(json.optJSONArray("contextRecords")),
             startResult = json.optJSONObject("started")?.let {
                 NewTaskStartOutcome.Started(GoatThreadRef(it.getString("environmentId"), it.getString("threadId")))
