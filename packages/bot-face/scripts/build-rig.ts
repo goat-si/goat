@@ -17,7 +17,7 @@ import {
 } from "../src/engine/rig.ts";
 import { item } from "../src/engine/math.ts";
 import { FACE_SIZES, type RigMove } from "../src/engine/sizes.ts";
-import { FACE_STATES } from "../src/engine/still.ts";
+import { FACE_STATES, SHAPE_RISE } from "../src/engine/still.ts";
 import type { BotShape, FaceState } from "../src/engine/types.ts";
 import { SHAPES } from "../src/shapes.ts";
 import { GOAT_ART, GOAT_HEAD, GOAT_STROKE } from "./goat-art.ts";
@@ -250,13 +250,6 @@ function reach(outline: readonly Point[], centre: Point, angle: number): number 
  */
 const MOUTH_LIFT: Partial<Record<BotShape, number>> = { star: 2.6, clover: 5, cat: 1.3, flower: 0.9, pebble: 0.6, ghost: 0.3 };
 
-/**
- * The clover's face sits right above the notches beside its stem, so a look to the side takes the mouth over one. These are
- * the least heights at which each state's own looks leave it whole. In the other states none does, and a higher face would
- * take the eyes into the upper notches. test/mouth.test.ts holds them to both.
- */
-const RISE: Partial<Record<BotShape, RigMember["rise"]>> = { clover: { reading: 0.7, working: 0.4, failed: 0.75 } };
-
 function member(shape: BotShape): RigMember {
   const { body, eyes: rects } = SHAPES[shape];
   // The apps draw the 40 unit shape with translate(2 0) scale(0.5); an eye rect is 3.2 by 6.6.
@@ -276,7 +269,7 @@ function member(shape: BotShape): RigMember {
     if (row.length > 1) half = Math.min(half, (Math.max(...row) - Math.min(...row)) / 2);
   }
   const mouthLift = MOUTH_LIFT[shape];
-  const rise = RISE[shape];
+  const rise = SHAPE_RISE[shape];
   return {
     eyes,
     ...(mouthLift === undefined ? {} : { mouthLift }),

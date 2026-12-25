@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { Face } from "../src/engine/engine.ts";
 import { RIM } from "../src/engine/eyes.ts";
-import { FACE_RIG } from "../src/engine/index.ts";
+import { FACE_RIG, FACE_STATES } from "../src/engine/index.ts";
 import { MemberHead } from "../src/engine/member.ts";
 import type { FacePose } from "../src/engine/motion.ts";
 import type { FaceState } from "../src/engine/types.ts";
@@ -63,8 +63,7 @@ describe("the mouth of a member shape", () => {
       for (const seed of ["19", "0", "7"]) {
         let frame = 0;
         watch(new Face({ rig, seed, sizePx: 96, state }), 30, (pose, time) => {
-          // The first look starts together with the rise.
-          if (time < 0.5 || frame++ % 6 !== 0) return;
+          if (frame++ % 6 !== 0) return;
           const both = twice.draw(pose);
           const [drawn, made] = both;
           const where = state + " " + seed + " " + time.toFixed(2) + " s";
@@ -89,7 +88,7 @@ describe("the mouth of a member shape", () => {
     for (const state of ["reading", "working"] as const) {
       for (const [seed, sizePx] of [["19", 56], ["7", 56], ["0", 36], ["a", 96]] as const) {
         const face = new Face({ rig, seed, sizePx, state });
-        let before: number | null = null;
+        let before: number | null = higher(twice.draw(face.pose()), 2);
         for (let i = 1; i <= 30 * 60; i++) {
           face.advance(FRAME);
           const pose = face.pose();
@@ -97,13 +96,53 @@ describe("the mouth of a member shape", () => {
           const shown = Math.cos((pose.gazeYaw * Math.PI) / 180) * Math.cos((pose.gazePitch * Math.PI) / 180) > 0.75;
           const both = shown ? twice.draw(pose) : null;
           const now = both !== null && both[0].length === 4 ? higher(both, 2) : null;
-          // It eases in once. After that the face moves as its pose does and in no other way.
-          if (now !== null && before !== null && Math.abs(now - before) > (i < 60 ? 0.12 : 0.001)) {
+          // From the first frame on the face moves as its pose does and in no other way.
+          if (now !== null && before !== null && Math.abs(now - before) > 0.001) {
             expect.fail([state, seed, sizePx, "px", (i / 60).toFixed(2), "s:", (now - before).toFixed(3), "units in a frame"].join(" "));
           }
           before = now;
         }
       }
+    }
+  });
+
+  it("stands as high still as in its first live frame, and the still eyes are whole", () => {
+    for (const rig of NAMES) {
+      const twice = new Twice(rig);
+      for (const state of FACE_STATES) {
+        const where = rig + " " + state;
+        const rise = FACE_RIG.member.shapes[rig].rise?.[state] ?? 0;
+        const live = new Face({ rig, seed: "7", sizePx: 56, state });
+        const small = new Face({ rig, seed: "7", sizePx: 16, state });
+        expect(live.pose().rise, where).toBe(rise);
+        expect(small.pose().rise, where).toBe(rise);
+        const still = contours(live.rest(), ["body", "eyes"]);
+        expect(contours(live.frame(), ["body", "eyes"]), where).toEqual(still);
+        expect(contours(small.frame(), ["body", "eyes"]), where).toEqual(still);
+        const [drawn, made] = twice.draw(small.pose());
+        for (let mark = 0; mark < drawn.length - 1; mark++) expect(off(made[mark]!, drawn[mark]!, rise), where).toBeLessThan(0.001);
+      }
+    }
+  });
+
+  it("keeps its height when a face starts, and between a still size and a moving one", () => {
+    for (const state of ["reading", "working", "failed"] as const) {
+      const rise = FACE_RIG.member.shapes.clover.rise![state]!;
+      const face = new Face({ rig: "clover", seed: "19", sizePx: 56, state });
+      const hold = (px: number) => {
+        face.setSize(px);
+        for (let i = 0; i <= 60; i++) {
+          expect(face.pose().rise, state + " " + px + " px, frame " + i).toBeCloseTo(rise, 9);
+          face.advance(FRAME);
+        }
+      };
+      for (const px of [56, 16, 56, 24, 16, 96]) hold(px);
+      // A still face that changes its state takes the new height at once, like its eyes, and starts from there.
+      face.setSize(16);
+      face.setState("idle");
+      expect(face.pose().rise).toBe(0);
+      face.setState(state);
+      hold(56);
     }
   });
 
