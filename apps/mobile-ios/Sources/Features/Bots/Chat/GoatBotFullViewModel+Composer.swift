@@ -179,7 +179,7 @@ extension GoatBotFullViewModel {
     }
 
     public var hasDraft: Bool {
-        !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty || attachmentsBeingFitted > 0
+        !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || attachmentSlotsInUse > 0
     }
 
     /// RN `GoatBotEmptyChat` `onSelectStarter`: populates the composer only when empty and ready.
@@ -192,8 +192,14 @@ extension GoatBotFullViewModel {
         return true
     }
 
-    /// RN canSubmit: the chat can send and there is a draft (text or attachments). A photo still being made smaller belongs to it.
-    public var canSubmit: Bool { chatCanCompose && hasDraft && attachmentsBeingFitted == 0 }
+    /// RN canSubmit: the chat can send and there is a draft (text or attachments). A photo that is still being copied or made
+    /// smaller belongs to it. A queued message that is being changed keeps its own files, so it needs words and waits for nothing.
+    public var canSubmit: Bool {
+        guard queuedEdit == nil else {
+            return chatCanCompose && !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return chatCanCompose && hasDraft && attachmentsBeingPrepared == 0
+    }
 
     /// RN showStopAction: no draft and a turn is running (GoatBotComposer.tsx:114).
     public var showsStop: Bool { !hasDraft && turnRunning }
@@ -349,8 +355,8 @@ extension GoatBotFullViewModel {
 
     /// A pick that failed before staging (camera unavailable, unreadable photo).
     public func reportAttachmentFailure(title: String, message: String, expectedGeneration: Int? = nil) {
-        if let expectedGeneration, expectedGeneration != generation { return }
-        attachmentAlert = GoatBotAlertMessage(title: title, message: message)
+        guard let home = attachmentHome(of: expectedGeneration) else { return }
+        unsentFiles[home.chat].alert = GoatBotAlertMessage(title: title, message: message)
     }
 
     static func mimeType(for url: URL) -> String {

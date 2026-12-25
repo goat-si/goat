@@ -116,7 +116,9 @@ public enum ComposerAttachmentPresentation {
 struct ComposerAttachmentStripView: View {
     @Environment(\.goatPalette) private var palette
     let attachments: [ComposerAttachmentItem]
+    var imports: [ComposerAttachmentImports.Item] = []
     let onRemove: (String) -> Void
+    var onCancelImport: (UUID) -> Void = { _ in }
 
     static let thumbnailSize: CGFloat = 72
     static let thumbnailCornerRadius: CGFloat = 16
@@ -133,6 +135,9 @@ struct ComposerAttachmentStripView: View {
                     } else {
                         filePill(item)
                     }
+                }
+                ForEach(imports) { item in
+                    ComposerImportingTile(isVideo: item.isVideo) { onCancelImport(item.id) }
                 }
             }
             .padding(.horizontal, ComposerCapsuleStyle.expandedEditorHorizontalPadding)

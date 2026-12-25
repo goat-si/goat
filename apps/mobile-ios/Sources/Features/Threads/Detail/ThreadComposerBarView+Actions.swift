@@ -78,7 +78,7 @@ extension ThreadComposerBarView {
                 loadedMachineID: loadedDetail?.summary.machineID,
                 threadTitle: loadedDetail?.summary.title,
                 draftText: viewModel.draftText,
-                hasStagedAttachments: !viewModel.stagedAttachments.isEmpty,
+                hasStagedAttachments: viewModel.attachmentSlotsInUse > 0,
                 isEditingQueuedMessage: viewModel.editingQueuedEntry != nil,
                 isThreadLoaded: isThreadLoaded,
                 isSending: viewModel.isSending,

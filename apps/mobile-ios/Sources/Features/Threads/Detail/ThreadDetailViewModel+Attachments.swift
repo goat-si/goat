@@ -235,7 +235,7 @@ extension ThreadDetailViewModel {
     }
 
     /// Async entry point performing attachment file validation and zero-copy staging completely off `@MainActor`.
-    public func stageImportedFileURLsAsync(_ urls: [URL], stagingDirectory: URL? = nil) async {
+    public func stageImportedFileURLsAsync(_ urls: [URL], stagingDirectory: URL? = nil, isWanted: @MainActor () -> Bool = { true }) async {
         guard !urls.isEmpty else { return }
         sendErrorMessage = nil
         beginStagingOperation()
@@ -254,8 +254,32 @@ extension ThreadDetailViewModel {
                 isKorean: isKorean
             )
         }.value
-        applyStagingResult(result)
+        if isWanted() { applyStagingResult(result) } else { enqueueBackgroundUnlink(Array(result.ownedURLsByID.values)) }
         endStagingOperation()
+    }
+
+    /// Attachments in the draft and those still on their way into it.
+    var attachmentSlotsInUse: Int { stagedAttachments.count + attachmentImports.items.count }
+
+    /// The composer shows its attachment row for these too. A queued message that is being edited has its own files.
+    var pendingAttachmentImports: [ComposerAttachmentImports.Item] {
+        editingQueuedEntry == nil ? attachmentImports.items : []
+    }
+
+    /// Takes what the photo picker handed over. Send waits from here on until each file is in the draft, has failed or was
+    /// removed. A file that fails is named above the composer, also when others arrive after it.
+    @discardableResult
+    func importPickedFiles(_ files: [ComposerPickedFile]) -> Task<Void, Never>? {
+        guard !files.isEmpty else { return nil }
+        sendErrorMessage = nil
+        return attachmentImports.start(files) { [self] result, isWanted in
+            let earlierFailure = sendErrorMessage
+            switch result {
+            case .success(let url): await stageImportedFileURLsAsync([url], isWanted: isWanted)
+            case .failure(let error): sendErrorMessage = error.localizedDescription
+            }
+            if let earlierFailure { sendErrorMessage = earlierFailure }
+        }
     }
 
     /// Awaits all background attachment staging operations started via `stageImportedFileURLs(_:)`.
@@ -293,12 +317,10 @@ extension ThreadDetailViewModel {
 
     func beginStagingOperation() {
         activeStagingOperationCount += 1
-        isStagingAttachments = true
     }
 
     func endStagingOperation() {
         activeStagingOperationCount = max(0, activeStagingOperationCount - 1)
-        isStagingAttachments = activeStagingOperationCount > 0
     }
 
     func applyStagingResult(_ result: AttachmentStagingBatchResult) {

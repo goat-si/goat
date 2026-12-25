@@ -95,9 +95,13 @@ public struct ThreadComposerBarView: View {
     private var layoutMode: ComposerCapsuleLayoutMode {
         ComposerCapsuleLayoutMode.resolve(
             isMultilineDraft: viewModel.isMultilineDraft,
-            hasStagedAttachments: !viewModel.composerAttachments.isEmpty,
+            hasStagedAttachments: showsAttachmentStrip,
             hasWrappedCompactLine: wrappedCompactLatchLength != nil
         )
+    }
+
+    private var showsAttachmentStrip: Bool {
+        !viewModel.composerAttachments.isEmpty || !viewModel.pendingAttachmentImports.isEmpty
     }
 
     private var threadProviderID: String? {
@@ -258,7 +262,7 @@ public struct ThreadComposerBarView: View {
     private func handleAttachmentAction(_ action: ComposerAttachmentAction) {
         switch action {
         case .photoLibrary:
-            switch ComposerAttachmentMenuModel.photoLibraryPresentation(staged: viewModel.stagedAttachments.count) {
+            switch ComposerAttachmentMenuModel.photoLibraryPresentation(staged: viewModel.attachmentSlotsInUse) {
             case .present:
                 // Defer presentation by one turn so SwiftUI's Menu UIContextMenuInteraction finishes
                 // dismissing before presenting PHPickerViewController (prevents dropped re-opens on iOS).
@@ -357,7 +361,7 @@ public struct ThreadComposerBarView: View {
                 isIdle: viewModel.runState.phase == .idle && !viewModel.isStreamingActive && !viewModel.isSending,
                 needsYou: viewModel.hasOpenApproval || viewModel.hasOpenUserInputRequest || viewModel.awaitingQuestionAnswer,
                 isPlanMode: ComposerPlanMode.isEnabled && viewModel.composerConfig.interactionMode == .plan,
-                isDraftEmpty: viewModel.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && viewModel.stagedAttachments.isEmpty
+                isDraftEmpty: viewModel.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && viewModel.attachmentSlotsInUse == 0
             ) { suggestedText in
                 draftOriginTracker.resetPending()
                 viewModel.draftText = suggestedText
@@ -454,13 +458,13 @@ public struct ThreadComposerBarView: View {
                 }
             }
             ComposerSecretChipStrip(viewModel: viewModel)
-            if !viewModel.composerAttachments.isEmpty {
+            if showsAttachmentStrip {
                 stagedAttachmentsStrip
             }
 
             ComposerCapsuleLayout(
                 isExpanded: isExpanded,
-                hasStagedAttachments: !viewModel.composerAttachments.isEmpty
+                hasStagedAttachments: showsAttachmentStrip
             ) {
                 attachmentButton
                 plainComposerField
@@ -651,13 +655,13 @@ public struct ThreadComposerBarView: View {
             DraftAttachmentMediaMIME.isVideo(mimeType: $0.mimeType, fileName: $0.fileName, localURI: $0.localURI)
         }
         if hasVideo {
-            ComposerMediaAwareAttachmentStripView(attachments: viewModel.stagedAttachments) { id in
+            ComposerMediaAwareAttachmentStripView(attachments: viewModel.stagedAttachments, imports: viewModel.pendingAttachmentImports) { id in
                 viewModel.removeStagedAttachment(id: id)
-            }
+            } onCancelImport: { viewModel.attachmentImports.cancel($0) }
         } else {
-            ComposerAttachmentStripView(attachments: viewModel.stagedAttachments) { id in
+            ComposerAttachmentStripView(attachments: viewModel.stagedAttachments, imports: viewModel.pendingAttachmentImports) { id in
                 viewModel.removeStagedAttachment(id: id)
-            }
+            } onCancelImport: { viewModel.attachmentImports.cancel($0) }
         }
     }
 }

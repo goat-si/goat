@@ -116,7 +116,7 @@ public struct GoatBotRouteScreen: View {
         })
     }
 
-    private static func makeViewModel(
+    static func makeViewModel(
         route: GoatRoute,
         workspace: WorkspaceViewModel,
         state: GoatBotRouteState
@@ -137,6 +137,7 @@ public struct GoatBotRouteScreen: View {
         )
         model.deferHomeLoad = true
         model.draftStore = .live
+        model.unsentFiles = .shared
         model.seed(from: workspace.snapshot)
         model.loadAvatar = { [client = workspace.client] env, path in
             if let botCalls = client as? any GoatBotClientCalls {
