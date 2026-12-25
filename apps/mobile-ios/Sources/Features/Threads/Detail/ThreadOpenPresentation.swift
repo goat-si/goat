@@ -92,6 +92,8 @@ enum ThreadOpenFacts {
 struct ThreadLinkTimeline: Equatable {
     static let syncingDelay: TimeInterval = 0.8
     static let slowDelay: TimeInterval = 4
+    /// Whether the connection became slow shows only when it is looked at.
+    static let slowRecheck: TimeInterval = 1
     static let offlineDelay: TimeInterval = 5
     static let minimumDisplay: TimeInterval = 0.6
     /// Dates are not exact to the last digit, so a moment counts as reached a little early.
@@ -99,7 +101,7 @@ struct ThreadLinkTimeline: Equatable {
 
     struct Request: Equatable {
         let startedAt: Date
-        /// A refresh the person waits for names itself; one that follows a live event only when it is slow.
+        /// A refresh the person waits for names itself. One that follows a live event never does: what is on screen is confirmed.
         let announcesSync: Bool
     }
 
@@ -107,6 +109,8 @@ struct ThreadLinkTimeline: Equatable {
     var failure: ThreadOpenFailure.Kind?
     var socketDownSince: Date?
     var isReconnecting = false
+    /// The connection itself is slow (`NativeLinkHealth.showSlowNotice`). A long wait alone does not say so.
+    var isLinkSlow = false
     private(set) var shown: ThreadLinkState = .quiet
     private(set) var shownAt: Date?
 
@@ -114,12 +118,18 @@ struct ThreadLinkTimeline: Equatable {
         if failure == .signInRequired { return .signInRequired }
         if isReconnecting { return .reconnecting }
         if failure == .unreachable { return .offline }
-        func passed(_ delay: TimeInterval, since start: Date?) -> Bool { start.map { now.timeIntervalSince($0) >= delay - Self.tolerance } ?? false }
-        if passed(Self.offlineDelay, since: socketDownSince) { return .offline }
-        if passed(Self.slowDelay, since: requests.values.map(\.startedAt).min()) { return .slow }
-        if passed(Self.syncingDelay, since: syncStart) { return .syncing }
+        if Self.passed(Self.offlineDelay, since: socketDownSince, at: now) { return .offline }
+        if isLinkSlow, Self.passed(Self.slowDelay, since: syncStart, at: now) { return .slow }
+        if Self.passed(Self.syncingDelay, since: syncStart, at: now) { return .syncing }
         // A socket that just dropped shows nothing yet, nor does the refresh it took along.
         return failure == nil || (failure == .offline && socketDownSince != nil) ? .quiet : .stale
+    }
+
+    /// Something waits longer than a working connection needs, also what shows nothing. Reason to ask the socket for a sign of life.
+    func waitsLong(at now: Date) -> Bool { Self.passed(Self.slowDelay, since: requests.values.map(\.startedAt).min(), at: now) }
+
+    private static func passed(_ delay: TimeInterval, since start: Date?, at now: Date) -> Bool {
+        start.map { now.timeIntervalSince($0) >= delay - tolerance } ?? false
     }
 
     private var syncStart: Date? { requests.values.filter(\.announcesSync).map(\.startedAt).min() }
@@ -137,6 +147,7 @@ struct ThreadLinkTimeline: Equatable {
         var changes = requests.values.map { $0.startedAt.addingTimeInterval(Self.slowDelay) }
         if let syncStart { changes.append(syncStart.addingTimeInterval(Self.syncingDelay)) }
         if let socketDownSince { changes.append(socketDownSince.addingTimeInterval(Self.offlineDelay)) }
+        if Self.passed(Self.slowDelay, since: syncStart, at: now) { changes.append(now.addingTimeInterval(Self.slowRecheck)) }
         return changes.filter { $0 > now }.min()
     }
 }
@@ -192,7 +203,7 @@ struct ThreadOpenPresentation: Equatable {
         switch content {
         case .cached, .live:
             body = .messages
-            row = Self.row(link, savedAt: savedAt, now: now, copy: copy)
+            row = Self.row(link, isConfirmed: content == .live, savedAt: savedAt, now: now, copy: copy)
             subtitle = switch link {
             case .syncing: copy.syncing
             case .slow: copy.slow
@@ -227,12 +238,14 @@ struct ThreadOpenPresentation: Equatable {
         }
     }
 
-    private static func row(_ link: ThreadLinkState, savedAt: Date?, now: Date, copy: ThreadOpenCopy) -> Row? {
+    private static func row(_ link: ThreadLinkState, isConfirmed: Bool, savedAt: Date?, now: Date, copy: ThreadOpenCopy) -> Row? {
         // A page saved before its time was recorded names no age.
         let saved = savedAt.map { copy.saved(age: copy.age(from: $0, to: now)) } ?? copy.showingSaved
         return switch link {
         case .quiet, .syncing: nil
-        case .slow: Row(text: "\(copy.slow) · \(copy.showingSaved)", symbolName: nil, showsSpinner: false, showsRetry: true, needsSignIn: false)
+        case .slow:
+            // Messages the machine confirmed are not called saved ones.
+            Row(text: isConfirmed ? copy.slow : "\(copy.slow) · \(copy.showingSaved)", symbolName: nil, showsSpinner: false, showsRetry: true, needsSignIn: false)
         case .stale: Row(text: "\(copy.couldNotUpdate) · \(saved)", symbolName: nil, showsSpinner: false, showsRetry: true, needsSignIn: false)
         case .offline: Row(text: "\(copy.isOffline) · \(saved)", symbolName: "wifi.slash", showsSpinner: false, showsRetry: false, needsSignIn: false)
         case .reconnecting: Row(text: copy.reconnectingToMachine, symbolName: nil, showsSpinner: true, showsRetry: false, needsSignIn: false)

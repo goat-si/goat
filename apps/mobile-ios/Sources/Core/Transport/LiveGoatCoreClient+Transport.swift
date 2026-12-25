@@ -240,7 +240,12 @@ extension LiveGoatCoreClient {
     @discardableResult
     private func promoteConnectedSocket(environmentID: String, socketID: String) -> Bool {
         ensureRustFFIBridgesAttached()
-        var wasRevoked = false
+        var wasRevoked = false, replaced: String?
+        // It was given up while its last word was on the way. The socket that is up must not make room for it.
+        if connectionRecovery.link.isCancelledDial(socketID: socketID), lock.withLock({ socketIDByEnv[environmentID].map { $0 != socketID } ?? false }) {
+            bridge.closeManagedSocket(socketID: socketID, reason: "superseded-pending")
+            return false
+        }
         let (resolvedSocket, cancelledWatchdog): (String?, DispatchWorkItem?) = lock.withLock {
             let candidate = socketID.isEmpty ? (socketIDByEnv[environmentID] ?? pendingSocketIDByEnv[environmentID]) : socketID
             guard let candidate, !candidate.isEmpty else { connectionStatusByEnv[environmentID] = .online; return (nil, disarmForegroundReconnectWatchdogLocked()) }
@@ -254,6 +259,7 @@ extension LiveGoatCoreClient {
             wasRevoked = revokedEnvIDs.remove(environmentID) != nil
             let wd = disarmForegroundReconnectWatchdogLocked()
             guard previous != candidate else { return (nil, wd) }
+            replaced = previous
             subscribedThreadsByEnv.removeValue(forKey: environmentID)
             return (candidate, wd)
         }
@@ -262,6 +268,9 @@ extension LiveGoatCoreClient {
         if wasRevoked { LiveRemovedMachines.shared.forget(client: self, environmentID: environmentID) }
         clearPendingDialTimestamp(environmentID: environmentID)
         guard let sock = resolvedSocket else { return false }
+        if let replaced { retireReplacedSocket(environmentID: environmentID, socketID: replaced) }
+        let isRelay = (bridge as? any PenRoamingBridgeProtocol)?.isSocketOnRelay(socketID: sock) ?? false
+        reportLink(.connected(isRelay: isRelay, rttMs: nil), environmentID: environmentID, socketID: sock)
         socketGovernor.confirmConnected(environmentID: environmentID, socketID: sock)
         let failover = socketGovernor.reportHubHealth(environmentID: environmentID, health: .healthy)
         applyGovernorEvictions(failover.evicted)
@@ -320,6 +329,7 @@ extension LiveGoatCoreClient {
         let params = LiveGoatCoreClientProjections.encodeJSON(payload)
         let sent = LiveHostRpcSessionCoordinator.offeringReplayGap(topic: "subscribe_thread", paramsJSON: params, cursor: cursor?.json) ?? params
         threadOpens.beginReplay(environmentID: environmentID, key: subKey)
+        beginHostSync(environmentID: environmentID, token: subKey)
         frames.botSettings.runtimeStore.beginReplay(environmentID: environmentID, subscriptionKey: subKey)
         do {
             try bridge.subscribeTopic(
@@ -335,6 +345,7 @@ extension LiveGoatCoreClient {
         } catch {
             GoatCoreLog.warning("subscribe_thread failed env=\(environmentID) thread=\(subKey): \(error)")
             threadOpens.endReplay(environmentID: environmentID, key: subKey)
+            endHostSync(environmentID: environmentID, token: subKey)
             lock.withLock { if socketIDByEnv[environmentID] == socketID { _ = subscribedThreadsByEnv[environmentID]?.remove(subKey) } }
         }
     }
@@ -406,6 +417,8 @@ extension LiveGoatCoreClient {
         socketGovernor.releaseSocket(environmentID: envID, socketID: socketID)
         let closeCode = effectiveSocketCloseCode(environmentID: envID, socketID: socketID, detail: detail)
         let isRevoked = closeCode == 4401
+        reportLink(.closed(closeCode: closeCode ?? 1006, retryAtMs: nil), environmentID: envID, socketID: socketID)
+        if endFailedReplacement(environmentID: envID, socketID: socketID, isRevoked: isRevoked) { return }
         let (wasActive, wasPending, shouldRetry, allOffline) = lock.withLock { () -> (Bool, Bool, Bool, Bool) in
             let activeMatch = (socketIDByEnv[envID] == socketID || socketID.isEmpty)
             let pendingMatch = (pendingSocketIDByEnv[envID] == socketID)
@@ -416,7 +429,7 @@ extension LiveGoatCoreClient {
                 lastDrainedSocketIDByEnv.removeValue(forKey: envID)
             }
             guard activeMatch || pendingMatch else { return (false, false, false, socketIDByEnv.isEmpty) }
-            connectionStatusByEnv[envID] = isRevoked ? .authExpired : .offline
+            connectionStatusByEnv[envID] = isRevoked ? .authExpired : pendingSocketIDByEnv[envID] == nil ? .offline : .connecting
             invalidateOfflineShellSummaryLocked(); workspaceStateGeneration &+= 1
             if isRevoked {
                 revokedEnvIDs.insert(envID)

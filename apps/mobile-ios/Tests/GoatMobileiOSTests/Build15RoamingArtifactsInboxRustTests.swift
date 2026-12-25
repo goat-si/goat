@@ -472,7 +472,9 @@ final class Build15RoamingArtifactsInboxRustTests: XCTestCase {
         bridge.inner.emitInboundFrame(
             environmentID: "env-roam-1",
             socketID: firstSocket,
-            rawJSON: #"{"type":"host_status","status":{"version":"2.0.0"}}"#
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+                "type": "host_status", "subId": try XCTUnwrap(bridge.sentRawFrames.compactMap { probeSubID(ofQuestion: $0.text) }.last),
+            ])
         )
         await fulfillment(of: [unsubscribed], timeout: 2.0)
         await client.waitForDrainIdle()

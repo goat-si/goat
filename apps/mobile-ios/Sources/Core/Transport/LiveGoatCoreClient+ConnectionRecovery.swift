@@ -50,8 +50,11 @@ extension LiveGoatCoreClient {
             bridge.setSocketCloseDetailHandler { envID, socketID, code, _, refusalReason in
                 state.recordClose(environmentID: envID, .init(socketID: socketID, code: code, refusalReason: refusalReason))
             }
+            linkBridge?.setParallelReplacementEnabled(true, nowMs: Self.epochMs())
+            if !isEffectivelyBackgrounded() { noteLinkForeground(isWake: false) }
         }
-        state.forgetThreads(environmentID: environmentID)
+        // The feeds of a socket that is still open end when the new one takes over.
+        if lock.withLock({ socketIDByEnv[environmentID] == nil }) { state.forgetThreads(environmentID: environmentID) }
         clearRustRevocation(environmentID: environmentID)
         armConnectionHeartbeatIfNeeded()
     }
@@ -199,8 +202,11 @@ extension LiveGoatCoreClient {
             reconnectQueue.async { [weak self] in
                 self?.handleThreadFeedEnded(environmentID: envID, socketID: event.socketID, subID: subID, code: code, message: message)
             }
+        case .clientPong:
+            handleClientPong(environmentID: envID, socketID: event.socketID, rawJSON: event.rawJSON)
         case .threadCaughtUp:
             guard let threadID = event.threadID else { return }
+            endHostSync(environmentID: envID, token: Self.threadKey(threadID: threadID, event: event))
             state.noteThreadLive(environmentID: envID, key: Self.threadKey(threadID: threadID, event: event), subID: event.subID)
         case .threadReset:
             // The host ends the feed of a deleted thread with this frame and no error (goat2-host-ws replay.rs do_replay).

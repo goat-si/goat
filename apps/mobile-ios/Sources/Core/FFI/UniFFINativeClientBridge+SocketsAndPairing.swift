@@ -59,6 +59,7 @@ extension UniFFINativeClientBridge {
                         epoch: event.attachmentEpoch
                     )
                 }
+                bridge.offerClientPing(socketID: event.socketId, generation: event.generation)
                 GoatCoreLog.info("Pen managed socket opened env=\(event.environmentId) socketId=\(event.socketId) epoch=\(event.attachmentEpoch) path=\(event.path)")
             }
         }

@@ -27,7 +27,7 @@ final class Build33DeadSocketTests: XCTestCase {
         host.client.handleSceneDidEnterBackground()
         host.client.handleSceneDidBecomeActive()
         await eventually("The return to the app probes the socket") { host.client.hasActiveForegroundProbeForTesting }
-        host.emit(["type": "host_status", "status": ["version": "2.0.0"]])
+        host.answerProbes()
         await eventually("The probe ends") { !host.client.hasActiveForegroundProbeForTesting }
         XCTAssertFalse(host.bridge.inner.closedSockets.contains(host.socketID))
         host.client.handleSceneDidEnterBackground()
@@ -112,7 +112,8 @@ final class Build33DeadSocketTests: XCTestCase {
         await eventually("The page is asked for") { !host.bridge.newestPages.isEmpty }
         now += 5
         vm.syncSocketStatus()
-        XCTAssertEqual(vm.linkState, .slow)
+        // The connection has not proved slow yet, so the screen does not say so. It is asked all the same.
+        XCTAssertEqual(vm.linkState, .syncing)
         // The probe may take 3 seconds. The heartbeat of Build 32 needs 28.
         await eventually("The dead socket is closed") { host.bridge.inner.closedSockets.contains(host.socketID) }
         await eventually("Another one is dialed") { host.bridge.inner.openedSockets.count >= 2 }

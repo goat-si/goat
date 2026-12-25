@@ -434,6 +434,7 @@ extension LiveGoatCoreClient {
         LiveRemovedMachines.shared.forget(client: self, environmentID: environmentID)
         // Messages from an earlier pairing, as in `pairMachine`: they must be gone before the socket opens.
         if (knowsSavedMachines && rollback.pairedMachines[environmentID] == nil) || lostEarlierPairing { discardOutbox(environmentID: environmentID) }
+        connectionRecovery.link.forgetRefusal(environmentID: environmentID)
         do {
             try connectMachineSocket(record)
         } catch {

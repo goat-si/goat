@@ -42,7 +42,8 @@ extension LiveGoatCoreClient {
 
     /// A dial is open or the next one is scheduled.
     private func isDialing(_ environmentID: String) -> Bool {
-        lock.withLock { pendingSocketIDByEnv[environmentID] != nil || reconnectWorkItemByEnv[environmentID] != nil }
+        guard dialBlockedUntilMs(environmentID: environmentID) == nil else { return false }
+        return lock.withLock { pendingSocketIDByEnv[environmentID] != nil || reconnectWorkItemByEnv[environmentID] != nil }
     }
 }
 

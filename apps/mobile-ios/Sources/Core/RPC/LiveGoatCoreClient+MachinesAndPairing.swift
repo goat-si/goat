@@ -47,7 +47,13 @@ extension LiveGoatCoreClient {
             }
             return found
         }
+        connectionRecovery.link.forgetRefusal(environmentID: id)
+        // Nothing would replace the socket that is open now.
+        if dialBlockedUntilMs(environmentID: id) != nil, lock.withLock({ socketIDByEnv[id] != nil }) {
+            return machine.toMachineSummary(status: .online, activeThreadCount: 0)
+        }
         resetReconnectBackoff(for: id)
+        cancelReplacement(environmentID: id)
         if let oldSocket = lock.withLock({
             let sock = socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id)
             lastDrainedSocketIDByEnv.removeValue(forKey: id)
@@ -55,6 +61,7 @@ extension LiveGoatCoreClient {
             workspaceStateGeneration &+= 1
             return sock
         }) {
+            reportLink(.stopped, environmentID: id, socketID: oldSocket)
             socketGovernor.releaseSocket(environmentID: id, socketID: oldSocket)
             bridge.closeManagedSocket(socketID: oldSocket, reason: "reconnect")
             lock.withLock { _ = subscribedThreadsByEnv.removeValue(forKey: id) }
@@ -104,6 +111,7 @@ extension LiveGoatCoreClient {
             return socks
         }
         _ = socketGovernor.removeMachine(id)
+        connectionRecovery.link.forget(environmentID: id)
         bridge.syncSupervisorDisconnectHost(id)
         for oldSocket in oldSockets {
             bridge.closeManagedSocket(socketID: oldSocket, reason: "removed")
@@ -405,6 +413,7 @@ extension LiveGoatCoreClient {
             machineStore.saveActiveMachineID(record.environmentID)
             lock.withLock { workspaceStateGeneration &+= 1 }
             makeHomeAfterPairing(record.environmentID)
+            connectionRecovery.link.forgetRefusal(environmentID: record.environmentID)
             try connectMachineSocket(record, demand: .explicitDirect)
             notifyWorkspaceChangedCoalesced(urgent: true)
             let liveStatus = lock.withLock { connectionStatusByEnv[record.environmentID] ?? .connecting }

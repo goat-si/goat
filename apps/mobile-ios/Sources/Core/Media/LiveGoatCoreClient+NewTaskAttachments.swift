@@ -220,6 +220,8 @@ extension LiveGoatCoreClient {
             sourcePath: uploadURL.path,
             timeoutMs: 120_000
         )
+        connectionRecovery.link.noteUpload(environmentID: envID, begins: true)
+        defer { connectionRecovery.link.noteUpload(environmentID: envID, begins: false) }
         let response = try await bridge.penHttpUpload(request: uploadReq) { bytesSent, totalBytes in
             guard totalBytes > 0 else { return }
             let ratio = min(0.99, max(0.05, Double(bytesSent) / Double(totalBytes)))

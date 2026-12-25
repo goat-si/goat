@@ -19,7 +19,11 @@ final class Build25SlowNetPresentationTests: XCTestCase {
         XCTAssertEqual(timeline.shown, .quiet)
         XCTAssertEqual(timeline.advance(to: at(0.8)), at(4))
         XCTAssertEqual(timeline.shown, .syncing)
-        XCTAssertNil(timeline.advance(to: at(4)))
+        // A long wait alone does not make the connection slow. The link says so, and is asked each second.
+        XCTAssertEqual(timeline.advance(to: at(4)), at(5))
+        XCTAssertEqual(timeline.shown, .syncing)
+        timeline.isLinkSlow = true
+        _ = timeline.advance(to: at(5))
         XCTAssertEqual(timeline.shown, .slow)
     }
 
@@ -35,13 +39,15 @@ final class Build25SlowNetPresentationTests: XCTestCase {
         XCTAssertEqual(timeline.shown, .quiet)
     }
 
-    func testARefreshAfterALiveEventOnlySaysWhenItIsSlow() {
+    func testARefreshAfterALiveEventSaysNothingAndIsStillNoticed() {
         var timeline = ThreadLinkTimeline()
+        timeline.isLinkSlow = true
         timeline.requests[UUID()] = .init(startedAt: start, announcesSync: false)
         _ = timeline.advance(to: at(2))
-        XCTAssertEqual(timeline.shown, .quiet)
+        XCTAssertFalse(timeline.waitsLong(at: at(2)))
         _ = timeline.advance(to: at(4))
-        XCTAssertEqual(timeline.shown, .slow)
+        XCTAssertEqual(timeline.shown, .quiet)
+        XCTAssertTrue(timeline.waitsLong(at: at(4)), "A dead socket under it is looked for")
     }
 
     func testANetworkThatComesAndGoesShowsNothing() {

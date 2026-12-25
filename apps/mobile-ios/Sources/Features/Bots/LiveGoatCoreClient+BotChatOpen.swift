@@ -183,6 +183,9 @@ extension LiveGoatCoreClient {
         let requestLimitMs = UInt64(timing.activePageTimeout.components.seconds) * 1_000 + 5_000
         let stall = watchForStall(environmentID: environmentID)
         defer { stall.cancel() }
+        let sync = UUID().uuidString
+        beginHostSync(environmentID: environmentID, token: sync)
+        defer { endHostSync(environmentID: environmentID, token: sync) }
         return try await withThrowingTaskGroup(of: String?.self) { group in
             defer { group.cancelAll() }
             group.addTask {

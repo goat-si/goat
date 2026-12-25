@@ -27,6 +27,9 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     private struct ThreadRetry { let nodeID: String; var attempt: Int; var token: UUID; var timer: DispatchWorkItem? }
     private static let maxLiveThreadSubs = 128
 
+    let link = LiveLinkMonitor()
+    let linkDeadline = LiveOneShotTimer()
+
     private let lock = NSLock()
     private var hooksInstalled = false
     private var intervals = Intervals()
@@ -260,6 +263,7 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
 
     func cancelEverything() {
         disarmHeartbeat()
+        linkDeadline.cancel()
         _ = takeWaitingThreadRetries(nodeID: nil)
         resumeSettleWaiters()
     }

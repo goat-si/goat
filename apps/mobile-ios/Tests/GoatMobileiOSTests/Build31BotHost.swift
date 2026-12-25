@@ -102,11 +102,11 @@ final class Build31BotHost: @unchecked Sendable {
         }
         bridge.rpcResponder = { [weak self] method, params in self?.answer(method, params) ?? (true, "{}", nil) }
         bridge.onRawText = { [weak self] socketID, text in
-            guard text.contains("subscribe_host_status"), text.contains("probe-fg-") else { return }
+            guard let question = probeSubID(ofQuestion: text) else { return }
             // Not on the queue that asks, as from a real connection.
             DispatchQueue.global().async { [weak self] in
                 guard let self, self.isAlive else { return }
-                self.bridge.emitInboundFrame(environmentID: "env-hub", socketID: socketID, rawJSON: Self.status)
+                self.bridge.emitInboundFrame(environmentID: "env-hub", socketID: socketID, rawJSON: Self.status.replacing(#""subId":"hs""#, with: "\"subId\":\"\(question)\""))
             }
         }
         let client = LiveGoatCoreClient(

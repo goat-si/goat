@@ -44,8 +44,11 @@ public final class ThreadOpenStatus {
     @ObservationIgnored var heardSinceFailure = false
     /// The socket the newest page was last asked for on.
     @ObservationIgnored var askedSocketID: String?
-    /// Runs when the connection begins to count as slow.
-    @ObservationIgnored var onSlow: (@MainActor () -> Void)?
+    /// Runs when something begins to wait longer than a working connection needs, also when the screen says nothing about it.
+    @ObservationIgnored var onLongWait: (@MainActor () -> Void)?
+    /// Whether the connection to the thread's machine may be called slow.
+    @ObservationIgnored var isLinkSlow: (@MainActor () -> Bool)?
+    @ObservationIgnored private var waitsLong = false
     @ObservationIgnored let reads = ThreadOpenReads()
     @ObservationIgnored let slowRetry = ThreadSlowRetry()
 
@@ -105,10 +108,14 @@ public final class ThreadOpenStatus {
     private func advance() {
         wake?.cancel()
         wake = nil
+        let isLinkSlow = !timeline.requests.isEmpty && isLinkSlow?() == true
+        if timeline.isLinkSlow != isLinkSlow { timeline.isLinkSlow = isLinkSlow }
         let next = timeline.advance(to: now())
-        if link != timeline.shown {
-            link = timeline.shown
-            if link == .slow { onSlow?() }
+        if link != timeline.shown { link = timeline.shown }
+        let waits = timeline.waitsLong(at: now())
+        if waits != waitsLong {
+            waitsLong = waits
+            if waits { onLongWait?() }
         }
         guard let next else { return }
         let delay = max(0, next.timeIntervalSince(now())) + 0.01
@@ -201,9 +208,13 @@ extension ThreadDetailViewModel {
         guard !opening.isClientResolved else { return }
         opening.client = try await ThreadOpenClientResolver.resolve(client)
         opening.isClientResolved = true
-        opening.onSlow = { [weak self] in
+        opening.onLongWait = { [weak self] in
             guard let self else { return }
             self.opening.client?.probeIfSlow(threadID: self.threadID, machineID: self.machineID)
+        }
+        opening.isLinkSlow = { [weak self] in
+            guard let self else { return false }
+            return self.opening.client?.showsSlowNotice(threadID: self.threadID, machineID: self.machineID) ?? false
         }
     }
 

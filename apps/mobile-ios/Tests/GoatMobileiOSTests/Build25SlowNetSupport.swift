@@ -13,6 +13,7 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
     }
 
     let inner = FakeNativeClientBridge()
+    let core = LinkCoreDouble()
     private let lock = NSLock()
     private var storedSent: [Sent] = []
     private var storedPages: [String: NativeThreadBaselineRecord] = [:]
@@ -152,6 +153,8 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
 
     // MARK: Forwarding
 
+    func syncSupervisorTick(nowMs: UInt64) { core.note("tick") }
+
     func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 { try inner.subscribeWake(onWake) }
     func unsubscribeWake(token: UInt64) { inner.unsubscribeWake(token: token) }
     func drainChanges(maxItems: UInt32) -> NativeChangeBatch { inner.drainChanges(maxItems: maxItems) }
@@ -245,6 +248,11 @@ struct SlowNetHost {
         bridge.inner.emitInboundFrame(environmentID: "env-1", socketID: socketID, rawJSON: LiveGoatCoreClientProjections.encodeJSON(frame))
     }
 
+    /// Answers the open questions for a sign of life, each with its own number.
+    func answerProbes() {
+        for subID in bridge.rawTexts.compactMap(probeSubID(ofQuestion:)) { emit(["type": "host_status", "subId": subID]) }
+    }
+
     func sendCard(_ extra: [String: Any] = [:], thread: String = "thr-1") {
         let card: [String: Any] = [
             "id": thread, "title": "Fix login", "status": "idle", "appliedSeq": 9,
@@ -284,6 +292,13 @@ struct SlowNetHost {
     static func page(_ lines: [[String: Any]], hasMore: Bool = false) -> String {
         LiveGoatCoreClientProjections.encodeJSON(["type": "page", "threadId": "thr-1", "lines": lines, "hasMore": hasMore])
     }
+}
+
+/// The number of a question for a sign of life. The host repeats it in its answer.
+func probeSubID(ofQuestion text: String) -> String? {
+    guard let asked = LiveGoatCoreClientProjections.parseJSONObject(text), asked["type"] as? String == "subscribe_host_status",
+          let subID = asked["subId"] as? String, subID.hasPrefix("probe-fg-") else { return nil }
+    return subID
 }
 
 extension XCTestCase {

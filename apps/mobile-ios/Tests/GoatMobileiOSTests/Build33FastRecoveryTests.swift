@@ -28,7 +28,7 @@ final class Build33FastRecoveryTests: XCTestCase {
         for _ in 0..<5 { host.client.probeIfSlow(environmentID: "env-1") }
         await quiet(host)
         XCTAssertEqual(probes(host), 1)
-        host.emit(["type": "host_status", "status": [:]])
+        host.answerProbes()
         await eventually("The probe ends") { !host.client.hasActiveForegroundProbeForTesting }
         host.client.probeIfSlow(environmentID: "env-1")
         await quiet(host)

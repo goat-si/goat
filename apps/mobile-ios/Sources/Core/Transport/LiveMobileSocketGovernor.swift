@@ -64,6 +64,8 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     private var disabledEnvironmentIDs: Set<String> = []
     private var isBackgrounded = false
     private var homeSlot: Slot?, directSlot: Slot?
+    /// A second socket to the machine of a slot. It takes the slot over once it is connected.
+    private var homeReplacement: Slot?, directReplacement: Slot?
     private var directTimerState: DirectTimerState?, directTimerWorkItem: DispatchWorkItem?
     private var directTimerGeneration: UInt64 = 0, directLastActivityAtMs: UInt64 = 0
     private var onTimerEviction: (@Sendable (EvictedSocket) -> Void)?
@@ -108,6 +110,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
                 .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         }
     }
+    var replacementSocketCount: Int { lock.withLock { (homeReplacement != nil ? 1 : 0) + (directReplacement != nil ? 1 : 0) } }
     func isSlotHeld(for environmentID: String) -> Bool { lock.withLock { homeSlot?.environmentID == environmentID || directSlot?.environmentID == environmentID } }
     func isFocusedEnvironment(_ environmentID: String) -> Bool { lock.withLock { focusedEnvironmentID == environmentID } }
     func isDisabled(_ environmentID: String) -> Bool { lock.withLock { disabledEnvironmentIDs.contains(environmentID) } }
@@ -289,11 +292,23 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
 
     // MARK: - Slot Reservation & Lifecycle
 
+    /// A replacement never outlives the machine it was dialed for. Must be called while holding `lock`.
+    private func dropReplacementsLocked(reason: EvictionReason, where leaves: (Slot) -> Bool) -> [EvictedSocket] {
+        var out: [EvictedSocket] = []
+        if let r = homeReplacement, leaves(r) { homeReplacement = nil; out.append(evictedReplacement(r, reason)) }
+        if let r = directReplacement, leaves(r) { directReplacement = nil; out.append(evictedReplacement(r, reason)) }
+        return out
+    }
+
+    private func evictedReplacement(_ slot: Slot, _ reason: EvictionReason) -> EvictedSocket {
+        EvictedSocket(role: slot.role, environmentID: slot.environmentID, socketID: slot.socketID, reason: reason)
+    }
+
     @discardableResult
     func syncDisabledEnvironments(_ disabledIDs: Set<String>) -> [EvictedSocket] {
         let (evicted, cancelledWork) = lock.withLock { () -> ([EvictedSocket], DispatchWorkItem?) in
             disabledEnvironmentIDs = disabledIDs
-            var out: [EvictedSocket] = [], cancelled: DispatchWorkItem?
+            var out = dropReplacementsLocked(reason: .hostDisabled) { disabledIDs.contains($0.environmentID) }, cancelled: DispatchWorkItem?
             if let h = homeSlot, disabledIDs.contains(h.environmentID) {
                 homeSlot = nil
                 out.append(EvictedSocket(role: .home, environmentID: h.environmentID, socketID: h.socketID, reason: .hostDisabled))
@@ -316,7 +331,8 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
         let (evicted, cancelledWork, freedDirect) = lock.withLock { () -> ([EvictedSocket], DispatchWorkItem?, Bool) in
             let nextHome = environmentID.flatMap { disabledEnvironmentIDs.contains($0) ? nil : $0 }
             homeEnvironmentID = nextHome
-            var out: [EvictedSocket] = [], cancelled: DispatchWorkItem?, freed = false
+            var out = dropReplacementsLocked(reason: .replaced) { $0.role == .home ? $0.environmentID != nextHome : $0.environmentID == nextHome }
+            var cancelled: DispatchWorkItem?, freed = false
             if let old = homeSlot, old.environmentID != nextHome {
                 homeSlot = nil
                 out.append(EvictedSocket(role: .home, environmentID: old.environmentID, socketID: old.socketID, reason: .replaced))
@@ -332,7 +348,8 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
         return evicted
     }
 
-    func requestDial(environmentID: String, socketID: String, routeKind: RouteKind, demand: Demand) -> DialDecision {
+    /// `besideLive`: the machine still has an open socket, which keeps its slot until the new one is connected.
+    func requestDial(environmentID: String, socketID: String, routeKind: RouteKind, demand: Demand, besideLive: Bool = false) -> DialDecision {
         let (decision, cancelledWork, probeAllowed) = lock.withLock { () -> (DialDecision, DispatchWorkItem?, Bool?) in
             if disabledEnvironmentIDs.contains(environmentID) { return (.denyDisabled, nil, nil) }
             let role: Role = if let h = homeEnvironmentID { environmentID == h ? .home : .direct }
@@ -344,6 +361,12 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
             }
             var evicted: [EvictedSocket] = [], cancelled: DispatchWorkItem?, probe: Bool?
             let slot = Slot(role: role, environmentID: environmentID, socketID: socketID, routeKind: routeKind, connected: false)
+            if besideLive, let held = role == .home ? homeSlot : directSlot, held.environmentID == environmentID, held.connected, held.socketID != socketID {
+                evicted = dropReplacementsLocked(reason: .replaced) { $0.role == role }
+                if role == .home { homeReplacement = slot } else { directReplacement = slot }
+                return (.allow(role: role, evicted: evicted), nil, nil)
+            }
+            evicted = dropReplacementsLocked(reason: .replaced) { $0.role == role }
             if role == .home {
                 if let d = directSlot, d.environmentID == environmentID {
                     cancelled = clearDirectTimerLocked(); directSlot = nil; probe = true
@@ -369,6 +392,8 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     func confirmConnected(environmentID: String, socketID: String, routeKind: RouteKind? = nil) {
         let now = nowMsProvider()
         let schedule = lock.withLock { () -> (DispatchWorkItem?, (DispatchWorkItem, UInt64)?) in
+            if let r = homeReplacement, r.environmentID == environmentID, r.socketID == socketID { homeSlot = r; homeReplacement = nil }
+            if let r = directReplacement, r.environmentID == environmentID, r.socketID == socketID { directSlot = r; directReplacement = nil }
             if var h = homeSlot, h.environmentID == environmentID, h.socketID == socketID {
                 if let routeKind { h.routeKind = routeKind }; h.connected = true; homeSlot = h; return (nil, nil)
             }
@@ -410,11 +435,14 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
 
     func releaseSocket(environmentID: String, socketID: String) {
         let (cancelled, freedDirect) = lock.withLock { () -> (DispatchWorkItem?, Bool) in
+            if socketID.isEmpty { _ = dropReplacementsLocked(reason: .replaced) { $0.environmentID == environmentID } }
+            if !dropReplacementsLocked(reason: .replaced, where: { $0.environmentID == environmentID && $0.socketID == socketID }).isEmpty { return (nil, false) }
+            // A replacement that is still on its way takes the slot of the socket that went.
             if let h = homeSlot, h.environmentID == environmentID, (socketID.isEmpty || h.socketID == socketID) {
-                homeSlot = nil; return (nil, false)
+                homeSlot = homeReplacement; homeReplacement = nil; return (nil, false)
             }
             if let d = directSlot, d.environmentID == environmentID, (socketID.isEmpty || d.socketID == socketID) {
-                directSlot = nil; return (clearDirectTimerLocked(), true)
+                directSlot = directReplacement; directReplacement = nil; return (clearDirectTimerLocked(), directSlot == nil)
             }
             return (nil, false)
         }
@@ -425,7 +453,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     @discardableResult
     func removeMachine(_ environmentID: String) -> [EvictedSocket] {
         let (evicted, cancelled, freedDirect) = lock.withLock { () -> ([EvictedSocket], DispatchWorkItem?, Bool) in
-            var out: [EvictedSocket] = [], work: DispatchWorkItem?, freed = false
+            var out = dropReplacementsLocked(reason: .hostRemoved) { $0.environmentID == environmentID }, work: DispatchWorkItem?, freed = false
             if let h = homeSlot, h.environmentID == environmentID {
                 homeSlot = nil
                 out.append(EvictedSocket(role: .home, environmentID: h.environmentID, socketID: h.socketID, reason: .hostRemoved))
@@ -637,6 +665,7 @@ extension LiveGoatCoreClient {
             }
             if let (rec, socks, demand) = redial {
                 for (sockID, wasActive) in socks {
+                    reportLink(.stopped, environmentID: targetEnv, socketID: sockID)
                     socketGovernor.releaseSocket(environmentID: targetEnv, socketID: sockID)
                     bridge.closeManagedSocket(socketID: sockID, reason: "direct-addresses-changed")
                     performSocketClosedTeardown(environmentID: targetEnv, socketID: sockID, wasActive: wasActive, closeCode: nil, isRevoked: false)
@@ -655,7 +684,7 @@ extension LiveGoatCoreClient {
         notifyWorkspaceChangedCoalesced(urgent: true)
     }
 
-    private func enforceDisabledOverrides(_ disabledIDs: Set<String>) {
+    func enforceDisabledOverrides(_ disabledIDs: Set<String>) {
         applyGovernorEvictions(socketGovernor.syncDisabledEnvironments(disabledIDs))
         guard !disabledIDs.isEmpty else { return }
         var extra: [(socketID: String, envID: String, wasActive: Bool)] = []
@@ -673,6 +702,7 @@ extension LiveGoatCoreClient {
             if !extra.isEmpty { invalidateOfflineShellSummaryLocked(); workspaceStateGeneration &+= 1 }
         }
         for e in extra {
+            reportLink(.stopped, environmentID: e.envID, socketID: e.socketID)
             bridge.closeManagedSocket(socketID: e.socketID, reason: LiveMobileSocketGovernor.EvictionReason.hostDisabled.rawValue)
             bridge.syncSupervisorDisconnectHost(e.envID)
             performSocketClosedTeardown(environmentID: e.envID, socketID: e.socketID, wasActive: e.wasActive, closeCode: nil, isRevoked: false)
@@ -702,73 +732,12 @@ extension LiveGoatCoreClient {
         }
         for e in toClose {
             clearPendingDialTimestamp(environmentID: e.envID)
+            reportLink(.stopped, environmentID: e.envID, socketID: e.socketID)
             bridge.closeManagedSocket(socketID: e.socketID, reason: e.reason)
-            bridge.syncSupervisorDisconnectHost(e.envID)
+            // Only a machine without any socket is let go.
+            if lock.withLock({ socketIDByEnv[e.envID] == nil }) { bridge.syncSupervisorDisconnectHost(e.envID) }
             performSocketClosedTeardown(environmentID: e.envID, socketID: e.socketID, wasActive: e.wasActive, closeCode: nil, isRevoked: false)
         }
         notifyWorkspaceChangedCoalesced(urgent: false)
-    }
-
-    func connectMachineSocket(_ machine: PersistedPairedMachineRecord, demand: LiveMobileSocketGovernor.Demand) throws {
-        ensureRustFFIBridgesAttached()
-        let overrides = machineStore.currentOverrides()
-        enforceDisabledOverrides(overrides.disabledEnvironmentIDs)
-        guard !overrides.isDisabled(machine.environmentID) else { return }
-        let effective = machineStore.effectiveRecord(for: machine, overrides: overrides)
-        if MobileWireRoutingBridge.isValidHostEnvironmentID(effective.environmentID) {
-            frames.catalog.recordLocalNodeID(effective.environmentID, forTransport: effective.environmentID)
-        }
-        frames.memory.clear(effective.environmentID)
-        let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(for: effective, bridge: bridge, store: machineStore)
-        let (previousGen, gen) = lock.withLock { () -> (UInt64, UInt64) in
-            let prev = socketGenerationByEnv[effective.environmentID] ?? 0
-            socketGenerationByEnv[effective.environmentID] = prev + 1
-            return (prev, prev + 1)
-        }
-        let req = LiveGoatCoreClientPairing.openSocketRequest(
-            for: effective, generation: gen, localNoiseKeyB64: phoneIdentity.noiseKeyB64,
-            compiledRelays: MobileWireRoutingBridge.resolvePenRelays(relays: effective.relays, directEndpoints: effective.direct, defaultRelays: bridge.compiledRelays())
-        )
-        let routeKind = LiveMobileSocketGovernor.RouteKind.from(ConnectionRouteKind(rawValue: effective.routeKindRaw) ?? .penRelay)
-        switch socketGovernor.requestDial(environmentID: effective.environmentID, socketID: req.socketID, routeKind: routeKind, demand: demand) {
-        case .denyOverCap, .denyDisabled:
-            lock.withLock { reconnectWorkItemByEnv.removeValue(forKey: effective.environmentID)?.cancel(); reconnectTokenByEnv.removeValue(forKey: effective.environmentID) }
-            return
-        case .allow(_, let evicted):
-            applyGovernorEvictions(evicted)
-        }
-        let replacedPending = lock.withLock { () -> String? in
-            reconnectWorkItemByEnv.removeValue(forKey: machine.environmentID)?.cancel()
-            reconnectTokenByEnv.removeValue(forKey: machine.environmentID)
-            let prev = pendingSocketIDByEnv[machine.environmentID]
-            pendingSocketIDByEnv[machine.environmentID] = req.socketID
-            connectionStatusByEnv[machine.environmentID] = .connecting
-            subscribedThreadsByEnv.removeValue(forKey: machine.environmentID)
-            workspaceStateGeneration &+= 1
-            return prev == req.socketID ? nil : prev
-        }
-        recordPendingDialTimestamp(environmentID: machine.environmentID, socketID: req.socketID)
-        if let replacedPending { _ = cancelSupersededPendingDial(socketID: replacedPending, generation: previousGen, reason: "superseded-pending") }
-        socketKeys.note(socketID: req.socketID, noisePubB64: req.remoteNoisePubB64)
-        do {
-            try bridge.openManagedSocket(environmentID: machine.environmentID, request: req)
-            armForegroundReconnectWatchdogIfNeeded()
-        } catch {
-            clearPendingDialTimestamp(environmentID: machine.environmentID)
-            let wasGoverned = socketGovernor.shouldAutoReconnect(environmentID: machine.environmentID)
-            socketGovernor.releaseSocket(environmentID: machine.environmentID, socketID: req.socketID)
-            let shouldRetry = lock.withLock { () -> Bool in
-                if pendingSocketIDByEnv[machine.environmentID] == req.socketID { pendingSocketIDByEnv.removeValue(forKey: machine.environmentID) }
-                connectionStatusByEnv[machine.environmentID] = .offline
-                workspaceStateGeneration &+= 1
-                return wasGoverned && pairedMachines[machine.environmentID] != nil && !revokedEnvIDs.contains(machine.environmentID)
-            }
-            notifyWorkspaceChanged()
-            if shouldRetry {
-                scheduleReconnectBackoff(for: machine.environmentID)
-                armForegroundReconnectWatchdogIfNeeded()
-            }
-            throw error
-        }
     }
 }

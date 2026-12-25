@@ -64,11 +64,14 @@ public protocol ThreadOpenClient: Sendable {
     func threadSocketStatus(threadID: String, machineID: String?) -> ThreadSocketStatus
     /// The screen waits longer than a working connection needs. Finds out whether the connection is still there.
     func probeIfSlow(threadID: String, machineID: String?)
+    /// Whether the connection itself is slow. A thread that only loads is not.
+    func showsSlowNotice(threadID: String, machineID: String?) -> Bool
     func logThreadOpen(threadID: String, machineID: String?, cachedPaint: Duration?, firstPage: Duration?, outcome: String)
 }
 
 public extension ThreadOpenClient {
     func probeIfSlow(threadID: String, machineID: String?) {}
+    func showsSlowNotice(threadID: String, machineID: String?) -> Bool { false }
 }
 
 public enum ThreadOpenClientResolver {
@@ -299,7 +302,9 @@ extension LiveGoatCoreClient: ThreadOpenClient {
             // A fork opens with the conversation before it. The host adds nothing for other threads.
             includeInherited: true
         )
-        return try await readPagePatiently(environmentID: target.transportEnvironmentID, socketID: socketID, paramsJSON: params)
+        return try await syncingWithHost(environmentID: target.transportEnvironmentID) {
+            try await readPagePatiently(environmentID: target.transportEnvironmentID, socketID: socketID, paramsJSON: params)
+        }
     }
 
     /// Waits 30 s, or up to 60 s while the socket still delivers frames: a slow link is not a dead one.
@@ -418,6 +423,7 @@ extension LiveGoatCoreClient: ThreadOpenClient {
             try? await Task.sleep(for: .milliseconds(50))
         }
         opens.endReplay(environmentID: environmentID, key: key)
+        endHostSync(environmentID: environmentID, token: key)
     }
 
     // MARK: Subscriptions

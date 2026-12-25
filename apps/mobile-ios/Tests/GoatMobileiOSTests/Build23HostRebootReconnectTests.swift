@@ -154,7 +154,8 @@ final class Build23HostRebootReconnectTests: XCTestCase {
 
         async let pull: Void = client.forceReconnectAndRefresh()
         await waitUntil("The pull probes the socket") { bridge.rawFramesSent.contains { $0.text.contains("probe-fg-") } }
-        bridge.emitInboundFrame(environmentID: Self.hub, socketID: live, rawJSON: #"{"type":"host_status"}"#)
+        let question = try XCTUnwrap(bridge.rawFramesSent.compactMap { probeSubID(ofQuestion: $0.text) }.last)
+        bridge.emitInboundFrame(environmentID: Self.hub, socketID: live, rawJSON: #"{"type":"host_status","subId":"\#(question)"}"#)
         await pull
 
         XCTAssertEqual(socketID(client), live, "A healthy socket keeps its turns and calls")

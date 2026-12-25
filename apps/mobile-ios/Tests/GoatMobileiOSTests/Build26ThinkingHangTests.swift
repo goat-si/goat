@@ -691,9 +691,11 @@ final class Build26ThinkingHangTests: XCTestCase {
     func testANetworkChangeKeepsASocketThatAnswers() async throws {
         let host = try await SlowNetHost()
         host.client.setForegroundProbeTimeoutForTesting(0.5)
+        // The socket that is dialed beside it takes longer than the answer.
+        host.bridge.inner.openSocketHandler = { _, _, _ in nil }
         host.client.handleNetworkPathSatisfied(isExpensive: true)
         await eventually("The socket is asked") { host.bridge.rawTexts.contains { $0.contains("probe-fg-") } }
-        host.emit(["type": "host_status"])
+        host.answerProbes()
         await quiet(700)
         XCTAssertFalse(host.bridge.inner.closedSockets.contains(host.socketID))
         host.client.handleSceneDidEnterBackground()
