@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_l6_discard_title">Отменить изменения?</string>
+    <string name="b33_l6_discard_message">Введённый здесь текст не сохранён и будет потерян.</string>
+    <string name="b33_l6_discard_keep">Продолжить</string>
+    <string name="b33_l6_discard">Отменить</string>
+</resources>

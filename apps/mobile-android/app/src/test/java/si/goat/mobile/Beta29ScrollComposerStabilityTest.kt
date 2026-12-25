@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Duration
 import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
@@ -160,12 +161,12 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         val old = history(40)
         var rows by mutableStateOf(old + (1..12).map { answer("w$it", "Step $it") })
         feed(state, { rows }) {
-            state.dispatchRawDelta(300f)
+            state.dispatchRawDelta(1_100f)
             frames(6)
             val cut = state.row(state.firstVisibleItemIndex).key as String
             assertTrue("The lower edge cuts a step: $cut", cut.startsWith("message:w"))
             val before = requireNotNull(state.lowerEdgeOf("message:h40")) { "h40 is on screen" }
-            rows = old + answer("fold", "Worked for 2 min") + answer("done", paragraphs(12))
+            rows = old + answer("fold", "Worked for 2 min") + answer("done", paragraphs(20))
             assertEquals("Nothing on screen moves in any frame", List(8) { before }, sample(8) { state.lowerEdgeOf("message:h40") })
             // With less than a screen of newer rows left, the end of the list is the only place there is.
             rows = old + answer("fold", "Worked for 2 min")
@@ -546,7 +547,9 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
     @Test
     fun theButtonToTheEndMeasuresTheDistance() {
         val state = LazyListState()
-        feed(state, { history(30) + answer("last", "Ok") }) {
+        // A reply that is still written has no menu under it, so its row is one line.
+        val last = answer("last", "Ok").let { it.copy(message = it.message.copy(item = it.message.item.copy(isStreaming = true))) }
+        feed(state, { history(30) + last }) {
             val threshold = 96 // 48 dp
             fun shows() = ThreadFeedEndFollow.shouldShowJumpToBottom(state, threshold)
             assertFalse("At the end", shows())
@@ -812,6 +815,8 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
     // ---- Harness ----
 
     private fun stage(content: @Composable () -> Unit, verify: Stage.() -> Unit) {
+        // As a phone in the hand. With a keyboard Compose gives the first control on screen the focus, and the list scrolls to show it.
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
         val activity = Robolectric.buildActivity(MainActivity::class.java).setup()
         var root: RootForTest? = null
         var scope: CoroutineScope? = null

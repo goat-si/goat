@@ -405,7 +405,8 @@ extension LiveGoatCoreClientFrames {
                 question: qText,
                 options: qOpts,
                 multiSelect: (qObj["multiSelect"] as? Bool) ?? false,
-                allowsCustomAnswer: allowsCustom
+                allowsCustomAnswer: allowsCustom,
+                required: (qObj["required"] as? Bool) ?? true
             )
         }
         if !projected.isEmpty { return projected }

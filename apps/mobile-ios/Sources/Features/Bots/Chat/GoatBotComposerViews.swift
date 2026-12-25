@@ -195,7 +195,7 @@ struct GoatBotComposerBar: View {
                 ) {
                     attachSlot
                     field
-                    modelPillButton
+                    modelPillButton(isExpanded: isExpanded)
                     HStack(spacing: 0) {
                         dictationControl
                         trailingAction
@@ -439,7 +439,7 @@ struct GoatBotComposerBar: View {
     }
 
     /// Opens the model and effort picker. The same button as in a thread's composer.
-    private var modelPillButton: some View {
+    private func modelPillButton(isExpanded: Bool) -> some View {
         let enabled = viewModel.canOpenModelPicker
         let phrase = viewModel.activeModelPhrase
         let words = viewModel.activeModelLabel == nil ? nil : phrase?.spokenWords
@@ -447,7 +447,7 @@ struct GoatBotComposerBar: View {
         return Button {
             viewModel.presentModelPicker()
         } label: {
-            ComposerRailPhraseView(phrase: phrase)
+            ComposerRailPhraseView(phrase: phrase, isExpanded: isExpanded)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)

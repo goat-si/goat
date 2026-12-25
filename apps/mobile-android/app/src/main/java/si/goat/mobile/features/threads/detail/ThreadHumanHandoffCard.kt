@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -33,10 +34,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatCard
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.threads.RequestResponseCapability
 
@@ -73,12 +76,16 @@ fun ThreadHumanHandoffCard(
         ThreadHandoffTargetKind.PHONE -> Icons.Outlined.PhoneIphone
         ThreadHandoffTargetKind.OTHER -> Icons.Outlined.TouchApp
     }
-    val metaLabel = when (request.targetKind) {
-        ThreadHandoffTargetKind.DESKTOP -> "Desktop · ${if (request.opened) "Opened" else "Pending"}"
-        ThreadHandoffTargetKind.BROWSER -> "Browser · ${if (request.opened) "Opened" else "Pending"}"
-        ThreadHandoffTargetKind.PHONE -> "Phone · ${if (request.opened) "Opened" else "Pending"}"
-        ThreadHandoffTargetKind.OTHER -> "Handoff · ${if (request.opened) "Opened" else "Pending"}"
-    }
+    val tr = appCopy()
+    val target = stringResource(
+        when (request.targetKind) {
+            ThreadHandoffTargetKind.DESKTOP -> R.string.w11f_remote_desktop
+            ThreadHandoffTargetKind.BROWSER -> R.string.w11f_remote_browser
+            ThreadHandoffTargetKind.PHONE -> R.string.b33_phone
+            ThreadHandoffTargetKind.OTHER -> R.string.inbox_queue_handoff
+        },
+    )
+    val metaLabel = target + " · " + stringResource(if (request.opened) R.string.b33_handoff_opened else R.string.b23_acct_pending)
     val details = request.humanDetails ?: if (request.opened && !request.location.isNullOrBlank()) {
         ThreadHandoffHumanDetails(location = request.location)
     } else {
@@ -100,19 +107,19 @@ fun ThreadHumanHandoffCard(
                         modifier = Modifier.semantics { heading() },
                     )
                 }
-                Text(text = request.title, style = PendingTitleStyle, color = colors.foreground)
+                Text(text = handoffTitle(request.title), style = PendingTitleStyle, color = colors.foreground)
                 if (request.reason.isNotBlank()) {
                     Text(text = request.reason, style = PendingBodyStyle, color = colors.foregroundMuted)
                 }
             }
 
             if (isOffline) {
-                Text(text = "Reconnect to answer.", style = PendingNoteStyle, color = colors.foregroundMuted)
+                Text(text = stringResource(R.string.inbox_handoff_reconnect), style = PendingNoteStyle, color = colors.foregroundMuted)
             }
 
             if (!canRespond) {
                 Text(
-                    text = "This handoff can no longer be resumed from here.",
+                    text = stringResource(R.string.b33_handoff_gone),
                     style = PendingNoteStyle,
                     color = colors.foregroundMuted,
                 )
@@ -120,19 +127,16 @@ fun ThreadHumanHandoffCard(
 
             if (!request.opened && details == null) {
                 val guidance = when (request.targetKind) {
-                    ThreadHandoffTargetKind.DESKTOP ->
-                        "Finish this step on the computer running GOAT, then confirm below."
-                    ThreadHandoffTargetKind.BROWSER ->
-                        "Finish this step in the agent's browser tab, then confirm below."
-                    ThreadHandoffTargetKind.PHONE ->
-                        "Finish authentication on the connected phone, then confirm below."
+                    ThreadHandoffTargetKind.DESKTOP -> R.string.inbox_handoff_desktop
+                    ThreadHandoffTargetKind.BROWSER -> R.string.inbox_handoff_browser
+                    ThreadHandoffTargetKind.PHONE -> R.string.b33_handoff_phone
                     ThreadHandoffTargetKind.OTHER -> null
                 }
                 if (guidance != null) {
-                    Text(text = guidance, style = PendingNoteStyle, color = colors.foregroundMuted)
+                    Text(text = stringResource(guidance), style = PendingNoteStyle, color = colors.foregroundMuted)
                 }
                 GoatPrimaryButton(
-                    text = if (responding) "Opening…" else "Review request",
+                    text = stringResource(if (responding) R.string.b33_opening else R.string.inbox_handoff_review),
                     enabled = enabled,
                     fullWidth = true,
                     onClick = onReview,
@@ -140,11 +144,11 @@ fun ThreadHumanHandoffCard(
             } else {
                 details?.let { human ->
                     if (human.location.isNotBlank()) {
-                        Text(text = human.location, style = PendingBodyStyle, color = colors.foreground)
+                        Text(text = tr.phrase(human.location), style = PendingBodyStyle, color = colors.foreground)
                     }
                     human.fingerprint?.let { fp ->
                         Text(
-                            text = "If your server provider shows a host key, check that it matches.",
+                            text = tr("If your server provider shows a host key, check that it matches."),
                             style = PendingNoteStyle,
                             color = colors.foregroundMuted,
                         )
@@ -162,7 +166,7 @@ fun ThreadHumanHandoffCard(
                     }
                     human.url?.takeIf { ThreadRequestWireParser.isSafeHttpsUrl(it) }?.let { safeUrl ->
                         GoatPrimaryButton(
-                            text = "Open sign-in page",
+                            text = tr("Open sign-in page"),
                             enabled = enabled,
                             fullWidth = true,
                             onClick = { runCatching { uriHandler.openUri(safeUrl) } },
@@ -177,8 +181,9 @@ fun ThreadHumanHandoffCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
+                            val codeHidden = stringResource(R.string.b33_code_hidden)
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Verification code", style = PendingNoteStyle, color = colors.foregroundMuted)
+                                Text(tr("Verification code"), style = PendingNoteStyle, color = colors.foregroundMuted)
                                 Text(
                                     text = "•".repeat(code.length.coerceIn(6, 12)),
                                     style = PendingBodyStyle.copy(
@@ -186,11 +191,11 @@ fun ThreadHumanHandoffCard(
                                         fontWeight = FontWeight.SemiBold,
                                     ),
                                     color = colors.foreground,
-                                    modifier = Modifier.semantics { contentDescription = "Verification code hidden" },
+                                    modifier = Modifier.semantics { contentDescription = codeHidden },
                                 )
                             }
                             GoatPillButton(
-                                text = "Copy",
+                                text = stringResource(R.string.action_copy),
                                 icon = Icons.Outlined.ContentCopy,
                                 enabled = enabled,
                                 onClick = { clipboard.setText(AnnotatedString(code)) },
@@ -199,7 +204,7 @@ fun ThreadHumanHandoffCard(
                     }
                     human.command?.let { cmd ->
                         Text(
-                            text = "Run this in your own terminal on the computer that runs GOAT. If the server asks for a password, enter it there; GOAT never sees it.",
+                            text = tr("Run this in your own terminal on the computer that runs GOAT. If the server asks for a password, enter it there; GOAT never sees it."),
                             style = PendingNoteStyle,
                             color = colors.foregroundMuted,
                         )
@@ -217,24 +222,24 @@ fun ThreadHumanHandoffCard(
                     }
                 }
                 Text(
-                    text = "Only you see these details. The agent never does.",
+                    text = tr("Only you see these details. The agent never does."),
                     style = PendingNoteStyle,
                     color = colors.foregroundMuted,
                 )
                 val completeLabel = when {
-                    request.isAppRequest -> "Allow for this conversation"
-                    request.isSignIn -> "Approve"
-                    else -> "I've completed this step"
+                    request.isAppRequest -> stringResource(R.string.inbox_handoff_session)
+                    request.isSignIn -> stringResource(R.string.inbox_approve)
+                    else -> stringResource(R.string.inbox_handoff_completed)
                 }
                 GoatPrimaryButton(
-                    text = if (responding) "Updating…" else completeLabel,
+                    text = if (responding) tr("Updating…") else completeLabel,
                     enabled = enabled,
                     fullWidth = true,
                     onClick = onComplete,
                 )
                 if (request.isAppRequest && request.apps.isNotEmpty() && onAllowAlways != null) {
                     GoatSecondaryButton(
-                        text = "Always allow ${request.apps.joinToString(", ")}",
+                        text = stringResource(R.string.inbox_handoff_always, request.apps.joinToString(", ")),
                         enabled = enabled,
                         fullWidth = true,
                         onClick = onAllowAlways,
@@ -248,14 +253,14 @@ fun ThreadHumanHandoffCard(
             ) {
                 if (request.allowsDecline) {
                     GoatPillButton(
-                        text = "Decline",
+                        text = stringResource(R.string.inbox_queue_decline),
                         enabled = enabled,
                         onClick = onDecline,
                     )
                 }
                 if (request.canCancel) {
                     GoatPillButton(
-                        text = "Cancel request",
+                        text = stringResource(R.string.inbox_handoff_cancel),
                         enabled = enabled,
                         onClick = onCancel,
                     )
@@ -272,11 +277,20 @@ fun ThreadHumanHandoffCard(
             }
             if (!canOperateThread) {
                 Text(
-                    text = "This connection cannot respond to handoffs.",
+                    text = stringResource(R.string.b33_handoff_cannot),
                     style = PendingNoteStyle,
                     color = colors.foregroundMuted,
                 )
             }
         }
     }
+}
+
+/** The title a request without one gets from [ThreadRequestWireParser], in the phone's language. Any other title is the agent's own. */
+@Composable
+private fun handoffTitle(title: String): String = when (title) {
+    "Finish a step" -> stringResource(R.string.b33_handoff_step)
+    "Handoff requested" -> stringResource(R.string.b33_handoff_requested)
+    "Sign in required" -> stringResource(R.string.b33_sign_in_required)
+    else -> title
 }

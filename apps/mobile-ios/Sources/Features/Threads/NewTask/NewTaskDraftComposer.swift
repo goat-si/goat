@@ -102,7 +102,7 @@ struct NewTaskDraftComposer: View {
                     ) {
                         leadingAttachmentSlot
                         draftTextEditor
-                        modelRailButton
+                        modelRailButton(isExpanded: isExpanded)
                         trailingControlsSlot
                     }
                 }
@@ -240,11 +240,11 @@ struct NewTaskDraftComposer: View {
         #endif
     }
 
-    private var modelRailButton: some View {
+    private func modelRailButton(isExpanded: Bool) -> some View {
         Button {
             onNavigate(.newTaskThreadSettings)
         } label: {
-            ComposerRailPhraseView(phrase: railPhrase)
+            ComposerRailPhraseView(phrase: railPhrase, isExpanded: isExpanded)
         }
         .buttonStyle(.plain)
         .disabled(viewModel.isInteractionLocked)

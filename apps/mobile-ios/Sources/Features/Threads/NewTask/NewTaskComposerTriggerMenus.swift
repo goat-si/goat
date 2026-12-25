@@ -49,8 +49,8 @@ public enum NewTaskComposerTriggerLogic {
             ComposerTriggerCandidate(
                 id: "capability:computer-use",
                 kind: .capability,
-                title: "Computer",
-                subtitle: computerUnavailableReason ?? "See and use apps on this computer for this turn",
+                title: GoatL10n.sourceText("Computer"),
+                subtitle: computerUnavailableReason ?? GoatL10n.sourceText("See and use apps on this computer for this turn"),
                 symbol: "surface:computer",
                 aliases: ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps"],
                 action: .insert("[Computer](goat-context://v1/capability/capability_computer-use)"),
@@ -60,8 +60,8 @@ public enum NewTaskComposerTriggerLogic {
             ComposerTriggerCandidate(
                 id: "capability:browser",
                 kind: .capability,
-                title: "Browser",
-                subtitle: "Use the built-in browser for this turn",
+                title: GoatL10n.sourceText("Browser"),
+                subtitle: GoatL10n.sourceText("Use the built-in browser for this turn"),
                 symbol: "surface:browser",
                 aliases: ["browser", "web", "preview"],
                 action: .insert("[Browser](goat-context://v1/capability/capability_browser)")
@@ -69,8 +69,8 @@ public enum NewTaskComposerTriggerLogic {
             ComposerTriggerCandidate(
                 id: "capability:phone",
                 kind: .capability,
-                title: "Phone",
-                subtitle: "See and operate a connected device or simulator for this turn",
+                title: GoatL10n.sourceText("Phone"),
+                subtitle: GoatL10n.sourceText("See and operate a connected device or simulator for this turn"),
                 symbol: "surface:phone",
                 aliases: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile"],
                 action: .insert("[Phone](goat-context://v1/capability/capability_phone)")
@@ -269,7 +269,7 @@ final class NewTaskComposerDesktopAppsCache {
 }
 
 extension NewTaskComposerTriggerLogic {
-    static let pullRequestsUnavailable = "Pull requests are unavailable for this project."
+    static var pullRequestsUnavailable: String { GoatL10n.sourceText("Pull requests are unavailable for this project.") }
 
     /// `#` rows (RN `useComposerPullRequestSearch`, `state/queries.ts:223-269`): digits match the start of the number, words
     /// match the title and branches, newest first. A row inserts a link, since the wire format has no pull request record.

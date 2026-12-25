@@ -127,6 +127,7 @@ internal fun PullRequestInlineCommentBody(
         subtitle = state.subtitle,
         onClose = onClose,
         busy = state.busy,
+        dirty = state.unsaved,
         fullScreen = true,
         footer = {
             PullRequestPrimaryButton(

@@ -103,6 +103,11 @@ struct VoiceOverlayWindowHost: UIViewRepresentable {
         private(set) var window: VoiceOverlayWindow?
         private var hasContent = false
         private var isPresentingCall = false
+        /// VoiceOver walks every window of the app, so a cover in this one does not keep it out of the app's.
+        private let appCover = VoiceOverlayCover<UIWindow>(
+            isHidden: { $0.accessibilityElementsHidden },
+            setHidden: { $0.accessibilityElementsHidden = $1 }
+        )
 
         init(regions: VoiceOverlayRegions) {
             self.regions = regions
@@ -110,7 +115,10 @@ struct VoiceOverlayWindowHost: UIViewRepresentable {
         }
 
         func attach(to appWindow: UIWindow?) {
-            guard let appWindow, let scene = appWindow.windowScene else { return }
+            guard let appWindow, let scene = appWindow.windowScene else {
+                appCover.cover(nil)
+                return
+            }
             self.appWindow = appWindow
             if window?.windowScene !== scene {
                 window?.isHidden = true
@@ -129,6 +137,7 @@ struct VoiceOverlayWindowHost: UIViewRepresentable {
         }
 
         func tearDown() {
+            appCover.cover(nil)
             returnKeyToApp()
             window?.isHidden = true
             window?.rootViewController = nil
@@ -137,6 +146,9 @@ struct VoiceOverlayWindowHost: UIViewRepresentable {
 
         private func refresh() {
             guard let window else { return }
+            let coversApp = hasContent && isPresentingCall
+            window.accessibilityViewIsModal = coversApp
+            appCover.cover(coversApp ? appWindow : nil)
             if hasContent {
                 window.isHidden = false
                 // The message field of the call needs the keyboard, which goes to the key window.

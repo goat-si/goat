@@ -10,6 +10,7 @@ import ai.trygoat.bridge.control.Origin
 import ai.trygoat.bridge.control.PausedBy
 import ai.trygoat.bridge.diag.AccessibilityDisconnect
 import ai.trygoat.bridge.net.BridgeTransport
+import ai.trygoat.bridge.net.LinkEnd
 import ai.trygoat.bridge.net.LinkState
 import ai.trygoat.bridge.notify.NotificationBridgeService
 import ai.trygoat.bridge.pairing.PairingLink
@@ -77,6 +78,30 @@ class BridgeRuntimeTest {
         assertTrue(closed > 0)
     }
 
+    /** Each of these ends a transfer. Without that, the next computer or the next session could finish it. */
+    @Test
+    fun aTransferEndsWithEverythingThatEndsTheWorkOfTheComputer() {
+        val staged = context.noBackupFilesDir.resolve("incoming/incoming")
+        val begin = """{"id":"p1","op":"file_put","params":{"transferId":"00000000000000000000000000000000","offset":0,"name":"n","size":3,""" +
+            """"sha256":"0000000000000000000000000000000000000000000000000000000000000000","dataBase64":"AQ=="}}"""
+        val endings = mapOf<String, () -> Unit>(
+            "pause" to { runtime.control.pause(Origin.PERSON) },
+            "revoke" to { runtime.control.revoke(Origin.PERSON) },
+            "another computer" to { runtime.pair(target) },
+            "a lost connection" to { listener!!.onEnd(LinkEnd.LOST) },
+        )
+        for ((name, end) in endings) {
+            connect()
+            runtime.control.resume(Origin.PERSON)
+            listener!!.onText(begin)
+            // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
+            for (attempt in 1..500) if (!staged.exists()) Thread.sleep(10)
+            assertTrue(name + ": " + sent.lastOrNull(), staged.exists())
+            end()
+            assertFalse(name, staged.exists())
+        }
+    }
+
     @Test
     fun revokeFromTheHostIsAnsweredFirst() {
         connect()
@@ -109,6 +134,29 @@ class BridgeRuntimeTest {
         assertEquals(1, events().count { it == "notification_posted" })
         runtime.control.resume(Origin.PERSON)
         assertEquals("service_state", events().last())
+    }
+
+    @Test
+    fun sharedFilesEndWithTheirPairing() {
+        connect()
+        runtime.inbox.add("for the first computer", "a".byteInputStream())
+        assertTrue(runtime.pair(PairingLink("ws://127.0.0.1:9001/android-bridge/v1", "u".repeat(40))))
+        assertTrue("another computer", runtime.inbox.list().isEmpty())
+        for (origin in Origin.entries) {
+            runtime.inbox.add("before the revoke", "a".byteInputStream())
+            runtime.control.revoke(origin)
+            assertTrue("revoked by $origin", runtime.inbox.list().isEmpty())
+            assertTrue(runtime.pair(target))
+        }
+    }
+
+    @Test
+    fun theChoicesOfThePersonSurviveARestart() {
+        assertFalse("off until the person wants it", runtime.pausesWithVolumeKey || runtime.isScreenCovered)
+        runtime.pausesWithVolumeKey = true
+        runtime.isScreenCovered = true
+        val restarted = BridgeRuntime(context, ReversingBox(), transport, scope)
+        assertTrue(restarted.pausesWithVolumeKey && restarted.isScreenCovered)
     }
 
     @Test

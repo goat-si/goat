@@ -256,6 +256,19 @@ pub async fn run_tts(service: &SpeechService, req: LiveVoiceTtsRequest) -> Respo
     };
     let settings = service.settings().live_voice;
     let slug = provider_slug(provider);
+    // The text is what a chat answered: the named one, or those with a live call.
+    let receiver = format!("live-voice:{slug}");
+    let allowed = match req.thread_id.as_deref() {
+        Some(thread) => service.may_voice(Some(thread), None, &receiver),
+        None => service.may_voice_all(service.live_voice().live_targets(), &receiver),
+    };
+    if !allowed {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
+            "This chat holds Google Workspace data that this voice provider may not receive.",
+        );
+    }
     let voice = req
         .voice
         .as_deref()

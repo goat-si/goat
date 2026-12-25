@@ -71,14 +71,10 @@ internal data class PickerOptionEntry(
     val persistent: Boolean,
 )
 
-private val SHORT_STEP_LABELS: Map<String, String> = mapOf(
-    "Medium" to "Med",
-    "Extra High" to "Extra",
-    "Minimal" to "Min",
-)
-
-internal fun shortEffortStepLabel(label: String, stepCount: Int): String =
-    if (stepCount >= 5) SHORT_STEP_LABELS[label] ?: label else label
+/** Names this state compares and returns. The views draw them in the phone's language (ModelPickerControls.kt). */
+internal const val PERSISTENT = "Persistent"
+internal const val NO_REASONING = "Reasoning"
+private const val STANDARD_REASONING = "Standard"
 
 /**
  * Pure state of the one-sheet picker.
@@ -261,15 +257,11 @@ internal data class ModelPickerState(
 
     /** Header effort title matching RN `effortTitle` (ThreadSettingsControls.tsx:128-135). */
     fun effortTitle(model: ComposerModelOption?): String {
-        if (isPersistent(draft)) return "Persistent"
+        if (isPersistent(draft)) return PERSISTENT
         val steps = effortSteps(model)
         if (steps.isNotEmpty()) return steps.firstOrNull { it == draft.effort } ?: steps.firstOrNull { it == model?.defaultEffort } ?: steps.first()
-        return if (model != null || draft.modelLabel.isNotBlank()) "Standard" else "Reasoning"
+        return if (model != null || draft.modelLabel.isNotBlank()) STANDARD_REASONING else NO_REASONING
     }
-
-    /** Explanatory caption below the quiet effort slider when a model exposes no reasoning levels. */
-    fun noReasoningCaption(model: ComposerModelOption?): String =
-        formatNoReasoningCaption(model?.label ?: draft.modelLabel)
 
     fun isDefaultEffort(model: ComposerModelOption?): Boolean {
         if (model == null || isPersistent(draft)) return false
@@ -464,7 +456,7 @@ internal data class ModelPickerState(
                 (selection.optionSelections["persistenceMode"] as? ComposerOptionValue.Flag)?.value == true
 
         private fun persistentLabel(values: List<String>?): String =
-            values?.firstOrNull { ComposerModeSemantics.isPersistent(it) } ?: "Persistent"
+            values?.firstOrNull { ComposerModeSemantics.isPersistent(it) } ?: PERSISTENT
 
         /**
          * The modes a menu may list. Plan is off on every host (iOS `ComposerPlanMode.isEnabled`), and Code is what a thread
@@ -480,7 +472,7 @@ internal data class ModelPickerState(
         fun optionEntries(model: ComposerModelOption?): List<PickerOptionEntry> {
             val modes = choosableModes(model).map { PickerOptionEntry(label = it, persistent = false) }
             val persistent = if (persistenceSource(model) != PersistenceSource.NONE) {
-                listOf(PickerOptionEntry(label = "Persistent", persistent = true))
+                listOf(PickerOptionEntry(label = PERSISTENT, persistent = true))
             } else {
                 emptyList()
             }
@@ -525,7 +517,7 @@ internal data class ModelPickerState(
 
         /** Stage 1 options row summary: null at the default (PHIL-02), else the chosen option. */
         fun optionsSummary(draft: ComposerSelection, model: ComposerModelOption?): String? {
-            if (isPersistent(draft)) return "Persistent"
+            if (isPersistent(draft)) return PERSISTENT
             val mode = draft.mode.trim()
             val speed = ComposerModeSemantics.speedBolts(mode) > 0
             return if (!speed && ComposerModeSemantics.isSilentMode(mode, model)) null else mode

@@ -95,6 +95,79 @@ impl NotificationCoordinatorHandle {
         })
     }
 
+    pub fn evaluate_incoming(
+        &self,
+        incoming: FfiIncomingNotification,
+        privacy_mode: FfiNotificationPrivacyMode,
+        now_ms: u64,
+    ) -> Result<FfiNotificationDecision, FfiNotificationError> {
+        run_contained(|| {
+            // Project and scrub payload BEFORE acquiring the coordinator lock so FullPreview
+            // redaction never holds the mutex or risks lock poisoning.
+            let core_incoming = incoming.into();
+            let prepared = project_notification_prepared(&core_incoming, privacy_mode.into())?;
+            let mut guard = lock_guard(&self.inner)?;
+            Ok(guard.evaluate_prepared(prepared, now_ms).into())
+        })
+    }
+
+    pub fn evaluate_dismiss(
+        &self,
+        directive: FfiDismissDirective,
+    ) -> Result<FfiNotificationActionKind, FfiNotificationError> {
+        run_contained(|| {
+            let mut guard = lock_guard(&self.inner)?;
+            let core_directive = directive.into();
+            guard
+                .evaluate_dismiss(&core_directive)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn route_tap_with_catalog(
+        &self,
+        tap: FfiNotificationTap,
+        known_environment_ids: Vec<String>,
+        catalog_ready: bool,
+    ) -> Result<FfiTapRouteOutcome, FfiNotificationError> {
+        run_contained(|| {
+            let mut guard = lock_guard(&self.inner)?;
+            let known: BTreeSet<String> = known_environment_ids.into_iter().collect();
+            let core_tap = tap.into();
+            guard
+                .route_tap_with_catalog(&core_tap, &known, catalog_ready)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn reset_transient_state(&self) -> Result<(), FfiNotificationError> {
+        run_contained(|| {
+            lock_guard(&self.inner)?.reset_transient_state();
+            Ok(())
+        })
+    }
+
+    pub fn normalize_push_payload_json(
+        &self,
+        platform: Option<FfiPushPlatform>,
+        payload_json: String,
+    ) -> Result<FfiNormalizedPushNotification, FfiNotificationError> {
+        normalize_push_payload_json(platform, payload_json)
+    }
+
+    pub fn normalize_push_payload_map(
+        &self,
+        platform: Option<FfiPushPlatform>,
+        entries: HashMap<String, String>,
+    ) -> Result<FfiNormalizedPushNotification, FfiNotificationError> {
+        normalize_push_payload_map(platform, entries)
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl NotificationCoordinatorHandle {
     pub fn get_push_registration(
         &self,
         device_id: String,
@@ -139,36 +212,6 @@ impl NotificationCoordinatorHandle {
         })
     }
 
-    pub fn evaluate_incoming(
-        &self,
-        incoming: FfiIncomingNotification,
-        privacy_mode: FfiNotificationPrivacyMode,
-        now_ms: u64,
-    ) -> Result<FfiNotificationDecision, FfiNotificationError> {
-        run_contained(|| {
-            // Project and scrub payload BEFORE acquiring the coordinator lock so FullPreview
-            // redaction never holds the mutex or risks lock poisoning.
-            let core_incoming = incoming.into();
-            let prepared = project_notification_prepared(&core_incoming, privacy_mode.into())?;
-            let mut guard = lock_guard(&self.inner)?;
-            Ok(guard.evaluate_prepared(prepared, now_ms).into())
-        })
-    }
-
-    pub fn evaluate_dismiss(
-        &self,
-        directive: FfiDismissDirective,
-    ) -> Result<FfiNotificationActionKind, FfiNotificationError> {
-        run_contained(|| {
-            let mut guard = lock_guard(&self.inner)?;
-            let core_directive = directive.into();
-            guard
-                .evaluate_dismiss(&core_directive)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
-    }
-
     pub fn evaluate_live_activity(
         &self,
         input: FfiLiveActivityInput,
@@ -182,23 +225,6 @@ impl NotificationCoordinatorHandle {
                 action: FfiNotificationActionKind::UpdateLiveActivity,
                 projected: projected.into(),
             })
-        })
-    }
-
-    pub fn route_tap_with_catalog(
-        &self,
-        tap: FfiNotificationTap,
-        known_environment_ids: Vec<String>,
-        catalog_ready: bool,
-    ) -> Result<FfiTapRouteOutcome, FfiNotificationError> {
-        run_contained(|| {
-            let mut guard = lock_guard(&self.inner)?;
-            let known: BTreeSet<String> = known_environment_ids.into_iter().collect();
-            let core_tap = tap.into();
-            guard
-                .route_tap_with_catalog(&core_tap, &known, catalog_ready)
-                .map(Into::into)
-                .map_err(Into::into)
         })
     }
 
@@ -216,29 +242,6 @@ impl NotificationCoordinatorHandle {
                 .map(|opt| opt.map(Into::into))
                 .map_err(Into::into)
         })
-    }
-
-    pub fn reset_transient_state(&self) -> Result<(), FfiNotificationError> {
-        run_contained(|| {
-            lock_guard(&self.inner)?.reset_transient_state();
-            Ok(())
-        })
-    }
-
-    pub fn normalize_push_payload_json(
-        &self,
-        platform: Option<FfiPushPlatform>,
-        payload_json: String,
-    ) -> Result<FfiNormalizedPushNotification, FfiNotificationError> {
-        normalize_push_payload_json(platform, payload_json)
-    }
-
-    pub fn normalize_push_payload_map(
-        &self,
-        platform: Option<FfiPushPlatform>,
-        entries: HashMap<String, String>,
-    ) -> Result<FfiNormalizedPushNotification, FfiNotificationError> {
-        normalize_push_payload_map(platform, entries)
     }
 }
 

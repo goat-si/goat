@@ -43,6 +43,111 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "This phone's driver could not list the installed apps; nothing was sent.",
             "Pass the exact bundle or package ID to phone.openApp().",
         ),
+        "phone_tool_unsupported" => (
+            "phone_tool_unsupported",
+            "This phone cannot do that from here; nothing was sent.",
+            "phone.syslog and phone.record work on Android over adb and on iOS Simulators, phone.dnd on Android over adb, phone.voiceover on both, and phone.files on a phone with the GOAT Bridge app.",
+        ),
+        "log_unavailable" => (
+            "log_unavailable",
+            "The phone did not hand out its log; nothing was sent.",
+            "Check that the phone is connected, then try once more.",
+        ),
+        "log_app_unsupported" => (
+            "log_app_unsupported",
+            "This app shares its identity with the system, so its log cannot be told apart from others; nothing was sent.",
+            "Read the log of another app, or use what phone.observe() shows.",
+        ),
+        "recording_active" => (
+            "recording_active",
+            "This phone is being recorded already; nothing was sent.",
+            "Call phone.record({ action: \"stop\" }) first.",
+        ),
+        "recording_not_found" => (
+            "recording_not_found",
+            "No recording of this thread runs on this phone.",
+            "Start one with phone.record({ action: \"start\" }).",
+        ),
+        "recording_failed" => (
+            "recording_failed",
+            "The phone did not deliver a recording, and nothing of it was kept.",
+            "Call phone.observe() to check the phone, then start again.",
+        ),
+        "recording_unverified" => (
+            "recording_unverified",
+            "The recording was deleted, because the phone could not say what was on the screen meanwhile.",
+            "Observe the phone, then record a shorter time.",
+        ),
+        "recording_state_unknown" => (
+            "recording_state_unknown",
+            "The phone did not say in time whether the recording runs.",
+            "Call phone.record({ action: \"stop\" }) before starting another one.",
+        ),
+        "setting_unavailable" => (
+            "setting_unavailable",
+            "The phone did not say how this setting stands; nothing was changed.",
+            "Ask the person to change it on the phone.",
+        ),
+        "setting_not_applied" => (
+            "setting_not_applied",
+            "The phone kept the setting as it was.",
+            "Ask the person to change it on the phone.",
+        ),
+        "setting_state_unknown" => (
+            "setting_state_unknown",
+            "The phone does not say whether the setting changed.",
+            "Read the setting again before changing it.",
+        ),
+        "screen_reader_not_installed" => (
+            "screen_reader_not_installed",
+            "This phone has no known screen reader; nothing was changed.",
+            "Ask the person to install one.",
+        ),
+        "file_not_found" => (
+            "file_not_found",
+            "That file is not there any more.",
+            "Call phone.files({ action: \"list\" }) for the current files.",
+        ),
+        "file_rejected" => (
+            "file_rejected",
+            "The file did not arrive the way it was sent, so nothing was kept.",
+            "Send or fetch it once more.",
+        ),
+        "file_too_large" => (
+            "file_too_large",
+            "Files to and from a phone can be 16 MB at most; nothing was sent.",
+            "Use a smaller file.",
+        ),
+        "file_path_refused" => (
+            "file_path_refused",
+            "This file may not leave this machine; nothing was sent.",
+            "Use an absolute path of a regular file inside the workspace. Credential files are never sent.",
+        ),
+        "file_save_failed" => (
+            "file_save_failed",
+            "This machine could not save the file.",
+            "Check the free space, then try again.",
+        ),
+        "file_outcome_unknown" => (
+            "file_outcome_unknown",
+            "The phone did not confirm that it saved the file. It may be there.",
+            "Ask the person to look in Download/GOAT before sending it again.",
+        ),
+        "file_remove_unknown" => (
+            "file_remove_unknown",
+            "The phone did not confirm that it deleted the file.",
+            "List the files again to see whether it is still there.",
+        ),
+        "phone_files_unavailable" => (
+            "phone_files_unavailable",
+            "The phone did not take part in the file exchange; nothing was kept.",
+            "Check that GOAT Bridge is connected, then try again.",
+        ),
+        "companion_app_outdated" => (
+            "companion_app_outdated",
+            "The GOAT Bridge app on the phone is older than this call; nothing was sent.",
+            "Ask the person to update GOAT Bridge.",
+        ),
         "secret_destination_refused" => (
             "secret_destination_refused",
             "The foreground app is a web browser or unknown; host secrets are typed only into a known app. Nothing was sent.",

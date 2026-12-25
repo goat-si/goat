@@ -5,6 +5,7 @@
 //! - `goat2 storage reclaim`: dry-run / approval-gated opt-in reclaim for stale owned scratch &
 //!   derived caches ONLY. Refuses overlap with live `<data_dir>` / `~/.goat2*` and never deletes
 //!   simulators, AVDs, or worktrees.
+//! - "goat2 storage reclaim --build-outputs": [super::storage_build_outputs].
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -20,6 +21,9 @@ use crate::cli::CliOutcome;
 use crate::cli::args::StorageCommand;
 
 pub async fn execute(data_dir: &Path, cmd: &StorageCommand) -> CliOutcome {
+    if let StorageCommand::BuildOutputs { dry_run, yes } = cmd {
+        return super::storage_build_outputs::execute(data_dir, *dry_run, *yes).await;
+    }
     let data_dir = data_dir.to_path_buf();
     let cmd = cmd.clone();
     match tokio::task::spawn_blocking(move || execute_blocking(&data_dir, &cmd, SystemTime::now()))
@@ -39,6 +43,7 @@ pub(crate) fn execute_blocking(
         StorageCommand::Audit { cache_dir, .. }
         | StorageCommand::Breakdown { cache_dir }
         | StorageCommand::Reclaim { cache_dir, .. } => cache_dir.clone(),
+        StorageCommand::BuildOutputs { .. } => None,
     };
     let roots = HygieneRoots::discover(data_dir.to_path_buf(), cache_dir);
     execute_with_roots(&roots, cmd, now)
@@ -50,6 +55,11 @@ pub(crate) fn execute_with_roots(
     now: SystemTime,
 ) -> CliOutcome {
     match cmd {
+        // Needs the running host ([execute]).
+        StorageCommand::BuildOutputs { .. } => CliOutcome::error(
+            "host_not_running",
+            "build output is reclaimed by the running host",
+        ),
         StorageCommand::Audit { days, .. } => {
             let report = audit_storage_hygiene(roots, *days, now);
             match serde_json::to_value(&report) {
@@ -212,6 +222,8 @@ mod tests {
         fs::write(data_dir.join("threads/t1/goat.jsonl"), vec![b'a'; 100]).unwrap();
         fs::write(data_dir.join("threads/t1/blobs/b.bin"), vec![b'b'; 50]).unwrap();
         fs::write(cache_dir.join("scratch/s1/c.tmp"), vec![b'c'; 25]).unwrap();
+        fs::create_dir_all(data_dir.join("pen")).unwrap();
+        fs::write(data_dir.join("pen/daemon.log"), vec![b'p'; 40]).unwrap();
 
         let roots = HygieneRoots {
             data_dir: data_dir.clone(),
@@ -235,6 +247,9 @@ mod tests {
         assert_eq!(val["categories"]["thread_dbs_wal"]["bytes"], 100);
         assert_eq!(val["categories"]["attachments_blobs"]["bytes"], 50);
         assert_eq!(val["categories"]["scratch_caches"]["bytes"], 25);
+        // Named parts stand beside the total and never change it.
+        assert_eq!(val["details"]["pen_state"]["bytes"], 40);
+        assert_eq!(val["details"]["pen_state"]["inTotal"], false);
 
         // Parser rejects --days / --dry-run / --yes on `storage breakdown`.
         for bad in [

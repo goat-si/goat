@@ -24,6 +24,20 @@ fn default_recent() -> Option<u32> {
 fn default_snapshot_days() -> Option<u32> {
     Some(crate::limits::DEFAULT_WORKTREE_SNAPSHOT_DAYS)
 }
+fn default_build_output_hours() -> Option<u32> {
+    Some(crate::limits::DEFAULT_WORKTREE_BUILD_OUTPUT_HOURS)
+}
+fn default_build_output_budget_gib() -> Option<u32> {
+    Some(crate::limits::DEFAULT_WORKTREE_BUILD_OUTPUT_BUDGET_GIB)
+}
+// Not sent while they have their defaults: every client loads the settings when it starts, and the
+// wire budget of that has no room for them (goat2-host-ws tests/wire_budget.rs).
+fn is_default_build_output_hours(hours: &Option<u32>) -> bool {
+    *hours == default_build_output_hours()
+}
+fn is_default_build_output_budget_gib(gib: &Option<u32>) -> bool {
+    *gib == default_build_output_budget_gib()
+}
 fn yes() -> bool {
     true
 }
@@ -64,6 +78,8 @@ macro_rules! bounded_option {
 bounded_option!(days, 1, 3650);
 bounded_option!(settled_days, 0, 3650);
 bounded_option!(recent, 1, 1000);
+bounded_option!(output_hours, 2, 8760);
+bounded_option!(output_gib, 1, 100_000);
 
 /// Host-wide worktree cleanup settings. Missing fields read as the owner's defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -99,6 +115,27 @@ pub struct StorageCleanupSettings {
     #[ts(as = "Option<u32>")]
     #[schemars(with = "Option<u32>", range(min = 1, max = 3650))]
     pub worktree_snapshot_days: Option<u32>,
+    /// Hours a worktree is idle before the debug output a build tool made in it goes (never under 2;
+    /// the worktree and its files stay); null turns that cleanup off.
+    /// Absent on the wire while it has its default.
+    #[serde(
+        default = "default_build_output_hours",
+        skip_serializing_if = "is_default_build_output_hours",
+        with = "output_hours"
+    )]
+    #[ts(as = "Option<u32>", optional = nullable)]
+    #[schemars(with = "Option<u32>", range(min = 2, max = 8760))]
+    pub worktree_build_output_hours: Option<u32>,
+    /// GiB of such output idle worktrees may hold before the oldest goes sooner; null: no limit.
+    /// Absent on the wire while it has its default.
+    #[serde(
+        default = "default_build_output_budget_gib",
+        skip_serializing_if = "is_default_build_output_budget_gib",
+        with = "output_gib"
+    )]
+    #[ts(as = "Option<u32>", optional = nullable)]
+    #[schemars(with = "Option<u32>", range(min = 1, max = 100000))]
+    pub worktree_build_output_budget_gib: Option<u32>,
 }
 impl Default for StorageCleanupSettings {
     fn default() -> Self {
@@ -114,7 +151,24 @@ impl Default for StorageCleanupSettings {
             worktree_keep_recent: default_recent(),
             worktree_cleanup_preview: true,
             worktree_snapshot_days: default_snapshot_days(),
+            worktree_build_output_hours: default_build_output_hours(),
+            worktree_build_output_budget_gib: default_build_output_budget_gib(),
         }
+    }
+}
+
+impl StorageCleanupSettings {
+    /// These settings for somebody who reads them: with the values the wire leaves out while they
+    /// have their defaults.
+    pub fn shown(&self) -> serde_json::Value {
+        let mut value = serde_json::json!(self);
+        if let Some(fields) = value.as_object_mut() {
+            let hours = serde_json::json!(self.worktree_build_output_hours);
+            let budget = serde_json::json!(self.worktree_build_output_budget_gib);
+            fields.insert("worktreeBuildOutputHours".into(), hours);
+            fields.insert("worktreeBuildOutputBudgetGib".into(), budget);
+        }
+        value
     }
 }
 
@@ -214,6 +268,24 @@ pub struct StorageCleanupSettingsPatch {
     #[ts(optional)]
     #[schemars(with = "Option<u32>", range(min = 1, max = 3650))]
     pub worktree_snapshot_days: Option<Option<u32>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "output_hours::patch",
+        serialize_with = "output_hours::write_patch"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<u32>", range(min = 2, max = 8760))]
+    pub worktree_build_output_hours: Option<Option<u32>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "output_gib::patch",
+        serialize_with = "output_gib::write_patch"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<u32>", range(min = 1, max = 100000))]
+    pub worktree_build_output_budget_gib: Option<Option<u32>>,
 }
 
 impl StorageCleanupSettingsPatch {
@@ -250,6 +322,12 @@ impl StorageCleanupSettingsPatch {
         }
         if let Some(value) = self.worktree_snapshot_days {
             settings.worktree_snapshot_days = value;
+        }
+        if let Some(value) = self.worktree_build_output_hours {
+            settings.worktree_build_output_hours = value;
+        }
+        if let Some(value) = self.worktree_build_output_budget_gib {
+            settings.worktree_build_output_budget_gib = value;
         }
     }
 }

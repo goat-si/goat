@@ -41,6 +41,7 @@ fn concurrent_appends_keep_the_cached_fold_in_seq_order() {
                 },
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -272,6 +273,7 @@ fn read_after_and_read_after_bounded_preserve_order_and_stop_early() {
                 },
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -404,6 +406,7 @@ fn a_writer_that_panicked_under_the_thread_write_lock_does_not_block_later_write
                 },
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

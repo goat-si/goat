@@ -250,9 +250,11 @@ Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `
 
 ## Host Binary Size
 
-`goat2-host` and `goat2` are built for size on every OS (`[profile.release.package.goat2-host]` in `Cargo.toml`). Dev and test
-builds and the crates below them are not. `scripts/release/host-size-budget.json` holds a ceiling in bytes for both
-binaries on each release target.
+`goat2-host` and `goat2` are built for size on every OS. In `Cargo.toml`, `[profile.release.package.*]` sets `opt-level = "s"` for
+`goat2-host` and `goat2-host-mcp-dispatch`, and one codegen unit for those two and `goat2-host-cli`. Measure before adding
+`opt-level = "s"` to another crate: on `goat2-host-cli` as well, it made `goat2` larger (devlog
+`2026-12-25-cut5-cli-size`). Dev and test builds and the other crates are not built for size.
+`scripts/release/host-size-budget.json` holds a ceiling in bytes for both binaries on each release target.
 
 - Each release leg compares its binaries with the ceilings. A nightly over one fails. A stable build only warns, because
   it rebuilds a commit that a nightly already passed.

@@ -572,7 +572,28 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                     lines.push(format!("  - {name}: {bytes} B ({files} file(s))"));
                 }
             }
+            if let Some(details) = value.get("details").and_then(Value::as_object) {
+                for (name, entry) in details {
+                    let bytes = entry.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+                    let counted = entry.get("inTotal").and_then(Value::as_bool) == Some(true);
+                    let truncated = entry.get("truncated").and_then(Value::as_bool) == Some(true);
+                    lines.push(format!(
+                        "  · {name}: {bytes} B{} ({})",
+                        if truncated { " or more" } else { "" },
+                        if counted {
+                            "part of the above"
+                        } else {
+                            "not in the total"
+                        },
+                    ));
+                }
+            }
             return lines.join("\n");
+        }
+        Some(CliCommand::Storage(StorageCommand::BuildOutputs { .. })) => {
+            if let Some(text) = super::domains::storage_build_outputs::render_human(value) {
+                return text;
+            }
         }
         Some(CliCommand::Storage(StorageCommand::Reclaim { .. })) => {
             let dry_run = value.get("dryRun").and_then(Value::as_bool).unwrap_or(true);

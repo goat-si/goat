@@ -1,5 +1,8 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.MemoryKv
+import si.goat.mobile.Beta25A4Support.Host
+import si.goat.mobile.Beta25A4Support.Ui
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Handler
@@ -550,65 +553,6 @@ class Beta25A4SurfacesTest {
         override suspend fun emergencyStop(threadId: String, surface: RemoteBrowserSurface, reason: String) = Unit
     }
 
-    private class MemoryKv : ArtifactKeyValueStore {
-        private val map = linkedMapOf<String, String>()
-        override fun read(key: String): String? = map[key]
-        override fun write(key: String, value: String) { map[key] = value }
-        override fun remove(key: String) { map.remove(key) }
-        override fun keys(prefix: String): List<String> = map.keys.filter { it.startsWith(prefix) }
-    }
-
-    private data class Created(val environmentId: String, val title: String, val kind: String, val text: String, val threadId: String?)
-
-    /** A machine with one text artifact that refuses to overwrite a version it was not told about. */
-    private class Host : GoatRichContentHost, ArtifactParityHost {
-        val texts = mutableListOf<String>()
-        val updates = mutableListOf<Pair<Int, String>>()
-        val created = mutableListOf<Created>()
-        var loseNextAnswer = false
-        var refusal: String? = null
-        var updateFailure: String? = null
-
-        fun save(text: String) { texts += text }
-        fun record(id: String = "art_1", title: String = "Notes", kind: String = "markdown") = ArtifactRecord(
-            artifactId = id, title = title, kind = kind, latestVersion = texts.size.coerceAtLeast(1), latestVersionId = "v${texts.size}", updatedAtMs = 1L, createdAtMs = 1L,
-        )
-        private fun version(n: Int) = ArtifactVersionRecord("art_1", n, "v$n", "sha$n", 1L, pinned = false, change = "edit", createdAtMs = n.toLong())
-
-        override suspend fun getArtifact(environmentId: String, artifactId: String): HostCallResult<ArtifactDetail> =
-            HostCallResult.Success(ArtifactDetail(record(), texts.indices.reversed().map { version(it + 1) }))
-        override suspend fun readArtifactText(environmentId: String, artifactId: String, version: Int): HostCallResult<ArtifactText> =
-            HostCallResult.Success(ArtifactText(record(), version(version), if (artifactId == "art_1" && texts.isNotEmpty()) texts[version - 1] else created.last().text))
-        override suspend fun listArtifacts(environmentId: String): HostCallResult<ArtifactListRead> =
-            HostCallResult.Success(ArtifactListRead(created.mapIndexed { i, it -> record("art_${i + 1}", it.title, it.kind) }, complete = true))
-
-        override suspend fun updateArtifact(environmentId: String, artifactId: String, expectedVersion: Int, text: String): HostCallResult<ArtifactWrite> {
-            updates += expectedVersion to text
-            updateFailure?.let { return HostCallResult.Failure(HostCallError(code = it)) }
-            if (expectedVersion != texts.size) return HostCallResult.Failure(HostCallError(code = "version_conflict"))
-            save(text)
-            if (loseNextAnswer) {
-                loseNextAnswer = false
-                return HostCallResult.Failure(HostCallError(code = "timeout"))
-            }
-            return HostCallResult.Success(ArtifactWrite(record(), version(texts.size), replayed = false))
-        }
-
-        override suspend fun createArtifact(environmentId: String, title: String, kind: String, text: String, threadId: String?, projectId: String?): HostCallResult<ArtifactWrite> {
-            refusal?.let { return HostCallResult.Failure(HostCallError(code = "refused", message = it)) }
-            created += Created(environmentId, title, kind, text, threadId)
-            if (loseNextAnswer) {
-                loseNextAnswer = false
-                return HostCallResult.Failure(HostCallError(code = "timeout"))
-            }
-            return HostCallResult.Success(ArtifactWrite(record("art_${created.size}", title, kind), version(1), replayed = false))
-        }
-
-        override suspend fun promoteArtifact(environmentId: String, threadId: String, path: String, title: String?, kind: String?): HostCallResult<ArtifactWrite> =
-            error("not used")
-        override suspend fun saveArtifactToWorkspace(environmentId: String, artifactId: String, version: Int, threadId: String, path: String, overwrite: Boolean): HostCallResult<ArtifactSavedToWorkspace> =
-            error("not used")
-    }
 
     private fun render(host: Host, canOperate: Boolean = true, threadId: String? = "thr-1", content: @Composable () -> Unit): Ui {
         ui?.close()
@@ -617,71 +561,6 @@ class Beta25A4SurfacesTest {
         return Ui {
             CompositionLocalProvider(LocalGoatNavigator provides navigator) { ProvideRichContent(scope) { Column { content() } } }
         }.also { ui = it }
-    }
-
-    /** Own recomposer: the default one stays bound to the first Robolectric test (Beta21SettingsUsageWorktreesTest). */
-    private class Ui(content: @Composable () -> Unit) {
-        private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        private val clock = BroadcastFrameClock()
-        private val main = Handler(Looper.getMainLooper()).asCoroutineDispatcher() + clock
-        private val recomposer = Recomposer(main)
-        private val job = CoroutineScope(main).launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
-        private var frameNanos = 0L
-        private val view = ComposeView(controller.get())
-
-        init {
-            view.setParentCompositionContext(recomposer)
-            view.setContent { GoatNativeTheme { content() } }
-            controller.get().setContentView(view)
-            settle()
-        }
-
-        private fun roots(): List<ViewRootForTest> = buildList {
-            fun walk(v: android.view.View) {
-                if (v is ViewRootForTest) add(v)
-                if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
-            }
-            walk(view)
-        }
-
-        private fun nodes(): List<SemanticsNode> = roots().flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
-
-        private fun texts(node: SemanticsNode) = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
-
-        fun settle() = repeat(8) {
-            Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-            frameNanos += 50_000_000L
-            clock.sendFrame(frameNanos)
-            roots().forEach { it.measureAndLayoutForTest() }
-            shadowOf(Looper.getMainLooper()).idle()
-        }
-
-        fun has(text: String) = nodes().any { node -> texts(node).any { text in it } }
-
-        fun await(what: String, ready: () -> Boolean) {
-            val deadline = System.nanoTime() + 10_000_000_000L
-            while (!ready()) {
-                if (System.nanoTime() > deadline) throw AssertionError("Timed out waiting for $what in ${nodes().flatMap(::texts)}")
-                Thread.sleep(20) // discipline-allow: test-fixed-sleep one tick of a bounded 10 s poll
-                settle()
-            }
-        }
-
-        fun click(label: String) {
-            val node = nodes().last { node -> label in texts(node) && node.config.getOrNull(SemanticsActions.OnClick) != null }
-            node.config[SemanticsActions.OnClick].action?.invoke()
-            settle()
-        }
-
-        fun close() {
-            view.disposeComposition()
-            shadowOf(Looper.getMainLooper()).idle()
-            recomposer.cancel()
-            job.cancel()
-            controller.pause().stop().destroy()
-        }
     }
 
     private companion object {

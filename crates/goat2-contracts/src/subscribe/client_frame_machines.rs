@@ -216,6 +216,12 @@ macro_rules! client_frame_machines {
                 #[ts(optional)]
                 #[schemars(with = "u32", range(max = 3650))]
                 min_idle_days: Option<u32>,
+                /// Instead of idle threads: remove the debug output build tools made in idle
+                /// worktrees, by the same rules as the automatic cleanup. Not with "minIdleDays".
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                build_outputs: Option<bool>,
             },
             /// Seen records that the notice was shown; confirm starts removal. A stale preview answers conflict / preview_changed.
             /// `background` as on `run_storage_cleanup`: answer once the run is accepted instead of after it.

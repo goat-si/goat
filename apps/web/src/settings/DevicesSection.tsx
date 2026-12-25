@@ -158,6 +158,11 @@ function Waiting({ pairing, busy, onAnswer }: { readonly pairing: PhonePairing; 
   );
 }
 
+const noSubscribe = () => () => {};
+const noTime = () => 0;
+const everySecond = (changed: () => void) => visibleInterval(changed, 1000);
+const thisSecond = () => Math.floor(Date.now() / 1000) * 1000;
+
 /** Cancels on the host the QR still on screen, and abandons a wait for Pen's listener (Cancel and leaving the page). */
 function cancelShownInvite(client: HostClient, offerWait: RefObject<AbortController | null>, openInviteRef: RefObject<string | null>): void {
   offerWait.current?.abort();
@@ -198,12 +203,8 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   const [copied, setCopied] = useState<{ readonly inviteId: string; readonly ok: boolean } | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [note, setNote] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
   // A clock only while a QR is shown (its countdown); the list's "Last seen" reads the time of the last render.
-  useEffect(() => {
-    if (invite === null) return;
-    return visibleInterval(() => setNow(Date.now()), 1000);
-  }, [invite]);
+  const now = useSyncExternalStore(invite === null ? noSubscribe : everySecond, invite === null ? noTime : thisSecond);
   // The phone that scanned this QR is waiting (or done): the QR has served its purpose.
   const scanned = invite !== null && (feed.pairings.some((p) => p.inviteId === invite.inviteId) || feed.ended.some((e) => e.inviteId === invite.inviteId));
   const left = invite === null ? null : remaining(invite.expiresAt, now);
@@ -225,8 +226,14 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   // A QR still on screen and not yet scanned is cancelled on the host when the person presses Cancel or leaves the page.
   const openInviteRef = useLatestRef<string | null>(invite !== null && !scanned && left !== null && inviteEnd === undefined && !staleConnection ? invite.inviteId : null);
   const cancelInvite = () => cancelShownInvite(client, offerWait, openInviteRef);
-  // The cleanup runs on leaving the page and on a new client only (its deps), never on a re-render.
-  useEffect(() => () => cancelShownInvite(client, offerWait, openInviteRef), [client, openInviteRef]);
+  // Leaving the page cancels too. The page mounts again for another client (HostProvider keys its tree by it).
+  const [attachSection] = useState(() => (section: HTMLElement | null) => {
+    sectionRef.current = section;
+    return () => {
+      sectionRef.current = null;
+      cancelShownInvite(client, offerWait, openInviteRef);
+    };
+  });
   // How a pairing this view showed ended (accepted needs no line: the phone joins the list); older endings stay quiet.
   // The pairings this view has shown, and the ending it last looked at: both settled during render, before the note.
   const [shown, setShown] = useState<ReadonlySet<string>>(() => new Set(feed.pairings.map((pairing) => pairing.pairingId)));
@@ -268,7 +275,6 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
       return result;
     }
     if (made) {
-      setNow(Date.now());
       setInviteConnection(sentOn);
       setInviteNotice(null);
       setCopied(null);
@@ -373,7 +379,7 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
     });
   };
   return (
-    <section ref={sectionRef} tabIndex={-1} aria-label={webT("settings.devices.title")} data-phones="" style={{ display: "flex", flexDirection: "column", gap: 8, outline: "none" }}>
+    <section ref={attachSection} tabIndex={-1} aria-label={webT("settings.devices.title")} data-phones="" style={{ display: "flex", flexDirection: "column", gap: 8, outline: "none" }}>
       <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
         <div style={{ alignItems: "baseline", display: "flex", gap: 8 }}>
           <div style={t(13, 18, INK, 600)}>{webT("settings.devices.title")}</div>

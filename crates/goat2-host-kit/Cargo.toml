@@ -14,11 +14,17 @@ workspace = true
 [package.metadata.goat2]
 layer = 1
 
+[features]
+# Lets the stores' tests treat a local folder as a shared one (sqlite_journal::testing).
+test-support = []
+
 [dependencies]
 goat2-contracts.workspace = true
 # The process-wide spawn lock (spawn_guard): staging ACL tools and the keep-awake inhibitor spawn under it.
 goat2-engine-api.workspace = true
 goat2-fleet.workspace = true
+# sqlite_journal: takes a file out of WAL.
+goat2-thread-store.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
@@ -29,6 +35,7 @@ jiff.workspace = true
 rand.workspace = true
 regex.workspace = true
 ring.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

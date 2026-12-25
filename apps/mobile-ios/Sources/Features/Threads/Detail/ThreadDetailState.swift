@@ -15,6 +15,8 @@ public struct ThreadScrollAnchorState: Sendable, Equatable {
     public var latestJumps: Int = 0
     /// Counts find-in-thread reveals, so the feed stops following the end even for a match among its last rows.
     public var findReveals: Int = 0
+    /// The match of the last reveal, so the feed goes to its line and not to the end of its message.
+    public var findMatch: ConversationFindMatch?
 
     public init(
         isPinnedToBottom: Bool = true,

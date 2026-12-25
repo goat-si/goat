@@ -535,6 +535,10 @@ impl Actor {
         if let Some(why) = hub_files::refusal(hub, input.attachments.iter().map(|f| f.size_bytes)) {
             return Err(Refusal::passing(Reason::PayloadTooLarge, why));
         }
+        // Last of the refusals: an allowed message marks this thread as holding the sender's
+        // Google Workspace data before any of it is written.
+        (self.host.admit_input(&self.id, &input))
+            .map_err(|refusal| Refusal::new(Reason::NotAllowed, refusal.message()))?;
         let mut mode = if is_agent_or_mcp_input(&input) {
             // An explicit Followup or Collect waits as asked; no mode (child results) steers.
             match input.mode {

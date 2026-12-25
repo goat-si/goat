@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeAll } from "vitest";
+import { DOCK_PANELS } from "../dock/deferredDockPanels.tsx";
 import type { AgentCursorSnapshot, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { INITIAL_COMPUTER_USE_STATE } from "@goat2/client";
@@ -11,6 +12,9 @@ import type { CommandResult, ThreadCard } from "../host/wire.ts";
 import { setV1Navigator } from "../surfaces.ts";
 import { AgentDetail, type AgentDetailData } from "./AgentDetail.tsx";
 import type { AgentEntry } from "./model.ts";
+
+// Loaded ahead, as the idle page does (markdownPrewarm.ts).
+beforeAll(async () => { await Promise.all(DOCK_PANELS.map((part) => part.preload())); });
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

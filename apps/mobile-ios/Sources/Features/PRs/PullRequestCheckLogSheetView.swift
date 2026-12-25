@@ -92,9 +92,7 @@ struct PullRequestCheckLogSheetView: View {
         do {
             result = try await loader.loadPullRequestCheckLog(target: target, checkURL: url)
         } catch {
-            let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            errorMessage = raw.isEmpty ? ForgeText.logFailed.string(locale) : raw
+            errorMessage = PullRequestErrorText.message(error, fallback: ForgeText.logFailed.string(locale))
         }
     }
 }

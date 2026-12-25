@@ -1,7 +1,7 @@
 // Settings > Appearance "Import theme JSON" row: VS Code color themes, GOAT 1 theme files and GOAT 2 role JSON,
 // one file pasted or several chosen at once (a Light and a Dark file of one theme become one theme, as in GOAT 1's
 // ThemeImportDialog.tsx). Parsing lives in appearanceThemeImport.ts; saving in appearanceHostSync.ts.
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useRef, useState, type ChangeEvent } from "react";
 import { useWebT } from "./i18n/index.ts";
 import { SettingsRow } from "./components/settings/settingsLayout";
 import type { ThemeAppearance } from "@goat2/client/theme-palettes";
@@ -41,12 +41,7 @@ export function ThemeImportRow({
   // Files are read and their CSS checked asynchronously: each selection or paste takes a request id when it starts,
   // and only the latest one, while the row is mounted, may report or save (GOAT 1 ThemeImportDialog.tsx:241-244).
   const importRequestRef = useRef(0);
-  useEffect(() => {
-    const requests = importRequestRef;
-    return () => {
-      requests.current += 1;
-    };
-  }, []);
+  const [endRequestsWithRow] = useState(() => (control: HTMLElement | null) => (control ? () => { importRequestRef.current += 1; } : undefined));
 
   const formatImportError = (code: ThemeImportErrorCode, detail: string): string => {
     switch (code) {
@@ -207,6 +202,7 @@ export function ThemeImportRow({
       status={importStatus}
       control={
         <button
+          ref={endRequestsWithRow}
           type="button"
           data-theme-import-toggle=""
           aria-expanded={importerOpen}

@@ -78,9 +78,8 @@ final class HostMarksRenderTests: XCTestCase {
         let image = UIGraphicsImageRenderer(size: size, format: format).image { controller.view.layer.render(in: $0.cgContext) }
         return try XCTUnwrap(image.cgImage)
         #else
-        let renderer = ImageRenderer(content: view.environment(\.threadFeedStaticRendering, true))
-        renderer.scale = 3
-        return try XCTUnwrap(renderer.cgImage)
+        // ImageRenderer draws a placeholder in place of a thread row on macOS 27.2.
+        return try XCTUnwrap(paritySnapshot(view.environment(\.threadFeedStaticRendering, true), scale: 3))
         #endif
     }
 

@@ -22,6 +22,24 @@
         "null"
       ]
     },
+    "worktreeBuildOutputBudgetGib": {
+      "format": "uint32",
+      "maximum": 100000,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "worktreeBuildOutputHours": {
+      "format": "uint32",
+      "maximum": 8760,
+      "minimum": 2,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "worktreeCleanupPreview": {
       "type": "boolean"
     },

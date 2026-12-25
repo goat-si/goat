@@ -213,6 +213,7 @@ async fn precheck_stop_callback_enforces_linked_revocation_and_workspace_ceiling
         holder_machine_id: "host-1".into(),
         lease_seq: lease.lease_seq,
         update_id: Some(10),
+        album_update_ids: Vec::new(),
         callback_query_id: Some("cbq-1".into()),
         chat_id: "12345".into(),
         chat_title: None,

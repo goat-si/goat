@@ -340,8 +340,10 @@ internal fun buildThreadFeedPresentation(
     expandedWorkGroupIds: Set<String>,
     expandedSubagentGroupIds: Set<String>,
     expandedToolCallIds: Set<String>,
+    groupNames: ThreadWorkGroupNames = ThreadWorkGroupNames(),
 ): List<ThreadFeedPresentationRow> {
     if (itemsNewestFirst.isEmpty()) return emptyList()
+    groupNames.begin()
     val chronological = itemsNewestFirst.asReversed()
     val boundaryByRunId = runBoundaries.associateBy { it.runId }
 
@@ -472,18 +474,20 @@ internal fun buildThreadFeedPresentation(
             // Consecutive subagents group together.
             if (item.kind == ThreadMessageKind.SUBAGENT && item.subagent != null) {
                 val subagents = ArrayList<SubagentCallPayload>()
-                val groupAnchorId = item.id
+                val callIds = ArrayList<String>()
                 while (idx < items.size && items[idx].kind == ThreadMessageKind.SUBAGENT && items[idx].subagent != null) {
                     val cur = items[idx]
                     if (isSettledWithWork && cur.id in hiddenIds && !foldExpanded) break
                     subagents.add(cur.subagent!!)
+                    callIds.add(cur.id)
                     idx += 1
                 }
+                val groupId = "sub:" + groupNames.nameOf(callIds)
                 outChronological.add(
                     ThreadFeedPresentationRow.SubagentGroup(
-                        groupId = "sub:$groupAnchorId",
+                        groupId = groupId,
                         subagents = subagents,
-                        expanded = "sub:$groupAnchorId" in expandedSubagentGroupIds,
+                        expanded = groupId in expandedSubagentGroupIds,
                     ),
                 )
                 continue
@@ -512,7 +516,6 @@ internal fun buildThreadFeedPresentation(
                 item.approval == null && item.ask == null && item.diff == null
             ) {
                 val runTools = ArrayList<ThreadFeedItem>()
-                val groupAnchorId = item.id
                 while (idx < items.size) {
                     val cur = items[idx]
                     val curIsReasoning = cur.isReasoning || cur.toolCall?.itemType == "reasoning"
@@ -529,7 +532,7 @@ internal fun buildThreadFeedPresentation(
                     idx += 1
                 }
                 if (runTools.size >= 2) {
-                    val groupId = "tools:$groupAnchorId"
+                    val groupId = "tools:" + groupNames.nameOf(runTools.map { it.id })
                     val (summary, glyph) = summarizeToolGroup(runTools)
                     val totalAdd = runTools.mapNotNull { it.toolCall?.additions }.takeIf { it.isNotEmpty() }?.sum()
                     val totalDel = runTools.mapNotNull { it.toolCall?.deletions }.takeIf { it.isNotEmpty() }?.sum()

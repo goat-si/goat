@@ -1129,3 +1129,26 @@ async fn hub_archive_exports_and_restores_more_than_32_bot_chat_tabs() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// Tool calls do not travel, so without the carried mark the new Hub would take the chat for clean.
+#[tokio::test]
+async fn a_moved_chat_keeps_its_google_workspace_mark() {
+    let (_src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let main = a.bot(&BotId::new("goat")).unwrap().session_thread_id;
+    let clean = export(&a, &roster()).await.unwrap();
+    let clean = String::from_utf8_lossy(&clean).into_owned();
+    assert!(
+        !clean.contains("\"workspace\""),
+        "an older Hub still reads a clean move"
+    );
+    let gmail = std::collections::BTreeSet::from(["gmail".to_owned()]);
+    a.note_workspace_data(&main, &gmail).unwrap();
+    let bytes = export(&a, &roster()).await.unwrap();
+    let mapped = stage(&b, "marked", &bytes).await.unwrap();
+    activate(&b, "marked").await.unwrap();
+    let moved = b.bot(&BotId::new(&mapped["A/goat"])).unwrap();
+    assert_eq!(b.workspace_data_of(&moved.session_thread_id), Ok(gmail));
+    a.shutdown().await;
+    b.shutdown().await;
+}

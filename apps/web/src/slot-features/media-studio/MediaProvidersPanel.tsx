@@ -6,6 +6,7 @@ import { mediaProviderCliAuth, type MediaProviderStatus } from "@goat2/client";
 import { useWebT } from "../../i18n/index.ts";
 import { CloseSmallIcon } from "../../media-gen/icons.tsx";
 import { sanitizeMediaErrorMessage } from "../../media-gen/studio.ts";
+import { deleteMediaProviderKey, saveMediaProviderKey, toggleMediaProvider } from "./mediaProviderActions.ts";
 import { MediaProviderMark } from "./MediaStudioOptions.tsx";
 import type { MediaStudioController } from "./useMediaStudioController.ts";
 import { MediaButton } from "../../media-gen/HintButton.tsx";
@@ -38,18 +39,18 @@ export function MediaProvidersPanel({
     setBusyProvider(null);
   }
 
-  const onToggle = (p: MediaProviderStatus) => runAction(p.provider, () => studio.toggleProvider(p.provider, !p.enabled));
+  const onToggle = (p: MediaProviderStatus) => runAction(p.provider, () => toggleMediaProvider(p.provider, !p.enabled, studio.model));
 
   function onSaveKey(provider: string) {
     const raw = (draftKeys[provider] ?? "").trim();
     if (!raw) return;
     void runAction(provider, async () => {
-      await studio.saveProviderKey(provider, raw);
+      await saveMediaProviderKey(provider, raw);
       setDraftKeys((prev) => ({ ...prev, [provider]: "" }));
     });
   }
 
-  const onDeleteKey = (provider: string) => runAction(provider, () => studio.deleteProviderKey(provider));
+  const onDeleteKey = (provider: string) => runAction(provider, () => deleteMediaProviderKey(provider, studio.model));
 
   function statusLabel(p: MediaProviderStatus): string {
     if (p.routeKind === "byok") {

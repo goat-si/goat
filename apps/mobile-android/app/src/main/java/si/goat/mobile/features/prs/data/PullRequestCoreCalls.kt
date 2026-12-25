@@ -85,6 +85,9 @@ data class ThreadPullRequestLink(
  * the live client (M3-INT) overrides them and the Preview client serves demo data.
  */
 interface PullRequestCoreCalls {
+    /** Whether a pull request of one computer may be opened on another one, which then reads and writes it as its own. */
+    fun mayMovePullRequest(fromEnvironmentId: String, toEnvironmentId: String): Boolean = false
+
     suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> =
         pullRequestsNotAttached("pull request environments")
 

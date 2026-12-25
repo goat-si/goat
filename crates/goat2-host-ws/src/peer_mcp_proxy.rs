@@ -192,6 +192,28 @@ async fn handle_peer_mcp_proxy_inner(
         );
     };
 
+    // The request does not say which model gets the answer, so Google Workspace data stays here.
+    let upstream = match &rec.spec {
+        ConnectorTierSpec::Mcp { url, .. } => url.as_deref(),
+        _ => None,
+    };
+    if !goat2_host_ports::connectors::google_ai_transfer::workspace_connectors_of(
+        &connector_id,
+        rec.catalog_preset_id.as_deref(),
+        upstream,
+    )
+    .is_empty()
+    {
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({
+                "code": goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
+                "reason": "remote_receiver_unknown",
+                "message": "Google Workspace connectors only work on the machine they are connected to."
+            }),
+        );
+    }
+
     // Executing-peer authoritative policy check (A1-P1-5): resolve the executing host's OWN bot
     // record for `envelope.bot_id` (fail closed if `bot_id` is absent, unknown, archived, lacks
     // `personal_vaults`, or is blocked by `BotTools.mcp_servers`) and intersect with any STRICTER

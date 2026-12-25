@@ -15,6 +15,7 @@ vi.mock("../../state/queries", async (importOriginal) => ({
   useTurnItemDetail: () => ({ data: { item: state.fetched }, isPending: false, error: null }),
 }));
 vi.mock("~/hooks/useCopyToClipboard", () => ({ useCopyToClipboard: () => ({ copyToClipboard: state.copy, isCopied: false }) }));
+import { FetchedToolOutput, V2ItemInspector } from "../../timeline/deferredTimelineParts";
 import { SimpleWorkEntryRow } from "./TimelineWorkEntryRow";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -27,6 +28,7 @@ const client = { command: vi.fn(), getSnapshot: () => snapshot, subscribe: () =>
 const Host = HostProvider as React.ComponentType<Omit<React.ComponentProps<typeof HostProvider>, "children"> & { children?: React.ReactNode }>;
 
 it("caps an expanded read tool's fetched output and still copies all of it", async () => {
+  await Promise.all([V2ItemInspector.preload(), FetchedToolOutput.preload()]);
   const output = "ERROR at the very start\n" + "x".repeat(2 * 1024 * 1024) + "END";
   const base = {
     id: TurnItemId.make("item-read"), threadId: THREAD_ID, runId: RunId.make("run"), nodeId: null, providerThreadId: null,

@@ -105,7 +105,11 @@ impl Actor {
                 let store = self.host.inner.store.clone();
                 let target = self.id.clone();
                 match tokio::task::spawn_blocking(move || {
-                    portable_fork_input(store.as_ref(), &target, &lineage)
+                    goat2_host_ports::core::fork::portable_input::portable_fork_input(
+                        store.as_ref(),
+                        &target,
+                        &lineage,
+                    )
                 })
                 .await
                 {
@@ -552,6 +556,12 @@ impl Actor {
         let refusal = current.as_ref().and_then(|current| {
             unsupported_plan_reason_now(&self.host, current)
                 .or_else(|| crate::bot::tools::refusal(&self.host, current))
+                .or_else(|| {
+                    // After the inputs were built: a side chat's parent text is already in them.
+                    self.host
+                        .thread_transfer_refusal(&self.id, &settings.model_selection)
+                        .map(|refusal| refusal.message())
+                })
                 .or_else(|| {
                     let current_plan = effective_card_plan(&self.host, current);
                     let sent_plan = matches!(

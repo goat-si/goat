@@ -132,6 +132,15 @@ public enum ThreadQueueHoldL10n {
         pick(count == 1 ? "1 queued message" : "\(count) queued messages", "대기 중인 메시지 \(count)개", locale)
     }
 
+    static func failedToSend(_ locale: Locale) -> String { GoatL10n.sourceText("Failed to send", locale: locale) }
+    static func queuedMessage(_ locale: Locale) -> String { GoatL10n.sourceText("Queued message", locale: locale) }
+    static func queuedAttachment(_ locale: Locale) -> String { GoatL10n.sourceText("Queued attachment", locale: locale) }
+    static func retry(_ locale: Locale) -> String { GoatL10n.sourceText("Retry queued message", locale: locale) }
+    static func moveUp(_ locale: Locale) -> String { GoatL10n.sourceText("Move queued message up", locale: locale) }
+    static func moveDown(_ locale: Locale) -> String { GoatL10n.sourceText("Move queued message down", locale: locale) }
+    static func edit(_ locale: Locale) -> String { GoatL10n.sourceText("Edit queued message", locale: locale) }
+    static func remove(_ locale: Locale) -> String { GoatL10n.sourceText("Remove queued message", locale: locale) }
+
     static func failed(held: Bool, locale: Locale) -> String {
         held ? pick("Could not hold the queue", "대기열을 보류하지 못했어요", locale)
             : pick("Could not resume the queue", "대기열을 재개하지 못했어요", locale)

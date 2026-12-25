@@ -29,7 +29,7 @@ public struct GoatBotChatView: View {
     @State private var chatApproval = GoatBotChatApprovalController()
 
     static let bottomAnchorID = "goat-bot-feed-bottom"
-    static let scrollViewportSpace = "goat-bot-scroll-viewport"
+    nonisolated static let scrollViewportSpace = "goat-bot-scroll-viewport"
 
     public init(viewModel: GoatBotFullViewModel, isCoveredBySheet: Bool = false) {
         self.init(viewModel: viewModel, staticLayout: false, isCoveredBySheet: isCoveredBySheet)
@@ -64,6 +64,7 @@ public struct GoatBotChatView: View {
         .onAppear {
             guard !staticLayout else { return }
             isViewAppeared = true
+            connectRows()
             viewModel.setScreenVisibility(focused: scenePhase != .background, reading: scenePhase == .active && !isCoveredBySheet)
             viewModel.setOnScreen(true)
             viewModel.resumeStreamingIfNeeded()
@@ -72,9 +73,9 @@ public struct GoatBotChatView: View {
             guard !staticLayout else { return }
             isViewAppeared = false
             scrollTracker.lastDividerFrame = nil
+            scrollTracker.rowActions.disconnect()
             viewModel.setScreenVisibility(focused: false, reading: false)
             viewModel.setOnScreen(false)
-            scrollTracker.cancelPendingScroll()
             scrollTracker.cancelDisclosureSettle()
             scrollTracker.cancelOlderHistory()
             viewModel.cancelAllTasks()
@@ -91,6 +92,9 @@ public struct GoatBotChatView: View {
         .onChange(of: isCoveredBySheet) { _, covered in
             guard !staticLayout, isViewAppeared else { return }
             viewModel.setScreenVisibility(focused: scenePhase != .background, reading: scenePhase == .active && !covered)
+        }
+        .onChange(of: ObjectIdentifier(viewModel)) { _, _ in
+            if isViewAppeared { connectRows() }
         }
         .onChange(of: viewModel.rowsRevision) { _, _ in
             guard isFindOpen else { return }
@@ -386,64 +390,56 @@ public struct GoatBotChatView: View {
         let showsEmptyChat = viewModel.rows.isEmpty && viewModel.loadPhase == .loaded && viewModel.bot != nil
         let showsOlder = !viewModel.rows.isEmpty
             && (viewModel.hasOlderHistory || viewModel.isLoadingOlderHistory || viewModel.olderHistoryError != nil)
-        let parts = scrollTracker.split(viewModel.chatListItems, chatID: chatID)
-        return ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    GoatBotSettledRows(
-                        model: ObjectIdentifier(viewModel), items: parts.lazy, width: contentWidth, showsOlder: showsOlder, showsEmptyChat: showsEmptyChat,
-                        moment: GoatBotFeedMoment(parts.lazy, now: viewModel.currentDate, calendar: viewModel.clock.calendar)
-                    ) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            if showsOlder {
-                                olderHistoryHeader(proxy: proxy)
-                            }
-                            if showsEmptyChat, let bot = viewModel.bot {
-                                GoatBotEmptyChatView(viewModel: viewModel, bot: bot)
-                            } else {
-                                feedRows(parts.lazy, width: contentWidth, proxy: proxy)
-                            }
-                        }
-                    }
-                    .equatable()
-                    // Never in the lazy stack: see `ThreadFeedEagerRows`.
-                    feedRows(parts.eager, width: contentWidth, proxy: proxy)
-                    if !showsEmptyChat, let trailingMark = viewModel.visibleTrailingActivityMark {
-                        let key: String = {
-                            if case .steps(let line) = trailingMark { return line.key }
-                            return ""
-                        }()
-                        GoatBotStepsMarkView(
-                            mark: trailingMark,
-                            isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
-                            onToggle: { viewModel.toggleActivityLine($0) },
-                            onWillToggleDisclosure: { handleDisclosureToggle(proxy: proxy) }
-                        )
-                        .padding(.top, 8)
-                    }
-                    Color.clear
-                        .frame(height: 1)
-                        .modifier(ChatFeedTailProbe(tail: scrollTracker.tail) { recoverIfStranded(proxy: proxy) })
-                        .id(Self.bottomAnchorID)
-                        .accessibilityHidden(true)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if showsOlder { olderHistoryHeader() }
+                if showsEmptyChat, let bot = viewModel.bot {
+                    GoatBotEmptyChatView(viewModel: viewModel, bot: bot)
+                } else {
+                    GoatBotFeedRowStack(
+                        viewModel: viewModel, items: viewModel.chatListItems, chatID: chatID, width: contentWidth,
+                        moment: GoatBotFeedMoment(viewModel.chatListItems[...], now: viewModel.currentDate, calendar: viewModel.clock.calendar),
+                        tracker: scrollTracker
+                    )
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, GoatBotFullMetrics.feedGutter)
-                .padding(.top, 8)
-                .padding(.bottom, 12)
-                .modifier(GoatBotFeedPlaceProbe(keeper: scrollTracker.placeKeeper))
+                if !showsEmptyChat, let trailingMark = viewModel.visibleTrailingActivityMark {
+                    let key: String = {
+                        if case .steps(let line) = trailingMark { return line.key }
+                        return ""
+                    }()
+                    GoatBotStepsMarkView(
+                        mark: trailingMark,
+                        isOpen: !key.isEmpty && viewModel.isActivityLineOpen(key),
+                        onToggle: { viewModel.toggleActivityLine($0) },
+                        onWillToggleDisclosure: { handleDisclosureToggle() }
+                    )
+                    .padding(.top, 8)
+                }
+                Color.clear
+                    .frame(height: 1)
+                    .modifier(ChatFeedTailProbe(tail: scrollTracker.tail) { scrollTracker.placeKeeper.settle() })
+                    .id(Self.bottomAnchorID)
+                    .accessibilityHidden(true)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, GoatBotFullMetrics.feedGutter)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+            .modifier(GoatBotFeedLayoutProbe(keeper: scrollTracker.placeKeeper, places: scrollTracker.places))
+        }
             .id(chatID)
             .coordinateSpace(name: Self.scrollViewportSpace)
-            // Keep initialOffset only for first bottom landing; omit sizeChanges/alignment anchors on
-            // LazyVStack so iOS 18/26 never culls visible rows to blank white when a disclosure collapses.
+            // Only where the chat opens. No scroll anchor for size changes or alignment: `GoatBotFeedOffsetKeeper` alone moves it then.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .modifier(GoatBotFeedInteractionModifier(
-                viewModel: viewModel, tracker: scrollTracker, recoverIfStranded: { recoverIfStranded(proxy: proxy) },
-                onReaderMove: { loadOlderHistoryIfAtTop(isDrag: $0, proxy: proxy) }
+                viewModel: viewModel, tracker: scrollTracker,
+                onReaderMove: { isDrag in
+                    syncFollowing()
+                    loadOlderHistoryIfAtTop(isDrag: isDrag)
+                }
             ))
             .onChange(of: viewModel.hasOlderHistory && viewModel.olderHistoryError == nil) { _, canLoad in
-                if canLoad { loadOlderHistoryIfAtTop(proxy: proxy) }
+                if canLoad { loadOlderHistoryIfAtTop() }
             }
             .modifier(ThreadFeedTopEdgeEffectModifier())
             .overlay(alignment: .top) {
@@ -456,7 +452,7 @@ public struct GoatBotChatView: View {
                         GoatBotUnreadPillView(
                             count: unreadPill,
                             onJump: {
-                                jumpToUnread(proxy: proxy)
+                                jumpToUnread()
                             },
                             onDismiss: { viewModel.dismissUnreadPill() }
                         )
@@ -464,30 +460,17 @@ public struct GoatBotChatView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if viewModel.newBelowCount > 0 {
-                    GoatBotNewBelowPillView(count: viewModel.newBelowCount) {
-                        viewModel.jumpToNewest()
-                        scrollTracker.anchor.isFollowingBottom = true
-                        isFollowingBottom = true
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                        }
-                    }
-                }
+                GoatBotLatestControl(newBelow: viewModel.newBelowCount, latest: scrollTracker.latest) { jumpToEnd() }
             }
             .refreshable {
                 if viewModel.hasOlderHistory {
-                    await pullForOlderHistory(proxy: proxy)
+                    await pullForOlderHistory()
                 } else {
                     await viewModel.refreshCurrentChat()
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
-                let changed = abs(feedWidth - newWidth) > 0.5
                 feedWidth = newWidth
-                if changed, scrollTracker.anchor.isFollowingBottom, !scrollTracker.anchor.userScrolling, !viewModel.feedItems.isEmpty {
-                    anchorToBottom(proxy: proxy)
-                }
             }
             .onScrollGeometryChange(for: GoatBotFeedScrollGeometry.self) { geometry in
                 GoatBotFeedScrollGeometry.measure(
@@ -508,12 +491,10 @@ public struct GoatBotChatView: View {
                     scrollTracker.contentFits = new.contentFits
                 }
                 scrollTracker.older.isNearTop = new.nearTop
-                let shouldAnchor = scrollTracker.anchor.handleGeometryChange(old: old, new: new)
+                let shouldAnchor = scrollTracker.noteGeometry(old: old, new: new)
+                scrollTracker.latest.isNearEnd = new.nearBottom
                 let followingChanged = isFollowingBottom != scrollTracker.anchor.isFollowingBottom
-                if followingChanged {
-                    isFollowingBottom = scrollTracker.anchor.isFollowingBottom
-                    viewModel.handleFeedScrollPosition(atEnd: isFollowingBottom)
-                }
+                syncFollowing()
                 if (viewportChanged || followingChanged), viewModel.unreadDividerRowID != nil {
                     viewModel.updateUnreadDividerViewport(
                         frame: scrollTracker.lastDividerFrame,
@@ -522,35 +503,15 @@ public struct GoatBotChatView: View {
                         contentFits: scrollTracker.contentFits
                     )
                 }
-                loadOlderHistoryIfAtTop(proxy: proxy)
-                // One scroll at a time. A reply that grows with each frame would cancel every scroll before it ran.
-                if shouldAnchor, !viewModel.feedItems.isEmpty, scrollTracker.lastScrollWorkItem == nil {
-                    scrollTracker.lastScrollWorkItem = Task { @MainActor in
-                        await Task.yield()
-                        guard !Task.isCancelled else { return }
-                        scrollTracker.lastScrollWorkItem = nil
-                        guard scrollTracker.anchor.isFollowingBottom,
-                              !scrollTracker.anchor.userScrolling,
-                              !viewModel.feedItems.isEmpty else { return }
-                        anchorToBottom(proxy: proxy)
-                    }
-                }
+                loadOlderHistoryIfAtTop()
+                if shouldAnchor { scrollTracker.placeKeeper.settle() }
             }
             .onChange(of: initialScrollAnchorKey, initial: true) { _, key in
-                guard !viewModel.feedItems.isEmpty else { return }
-                guard scrollTracker.anchor.beginLanding(key: key) else { return }
-                if !isFollowingBottom { isFollowingBottom = true }
-                anchorToBottom(proxy: proxy)
+                guard !viewModel.feedItems.isEmpty, scrollTracker.anchor.beginLanding(key: key) else { return }
+                goToEnd()
             }
-            .task(id: initialScrollAnchorKey) {
-                guard !viewModel.feedItems.isEmpty else { return }
-                anchorToBottom(proxy: proxy)
-                await Task.yield()
-                if !Task.isCancelled && scrollTracker.anchor.isFollowingBottom && !scrollTracker.anchor.userScrolling && !viewModel.feedItems.isEmpty {
-                    anchorToBottom(proxy: proxy)
-                }
-            }
-            .onChange(of: viewModel.rows.last?.id) { _, _ in followNewestRow(proxy: proxy) }
+            .onChange(of: viewModel.rows.last?.id) { _, _ in followNewestRow() }
+            .onChange(of: viewModel.rows.last(where: \.isStreaming)?.id) { written, _ in keepOpen(written) }
             .onChange(of: viewModel.unreadDividerRowID) { _, dividerID in
                 if dividerID == nil { scrollTracker.lastDividerFrame = nil }
                 viewModel.updateUnreadDividerViewport(
@@ -561,19 +522,17 @@ public struct GoatBotChatView: View {
                 )
             }
             .onChange(of: findRevealRevision) { _, _ in
-                revealFindTarget(proxy: proxy)
+                revealFindTarget()
             }
             .onChange(of: viewModel.chatID) { _, _ in
                 findRevealTargetID = nil
                 scrollTracker.lastDividerFrame = nil
-                scrollTracker.cancelPendingScroll()
                 scrollTracker.cancelDisclosureSettle()
                 scrollTracker.cancelOlderHistory()
                 scrollTracker.anchor.resetForChatSwitch()
                 if !isFollowingBottom { isFollowingBottom = true }
                 if topFadeBucket != 0 { topFadeBucket = 0 }
             }
-        }
     }
 
     private var approvalCards: some View {

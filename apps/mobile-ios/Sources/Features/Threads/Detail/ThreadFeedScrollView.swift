@@ -10,18 +10,22 @@ public struct ThreadFeedScrollView: View {
     static let bottomAnchorID = "thread-feed-bottom-anchor"
     @Environment(\.goatPalette) private var palette
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
+    @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     @Environment(\.threadFeedStaticRendering) private var staticRendering
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable public var viewModel: ThreadDetailViewModel
     public let detail: ThreadDetailSnapshot
     @Binding public var scrolledRowID: String?
     public let onOpenThread: (@MainActor @Sendable (String) -> Void)?
     public let onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?
     public let onOpenArtifact: ((GoatTurnArtifactItem) -> Void)?
+    /// How much of the feed's top the find bar covers.
+    private var findBarHeight: CGFloat = 0
     /// Ambiguous cross-machine `goat-thread://v1/<id>` alert (RN `THREAD_LINK_AMBIGUOUS`, fail-closed).
     @State private var ambiguousThreadLinkAlert = false
-    /// Coarse top-edge fade step (0 = at top, 1 = partial 0..<14pt, 2 = full >= 14pt).
-    /// Constant past 14pt so steady 120Hz scrolling triggers zero SwiftUI view body re-evaluations.
-    @State private var topFadeBucket: UInt8 = 0
+    /// Coarse top-edge fade step (0 = at top, 1 = partial 0..<14pt, 2 = full >= 14pt). Only the edge itself reads it, so
+    /// scrolling evaluates neither this view nor its rows.
+    @State private var topFade = ThreadFeedTopFade()
     /// Non-observable mutable scroll/pagination/end-follow bookkeeping so 120Hz scroll events never invalidate SwiftUI body.
     @State private var scrollTracker = ThreadFeedScrollTracker()
 
@@ -42,6 +46,12 @@ public struct ThreadFeedScrollView: View {
     }
 
     private var feedState: ThreadFeedState { viewModel.feedState }
+
+    func findBar(height: CGFloat) -> Self {
+        var view = self
+        view.findBarHeight = height
+        return view
+    }
 
     /// The thread's environment: the screen's machine, else the one the loaded thread reports (empty when neither is known).
     private var environmentID: String { viewModel.machineID ?? detail.summary.machineID }
@@ -82,21 +92,47 @@ public struct ThreadFeedScrollView: View {
         let resolved = feedState.resolved(for: detail, steerOrder: viewModel.turnControl.steerOrder)
         let rows = feedState.rows(for: resolved)
         let hasRows = !rows.isEmpty
+        let openFile = ThreadFeedNavigation.openFile(
+            navigator: navigator, thread: GoatThreadRef(environmentId: environmentID, threadId: viewModel.threadID),
+            workspaceRoot: detail.workspaceRoot, client: viewModel.client
+        )
+        let loadMedia = ThreadFeedNavigation.workspaceMediaLoader(client: viewModel.client, threadID: viewModel.threadID)
+        let _ = scrollTracker.keeper.preparer.use(.init(
+            palette: palette, fontSize: GoatReadingPreferences.shared.metrics(for: dynamicTypeSize).pointSize(ThreadRNFeedStyle.bodyDesignSize),
+            workspaceRoot: detail.workspaceRoot, canOpenFeedFile: openFile != nil, canOpenFeedMedia: loadMedia != nil
+        ))
+        let actions = scrollTracker.rowActions.actions(for: .init(
+            rows: rows, detail: detail, thread: ObjectIdentifier(viewModel), environmentID: environmentID, navigator: navigator.map(ObjectIdentifier.init),
+            opens: [
+                openThread != nil, openTurnDiff != nil, openArtifact != nil, openFile != nil, loadMedia != nil,
+                onOpenThread != nil, onOpenTurnDiff != nil, onOpenArtifact != nil,
+            ]
+        )) {
+            ThreadFeedRowActions(
+                disclose: { change in disclose(change) },
+                openThread: rowOpenThread,
+                openTurnDiff: openTurnDiff,
+                openArtifact: openArtifact,
+                loadDeferredWork: { runID in loadDeferredWork(runID: runID) },
+                surroundings: .init(
+                    openThreadReference: openThread.map { open in { @Sendable threadID in Task { @MainActor in open(threadID) } } },
+                    openFile: openFile,
+                    loadMedia: loadMedia,
+                    mcpApp: (viewModel.client as? any GoatCoreMcpAppClient).map { client in
+                        ThreadMcpAppFeedContext(client: client, viewModel: viewModel,
+                                                environmentID: threadMcpEnvironmentID(machineID: viewModel.machineID, summaryMachineID: detail.summary.machineID))
+                    },
+                    useTemplate: Self.useTemplateAction(for: viewModel)
+                )
+            )
+        }
         Group {
             let feedRow = { (row: ThreadFeedRow) in
-                ThreadFeedRowView(
-                    row: row,
-                    viewModel: viewModel,
-                    disclose: { change in disclose(change) },
-                    onOpenThread: rowOpenThread,
-                    onOpenTurnDiff: openTurnDiff,
-                    onOpenArtifact: openArtifact,
-                    onLoadDeferredWork: { runID in
-                        loadDeferredWork(runID: runID)
-                    }
-                )
-                .modifier(ThreadFeedRowMarker(rowID: row.id, places: scrollTracker.places))
-                .id(row.id)
+                ThreadFeedRowHost(row: row, viewModel: viewModel, actions: actions, workspace: workspace)
+                    .equatable()
+                    .modifier(ThreadFeedRowBuildModifier(build: scrollTracker.keeper.build(of: row.id)))
+                    .modifier(ThreadFeedRowMarker(rowID: row.id, places: scrollTracker.places))
+                    .id(row.id)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -133,10 +169,7 @@ public struct ThreadFeedScrollView: View {
             .modifier(ThreadFeedTopEdgeEffectModifier())
             // Soft top-edge canvas fade prevents scrolled text from appearing razor-sliced mid-glyph under the glass header (`IMG_3496`).
             .overlay(alignment: .top) {
-                ThreadFeedTopEdgeFadeOverlay(
-                    canvas: ThreadRNFeedStyle.threadCanvas(for: palette).color,
-                    topScrolledOffset: ThreadFeedCoarseScrollState.fadeOffset(forBucket: topFadeBucket)
-                )
+                ThreadFeedTopFadeView(fade: topFade, canvas: ThreadRNFeedStyle.threadCanvas(for: palette).color)
             }
             .refreshable { await viewModel.refreshFromPull() }
             .onScrollGeometryChange(for: ThreadFeedCoarseScrollState.self) { geometry in
@@ -148,9 +181,7 @@ public struct ThreadFeedScrollView: View {
                     )
                 )
             } action: { old, new in
-                if new.topFadeBucket != topFadeBucket {
-                    topFadeBucket = new.topFadeBucket
-                }
+                if new.topFadeBucket != topFade.bucket { topFade.bucket = new.topFadeBucket }
                 // A feed that fits is at its end. Updates non-observable `scrollTracker.endFollow`
                 // without invalidating `ThreadFeedScrollView.body`.
                 scrollTracker.handleGeometryChange(new)
@@ -274,24 +305,16 @@ public struct ThreadFeedScrollView: View {
             feedState.observeLatestRun(latest)
         }
         // goat-thread links and thread chips open the thread in the app (RN `useThreadFeedMarkdown.tsx:181-194`, U3-19).
-        .environment(\.goatOpenThreadReference, openThread.map { open in
-            { @Sendable threadID in Task { @MainActor in open(threadID) } }
-        })
-        .environment(\.goatOpenFeedFile, ThreadFeedNavigation.openFile(
-            navigator: navigator, thread: GoatThreadRef(environmentId: environmentID, threadId: viewModel.threadID),
-            workspaceRoot: detail.workspaceRoot, client: viewModel.client
-        ))
-        .environment(\.threadWorkspaceMediaLoader, ThreadFeedNavigation.workspaceMediaLoader(client: viewModel.client, threadID: viewModel.threadID))
+        .environment(\.goatOpenThreadReference, actions.surroundings.openThreadReference)
+        .environment(\.goatOpenFeedFile, actions.surroundings.openFile)
+        .environment(\.threadWorkspaceMediaLoader, actions.surroundings.loadMedia)
         // Media and file-link menus resolve relative paths against the thread's root (#6617 review P2).
         .environment(\.threadWorkspaceRoot, detail.workspaceRoot)
-        .environment(\.threadMcpAppContext, (viewModel.client as? any GoatCoreMcpAppClient).map { client in
-            ThreadMcpAppFeedContext(client: client, viewModel: viewModel,
-                                    environmentID: threadMcpEnvironmentID(machineID: viewModel.machineID, summaryMachineID: detail.summary.machineID))
-        })
+        .environment(\.threadMcpAppContext, actions.surroundings.mcpApp)
         // Pooled web views (live visuals, MCP apps) follow the app into the background and back (#6703 review P2-3).
         .webViewPoolLifecycle()
         // Use template (RN ThreadDetailScreen.tsx:1372-1381).
-        .environment(\.threadUseArtifactTemplate, Self.useTemplateAction(for: viewModel))
+        .environment(\.threadUseArtifactTemplate, actions.surroundings.useTemplate)
         .alert("Thread unavailable", isPresented: $ambiguousThreadLinkAlert) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -386,7 +409,16 @@ public struct ThreadFeedScrollView: View {
     }
 
     private func scrollToMessage(_ messageID: String) {
-        scrollTracker.keeper.show(ThreadFeedSearchReveal.rowID(of: messageID, in: currentRows), at: .bottom)
+        // A reveal waits a frame for a row that was hidden. A later one may have gone elsewhere by then.
+        guard messageID == scrolledRowID, scrollTracker.endFollow.isHoldingReveal else { return }
+        scrollTracker.keeper.show(ThreadFeedSearchReveal.rowID(of: messageID, in: currentRows), at: matchEdge(messageID))
+    }
+
+    /// The line of the match Find revealed, or the end of the message when only the message is known.
+    private func matchEdge(_ messageID: String) -> ThreadFeedOffsetKeeper.Edge {
+        guard let match = viewModel.scrollState.findMatch, match.entryId == messageID,
+              let message = viewModel.branchVisibleMessages.first(where: { $0.id == messageID }) else { return .bottom }
+        return .match(ThreadFeedMatchTarget(match: match, markdown: ConversationFindEntry(message: message).text, cover: findBarHeight))
     }
 
     /// The row Find holds the feed on.
@@ -455,7 +487,7 @@ public struct ThreadFeedScrollView: View {
         } else if match == nil, let place {
             scrollTracker.keeper.show(ids[goal], at: .top(place.top))
         } else {
-            scrollTracker.keeper.show(ids[goal], at: .bottom)
+            scrollTracker.keeper.show(ids[goal], at: match == nil ? .bottom : scrolledRowID.map(matchEdge) ?? .bottom)
         }
     }
 

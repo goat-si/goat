@@ -137,6 +137,17 @@ impl Bridge {
 
 #[async_trait::async_trait]
 impl LiveActionPort for Bridge {
+    fn may_send_to_vendor(&self, target: &str, receiver: &str) -> bool {
+        Id::new(target)
+            .and_then(|target| self.target(&target).ok())
+            .is_some_and(|(card, _, _)| self.host.may_send_thread_to_id(&card.id, receiver))
+    }
+    fn may_send_page_text(&self, receiver: &str, linked: bool) -> bool {
+        self.host.may_send_any_thread_to_id(receiver, linked)
+    }
+    fn transfer_changes(&self) -> (u64, usize) {
+        self.host.workspace_data_changes()
+    }
     async fn resolve(
         &self,
         p: &LivePrincipal,

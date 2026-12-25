@@ -287,7 +287,8 @@ final class Wave10CRNExactComposerTests: XCTestCase {
                 config: vm.composerConfig,
                 supportsEffort: true,
                 providerLabel: "Anthropic"
-            )
+            ),
+            isExpanded: true
         )
         XCTAssertEqual(phraseView.phrase?.accessibilityLabel.contains("Anthropic"), true)
     }

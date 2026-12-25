@@ -732,3 +732,15 @@ fn closing_the_store_does_not_wait_for_a_reader() {
         Found::Unknown
     ));
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(
+        dir.path(),
+        "mcp-keys.sqlite",
+        |dir| {
+            KeyStore::open(dir, 0).unwrap();
+        },
+    );
+}

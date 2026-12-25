@@ -48,7 +48,7 @@ final class TrunkIntegrationTests: XCTestCase {
     }
 
     private func renderHeight(_ blocks: [MarkdownBlock]) throws -> Int {
-        let view = GoatBotMarkdownBlocksView(blocks: blocks, ink: .primary)
+        let view = ThreadMarkdownRendererView(blocks: blocks, insideBorderedSurface: true)
             .frame(width: 358)
             .environment(\.goatPalette, .light)
         let renderer = ImageRenderer(content: view)

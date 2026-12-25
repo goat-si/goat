@@ -81,9 +81,29 @@ struct Pending {
     thread: ThreadId,
     accepted: Instant,
     run: Option<RunId>,
+    /// The line that took this message's receipt slot ([may_send] grants one ack per slot).
     receipt: Option<Source>,
+    /// A line of its run already told the person ([cover_run]), so the host writes none of its own.
+    /// Taken back when the message leaves that run ([unbind]).
+    covered: bool,
     /// The language the person wrote in: the host's wait lines use it (#4245).
     lang: ReceiptLang,
+}
+
+impl Pending {
+    /// Whether the person still waits for a sign that this message arrived.
+    fn owes_receipt(&self) -> bool {
+        self.receipt.is_none() && !self.covered
+    }
+}
+
+/// One line is the receipt of every message its run carries: a burst of steers gets one.
+fn cover_run(pending: &mut HashMap<InputId, Pending>, inputs: &[InputId]) {
+    for id in inputs {
+        if let Some(p) = pending.get_mut(id) {
+            p.covered = true;
+        }
+    }
 }
 
 /// What a bot run owes: the person's messages it carries and which got their result.
@@ -91,6 +111,9 @@ struct Pending {
 struct RunState {
     inputs: Vec<InputId>,
     answered: Vec<InputId>,
+    /// The messages the run carried when its last result was written. One result can answer them all,
+    /// so none of them gets [SESSION_NO_REPLY]; only `answered` decides about a real final answer.
+    heard: Vec<InputId>,
     /// Result messages each answered message got ([MAX_RESULT_BUBBLES]).
     bubbles: HashMap<InputId, usize>,
     results: usize,
@@ -427,6 +450,8 @@ async fn observe(host: &Host, seen: Seen) {
                 && !state.first_settled
                 && state.first_message.is_none()
             {
+                // An engine's own directive line is not the session speaking.
+                let text = goat2_contracts::leaf_directives::strip_leaf_directives(&text, false);
                 let text = text.trim();
                 if !text.is_empty() {
                     state.first_message = Some(text.to_owned());
@@ -488,7 +513,7 @@ fn session_first(host: &Host, thread: &ThreadId, run: &RunId, text: String) {
     let Some(input) = state
         .inputs
         .iter()
-        .find(|i| pending.get(*i).is_some_and(|p| p.receipt.is_none()))
+        .find(|i| pending.get(*i).is_some_and(Pending::owes_receipt))
         .cloned()
     else {
         return;
@@ -511,6 +536,7 @@ fn session_first(host: &Host, thread: &ThreadId, run: &RunId, text: String) {
     if let Some(p) = pending.get_mut(&input) {
         p.receipt = Some(Source::Session);
     }
+    cover_run(pending, &state.inputs);
 }
 
 /// v1 sessionProgress.
@@ -658,6 +684,7 @@ pub fn watch(host: &Host, thread: &ThreadId, input: &InputId, lang: ReceiptLang)
                 accepted: Instant::now(),
                 run: None,
                 receipt: None,
+                covered: false,
                 lang,
             },
         );
@@ -717,7 +744,8 @@ enum Committed {
     Cancelled,
 }
 
-/// Write a host receipt for this message only (every message keeps its own timer and receipt).
+/// Write a host receipt for this message (every message keeps its own timer). Written for a run, it
+/// is the receipt of every message that run carries ([cover_run]).
 /// The binding is checked and the line written under the guards lock, the same lock a requeue
 /// (unbind) and a run's end take, so a line never goes out for a run the message already left:
 /// it is written either before the unbind (true then) or not at all.
@@ -763,7 +791,7 @@ fn commit_at(
         return Committed::Cancelled;
     }
     match guards.pending.get(input) {
-        Some(now) if now.receipt.is_none() && now.run == p.run => {}
+        Some(now) if now.owes_receipt() && now.run == p.run => {}
         _ => return Committed::Stale,
     }
     let event = LogEvent::UserNotified(UserNotified {
@@ -806,8 +834,12 @@ fn commit_at(
             return Committed::Failed;
         }
     }
-    if let Some(p) = guards.pending.get_mut(input) {
+    let Guards { pending, runs, .. } = &mut *guards;
+    if let Some(p) = pending.get_mut(input) {
         p.receipt = Some(source);
+    }
+    if let Some(state) = p.run.as_ref().and_then(|run| runs.get(run)) {
+        cover_run(pending, &state.inputs);
     }
     Committed::Written
 }
@@ -832,6 +864,10 @@ async fn check(host: &Host, input: &InputId) -> Checked {
     if p.receipt.is_some() {
         return Checked::Done;
     }
+    // Its steer can still come back to the queue, and then it is owed a receipt again.
+    if p.covered {
+        return Checked::Later;
+    }
     let fence = host.fence_lock(&p.thread);
     let _fenced = fence.lock().await;
     let Some(p) = pending_of(host, input) else {
@@ -839,6 +875,10 @@ async fn check(host: &Host, input: &InputId) -> Checked {
     };
     if p.receipt.is_some() {
         return Checked::Done;
+    }
+    // Its steer can still come back to the queue, and then it is owed a receipt again.
+    if p.covered {
+        return Checked::Later;
     }
     match p.lang.progress_line(&progress(host, &p)) {
         Some(text) => match commit(host, &p, input, Source::Fallback, text) {
@@ -861,7 +901,7 @@ async fn fixed(host: &Host, input: &InputId) {
             let fence = host.fence_lock(&p.thread);
             let _fenced = fence.lock().await;
             match pending_of(host, input) {
-                Some(p) if p.receipt.is_none() && p.run.is_none() => {}
+                Some(p) if p.receipt.is_none() && (p.run.is_none() || p.covered) => {}
                 Some(p) if p.receipt.is_none() => {
                     match commit(
                         host,
@@ -933,6 +973,7 @@ pub(crate) fn unbind(host: &Host, run: &RunId, inputs: &[InputId]) {
             && p.run.as_ref() == Some(run)
         {
             p.run = None;
+            p.covered = false;
         }
     }
     forget_inputs(&mut guards, run, inputs);
@@ -961,6 +1002,7 @@ fn forget_inputs(guards: &mut Guards, run: &RunId, inputs: &[InputId]) {
     if let Some(state) = guards.runs.get_mut(run) {
         state.inputs.retain(|i| !inputs.contains(i));
         state.answered.retain(|i| !inputs.contains(i));
+        state.heard.retain(|i| !inputs.contains(i));
         state.bubbles.retain(|i, _| !inputs.contains(i));
         if state.inputs.is_empty() && state.acks == 0 && state.results == 0 {
             guards.runs.remove(run);
@@ -1084,10 +1126,12 @@ pub(crate) fn sent(host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
                 // Another bubble of the newest answered message.
                 *state.bubbles.entry(newest.clone()).or_insert(1) += 1;
             }
+            state.heard.clone_from(&state.inputs);
             next
         }
         NotifyKind::Notice | NotifyKind::Unknown(_) => return,
     };
+    cover_run(pending, &state.inputs);
     if let Some(id) = satisfied
         && let Some(p) = pending.get_mut(&id)
         && p.receipt.is_none()
@@ -1162,7 +1206,7 @@ fn run_lines(
             .inputs
             .iter()
             .filter_map(|id| guards.pending.get(id))
-            .map(|p| (p.lang, p.receipt.is_none()))
+            .map(|p| (p.lang, p.owes_receipt()))
             .collect();
         let unacknowledged = owned.iter().find(|(_, none)| *none).map(|(lang, _)| *lang);
         let lang = owned.first().map(|(lang, _)| *lang).unwrap_or_default();
@@ -1197,6 +1241,14 @@ fn run_lines(
                 NotificationSource::Fixed,
                 NotifyKind::Result,
             ),
+            // The last result came after every message still open, so it can have answered them all.
+            RunOutcome::Completed
+                if !state.inputs.is_empty()
+                    && (state.inputs.iter())
+                        .all(|i| state.answered.contains(i) || state.heard.contains(i)) =>
+            {
+                return sent(&state);
+            }
             // A person's message the run completed without answering.
             RunOutcome::Completed if !state.inputs.is_empty() => {
                 if scheduled || work_handed_on(host, thread) {
@@ -1308,7 +1360,9 @@ fn answer_text(ack: Option<&str>, last_answer: &str) -> String {
     if is_no_reply_placeholder(last_answer) {
         return String::new();
     }
-    let text = final_text(ack, &strip_leaked_turn_echo(last_answer));
+    let text = strip_leaked_turn_echo(last_answer);
+    let text = goat2_contracts::leaf_directives::strip_leaf_directives(&text, false);
+    let text = final_text(ack, &text);
     let text = EmptyPromptFilter::strip_empty_footer(&text).into_owned();
     if is_no_reply_placeholder(&text) {
         String::new()
@@ -1378,11 +1432,7 @@ pub fn owed(host: &Host) -> usize {
         .guards
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guards
-        .pending
-        .values()
-        .filter(|p| p.receipt.is_none())
-        .count()
+    guards.pending.values().filter(|p| p.owes_receipt()).count()
 }
 
 #[cfg(test)]

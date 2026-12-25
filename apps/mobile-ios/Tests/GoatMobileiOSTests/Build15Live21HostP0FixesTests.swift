@@ -428,32 +428,28 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
 
     // MARK: - P0-2: Bot Chat Opens Bottom-Anchored Without Blank Viewport
 
-    func testP0_2_BotChatViewUsesScrollViewReaderExplicitBottomAnchoring() throws {
+    func testP0_2_BotChatViewOpensAtItsEnd() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         let chatViewURL = root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView.swift")
         let source = try String(contentsOf: chatViewURL, encoding: .utf8)
+        let scrolling = try String(
+            contentsOf: root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView+Scrolling.swift"), encoding: .utf8
+        )
 
         XCTAssertTrue(
-            source.contains("ScrollViewReader"),
-            "GoatBotChatView must wrap its live ScrollView in ScrollViewReader so loaded messages anchor immediately without requiring a manual scroll"
-        )
-        XCTAssertTrue(
-            source.contains("proxy.scrollTo("),
-            "GoatBotChatView must explicitly invoke proxy.scrollTo(..., anchor: .bottom) on initial load so LazyVStack materializes bottom rows immediately"
+            source.contains("scrollTracker.anchor.beginLanding(key: key)") && source.contains("goToEnd()"),
+            "GoatBotChatView must go to its newest message once its rows are there, without a scroll of the person"
         )
         XCTAssertTrue(
             source.contains("case .idle where viewModel.rows.isEmpty, .loading where viewModel.rows.isEmpty:"),
             "GoatBotChatView must not mount a blank ScrollView during .idle before rows load"
         )
         XCTAssertTrue(
-            source.contains("LazyVStack(alignment: .leading, spacing: 0)"),
-            "GoatBotChatView.liveScrollFeed must place LazyVStack directly inside ScrollView (no outer VStack wrapping LazyVStack)"
-        )
-        let scrolling = try String(
-            contentsOf: root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView+Scrolling.swift"), encoding: .utf8
+            source.contains("GoatBotFeedRowStack("),
+            "GoatBotChatView lays out the rows near the screen with their real heights, and never in a lazy stack"
         )
         XCTAssertTrue(
             source.contains(".modifier(GoatBotFeedInteractionModifier(") && scrolling.contains("anchor.handleScrollPhase(") && source.contains(".id(chatID)"),

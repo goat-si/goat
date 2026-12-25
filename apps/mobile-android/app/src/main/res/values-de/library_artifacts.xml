@@ -50,10 +50,10 @@
     <string name="library_rn_732335dfdf7e7ef7" formatted="false">Maschine ist nicht verbunden.</string>
     <string name="library_rn_7f99aaba0befc867" formatted="false">Maschinen</string>
     <string name="library_rn_daf2d32015369cd8" formatted="false">Ich</string>
-    <string name="library_rn_32f5b805bc37a878" formatted="false">Auf {machine} unter ~/.goat2/memory gespeicherte Erinnerungen erscheinen hier.</string>
+    <string name="library_rn_32f5b805bc37a878" formatted="false">Auf {machine} unter {path} gespeicherte Erinnerungen erscheinen hier.</string>
     <string name="library_rn_2f890e1e55af5ae5" formatted="false">Gedächtnis</string>
     <string name="library_rn_830837a9da9b58cb" formatted="false">Speicherdatei wurde nicht gefunden.</string>
-    <string name="library_rn_f938f53ce737dbd1" formatted="false">Speicherdateien in ~/.goat2/memory sind verfügbar, sobald dieses Gerät wieder verbunden ist.</string>
+    <string name="library_rn_f938f53ce737dbd1" formatted="false">Speicherdateien in {path} sind verfügbar, sobald dieses Gerät wieder verbunden ist.</string>
     <string name="library_rn_d1c7b6e7d2c93bbb" formatted="false">Das Gedächtnis wird auf {machine} verwaltet</string>
     <string name="library_rn_a5d6d6aff21f8d40" formatted="false">Der Speicher ist für diesen Computer nicht verfügbar.</string>
     <string name="library_rn_b5efd270578af6bd" formatted="false">Das Gedächtnis liegt auf deinem Gerät</string>

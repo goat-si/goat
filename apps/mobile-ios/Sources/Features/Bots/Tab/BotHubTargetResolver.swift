@@ -63,7 +63,7 @@ public enum BotHubCreationTarget: Sendable, Equatable, Hashable {
         case .standalone, .direct:
             return nil
         case .waiting:
-            return ko ? "기본 컴퓨터를 찾는 중…" : "Finding your default machine…"
+            return ko ? "기본 기기를 찾는 중…" : "Finding your default machine…"
         case .offline(let name):
             let host = name.trimmingCharacters(in: .whitespacesAndNewlines)
             let label = host.isEmpty ? (ko ? "허브 컴퓨터" : "Hub computer") : host

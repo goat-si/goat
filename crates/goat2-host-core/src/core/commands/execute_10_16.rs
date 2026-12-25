@@ -731,6 +731,16 @@ pub(super) async fn execute_16(host: &Host, frame: Command) -> Executed {
     }
 }
 
+#[allow(clippy::result_large_err)] // reason: Refused is the refusal type of every command
+pub(super) fn mcp_server_store(
+    host: &Host,
+) -> Result<Arc<crate::mcp_servers::McpServerStore>, Refused> {
+    let store = host.inner.mcp.mcp_servers().as_ref();
+    store
+        .cloned()
+        .map_err(|why| command_error(Reason::NotAvailable, why.clone()).into())
+}
+
 pub(super) fn mcp_server_refusal(err: crate::mcp_servers::McpServerError) -> Refused {
     use crate::mcp_servers::McpServerError;
     match err {

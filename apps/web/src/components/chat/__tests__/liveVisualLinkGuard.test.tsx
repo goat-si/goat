@@ -8,7 +8,9 @@ import { V1I18n } from "../../../i18n.tsx";
 import { readLocalApi } from "~/localApi";
 import { LiveVisualFrame } from "../LiveVisualFrame.tsx";
 import { formatExternalLinkConfirmMessage } from "~/lib/liveVisual/liveVisualLinkGuard.ts";
-import { buildLiveVisualShellHtml } from "~/lib/liveVisual/liveVisualShell.ts";
+import {
+  buildLiveVisualShellHtml,
+} from "~/lib/liveVisual/liveVisualShellDocument.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

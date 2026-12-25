@@ -13,6 +13,7 @@ import { computeProactiveSnoozeUntilMs, type ProactiveSnoozePreset } from "@goat
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
+import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { ProactiveControlRow } from "./ProactiveControls.tsx";
 import {
   proactiveSourceLabelKey,
@@ -33,6 +34,13 @@ function isSafeHttpUrl(url: string | undefined): url is string {
   return typeof url === "string" && /^https?:\/\//iu.test(url.trim());
 }
 
+/** The settings page and section a host's link names, or null for anything else. */
+function settingsTarget(link: string | undefined): { readonly to: string; readonly hash?: string } | null {
+  const [, to, hash] = /^(\/settings\/[a-z-]+)(?:#([a-z-]+))?$/u.exec(link ?? "") ?? [];
+  if (to === undefined) return null;
+  return hash === undefined ? { to } : { to, hash };
+}
+
 function isPullRequestUrl(url: string): boolean {
   return /\/(?:pull|merge_requests|pull-requests)\/\d+/iu.test(url);
 }
@@ -41,6 +49,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
   const tr = useWebT();
   const client = useClient();
   const { now } = useHostContext();
+  const navigate = useNavigate();
   const connection = useHostSelector((s) => s.connection, Object.is);
   const proactiveStatus = useHostSelector((s) => s.state.proactiveStatus, Object.is);
 
@@ -387,6 +396,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
               item.draftId !== undefined &&
               (draft === undefined || draft.status === "pending");
             const snoozeExpanded = snoozeOpenKey === item.causeKey;
+            const ruleSettings = settingsTarget(item.watch?.settingsDeepLink);
             return (
               <div
                 key={item.causeKey}
@@ -480,6 +490,18 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                     >
                       {tr(isPullRequestUrl(item.externalUrl) ? "botHome.proactive.openPr" : "botHome.proactive.openLink")}
                     </a>
+                  ) : null}
+
+                  {ruleSettings ? (
+                    <button
+                      type="button"
+                      className="bh-button"
+                      data-variant="quiet"
+                      data-proactive-rule-settings=""
+                      onClick={() => void navigate(ruleSettings)}
+                    >
+                      {tr("botHome.proactive.openRule")}
+                    </button>
                   ) : null}
 
                   {draftActionable && item.draftId ? (

@@ -1,7 +1,7 @@
 // Seam for the npm module @tanstack/react-router, which lifted v1 files import (settingsLayout, ModelPickerProviderNotices, TimelineWorkEntryRow, lib/sentFromNavigation).
 // GOAT 2 has its own navigation (apps/web/src/ui-state), so this module answers v1's two hooks: useLocation reads the
 // location the GOAT 2 frame sets, and useNavigate hands v1 paths to the GOAT 2 frame (setGoat2Navigator).
-import { useEffect, useSyncExternalStore, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { useSyncExternalStore, type AnchorHTMLAttributes, type ReactNode } from "react";
 
 export interface HistoryState {}
 
@@ -76,15 +76,6 @@ function scrollToHash(options: NavigateOptions): void {
     else if (--frames > 0) requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
-}
-
-/** v1 <Navigate>: navigates once when shown (lane F, gap G6: the inbox's targeted-handoff redirect). */
-export function Navigate(props: NavigateOptions): null {
-  useEffect(() => {
-    navigator(withParams(props));
-    scrollToHash(props);
-  }, []);
-  return null;
 }
 
 /** v1's router register interface; lifted files augment it (lib/sentFromNavigation.ts). */

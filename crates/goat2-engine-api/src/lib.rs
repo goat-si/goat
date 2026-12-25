@@ -16,6 +16,7 @@ pub mod cli_dirs;
 #[cfg(windows)]
 pub mod conpty;
 pub mod fs_gate;
+pub mod gemini_api;
 pub mod headless_auth;
 pub mod home;
 pub mod image_tokens;

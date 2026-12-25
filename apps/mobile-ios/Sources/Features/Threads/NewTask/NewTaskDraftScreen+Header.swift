@@ -37,23 +37,25 @@ public enum NewTaskDraftPresentation: Sendable {
         GoatTypography.tracking(-0.4, text: text, locale: locale)
     }
 
-    public static func hero(isScratch: Bool, projectTitle: String?) -> HeroContent {
+    public static func hero(isScratch: Bool, projectTitle: String?, locale: Locale? = nil) -> HeroContent {
+        let noProject = GoatL10n.sourceText("No project", locale: locale)
         if isScratch {
+            let question = GoatL10n.sourceText("What should we work on?", locale: locale)
             return HeroContent(
                 isScratch: true,
-                headline: "What should we work on?",
+                headline: question,
                 projectPrefix: nil,
-                projectButtonLabel: "No project",
+                projectButtonLabel: noProject,
                 projectSuffix: nil,
-                projectAccessibilityLabel: "No project",
+                projectAccessibilityLabel: noProject,
                 projectAccessibilityHint: "Opens the project picker",
-                fullSummary: "What should we work on?",
-                compactProjectAccessibilityLabel: "Project: No project"
+                fullSummary: question,
+                compactProjectAccessibilityLabel: "Project: \(noProject)"
             )
         }
         let resolvedTitle = (projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
             $0.isEmpty ? nil : $0
-        } ?? "No project"
+        } ?? noProject
         return HeroContent(
             isScratch: false,
             headline: "What should we build",
@@ -78,7 +80,8 @@ public enum NewTaskDraftPresentation: Sendable {
     public static func environmentControl(
         label: String?,
         kind: NewTaskEnvironmentOption.Kind,
-        isConnected: Bool
+        isConnected: Bool,
+        locale: Locale? = nil
     ) -> EnvironmentControlContent {
         let machine = (label?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
             $0.isEmpty ? nil : $0
@@ -86,7 +89,7 @@ public enum NewTaskDraftPresentation: Sendable {
         let status = isConnected ? "connected" : "offline"
         return EnvironmentControlContent(
             machineLabel: machine,
-            displayLabel: "on \(machine)",
+            displayLabel: GoatL10n.sourceText("on \(machine)", locale: locale),
             symbolName: NewTaskEnvironmentPickerModel.symbolName(for: kind),
             isConnected: isConnected,
             accessibilityLabel: "Choose environment, \(machine), \(status)"
