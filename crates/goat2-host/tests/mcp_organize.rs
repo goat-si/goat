@@ -150,6 +150,15 @@ async fn organize_checks_ownership_and_pins_child() {
             .reason,
         "thread_not_found"
     );
+    // #7315: moving to a project, or out of one, follows the same ownership rule.
+    for project in [json!("p"), json!(null)] {
+        let input = serde_json::from_value(json!({
+            "action": "set_project", "threadId": "stranger", "projectId": project, "clientRequestId": "move",
+        }))
+        .unwrap();
+        let refused = host.mcp().authorize_thread_organize(&caller, &input).await;
+        assert_eq!(refused.unwrap_err().reason, "not_your_child");
+    }
     let result = host
         .mcp()
         .thread_organize(&caller, input(Some("child")))

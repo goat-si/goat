@@ -201,12 +201,18 @@ delete checks before it stops a run, and `partly_moved` is never replayed from t
 ### Live host, synthetic Codex home
 A debug `goat2-host` built from `bc6e5b5935` ran on its own home, data folder, port and token, against 705 generated
 sessions (active, archived, no project, one damaged line, one running turn, one subagent, one `exec`). 15 of 15 checks passed.
+A later run at the commit that adds this line passed 17 of 17, with the permanent delete below.
 
 - The catalog listed 703 conversations in 414 ms.
 - 702 imported in 15 batches in 36 s. The slowest other command sent meanwhile took 2 ms.
 - The running session was refused as in use, and a second import added nothing.
 - A conversation without a project moved into a project and out again. An unknown project and an archived thread were refused.
 - A deleted import that can still be restored was not overwritten. Imported threads were present after a host restart.
+- With recovery receipts off, a deleted import was imported again and deleted again, twice, without a restart.
 - All 711 entries of the Codex home kept their path, size, modification time and SHA-256.
 
 NOT RUN: a follow-up turn against a real Codex account from an imported thread.
+
+### Known failures on goat2, not from this change
+Seven `stdio_pool` tests in `goat2-host-mcp` fail on macOS. Their mock server uses a GNU-only `sed` pattern, so it answers
+without a request id. The files are the same as on `goat2`.

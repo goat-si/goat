@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use goat2_contracts::{
     EngineConfig, EngineDriver, EngineRef, FollowUpMode, LogEvent, ModelSelection, ProjectId,
-    RuntimeMode, ThreadCard, ThreadChanged, ThreadCreated, ThreadId, ThreadKind,
+    RunFinished, RunId, RunOutcome, RunStarted, RuntimeMode, ThreadCard, ThreadChanged,
+    ThreadCreated, ThreadEnvMode, ThreadId, ThreadKind, ThreadWorkspace,
 };
 
 use crate::api::Reason;
@@ -212,6 +213,57 @@ async fn a_refused_move_leaves_every_thread_as_it_was() {
     assert_eq!(all.map(|id| env.card(id)), before);
     std::fs::remove_dir(env.tmp.path().join("a")).unwrap();
     assert_eq!(refused(&main, &a, None).await, Reason::NotAvailable);
+    env.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_thread_at_work_or_in_a_worktree_stays_where_it_is() {
+    let env = Env::new().await;
+    let a = env.project("a");
+    let working = env.thread("working", "none", |_| {});
+    let run = RunId::new("run");
+    let started = LogEvent::RunStarted(RunStarted {
+        run_id: run.clone(),
+        input_ids: Vec::new(),
+        generation: 1,
+        engine_ref: None,
+    });
+    env.host.append(&working, vec![started]).unwrap();
+    let apart = env.thread("apart", "none", |t| {
+        t.workspace = Some(ThreadWorkspace {
+            mode: ThreadEnvMode::Worktree,
+            root: env.dir("none"),
+            worktree_path: Some(env.dir("b")),
+            branch: Some("topic".into()),
+            base_ref: None,
+            managed: true,
+            preparation: None,
+            note: None,
+            repository: None,
+            same_repository: None,
+        })
+    });
+    let before = [&working, &apart].map(|id| env.card(id));
+    for (id, reason) in [
+        (&working, Reason::ThreadRunning),
+        (&apart, Reason::NotAllowed),
+    ] {
+        let refused = env.host.set_thread_project(id, Some(&a), None).await;
+        assert_eq!(refused.unwrap_err().code, reason, "{id}");
+    }
+    assert_eq!([&working, &apart].map(|id| env.card(id)), before);
+    // Once the run ended the same move goes through.
+    let finished = LogEvent::RunFinished(RunFinished {
+        run_id: run,
+        outcome: RunOutcome::Completed,
+        stopped_by: None,
+        reason: None,
+        token_usage: None,
+        model_unavailable: None,
+    });
+    env.host.append(&working, vec![finished]).unwrap();
+    let moved = env.host.set_thread_project(&working, Some(&a), None).await;
+    assert_eq!(moved.unwrap().project_id, Some(a));
     env.host.shutdown().await;
 }
 
