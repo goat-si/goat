@@ -327,7 +327,7 @@ fn other_processes_wait_until_the_metadata_is_written() {
                 .append(true)
                 .open(folder.dir.join("vault.lock"))
                 .unwrap();
-            // Held, and not merely refused: Windows denies a lock on a handle without read access.
+            // Held, and not merely refused: Windows denies a lock on an append-only handle.
             assert!(matches!(
                 other.try_lock(),
                 Err(std::fs::TryLockError::WouldBlock)

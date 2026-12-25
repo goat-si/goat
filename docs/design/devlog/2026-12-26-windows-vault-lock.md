@@ -20,6 +20,12 @@ This is a bug in the product, not in the tests. Every backend that keeps the vau
 environment key) takes this lock, so on Windows none of them could store or read a value. The ephemeral backend takes
 no file lock. Unix locks do not depend on the handle's access, so macOS and Linux were not affected.
 
+Second bug, found by the review of the first fix: `concurrent_repairs_of_an_empty_salt_agree_on_the_value_on_disk`
+failed now and then on Windows (2 of 7 full runs in the review, 1 of 12 in this lane). `get_or_create_random` first reads
+without a lock, and Windows answers ERROR_ACCESS_DENIED for a file another caller is deleting at that moment. A new test
+that reads beside 500 creations and removals failed in 9 of 9 runs, with 309 to 476 refused reads each, every first
+error being code 5. The vault lock does not touch this code.
+
 ## Decisions
 - On Windows `open_private_append` still makes the file or refuses one that is not this user's alone. The file is then
   pinned (no rename or delete), opened again for reading without following a link, and refused unless the pin still has
@@ -29,6 +35,9 @@ no file lock. Unix locks do not depend on the handle's access, so macOS and Linu
 - Existing `vault.lock` files need no repair: the old code made them private before the lock failed.
 - One test accepted any error as "held by another process", which on Windows was the access error. It now asks for
   `WouldBlock`.
+- On Windows `read_value` tries a denied read again every 5 ms, 40 times. Any other error, and a denial that stays, still
+  reaches the caller. `replace_file` in the same module already waits out a refused rename this way.
+- A lock file that cannot be opened is still `Storage`, and is now logged with its system error code.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -39,17 +48,25 @@ no file lock. Unix locks do not depend on the handle's access, so macOS and Linu
 On the baseline plus this change, native Windows 11:
 
 - New lock test before the fix: failed with `Unavailable` (library 248 passed, 45 failed with the two new tests).
-- `cargo test --locked -p goat2-host-secrets --no-fail-fast` -> library 293 passed, 0 failed; integration 1 passed.
-- The `migration::` and `vault::` tests, 25 runs in a row -> 0 failed runs (42 tests each).
+- `cargo test --locked -p goat2-host-secrets --no-fail-fast` -> library 295 passed, 0 failed (four new tests);
+  integration 1 passed.
+- The whole library test program, 15 runs in a row -> 0 failed runs. The read and repair race tests, 25 more runs -> 0
+  failed runs.
+- Independent review of the lock fix (Claude Opus 5.6, high): 0 P0, 0 P1. Its probe with 6 processes of 4 threads took
+  new lock files 14,400 times with no error and no double holder.
 - `cargo clippy --locked -p goat2-host-secrets --all-targets -- -D warnings` -> exit 0.
 - `cargo fmt -p goat2-host-secrets -- --check` -> exit 0.
 - `scripts/check-discipline.ts` -> 0 findings.
 - `scripts/check-ratchets.ts` (Node 22 with `--experimental-strip-types`) -> exit 0.
 - `scripts/check-layers.py` -> 78 crates, 0 layer violations.
 
-NOT RUN: macOS and Linux tests of this change (the Unix path is the same call as before), the live Windows Credential
-Manager (tests must not touch a person's own store), the packaged app on Windows.
+NOT RUN: macOS and Linux tests of this change (the Unix code that opens the lock and reads a value is the same as
+before), the live Windows Credential Manager (tests must not touch a person's own store), the packaged app on Windows.
 
 ## Open Gaps
-- The Credential Manager code (`keyring_windows.rs`) has no test against a real store. Next step: a manual check in the
-  Windows Dev app that saves, reads and revokes one secret.
+- This fix turns the vault on for Windows hosts for the first time. With the system keyring, the first use writes the
+  master key to the Credential Manager, seals the plaintext values an older version left, and deletes those plaintext
+  files. The Credential Manager code (`keyring_windows.rs`) has no test against a real store. Next step, before a release:
+  a manual check in the Windows Dev app that seals an old value, then saves, reads and revokes one.
+- No test fails if the pin, descriptor or same-file check of the reopened lock file is removed: `open_private_append`
+  already refuses the files the tests make, and a swap between the two opens cannot be timed from a test.

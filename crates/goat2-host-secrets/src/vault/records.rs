@@ -450,7 +450,13 @@ fn open_lock_file(path: &Path) -> std::io::Result<fs::File> {
 
 /// Waits a bounded time for another process's operation to end.
 fn lock_file(path: &Path) -> Result<fs::File, VaultError> {
-    let file = open_lock_file(path).map_err(|_| VaultError::Storage)?;
+    let file = open_lock_file(path).map_err(|err| {
+        tracing::warn!(
+            code = err.raw_os_error(),
+            "the secret vault's lock file could not be opened"
+        );
+        VaultError::Storage
+    })?;
     let start = Instant::now();
     loop {
         match file.try_lock() {
