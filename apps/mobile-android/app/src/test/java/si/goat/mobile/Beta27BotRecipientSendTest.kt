@@ -45,6 +45,9 @@ import si.goat.mobile.features.bots.chat.buildGoatBotComposerRenderSlice
 import si.goat.mobile.features.bots.chat.rememberGoatBotComposerTriggerController
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
+import si.goat.mobile.features.threads.detail.PersistedThreadDraft
+import si.goat.mobile.features.threads.detail.ThreadDraftPersistence
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
 
 /** Beta .27: a bot-chat message goes to the bot it was written to, or stays in the message box. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -227,5 +230,40 @@ class Beta27BotRecipientSendTest {
         assertTrue(service.sendMessage("Next") is M4CResult.Success)
         assertNull(inputs().last().optJSONArray("contextRecords"))
         assertEquals("Next", inputs().last().getString("text"))
+    }
+
+    /** With the real client: while the computer is asked, the outbox holds the message and a restart must not offer it a second time. */
+    @Test
+    fun theOutboxTakesTheSavedDraftBeforeTheComputerAnswers() = runTest(dispatcher) {
+        var file = emptyMap<String, PersistedThreadDraft>()
+        val atSend = mutableListOf<List<String>>()
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "read_page" -> true to JSONObject().put("lines", JSONArray()).toString()
+                "send_input" -> { atSend += file.values.map { it.draftText }; true to JSONObject().put("inputId", "in_1").toString() }
+                else -> true to JSONObject().put("ok", true).toString()
+            }
+        }
+        val live = LiveGoatCoreClient(penChannel = PenChannel.DEV, bridge = bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler))
+        bridge.emitChange(NativeClientChange(revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-hub", socketId = "s", attachmentEpoch = 1L, connected = true))
+        fun frame(json: JSONObject) = bridge.emitInboundFrame("env-hub", "s", json.toString())
+        frame(JSONObject().put("type", "phone_hello").put("environmentId", "env-hub").put("label", "Hub")
+            .put("scopes", JSONArray().put("orchestration:operate").put("orchestration:read")))
+        frame(JSONObject().put("type", "bot_changed").put("subId", "cards-1").put("bot",
+            JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT").put("sessionThreadId", "t-bot-main")))
+        runCurrent()
+        val drafts = ThreadDraftStore(persistence = object : ThreadDraftPersistence {
+            override fun loadAll() = file
+            override fun saveAll(drafts: Map<String, PersistedThreadDraft>) { file = drafts }
+        })
+        val vm = GoatBotFullViewModel(service = live.goatBotFull(botId = "goat", rosterEnvironmentId = "env-hub"), clock = { 0L }, draftStore = drafts)
+        vm.load(); runCurrent()
+        vm.updateComposer("Only once"); runCurrent()
+        assertEquals(listOf("Only once"), file.values.map { it.draftText })
+        vm.send(); runCurrent()
+        assertEquals(listOf(emptyList<String>()), atSend)
+        assertEquals("", vm.uiState.value.composerText)
+        assertEquals(emptyList<String>(), file.values.map { it.draftText })
     }
 }

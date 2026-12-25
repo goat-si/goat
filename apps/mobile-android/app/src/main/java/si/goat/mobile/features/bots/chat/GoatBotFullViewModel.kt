@@ -218,7 +218,7 @@ class GoatBotFullViewModel(
             try {
                 writeMutex.withLock {
                     if (!isRouted) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)
-                    val result = drafts.sending(state.snapshot?.draftKey, staged) { when {
+                    val result = drafts.sending(state.snapshot?.draftKey, text, staged) { when {
                         // Another chat may have opened while this one waited for its turn to send.
                         isAnotherChat(state.snapshot, _uiState.value.snapshot) -> M4CResult.Failure(M4CServiceError.ValidationFailed(LiveGoatBotSendAndProactive.CHAT_CHANGED))
                         clearing -> service.resetSession()

@@ -79,6 +79,10 @@ class Beta33BotDraftTest {
             now = now.copy(activeChatTabId = tabId, activeThreadId = threadId)
             return M4CResult.Success(now)
         }
+        override suspend fun resolveProposal(proposalId: String, accept: Boolean): M4CResult<GoatBotFullSnapshot> {
+            opens?.await()
+            return M4CResult.Success(now)
+        }
         override suspend fun openChat(threadId: String): M4CResult<GoatBotFullSnapshot> {
             opens?.await()
             return selectChatTab(now.chatTabs.first { it.threadId == threadId }.tabId, threadId)
@@ -251,6 +255,43 @@ class Beta33BotDraftTest {
         assertEquals("for the second chat", model.box)
         model.openChat("thr_main")
         assertEquals("for the first chat", model.box)
+    }
+
+    @Test fun aRecipientChosenFirstStaysWhileThePersonTypes() {
+        val model = open(Computer("main"))
+        val ops = GoatBotComposerTarget("ops", "Ops")
+        model.setComposerTarget(ops)
+        for (text in listOf("D", "De", "Deploy")) {
+            model.updateComposer(text)
+            assertEquals(text, model.box)
+            assertEquals("after '$text'", ops, model.uiState.value.composerTarget)
+        }
+        assertEquals("ops", open(Computer("main"), restarted()).uiState.value.composerTarget?.botId)
+        model.updateComposer("")
+        assertEquals("an emptied box keeps its recipient", ops, model.uiState.value.composerTarget)
+    }
+
+    @Test fun wordsAddedAfterTheTapAreNotLost() {
+        val computer = Computer("main")
+        val model = open(computer)
+        computer.opens = CompletableDeferred()
+        model.updateComposer("hi")
+        // Another change holds the chat, so the message waits for its turn.
+        model.resolveProposal("p", accept = true)
+        model.send()
+        model.updateComposer("hi and more")
+        computer.opens!!.complete(Unit)
+        assertEquals(listOf("hi"), computer.sent)
+        assertEquals("hi and more", model.box)
+        assertEquals("hi and more", open(Computer("main"), restarted()).box)
+    }
+
+    @Test fun shortWordsJoinADraftThatContainsThem() {
+        open(Computer("main")).updateComposer("Look at the ok button")
+        val model = GoatBotFullViewModel(service = Computer("main"), draftStore = restarted())
+        model.updateComposer("ok")
+        model.load()
+        assertEquals("Look at the ok button\n\nok", model.box)
     }
 
     @Test fun anotherScreenOfTheChatKeepsTheRecipient() {

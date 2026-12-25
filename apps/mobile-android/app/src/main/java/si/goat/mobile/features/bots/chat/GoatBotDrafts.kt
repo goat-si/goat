@@ -2,8 +2,8 @@ package si.goat.mobile.features.bots.chat
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.core.models.GoatCoreClient
@@ -11,7 +11,6 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
-import si.goat.mobile.features.threads.detail.mergeLinkedPrompt
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /**
@@ -57,7 +56,7 @@ internal class GoatBotDrafts(
             if (next.editingQueuedId != null || stored.isBlank() || stored == next.composerText) return next
             // The chat has unsent words from earlier, so both stay.
             return next.copy(
-                composerText = mergeLinkedPrompt(stored, next.composerText),
+                composerText = joined(stored, next.composerText),
                 composerTarget = next.composerTarget ?: targetOf(to),
                 attachments = (attachments[to].orEmpty() + next.attachments).distinctBy { it.id },
             )
@@ -95,7 +94,7 @@ internal class GoatBotDrafts(
     /** Words for a chat that may no longer be the one on screen, such as the end of a dictation. False when it is on screen. */
     fun saveElsewhere(key: String?, open: GoatBotFullUiState, text: String): Boolean {
         if (key == null || isOf(key, open)) return false
-        write(key, Words(text, targetOf(key)))
+        newestKey(key).let { write(it, Words(text, targetOf(it))) }
         return true
     }
 
@@ -107,30 +106,36 @@ internal class GoatBotDrafts(
             if (!isShown) state
             else state.copy(composerText = joined(state.composerText, text), composerTarget = target ?: state.composerTarget, actionErrorMessage = null)
         }
-        if (!isShown && key != null) write(key, Words(joined(textOf(key), text), target ?: targetOf(key)))
+        if (!isShown && key != null) newestKey(key).let { write(it, Words(joined(textOf(it), text), target ?: targetOf(it))) }
     }
 
     /**
-     * Sends the words of [key]. The saved copy goes as soon as the outbox holds the message, so a restart does not offer sent words
-     * again. When it went out the draft goes too, whichever chat is open by then. Words typed meanwhile stay.
+     * Sends [text] of [key]. The saved copy goes as soon as the outbox holds the message, so a restart does not offer sent words
+     * again. When it went out the draft goes too, whichever chat is open by then. Words typed since the tap stay.
      */
-    suspend fun <T> sending(key: String?, files: List<GoatBotDraftAttachment>, send: suspend () -> M4CResult<T>): M4CResult<T> {
-        val reservation = key?.let(store::tryReserveSend) ?: return send()
-        val handOver = ThreadDraftHandOver(store, key, reservation)
+    suspend fun <T> sending(key: String?, text: String, files: List<GoatBotDraftAttachment>, send: suspend () -> M4CResult<T>): M4CResult<T> {
+        val reservation = key?.takeIf { textOf(it) == text }?.let(store::tryReserveSend)
+        val handOver = reservation?.let { ThreadDraftHandOver(store, key, it) }
         var result: M4CResult<T>? = null
         try {
-            return withContext(handOver) { send() }.also { result = it }
+            return (if (handOver == null) send() else withContext(handOver) { send() }).also { result = it }
         } finally {
-            val isGone = result?.let { it is M4CResult.Success } ?: handOver.isAccepted
-            store.finishSend(key, reservation, clearDraftIfUnchanged = isGone)
-            if (textOf(key).isEmpty()) put(key + RECIPIENT, "")
-            if (isGone) attachments[key]?.let { kept -> attachments[key] = kept.filterNot { file -> files.any { it.id == file.id } } }
+            val isGone = result?.let { it is M4CResult.Success } ?: (handOver?.isAccepted == true)
+            if (reservation != null) store.finishSend(key, reservation, clearDraftIfUnchanged = isGone)
+            if (isGone && key != null) attachments[key]?.let { kept -> attachments[key] = kept.filterNot { file -> files.any { it.id == file.id } } }
         }
     }
 
-    private fun isOf(key: String, state: GoatBotFullUiState): Boolean = state.snapshot?.draftKey.let { it != null && (it == key || it == moved[key]) }
+    private fun isOf(key: String, state: GoatBotFullUiState): Boolean = state.snapshot?.draftKey.let { it != null && (it == key || it == newestKey(key)) }
 
-    private fun joined(draft: String, text: String): String = if (draft.isBlank()) text else mergeLinkedPrompt(draft, text)
+    /** The key that the chat of [key] has by now. */
+    private fun newestKey(key: String): String = generateSequence(key) { moved[it] }.last()
+
+    private fun joined(draft: String, text: String): String = when {
+        draft.isBlank() -> text
+        text.isBlank() -> draft
+        else -> draft.trimEnd() + "\n\n" + text
+    }
 
     private fun forget(key: String) {
         write(key, Words("", null))
@@ -139,18 +144,18 @@ internal class GoatBotDrafts(
 
     private fun stored(key: String) = Words(textOf(key), targetOf(key))
 
+    /** One change for both, because a screen of this chat reads them as soon as either is new. */
     private fun write(key: String, words: Words) {
-        put(key + RECIPIENT, words.target?.takeIf { words.text.isNotEmpty() }?.let { it.botId + "\n" + it.name }.orEmpty())
-        put(key, words.text)
-    }
-
-    private fun put(key: String, text: String) {
-        if (store.get(key).draftText == text) return
-        store.mutate(key) { it.copy(draftText = text, draftRevision = it.draftRevision + 1L) }
+        if (stored(key) == words) return
+        val recipient = words.target?.takeIf { words.text.isNotEmpty() }?.let { it.botId + "\n" + it.name }.orEmpty()
+        store.mutate(key) {
+            it.copy(draftText = words.text, recipient = recipient, draftRevision = if (it.draftText == words.text) it.draftRevision else it.draftRevision + 1L)
+        }
     }
 
     private fun targetOf(key: String): GoatBotComposerTarget? {
-        val (botId, name) = store.get(key + RECIPIENT).draftText.split("\n", limit = 2).takeIf { it.size == 2 } ?: return null
+        val entry = store.get(key).takeIf { it.draftText.isNotEmpty() } ?: return null
+        val (botId, name) = entry.recipient.split("\n", limit = 2).takeIf { it.size == 2 } ?: return null
         return GoatBotComposerTarget(botId, name)
     }
 
@@ -159,7 +164,7 @@ internal class GoatBotDrafts(
         openKey = key
         following?.cancel()
         following = scope.launch {
-            combine(store.observe(key), store.observe(key + RECIPIENT)) { text, target -> text.draftText to target.draftText }.distinctUntilChanged().collect {
+            store.observe(key).map { it.draftText to it.recipient }.distinctUntilChanged().collect {
                 val now = stored(key)
                 val box = agreed
                 if (now == box) return@collect
@@ -172,8 +177,6 @@ internal class GoatBotDrafts(
     }
 
     companion object {
-        private const val RECIPIENT = ":to"
-
         /** The demo and the tests that show it leave nothing on the phone. */
         fun storeFor(client: GoatCoreClient): ThreadDraftStore =
             if (client is PreviewGoatCoreClient) ThreadDraftStore(persistence = null) else ThreadDraftStore.forProcess()
