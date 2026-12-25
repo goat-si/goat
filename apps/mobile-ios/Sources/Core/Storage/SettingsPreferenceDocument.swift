@@ -74,8 +74,8 @@ public struct SettingsPreferenceDocument: Equatable, Sendable {
     public var resolvedWorkingShelfEnabled: Bool { workingShelfEnabled ?? true }
     /// RN reads goatBotLocalAlerts !== false.
     public var resolvedGoatBotLocalAlerts: Bool { goatBotLocalAlerts ?? true }
-    /// RN lockScreenPreviewOf (state/preferences.ts:168-174): only an explicit "full" shows content.
-    public var resolvedGoatBotLockScreenPreview: GoatBotLockScreenPreview { goatBotLockScreenPreview ?? .safeGeneric }
+    /// Alerts say what the agent said unless the person chose otherwise. A stored value this build does not know hides it.
+    public var resolvedGoatBotLockScreenPreview: GoatBotLockScreenPreview { goatBotLockScreenPreview ?? .full }
     /// RN reads onboardingChecklistDismissed === true.
     public var resolvedOnboardingChecklistDismissed: Bool { onboardingChecklistDismissed ?? false }
     /// RN normalizeMobileThemeMode falls back to system.
@@ -138,7 +138,7 @@ extension SettingsPreferenceDocument {
         goatBotLocalAlerts = object["goatBotLocalAlerts"] as? Bool
         goatBotRef = SettingsGoatBotRef(jsonObject: object["goatBotRef"])
         if let picked = object["goatBotEnvironmentId"] as? String, !picked.isEmpty { goatBotEnvironmentId = picked }
-        goatBotLockScreenPreview = (object["goatBotLockScreenPreview"] as? String).flatMap(GoatBotLockScreenPreview.init(rawValue:))
+        goatBotLockScreenPreview = (object["goatBotLockScreenPreview"] as? String).map { GoatBotLockScreenPreview(rawValue: $0) ?? .safeGeneric }
         onboardingChecklistDismissed = object["onboardingChecklistDismissed"] as? Bool
         onboardingCheckpointJson = object["onboardingCheckpointJson"] as? String
         if let voiceEnv = object["voiceTranscriptionEnvironmentId"] as? String, !voiceEnv.isEmpty {

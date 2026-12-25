@@ -42,13 +42,13 @@ enum SealedPushContent {
         return seal.filter { ["kid", "seq", "c"].contains($0.key) }
     }
 
-    private static let sealedKey = "notifications_generic_sealed"
+    private static let sealedKey = "phone_alert_hidden_unopened"
 
     /// The alert the extension hands to iOS, with \`words\` looking a string key up in its catalog. It cannot hide one, so a push that is not news keeps the neutral words and
     /// makes no sound.
-    static func content(for outcome: SealedPushProcessor.Outcome, original: UNNotificationContent, privacy: SealedPushPrivacy, words: (String) -> String) -> UNNotificationContent {
+    static func content(for outcome: SealedPushProcessor.Outcome, original: UNNotificationContent, privacy: SealedPushPrivacy, quietBurst: () -> Bool = { false }, words: (String) -> String) -> UNNotificationContent {
         switch outcome {
-        case .show(let payload): alert(payload, original: original, privacy: privacy, words: words)
+        case .show(let payload): alert(payload, original: original, privacy: privacy, quietBurst: quietBurst, words: words)
         case .unopened: neutral(original, silent: false, words: words)
         case .clear, .notNews: neutral(original, silent: true, words: words)
         }
@@ -66,15 +66,11 @@ enum SealedPushContent {
         return content
     }
 
-    private static func alert(_ payload: SealedPushPayload, original: UNNotificationContent, privacy: SealedPushPrivacy, words: (String) -> String) -> UNNotificationContent {
+    private static func alert(_ payload: SealedPushPayload, original: UNNotificationContent, privacy: SealedPushPrivacy, quietBurst: () -> Bool, words: (String) -> String) -> UNNotificationContent {
         let content = UNMutableNotificationContent()
-        content.title = (privacy == .generic ? nil : payload.title.flatMap(nonEmpty)) ?? "GOAT"
-        content.body = (privacy == .full ? payload.body.flatMap(nonEmpty) : nil) ?? words(genericKey(payload.kind))
-        if privacy != .generic, let subtitle = payload.subtitle.flatMap(nonEmpty) { content.subtitle = subtitle }
-        content.sound = .default
+        PhoneAlertPresentation.make(payload.facts, privacy: privacy, words: words)
+            .apply(to: content, conversation: "\(payload.environmentId):\(payload.threadId)", quietBurst: quietBurst)
         content.badge = payload.badgeCount.map { NSNumber(value: $0) }
-        content.interruptionLevel = payload.kind == "needs_you" ? .timeSensitive : .active
-        content.threadIdentifier = "\(payload.environmentId):\(payload.threadId)"
         var info: [String: Any] = [
             "v": 1, "kind": payload.kind, "eventId": payload.eventId, "environmentId": payload.environmentId,
             "threadId": payload.threadId, structuralKeyMember: payload.structuralKey,
@@ -85,20 +81,24 @@ enum SealedPushContent {
         content.userInfo = info
         return content
     }
+}
 
-    private static func nonEmpty(_ s: String) -> String? {
-        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+extension SealedPushPayload {
+    var facts: PhoneAlertFacts {
+        PhoneAlertFacts(kind: kind, title: title, subtitle: subtitle, body: body, detail: detail, bodyCut: bodyCut ?? false, hasRequest: requestId != nil)
     }
+}
 
-    private static func genericKey(_ kind: String) -> String {
-        switch kind {
-        case "needs_you": "notifications_generic_needs_attention"
-        case "bot_reply": "notifications_generic_bot_reply"
-        case "turn_completed": "notifications_generic_turn_finished"
-        case "turn_failed": "notifications_generic_turn_failed"
-        default: sealedKey
-        }
+extension PhoneAlertPresentation {
+    /// What both routes put on the lock screen. Alerts of one conversation are stacked.
+    func apply(to content: UNMutableNotificationContent, conversation: String, quietBurst: () -> Bool) {
+        content.title = title
+        content.subtitle = subtitle ?? ""
+        content.body = body
+        content.sound = !isRequest && quietBurst() ? nil : .default
+        content.interruptionLevel = isRequest ? .timeSensitive : .active
+        content.categoryIdentifier = categoryIdentifier
+        content.threadIdentifier = conversation
     }
 }
 

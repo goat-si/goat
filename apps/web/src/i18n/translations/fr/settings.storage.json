@@ -66,6 +66,7 @@
   "settings.storage.manualCleanupTitle": "Nettoyage manuel",
   "settings.storage.manualCleanupUnavailable": "Le nettoyage manuel n’est pas encore disponible sur cet hôte.",
   "settings.storage.remotePreviewPending": "Les arbres de travail en attente de confirmation se confirment sur {environment}.",
+  "settings.storage.retention.notSaved": "Inactif tant que ce n’est pas enregistré",
   "settings.storage.unavailable": "Les réglages de stockage ne sont pas disponibles sur cet hôte.",
   "settings.storage.worktreeCleanupFailed": "Impossible d'enregistrer les paramètres de nettoyage des arbres de travail.",
   "settings.storage.worktreeLocationUnavailable": "L’emplacement des arbres de travail n’est pas encore disponible sur cet hôte.",

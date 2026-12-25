@@ -3,7 +3,7 @@
 // also through an app quit, and none of it ever crosses to another account, a signed-out host or a refused device.
 import { act, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openWindow, renderer, RestartableHost, type AccountAnswer, type Renderer } from "../test/restartableHost.tsx";
+import { openEditor, renderer, RestartableHost, type AccountAnswer, type Renderer } from "../test/restartableHost.tsx";
 
 // Each fresh renderer loads its modules again.
 vi.setConfig({ testTimeout: 30_000 });
@@ -25,36 +25,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** One window with an editor on the thread's draft; the text field is what a person could type into. */
-async function editor(m: Renderer, { path = "/", watch = true, children = null }: { path?: string; watch?: boolean; children?: ReactNode } = {}) {
-  let key = "";
-  function Editor() {
-    const client = m.provider.useClient();
-    m.provider.useThread(watch ? THREAD : null);
-    key = m.drafts.composerDraftKeyForThread(THREAD);
-    const draft = m.drafts.useComposerDraft(key);
-    const waiting = m.provider.useHostSelector((s) => s.outbox);
-    return <>
-      <textarea value={draft.text} onChange={() => {}} data-scope={client.storageScope} />
-      <ul>{waiting.map((entry) => <li key={entry.clientRequestId} data-status={entry.status}>{entry.text}</li>)}</ul>
-    </>;
-  }
-  const view = openWindow(m, host, <><Editor />{children}</>, path);
-  open.push(view);
-  await view.pass();
-  return {
-    ...view,
-    key: () => key,
-    field: () => view.container.querySelector("textarea"),
-    type: (text: string) => act(() => { m.drafts.setComposerDraftText(key, text); }),
-    async send(text: string) {
-      act(() => { view.client().sendMessage({ threadId: THREAD }, text, "followup"); });
-      await view.pass(50);
-    },
-    waiting: () => [...view.container.querySelectorAll("li")].map((row) => [row.textContent, row.getAttribute("data-status")]),
-    close() { open.splice(open.indexOf(view), 1); view.close(); },
-  };
-}
+const editor = (m: Renderer, options?: Parameters<typeof openEditor>[3]) => openEditor(m, host, open, options);
 
 describe("drafts of a signed-in desktop owner", () => {
   it("keeps text, long pastes, context chips and the addressed bot through a host restart", async () => {
@@ -510,6 +481,42 @@ describe("while nobody has said whose account it is", () => {
     expect(app.field()?.value).toBe("new work");
     expect(host.accepted(THREAD)).toEqual([...sent, "new message"]);
     expect(notice(app)).not.toBeNull();
+  });
+
+  it("counts the boot screen's time from this wait, not from the page load, through further restarts in it", async () => {
+    host.start();
+    const m = await renderer();
+    const app = await editor(m);
+    await app.pass(60_000);
+    const restart = async (after: number) => { host.stop(); host.account = "starting"; host.start(); await app.pass(after); };
+    /** How long the screen says it has been waiting, in ms. The late text comes at 15000. */
+    const waited = () => -Number.parseInt(app.container.querySelector<HTMLElement>("[data-boot-shell]")!.style.getPropertyValue("--goat-boot-t"), 10);
+    await restart(1_500);
+    expect(waited()).toBeLessThan(1_500);
+    await app.pass(8_500);
+    await restart(1_000);
+    expect(waited()).toBeGreaterThanOrEqual(9_000);
+    expect(waited()).toBeLessThan(12_000);
+    host.account = "owner";
+    await app.pass(15_000);
+    expect(app.container.querySelector("[data-boot-shell]")).toBeNull();
+    await app.pass(60_000);
+    await restart(1_500);
+    expect(waited()).toBeLessThan(1_500);
+  });
+
+  it("opens at the same time however often the person tries again on the boot screen", async () => {
+    const { app } = await unanswered();
+    const click = () => act(async () => { app.container.querySelector<HTMLButtonElement>("[data-boot-retry]")!.click(); });
+    await app.pass(14_000);
+    await click();
+    await click();
+    await app.pass(5_000);
+    await click();
+    await app.pass(7_000);
+    expect(app.field()).toBeNull();
+    await app.pass(2_000);
+    expect(app.field()?.value).toBe("");
   });
 
   it("puts the earlier draft and what was typed since together, and sends the kept message, once the same account answers", async () => {

@@ -15,7 +15,8 @@ export const HostNotificationSettingsSchema = Schema.Struct({
   agentScope: Schema.optionalKey(AgentNotificationScope),
   quietHours: Schema.optionalKey(QuietHoursSettings),
   turnCompleteMode: TurnCompleteNotificationMode,
-  phoneOnlyWhenAway: Schema.Boolean,
+  phoneDelivery: Schema.optionalKey(Schema.Literals(["always", "when_away"])),
+  phoneOnlyWhenAway: Schema.optionalKey(Schema.Boolean),
   awayAfterSecs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(5), Schema.isLessThanOrEqualTo(3600)),
   heldEscalationSecs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(300)),
   muteExemptNeedsYou: Schema.Boolean,
@@ -24,7 +25,8 @@ export const HostNotificationSettingsSchema = Schema.Struct({
 
 const DEFAULT_NOTIFICATION_SETTINGS = {
   turnCompleteMode: "unfocused" as const,
-  phoneOnlyWhenAway: true,
+  phoneDelivery: "always" as const,
+  phoneOnlyWhenAway: false,
   awayAfterSecs: 60,
   heldEscalationSecs: 30,
   muteExemptNeedsYou: true,

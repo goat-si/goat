@@ -718,6 +718,15 @@ describe("ThreadNotifications audio unlock and dock badge across all 4 modes (S1
       expect.objectContaining({ turnCompleteMode: "always" }),
     );
 
+    // An older host without phoneDelivery follows phoneOnlyWhenAway; a choice writes both members.
+    const away = () => container.querySelector<HTMLElement>('[aria-label="Only notify my phone when I\'m away"]')!;
+    expect(container.querySelector("#held-escalation-delay")).not.toBeNull();
+    await act(async () => { away().click(); });
+    expect(onHostChange).toHaveBeenLastCalledWith(expect.objectContaining({ phoneDelivery: "always", phoneOnlyWhenAway: false }));
+    renderWith({ ...initial, phoneOnlyWhenAway: false });
+    expect(container.querySelector("#held-escalation-delay")).toBeNull();
+    expect(container.textContent).toContain("Your phone gets alerts even while your computer is on or in use.");
+
     // Toggling Hide notification previews calls onHostChange with hidePreviews=true.
     const hidePreviewsSwitch = container.querySelector<HTMLElement>('[aria-label="Hide notification previews"]');
     expect(hidePreviewsSwitch).not.toBeNull();

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Phone alerts. The first block is crates/goat2-contracts/tests/fixtures/phone_alert_content_v1.json. -->
+    <string name="phone_alert_status_approval">Genehmigung nötig</string>
+    <string name="phone_alert_status_question">Frage</string>
+    <string name="phone_alert_status_decision">Auswahl nötig</string>
+    <string name="phone_alert_status_signin">Anmeldung nötig</string>
+    <string name="phone_alert_status_secret">Eingabe nötig</string>
+    <string name="phone_alert_status_needs_you">Aktion nötig</string>
+    <string name="phone_alert_status_failed">Fehlgeschlagen</string>
+    <string name="phone_alert_status_stalled">Ins Stocken geraten</string>
+    <string name="phone_alert_cause_usage_limit">Du hast das Nutzungslimit erreicht.</string>
+    <string name="phone_alert_cause_auth">Anmeldung abgelaufen. Melde dich erneut an.</string>
+    <string name="phone_alert_cause_network">Die Verbindung brach ab und die Arbeit wurde gestoppt.</string>
+    <string name="phone_alert_cause_crashed">Die Aufgabe wurde unerwartet beendet.</string>
+    <string name="phone_alert_cause_stalled">Seit einer Weile kein Fortschritt.</string>
+    <string name="phone_alert_finished_fallback">Fertig. Öffne GOAT, um das Ergebnis zu sehen.</string>
+    <string name="phone_alert_hidden_finished">Neues Ergebnis</string>
+    <string name="phone_alert_hidden_reply">Neue Antwort</string>
+    <string name="phone_alert_hidden_request">Aktion nötig</string>
+    <string name="phone_alert_hidden_failed">Eine Aufgabe wurde gestoppt</string>
+    <string name="phone_alert_hidden_unopened">Neue Benachrichtigung</string>
+    <string name="phone_alert_preview_notice">Benachrichtigungen zeigen jetzt den Inhalt der Antwort.</string>
+    <string name="phone_alert_preview_notice_hide">Inhalt ausblenden</string>
+    <string name="phone_alert_channel_needs_you">Genehmigungen, Fragen und Entscheidungen, die auf dich warten.</string>
+    <string name="phone_alert_channel_bot_replies">Antworten deiner Bots.</string>
+    <string name="phone_alert_channel_turn_updates">Beendete und gestoppte Aufgaben.</string>
+</resources>

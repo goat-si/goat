@@ -17,6 +17,6 @@ export function MoveToProjectRow({ client, card }: { readonly client: Pick<HostC
       <FolderIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
       <span className={cn("min-w-0 flex-1", THREAD_DETAILS_PANEL_LABEL_CLASS)}>{t("threadMenu.moveToProject")}</span>
     </ThreadDetailsControl>
-    {error ? <p role="alert" className="my-1 px-2.5 text-xs text-destructive">{error}</p> : null}
+    {error ? <p role="alert" className="px-2.5 my-1 text-xs text-destructive">{error}</p> : null}
   </>;
 }

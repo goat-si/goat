@@ -66,11 +66,8 @@ enum class NotificationPrivacyMode(val wireName: String) {
     ;
 
     companion object {
-        /**
-         * Fails closed: only a stored "full" is [FULL]. Unset, unknown and the older Android values
-         * ("thread_title_only", "full_preview") read as [SAFE_GENERIC].
-         */
-        fun fromStored(raw: String?): NotificationPrivacyMode = if (raw == FULL.wireName) FULL else SAFE_GENERIC
+        /** The content is shown unless the person hid it. A value this app does not know hides it. */
+        fun fromStored(raw: String?): NotificationPrivacyMode = if (raw == null || raw == FULL.wireName) FULL else SAFE_GENERIC
     }
 }
 
@@ -86,7 +83,7 @@ data class AppPreferences(
     val lightThemeId: String = themeId,
     val darkThemeId: String = themeId,
     val dynamicColorEnabled: Boolean = false,
-    val notificationPrivacy: NotificationPrivacyMode = NotificationPrivacyMode.SAFE_GENERIC,
+    val notificationPrivacy: NotificationPrivacyMode = NotificationPrivacyMode.FULL,
 ) {
     /**
      * Resolves the normalized theme id for the given appearance (`lightThemeId` or `darkThemeId`).

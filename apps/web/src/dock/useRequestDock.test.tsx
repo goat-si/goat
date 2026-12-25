@@ -290,7 +290,7 @@ describe("useV1RequestDock", () => {
       mergeBtn?.click();
     });
     await act(async () => {
-      await dMount.state.dock?.submit();
+      dMount.container.querySelector<HTMLButtonElement>('[data-testid="primary"] button[type="submit"]')?.click();
     });
     expect(dMount.resolved).toEqual([{ requestId: "dec-1", outcome: "decided", optionId: "merge" }]);
 
@@ -318,7 +318,7 @@ describe("useV1RequestDock", () => {
       dropBtn?.click();
     });
     await act(async () => {
-      await rMount.state.dock?.submit();
+      rMount.container.querySelector<HTMLButtonElement>('[data-testid="primary"] button[type="submit"]')?.click();
     });
     expect(rMount.resolved).toEqual([{ requestId: "resend:1", outcome: "dropped" }]);
   });
@@ -391,7 +391,7 @@ describe("useV1RequestDock", () => {
       hold?.click();
     });
     await act(async () => {
-      await picked.state.dock?.submit();
+      picked.container.querySelector<HTMLButtonElement>('[data-testid="primary"] button[type="submit"]')?.click();
     });
     expect(picked.resolved).toEqual([{ requestId: "dec-2", outcome: "decided", optionId: "hold" }]);
   });

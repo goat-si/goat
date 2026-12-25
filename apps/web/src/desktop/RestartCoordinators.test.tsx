@@ -8,6 +8,7 @@ import { createDesktopUpdatesStore, describeDesktopUpdateStatus } from "./deskto
 import {
   RestartActiveWorkDialog,
   RestartProgressOverlay,
+  UpdateReadyBanner,
   UpdateRecoveryBanner,
 } from "./RestartCoordinators.tsx";
 
@@ -86,7 +87,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => makeState(), onUpdateState: (listener: (state: DesktopUpdateState) => void) => { push = listener; return () => {}; }, installUpdate: install } as unknown as Goat2DesktopBridge));
     const unsub = store.subscribe(() => {});
     await store.refresh();
-    const view = mount(<UpdateRecoveryBanner store={store} nowMs={() => now} />);
+    const view = mount(<UpdateReadyBanner store={store} nowMs={() => now} />);
     now += 1000;
     act(() => push?.(makeState({ seq: 2, stagedVersion: "3", downloadedVersion: "3", availableVersion: "3" })));
     now += 499;
@@ -107,7 +108,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => state, onUpdateState: () => () => {} } as unknown as Goat2DesktopBridge));
     const unsub = store.subscribe(() => {});
     await store.refresh();
-    const view = mount(<UpdateRecoveryBanner store={store} />);
+    const view = mount(<><UpdateRecoveryBanner store={store} /><UpdateReadyBanner store={store} /></>);
     act(() => view.container.querySelector<HTMLButtonElement>("[data-recovery-dismiss]")?.click());
     expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
     view.unmount();
@@ -119,7 +120,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => makeState(), onUpdateState: () => () => {}, installUpdate: install } as unknown as Goat2DesktopBridge));
     const unsub = store.subscribe(() => {});
     await store.refresh();
-    const view = mount(<UpdateRecoveryBanner store={store} nowMs={() => now} />);
+    const view = mount(<UpdateReadyBanner store={store} nowMs={() => now} />);
     const button = view.container.querySelector<HTMLButtonElement>('[data-update-ready-restart]');
     expect(button).not.toBeNull();
     now += 499;

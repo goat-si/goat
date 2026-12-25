@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Phone alerts. The first block is crates/goat2-contracts/tests/fixtures/phone_alert_content_v1.json. -->
+    <string name="phone_alert_status_approval">Requiere aprobación</string>
+    <string name="phone_alert_status_question">Pregunta</string>
+    <string name="phone_alert_status_decision">Requiere una elección</string>
+    <string name="phone_alert_status_signin">Requiere iniciar sesión</string>
+    <string name="phone_alert_status_secret">Requiere un dato</string>
+    <string name="phone_alert_status_needs_you">Requiere tu atención</string>
+    <string name="phone_alert_status_failed">Error</string>
+    <string name="phone_alert_status_stalled">Detenido</string>
+    <string name="phone_alert_cause_usage_limit">Alcanzaste el límite de uso.</string>
+    <string name="phone_alert_cause_auth">La sesión caducó. Inicia sesión de nuevo.</string>
+    <string name="phone_alert_cause_network">Se cortó la conexión y el trabajo se detuvo.</string>
+    <string name="phone_alert_cause_crashed">La tarea se detuvo inesperadamente.</string>
+    <string name="phone_alert_cause_stalled">Lleva un rato sin avanzar.</string>
+    <string name="phone_alert_finished_fallback">Terminado. Abre GOAT para ver el resultado.</string>
+    <string name="phone_alert_hidden_finished">Nuevo resultado</string>
+    <string name="phone_alert_hidden_reply">Nueva respuesta</string>
+    <string name="phone_alert_hidden_request">Requiere tu atención</string>
+    <string name="phone_alert_hidden_failed">Se detuvo una tarea</string>
+    <string name="phone_alert_hidden_unopened">Nueva notificación</string>
+    <string name="phone_alert_preview_notice">Las notificaciones ahora muestran el contenido de la respuesta.</string>
+    <string name="phone_alert_preview_notice_hide">Ocultar contenido</string>
+    <string name="phone_alert_channel_needs_you">Aprobaciones, preguntas y elecciones que te esperan.</string>
+    <string name="phone_alert_channel_bot_replies">Respuestas de tus bots.</string>
+    <string name="phone_alert_channel_turn_updates">Tareas terminadas o detenidas.</string>
+</resources>

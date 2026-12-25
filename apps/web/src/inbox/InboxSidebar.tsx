@@ -172,6 +172,8 @@ export function InboxSidebar({
   const snapshot = useAtomValue(decisionInbox.itemsAtom);
   const source = useAtomValue(inboxSourceAtom);
   const loading = snapshot.isLoading || source.loading === true;
+  // Only an answered, connected inbox can say that nothing waits.
+  const unknown = loading || !source.connected;
   const items = orderDecisionQueue(snapshot.items, skipOrder);
   const cardRows = inboxCardRows(source);
   const { entries, totalRequests } = buildInboxEntries(items, cardRows, source, filter, query, t);
@@ -240,7 +242,7 @@ export function InboxSidebar({
 
       <div className="goat2-inbox-section-bar">
         <div className="goat2-inbox-section-heading">
-          <span data-inbox-waiting-count="">{loading && totalRequests === 0 ? t("inbox.waitingLabel") : t("inbox.waitingHeader", { count: totalRequests })}</span>
+          <span data-inbox-waiting-count="">{unknown && totalRequests === 0 ? t("inbox.waitingLabel") : t("inbox.waitingHeader", { count: totalRequests })}</span>
           {totalRequests > 0 ? (
             <span className="text-xs text-muted-foreground tabular-nums">
               {totalRequests === 1
@@ -314,6 +316,8 @@ export function InboxSidebar({
               {t("inbox.clearFilters")}
             </button>
           </div>
+        ) : !source.connected && !loading ? (
+          <div role="status" data-inbox-sidebar-offline=""><EmptyList>{t("context.offline")}</EmptyList></div>
         ) : !loading ? (
           <EmptyList>{t("inbox.emptyDescription")}</EmptyList>
         ) : null}

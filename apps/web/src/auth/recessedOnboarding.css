@@ -129,6 +129,14 @@ html.dark[data-high-contrast="true"] [data-hosted-mobile-lite] {
   transform: scale(0.985);
 }
 
+/* The buttons set their cursor inline, so the disabled one needs the last word. */
+.goat2-onb-btn-primary:disabled,
+.goat2-onb-btn-secondary:disabled,
+.goat2-onb-btn-quiet:disabled {
+  cursor: not-allowed !important;
+  opacity: 0.48;
+}
+
 /* NO 4 + MOTION-HOVER-01: Flat borderless resting control with 0ms enter / 90ms ease-out leave pill tint. */
 .goat2-onb-btn-quiet {
   background-color: transparent;

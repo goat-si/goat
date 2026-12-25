@@ -45,6 +45,14 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     __liveSnoozeHostForTests();
   });
 
+  it("keeps Mark done in its place, disabled with the reason, while a run is going (the host refuses it)", () => {
+    for (const over of [{ status: "running" }, { status: "queued" }, { status: "needs_you", activeRunId: "r1" }]) {
+      expect(byId(threadMenuItems(card(over), NOW).items, "settle")).toMatchObject({ disabled: true, detail: "Still running" });
+    }
+    live(threadMenuItems(card(), NOW).items, "settle");
+    live(threadMenuItems(card({ status: "running", settledOverride: "settled" }), NOW).items, "unsettle");
+  });
+
   it("reads snooze with the notifications' rule: a newer question woke the thread, so it offers Snooze, not Wake", () => {
     const asleep = card({ snoozedUntil: "2026-11-30T12:00:00Z", snoozedAt: "2026-11-30T08:30:00Z" });
     expect(byId(threadMenuItems(asleep, NOW).items, "unsnooze")).toBeDefined();

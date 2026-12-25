@@ -43,7 +43,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     var recordedSideChatPrompts: [String] = []
     /// Capture time of the last live snapshot, shown by the offline connection notice.
     var previewSnapshotCapturedAt: Date = Date().addingTimeInterval(-4 * 60)
-    var notificationPrivacy: NotificationPrivacyMode = .safeGeneric
+    var notificationPrivacy: NotificationPrivacyMode = .fullPreview
     var appearancePreference: AppearancePreference = .system
     var storageBreakdown: StorageCacheBreakdown
     let devSurfaces = PreviewDevSurfaceBacking()

@@ -43,6 +43,7 @@
   "usage.fleet.statusUnreachable": "응답 없음",
   "usage.fleet.statusUnsupported": "이전 버전 GOAT",
   "usage.fleet.thisMachine": "이 기기",
+  "usage.fleet.totalCovers": "이 합계에는 기기 {total}대 중 {reported}대만 들어 있어요. 나머지는 읽지 못했어요.",
   "usage.fleet.unattributedAccount": "계정 미확인",
   "usage.fleet.updatedVia": "{time} 업데이트 · {machine}",
   "usage.header.allProviders": "모든 프로바이더",
