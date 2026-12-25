@@ -227,3 +227,38 @@ fn a_fence_that_hides_nothing_is_not_trusted() {
     let refused = FencedFiles::new(FolderList::default()).map(drop);
     assert_eq!(refused, Err(FenceRule::NotChecked));
 }
+
+/// GOAT empties or fills such a folder at any depth, so what lies below it counts as well.
+#[test]
+fn a_folder_that_holds_something_guarded_is_not_held_for_changes() {
+    let home = Home::new();
+    std::fs::create_dir_all(home.at("Library/LaunchAgents")).unwrap();
+    std::fs::create_dir_all(home.at("dotfiles/shell")).unwrap();
+    std::fs::write(home.at("dotfiles/shell/env"), "start").unwrap();
+    symlink(home.at("dotfiles/shell/env"), home.at(".zshenv")).unwrap();
+    symlink(home.path.parent().unwrap(), home.at("ws/up")).unwrap();
+    let files = FencedFiles::new(FolderList {
+        private: vec![home.at(".goat2")],
+        read_only: ["Library/LaunchAgents", ".zshenv", "never/made/file"]
+            .map(|name| home.at(name))
+            .into(),
+        ..FolderList::default()
+    })
+    .unwrap();
+    for allowed in ["ws", "ws/sub", ".goat2/worktrees/p/w"] {
+        assert!(files.tree(&home.at(allowed)).is_ok(), "{allowed}");
+    }
+    for refused in [
+        ".goat2",
+        "ws/up",
+        "",
+        "Library",
+        "Library/LaunchAgents",
+        "dotfiles",
+        "dotfiles/shell",
+    ] {
+        assert!(files.tree(&home.at(refused)).is_err(), "{refused:?}");
+    }
+    std::fs::create_dir_all(home.at("never/made")).unwrap();
+    assert!(files.tree(&home.at("never")).is_err());
+}

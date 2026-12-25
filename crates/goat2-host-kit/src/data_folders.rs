@@ -316,6 +316,42 @@ impl DataFolderGuard {
         SystemFolders::look()
     }
 
+    /// [Self::check_root] for a folder in which GOAT changes or removes whatever an agent named, however deep. So nothing
+    /// guarded may lie below it, and it may not lie in something that agents cannot change.
+    pub fn check_tree(&self, root: &Path) -> Checked<CheckedRoot> {
+        let root = self.check_root(root)?;
+        let known = self.look()?;
+        let above = root.folder.levels()?;
+        if above.iter().any(|id| known.read_only.contains(id)) {
+            return Err(FolderRefusal::ReadOnly);
+        }
+        let id = root.folder.id()?;
+        let data = (self.folders.required.iter()).chain(&self.folders.optional);
+        let guarded = (data.map(|path| (path, Guarded::Data)))
+            .chain((self.folders.read_only.iter()).map(|path| (path, Guarded::ReadOnly)));
+        let mut seen = HashSet::new();
+        for (path, kind) in guarded {
+            // Both the place of the name and, when it is a link, the place it leads to.
+            let real = std::fs::canonicalize(path).ok();
+            for folder in [Some(path.as_path()), real.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                for above in folder.ancestors().skip(1) {
+                    if !seen.insert(above.to_path_buf()) {
+                        break;
+                    }
+                    match PlaceId::of(above) {
+                        Ok(found) if found == id => return Err(kind.refusal()),
+                        Err(err) if !is_missing(&err) => return Err(err.into()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(root)
+    }
+
     /// Find the guarded folders as they are now, together with those found first.
     fn look(&self) -> Checked<Known> {
         let mut known = Known {

@@ -19,6 +19,7 @@ pub(crate) enum Removed {
 }
 
 /// Longer than any path.
+#[cfg(unix)]
 const MAX_GITDIR_BYTES: u64 = 64 * 1024;
 
 /// Remove the entry `name` in `entries` when `is_it` says so of what its `gitdir` file holds.

@@ -452,7 +452,15 @@ impl HeldFolder {
         self.remove_below(name, 0)
     }
 
+    /// What somebody else removes meanwhile is gone too.
     fn remove_below(&self, name: &OsStr, depth: usize) -> io::Result<()> {
+        match self.try_remove_below(name, depth) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        }
+    }
+
+    fn try_remove_below(&self, name: &OsStr, depth: usize) -> io::Result<()> {
         // Each level holds a descriptor.
         const DEEPEST: usize = 64;
         match self.entry(name)?.map(|entry| entry.kind) {
@@ -492,6 +500,13 @@ impl HeldFolder {
         io::copy(&mut source, &mut copy).map(drop).inspect_err(|_| {
             let _ = self.remove(to);
         })
+    }
+
+    /// Hand the names in this folder to the disk. Unlike [Self::sync] it does not wait for the disk's own cache on macOS.
+    pub fn flush(&self) -> io::Result<()> {
+        let folder = self.open_at(c".", libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+        // SAFETY: a valid descriptor.
+        check(unsafe { libc::fsync(folder.as_raw_fd()) })
     }
 
     /// Make the names in this folder last through a power cut.

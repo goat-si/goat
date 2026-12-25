@@ -73,3 +73,38 @@ fn an_entry_whose_file_is_a_pipe_does_not_hold_goat_up() {
     assert!(made.unwrap().success());
     assert_eq!(places.remove(|_| true).unwrap(), Removed::Other);
 }
+
+/// An agent makes the folder of the entries a link to the folder above the home folder. The home folder then looks like an
+/// entry, and the data folder lies in it.
+#[test]
+fn a_folder_that_holds_the_data_folder_is_no_entry() {
+    use goat2_engine_api::vault_fence::{
+        FenceDecision, FixedFence, FolderList, fence_for_this_thread,
+    };
+
+    let places = Places::new();
+    let home = places.closed.join("jun");
+    let data = home.join(".goat2");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("settings.json"), "the person's").unwrap();
+    std::fs::write(home.join("gitdir"), "/work/.git").unwrap();
+    let _fence = fence_for_this_thread(
+        FixedFence {
+            folders: Some(FolderList {
+                private: vec![data.clone()],
+                ..FolderList::default()
+            }),
+            ..FixedFence::new(FenceDecision::Plain)
+        }
+        .shared(),
+    );
+    assert_eq!(
+        places.remove(|_| true).unwrap(),
+        Removed::Yes,
+        "a real one goes"
+    );
+    std::fs::remove_dir_all(&places.entries).unwrap();
+    std::os::unix::fs::symlink(&places.closed, &places.entries).unwrap();
+    assert!(remove(&places.entries, OsStr::new("jun"), |_| true).is_err());
+    assert!(data.join("settings.json").exists() && home.join("gitdir").exists());
+}

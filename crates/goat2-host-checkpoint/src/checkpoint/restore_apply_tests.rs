@@ -45,3 +45,53 @@ fn a_restore_writes_and_removes_nothing_through_a_link() {
     assert!(!path.join("moved/new").exists(), "empty folders go too");
     assert_eq!(std::fs::read_dir(&closed).unwrap().count(), 1);
 }
+
+/// The same with the fence on, when the swap comes before GOAT opens the working tree.
+#[test]
+fn a_restore_does_not_start_in_a_folder_with_something_guarded_in_it() {
+    use goat2_engine_api::vault_fence::{
+        FenceDecision, FixedFence, FolderList, fence_for_this_thread,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().canonicalize().unwrap();
+    let [tree, library, data] = ["tree", "Library", ".goat2"].map(|name| path.join(name));
+    for folder in [&tree, &data, &library.join("LaunchAgents")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let _fence = fence_for_this_thread(
+        FixedFence {
+            folders: Some(FolderList {
+                private: vec![data.clone()],
+                read_only: vec![library.join("LaunchAgents")],
+                ..FolderList::default()
+            }),
+            ..FixedFence::new(FenceDecision::Plain)
+        }
+        .shared(),
+    );
+    let apply = |file: &str| {
+        let write = Some((0o100_644, b"planted".to_vec()));
+        let change = Change {
+            path: file.to_owned(),
+            expect: None,
+            write,
+        };
+        apply_changes(&tree, &mut [change], ObjectFormat::Sha1, true, false)
+    };
+    apply("LaunchAgents/a.plist").unwrap();
+    std::fs::rename(&tree, path.join("moved")).unwrap();
+    for closed in [&library, &path] {
+        std::os::unix::fs::symlink(closed, &tree).unwrap();
+        assert!(apply("LaunchAgents/x.plist").is_err());
+        assert!(apply(".goat2/settings.json").is_err());
+        std::fs::remove_file(&tree).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_dir(library.join("LaunchAgents"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0);
+}

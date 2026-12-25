@@ -24,6 +24,8 @@ pub struct FixedFence {
     pub held: Arc<()>,
     /// Where it makes private folders. None = it makes none, as on a machine that cannot fence.
     pub private: Option<PathBuf>,
+    /// None = one hidden folder that is not there.
+    pub folders: Option<FolderList>,
 }
 
 impl FixedFence {
@@ -37,6 +39,7 @@ impl FixedFence {
             is_busy: false,
             held: Arc::default(),
             private: None,
+            folders: None,
         }
     }
 
@@ -55,10 +58,10 @@ impl HostFence for FixedFence {
     }
 
     fn folders(&self) -> FolderList {
-        FolderList {
+        self.folders.clone().unwrap_or_else(|| FolderList {
             private: vec!["/home/me/.goat2".into()],
             ..FolderList::default()
-        }
+        })
     }
 
     fn denied_ports(&self) -> Vec<u16> {

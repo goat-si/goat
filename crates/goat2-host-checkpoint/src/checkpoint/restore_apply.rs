@@ -620,14 +620,14 @@ fn remove_path(root: &HeldFolder, path: &str) -> std::io::Result<()> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         removed => removed?,
     }
-    let _ = folder.sync();
+    let _ = folder.flush();
     for parent in parents.iter().rev() {
         chain.pop();
         let folder = chain.last().unwrap_or(root);
         if folder.remove_empty(parent).is_err() {
             break;
         }
-        let _ = folder.sync();
+        let _ = folder.flush();
     }
     Ok(())
 }

@@ -198,12 +198,13 @@ pub mod named_by_git {
         Ok(modified)
     }
 
-    /// Hold a folder that agents may write to, before GOAT writes or removes something in it. A hidden one is refused.
+    /// Hold a folder that agents may write to, before GOAT writes or removes something below it. Refused when that could reach
+    /// something hidden, or something that agents cannot change.
     #[cfg(unix)]
     pub fn hold(path: &Path) -> Result<Arc<HeldFolder>> {
         match files()? {
             None => HeldFolder::at(path).map(Arc::new),
-            Some(files) => (files.folder(path).map(|root| root.held())).map_err(error),
+            Some(files) => (files.tree(path).map(|root| root.held())).map_err(error),
         }
     }
 
@@ -245,6 +246,11 @@ impl FencedFiles {
     /// Hold the folder at an absolute path. Links are followed.
     pub fn folder(&self, path: &Path) -> Checked<CheckedRoot> {
         self.guard.check_root(&self.resolve(path)?)
+    }
+
+    /// [Self::folder] for [DataFolderGuard::check_tree].
+    pub fn tree(&self, path: &Path) -> Checked<CheckedRoot> {
+        self.guard.check_tree(&self.resolve(path)?)
     }
 
     /// [Self::folder] as a work folder, to open what is in it.

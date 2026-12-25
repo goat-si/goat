@@ -502,6 +502,12 @@ that agents may write to, and a path that was checked can lead elsewhere a momen
 - **P2, checkpoints (older code).** Restoring files checked the folders and then wrote by path.
 - **P2, decommission.** The file that lets the finalizer go lies in the data folder now. The log and the plan are made as new files.
 
+A third review, of d4375f80d4, found three P1. A constant was unused on Windows. The other two were gaps in the fix above: GOAT refused to hold a hidden folder, but not one
+with a hidden folder somewhere below it. With `.git/worktrees` as a link to the folder above the home folder, `worktree.restore` could have emptied the home folder, and a
+restored checkpoint could have been written into `~/Library/LaunchAgents`. `named_by_git::hold` now asks `DataFolderGuard::check_tree`, which refuses such a folder and
+everything that agents cannot change. With the fence on, files can therefore not be restored in a working tree that has the data folder or a protected start file in it. Without
+the rule, the two new tests fail.
+
 The list of helper folders belongs to the whole process, so tests that ran side by side saw each other's folders and failed now and then. The
 fence now asks for that list through `HostEnv`, and only tests about these folders set it. Without it `vault_fence_host_folders` fails.
 
