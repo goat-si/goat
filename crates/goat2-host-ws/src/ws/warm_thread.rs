@@ -30,14 +30,20 @@ const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(30);
 const SILENT_LIMIT: Duration = Duration::from_secs(75);
 /// How often an idle spare checks that its machine is still wanted.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
+/// A dial that is not ready this long after it began is not waited for (over the relay one takes about 1.1 s): it may
+/// run on a path that is gone, and the taker's own dial starts on the path of now.
+const POOL_DIAL_WAIT: Duration = Duration::from_secs(2);
 
 type Key = (usize, String);
 type Reply = oneshot::Sender<Option<CapableStream>>;
 
 enum Slot {
     Empty,
-    /// A dial is in flight; a taker waits for it rather than starting a second one.
-    Filling(Vec<Reply>),
+    /// A dial is in flight. It serves one taker, who waits for it; any other opens its own stream at once.
+    Filling {
+        waiter: Option<Reply>,
+        since: Instant,
+    },
     /// A ready spare, held by its keeper task until asked for.
     Ready(oneshot::Sender<Reply>),
 }
@@ -124,12 +130,14 @@ pub(super) fn release_conn(conn: u64) {
 }
 
 enum Pending {
-    Dial(oneshot::Receiver<Option<CapableStream>>),
+    /// The dial in flight, waited for until then.
+    Dial(oneshot::Receiver<Option<CapableStream>>, Instant),
     Spare(oneshot::Sender<Reply>),
 }
 
-/// Takes the machine's spare stream (waiting for a dial already in flight), keeps the machine warm for
-/// [KEEP_AFTER_USE] and starts the next spare. None: open a stream the usual way.
+/// Takes the machine's spare stream, keeps the machine warm for [KEEP_AFTER_USE] and starts the next spare. A dial
+/// already in flight is waited for until [POOL_DIAL_WAIT] after it began, unless another taker waits for it. None: open
+/// a stream the usual way.
 pub(super) async fn take(
     dialer: &Arc<dyn PeerDialer>,
     machine: &MachineRef,
@@ -142,11 +150,20 @@ pub(super) async fn take(
         e.used_until = Some(Instant::now() + KEEP_AFTER_USE);
         let pending = match std::mem::replace(&mut e.slot, Slot::Empty) {
             Slot::Empty => None,
-            Slot::Filling(mut waiters) => {
-                let (tx, rx) = oneshot::channel();
-                waiters.push(tx);
-                e.slot = Slot::Filling(waiters);
-                Some(Pending::Dial(rx))
+            Slot::Filling { waiter, since } => {
+                // A waiter whose open ended does not count.
+                let (waiter, pending) = match waiter.filter(|w| !w.is_closed()) {
+                    Some(waiter) => (waiter, None),
+                    None => {
+                        let (tx, rx) = oneshot::channel();
+                        (tx, Some(Pending::Dial(rx, since + POOL_DIAL_WAIT)))
+                    }
+                };
+                e.slot = Slot::Filling {
+                    waiter: Some(waiter),
+                    since,
+                };
+                pending
             }
             Slot::Ready(keeper) => {
                 e.generation += 1;
@@ -158,7 +175,12 @@ pub(super) async fn take(
         pending
     };
     let stream = match pending? {
-        Pending::Dial(rx) => rx.await.ok().flatten(),
+        // Given up, the dial goes on and its stream becomes the spare.
+        Pending::Dial(rx, until) => tokio::time::timeout_at(until, rx)
+            .await
+            .ok()?
+            .ok()
+            .flatten(),
         Pending::Spare(keeper) => {
             let (tx, rx) = oneshot::channel();
             keeper.send(tx).ok()?;
@@ -220,7 +242,10 @@ fn settle(map: &mut HashMap<Key, Entry>, key: &Key) {
         return;
     }
     e.generation += 1;
-    e.slot = Slot::Filling(Vec::new());
+    e.slot = Slot::Filling {
+        waiter: None,
+        since: now,
+    };
     tokio::spawn(fill(dialer, e.machine.clone(), key.clone(), e.generation));
 }
 
@@ -243,7 +268,7 @@ async fn fill(dialer: Arc<dyn PeerDialer>, machine: MachineRef, key: Key, genera
     if e.generation != generation {
         return;
     }
-    let Slot::Filling(waiters) = std::mem::replace(&mut e.slot, Slot::Empty) else {
+    let Slot::Filling { waiter, .. } = std::mem::replace(&mut e.slot, Slot::Empty) else {
         return;
     };
     e.retry_at = opened
@@ -252,21 +277,12 @@ async fn fill(dialer: Arc<dyn PeerDialer>, machine: MachineRef, key: Key, genera
     if opened.is_none() {
         settle_after(RETRY_AFTER_FAILURE);
     }
-    let mut stream = opened;
-    // The first taker still waiting gets the stream; any other opens its own.
-    for waiter in waiters {
-        match stream.take() {
-            Some(s) => {
-                if let Err(back) = waiter.send(Some(s)) {
-                    stream = back;
-                }
-            }
-            None => {
-                let _ = waiter.send(None);
-            }
-        }
-    }
-    if let Some(stream) = stream
+    // A taker still waiting gets the stream, or hears that there is none. Otherwise it becomes the spare.
+    let kept = match waiter {
+        Some(waiter) => waiter.send(opened).err().flatten(),
+        None => opened,
+    };
+    if let Some(stream) = kept
         && e.wanted(Instant::now())
     {
         let (tx, rx) = oneshot::channel();
@@ -296,7 +312,13 @@ async fn keep(
                     if value.get("type").and_then(|v| v.as_str()) != Some("ping") { break None; }
                     let at = value.get("at").and_then(|v| v.as_str()).unwrap_or("");
                     let pong = serde_json::json!({"type": "pong", "at": at}).to_string();
-                    let sent = tokio::time::timeout(Duration::from_secs(10), stream.socket.send(Message::Text(pong.into()))).await;
+                    // A taker does not wait for a spare that stopped taking bytes: it gets the stream as it is. The
+                    // rest of the pong stays queued on the socket and goes out ahead of what the taker sends.
+                    let sent = tokio::select! {
+                        biased;
+                        sent = tokio::time::timeout(Duration::from_secs(10), stream.socket.send(Message::Text(pong.into()))) => sent,
+                        reply = &mut asked => break reply.ok(),
+                    };
                     if !matches!(sent, Ok(Ok(()))) { break None; }
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => heard = Instant::now(),
@@ -328,3 +350,7 @@ async fn keep(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "warm_thread_tests.rs"]
+mod tests;
