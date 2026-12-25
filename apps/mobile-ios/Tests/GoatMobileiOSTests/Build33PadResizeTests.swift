@@ -184,6 +184,24 @@ final class Build33PadResizeTests: XCTestCase {
         expectBothColumns(navigator, probe, "wide at last")
     }
 
+    /// The same with next to no time in between. The list then appears because the columns changed, which is no jump back to it.
+    func testBackWhileTheWindowChangesTwiceAtOnceKeepsThePageBelow() async throws {
+        for pause in [10, 20, 30, 40] {
+            let (navigator, probe) = try await openShell()
+            await narrow(navigator)
+            try await openPages(2, navigator, probe, "\(pause) ms")
+            try openStack().popViewController(animated: true)
+            setWide()
+            // discipline-allow: test-fixed-sleep lands between the unfolding and the list on purpose
+            try? await Task.sleep(for: .milliseconds(pause))
+            setNarrow()
+            await settle()
+            await expectOnScreen("bot", probe, "\(pause) ms")
+            XCTAssertEqual(navigator.path.map(\.name), [.goatBot], "\(pause) ms")
+            window?.isHidden = true
+        }
+    }
+
     /// Back in the wide window while it narrows.
     func testBackWhileTheWindowNarrowsShowsThePageBelow() async throws {
         for start in [Start.back, .resize, .backThenWait] {

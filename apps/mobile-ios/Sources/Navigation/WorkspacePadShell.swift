@@ -166,6 +166,7 @@ struct WorkspacePadShell: View {
         guard collapsed != narrow else { return }
         collapsed = narrow
         lateAnswer = nil
+        listPresence.expectNothing()
         holdFilesColumn()
     }
 
@@ -428,13 +429,16 @@ struct WorkspacePadShell: View {
 }
 
 /// Whether the list column is on the screen, and whether it is about to be: holding Back jumps over the pages to the list, which
-/// appears just after SwiftUI answers. A plain object, so that it draws nothing again.
+/// appears just after SwiftUI answers. A list that appears because the columns fold or unfold is no such jump. A plain object, so
+/// that it draws nothing again.
 @MainActor
 private final class WorkspaceListPresence {
     var isOnScreen = false
     private var expectedUntil: ContinuousClock.Instant?
 
     func expect() { expectedUntil = .now + .milliseconds(500) }
+
+    func expectNothing() { expectedUntil = nil }
 
     /// True when the list was expected.
     func appear() -> Bool {
