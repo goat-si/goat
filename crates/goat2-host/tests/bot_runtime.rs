@@ -7123,9 +7123,10 @@ async fn a_result_before_the_read_report_neither_complains_nor_drops_the_final_a
         say(&t, &id, &format!("ur-{n}"), "start the long thing").await;
         eventually("running", || running(&t, &id)).await;
         let me = caller(&t, &id).await;
-        steer_in(&t, &id, &format!("us-{n}"), "also, what time is it?").await;
+        let steer = steer_in(&t, &id, &format!("us-{n}"), "also, what time is it?").await;
         let sent = send_to_user(&t, &me, NotifyKind::Result, "The long thing is done.").await;
         assert!(sent.is_ok(), "{sent:?}");
+        steers_read(&t, &id, &[steer]).await;
         t.fake.finish_turn(&id, last);
         settled(&t, &id).await;
         let mut lines = vec![session_line(NotifyKind::Result, "The long thing is done.")];
@@ -7266,10 +7267,11 @@ async fn a_burst_with_a_receipt_gets_no_second_one_when_work_is_handed_on() {
     say(&t, &id, "bw-1", "fix the tests in this repo").await;
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
-    steer_in(&t, &id, "bw-2", "and the lint").await;
+    let lint = steer_in(&t, &id, "bw-2", "and the lint").await;
     let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
     eventually("worker running", || running(&t, &worker)).await;
     eventually("the host's receipt", || !notified(&t, &id).is_empty()).await;
+    steers_read(&t, &id, &[lint]).await;
     t.fake.finish_turn(&id, "NO_REPLY");
     settled(&t, &id).await;
     // discipline-allow: test-fixed-sleep the assertion is that no second line follows in this window; no fake child, nothing it writes is read back
