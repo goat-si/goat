@@ -4,6 +4,7 @@ import { HostErrorText } from "../../i18n/HostErrorText";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useWebT, type WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
+import { keptPlace, useKeptForm, useKeptText } from "../../ui-state/keptText.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import {
   CARD_STYLE,
@@ -377,19 +378,32 @@ interface TeamRoutineBuilderProps {
   readonly onClose: () => void;
 }
 
+interface TeamRoutineForm {
+  readonly name: string;
+  readonly scheduleType: "interval" | "fixed_time";
+  readonly intervalMinutes: string;
+  readonly timeOfDay: string;
+  readonly maxParallelSteps: string;
+  readonly steps: readonly BuilderStep[];
+}
+const TEAM_ROUTINE_PLACE = keptPlace("new-team-routine");
+const NEW_TEAM_ROUTINE: TeamRoutineForm = {
+  name: "", scheduleType: "interval", intervalMinutes: "60", timeOfDay: "09:00", maxParallelSteps: "2",
+  steps: [{ key: 1, id: "step-1", botId: "", prompt: "", dependsOn: [], onFailure: "abort" }],
+};
+
 function TeamRoutineBuilder({ bots, existingIds, onCreateScheduledRoutine, onClose }: TeamRoutineBuilderProps) {
   const t = useWebT();
   const imeForm = useImeSafeFormProps();
   const idPrefix = useId();
-  const nextStepKey = useRef(2);
-  const [name, setName] = useState("");
-  const [scheduleType, setScheduleType] = useState<"interval" | "fixed_time">("interval");
-  const [intervalMinutes, setIntervalMinutes] = useState("60");
-  const [timeOfDay, setTimeOfDay] = useState("09:00");
-  const [maxParallelSteps, setMaxParallelSteps] = useState("2");
-  const [steps, setSteps] = useState<readonly BuilderStep[]>([
-    { key: 1, id: "step-1", botId: "", prompt: "", dependsOn: [], onFailure: "abort" },
-  ]);
+  const form = useKeptForm<TeamRoutineForm>(TEAM_ROUTINE_PLACE, NEW_TEAM_ROUTINE);
+  const { name, scheduleType, intervalMinutes, timeOfDay, maxParallelSteps, steps } = form.values;
+  const setName = form.set("name");
+  const setScheduleType = form.set("scheduleType");
+  const setIntervalMinutes = form.set("intervalMinutes");
+  const setTimeOfDay = form.set("timeOfDay");
+  const setMaxParallelSteps = form.set("maxParallelSteps");
+  const setSteps = form.set("steps");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const savingRef = useRef(false);
@@ -399,7 +413,7 @@ function TeamRoutineBuilder({ bots, existingIds, onCreateScheduledRoutine, onClo
       let number = current.length + 1;
       while (current.some((step) => step.id === `step-${number}`)) number += 1;
       const step: BuilderStep = {
-        key: nextStepKey.current++,
+        key: Math.max(0, ...current.map((item) => item.key)) + 1,
         id: `step-${number}`,
         botId: "",
         prompt: "",
@@ -525,6 +539,7 @@ function TeamRoutineBuilder({ bots, existingIds, onCreateScheduledRoutine, onClo
           setError(result.message || t("settings.routines.team.actionFailed"));
           return;
         }
+        form.clear();
         onClose();
       } catch {
         setError(t("settings.routines.team.actionFailed"));
@@ -711,8 +726,8 @@ function TeamRoutineBuilder({ bots, existingIds, onCreateScheduledRoutine, onClo
           <button type="submit" disabled={saving} style={{ ...PRIMARY_BUTTON, ...disabledStyle(saving) }}>
             {saving ? t("settings.routines.team.builderSavingButton") : t("settings.routines.team.builderSaveButton")}
           </button>
-          <button type="button" disabled={saving} onClick={onClose} style={{ ...SECONDARY_BUTTON, ...disabledStyle(saving) }}>
-            {t("settings.routines.team.closeBuilderButton")}
+          <button type="button" disabled={saving} onClick={() => { form.clear(); onClose(); }} style={{ ...SECONDARY_BUTTON, ...disabledStyle(saving) }}>
+            {t("settings.routines.cancelButton")}
           </button>
         </div>
       </form>
@@ -760,7 +775,9 @@ export function TeamRoutinesPanel({
     });
   }
   const catalogState = useSyncExternalStore(bound.resource.subscribe, bound.resource.getSnapshot);
-  const [builderOpen, setBuilderOpen] = useState(false);
+  // A half-written team routine opens the builder on it again.
+  const [keptBuilder] = useKeptText<TeamRoutineForm>(TEAM_ROUTINE_PLACE);
+  const [builderOpen, setBuilderOpen] = useState(keptBuilder !== undefined);
 
   const displays: readonly TeamRoutineDisplay[] = (() => {
     const referencedByFileId = new Map<string, RoutineEntry[]>();

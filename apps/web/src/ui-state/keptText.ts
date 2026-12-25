@@ -2,7 +2,7 @@
 // losing the connection unmounts a form; its text waits here under its place (keptPlace: which form, which thing, which
 // machine) and is there again when the form comes back.
 //
-// - One store per account and host (hostUiScopes), so another account never reads it. A session with no verified owner
+// - One store per account and host (keptOwner), so another account never reads it. A session with no verified owner
 //   keeps its own, for as long as its client lives.
 // - Memory only: nothing here is written to disk.
 // - Never put the value of a secret in here. Secret values live in their open form alone.
@@ -44,10 +44,19 @@ const sessionStores = new WeakMap<HostClient, KeptStore<unknown>>();
 /** The verified owner's store. It outlives the client, which a host restart replaces, and ends with the next owner. */
 let ownerStore: { readonly scope: string; readonly store: KeptStore<unknown> } | null = null;
 
+/**
+ * Whose text this is: the verified account on its host, or null while nobody is confirmed. The only place that decides
+ * it. Text goes on to the next client (a restarted host, a new credential) only under the same owner; without one it
+ * ends with its client.
+ */
+export function keptOwner(client: HostClient): string | null {
+  return hostUiScopes.get(baseClient(client)) ?? null;
+}
+
 export function keptStoreOf(client: HostClient): KeptStore<unknown> {
   const base = baseClient(client);
-  const scope = hostUiScopes.get(base);
-  if (scope !== undefined) {
+  const scope = keptOwner(client);
+  if (scope !== null) {
     if (ownerStore?.scope !== scope) ownerStore = { scope, store: createKeptStore() };
     return ownerStore.store;
   }
@@ -83,4 +92,28 @@ export function useKeptText<T>(place: string): readonly [T | undefined, KeepText
 /** For the end of a save or send: forgets the text only while it is still what was sent. */
 export function unlessChanged<T>(sent: T | undefined): (current: T | undefined) => T | undefined {
   return (current) => (current === sent ? undefined : current);
+}
+
+export interface KeptForm<T> {
+  readonly values: T;
+  /** Whether anything was written into the form since it was last cleared. */
+  readonly begun: boolean;
+  /** The setter of one field, used like the one of useState. */
+  readonly set: <K extends keyof T>(field: K) => (next: T[K] | ((current: T[K]) => T[K])) => void;
+  readonly clear: () => void;
+}
+
+/** A form of several fields kept together. It starts from `start`, and clear() goes back there. */
+export function useKeptForm<T extends object>(place: string, start: T): KeptForm<T> {
+  const [kept, keep] = useKeptText<T>(place);
+  return {
+    values: kept ?? start,
+    begun: kept !== undefined,
+    set: (field) => (next) => keep((current) => {
+      const values = current ?? start;
+      const value = typeof next === "function" ? (next as (current: T[typeof field]) => T[typeof field])(values[field]) : next;
+      return { ...values, [field]: value };
+    }),
+    clear: () => keep(undefined),
+  };
 }

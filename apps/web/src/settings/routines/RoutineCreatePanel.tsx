@@ -1,5 +1,5 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
-import { useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import type { AppEventCatalogItem } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
@@ -51,6 +51,8 @@ import {
   type RoutinesMutationResult,
 } from "./types.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { useKeptForm } from "../../ui-state/keptText.ts";
+import { routineFormPlace } from "./routineFormPlace.ts";
 
 const FIELD_STYLE: CSSProperties = {
   display: "flex",
@@ -90,6 +92,26 @@ export interface RoutineCreatePanelProps {
   readonly onCancel: () => void;
 }
 
+/** Everything typed or chosen in the form except the signing secret. */
+interface RoutineForm {
+  readonly botThreadId: string | null;
+  readonly title: string;
+  readonly prompt: string;
+  readonly scheduleType: RoutineScheduleType;
+  readonly intervalMinutes: string;
+  readonly timeOfDay: string;
+  readonly weekdays: readonly number[];
+  readonly webhookPreset: WebhookPresetId;
+  readonly webhookHeader: string;
+  readonly webhookPrefix: string;
+  readonly webhookEncoding: WebhookSignatureEncoding;
+  readonly webhookFilters: readonly WebhookFilterDraft[];
+  readonly appEventValue: AppEventTriggerValue;
+  readonly gateScript: string;
+  readonly gateTimeoutSeconds: string;
+  readonly notificationPolicy: RoutineNotificationPolicy;
+}
+
 export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId = null, initialTemplate = null, hostClient: hostClientProp, onSubmit, onCancel }: RoutineCreatePanelProps) {
   const contextHostClient = useOptionalHostClient();
   const hostClient = hostClientProp === undefined ? contextHostClient : hostClientProp;
@@ -103,39 +125,53 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
   const botId = `${idPrefix}-bot`;
 
   const [initialDefaults] = useState(() => loadRoutinesGlobalSettings());
-  const [botThreadId, setBotThreadId] = useState<string | null>(initialBotThreadId);
-  const [title, setTitle] = useState(initialTemplate?.title ?? "");
-  const [prompt, setPrompt] = useState(initialTemplate?.prompt ?? "");
-  const [scheduleType, setScheduleType] = useState<RoutineScheduleType>(
-    initialTemplate?.scheduleType ?? initialDefaults.defaultScheduleType,
-  );
-  const [intervalMinutes, setIntervalMinutes] = useState(
-    String(initialDefaults.defaultIntervalMinutes),
-  );
-  const [timeOfDay, setTimeOfDay] = useState(
-    initialTemplate?.timeOfDay ?? initialDefaults.defaultTimeOfDay,
-  );
-  const [weekdays, setWeekdays] = useState<readonly number[]>(
-    () => (initialTemplate ? [...initialTemplate.weekdays] : []),
-  );
-  const [webhookPreset, setWebhookPreset] = useState<WebhookPresetId>("simple_url");
-  const [webhookHeader, setWebhookHeader] = useState("X-Signature-256");
-  const [webhookPrefix, setWebhookPrefix] = useState("sha256=");
-  const [webhookEncoding, setWebhookEncoding] = useState<WebhookSignatureEncoding>("hex");
+  const [start] = useState<RoutineForm>(() => ({
+    botThreadId: initialBotThreadId,
+    title: initialTemplate?.title ?? "",
+    prompt: initialTemplate?.prompt ?? "",
+    scheduleType: initialTemplate?.scheduleType ?? initialDefaults.defaultScheduleType,
+    intervalMinutes: String(initialDefaults.defaultIntervalMinutes),
+    timeOfDay: initialTemplate?.timeOfDay ?? initialDefaults.defaultTimeOfDay,
+    weekdays: initialTemplate ? [...initialTemplate.weekdays] : [],
+    webhookPreset: "simple_url",
+    webhookHeader: "X-Signature-256",
+    webhookPrefix: "sha256=",
+    webhookEncoding: "hex",
+    webhookFilters: [],
+    appEventValue: emptyAppEventTriggerValue(),
+    gateScript: "",
+    gateTimeoutSeconds: "15",
+    notificationPolicy: policyFor(initialTemplate?.notificationPolicy ?? initialDefaults.defaultNotificationPolicy, initialBotThreadId),
+  }));
+  const form = useKeptForm<RoutineForm>(routineFormPlace(initialBotThreadId, initialTemplate?.id ?? null), start);
+  const {
+    botThreadId, title, prompt, scheduleType, intervalMinutes, timeOfDay, weekdays, webhookPreset, webhookHeader,
+    webhookPrefix, webhookEncoding, webhookFilters, appEventValue, gateScript, gateTimeoutSeconds, notificationPolicy,
+  } = form.values;
+  const setBotThreadId = form.set("botThreadId");
+  const setTitle = form.set("title");
+  const setPrompt = form.set("prompt");
+  const setScheduleType = form.set("scheduleType");
+  const setIntervalMinutes = form.set("intervalMinutes");
+  const setTimeOfDay = form.set("timeOfDay");
+  const setWeekdays = form.set("weekdays");
+  const setWebhookPreset = form.set("webhookPreset");
+  const setWebhookHeader = form.set("webhookHeader");
+  const setWebhookPrefix = form.set("webhookPrefix");
+  const setWebhookEncoding = form.set("webhookEncoding");
+  const setWebhookFilters = form.set("webhookFilters");
+  const setAppEventValue = form.set("appEventValue");
+  const setGateScript = form.set("gateScript");
+  const setGateTimeoutSeconds = form.set("gateTimeoutSeconds");
+  const setNotificationPolicy = form.set("notificationPolicy");
+  // The signing secret stays in this open form alone (never in the kept fields above).
   const [webhookSecret, setWebhookSecret] = useState("");
   const [webhookSecretError, setWebhookSecretError] = useState<string | null>(null);
-  const [webhookFilters, setWebhookFilters] = useState<readonly WebhookFilterDraft[]>([]);
   const [webhookFilterError, setWebhookFilterError] = useState<string | null>(null);
-  const [appEventValue, setAppEventValue] = useState<AppEventTriggerValue>(emptyAppEventTriggerValue);
   const [appEventCatalog, setAppEventCatalog] = useState<readonly AppEventCatalogItem[]>([]);
   const [catalogState, setCatalogState] = useState<"loading" | "ready" | "disconnected" | "unavailable" | "error">("loading");
   const catalogRequestRef = useRef(0);
-  const [gateScript, setGateScript] = useState("");
-  const [gateTimeoutSeconds, setGateTimeoutSeconds] = useState("15");
   const [gateError, setGateError] = useState<string | null>(null);
-  const [notificationPolicy, setNotificationPolicy] = useState<RoutineNotificationPolicy>(
-    () => policyFor(initialTemplate?.notificationPolicy ?? initialDefaults.defaultNotificationPolicy, initialBotThreadId),
-  );
   const botChoices = routineBotChoices(bots, botThreadId, { none: copy.botNone, otherThread: copy.botOtherThread });
   const chooseBot = (value: string) => {
     const next = value.length > 0 ? value : null;
@@ -164,6 +200,11 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
       setCatalogState(result.kind);
     }
   };
+
+  // oxlint-disable-next-line goat/react-effect-budget -- a kept form that waits on an app event needs its catalog again when it opens
+  useEffect(() => {
+    if (scheduleType === "app_event") void loadAppEventCatalog();
+  }, []);
 
   const chooseScheduleType = (next: RoutineScheduleType) => {
     setScheduleType(next);
@@ -327,25 +368,10 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
           ...(trimmedGateScript.length > 0 && gateTimeoutMs !== null ? { gateTimeoutMs } : {}),
         });
         if (result.ok) {
-          const nextDefaults = loadRoutinesGlobalSettings();
-          setTitle("");
-          setPrompt("");
-          setScheduleType(nextDefaults.defaultScheduleType);
-          setIntervalMinutes(String(nextDefaults.defaultIntervalMinutes));
-          setTimeOfDay(nextDefaults.defaultTimeOfDay);
-          setNotificationPolicy(policyFor(nextDefaults.defaultNotificationPolicy, botThreadId));
-          setWeekdays([]);
-          setWebhookPreset("simple_url");
-          setWebhookHeader("X-Signature-256");
-          setWebhookPrefix("sha256=");
-          setWebhookEncoding("hex");
+          form.clear();
           setWebhookSecret("");
           setWebhookSecretError(null);
-          setWebhookFilters([]);
           setWebhookFilterError(null);
-          setAppEventValue(emptyAppEventTriggerValue());
-          setGateScript("");
-          setGateTimeoutSeconds("15");
           setGateError(null);
           setFormError(null);
         } else {
@@ -729,7 +755,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
             type="button"
             data-routine-btn="secondary"
             disabled={submitting}
-            onClick={onCancel}
+            onClick={() => { form.clear(); onCancel(); }}
             style={{ ...SECONDARY_BUTTON, ...disabledStyle(submitting) }}
           >
             {copy.cancelButton}

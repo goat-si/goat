@@ -36,7 +36,7 @@ const permissions = { capabilities: { diff: false, comment: false, actions: [], 
 it("keeps a description over Escape and another pull request, and never replaces a newer one silently", async () => {
   await page.viewport(1440, 900);
   let body = "First version.";
-  const updatePr = vi.fn(async () => ({}));
+  const updatePr = vi.fn(async () => {});
   installForgePort({
     ...createTestForgePort({ enabled: true }),
     listPullRequests: async () => ({ scopeId: "s", host: "github.com", repository: "goat-si/goat", items: [PR_OPEN, OTHER], truncated: false, continues: false }),

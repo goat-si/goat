@@ -25,6 +25,8 @@ import {
   type WebhookSecretRotateResult,
   type WebhookTestEventResult,
 } from "./webhookPresets.ts";
+import { keptPlace, useKeptText } from "../../ui-state/keptText.ts";
+import { routineFormPlace } from "./routineFormPlace.ts";
 import { createWebhookControllerActions } from "./webhookControllerActions.ts";
 import {
   fetchLatestCapturedSampleForTask,
@@ -126,8 +128,12 @@ export function useRoutinesController({
   const [statusFilter, setStatusFilterState] = useState<RoutineStatusFilter>("active");
   const [searchQuery, setSearchQueryState] = useState("");
   const [selectedRoutineId, setSelectedRoutineId] = useState<string | null>(null);
-  const [createOpen, setCreateOpen] = useState(draftBotThreadId !== null);
-  const [selectedTemplate, setSelectedTemplate] = useState<RoutineStarterTemplate | null>(null);
+  // The form that was open when the page was left: with something in it, it is open again on return.
+  const [leftForm, setLeftForm] = useKeptText<{ readonly template: RoutineStarterTemplate | null }>(keptPlace("open-routine-form"));
+  const [leftDraft] = useKeptText<object>(routineFormPlace(null, leftForm?.template?.id ?? null));
+  const reopen = draftBotThreadId === null && leftForm !== undefined && leftDraft !== undefined;
+  const [createOpen, setCreateOpen] = useState(draftBotThreadId !== null || reopen);
+  const [selectedTemplate, setSelectedTemplate] = useState<RoutineStarterTemplate | null>(reopen ? leftForm.template : null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   // The draft's bot can resolve after mount (reload restores Routines before bots load): open the form bound to it.
@@ -143,6 +149,7 @@ export function useRoutinesController({
   const closeCreate = () => {
     setCreateOpen(false);
     setSelectedTemplate(null);
+    setLeftForm(undefined);
     if (draftBotThreadId !== null) onDraftDone?.();
   };
 
@@ -150,12 +157,14 @@ export function useRoutinesController({
     setStatusNotice(null);
     setSelectedTemplate(null);
     setCreateOpen(true);
+    setLeftForm({ template: null });
   };
 
   const openCreateWithTemplate = (template: RoutineStarterTemplate) => {
     setStatusNotice(null);
     setSelectedTemplate(template);
     setCreateOpen(true);
+    setLeftForm({ template });
   };
 
   const toggleCreate = () => {

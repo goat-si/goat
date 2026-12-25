@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MEMORY_SHRINK_GATE_MIN_BYTES } from "../../host/memory.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import { SETTINGS_MEMORY_PATH, SETTINGS_MEMORY_STORAGE_PATH } from "../SettingsMode.tsx";
+import { HostProvider } from "../../host/HostProvider.tsx";
+import { MemorySettingsMain } from "../MemorySettingsPage.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "../SettingsNav.tsx";
 import { containsForbiddenJargon } from "./memoryViewModel.ts";
 import {
@@ -867,7 +869,7 @@ describe("Settings > Memory UI (Memory v2 + backward compatibility)", () => {
     });
   });
 
-  it("guards unsaved drafts when switching files and blocks auto-loading remote markdown images", async () => {
+  it("keeps an unsaved edit with its file when switching files and blocks auto-loading remote markdown images", async () => {
     const { container, memory } = await renderMemoryPage("memory");
     memory?.simulateRemoteEdit(
       "USER.md",
@@ -898,16 +900,51 @@ describe("Settings > Memory UI (Memory v2 + backward compatibility)", () => {
     await act(async () => {
       findButtonContaining(container, "MEMORY.md")?.click();
     });
-    expect(container.querySelector("[data-memory-discard-confirm]")).not.toBeNull();
-    expect(container.querySelector("[data-memory-editor]")).not.toBeNull();
-
-    await act(async () => {
-      findButton(container, "Discard changes")?.click();
-    });
     await waitForCondition(() => {
       expect(container.querySelector("[data-memory-editor]")).toBeNull();
       expect(container.textContent).toContain("Core Memory");
     });
+    // The edit waits with its file, so nothing had to be asked.
+    await act(async () => {
+      findButtonContaining(container, "USER.md")?.click();
+    });
+    await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Unsaved draft line."));
+    await act(async () => {
+      findButton(container, "Cancel")?.click();
+    });
+    await waitForCondition(() => expect(container.querySelector("[data-memory-editor]")).toBeNull());
+    expect(container.textContent).not.toContain("Unsaved draft line.");
+  });
+
+  it("keeps an unsaved edit over another view and another page, and saves it against the revision it began with", async () => {
+    const { container, root, fake, client, memory } = await renderMemoryPage("memory");
+    await act(async () => { findButtonContaining(container, "USER.md")?.click(); });
+    await waitForCondition(() => expect(findButton(container, "Edit")).toBeTruthy());
+    await openEditor(container);
+    await act(async () => { setEditorMarkdown(container, getEditorMarkdown(container) + "\n- Half a line\n"); });
+    await switchTab(container, "configure");
+    await switchTab(container, "overview");
+    await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Half a line"));
+
+    const page = (node: ReactNode) => act(async () => {
+      root.render(createElement(HostProvider, { value: { client, rawTransport: fake, now: () => new Date(), desktop: false, build: null }, children: node }));
+    });
+    await page(createElement("p", null, "Usage"));
+    expect(container.textContent).toBe("Usage");
+    memory?.simulateRemoteEdit("USER.md", "# User Preferences\n\n- From another device\n", "ui");
+    await page(createElement(MemorySettingsMain));
+    await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Half a line"));
+    await act(async () => { findButton(container, "Done")?.click(); });
+    await waitForCondition(() => expect(container.querySelector("[data-memory-conflict-banner]")).not.toBeNull());
+    await act(async () => { findButton(container, "Keep mine")?.click(); });
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-editor]")).toBeNull();
+      expect(container.textContent).toContain("Half a line");
+    });
+    await page(createElement("p", null, "Usage"));
+    await page(createElement(MemorySettingsMain));
+    await waitForCondition(() => expect(findButton(container, "Edit")).toBeTruthy());
+    expect(container.querySelector("[data-memory-editor]")).toBeNull();
   });
 
   it("renders Korean locale cleanly across the page and its views with zero forbidden jargon or em-dashes", async () => {

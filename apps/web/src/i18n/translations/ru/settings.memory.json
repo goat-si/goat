@@ -124,8 +124,6 @@
   "settings.memory.editor.conflictChangedTitle": "Изменено на другом устройстве во время вашего редактирования",
   "settings.memory.editor.conflictDeletedBody": "Эта страница была удалена, пока вы её редактировали. Оставьте свои правки, чтобы создать её заново, или отмените.",
   "settings.memory.editor.conflictDeletedTitle": "Удалено на другом устройстве во время вашего редактирования",
-  "settings.memory.editor.discardChanges": "Отменить изменения",
-  "settings.memory.editor.discardPrompt": "Есть несохранённые изменения. Отменить правки и открыть {path}?",
   "settings.memory.editor.done": "Готово",
   "settings.memory.editor.editing": "Редактирование {path}",
   "settings.memory.editor.keepEditing": "Продолжить редактирование",

@@ -3,7 +3,10 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandResult } from "../../host/wire.ts";
-import type { HostClient } from "../../host/client.ts";
+import { HostClient } from "../../host/client.ts";
+import { HostProvider } from "../../host/HostProvider.tsx";
+import { memoryStorage } from "../../host/outbox.ts";
+import { OfflineTransport } from "../../host/transport.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import { TeamRoutinesPanel, type TeamRoutinesPanelProps } from "./TeamRoutinesPanel.tsx";
 import {
@@ -379,6 +382,31 @@ describe("TeamRoutinesPanel", () => {
       ],
     });
     expect(container.querySelector("[data-team-routine-builder]")).toBeNull();
+  });
+
+  it("opens a half-written team routine again after the page was left, until it is canceled", async () => {
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const show = async (open: boolean) => {
+      act(() => root?.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{open
+        ? <TeamRoutinesPanel catalog={catalogWith()} routines={[]} bots={[]} locale="en" onCreateScheduledRoutine={async () => ({ ok: true })} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} />
+        : null}</HostProvider>));
+      await settle();
+    };
+    root = createRoot(container);
+    await show(true);
+    await click(button("New team routine"));
+    change(field("Routine name"), "Release Review");
+    await click(button("Add step"));
+    change(field<HTMLTextAreaElement>("Step instructions", container.querySelectorAll("[data-team-builder-step]")[1]!), "Review the release");
+    await show(false);
+    await show(true);
+    expect(field("Routine name").value).toBe("Release Review");
+    expect(field<HTMLTextAreaElement>("Step instructions", container.querySelectorAll("[data-team-builder-step]")[1]!).value).toBe("Review the release");
+    await click(button("Cancel"));
+    await show(false);
+    await show(true);
+    expect(container.querySelector("[data-team-routine-builder]")).toBeNull();
+    client.close();
   });
 
   it("rejects a missing name, invalid step data, and duplicate step ids", async () => {
