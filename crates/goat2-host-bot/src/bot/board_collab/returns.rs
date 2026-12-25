@@ -12,6 +12,7 @@ use goat2_contracts::{
     TurnItemBody,
 };
 use goat2_host_core::bot::runtime::EXCHANGE_RETURN_KEY;
+use goat2_host_kit::process_bg::{BgProcessStatus, ProcessMode};
 use serde_json::{Value, json};
 
 use super::{Flow, Hop, Return, with_flows};
@@ -72,23 +73,46 @@ fn settled(host: &Host, delivery: &str) -> Option<Settled> {
             request,
         });
     }
-    // The request itself, and each report or result that brought its work back to the same thread.
-    let parts: Vec<&Hop> = (flow.hops.iter())
+    // The request itself, and each report, result or wake that brought its work back to the same thread.
+    let mut parts: Vec<(InputId, Option<RunId>)> = (flow.hops.iter())
         .filter(|h| h.delivery == delivery || (h.carried && h.parent.as_deref() == Some(delivery)))
-        .collect();
-    let mut runs: Vec<&RunId> = Vec::new();
+        .map(|h| Some((h.input.clone()?, h.taken_by.clone())))
+        .collect::<Option<_>>()?;
+    let (follow_ups, work) = with_flows(host, |f| {
+        let ups = (f.ledger).follow_ups(&flow.id, delivery, &request.to_thread);
+        (false, (ups, f.ledger.work_for(&flow.id, delivery)))
+    })
+    .0;
+    for up in follow_ups {
+        if !parts.iter().any(|(input, _)| *input == up.0) {
+            parts.push(up);
+        }
+    }
+    let waits = |input: &InputId| fold.queued_inputs.iter().any(|q| &q.input_id == input);
+    let mut runs: Vec<RunId> = Vec::new();
     let mut inputs = Vec::new();
-    for part in &parts {
-        // On its way, queued, or in a run that is still at work.
-        let (input, run) = (part.input.as_ref()?, part.taken_by.as_ref()?);
-        if fold.active_run_id.as_ref() == Some(run) {
+    for (input, run) in in_log_order(host, &request.to_thread, parts) {
+        let Some(run) = run else {
+            // Queued. What was taken back from the queue holds nothing.
+            match waits(&input) || Some(&input) == request.input.as_ref() {
+                true => return None,
+                false => continue,
+            }
+        };
+        if fold.active_run_id.as_ref() == Some(&run) {
             return None;
         }
         runs.push(run);
-        inputs.insert(0, input.clone());
+        inputs.insert(0, input);
+    }
+    if work
+        .iter()
+        .any(|(work, thread)| will_wake(host, work, thread))
+    {
+        return None;
     }
     let asks = (fold.open_requests.iter())
-        .any(|r| r.run_id.as_ref().is_some_and(|run| runs.contains(&run)));
+        .any(|r| r.run_id.as_ref().is_some_and(|run| runs.contains(run)));
     let works = with_flows(host, |f| {
         let of_request = f.ledger.workers.iter().any(|w| {
             w.flow.as_ref() == Some(&flow.id)
@@ -123,6 +147,48 @@ fn settled(host: &Host, delivery: &str) -> Option<Settled> {
         sent_back,
         request,
     })
+}
+
+/// `parts` in the order their inputs came to `thread`.
+fn in_log_order(
+    host: &Host,
+    thread: &ThreadId,
+    parts: Vec<(InputId, Option<RunId>)>,
+) -> Vec<(InputId, Option<RunId>)> {
+    if parts.len() < 2 {
+        return parts;
+    }
+    let lines = host.store().read_after(thread, 0).unwrap_or_default();
+    let mut parts = parts;
+    parts.sort_by_key(|(input, _)| {
+        (lines.iter())
+            .position(|l| matches!(&l.event, LogEvent::InputAccepted(i) if &i.input_id == input))
+    });
+    parts
+}
+
+/// How long a command that has ended may still take to wake its thread.
+const WAKE_ON_ITS_WAY: chrono::Duration = chrono::Duration::seconds(60);
+
+/// Whether `work` will still wake `thread` and so go on with the request it was set up for. A command in monitor mode and
+/// a pull request watch can run long after the answer, so they hold nothing back.
+fn will_wake(host: &Host, work: &str, thread: &ThreadId) -> bool {
+    if work.starts_with("wait_") || work.starts_with("bwt_") {
+        return true;
+    }
+    if !work.starts_with("proc_") {
+        return false;
+    }
+    // One that is gone did not survive a restart.
+    let Ok(process) = host.bg_processes().read(thread, work, None) else {
+        return false;
+    };
+    let on_its_way = (process.ended_at.as_deref())
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .is_none_or(|at| chrono::Utc::now().signed_duration_since(at) < WAKE_ON_ITS_WAY);
+    process.mode == ProcessMode::Completion
+        && process.status != BgProcessStatus::Stopped
+        && on_its_way
 }
 
 /// Whether the input of `request` was cancelled in the queue.
@@ -168,6 +234,20 @@ fn ended_with(host: &Host, thread: &ThreadId, run: &RunId, sent_ms: i64) -> bool
 pub(crate) fn recheck(host: &Host, thread: &ThreadId) {
     let open = with_flows(host, |f| (false, f.ledger.unreturned(Some(thread)))).0;
     spawn(host, open);
+}
+
+/// The message `inputs` brought may be the result of a request, said to be so by the bot that sent it.
+pub(super) fn said(host: &Host, thread: &ThreadId, inputs: &[&InputId]) {
+    let answered = with_flows(host, |f| {
+        let requests = (f.ledger.flows.iter().flat_map(|f| &f.hops))
+            .filter(|h| h.answers && &h.to_thread == thread)
+            .filter(|h| h.about.purpose == Some(BotMessagePurposeKnown::Answer))
+            .filter(|h| h.input.as_ref().is_some_and(|i| inputs.contains(&i)))
+            .filter_map(|h| h.parent.clone());
+        (false, requests.collect())
+    })
+    .0;
+    spawn(host, answered);
 }
 
 fn spawn(host: &Host, open: Vec<String>) {

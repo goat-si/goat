@@ -697,6 +697,7 @@ pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
             (changed, ())
         });
     }
+    returns::said(host, thread, &all);
     // It was on its way when the person stopped the exchange.
     let late = |f: &Flows| all.iter().any(|input| f.ledger.withdrawn(input));
     if !all.is_empty() && with_flows(host, |f| (false, late(f))).0 {

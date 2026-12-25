@@ -149,7 +149,13 @@ pub(super) async fn handle_process_run(host: &Host, caller: &Caller, args: Value
         caller: caller.clone(),
     });
     match host.bg_processes().start(sink, params).await {
-        Ok(snapshot) => SurfaceResult::ok(json!({ "process": snapshot })),
+        Ok(snapshot) => {
+            // It ended while the call waited, so no wake follows.
+            if snapshot.ended_at.is_some() {
+                goat2_host_bot::bot::board_collab::work_ended(host, &snapshot.process_id);
+            }
+            SurfaceResult::ok(json!({ "process": snapshot }))
+        }
         Err(err) => map_bg_error(err),
     }
 }
@@ -197,7 +203,10 @@ pub(super) async fn handle_process_stop(
         .stop(&sink, &caller.thread_id, &decoded.process_id)
         .await
     {
-        Ok(snapshot) => SurfaceResult::ok(json!({ "process": snapshot })),
+        Ok(snapshot) => {
+            goat2_host_bot::bot::board_collab::work_ended(host, &snapshot.process_id);
+            SurfaceResult::ok(json!({ "process": snapshot }))
+        }
         Err(err) => map_bg_error(err),
     }
 }

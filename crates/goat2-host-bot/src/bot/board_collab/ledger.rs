@@ -226,9 +226,12 @@ pub struct Placed<Id> {
     /// Its thread belongs to no bot, so nothing the thread writes is hidden.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ordinary: bool,
-    /// For work that wakes a thread later: that thread.
+    /// The thread an input went to, or that work wakes later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ThreadId>,
+    /// For an input: the run that took it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_by: Option<RunId>,
     /// The person's own work the same run carried. It stays theirs when the exchange is stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<Cursor>,
@@ -308,6 +311,11 @@ impl Cursor {
             hop: 0,
             parent: None,
         }
+    }
+
+    /// Whether this is work for the request `delivery` of `flow`.
+    pub fn serves(&self, flow: &str, delivery: &str) -> bool {
+        self.flow == flow && self.parent.as_deref() == Some(delivery)
     }
 
     /// The person's message an exchange with the id `flow` started from.
@@ -703,7 +711,13 @@ impl Ledger {
     }
 
     /// `input` stands at `at`. The first place it got stays.
-    pub fn place(&mut self, input: &InputId, at: Cursor, ordinary: bool, now_ms: i64) -> bool {
+    pub fn place(
+        &mut self,
+        input: &InputId,
+        at: Cursor,
+        (thread, ordinary): (&ThreadId, bool),
+        now_ms: i64,
+    ) -> bool {
         if self.inputs.iter().any(|p| &p.id == input) {
             return false;
         }
@@ -712,7 +726,8 @@ impl Ledger {
             at,
             at_ms: now_ms,
             ordinary,
-            thread: None,
+            thread: Some(thread.clone()),
+            taken_by: None,
             person: None,
         });
         if self.inputs.len() > PLACES_MAX {
@@ -722,14 +737,20 @@ impl Ledger {
     }
 
     /// A further wake was joined to the queued `input`: the higher hop of the two holds.
-    pub fn join(&mut self, input: &InputId, at: Cursor, ordinary: bool, now_ms: i64) -> bool {
+    pub fn join(
+        &mut self,
+        input: &InputId,
+        at: Cursor,
+        to: (&ThreadId, bool),
+        now_ms: i64,
+    ) -> bool {
         match self.inputs.iter_mut().find(|p| &p.id == input) {
             Some(known) if known.at.hop >= at.hop => false,
             Some(known) => {
                 known.at = at;
                 true
             }
-            None => self.place(input, at, ordinary, now_ms),
+            None => self.place(input, at, to, now_ms),
         }
     }
 
@@ -769,6 +790,7 @@ impl Ledger {
             at_ms: now_ms,
             ordinary: false,
             thread: None,
+            taken_by: None,
             person: None,
         });
         if self.stood.len() > PLACES_MAX {
@@ -800,6 +822,7 @@ impl Ledger {
             at_ms: now_ms,
             ordinary: false,
             thread: Some(thread.clone()),
+            taken_by: None,
             person,
         });
         if self.work.len() > WORK_MAX {
@@ -833,7 +856,9 @@ impl Ledger {
             }
         }
         if let Some(known) = self.inputs.iter().find(|p| &p.id == original).cloned() {
-            changed |= self.place(again, known.at, known.ordinary, known.at_ms);
+            if let Some(thread) = known.thread {
+                changed |= self.place(again, known.at, (&thread, known.ordinary), known.at_ms);
+            }
         }
         changed
     }
@@ -872,6 +897,28 @@ impl Ledger {
                 }
                 _ => None,
             })
+            .collect()
+    }
+
+    /// The inputs of `thread` that go on with the request `delivery` of `flow` (wakes of its commands and waits, answers to
+    /// its questions), each with the run that took it.
+    pub fn follow_ups(
+        &self,
+        flow: &str,
+        delivery: &str,
+        thread: &ThreadId,
+    ) -> Vec<(InputId, Option<RunId>)> {
+        (self.inputs.iter())
+            .filter(|p| p.thread.as_ref() == Some(thread) && p.at.serves(flow, delivery))
+            .map(|p| (p.id.clone(), p.taken_by.clone()))
+            .collect()
+    }
+
+    /// Commands and waits a run set up for the request `delivery` of `flow`, with the thread each wakes.
+    pub fn work_for(&self, flow: &str, delivery: &str) -> Vec<(String, ThreadId)> {
+        (self.work.iter())
+            .filter(|p| p.at.serves(flow, delivery))
+            .filter_map(|p| Some((p.id.clone(), p.thread.clone()?)))
             .collect()
     }
 
@@ -1033,6 +1080,9 @@ impl Ledger {
                 changed = true;
             }
         }
+        for placed in self.inputs.iter_mut().filter(|p| inputs.contains(&p.id)) {
+            changed |= placed.taken_by.take().is_some();
+        }
         changed
     }
 
@@ -1046,6 +1096,10 @@ impl Ledger {
                 hop.taken_by = Some(run.clone());
                 changed = true;
             }
+        }
+        for placed in self.inputs.iter_mut().filter(|p| inputs.contains(&p.id)) {
+            changed |= placed.taken_by.as_ref() != Some(run);
+            placed.taken_by = Some(run.clone());
         }
         changed
     }

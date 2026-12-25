@@ -10,7 +10,7 @@ use super::prs;
 use super::world::{World, eventually, ok, outcome};
 
 /// The bot of `caller` waits for a file. When it appears, the host wakes the bot.
-async fn wait_for_file(w: &World, caller: &Caller, path: &std::path::Path) {
+pub async fn wait_for_file(w: &World, caller: &Caller, path: &std::path::Path) {
     let waiting = (w.host.mcp())
         .bot_wait_until(
             caller,

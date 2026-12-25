@@ -4,10 +4,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    BotRole, ClientFrame, InputId, InputMode, LogEvent, NotifyKind, RunId, ThreadId,
+    BotExchangeLegState, BotMessagePurposeKnown, BotRole, ClientFrame, InputId, InputMode,
+    LogEvent, NotifyKind, RunId, ThreadId,
 };
 use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadSendArgs, WsHost};
-use goat2_host::bot::board_collab::{FLOWS_FILE, Flow, Ledger};
+use goat2_host::bot::board_collab::{self, FLOWS_FILE, Flow, Ledger};
 use goat2_host::bot::guards::GuardOptions;
 use goat2_host::bot::registry;
 use goat2_host::core::actor::{Msg, NewInput};
@@ -185,12 +186,31 @@ impl World {
     }
 
     /// The run of `caller` calls the tool `path`.
-    pub async fn tool(&self, caller: &Caller, path: &str, args: serde_json::Value) {
-        let done = self.host.mcp().dispatch_extra(caller, path, args).await;
-        assert!(
-            matches!(done, Some(SurfaceResult::Ok { .. })),
-            "{path}: {done:?}"
-        );
+    pub async fn tool(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: serde_json::Value,
+    ) -> serde_json::Value {
+        match self.host.mcp().dispatch_extra(caller, path, args).await {
+            Some(SurfaceResult::Ok { value, .. }) => value,
+            other => panic!("{path}: {other:?}"),
+        }
+    }
+
+    /// The state of each request of the newest exchange shown in `thread`, the oldest first.
+    pub fn leg_states(&self, thread: &ThreadId) -> Vec<BotExchangeLegState> {
+        let list = board_collab::list(&self.host, thread);
+        let Some(newest) = list.exchanges.first() else {
+            return Vec::new();
+        };
+        let page = board_collab::read(&self.host, thread, &newest.exchange_id, None).unwrap();
+        page.legs.into_iter().map(|leg| leg.state).collect()
+    }
+
+    /// Gives a wrong second delivery the time to happen.
+    pub async fn settle(&self) {
+        tokio::time::sleep(Duration::from_millis(700)).await; // discipline-allow: test-fixed-sleep the assertion is that nothing follows in this window; no fake child, nothing is read back
     }
 
     /// The host wakes `thread` with `text` and says nothing about where the wake comes from.
@@ -256,6 +276,37 @@ impl World {
             .await
     }
 
+    /// [Self::send] that says what the message is for.
+    pub async fn send_for(
+        &self,
+        from: &Caller,
+        to: &ThreadId,
+        purpose: BotMessagePurposeKnown,
+        text: &str,
+    ) -> SurfaceResult {
+        let args = ThreadSendArgs {
+            purpose: Some(purpose),
+            ..Self::message(to, text, None, false)
+        };
+        self.host.mcp().thread_send(from, args).await
+    }
+
+    fn message(to: &ThreadId, text: &str, mode: Option<InputMode>, wait: bool) -> ThreadSendArgs {
+        ThreadSendArgs {
+            thread_id: to.clone(),
+            host: None,
+            text: text.into(),
+            mode,
+            client_request_id: Some(text.replace(' ', "-")),
+            wait_for_reply: wait.then_some(true),
+            wait_timeout_ms: wait.then_some(15_000),
+            reply_to: None,
+            attachments: None,
+            purpose: None,
+            subject: None,
+        }
+    }
+
     async fn send_as(
         &self,
         from: &Caller,
@@ -264,25 +315,8 @@ impl World {
         mode: Option<InputMode>,
         wait: bool,
     ) -> SurfaceResult {
-        self.host
-            .mcp()
-            .thread_send(
-                from,
-                ThreadSendArgs {
-                    thread_id: to.clone(),
-                    host: None,
-                    text: text.into(),
-                    mode,
-                    client_request_id: Some(text.replace(' ', "-")),
-                    wait_for_reply: wait.then_some(true),
-                    wait_timeout_ms: wait.then_some(15_000),
-                    reply_to: None,
-                    attachments: None,
-                    purpose: None,
-                    subject: None,
-                },
-            )
-            .await
+        let args = Self::message(to, text, mode, wait);
+        self.host.mcp().thread_send(from, args).await
     }
 
     /// Waits until a run of `thread` has `text`, started with it or steered. The engine confirms a steer it read, as a

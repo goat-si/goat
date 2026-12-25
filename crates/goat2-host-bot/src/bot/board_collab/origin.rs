@@ -158,7 +158,9 @@ pub(super) fn place(host: &Host, thread: &ThreadId, input: &InputId, at: Option<
     let Some(at) = at else { return };
     let ordinary = owning_bot(host, thread).is_none();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    with_flows(host, |f| (f.ledger.place(input, at, ordinary, now_ms), ()));
+    with_flows(host, |f| {
+        (f.ledger.place(input, at, (thread, ordinary), now_ms), ())
+    });
 }
 
 /// `run` of `thread` set up `work` that wakes the thread later: a wait (`wait_...`), a wait on a board (its waiter id), a background process (`proc_...`) or a
@@ -186,7 +188,15 @@ pub fn work_started(host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &
 
 /// `work` wakes nobody any more.
 pub fn work_ended(host: &Host, work: &str) {
-    with_flows(host, |f| (f.ledger.end_work(work), ()));
+    let thread = with_flows(host, |f| {
+        let thread = (f.ledger.work.iter().find(|p| p.id == work)).and_then(|p| p.thread.clone());
+        (f.ledger.end_work(work), thread)
+    })
+    .0;
+    // It may have been the last thing a request was waiting for.
+    if let Some(thread) = thread {
+        super::recheck(host, &thread);
+    }
 }
 
 /// The place saved for the work whose wake has the key `key`. A wait and a finished process wake once, so theirs goes.

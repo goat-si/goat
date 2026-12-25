@@ -10,6 +10,8 @@ mod boards;
 mod cards;
 #[path = "bot_exchange/prs.rs"]
 mod prs;
+#[path = "bot_exchange/results.rs"]
+mod results;
 #[path = "bot_exchange/wakes.rs"]
 mod wakes;
 #[path = "bot_exchange/world.rs"]

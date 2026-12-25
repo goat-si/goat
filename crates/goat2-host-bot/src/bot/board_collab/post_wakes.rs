@@ -45,7 +45,7 @@ impl BoardWakeTicket for Ticket {
             let ordinary = owning_bot(&self.host, &thread).is_none();
             let now_ms = chrono::Utc::now().timestamp_millis();
             with_flows(&self.host, |f| {
-                (f.ledger.join(input, at, ordinary, now_ms), ())
+                (f.ledger.join(input, at, (&thread, ordinary), now_ms), ())
             });
         }
         with_flows(&self.host, |f| {
