@@ -30,7 +30,6 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ChatApprovalBinding
 import si.goat.mobile.features.threads.ComposerAttachment
-import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
@@ -836,9 +835,6 @@ class Beta19ComposerQueueOutboxTest {
         assertEquals(ComposerPlaceholder.ASK_ANYTHING, composerPlaceholder(ThreadUiState(hasSnapshot = true)))
         assertEquals(ComposerPlaceholder.CONNECT_HOST, composerPlaceholder(ThreadUiState(hasSnapshot = false)))
         assertEquals(ComposerPlaceholder.DECLINE_WITH_FEEDBACK, composerPlaceholder(ThreadUiState(hasSnapshot = true), hasPendingApproval = true))
-
-        val sel = ComposerSelection(modelId = "gpt-5.4", modelLabel = "GPT-5.4", effort = "High", mode = "Fast")
-        val model = ComposerModelOption("gpt-5.4", "GPT-5.4", "Codex", efforts = listOf("High"), modes = listOf("Standard", "Fast"))
     }
 
     // ---- S1-P1-12: ThreadWorkspaceStrategy.ExistingWorktree closed-schema codec ----

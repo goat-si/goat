@@ -130,7 +130,7 @@ internal fun ThreadUserMessageRow(
     val secrets = remember(splitInstructions) { ComposerSecretReferences.strip(ComposerContextDisplay.forDisplay(splitInstructions.text)) }
     val displayBody = secrets.text
     val review = remember(displayBody) { ComposerReviewComments.split(displayBody) }
-    val copyText = remember(displayBody, item.body) { ComposerContextDisplay.forReading(displayBody.ifBlank { ComposerSecretReferences.readable(item.body) }) }
+    val copyText = remember(item.body) { userMessageWords(item.body) }
 
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -165,7 +165,7 @@ internal fun ThreadUserMessageRow(
             }
         }
         Row(
-            modifier = Modifier.padding(top = 4.dp, end = 2.dp),
+            modifier = Modifier.padding(top = if (onOpenActions != null) 0.dp else 4.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -240,7 +240,7 @@ internal fun ThreadAssistantMessageRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp)
-            .padding(bottom = if (footer != null) 20.dp else if (hasOnlyMenu) 0.dp else 4.dp),
+            .padding(bottom = if (hasOnlyMenu) 0.dp else if (footer == null) 4.dp else if (onOpenActions != null) 8.dp else 20.dp),
     ) {
         CompositionLocalProvider(LocalMessageQuote provides onQuote) { ThreadReplyBody(item, streamingState) }
         if (item.attachments.isNotEmpty()) ThreadAttachmentStrip(item.attachments)
@@ -253,7 +253,8 @@ internal fun ThreadAssistantMessageRow(
         }
         if (footer != null) {
             Row(
-                modifier = Modifier.padding(top = 4.dp),
+                // The menu button is a whole touch target high, so it brings the space around the smaller buttons along.
+                modifier = Modifier.padding(top = if (onOpenActions != null) 0.dp else 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {

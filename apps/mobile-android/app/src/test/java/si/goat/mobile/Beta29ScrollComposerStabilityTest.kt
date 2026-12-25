@@ -161,7 +161,7 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         val old = history(40)
         var rows by mutableStateOf(old + (1..12).map { answer("w$it", "Step $it") })
         feed(state, { rows }) {
-            state.dispatchRawDelta(300f)
+            state.dispatchRawDelta(1_100f)
             frames(6)
             val cut = state.row(state.firstVisibleItemIndex).key as String
             assertTrue("The lower edge cuts a step: $cut", cut.startsWith("message:w"))

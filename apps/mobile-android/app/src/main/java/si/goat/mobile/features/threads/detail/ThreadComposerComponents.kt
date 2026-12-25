@@ -702,6 +702,15 @@ internal fun composerChipIndicators(
     )
 }
 
+/** The three common efforts have a name in every language. The others are names of their provider. */
+@Composable
+private fun spokenEffort(effort: String): String = when (effort.lowercase()) {
+    "low" -> stringResource(R.string.model_picker_effort_low)
+    "medium" -> stringResource(R.string.model_picker_effort_medium)
+    "high" -> stringResource(R.string.model_picker_effort_high)
+    else -> effort
+}
+
 /** What TalkBack reads for the model button: the model, the account when its provider has several, the speed, the effort and the mode. */
 @Composable
 private fun composerModelButtonDescription(name: String?, indicators: ComposerChipIndicators, accountName: String?): String {
@@ -714,8 +723,8 @@ private fun composerModelButtonDescription(name: String?, indicators: ComposerCh
             2 -> stringResource(R.string.b33_model_ultrafast)
             else -> null
         },
-        if (indicators.persistent) stringResource(R.string.b33_model_persistent) else null,
-        indicators.effortLabel?.let { stringResource(R.string.b33_model_effort, it) },
+        if (indicators.persistent) stringResource(R.string.b30_picker_persistent) else null,
+        indicators.effortLabel?.let { stringResource(R.string.b33_model_effort, spokenEffort(it)) },
         indicators.modeLabel?.let { stringResource(R.string.b33_model_mode, it) },
     )
     return stringResource(R.string.b33_model_button, parts.joinToString(", "), stringResource(R.string.b33_model_change))

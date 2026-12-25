@@ -74,6 +74,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
+import si.goat.mobile.features.secrets.ComposerSecretReferences
 import si.goat.mobile.features.threads.ReportAiOutputDialog
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -115,6 +116,12 @@ internal data class ThreadMessageActionTarget(
     /** What "Edit & resend" starts from, when that is not what the message shows. */
     val editText: String = rawMarkdown,
 )
+
+/** What the person wrote: no instructions for the agent and no references to secrets, unless the message is nothing else. */
+internal fun userMessageWords(body: String): String {
+    val shown = ComposerSecretReferences.strip(ComposerContextDisplay.forDisplay(StandingInstructionsParser.split(body).text)).text
+    return ComposerContextDisplay.forReading(shown.ifBlank { ComposerSecretReferences.readable(body) })
+}
 
 /** A user message without the parts that are meant for the agent. */
 internal fun userMessageActionTarget(key: String, item: ThreadFeedItem, runId: String?) = ThreadMessageActionTarget(
@@ -385,6 +392,8 @@ internal fun ThreadMessageMenu(
     reader: ThreadReadAloud = ThreadReadAloud.of(LocalContext.current),
 ) {
     val target = state.target?.takeIf { it.key == key } ?: return
+    // The menu goes with its message, and does not open by itself when the message comes back.
+    DisposableEffect(state, key) { onDispose { if (state.target?.key == key) state.target = null } }
     val context = LocalContext.current
     val branches = LocalThreadBranchControls.current
     val branchState by (branches?.state ?: NoBranchControls).collectAsStateWithLifecycle()
@@ -394,8 +403,8 @@ internal fun ThreadMessageMenu(
     val reading by reader.state.collectAsStateWithLifecycle()
     val codeSummary = stringResource(R.string.b24m_read_aloud_code)
     val canEdit = branchState.canUseControls && branchState.editRunId(target.item.id) != null
-    // The link opens a new task with the message as it was written, marks included.
-    val promptLink = remember(target) { if (target.isUser) ThreadPromptLink.linkForMessage(target.rawMarkdown) else null }
+    // The link opens a new task with the message as it was written, marks included. Only the names of its secrets stay out.
+    val promptLink = remember(target) { if (target.isUser) ThreadPromptLink.linkForMessage(userMessageWords(target.item.body)) else null }
     val available = remember(target, actions, canSwitch, canEdit, branchState.messages, reading.readingKey) {
         if (target.isUser) {
             ThreadMessageActionsResolver.actionsForUserMessage(

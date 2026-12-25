@@ -2,10 +2,15 @@ package si.goat.mobile
 
 import android.app.Application
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -83,6 +88,11 @@ class Beta33InlineSelectionTest {
         onRetry = {}, onEdit = {}, onDiscard = {},
     )
 
+    /** A list that ends at its newest message, as the one of Bot Chat does. */
+    @Composable
+    private fun Chat(message: @Composable () -> Unit) =
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), reverseLayout = true) { item { message() } }
+
     /** Every place where somebody reads a message. */
     private val messages: Map<String, @Composable () -> Unit> = mapOf(
         "thread reply" to { Feed(rows(prompt("Go"), reply(WORDS))) },
@@ -128,9 +138,9 @@ class Beta33InlineSelectionTest {
         val long = (1..60).joinToString("\n\n") { "Paragraph $it of a long reply" }
         feed(prompt("Go"), reply(long)) {
             val word = "Paragraph 58"
+            val before = placeOf(word).y
             longPress(placeOf(word) - Offset(20 * density, 0f))
             assertEquals(2, handles())
-            val before = placeOf(word).y
             down(placeOf("Paragraph 52"))
             moveTo(placeOf("Paragraph 52") + Offset(0f, 60 * density))
             up()
@@ -138,6 +148,29 @@ class Beta33InlineSelectionTest {
             assertEquals("the words stay selected", 2, handles())
             toolbarClick("Copy")
             assertEquals("Paragraph", clipboard())
+        }
+    }
+
+    /** A press gives the message the focus, and Compose scrolls to show what gets the focus. The words must stay under the finger. */
+    @Test
+    fun aPressInALongMessageMovesNothingUnderTheFinger() {
+        val long = (1..60).joinToString("\n\n") { "Paragraph $it of a long reply" }
+        val shown = mapOf<String, @Composable () -> Unit>(
+            "thread reply" to { Feed(rows(prompt("Go"), reply(long))) },
+            "bot reply" to { Chat { BotReply(long) } },
+            "bot prompt" to { Chat { BotPrompt(long) } },
+        )
+        for ((name, message) in shown) screen(message) {
+            val word = "Paragraph 58"
+            val before = placeOf(word)
+            down(before - Offset(20 * density, 0f))
+            hold()
+            assertEquals("$name: nothing moved while the finger was down", before, placeOf(word))
+            moveTo(placeOf("58 of"))
+            up()
+            assertEquals("$name: nothing moved afterwards", before, placeOf(word))
+            toolbarClick("Copy")
+            assertEquals(name, word, clipboard())
         }
     }
 
@@ -155,6 +188,44 @@ class Beta33InlineSelectionTest {
         toolbarClick("Select all")
         toolbarClick("Copy")
         assertEquals("Alpha bravo\n\n• charlie one\n• charlie two\n\nDelta echo", clipboard())
+    }
+
+    private fun wholeCopyOf(markdown: String, press: String): String? {
+        var copied: String? = null
+        feed(prompt("Go"), reply(markdown)) {
+            longPress(placeOf(press))
+            toolbarClick("Select all")
+            assertFalse("Everything is selected already: ${toolbarItems()}", "Select all" in toolbarItems())
+            toolbarClick("Copy")
+            copied = clipboard()
+        }
+        return copied
+    }
+
+    @Test
+    fun tablesListsAndTitlesAreCopiedAsTheyAreRead() {
+        val wrapped = "a cell with so many words that it needs several lines in the narrow column of a phone"
+        assertEquals(
+            "a table",
+            "Before\n\nName\tNote\tEnd\none\t$wrapped\tx\n\t\ty\n\nAfter",
+            wholeCopyOf("Before\n\n| Name | Note | End |\n|---|---|---|\n| one | $wrapped | x |\n| | | y |\n\nAfter", "Before"),
+        )
+        assertEquals("a list with a heading", "• Title\n• second", wholeCopyOf("- # Title\n- second", "second"))
+        assertEquals("a nested list", "1. first\n  ◦ inner\n2. second", wholeCopyOf("1. first\n   - inner\n2. second", "second"))
+        assertEquals("tasks", "☑ done\n☐ open", wholeCopyOf("- [x] done\n- [ ] open", "done"))
+        assertEquals("an alert", "Before\n\nNote\n\nInside", wholeCopyOf("Before\n\n> [!NOTE]\n> Inside", "Before"))
+        assertEquals("a fold", "Before\n\nMore\n\nInside", wholeCopyOf("Before\n\n<details open><summary>More</summary>\n\nInside\n\n</details>", "Before"))
+        assertEquals("code without its language", "Before\n\nval a = 1", wholeCopyOf("Before\n\n```kotlin\nval a = 1\n```", "Before"))
+    }
+
+    @Test
+    fun aWordOfAListItemIsCopiedWithoutItsBullet() = feed(prompt("Go"), reply("- alpha bravo\n- charlie")) {
+        longPress(placeOf("bravo"))
+        toolbarClick("Copy")
+        assertEquals("bravo", clipboard())
+        longPress(placeOf("alpha"))
+        toolbarClick("Copy")
+        assertEquals("alpha", clipboard())
     }
 
     @Test
@@ -231,8 +302,7 @@ class Beta33InlineSelectionTest {
     fun theActionsAreInAMenuUnderEachMessage() {
         for ((name, message) in messages) screen(message) {
             assertNoMenu(name)
-            val more = if (name.startsWith("thread")) count(MORE) else 1
-            assertEquals("$name: one button for each message", more, count(MORE))
+            assertEquals("$name: one button for each message", if (name.startsWith("thread")) 2 else 1, count(MORE))
             val (width, height) = touchSizeOf(MORE)
             assertTrue("$name: $width x $height", width >= 48f && height >= 48f)
             click(MORE)
@@ -255,6 +325,40 @@ class Beta33InlineSelectionTest {
     }
 
     @Test
+    fun theButtonAnswersAFingerAnywhereInItsFullSize() {
+        val middle = rows(prompt("Go"), reply(WORDS)).map { if (it is ThreadFeedRow.Message && it.message.item.id == "reply") it.copy(showsAssistantMeta = false) else it }
+        val shown = mapOf<String, @Composable () -> Unit>("reply in a turn" to { Feed(middle.takeLast(1)) }, "bot reply" to { Chat { BotReply(WORDS) } }, "bot prompt" to { Chat { BotPrompt(WORDS) } })
+        for ((name, message) in shown) for ((dx, dy) in listOf(-23f to 0f, 23f to 0f, 0f to -23f, 0f to 23f, -21f to -21f, 21f to 21f)) screen(message) {
+            tap(boundsOf(MORE).center.let { Offset((it.x + dx) * density, (it.y + dy) * density) })
+            assertTrue("$name at $dx, $dy dp from the middle: ${texts()}", has("Select text"))
+        }
+    }
+
+    @Test
+    fun aMenuDoesNotOpenAgainWhenItsMessageComesBack() {
+        val all = rows(prompt("Go"), reply(WORDS))
+        val shown = mutableStateOf(all)
+        screen({ Feed(shown.value) }) {
+            click(MORE)
+            assertTrue(has("Select text"))
+            shown.value = all.filterNot { it is ThreadFeedRow.Message }
+            settle()
+            assertFalse(has("Select text"))
+            shown.value = all
+            settle()
+            assertTrue("The messages are back", has(MORE))
+            assertFalse("and no menu is", has("Select text"))
+        }
+    }
+
+    @Test
+    fun thePromptLinkLeavesTheNamesOfSecretsOut() = feed(prompt("Deploy it [secret:PROD_TOKEN]")) {
+        click(MORE)
+        click("Copy prompt link")
+        assertTrue("$copied", copied.single().endsWith("new?prompt=Deploy%20it"))
+    }
+
+    @Test
     fun theCopyButtonOfAPromptLeavesTheMarkSyntaxOut() = feed(prompt(MARKED)) {
         click("Copy message")
         assertEquals(listOf("Be careful now"), copied)
@@ -272,7 +376,7 @@ class Beta33InlineSelectionTest {
         screen({ Column { BotPrompt(WORDS) } }) { assertTrue("${texts()}", has("Sent")) }
         screen({ Column { BotPrompt(WORDS, GoatBotDelivery.QUEUED) } }) {
             click(MORE)
-            assertTrue("${texts()}", has("Cancel queued"))
+            assertTrue("${texts()}", has("Cancel queued message"))
         }
     }
 

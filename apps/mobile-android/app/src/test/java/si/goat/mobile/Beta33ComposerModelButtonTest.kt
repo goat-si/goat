@@ -164,7 +164,7 @@ class Beta33ComposerModelButtonTest {
             for (selected in listOf(selection, selection.copy(mode = "Fast"), selection.copy(mode = "Ultrafast"), selection.copy(mode = "Persistent"), selection.copy(mode = "Plan"))) {
                 val label = spoken(selected)
                 assertTrue("$language names the model: $label", "Gemini Neon" in label)
-                if (selected.mode != "Persistent") assertTrue("$language names the effort: $label", "High" in label)
+                if (selected.mode != "Persistent") assertTrue("$language names the effort: $label", RuntimeEnvironment.getApplication().getString(R.string.model_picker_effort_high) in label)
                 if (language != "en") for (word in ENGLISH - SAME_WORD[language].orEmpty()) {
                     assertFalse("$language, ${selected.mode} has the English '$word': $label", Regex("\\b$word\\b").containsMatchIn(label))
                 }
@@ -175,21 +175,21 @@ class Beta33ComposerModelButtonTest {
     }
 
     @Test
-    fun englishAndKoreanSayWhatTheySaidBefore() {
+    fun englishAndKoreanKeepTheirWords() {
         speak("en")
         assertEquals("Model Gemini Neon, Effort High. Change model and effort", spoken(selection))
         assertEquals("Model Gemini Neon, Fast, Effort High. Change model and effort", spoken(selection.copy(mode = "Fast")))
         speak("ko")
-        assertEquals("모델 Gemini Neon, 추론 High. 모델 및 추론 강도 변경", spoken(selection))
+        assertEquals("모델 Gemini Neon, 추론 높음. 모델 및 추론 강도 변경", spoken(selection))
     }
 
     private companion object {
         const val TALL = "First line\nSecond line"
         val LANGUAGES = listOf("en", "de", "es", "fr", "ja", "ko", "pt-rBR", "ru", "zh")
 
-        val ENGLISH = setOf("Model", "Effort", "Change model", "Fast", "Ultrafast", "Persistent", "Mode")
+        val ENGLISH = setOf("Model", "Effort", "High", "Change model", "Fast", "Ultrafast", "Persistent", "Mode")
 
         /** Words another language spells as English does. */
-        val SAME_WORD = mapOf("fr" to setOf("Mode"))
+        val SAME_WORD = mapOf("fr" to setOf("Mode"), "de" to setOf("Persistent"))
     }
 }

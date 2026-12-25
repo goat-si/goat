@@ -21,8 +21,8 @@ import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 
 /**
- * The "..." under a message. It stands in the 32dp line of a footer, and Compose gives a control this low the full 48dp for a finger where
- * nothing else is. So a message does not grow by a whole touch target. [menu] opens at the button.
+ * The "..." under a message, with a touch target of its own: right above it are words that can be selected, and they would take a finger
+ * that lands beside a smaller button. [menu] opens at the button.
  */
 @Composable
 fun MessageMoreButton(onClick: () -> Unit, modifier: Modifier = Modifier, menu: @Composable () -> Unit) {
@@ -30,7 +30,7 @@ fun MessageMoreButton(onClick: () -> Unit, modifier: Modifier = Modifier, menu: 
     Box(modifier) {
         Box(
             modifier = Modifier
-                .size(width = GoatLayout.MinTouchTarget, height = 32.dp)
+                .size(GoatLayout.MinTouchTarget)
                 .clip(RoundedCornerShape(6.dp))
                 .clickable(role = Role.Button, onClick = onClick)
                 .semantics { contentDescription = label },

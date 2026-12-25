@@ -1,7 +1,10 @@
 package si.goat.mobile.features.richcontent.selection
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.relocation.BringIntoViewResponder
+import androidx.compose.foundation.relocation.bringIntoViewResponder
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -11,14 +14,20 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.toSize
 import si.goat.mobile.R
 
 /** Puts selected words into the composer as a quote. Null where nothing can be quoted, and then the toolbar does not offer it. */
@@ -39,9 +48,29 @@ internal object MessageSelectionFocus {
 }
 
 /**
+ * Compose scrolls to whatever gets the focus, and for selected words that is their whole message. A press on a word of a message that the
+ * edge cuts off would so move the words away under the finger. The message asks for the part that is on screen, which moves nothing.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private class MessageKeepsItsPlace : BringIntoViewResponder {
+    var place: LayoutCoordinates? = null
+
+    override fun calculateRectForParent(localRect: Rect): Rect {
+        val message = place?.takeIf { it.isAttached } ?: return localRect
+        // A text field or a link inside the message still comes into view when it gets the focus.
+        if (localRect.size != message.size.toSize()) return localRect
+        val onScreen = message.findRootCoordinates().localBoundingBoxOf(message, clipBounds = true)
+        return if (onScreen.isEmpty) localRect else onScreen.translate(-message.positionInRoot())
+    }
+
+    override suspend fun bringChildIntoView(localRect: () -> Rect?) = Unit
+}
+
+/**
  * Text that a long press selects in place, with the system's handles. The floating toolbar has Copy, Quote reply (with
  * [LocalMessageQuote], unless [canQuote] is false), Select all and Share. They take the words as they are read, see [selectedWords].
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MessageSelectionContainer(modifier: Modifier = Modifier, canQuote: Boolean = true, content: @Composable () -> Unit) {
     val systemClipboard = LocalClipboardManager.current
@@ -51,13 +80,16 @@ internal fun MessageSelectionContainer(modifier: Modifier = Modifier, canQuote: 
     val labels = MessageToolbarLabels(quote = stringResource(R.string.b33_quote_reply), share = stringResource(R.string.action_share))
     val clipboard = remember(systemClipboard) { SelectionClipboard(systemClipboard) }
     val toolbar = remember(view, clipboard) { MessageTextToolbar(view, clipboard) }
+    val keepsPlace = remember { MessageKeepsItsPlace() }
     SideEffect {
         toolbar.labels = labels
         toolbar.onQuote = quote
     }
     DisposableEffect(toolbar) { onDispose { MessageSelectionFocus.changed(toolbar, false) } }
     CompositionLocalProvider(LocalClipboardManager provides clipboard, LocalTextToolbar provides toolbar) {
-        SelectionContainer(modifier.onFocusChanged { MessageSelectionFocus.changed(toolbar, it.isFocused) }) {
+        SelectionContainer(
+            modifier.onFocusChanged { MessageSelectionFocus.changed(toolbar, it.isFocused) }.onPlaced { keepsPlace.place = it }.bringIntoViewResponder(keepsPlace),
+        ) {
             // Copy buttons and text fields inside a message are not part of its selection.
             CompositionLocalProvider(LocalClipboardManager provides systemClipboard, LocalTextToolbar provides systemToolbar, content = content)
         }

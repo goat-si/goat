@@ -64,8 +64,10 @@ import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.richcontent.markdown.RichListLayout
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.features.richcontent.markdown.richBlocksToMarkdown
+import si.goat.mobile.features.richcontent.markdown.listMarker
 import si.goat.mobile.features.richcontent.selection.LinkPress
 import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
+import si.goat.mobile.features.richcontent.selection.SelectionBlock
 import si.goat.mobile.features.richcontent.selection.asSelectionBlock
 import si.goat.mobile.features.richcontent.selection.watchLinkPress
 import si.goat.mobile.features.threads.composer.ComposerInlineTokens
@@ -312,6 +314,8 @@ private fun UserMessageBlockView(
     onOpenThreadLink: ((String) -> Unit)?,
     foldDepth: Int,
     listDepth: Int = 0,
+    /** The marker of the list item that starts with this block. */
+    marker: String? = null,
 ) {
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
@@ -319,13 +323,14 @@ private fun UserMessageBlockView(
     when (val block = part.block) {
         is RichBlock.Heading -> {
             val size = readerTextStyle(TextStyle(fontSize = HEADING_SIZES[(block.level - 1).coerceIn(HEADING_SIZES.indices)])).fontSize
-            UserMessageText(block.text, body.copy(fontSize = size, lineHeight = size * 1.32f, fontWeight = FontWeight.Bold), onOpenThreadLink)
+            UserMessageText(block.text, body.copy(fontSize = size, lineHeight = size * 1.32f, fontWeight = FontWeight.Bold), onOpenThreadLink, marker = marker)
         }
         is RichBlock.ListBlock -> RichListLayout(block, body, listDepth) { index, item ->
             item.blocks.forEachIndexed { at, child ->
                 key(at) {
                     val nested = UserMessageBlock(child, richBlocksToMarkdown(listOf(child)), drawnHere = true)
-                    UserMessageBlockView(nested, "$messageId:$index.$at", atStart = false, onCopyCode, onOpenThreadLink, foldDepth, listDepth + 1)
+                    val itemMarker = if (at == 0) listMarker(block, index, listDepth) else null
+                    UserMessageBlockView(nested, "$messageId:$index.$at", atStart = false, onCopyCode, onOpenThreadLink, foldDepth, listDepth + 1, itemMarker)
                 }
             }
         }
@@ -361,7 +366,7 @@ private fun UserMessageBlockView(
         } else {
             Text(part.source, style = body)
         }
-        is RichBlock.Paragraph -> UserMessageText(block.text, body, onOpenThreadLink, allowSlashCommand = atStart && foldDepth == 0)
+        is RichBlock.Paragraph -> UserMessageText(block.text, body, onOpenThreadLink, allowSlashCommand = atStart && foldDepth == 0, marker = marker)
         is RichBlock.ArtifactTemplate -> UserMessageText(part.source, body, onOpenThreadLink)
         is RichBlock.Rule, is RichBlock.Table, is RichBlock.MathDisplay ->
             RichMarkdownDocument(part.source, visualScopeId = messageId, mathRenderingEnabled = block is RichBlock.MathDisplay)
@@ -378,6 +383,7 @@ private fun UserMessageText(
     onOpenThreadLink: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
     allowSlashCommand: Boolean = false,
+    marker: String? = null,
 ) {
     val colors = GoatTheme.colors
     val linkPress = remember { LinkPress() }
@@ -389,7 +395,9 @@ private fun UserMessageText(
         allowLeadingSlashCommand = allowSlashCommand,
     )
     val inlineContent = remember(presentation.threadChips, colors) { threadRefInlineContent(presentation.threadChips, colors) }
-    val words = remember(presentation.annotated) { presentation.annotated.asSelectionBlock() }
+    val words = remember(presentation.annotated, marker) {
+        presentation.annotated.asSelectionBlock(marker?.let(SelectionBlock::ListItem) ?: SelectionBlock.Paragraph)
+    }
     Text(text = words, inlineContent = inlineContent, style = style, modifier = modifier.watchLinkPress(linkPress))
 }
 

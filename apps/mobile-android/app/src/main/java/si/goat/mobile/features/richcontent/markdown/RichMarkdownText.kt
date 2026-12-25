@@ -69,7 +69,7 @@ internal fun MarkdownText(
     modifier: Modifier = Modifier,
     tableCell: Boolean = false,
     inline: RustRichMarkdownText? = null,
-    block: SelectionBlock = SelectionBlock.PARAGRAPH,
+    block: SelectionBlock = SelectionBlock.Paragraph,
 ) {
     val colors = GoatTheme.colors
     val marks = LocalGoatMarks.current

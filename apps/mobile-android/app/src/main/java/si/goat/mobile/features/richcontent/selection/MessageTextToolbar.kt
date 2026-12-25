@@ -69,7 +69,12 @@ internal class MessageTextToolbar(private val view: View, private val clipboard:
             when (Item.entries.firstOrNull { it.id == item.itemId } ?: return false) {
                 Item.COPY -> onCopy?.invoke()
                 Item.QUOTE -> onCopy?.let(clipboard::take)?.let { onQuote?.invoke(it) }
-                Item.SELECT_ALL -> onSelectAll?.invoke()
+                Item.SELECT_ALL -> {
+                    onSelectAll?.invoke()
+                    // Compose does not say that everything is selected now.
+                    onSelectAll = null
+                    mode.invalidate()
+                }
                 Item.SHARE -> onCopy?.let(clipboard::take)?.let { RichContentSharing.shareText(view.context, it) }
             }
             return true

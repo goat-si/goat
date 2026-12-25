@@ -132,7 +132,7 @@ private fun TableGrid(table: RichBlock.Table, style: TextStyle) {
                                 modifier = Modifier.fillMaxWidth(),
                                 tableCell = true,
                                 inline = table.inlineRows.getOrNull(rowIndex)?.getOrNull(column),
-                                block = if (column == 0) SelectionBlock.FIRST_CELL else SelectionBlock.NEXT_CELL,
+                                block = SelectionBlock.Cell(table.sourceOffset, rowIndex, column),
                             )
                         }
                     }

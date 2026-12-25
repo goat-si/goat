@@ -70,7 +70,7 @@ enum class GoatBotMessageActionKind(
     QUOTE_REPLY(R.string.b33_quote_reply),
     RETRY(R.string.action_retry),
     EDIT(R.string.action_edit),
-    CANCEL_QUEUED(R.string.b33_cancel_queued, destructive = true),
+    CANCEL_QUEUED(R.string.b23t_cancel_queued, destructive = true),
     DISCARD_FAILED(R.string.action_delete, destructive = true),
     REPORT(R.string.b28_report_action),
 }

@@ -6,13 +6,11 @@
     <string name="b33_copy_markdown">Copy Markdown</string>
     <string name="b33_fork_here">Fork from here</string>
     <string name="b33_compact_fork">Compact &amp; fork</string>
-    <string name="b33_cancel_queued">Cancel queued</string>
     <string name="b33_model_button">%1$s. %2$s</string>
     <string name="b33_model_name">Model %1$s</string>
     <string name="b33_model_effort">Effort %1$s</string>
     <string name="b33_model_mode">Mode %1$s</string>
     <string name="b33_model_fast">Fast</string>
     <string name="b33_model_ultrafast">Ultrafast</string>
-    <string name="b33_model_persistent">Persistent</string>
     <string name="b33_model_change">Change model and effort</string>
 </resources>

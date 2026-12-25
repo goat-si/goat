@@ -38,6 +38,7 @@ import si.goat.mobile.features.richcontent.media.RichMarkdownImage
 import si.goat.mobile.features.richcontent.media.ThreadInlineMarkdownVideoCard
 import si.goat.mobile.features.richcontent.media.isMarkdownVideoSource
 import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
+import si.goat.mobile.features.richcontent.selection.SelectionBlock
 import si.goat.mobile.navigation.open
 
 /**
@@ -146,7 +147,11 @@ internal data class RichBlockEnv(
     val mathRenderingEnabled: Boolean,
     val onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)?,
     val listDepth: Int = 0,
-)
+    /** The marker of the list item that starts with this block. */
+    val marker: String? = null,
+) {
+    val selectionBlock: SelectionBlock get() = marker?.let(SelectionBlock::ListItem) ?: SelectionBlock.Paragraph
+}
 
 @Composable
 internal fun RichBlockView(block: RichBlock, env: RichBlockEnv) {
@@ -163,9 +168,10 @@ internal fun RichBlockView(block: RichBlock, env: RichBlockEnv) {
                     letterSpacing = if (block.level <= 2) (-0.3).sp else TextStyle.Default.letterSpacing,
                 ),
                 inline = block.inline,
+                block = env.selectionBlock,
             )
         }
-        is RichBlock.Paragraph -> ParagraphView(block, body, env.gallery)
+        is RichBlock.Paragraph -> ParagraphView(block, body, env.gallery, env.selectionBlock)
         is RichBlock.ListBlock -> RichListView(block, env)
         is RichBlock.Quote -> RichQuoteView(block, env)
         is RichBlock.Rule -> HorizontalDivider(color = GoatTheme.colors.divider, thickness = GoatTokens.BorderWidth)
@@ -205,17 +211,17 @@ private fun markdownHeadingSize(level: Int, bodySp: Float, appearance: GoatTextA
 }
 
 @Composable
-private fun ParagraphView(block: RichBlock.Paragraph, style: TextStyle, gallery: List<MarkdownImageRef>) {
+private fun ParagraphView(block: RichBlock.Paragraph, style: TextStyle, gallery: List<MarkdownImageRef>, selectionBlock: SelectionBlock) {
     val scope = LocalRichContentScope.current
     val parts = remember(block.text, block.inline) { paragraphParts(block.text, block.inline) }
     if (parts.size == 1 && parts[0].segment is MarkdownParagraphSegment.Text) {
-        MarkdownText(block.text, style, inline = block.inline)
+        MarkdownText(block.text, style, inline = block.inline, block = selectionBlock)
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        parts.forEach { (segment, inline) ->
+        parts.forEachIndexed { index, (segment, inline) ->
             when (segment) {
-                is MarkdownParagraphSegment.Text -> MarkdownText(segment.text, style, inline = inline)
+                is MarkdownParagraphSegment.Text -> MarkdownText(segment.text, style, inline = inline, block = if (index == 0) selectionBlock else SelectionBlock.Paragraph)
                 is MarkdownParagraphSegment.Image -> RichMarkdownImage(segment.ref, gallery = gallery)
                 is MarkdownParagraphSegment.Video -> ThreadInlineMarkdownVideoCard(
                     source = segment.source,
