@@ -149,8 +149,8 @@ struct ThreadPendingQuestionCard: View {
                         revealFocusedAnswer(focusedQuestionID, in: reader)
                     }
                     #if canImport(UIKit)
-                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                        revealFocusedAnswer(focusedQuestionID, in: reader)
+                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { note in
+                        if WorkspaceKeyboardState.isKeyboard(shownBy: note) { revealFocusedAnswer(focusedQuestionID, in: reader) }
                     }
                     #endif
                 }
