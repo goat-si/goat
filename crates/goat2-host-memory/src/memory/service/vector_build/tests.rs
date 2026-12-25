@@ -306,6 +306,35 @@ async fn an_edit_from_before_a_restart_is_embedded_by_the_next_build() {
     assert_eq!(backend.loads.load(Ordering::SeqCst), loads);
 }
 
+/// The saved index makes a restart free: an unchanged vault embeds nothing and does not load the model,
+/// and one edit afterwards embeds that file only.
+#[tokio::test]
+async fn a_restart_reuses_the_saved_vectors() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, total) = indexed_vault(dir.path()).await;
+    let paths = indexed_paths(&svc);
+    drop(svc);
+    let loads = backend.loads.load(Ordering::SeqCst);
+
+    let svc = open_vault(dir.path(), &backend);
+    assert_eq!(indexed_paths(&svc), paths, "loaded from disk");
+    sync(&svc).await;
+    assert_eq!(backend.take_texts(), Vec::<String>::new());
+    assert_eq!(backend.loads.load(Ordering::SeqCst), loads);
+
+    svc.write_file(page("p1", "Edited after the restart."))
+        .await
+        .unwrap();
+    sync(&svc).await;
+    let texts = backend.take_texts();
+    assert_eq!(texts.len(), CHUNKS_PER_FILE as usize);
+    assert!(texts.iter().all(|t| t.starts_with("projects/p1.md")));
+    assert_eq!(
+        last_build(&svc).reused_chunks,
+        Some(total - CHUNKS_PER_FILE)
+    );
+}
+
 /// Two callers that both find the model cold used to start one worker each.
 #[tokio::test]
 async fn a_warm_model_is_not_loaded_again() {
