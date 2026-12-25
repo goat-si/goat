@@ -147,6 +147,20 @@ The drain guard's test fails without the guard. Seven of the new image tests fai
 NOT RUN: macOS and Windows builds and tests, so the `ps` and `lsof` path of `ports.rs` is only parsed in tests. The packaged app. A real GPU: browser tests use a
 software one. The changes after review round 2 (its own findings, document repair, build fixes) had no further review.
 
+### Second merge with goat2
+
+`781ff327e7` merges origin/goat2 at `b4432d48e7`. The one conflict was `markdownRenderer.ts`: `retain` replaces `remember`, and it does not
+keep the provisional elements of #7359. `markdownHtmlParserState.test.tsx` now calls `retain`.
+
+Passed on Linux: Clippy `-D warnings` for the nine touched crates, their library tests except as below (`goat2-host`: `server::` only),
+`tcp_nodelay`, `ws_host`, `koreanOneWord.test.ts`, web unit tests of terminal, markdown and i18n, web typecheck, `check:ratchets`,
+`lint:oxlint` and `check-entry-bundle.mjs`.
+
+Two `headless_browser_host_tests` of `goat2-host-mcp-dispatch` fail on the lane machine, where Chromium finds no usable sandbox. They fail
+there on `b4432d48e7` too.
+
+NOT RUN after this merge: browser tests, e2e specs, macOS and Windows.
+
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip |
