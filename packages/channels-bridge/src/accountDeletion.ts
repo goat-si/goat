@@ -43,11 +43,14 @@ export function prepareAccountPurge(
   writtenUpTo: number = Number.MAX_SAFE_INTEGER,
 ): readonly D1PreparedStatement[] {
   return [
-    // Deliveries queued before migration 0003 name no account. Needs the bindings, so it runs before they go.
+    // Deliveries queued before migration 0003 name no account, so they are matched by the workspace, server or chat in
+    // the frame. Needs the bindings, so it runs before they go.
     db
       .prepare(
         "DELETE FROM pending_webhook_deliveries WHERE account_id = '' AND created_at <= ? " +
-          "AND node_id IN (SELECT host_node_id FROM channel_bindings WHERE account_id = ?)",
+          "AND EXISTS (SELECT 1 FROM channel_bindings WHERE account_id = ? " +
+          "AND channel_bindings.platform = pending_webhook_deliveries.platform " +
+          "AND external_scope_id = COALESCE(json_extract(payload_json, '$.event.externalScopeId'), json_extract(payload_json, '$.chatId')))",
       )
       .bind(writtenUpTo, accountId),
     db
@@ -60,6 +63,14 @@ export function prepareAccountPurge(
     db
       .prepare("DELETE FROM channel_bindings WHERE account_id = ? AND (updated_at <= ? OR status != 'active')")
       .bind(accountId, writtenUpTo),
+    // A webhook can also bind a managed bot after the cutoff. It belongs to the chat that created it, so it goes with it.
+    db
+      .prepare(
+        "DELETE FROM channel_bindings WHERE account_id = ? AND platform = 'telegram' AND external_scope_id LIKE 'managed_bot:%' " +
+          "AND NOT EXISTS (SELECT 1 FROM channel_bindings AS chat WHERE chat.account_id = ? AND chat.platform = 'telegram' " +
+          "AND chat.external_scope_id NOT LIKE 'managed_bot:%')",
+      )
+      .bind(accountId, accountId),
     // Webhooks kept queueing for the old bindings after the cutoff. Without a newer binding they are all the old account's.
     db
       .prepare(

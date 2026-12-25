@@ -178,12 +178,13 @@ async function queueEverything({ ctx }: Bridge): Promise<void> {
   expect(responses.map((r) => r.status)).toEqual(responses.map(() => 200));
 }
 
-/** What is left of the deleted account in the tables that hold channel data. */
+/** Every table that still holds data of the deleted account. */
 function leftovers(db: SqliteD1Database): string[] {
   const needles = [GONE, SLACK_TEAM, DISCORD_USER, DISCORD_GUILD, String(TELEGRAM_CHAT), "gone-user"];
-  return [...new Set(needles.flatMap((needle) => db.tablesContaining(needle)))]
-    .filter((table) => ACCOUNT_TABLES.includes(table))
-    .sort();
+  const channelData = needles.flatMap((needle) => db.tablesContaining(needle)).filter((t) => ACCOUNT_TABLES.includes(t));
+  // The person's own IDs must be in no table at all.
+  const personal = [DISCORD_USER, String(TELEGRAM_CHAT), "gone-user"].flatMap((needle) => db.tablesContaining(needle));
+  return [...new Set([...channelData, ...personal])].sort();
 }
 
 const queuedFor = (db: SqliteD1Database): string[] =>
@@ -249,6 +250,7 @@ describe("account deletion (App Store 5.1.1(v), Google Play account deletion)", 
     ctx.nowSec += 7200;
     // Old bindings kept taking webhooks while the bridge was behind.
     await slackMessage(ctx, SLACK_TEAM, "Ev_LATE");
+    await managedBotCreated(ctx, 70);
     await handleScheduled(ctx.env, ctx.runtime);
     expect(leftovers(db)).toEqual([]);
 
@@ -274,10 +276,62 @@ describe("account deletion (App Store 5.1.1(v), Google Play account deletion)", 
     const bridge = await openBridge();
     await bindEverything(bridge);
     await bridge.db
-      .prepare("INSERT INTO pending_webhook_deliveries (delivery_id, node_id, platform, payload_json, created_at, expires_at) VALUES ('old', ?, 'slack', '{}', ?, ?)")
-      .bind(NODE, bridge.ctx.nowSec, bridge.ctx.nowSec + 86_400).run();
+      .prepare(
+        "INSERT INTO pending_webhook_deliveries (delivery_id, node_id, platform, payload_json, created_at, expires_at) VALUES " +
+          "('old-slack', 'node_before', 'slack', '{\"event\":{\"externalScopeId\":\"T_GONE\"}}', 1, 9999999999), " +
+          "('old-link', 'node_gone', 'telegram', '{\"chatId\":\"9100000001\"}', 1, 9999999999), " +
+          "('old-kept', 'node_gone', 'slack', '{\"event\":{\"externalScopeId\":\"T_KEPT\"}}', 1, 9999999999)",
+      )
+      .run();
     await pushRevocation(bridge.ctx, deletion(bridge.ctx));
-    expect(bridge.db.rows("pending_webhook_deliveries")).toEqual([]);
+    // The other account's delivery waits for the same machine.
+    expect(bridge.db.rows("pending_webhook_deliveries").map((row) => row["delivery_id"])).toEqual(["old-kept"]);
+  });
+
+  it("erases the account when the feed's deletion has no usable expiry", async () => {
+    const bridge = await openBridge();
+    await bindEverything(bridge);
+    await queueEverything(bridge);
+    serveFeed(bridge.ctx, [deletion(bridge.ctx, { expiresAt: "" })]);
+    await handleScheduled(bridge.ctx.env, bridge.ctx.runtime);
+    expect(leftovers(bridge.db)).toEqual([]);
+  });
+
+  it("does not cache a Discord channel again when the deletion lands during an outbound call", async () => {
+    const bridge = await openBridge();
+    const { ctx, db } = bridge;
+    await bindEverything(bridge);
+    ctx.setFetchMock(async (input) =>
+      String(input).startsWith("https://discord.com/")
+        ? Response.json({ id: "CH_OUT", guild_id: DISCORD_GUILD, type: 0 })
+        : new Response("", { status: 418 }),
+    );
+    const token = await ctx.mintHostToken({ accountId: GONE, sub: GONE, nodeId: NODE });
+    db.interleave = {
+      before: (sql) => sql.startsWith("INSERT INTO discord_channel_guilds"),
+      run: async () => void (await pushRevocation(ctx, deletion(ctx))),
+    };
+    await send(ctx, "/v1/channels/discord/send", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ action: "typing", guildId: DISCORD_GUILD, channelId: "CH_OUT" }),
+    });
+    expect(db.interleave).toBeUndefined();
+    expect(leftovers(db)).toEqual([]);
+  });
+
+  it("does not leave a new Telegram bot bound when an expired deletion lands after the claim", async () => {
+    const bridge = await openBridge();
+    const { ctx, db } = bridge;
+    await bindEverything(bridge);
+    serveFeed(ctx, [deletion(ctx)]);
+    ctx.nowSec += 7200;
+    db.interleave = {
+      before: (sql) => sql.includes("INSERT INTO pending_webhook_deliveries"),
+      run: async () => void (await handleScheduled(ctx.env, ctx.runtime)),
+    };
+    expect(await (await managedBotCreated(ctx, 71)).json()).toEqual({ ok: true, routed: false });
+    expect(leftovers(db)).toEqual([]);
   });
 
   it.each([

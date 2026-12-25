@@ -1,6 +1,8 @@
 import { ACCOUNT_DELETED_REASON, isAccountDeleted } from "./accountDeletion.ts";
 import {
   constantTimeEqualText,
+  hexEncode,
+  hmacSha256,
   isRecord,
   jsonResponse,
   randomBase64Url,
@@ -136,7 +138,9 @@ async function sendTelegramBridgeNotice(
   }
   if (throttle !== undefined) {
     const bucket = Math.floor(throttle.nowSec / 60);
-    const key = `telegram:notice:${throttle.kind}:${chatId}:${bucket}`;
+    // Keyed hash: this chat is not connected (or no longer), so its ID is not stored.
+    const chatHash = hexEncode(await hmacSha256(botToken, `telegram-notice:${chatId}`));
+    const key = `telegram:notice:${throttle.kind}:${chatHash}:${bucket}`;
     try {
       await env.DB.prepare(
         "INSERT INTO webhook_dedup (dedup_key, platform, expires_at) VALUES (?, 'telegram', ?)",
@@ -193,6 +197,15 @@ async function deliverManagedBotCreated(
   }
   const normalized = buildManagedBotInboundEvent(managedBot, binding.connection_id, dedupKey, nowSec);
   const delivery = await deliverToHostHub(env, binding, normalized, nowSec);
+  if (delivery.unbound) {
+    // The chat's binding went after the claim above, so the bot's binding goes too.
+    await env.DB.prepare(
+      "DELETE FROM channel_bindings WHERE platform = 'telegram' AND external_scope_id = ? AND account_id = ?",
+    )
+      .bind(`managed_bot:${managedBot.managedBotId}`, binding.account_id)
+      .run();
+    return jsonResponse({ ok: true, routed: false });
+  }
   return jsonResponse(
     delivery.duplicate
       ? { ok: true, duplicate: true }

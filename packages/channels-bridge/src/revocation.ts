@@ -541,8 +541,9 @@ export async function syncRevocationFeed(
         // The bridge was behind for longer than the event lived. Its entitlements are over, its stored data is not.
         const deletedAccount =
           ev.reason === ACCOUNT_DELETED_REASON && typeof ev.sub === "string" ? ev.sub.trim() : "";
-        if (expiresAt !== null && deletedAccount.length > 0) {
-          await env.DB.batch(prepareAccountPurge(env.DB, deletedAccount, expiresAt));
+        if (deletedAccount.length > 0) {
+          // The cursor moves past this event for good, so one without a usable expiry erases what exists now.
+          await env.DB.batch(prepareAccountPurge(env.DB, deletedAccount, expiresAt ?? nowSec));
         }
         if (evId > maxProcessedEventId) {
           maxProcessedEventId = evId;
