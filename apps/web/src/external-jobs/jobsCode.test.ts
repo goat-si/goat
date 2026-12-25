@@ -25,7 +25,7 @@ function host() {
   return { client: client as never, status: (value: object | null) => status!(value), jobs };
 }
 
-// The only test of this file: the chunk loads once per page.
+// The only test of this file: the chunk loads once per page. The first load compiles it, so it gets more time.
 test("no job is known before the code that shows it, then the newest list is, and a host that stops serving jobs leaves none", async () => {
   const dom = new JSDOM("<div id=root></div>");
   vi.stubGlobal("window", dom.window); vi.stubGlobal("document", dom.window.document); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -53,4 +53,4 @@ test("no job is known before the code that shows it, then the newest list is, an
   expect(seen[1]!.at(-1)!.active).toEqual([]);
   expect(Object.keys(place(cards, seen[0]!.at(-1)!, view))).toHaveLength(2);
   act(() => root.unmount());
-});
+}, 30_000);

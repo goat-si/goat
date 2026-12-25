@@ -213,3 +213,12 @@ After `goat2` was merged at `aa43d2b51b`, the first screen "threads with a termi
 - When the chunk does not load, the sidebar stays as on a host without jobs. The next frame tries again, and a reconnect
   brings one.
 - Result: 2,958,711 B gzip. The ceiling is unchanged.
+
+The artifact library (#7313) then took most of the room that was left, and the same screen was at 2,963,691 B. Two parts that a
+person does not see in the first frame load after it, with `deferredSurface` as their neighbours do:
+
+- The panel of the sidebar's organize popover (`SidebarOrganizePanel.tsx`). It is in the idle preload, so a first open finds it.
+  The trigger, the open state and the panel's look are the same.
+- The computer use apps in a thread's details (`ComputerUseAppsSection`). It showed nothing before the host's answer already.
+
+Result: 2,955,302 B gzip under the same ceiling.
