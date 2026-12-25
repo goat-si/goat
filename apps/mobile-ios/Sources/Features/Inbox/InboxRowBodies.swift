@@ -486,7 +486,7 @@ struct InboxRequestCard: View {
     }
 
     private var hasAnswer: Bool {
-        // RN keeps Submit answers off until every question has an answer (answers === null).
+        // RN keeps Submit answers off until every required question has an answer (answers === null).
         inboxAnswerPayload(for: item, selections: viewModel.questionSelections, customAnswers: viewModel.customAnswers) != nil
     }
 

@@ -2043,6 +2043,19 @@ export const client_frame__artl_artifact_set_purpose = {
   "type": "artifact_set_purpose"
 } satisfies ClientFrame;
 
+export const client_frame__arts_artifact_share = {
+  "action": {
+    "op": "create",
+    "reviewSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "ttlMs": 604800000,
+    "version": 2
+  },
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "artifact_share"
+} satisfies ClientFrame;
+
 export const client_frame__board_action = {
   "action": {
     "action": "join_thread",
@@ -12592,6 +12605,27 @@ export const live_v2_start__local_stt = {
   "targetRef": "thread_1"
 } satisfies LiveV2Start;
 
+export const live_v2_started__linked_chats_allowed = {
+  "acceptedFeatures": {
+    "canSaveSummary": false,
+    "canType": true,
+    "observations": [],
+    "playbackFeedback": false,
+    "workScopes": [
+      "thread"
+    ]
+  },
+  "epoch": "epoch_1",
+  "expiresAt": 1800000000000,
+  "linkedChatsAllowed": true,
+  "media": {
+    "answer": "v=0\\r\\n",
+    "kind": "openai_webrtc"
+  },
+  "scopeRevision": 1,
+  "sessionId": "session_1"
+} satisfies LiveV2Started;
+
 export const live_v2_started__local_stt = {
   "acceptedFeatures": {
     "canSaveSummary": false,
@@ -12725,6 +12759,21 @@ export const live_voice_session_start_response__codex_v3_started = {
   "sessionId": "live-1",
   "state": "listening",
   "transport": "codex_webrtc_v3_byos",
+  "turnId": 1,
+  "voices": [
+    "marin"
+  ]
+} satisfies LiveVoiceSessionStartResponse;
+
+export const live_voice_session_start_response__linked_chats_allowed = {
+  "authPolicy": "explicit_api_key_only",
+  "consumerOauthProxyingAllowed": false,
+  "linkedChatsAllowed": true,
+  "mode": "thread_live",
+  "sdpAnswer": "v=0\r\n",
+  "sessionId": "live-1",
+  "state": "listening",
+  "transport": "byok_realtime",
   "turnId": 1,
   "voices": [
     "marin"
@@ -20330,6 +20379,8 @@ export const storage_cleanup_run__example = {
 
 export const storage_cleanup_settings__example = {
   "worktreeAfterDays": 7,
+  "worktreeBuildOutputBudgetGib": null,
+  "worktreeBuildOutputHours": 48,
   "worktreeCleanupPreview": true,
   "worktreeKeepRecent": 15,
   "worktreeKeepWhen": "uncommitted-changes",

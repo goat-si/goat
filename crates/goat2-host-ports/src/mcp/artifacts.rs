@@ -34,7 +34,8 @@ pub struct ArtifactCreateArgs {
     pub text: String,
     #[serde(default)]
     pub project_id: Option<String>,
-    /// What the artifact may do when it runs (P1-C: `{storage: true}` for `window.goat.storage`).
+    /// What the artifact may do when it runs: `{storage: true}` for `window.goat.storage`, `{ai: true}`
+    /// for `window.goat.ai`.
     #[serde(default)]
     pub capabilities: Option<goat2_contracts::ArtifactCapabilities>,
     /// What it is for; without it the host's rules decide.

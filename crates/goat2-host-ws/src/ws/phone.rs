@@ -480,10 +480,13 @@ pub fn phone_router_with_services_and_mode(
         crate::assets::upload_router(u).route_layer(axum::middleware::from_fn(forbid_temporary_web))
     });
     // Artifacts are read-only (GET/HEAD only) for TemporaryWeb sessions.
-    let artifacts_router = services
-        .artifacts
-        .clone()
-        .map(|r| r.route_layer(axum::middleware::from_fn(temporary_web_read_only_http)));
+    let artifacts_router = services.artifacts.clone().map(|r| {
+        r.route_layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            require_operate_for_artifact_ai,
+        ))
+        .route_layer(axum::middleware::from_fn(temporary_web_read_only_http))
+    });
     let host_data_dir = services
         .account_data_dir
         .clone()
@@ -735,6 +738,35 @@ async fn temporary_web_read_only_http(
                 "error": "temporary_web_read_only",
                 "message": "Temporary web sessions are restricted to read-only GET/HEAD requests."
             }),
+        );
+    }
+    next.run(req).await
+}
+
+/// `window.goat.ai` spends the owner's model budget, and its consent and pause are the owner's too:
+/// a device that may only read gets no more than the state.
+async fn require_operate_for_artifact_ai(
+    State(auth): State<PhoneAuth>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use goat2_host_assets::artifact_render::ai::AI_READ_OPS;
+    let acts = req
+        .uri()
+        .path()
+        .strip_prefix(goat2_contracts::ARTIFACT_AI_ROUTE)
+        .is_some_and(|op| !AI_READ_OPS.contains(&op.trim_start_matches('/')));
+    let refused = acts
+        && !req
+            .extensions()
+            .get::<ConnectInfo<PhoneAddr>>()
+            .is_some_and(|ConnectInfo(PhoneAddr(client))| {
+                has_phone_scope(&auth.phones, client, "orchestration:operate")
+            });
+    if refused {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({ "code": "forbidden" }),
         );
     }
     next.run(req).await
@@ -1397,6 +1429,7 @@ async fn phone_connection(
     let sender = session.sealed_sender();
     Box::pin(connection(
         socket,
+        None,
         phone_app(app.host, app.options, app.inbox_wires),
         Some(session),
         sender,

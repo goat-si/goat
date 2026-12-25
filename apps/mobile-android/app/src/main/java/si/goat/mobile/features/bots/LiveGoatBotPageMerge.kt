@@ -45,10 +45,10 @@ internal object LiveGoatBotPageMerge {
         return Runs(runs, isStreaming = isDisputed && shown.isStreaming, isDisputed = isDisputed)
     }
 
-    /** The runs after an older page. It completes what is known and leaves the run of today alone. */
-    fun runsWithOlder(page: ParsedThreadPage, shown: ThreadDetailSnapshot, nowMs: Long): Runs {
-        val isOpen = shown.isStreaming || shown.runBoundaries.any { it.finishedAtEpochMs == null }
-        return Runs(ThreadPageMerge.olderRuns(shown.runBoundaries, page.runBoundaries, isOpen, nowMs), shown.isStreaming)
+    /** Newest first: the rows from before the newest page. */
+    fun olderRows(page: ParsedThreadPage, shown: List<ThreadFeedItem>): List<ThreadFeedItem> {
+        val first = page.oldestSeq ?: page.minSeq
+        return shown.filter { (it.seq ?: 0L) in 1L until first }
     }
 
     /**

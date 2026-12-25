@@ -69,7 +69,9 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         val folder = System.getenv("AND_B31_RENDER_DIR")?.takeIf { it.isNotBlank() } ?: return
         val root = activity.window.decorView
         val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-        root.draw(Canvas(bitmap))
+        // A sheet has a window of its own above the page.
+        val canvas = Canvas(bitmap)
+        windows().filter { it.width > 0 && it.isShown }.forEach { it.draw(canvas) }
         File(folder).mkdirs()
         File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -86,11 +88,16 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
             if (view is ViewRootForTest) owners += view
             if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
         }
+        windows().forEach(::walk)
+        return owners.flatMap { it.measureAndLayoutForTest(); it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
+    }
+
+    /** The page and what opens over it, from back to front. */
+    @Suppress("UNCHECKED_CAST")
+    private fun windows(): List<View> {
         val global = Class.forName("android.view.WindowManagerGlobal")
         val field = global.getDeclaredField("mViews").apply { isAccessible = true }
-        @Suppress("UNCHECKED_CAST")
-        (field.get(global.getMethod("getInstance").invoke(null)) as List<View>).toList().forEach(::walk)
-        return owners.flatMap { it.measureAndLayoutForTest(); it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
+        return (field.get(global.getMethod("getInstance").invoke(null)) as List<View>).toList()
     }
 
     private fun SemanticsNode.shows(label: String) = config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } ||

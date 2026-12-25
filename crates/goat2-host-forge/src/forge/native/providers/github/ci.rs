@@ -1,8 +1,10 @@
 //! GitHub Actions and deployment reads.
-use super::transport::{Ctx, GhError, Rest, fixed_failure};
+use super::transport::{Ctx, GhError, Rest, fixed_failure, reason_failure};
 use super::{api, core, mapping};
 use crate::forge::ForgeError;
 use serde_json::{Value, json};
+#[path = "ci_artifacts.rs"]
+mod artifacts;
 #[path = "ci_deployments.rs"]
 mod deployments;
 #[path = "ci_json.rs"]
@@ -157,4 +159,25 @@ pub(crate) async fn rpc_deployments(cx: &Ctx, params: &Value) -> Result<Value, F
     api::verify_pr_url(key.host, key.repository, key.number, &detail.url)?;
     let head = detail.head_sha.as_deref().ok_or(ForgeError::Unavailable)?;
     deployments::read(cx, &key, &detail, head).await
+}
+
+pub(crate) async fn rpc_build_artifacts(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    let mut base = params.clone();
+    let query = base
+        .as_object_mut()
+        .and_then(|object| object.remove("query"))
+        .and_then(|query| serde_json::from_value(query).ok())
+        .filter(goat2_contracts::PullRequestArtifactQuery::is_valid)
+        .ok_or(ForgeError::BadRequest)?;
+    let key = mapping::key(&base)?;
+    let detail = core::change_request(cx, key.host, key.repository, key.number)
+        .await
+        .map_err(|e| reason_failure(&e))?;
+    api::verify_pr_url(key.host, key.repository, key.number, &detail.url)?;
+    let head = detail
+        .head_sha
+        .as_deref()
+        .filter(|h| (40..=64).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or(ForgeError::Transport)?;
+    artifacts::read(cx, &key, head, &query).await
 }

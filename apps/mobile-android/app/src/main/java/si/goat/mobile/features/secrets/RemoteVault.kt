@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
+import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.InboxSecretKind
 
@@ -56,7 +57,8 @@ enum class RemoteVaultFailure {
             "vault_item_changed", "vault_item_unusable" -> ITEM_CHANGED
             "secret_request_changed", "secret_request_not_open", "secret_request_closed", "already_answered" -> REQUEST_CLOSED
             "remote_outdated" -> OUTDATED
-            null, "unknown_outcome" -> UNKNOWN
+            // The host says "unknown_outcome". This phone says RPC_OUTCOME_UNKNOWN when no answer came in time.
+            null, RPC_OUTCOME_UNKNOWN, "unknown_outcome" -> UNKNOWN
             else -> FAILED
         }
     }

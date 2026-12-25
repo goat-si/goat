@@ -103,7 +103,7 @@ impl Shared {
 
     pub(super) fn release_url_wait(self: &Arc<Self>, id: &str, expired: bool) {
         let turn_id = {
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             let waits = &mut state.url_completions;
             if !expired
                 && (waits.unique.get(id) != Some(&true)

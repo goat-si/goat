@@ -179,7 +179,14 @@ pub trait LiveActionPort: Send + Sync {
     fn may_send_page_text(&self, _receiver: &str, _linked: bool) -> bool {
         false
     }
-    /// Differs once the answer of [Self::may_send_page_text] can have changed during a call.
+    /// Whether a person allowed every Google Workspace app for the vendor, so that chats this host
+    /// cannot check may go there too, also those of a machine linked later. A port that does not
+    /// answer refuses.
+    fn may_quote_linked_chats(&self, _receiver: &str) -> bool {
+        false
+    }
+    /// Differs once the answer of [Self::may_send_page_text] or [Self::may_quote_linked_chats] can
+    /// have changed during a call.
     fn transfer_changes(&self) -> (u64, usize) {
         (0, 0)
     }

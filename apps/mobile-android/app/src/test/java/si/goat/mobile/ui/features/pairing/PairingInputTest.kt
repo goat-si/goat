@@ -110,8 +110,11 @@ class PairingInputTest {
         assertEquals(ConnectHubIntent.ADD_ROUTE, resolveConnectHubIntent("hub", routeFor = "env-1", savedEnvironmentCount = 0))
         assertEquals(ConnectHubIntent.ADD_SERVER, resolveConnectHubIntent("add-server", null, 2))
         assertEquals(ConnectHubIntent.HUB, resolveConnectHubIntent(null, null, 0))
-        assertEquals(ConnectHubIntent.CHANGE_HUB, resolveConnectHubIntent(null, null, 1))
-        assertEquals(ConnectHubIntent.CHANGE_HUB, resolveConnectHubIntent("add-route", null, 1))
+        // Replacing a computer deletes its unsent work, so only "change-hub" ever means that.
+        for (intent in listOf(null, "", "add-route", "newer-intent")) {
+            assertEquals("$intent", ConnectHubIntent.ADD_SERVER, resolveConnectHubIntent(intent, null, 1))
+        }
+        assertEquals(ConnectHubIntent.CHANGE_HUB, resolveConnectHubIntent("change-hub", null, 1))
         assertEquals("Change machine", pairingScreenCopy(ConnectHubIntent.CHANGE_HUB).title)
         assertEquals("Pair another machine", pairingScreenCopy(ConnectHubIntent.ADD_SERVER).title)
     }

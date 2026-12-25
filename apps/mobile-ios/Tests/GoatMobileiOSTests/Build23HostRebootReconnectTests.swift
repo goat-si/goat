@@ -99,6 +99,8 @@ final class Build23HostRebootReconnectTests: XCTestCase {
 
         await client.forceReconnectAndRefresh()
         await settle(client)
+        bridge.sayHello(environmentID: Self.hub, socketID: try XCTUnwrap(socketID(client)))
+        await settle(client)
 
         XCTAssertEqual(bridge.openedSockets.count, 2, "A pull must not wait for the backoff timer")
         XCTAssertTrue(isOnline(client))

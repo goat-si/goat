@@ -292,6 +292,12 @@ public enum InlineMarkdownParser {
                     index = nextIdx; continue
                 }
             }
+            if ch == "c" || ch == "C", index == 0 || !(chars[index - 1].isLetter || chars[index - 1].isNumber),
+               let (link, threadID, end) = bareCodexLink(in: chars, from: index)
+            {
+                emit(.threadReference(label: link, urlString: RustRichMarkdownBridge.threadReferenceURL(threadID)))
+                index = end; continue
+            }
             if (ch == "h" || ch == "H" || ch == "g" || ch == "G"),
                (index == 0 || !(chars[index - 1].isLetter || chars[index - 1].isNumber)),
                let (cleanURL, trailingIdx) = parseBareURL(in: chars, from: index)
@@ -508,6 +514,14 @@ public enum InlineMarkdownParser {
         var trimmedEnd = end
         while trimmedEnd > start + pLen, ".,;:!?".contains(chars[trimmedEnd - 1]) { trimmedEnd -= 1 }
         return trimmedEnd > start + pLen ? (String(chars[start..<trimmedEnd]), trimmedEnd) : nil
+    }
+
+    /// Only a whole session id is a link, so `codex://threads/new` stays text.
+    private static func bareCodexLink(in chars: [Character], from start: Int) -> (link: String, threadID: String, nextIndex: Int)? {
+        let end = start + CodexThreadLink.prefix.count + 36
+        guard end <= chars.count, let threadID = CodexThreadLink.threadID(ofLink: String(chars[start..<end])),
+              end == chars.count || !((chars[end].isASCII && (chars[end].isLetter || chars[end].isNumber)) || "-_/?#".contains(chars[end])) else { return nil }
+        return (String(chars[start..<end]), threadID, end)
     }
 
     private static func bareThreadDisplayLabel(from urlString: String) -> String {

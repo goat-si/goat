@@ -1,4 +1,5 @@
 use super::*;
+use goat2_host_kit::locked::Locked as _;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
@@ -52,17 +53,16 @@ impl FakeApp {
     }
 
     pub fn set_not_ready(&self, code: &'static str, next_step: &'static str) {
-        self.state.lock().unwrap().not_ready = Some((code, next_step));
+        self.state.locked().not_ready = Some((code, next_step));
     }
 
     pub fn set_ready(&self) {
-        self.state.lock().unwrap().not_ready = None;
+        self.state.locked().not_ready = None;
     }
 
     pub fn push(&self, method: AppMethod, result: Result<AppReply, AppError>) {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .scripted
             .entry(method)
             .or_default()
@@ -102,43 +102,39 @@ impl FakeApp {
     }
 
     pub fn push_preflight_batch(&self, result: Option<Vec<(u64, AppError)>>) {
-        self.state
-            .lock()
-            .unwrap()
-            .preflight_batches
-            .push_back(result);
+        self.state.locked().preflight_batches.push_back(result);
     }
 
     pub fn calls(&self) -> Vec<FakeCall> {
-        self.state.lock().unwrap().calls.clone()
+        self.state.locked().calls.clone()
     }
 
     pub fn turn_ended_calls(&self) -> Vec<(String, u64, TurnEndReason)> {
-        self.state.lock().unwrap().turn_ended_calls.clone()
+        self.state.locked().turn_ended_calls.clone()
     }
 
     /// For unscripted calls of this method, answer like a v1 observe that followed a
     /// sheet: the value is the observation, carrying ctx.target_ref with its generation
     /// raised by one (NotSent).
     pub fn bump_target_ref(&self, method: AppMethod) {
-        self.state.lock().unwrap().bump_target.insert(method);
+        self.state.locked().bump_target.insert(method);
     }
 
     pub fn set_host_cursor_allowed(&self, allowed: bool) {
-        self.state.lock().unwrap().host_cursor_allowed = allowed;
+        self.state.locked().host_cursor_allowed = allowed;
     }
 
     pub fn agent_cursor_enabled(&self) -> bool {
-        self.state.lock().unwrap().agent_cursor_enabled
+        self.state.locked().agent_cursor_enabled
     }
 
     pub fn clipboard_copy_events(&self) -> Vec<(String, String, bool)> {
-        self.state.lock().unwrap().clipboard_copy_events.clone()
+        self.state.locked().clipboard_copy_events.clone()
     }
 
     pub fn set_cell_clipboard_owned(&self, thread: &str, cell_id: &str, owned: bool) {
         let key = (thread.to_owned(), cell_id.to_owned());
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         if owned {
             state.clipboard_owned.insert(key);
         } else {
@@ -150,37 +146,36 @@ impl FakeApp {
 #[async_trait]
 impl AppEngine for FakeApp {
     async fn readiness(&self, _thread: &ThreadId) -> AppReadiness {
-        match &self.state.lock().unwrap().not_ready {
+        match &self.state.locked().not_ready {
             Some((code, next_step)) => AppReadiness::NotReady { code, next_step },
             None => AppReadiness::Ready,
         }
     }
 
     fn host_cursor_allowed(&self) -> bool {
-        self.state.lock().unwrap().host_cursor_allowed
+        self.state.locked().host_cursor_allowed
     }
 
     fn effective_cursor_enabled(&self) -> bool {
-        let state = self.state.lock().unwrap();
+        let state = self.state.locked();
         state.host_cursor_allowed && state.agent_cursor_enabled
     }
 
     async fn set_agent_cursor_enabled(&self, enabled: bool) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         state.agent_cursor_enabled = enabled;
         state.host_cursor_allowed && state.agent_cursor_enabled
     }
 
     async fn on_turn_ended(&self, session_key: &str, turn_rank: u64, reason: TurnEndReason) {
-        self.state.lock().unwrap().turn_ended_calls.push((
-            session_key.to_owned(),
-            turn_rank,
-            reason,
-        ));
+        self.state
+            .locked()
+            .turn_ended_calls
+            .push((session_key.to_owned(), turn_rank, reason));
     }
 
     async fn begin_cell_clipboard_copy(&self, thread: &ThreadId, cell_id: &str) -> Option<i64> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         state
             .clipboard_owned
             .remove(&(thread.as_str().to_owned(), cell_id.to_owned()));
@@ -194,7 +189,7 @@ impl AppEngine for FakeApp {
         before: Option<i64>,
         succeeded: bool,
     ) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         state.clipboard_copy_events.push((
             thread.as_str().to_owned(),
             cell_id.to_owned(),
@@ -209,8 +204,7 @@ impl AppEngine for FakeApp {
 
     async fn cell_owns_clipboard(&self, thread: &ThreadId, cell_id: &str) -> bool {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .clipboard_owned
             .contains(&(thread.as_str().to_owned(), cell_id.to_owned()))
     }
@@ -219,12 +213,7 @@ impl AppEngine for FakeApp {
         &self,
         _calls: &[(AppCallCtx, AppMethod, Value)],
     ) -> Option<Vec<(u64, AppError)>> {
-        self.state
-            .lock()
-            .unwrap()
-            .preflight_batches
-            .pop_front()
-            .flatten()
+        self.state.locked().preflight_batches.pop_front().flatten()
     }
 
     async fn call(
@@ -233,7 +222,7 @@ impl AppEngine for FakeApp {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.locked();
         if let Some((code, next_step)) = state.not_ready {
             return Err(AppError::new(code, "app engine not ready", Effect::NotSent)
                 .with_next_step(next_step));

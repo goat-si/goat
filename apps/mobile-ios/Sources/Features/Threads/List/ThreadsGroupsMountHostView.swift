@@ -72,6 +72,12 @@ struct ThreadsOrganizeMount: ViewModifier {
                 )
                 .environment(\.goatPalette, palette)
             }
+            .sheet(item: $store.projectMoveThread) { thread in
+                ThreadProjectMoveSheet(
+                    thread: thread, client: workspace.client, onClose: { store.projectMoveThread = nil }, onMoved: refresh
+                )
+                .environment(\.goatPalette, palette)
+            }
             .sheet(item: $store.boardGroup) { group in
                 ThreadGroupBoardSheet(viewModel: viewModel, workspace: workspace, group: group, threads: threads, refresh: refresh,
                                       onClose: { store.boardGroup = nil })

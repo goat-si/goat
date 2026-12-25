@@ -496,8 +496,6 @@
     <string name="b23_acct_waitlist">Early-Access-Warteliste</string>
     <string name="b23_acct_relay_active">Verwaltetes E2EE-Relay aktiv</string>
     <string name="b23_acct_local_direct">Lokal und direkt über Tailscale</string>
-    <string name="b23_acct_billing_paid">Abo, Zahlungsmethoden und Rechnungen verwaltest du in den GOAT-Cloud-Einstellungen auf Desktop oder Web.</string>
-    <string name="b23_acct_billing_free">Die Nutzung lokaler und gekoppelter Geräte ist kostenlos. Tarif-Upgrades und Abrechnung verwaltest du in GOAT Desktop oder im Web.</string>
     <string name="b23_acct_billing_waitlist">Der Zugang zum Cloud-Relay steht auf der Warteliste. Lokales Koppeln und Koppeln über Tailscale sind weiterhin sofort möglich.</string>
     <string name="b23_acct_runs_paired">%1$s aktive Agentenläufe auf dem gekoppelten Gerät</string>
     <string name="b23_acct_relay_hold">Das Cloud-Relay ist wegen der Löschsperre pausiert, bis du dich erneut anmeldest.</string>

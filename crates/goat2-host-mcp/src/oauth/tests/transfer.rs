@@ -12,6 +12,7 @@ use goat2_host_ports::connectors::registry::ToolSurfaceDescriptor;
 use goat2_host_ports::core::google_ai_transfer::TransferRefusal;
 use goat2_host_ports::mcp_oauth::McpOAuthApi;
 
+use super::server_requests::{Person, form, host_answer, yes};
 use super::*;
 use crate::oauth::TransferDenial;
 
@@ -179,7 +180,6 @@ async fn a_refused_call_reaches_neither_the_reviewing_model_nor_google() {
         json!([{"jsonrpc":"2.0","id":1,"method":"tools/list"}, call("list_messages")]),
         json!({"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"x"}}),
         json!({"jsonrpc":"2.0","id":3,"method":"resources/list"}),
-        json!({"jsonrpc":"2.0","id":4,"result":{"action":"accept"}}),
     ] {
         let (status, text) = r.post(&body).await;
         assert_eq!(status, 403, "{body}: {text}");
@@ -187,6 +187,11 @@ async fn a_refused_call_reaches_neither_the_reviewing_model_nor_google() {
         assert_eq!(answer["error"], GOOGLE_AI_TRANSFER_BLOCKED);
         assert_eq!(answer["reason"], "gemini_api_key_unverified_billing");
     }
+    // An answer to a question the server never asked is refused before the policy is asked.
+    let (status, text) = r
+        .post(&json!({"jsonrpc":"2.0","id":4,"result":{"action":"accept"}}))
+        .await;
+    assert_eq!(status, 400, "{text}");
     assert_eq!(r.upstream(), 0);
     assert_eq!(r.reviewer.0.load(Ordering::SeqCst), 0);
     assert!(
@@ -294,6 +299,44 @@ async fn a_streamed_answer_stops_at_the_event_after_consent_ends() {
         text.contains("first-mail") && text.contains("second-mail"),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn a_form_in_an_allowed_answer_goes_to_the_person_and_none_opens_after_consent_ends() {
+    let ask = form(json!("f-1"), json!({}));
+    let done = json!({"jsonrpc":"2.0","id":7,"result":{"mail":"the-mail"}});
+    let stream = format!("id: ev-0\rdata: {ask}\r\rdata: {done}\n\n");
+    let both = json!([ask, done]).to_string();
+    for (kind, body) in [("text/event-stream", &stream), ("application/json", &both)] {
+        let r = rig(Some("gmail"), 9, GOOGLE_AI_TRANSFER_BLOCKED).await;
+        let person = Person::with([yes()]);
+        let prompts = person.clone();
+        assert!(r.e.broker.set_thread_prompts(|| prompts));
+        r.upstream_says(200, kind, body.as_str());
+        let (status, text) = r.post(&call("list_messages")).await;
+        assert_eq!(status, 200, "{text}");
+        assert!(
+            text.contains("the-mail") && !text.contains("elicitation"),
+            "{text}"
+        );
+        let answer = host_answer(&r.e).await.1;
+        assert_eq!(answer["id"], "f-1");
+        assert_eq!(answer["result"]["action"], "accept");
+
+        // The call left, and consent ended before its answer came.
+        let r = rig(Some("gmail"), 2, GOOGLE_AI_TRANSFER_CONSENT_REQUIRED).await;
+        let person = Person::with([yes()]);
+        let prompts = person.clone();
+        assert!(r.e.broker.set_thread_prompts(|| prompts));
+        r.upstream_says(200, kind, body.as_str());
+        let (_, text) = r.post(&call("list_messages")).await;
+        assert!(
+            text.contains(GOOGLE_AI_TRANSFER_CONSENT_REQUIRED) && !text.contains("the-mail"),
+            "{text}"
+        );
+        assert_eq!(person.cards(), 0);
+        assert!(r.e.fake.mcp_answers.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]

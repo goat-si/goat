@@ -15,7 +15,7 @@ use crate::forge::ForgeError;
 /// Every helper method the GitHub driver serves (reads, writes and candidates); the replay
 /// harness resolves fixture methods against it.
 #[cfg(test)]
-pub(crate) const METHODS: [&str; 49] = [
+pub(crate) const METHODS: [&str; 51] = [
     "pr.get",
     "pr.checkout_info",
     "pr.detail",
@@ -27,12 +27,14 @@ pub(crate) const METHODS: [&str; 49] = [
     "issue.search",
     "pr.timeline",
     "pr.diff",
+    "pr.diff_batch",
     "pr.diff_file_contents",
     "forge.providers",
     "repository.parent",
     "pr.viewed_files",
     "quota.spend",
     "pr.workflow_runs",
+    "pr.build_artifacts",
     "pr.check_log",
     "pr.deployments",
     "issue.capabilities",
@@ -80,12 +82,14 @@ pub(crate) async fn call(cx: &Ctx, method: &str, params: &Value) -> Result<Value
         "issue.search" => issues::rpc_issue_search(cx, params).await,
         "pr.timeline" => timeline::rpc_timeline(cx, params).await,
         "pr.diff" => diff::rpc_diff(cx, params).await,
+        "pr.diff_batch" => diff::rpc_diff_batch(cx, params).await,
         "pr.diff_file_contents" => diff::rpc_diff_file_contents(cx, params).await,
         "forge.providers" => status::rpc_providers(cx, params).await,
         "repository.parent" => repository::rpc_repository_parent(cx, params).await,
         "pr.viewed_files" => viewed::rpc_viewed_files(cx, params).await,
         "quota.spend" => quota::rpc_quota_spend(cx, params).await,
         "pr.workflow_runs" => ci::rpc_workflow_runs(cx, params).await,
+        "pr.build_artifacts" => ci::rpc_build_artifacts(cx, params).await,
         "pr.check_log" => ci::rpc_check_log(cx, params).await,
         "pr.deployments" => ci::rpc_deployments(cx, params).await,
         "issue.capabilities" => issue_writes::rpc_issue_capabilities(cx, params).await,

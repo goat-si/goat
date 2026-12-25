@@ -150,8 +150,9 @@ public struct ComposerSendPresentation: Sendable, Equatable {
             return .queue
         }
         guard input.run.phase == .running else { return .auto }
-        guard input.run.canSteer else { return .queue }
+        // The host gathers these itself, also for an agent that takes no message during its turn.
         if input.collectsFollowUps, action == .primary { return .auto }
+        guard input.run.canSteer else { return .queue }
         let followUp = input.followUp
         switch action {
         case .primary:

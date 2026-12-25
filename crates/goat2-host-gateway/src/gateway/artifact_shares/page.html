@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>GOAT</title>
+<style nonce="__NONCE__">
+:root{color-scheme:light dark;--page:light-dark(#fff,#161616);--ink:light-dark(#1a1a1a,#ededed);--quiet:light-dark(#666,#a0a0a0);--line:light-dark(#0000001f,#ffffff24)}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--page);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 16px;padding:12px 20px;border-bottom:1px solid var(--line)}
+h1{flex:1 1 auto;min-width:0;margin:0;font-size:15px;font-weight:600;overflow-wrap:anywhere}
+header p{margin:0;color:var(--quiet);font-size:12px}
+main{flex:1;min-height:0;display:flex}
+iframe{flex:1;border:0;background:#fff}
+pre{flex:1;margin:0;padding:20px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 ui-monospace,Menlo,Consolas,monospace}
+.message{margin:auto;padding:24px;max-width:420px;text-align:center}
+.message h1{font-size:17px}
+.message p{color:var(--quiet)}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:8px;padding:8px 16px;min-height:40px;cursor:pointer}
+button:focus-visible{outline:2px solid;outline-offset:2px}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<header hidden><h1></h1><p id="about"></p><p id="until"></p></header>
+<main><div class="message" role="status"></div></main>
+<script nonce="__NONCE__">
+(async () => {
+  "use strict";
+  const words = {"en":["Opening…","Shared copy, read only","Until {date}","This link doesn't open anything","It was ended, ran out or is incomplete. Ask the person who sent it for a new one.","The copy couldn't be loaded","Try again"],"ko":["여는 중…","공유된 사본, 읽기 전용","{date}까지","이 링크로 열 수 있는 것이 없습니다","공유가 끝났거나 기간이 지났거나 링크가 일부만 복사되었습니다. 보낸 사람에게 새 링크를 요청하세요.","사본을 불러오지 못했습니다","다시 시도"],"ja":["開いています…","共有されたコピー（読み取り専用）","{date} まで","このリンクで開けるものはありません","共有が終了したか、期限が切れたか、リンクが途中で切れています。送った人に新しいリンクを頼んでください。","コピーを読み込めませんでした","再試行"],"zh":["正在打开…","共享副本，只读","有效期至 {date}","此链接没有可打开的内容","共享已结束、已过期，或链接不完整。请向发送者索取新链接。","无法加载副本","重试"],"de":["Wird geöffnet…","Geteilte Kopie, nur lesen","Bis {date}","Dieser Link öffnet nichts","Er wurde beendet, ist abgelaufen oder unvollständig. Bitte die Person, die ihn geschickt hat, um einen neuen.","Die Kopie konnte nicht geladen werden","Erneut versuchen"],"es":["Abriendo…","Copia compartida, solo lectura","Hasta {date}","Este enlace no abre nada","Se cerró, caducó o está incompleto. Pide uno nuevo a quien te lo envió.","No se pudo cargar la copia","Reintentar"],"fr":["Ouverture…","Copie partagée, lecture seule","Jusqu’au {date}","Ce lien n’ouvre rien","Il a été arrêté, a expiré ou est incomplet. Demandez-en un nouveau à la personne qui l’a envoyé.","Impossible de charger la copie","Réessayer"],"pt":["Abrindo…","Cópia compartilhada, somente leitura","Até {date}","Este link não abre nada","Ele foi encerrado, expirou ou está incompleto. Peça um novo a quem o enviou.","Não foi possível carregar a cópia","Tentar de novo"],"ru":["Открывается…","Общая копия, только чтение","До {date}","По этой ссылке ничего не открывается","Доступ закрыт, срок истёк или ссылка неполная. Попросите новую у отправителя.","Не удалось загрузить копию","Повторить"]};
+  const lang = (navigator.languages || [navigator.language]).map((l) => String(l).slice(0, 2)).find((l) => words[l]) || "en";
+  document.documentElement.lang = lang;
+  const [opening, about, until, gone, goneWhy, failed, again] = words[lang];
+  const main = document.querySelector("main");
+  const make = (tag, text) => { const e = document.createElement(tag); if (text) e.textContent = text; return e; };
+  const say = (title, why, retry) => {
+    const box = make("div"); box.className = "message"; box.setAttribute("role", "status");
+    box.append(make("h1", title));
+    if (why) box.append(make("p", why));
+    if (retry) { const b = make("button", again); b.type = "button"; b.onclick = () => location.reload(); box.append(b); }
+    main.replaceChildren(box);
+  };
+  addEventListener("hashchange", () => location.reload());
+  const link = location.hash.slice(1);
+  if (!/^g2s2\.[\w-]+\.[\w-]+$/.test(link)) return say(gone, goneWhy);
+  say(opening);
+  let copy;
+  try {
+    const r = await fetch("../api/artifacts/shared/open", { headers: { authorization: "Bearer " + link }, cache: "no-store", credentials: "omit" });
+    if (r.status === 404) return say(gone, goneWhy);
+    if (!r.ok) return say(failed, "", true);
+    copy = await r.json();
+  } catch { return say(failed, "", true); }
+  document.title = copy.title;
+  const head = document.querySelector("header");
+  head.querySelector("h1").textContent = copy.title;
+  head.querySelector("#about").textContent = about;
+  head.querySelector("#until").textContent = until.replace("{date}", new Date(copy.expiresAtMs).toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" }));
+  head.hidden = false;
+  if (copy.view) {
+    const frame = make("iframe");
+    frame.title = copy.title;
+    frame.setAttribute("sandbox", "allow-scripts allow-forms");
+    frame.referrerPolicy = "no-referrer";
+    frame.src = "../api/artifacts/shared/view/" + copy.view;
+    main.replaceChildren(frame);
+  } else {
+    const text = make("pre", copy.text);
+    text.tabIndex = 0;
+    main.replaceChildren(text);
+  }
+})();
+</script>
+</body>
+</html>

@@ -90,6 +90,20 @@ struct GoatBotUnreadPillView: View {
     }
 }
 
+/// Stands where messages are missing, in the words of a thread (`ThreadHistoryGap`).
+struct GoatBotHistoryGapView: View {
+    @Environment(\.goatPalette) private var palette
+
+    var body: some View {
+        Text(verbatim: ThreadParsedPage.gapNotice)
+            .font(.footnote)
+            .foregroundStyle(palette.foregroundMuted.color)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+    }
+}
+
 /// RN `GoatBotNewBelowPill` (`GoatBotUnreadMarker.tsx:192-210`):
 /// floats just above the composer while new bot replies wait below as the person reads further up.
 struct GoatBotNewBelowPillView: View {

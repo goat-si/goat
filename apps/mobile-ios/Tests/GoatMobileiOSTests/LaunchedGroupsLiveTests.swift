@@ -16,8 +16,9 @@ final class LaunchedGroupsLiveTests: XCTestCase {
 
     func testBeforeTheHostSaysHelloThePhoneSendsNoOptionalField() async throws {
         let host = try await Host.connect()
+        host.client.sendHeldFirstCards(environmentID: Host.env, socketID: host.socketID)
         let requests = host.cardsRequests()
-        XCTAssertFalse(requests.isEmpty)
+        XCTAssertFalse(requests.isEmpty, "the wait for the hello is over")
         for page in requests { XCTAssertEqual(page as NSDictionary, ["kind": "initial", "sort": "settled"]) }
     }
 
@@ -25,21 +26,20 @@ final class LaunchedGroupsLiveTests: XCTestCase {
         let host = try await Host.connect(capabilities: ["launch_pages/1"])
         XCTAssertEqual(host.cardsRequests().last as NSDictionary?, ["kind": "initial", "sort": "settled", "launchChildren": true])
         await host.sayHello(["launch_pages/1"])
-        XCTAssertEqual(host.frames("subscribe_cards").count, 1, "a second hello asks nothing new")
+        XCTAssertEqual(host.cardsRequests().count, 1, "a second hello asks nothing new")
     }
 
     func testAHostThatSendsOnlyActiveThreadsIsAlwaysAskedWithoutACursor() async throws {
         let host = try await Host.connect(capabilities: Host.newHost)
-        let request = try XCTUnwrap(host.frames("subscribe_cards").last)
-        XCTAssertTrue(request["after"] is NSNull)
-        XCTAssertEqual(request["projectPage"] as? NSDictionary, ["kind": "initial", "zeroIdleChildren": true, "initialBudget": 35])
+        XCTAssertNil(host.fake.cardsRequests.last?.cursor)
+        XCTAssertEqual(host.cardsRequests().last as NSDictionary?, ["kind": "initial", "zeroIdleChildren": true, "initialBudget": 35])
     }
 
     func testAThreadThatFinishedWhileThePhoneWasAwayIsNotShownAsRunning() async throws {
         let host = try await Host.connect()
         await host.emit(["type": "cards_changed", "cards": [Host.card("gone", running: true), Host.card("stays", running: true)]])
         await host.sayHello(Host.newHost)
-        let subID = try XCTUnwrap(host.frames("subscribe_cards").last?["subId"] as? String)
+        let subID = "cards"
         await host.emit(["type": "cards_changed", "subId": subID, "cards": [Host.card("stays", running: true)]])
         await host.emit(["type": "cards_caught_up", "subId": subID])
         XCTAssertEqual(shown(host).map(\.id), [Host.scoped("stays")])

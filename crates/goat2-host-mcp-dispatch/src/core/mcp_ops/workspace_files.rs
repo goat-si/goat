@@ -386,6 +386,14 @@ impl McpSurface {
                     "Unknown workspace",
                 );
             }
+            // The hook for git:// addresses: they name no file on disk to resolve.
+            let range = goat2_contracts::workspace_files::WorkspaceFileRange {
+                offset: args.offset.unwrap_or(0),
+                length: args.max_bytes.unwrap_or(8192),
+            };
+            if file_io::git_uri::is_git_uri(&args.path) {
+                return read_git_address(&root, &args.path, range, &internal_dir);
+            }
             let target = match agent_workspace_path(std::path::Path::new(&root), &args.path, true) {
                 Ok(target) => target,
                 Err(e) => return agent_path_refusal(e),
@@ -416,54 +424,13 @@ impl McpSurface {
             // The read holds the resolved root and opens the file one name at a time without
             // following links (file_io::read_anchored), so a link swapped in after the check above
             // fails the read instead of leading outside the workspace or into .git (review r3 P1).
-            let range = goat2_contracts::workspace_files::WorkspaceFileRange {
-                offset: args.offset.unwrap_or(0),
-                length: args.max_bytes.unwrap_or(8192),
-            };
-            match file_io::read_anchored(
+            read_answer(file_io::read_anchored(
                 &target.root,
                 &resolved,
                 Some(range),
                 Some(&internal_dir),
-                256 * 1024 - 4096,
-            )
-            .and_then(file_io::checked_preview)
-            {
-                Ok(file) => {
-                    let mut value = json!({
-                        "path": file.relative_path,
-                        "contents": file.contents,
-                        "byteLength": file.byte_length,
-                        "offset": file.offset.unwrap_or(0),
-                        "nextOffset": file.next_offset.unwrap_or(0),
-                        "eof": !file.truncated,
-                        "exists": true,
-                    });
-                    if let Some(format) = file.text_format {
-                        value["textFormat"] = json!(format);
-                    }
-                    if let Some(version) = file.version {
-                        value["version"] = json!(version);
-                    }
-                    SurfaceResult::ok(value)
-                }
-                // Removed after the check: the same not_found a missing file gets.
-                Err(FileFailure::DeletedOnDisk) => {
-                    err(ErrorCode::NotFound, "not_found", "File not found")
-                }
-                Err(failure) => {
-                    let e = failure.to_command_error();
-                    SurfaceResult::Error {
-                        error: SurfaceError {
-                            code: e.code,
-                            reason: e.reason,
-                            message: e.message,
-                            retryable: e.retryable,
-                            details: e.details,
-                        },
-                    }
-                }
-            }
+                READ_ANSWER_BUDGET,
+            ))
         })
         .await;
         match result {
@@ -616,5 +583,163 @@ impl McpSurface {
             Ok(value) => value,
             Err(e) => internal(e),
         }
+    }
+}
+
+/// Escaped bytes of file text one workspace.read answer may carry.
+const READ_ANSWER_BUDGET: usize = 256 * 1024 - 4096;
+
+/// The workspace.read answer for a file read.
+fn read_answer(
+    read: Result<goat2_contracts::WorkspaceFile, crate::files::file_io::FileFailure>,
+) -> SurfaceResult {
+    use crate::files::file_io::{self, FileFailure};
+    match read.and_then(file_io::checked_preview) {
+        Ok(file) => {
+            let mut value = json!({
+                "path": file.relative_path,
+                "contents": file.contents,
+                "byteLength": file.byte_length,
+                "offset": file.offset.unwrap_or(0),
+                "nextOffset": file.next_offset.unwrap_or(0),
+                "eof": !file.truncated,
+                "exists": true,
+            });
+            if let Some(format) = file.text_format {
+                value["textFormat"] = json!(format);
+            }
+            if let Some(version) = file.version {
+                value["version"] = json!(version);
+            }
+            SurfaceResult::ok(value)
+        }
+        // Removed after the check: the same not_found a missing file gets.
+        Err(FileFailure::DeletedOnDisk) => err(ErrorCode::NotFound, "not_found", "File not found"),
+        Err(failure) => {
+            let e = failure.to_command_error();
+            SurfaceResult::Error {
+                error: SurfaceError {
+                    code: e.code,
+                    reason: e.reason,
+                    message: e.message,
+                    retryable: e.retryable,
+                    details: e.details,
+                },
+            }
+        }
+    }
+}
+
+/// workspace.read of a git:// address. The reader confines every path to the workspace. This adds
+/// the check every other agent read gets: the host's private data, recognised by identity.
+fn read_git_address(
+    root: &str,
+    uri: &str,
+    range: goat2_contracts::workspace_files::WorkspaceFileRange,
+    internal_dir: &std::path::Path,
+) -> SurfaceResult {
+    use crate::files::file_io::{FileFailure, git_uri};
+    let Ok(real) = std::fs::canonicalize(root) else {
+        return read_answer(Err(FileFailure::OperationFailed));
+    };
+    match private_data(internal_dir) {
+        Ok(private) => {
+            let shown = git_uri::show_path(uri).map(|path| real.join(path));
+            if private.contains(&real, &real)
+                || shown.is_some_and(|path| private.contains(&real, &path))
+            {
+                return private_data_refusal();
+            }
+        }
+        Err(refusal) => return *refusal,
+    }
+    read_answer(git_uri::read(
+        root,
+        uri,
+        Some(range),
+        Some(internal_dir),
+        READ_ANSWER_BUDGET,
+    ))
+}
+
+#[cfg(test)]
+mod git_address_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let mut command = std::process::Command::new("git");
+        goat2_engine_api::process::scrub_host_runtime_env(&mut command);
+        let done = command
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}");
+    }
+
+    fn read(root: &Path, uri: &str, data: &Path) -> Result<serde_json::Value, String> {
+        let range = goat2_contracts::workspace_files::WorkspaceFileRange {
+            offset: 0,
+            length: 8192,
+        };
+        match read_git_address(root.to_str().unwrap(), uri, range, data) {
+            SurfaceResult::Error { error } => Err(error.reason),
+            answer => Ok(serde_json::to_value(answer).unwrap()),
+        }
+    }
+
+    #[test]
+    fn an_agent_reads_history_but_never_the_hosts_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for path in [
+            "file.txt",
+            "data/memory/note.md",
+            "data/worktrees/p/w/kept.txt",
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "text-canary").unwrap();
+        }
+        git(root, &["init", "-q"]);
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "one"]);
+        let data = root.join("data");
+
+        let file = read(root, "git://show/HEAD:file.txt", &data).unwrap();
+        assert!(file.to_string().contains("text-canary"), "{file}");
+        for uri in [
+            "git://show/HEAD:data/memory/note.md",
+            "git://show/HEAD:data/worktrees/p/w/kept.txt",
+        ] {
+            assert_eq!(
+                read(root, uri, &data).unwrap_err(),
+                "workspace_path_outside_root",
+                "{uri}"
+            );
+        }
+        for folder in ["data", "data/worktrees", "data/worktrees/p"] {
+            let refused = read(&root.join(folder), "git://status", &data).unwrap_err();
+            assert_eq!(refused, "workspace_path_outside_root", "{folder}");
+        }
+        assert!(read(&data.join("worktrees/p/w"), "git://status", &data).is_ok());
+        // The argument check workspace.read makes first lets the addresses through.
+        for uri in [
+            "git://status",
+            "git://show/HEAD:file.txt",
+            "git://diff/HEAD~1..HEAD",
+        ] {
+            assert!(
+                crate::mcp::workspace_path::valid_agent_relative_path(uri, false),
+                "{uri}"
+            );
+        }
+        assert_eq!(
+            read(root, "git://show/--all:x", &data).unwrap_err(),
+            "invalid_git_uri"
+        );
     }
 }

@@ -395,7 +395,10 @@ internal class LivePairingHost(
             attached = true,
             loaded = true,
             environments = envs,
-            storedHubId = rememberedHubId?.takeIf { id -> envs.any { it.environmentId == id } } ?: envs.firstOrNull()?.environmentId,
+            // The computer in use. Never just the first one saved: "Change machine" removes the computer that is named here.
+            storedHubId = snapshot.hosts.firstOrNull { it.isActive }?.id
+                ?: rememberedHubId?.takeIf { id -> envs.any { it.environmentId == id } }
+                ?: envs.singleOrNull()?.environmentId,
             networkOffline = snapshot.isOffline,
         )
     }

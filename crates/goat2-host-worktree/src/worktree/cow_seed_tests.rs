@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -14,7 +14,7 @@ use super::cow_seed::{
 use super::create::{CreateWorktreeInput, create_worktree};
 use super::git::{Git, GitOptions};
 
-fn git_sync(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git_sync(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -33,7 +33,7 @@ fn git_sync(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn make_repo(dir: &Path) {
+pub(super) fn make_repo(dir: &Path) {
     git_sync(dir, &["init", "-b", "main"]);
     fs::create_dir_all(dir.join("src/nested")).unwrap();
     fs::write(dir.join("README.md"), "hello world\n").unwrap();
@@ -122,12 +122,12 @@ async fn cow_seed_succeeds_on_pure_clean_and_ignored_containing_templates() {
             "HEAD",
         ],
     );
-    let cloner = SimulatedCowCloner::succeeding();
+    let cloner = Arc::new(SimulatedCowCloner::succeeding());
     let outcome = execute_cow_seed_or_fallback(
         &git,
         &plan,
         &wt1,
-        &cloner,
+        cloner.clone(),
         CowFallbackCheckoutConfig::default(),
     )
     .await
@@ -190,12 +190,12 @@ async fn cow_seed_succeeds_on_pure_clean_and_ignored_containing_templates() {
             "HEAD",
         ],
     );
-    let cloner2 = SimulatedCowCloner::succeeding();
+    let cloner2 = Arc::new(SimulatedCowCloner::succeeding());
     let outcome2 = execute_cow_seed_or_fallback(
         &git,
         &plan2,
         &wt2,
-        &cloner2,
+        cloner2.clone(),
         CowFallbackCheckoutConfig::default(),
     )
     .await
@@ -246,7 +246,7 @@ async fn cow_seed_falls_back_transparently_on_unsupported_fs_and_toctou_race() {
         &git,
         &plan,
         &wt_unsup,
-        &SimulatedCowCloner::unsupported(),
+        Arc::new(SimulatedCowCloner::unsupported()),
         CowFallbackCheckoutConfig::default(),
     )
     .await
@@ -324,7 +324,7 @@ async fn cow_seed_falls_back_transparently_on_unsupported_fs_and_toctou_race() {
         &git,
         &plan_os,
         &wt_os,
-        &OsCowCloner,
+        Arc::new(OsCowCloner),
         CowFallbackCheckoutConfig::default(),
     )
     .await
@@ -362,13 +362,13 @@ async fn cow_seed_falls_back_transparently_on_unsupported_fs_and_toctou_race() {
     );
     // Pre-plant a stray extra file in wt_race to prove rollback purges non-.git entries completely.
     fs::write(wt_race.join("stray-leaked.txt"), "leaked").unwrap();
-    let race_cloner = SimulatedCowCloner::succeeding();
+    let race_cloner = Arc::new(SimulatedCowCloner::succeeding());
     *race_cloner.mutate_template_on_clone.lock().unwrap() = Some(repo.join("race-dirty.txt"));
     let race_outcome = execute_cow_seed_or_fallback(
         &git,
         &plan_race,
         &wt_race,
-        &race_cloner,
+        race_cloner.clone(),
         CowFallbackCheckoutConfig::default(),
     )
     .await
@@ -516,7 +516,7 @@ async fn cow_seed_resolves_toplevel_from_subdir_and_handles_readonly_dirs() {
         &git,
         &plan,
         &wt,
-        &SimulatedCowCloner::succeeding(),
+        Arc::new(SimulatedCowCloner::succeeding()),
         CowFallbackCheckoutConfig::default(),
     )
     .await

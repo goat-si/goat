@@ -5,14 +5,11 @@ import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -68,6 +65,7 @@ import si.goat.mobile.features.threads.newtask.rememberNewTaskFlow
 import si.goat.mobile.features.voice.GlobalVoiceInputControl
 import si.goat.mobile.features.adaptive.AdaptiveWorkspaceRoot
 import si.goat.mobile.designsystem.components.GoatFloatingDockLayout
+import si.goat.mobile.designsystem.components.isKeyboardOverWindow
 import si.goat.mobile.features.bots.tab.BotsScreen
 import si.goat.mobile.features.bots.tab.BotsInlineSearchRow
 import si.goat.mobile.features.bots.tab.BotsTabHeaderTrailing
@@ -592,7 +590,6 @@ private fun WorkspaceTabBody(
 }
 
 /** The phone layout (RN WorkspaceRootScreen.android.tsx:126-175): header, retained tab panes and the dock. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WorkspacePhoneHome(
     navigator: GoatNavigator,
@@ -648,7 +645,7 @@ private fun WorkspacePhoneHome(
         }
     }
     val visited = remember { LinkedHashSet<WorkspaceTab>() }.apply { add(selectedTab) }
-    val imeVisible = WindowInsets.isImeVisible
+    val keyboardUp = isKeyboardOverWindow()
     // Lane A4's floating dock layout lists scroll under; it removes the dock while the keyboard is up
     // (WorkspaceMuseDock.tsx:143) and reports what the dock covers.
     GoatFloatingDockLayout(
@@ -663,13 +660,13 @@ private fun WorkspacePhoneHome(
             )
         },
     ) { dockPadding ->
-        val covers = if (imeVisible) 0.dp else dockPadding.calculateBottomPadding()
+        val covers = if (keyboardUp) 0.dp else dockPadding.calculateBottomPadding()
         SideEffect { onDockCovers(covers) }
         // Each tab draws its header inside its retained pane, as RN's tab screens do (BotsTabScreen.tsx:757,
         // ThreadsTabHeader.tsx:40): a header's own Back handler (Threads search, ThreadsTabHeader.tsx:68-78) then
         // goes through that tab's dispatcher, ahead of the return to Bots, and its state is kept per tab.
         CompositionLocalProvider(
-            LocalWorkspaceDockClearance provides workspaceDockClearance(dockPadding.calculateBottomPadding(), imeVisible),
+            LocalWorkspaceDockClearance provides workspaceDockClearance(dockPadding.calculateBottomPadding(), keyboardUp),
         ) {
             WorkspaceTabPanes(selected = selectedTab, visited = visited, backRouter = router) { tab ->
                 Column(Modifier.fillMaxSize()) {

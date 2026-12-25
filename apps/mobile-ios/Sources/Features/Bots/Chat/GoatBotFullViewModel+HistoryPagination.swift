@@ -256,7 +256,7 @@ extension GoatBotFullViewModel {
             if oldestSeq != first { oldestSeq = first }
             if !hasMoreHistory { hasMoreHistory = true }
         }
-        // Skip redundant `@Observable` mutations on identical coalesced snapshots so SwiftUI `LazyVStack`
+        // Skip redundant `@Observable` mutations on identical coalesced snapshots so the chat
         // is never invalidated during active thinking/streaming ticks.
         if capped == rows && (capped.isEmpty == feedItems.isEmpty) {
             // A row that was written live gets its place in the log from the page. The rows look the same.
@@ -265,12 +265,14 @@ extension GoatBotFullViewModel {
         }
         let previous = rows
         let previousIndices = rowIndexByID
+        noteSavedReplies(from: previous, to: capped)
         rows = capped
         rowsRevision &+= 1
         rowIndexByID = Dictionary(capped.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { _, latest in latest })
         heldUTF16 = Dictionary(capped.map { ($0.id, $0.text.utf16.count) }, uniquingKeysWith: { _, latest in latest })
-        markdownByRowID = markdownByRowID.filter { rowIndexByID[$0.key] != nil }
-        cardReplies = cardReplies.filter { rowIndexByID[$0.key] != nil }
+        let shown = markdownByRowID.filter { rowIndexByID[$0.key] != nil }, cards = cardReplies.filter { rowIndexByID[$0.key] != nil }
+        if shown.count != markdownByRowID.count { markdownByRowID = shown }
+        if cards.count != cardReplies.count { cardReplies = cards }
         for row in capped {
             if let old = previousIndices[row.id], previous[old] == row { continue }
             parseMarkdown(row)
@@ -340,9 +342,10 @@ extension GoatBotFullViewModel {
         } else {
             parts = GoatBotReplyPart.split(row)
         }
-        cardReplies[row.id] = parts
-        markdownByRowID[row.id] = row.kind == .bot && parts == nil && !row.isStreaming
-            ? MarkdownBlockParser.parseCached(row.text) : nil
+        let blocks = row.kind == .bot && parts == nil && !row.isStreaming ? MarkdownBlockParser.parseCached(row.text) : nil
+        // Every row on screen reads these two, so a piece of a reply that changes neither must not write them.
+        if cardReplies[row.id] != parts { cardReplies[row.id] = parts }
+        if markdownByRowID[row.id] != blocks { markdownByRowID[row.id] = blocks }
     }
 
     static func message(for error: any Error) -> String {

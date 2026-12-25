@@ -145,7 +145,12 @@ class WebGLRenderer {
         throw new Error("Unsupported terminal backing size");
     }
     if (reset) {
-      if (previous?.metrics !== metrics || this.ratio !== ratio) this.atlas.clear();
+      // Opaque glyphs hold the background they were drawn on.
+      const sameGlyphs =
+        previous?.metrics === metrics &&
+        this.ratio === ratio &&
+        ghosttyColorsEqual(previous.snapshot.background, snapshot.background);
+      if (!sameGlyphs) this.atlas.clear();
       this.ratio = ratio;
       this.hashes = new Int32Array(snapshot.rows);
       this.rows = [];

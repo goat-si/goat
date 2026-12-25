@@ -338,6 +338,16 @@ impl FakeCore {
         self.locked().read_result = Some(result);
     }
 
+    /// The first process of a terminal. The fake core starts none of its own.
+    pub fn set_pid(&self, address: &str, pid: u32) {
+        let mut st = self.locked();
+        for terminal in &mut st.terminals {
+            if terminal["address"] == address {
+                terminal["pid"] = json!(pid);
+            }
+        }
+    }
+
     /// The core gives up on a terminal (keep turned off while it waited for a new shell).
     pub fn finish(&self, address: &str, reason: &str, exit_code: Option<i32>) {
         let mut st = self.state.lock().unwrap();

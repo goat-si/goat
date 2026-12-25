@@ -341,6 +341,8 @@ pub fn rewrite(
 
 /// Replace `goat.jsonl` by what `write` writes (header included), after `before_rename` agreed.
 /// Durable on return, with the new length. An error says whether the new file is in place already.
+/// No handle on the old file may outlive `write`: Windows cannot replace a file that is open, so a
+/// `write` that copies from it takes that handle by value.
 pub fn replace_hot(
     dir: &Path,
     fsync: bool,

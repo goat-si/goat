@@ -22,7 +22,12 @@ public final class LiveVoiceV2SessionController {
     public internal(set) var audioLevel: Double = 0
     public internal(set) var audioLevels: [Double] = Array(repeating: 0, count: VoiceInputMetering.waveformSampleCount)
     public private(set) var elapsedSeconds: Int = 0
-    public private(set) var isMuted: Bool = false
+    /// Nothing the person says is heard: they muted the call, or the system has the page's microphone.
+    public var isMuted: Bool { isMutedByPerson || isMicrophoneInterrupted }
+    private var isMutedByPerson = false
+    /// When the system took the microphone of the WebRTC page that is open now. It ends with that page.
+    var interruptedAt: ContinuousClock.Instant?
+    var isMicrophoneInterrupted: Bool { interruptedAt != nil }
     public private(set) var isSpeakerEnabled: Bool = true
     /// The replies are read, not heard.
     public internal(set) var isReplySilenced = false
@@ -180,7 +185,7 @@ public final class LiveVoiceV2SessionController {
         operationToken &+= 1; let token = operationToken
         reconnectTask?.cancel(); reconnectTask = nil
         activeTarget = target; activeOffer = offer; activeModel = model; activeVoice = voice; activeLocale = locale
-        errorCause = nil; errorDetail = nil; isMuted = continuesCall && isMuted; isReplySilenced = continuesCall && isReplySilenced; isInBackground = isInBackground && continuesCall; isOutputCut = false; isAudioPausedForInterruption = false
+        errorCause = nil; errorDetail = nil; isMutedByPerson = continuesCall && isMutedByPerson; interruptedAt = nil; isReplySilenced = continuesCall && isReplySilenced; isInBackground = isInBackground && continuesCall; isOutputCut = false; isAudioPausedForInterruption = false
         needsResync = false; lastSeq = 0; resyncRequestedForSeq = nil; activeOutputGeneration = nil; stoppedOutputGeneration = nil
         decidedRequestIDs.removeAll(); answeredSegments.removeAll(); earlierSegments = []; hasAttemptedReconnectForSession = false; audioLevel = 0; if !continuesCall { elapsedSeconds = 0 }
         audioLevels = Array(repeating: 0, count: VoiceInputMetering.waveformSampleCount)
@@ -243,13 +248,18 @@ public final class LiveVoiceV2SessionController {
         }
     }
 
-    public func toggleMute() async { await setMuted(!isMuted) }
+    public func toggleMute() async {
+        // A tap this soon after the system took the microphone was meant for the Mute button that was there before.
+        let wasMeantAsMute = !isMutedByPerson && (interruptedAt.map { $0.duration(to: .now) < .milliseconds(500) } ?? false)
+        await setMuted(wasMeantAsMute || !isMuted)
+    }
     public func setMuted(_ muted: Bool) async {
         if !muted && isAudioPausedForInterruption && phase.isActiveSession {
             guard await activateAudioForSession(token: operationToken, failureDetail: "Could not resume audio after interruption.", useFailSession: true) else { return }
             isAudioPausedForInterruption = false
         }
-        isMuted = muted; await applyMicrophone()
+        isMutedByPerson = muted; if !muted { interruptedAt = nil }
+        await applyMicrophone()
     }
 
     public func toggleSpeaker() async { await setSpeakerEnabled(!isSpeakerEnabled) }
@@ -288,14 +298,17 @@ public final class LiveVoiceV2SessionController {
     }
 
     public func handleAudioInterruption(began: Bool, shouldResume: Bool) async {
+        // The page's own microphone interrupts the app's audio session. Muting for that, or taking the session back on Unmute,
+        // would close the microphone of the call. A real interruption of the page arrives from the page (handleRtc).
+        guard activeOffer?.transport.isWebRTC != true else { return }
         let token = operationToken
         if began {
-            isMuted = true; uplinkGate.setMuted(true); audioLevel = 0; rtc?.send(LiveVoiceRtcCommand(mute: true)); replySpeaker.stop()
+            isMutedByPerson = true; uplinkGate.setMuted(true); audioLevel = 0; replySpeaker.stop()
             if phase == .speaking { activeOutputGeneration = nil; await audioManager.cutAssistantPlayback(); phase = .listening }
             if phase.isActiveSession { isAudioPausedForInterruption = true; await audioManager.pauseForInterruption() }
             else { await audioManager.deactivateAndTeardown(reason: .audioInterruption) }
         } else if phase.isActiveSession {
-            guard shouldResume else { isAudioPausedForInterruption = true; isMuted = true; uplinkGate.setMuted(true); return }
+            guard shouldResume else { isAudioPausedForInterruption = true; isMutedByPerson = true; uplinkGate.setMuted(true); return }
             do { try await activateAudio(onEvent: makeAudioEventSink()) }
             catch { guard isCurrent(token) else { return }; await failSession(cause: .micBusy, detail: "Audio could not resume after interruption.", token: token); return }
             guard isCurrent(token), phase.isActiveSession else { if !phase.isActiveSession { await audioManager.deactivateAndTeardown(reason: .userEnded) }; return }

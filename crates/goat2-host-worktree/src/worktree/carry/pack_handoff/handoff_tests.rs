@@ -1409,4 +1409,7 @@ async fn a_move_probes_captures_under_its_lease_and_repeats_its_restore() {
     assert_eq!(refused.unwrap_err().0, "invalid_handoff");
     let outside = call("probe", json!({"repoRoot": f.src})).await;
     assert_eq!(outside.unwrap_err().0, "path_not_allowed");
+    // Up to 32 MB is read and hashed there (#7116).
+    crate::worktree::blocking::step_probe::assert_off_this_thread("pack hashes", &f.root);
+    crate::worktree::blocking::step_probe::assert_off_this_thread("pack chunks", &data_dir);
 }

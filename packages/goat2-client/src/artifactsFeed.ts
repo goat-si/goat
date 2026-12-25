@@ -54,13 +54,17 @@ export interface ArtifactsFeed {
   readonly library: boolean;
   /** host_status.remoteArtifactLibrary: this host forwards them to other machines. */
   readonly remoteLibrary: boolean;
+  /** host_status.artifactShares: this window may share artifacts of its own machine by link. */
+  readonly shares: boolean;
+  /** host_status.artifactAi: this host takes the ai bridge in artifact_render_open. */
+  readonly ai: boolean;
   /** Machines (artifactsScopeKey) that answered that they are too old for the library. */
   readonly outdated: readonly string[];
   /** The machines some view lists; one with only records, windows or counts held is not among them. */
   readonly scopes: Readonly<Record<string, ArtifactsScopeList>>;
 }
 
-export const EMPTY_ARTIFACTS_FEED: ArtifactsFeed = { known: false, available: false, remote: false, library: false, remoteLibrary: false, outdated: [], scopes: {} };
+export const EMPTY_ARTIFACTS_FEED: ArtifactsFeed = { known: false, available: false, remote: false, library: false, remoteLibrary: false, shares: false, ai: false, outdated: [], scopes: {} };
 /** A scope reads at most this many pages of 100; older artifacts stay reachable from their thread. */
 const MAX_PAGES = 20;
 
@@ -83,6 +87,9 @@ export function hasPinnedVersions(artifact: ArtifactRecord): boolean {
   return (artifact.pinnedCount ?? 0) > 0;
 }
 
+/** One change of a machine's artifacts, or "started": the feed began anew, and changes before it went unheard. */
+export type ArtifactFeedEvent = "started" | { readonly artifact: ArtifactRecord; readonly deleted: boolean };
+
 interface ScopeState {
   readonly key: string;
   readonly machine: MachineRef | null;
@@ -94,6 +101,8 @@ interface ScopeState {
   readonly windows: ArtifactWindows;
   /** The library counts views hold, on the same subscription. */
   readonly facets: ArtifactFacetHolds;
+  /** Who hears every change of the machine without holding anything of it (watchUpdates). */
+  readonly listeners: Set<(event: ArtifactFeedEvent) => void>;
   subId: string | null;
   /** Bumped by every (re)subscription, stop and list read, so a late list answer of an older one is dropped. */
   epoch: number;
@@ -242,6 +251,17 @@ export class ArtifactsFeedController {
     return this.scopes.get(artifactsScopeKey(machine))?.facets.view(filter) ?? EMPTY_ARTIFACT_FACETS;
   }
 
+  /** Tells every change of one machine's artifacts until the returned release runs, whether or not a view shows any.
+   * Nothing is listed or read for it. */
+  watchUpdates(machine: MachineRef | null, listener: (event: ArtifactFeedEvent) => void): () => void {
+    const scope = this.scopeOf(machine);
+    const unused = this.isUnused(scope);
+    scope.listeners.add(listener);
+    if (unused) this.start(scope);
+    else if (scope.subId !== null) listener("started");
+    return this.releaseOnce(scope, () => scope.listeners.delete(listener));
+  }
+
   /** Subscribes again and reads anew all that views list or hold of the machine. */
   retry(machine: MachineRef | null): void {
     const scope = this.scopes.get(artifactsScopeKey(machine));
@@ -269,6 +289,7 @@ export class ArtifactsFeedController {
     for (const candidate of this.scopes.values()) if (candidate.subId === subId) { scope = candidate; break; }
     if (!scope) return false;
     if (frame.type === "artifact_updated") {
+      for (const listener of scope.listeners) listener({ artifact: frame.artifact, deleted: frame.deleted === true });
       scope.records.onUpdated(frame.artifact, frame.deleted === true);
       scope.windows.onUpdated(frame.artifact, frame.deleted === true);
       scope.facets.onUpdated();
@@ -308,7 +329,7 @@ export class ArtifactsFeedController {
     if (!scope) {
       scope = {
         key, machine: machine ?? null, users: 0, records: new ArtifactRecordHolds(machine ?? null, this.read), windows: new ArtifactWindows(machine ?? null, this.read),
-        facets: new ArtifactFacetHolds(machine ?? null, this.read, this.timers), subId: null, epoch: 0,
+        facets: new ArtifactFacetHolds(machine ?? null, this.read, this.timers), listeners: new Set(), subId: null, epoch: 0,
         byId: new Map(), listing: false, fresh: new Set(), deleted: new Set(), tombstones: new Set(), status: "loading", message: null, revision: 0, published: null,
       };
       this.scopes.set(key, scope);
@@ -340,6 +361,7 @@ export class ArtifactsFeedController {
     scope.records.readAll();
     scope.windows.start();
     scope.facets.start();
+    for (const listener of scope.listeners) listener("started");
   }
 
   /** Reads the machine's list on the open subscription. */
@@ -364,7 +386,7 @@ export class ArtifactsFeedController {
   }
 
   private isUnused(scope: ScopeState): boolean {
-    return scope.users === 0 && scope.records.size === 0 && scope.windows.size === 0 && scope.facets.size === 0;
+    return scope.users === 0 && scope.records.size === 0 && scope.windows.size === 0 && scope.facets.size === 0 && scope.listeners.size === 0;
   }
 
   /** The release of a record, window or counts hold; only its first call counts. */
@@ -444,9 +466,11 @@ export class ArtifactsFeedController {
       const available = status?.artifacts === true;
       const { remoteArtifacts: remote, remoteArtifactLibrary: remoteLibrary } = extractRemoteHostCapabilities(status);
       const library = status?.artifactLibrary === true;
+      const shares = status?.artifactShares === true;
+      const ai = status?.artifactAi === true;
       const changed = !this.feed.known || available !== this.feed.available || remote !== this.feed.remote
         || library !== this.feed.library || remoteLibrary !== this.feed.remoteLibrary;
-      this.feed = { ...this.feed, known: true, available, remote, library, remoteLibrary };
+      this.feed = { ...this.feed, known: true, available, remote, library, remoteLibrary, shares, ai };
       if (changed) for (const scope of this.scopes.values()) this.start(scope);
       this.publish(this.feed);
     });

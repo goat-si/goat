@@ -68,6 +68,46 @@ function harness(pages: Array<{ artifacts: ArtifactRecord[]; nextCursor?: string
 const updated = (subId: string, artifact: ArtifactRecord, deleted = false) => ({ type: "artifact_updated", subId, artifact, ...(deleted ? { deleted: true } : {}) }) as unknown as HostFrame;
 const subIdOf = (sent: ClientFrame[]) => (sent.filter((f) => f.type === "subscribe_artifacts").at(-1) as { subId: string } | undefined)?.subId;
 
+describe("watchUpdates", () => {
+  it("hears every change of a machine no view shows, without listing or reading it", () => {
+    const h = harness([]);
+    const events: unknown[] = [];
+    const release = h.controller.watchUpdates(REMOTE, (event) => events.push(event === "started" ? event : [event.artifact.artifactId, event.artifact.latestVersion, event.deleted]));
+    h.controller.onOpen();
+    h.status({ artifacts: true, remoteArtifacts: true, artifactLibrary: true, remoteArtifactLibrary: true });
+    const subId = subIdOf(h.sent)!;
+    h.controller.onFrame(updated(subId, record("a", 1, 2, 3)));
+    h.controller.onFrame(updated(subId, record("a", 1, 2, 3), true));
+    expect(events).toEqual(["started", ["a", 3, false], ["a", 3, true]]);
+    // The feed fell behind: what was missed has to be asked for again.
+    h.controller.onFrame({ type: "error", subId, code: "artifacts_resync", message: "" } as unknown as HostFrame);
+    expect(events.at(-1)).toBe("started");
+    expect(events).toHaveLength(4);
+    expect([h.lists, h.gets]).toEqual([[], []]);
+    expect(h.feed().scopes).toEqual({});
+    release();
+    release();
+    expect(h.sent.at(-1)).toMatchObject({ type: "unsubscribe" });
+    h.controller.onFrame(updated(subIdOf(h.sent)!, record("b", 1)));
+    expect(events).toHaveLength(4);
+  });
+
+  it("starts at once on a machine that is already followed", async () => {
+    const h = harness([{ artifacts: [] }]);
+    h.controller.onOpen();
+    h.status({ artifacts: true });
+    const stopList = h.controller.use(null);
+    await h.answerList();
+    const events: unknown[] = [];
+    const release = h.controller.watchUpdates(null, (event) => events.push(event));
+    expect(events).toEqual(["started"]);
+    stopList();
+    h.controller.onFrame(updated(subIdOf(h.sent)!, record("a", 1)));
+    expect(events).toHaveLength(2);
+    release();
+  });
+});
+
 describe("ArtifactsFeedController", () => {
   it("names scopes by machine", () => {
     expect(artifactsScopeKey(null)).toBe("local");

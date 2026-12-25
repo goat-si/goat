@@ -43,7 +43,6 @@ import si.goat.mobile.features.threads.detail.ThreadUiState
 import si.goat.mobile.features.threads.detail.canRespondToApproval
 import si.goat.mobile.features.threads.detail.ComposerPlaceholder
 import si.goat.mobile.features.threads.detail.composerPlaceholder
-import si.goat.mobile.features.threads.detail.shortEffortStepLabel
 
 /**
  * Focused W2C RN 1:1 parity tests across all six thread sheet/picker/card surfaces:
@@ -145,7 +144,7 @@ class ThreadSheetsParityTest {
     }
 
     @Test
-    fun settingsSheetEffortTitleZeroReasoningCaptionShortLabelsAndRuntimeModeMatchRn() {
+    fun settingsSheetEffortTitleAndRuntimeModeMatchRn() {
         val replaySel = ComposerSelection(
             modelId = replayModel.id,
             modelLabel = replayModel.label,
@@ -154,10 +153,6 @@ class ThreadSheetsParityTest {
         )
         val state = ModelPickerState.open(replaySel)
         assertEquals("Standard", state.effortTitle(replayModel))
-        assertEquals(
-            "Replay (dev) has no reasoning levels to choose from.",
-            state.noReasoningCaption(replayModel),
-        )
         assertFalse(state.isDefaultEffort(replayModel))
         assertEquals("Full access", state.draft.runtimeMode)
 
@@ -167,10 +162,6 @@ class ThreadSheetsParityTest {
         val codexState = state.chooseModel(codexDefault)
         assertEquals("High", codexState.effortTitle(codexDefault))
         assertTrue(codexState.isDefaultEffort(codexDefault))
-        assertEquals("Med", shortEffortStepLabel("Medium", 5))
-        assertEquals("Extra", shortEffortStepLabel("Extra High", 5))
-        assertEquals("Min", shortEffortStepLabel("Minimal", 5))
-        assertEquals("Medium", shortEffortStepLabel("Medium", 3))
     }
 
     @Test
@@ -180,7 +171,7 @@ class ThreadSheetsParityTest {
         assertTrue(sheets.contains("\"Model filters\""))
         assertTrue(sheets.contains("\"Manage hidden models\""))
         assertTrue(sheets.contains("\"Show legacy models\""))
-        assertTrue(sheets.contains("has no reasoning levels to choose from."))
+        assertTrue(sheets.contains("b30_picker_no_reasoning"))
         assertTrue(sheets.contains("PickerSettingsFooter("))
         assertTrue(sheets.contains("PICKER_RUNTIME_MODES"))
     }

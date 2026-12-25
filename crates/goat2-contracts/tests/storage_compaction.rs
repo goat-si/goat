@@ -46,6 +46,7 @@ fn request_is_closed_with_optional_dry_run_and_bounded_days() {
         json!({"type":"compact_storage","reqId":"r","clientRequestId":"c","dryRun":true}),
         json!({"type":"compact_storage","reqId":"r","clientRequestId":"c","minIdleDays":0}),
         json!({"type":"compact_storage","reqId":"r","clientRequestId":"c","dryRun":false,"minIdleDays":3650}),
+        json!({"type":"compact_storage","reqId":"r","clientRequestId":"c","dryRun":true,"buildOutputs":true}),
     ] {
         let frame: ClientFrame = serde_json::from_value(good.clone()).unwrap();
         assert_eq!(serde_json::to_value(frame).unwrap(), good);
@@ -79,6 +80,32 @@ fn request_is_closed_with_optional_dry_run_and_bounded_days() {
         );
         assert!(!schema.is_valid(&bad), "{bad}");
     }
+    // Two passes with rules of their own: one request names one of them.
+    let both = json!({"type":"compact_storage","reqId":"r","clientRequestId":"c","minIdleDays":3,"buildOutputs":true});
+    assert!(serde_json::from_value::<ClientFrame>(both).is_err());
+}
+
+#[test]
+fn a_build_output_pass_roundtrips_and_is_absent_without_one() {
+    let schema = jsonschema::validator_for(&codegen::schema_value::<HostFrame>()).unwrap();
+    let plain = serde_json::to_value(StorageCompaction::default()).unwrap();
+    assert!(plain.get("buildOutputs").is_none());
+    let mut totals = plain;
+    totals["buildOutputs"] = json!({"removed":1,"bytesFreed":2000,"kept":1,"remaining":0,
+        "rows":[{"path":"/w/a/target/debug","removed":true,"bytes":2000,"reason":"not used"},
+            {"path":"/w/b/target/debug","removed":false,"bytes":null,"reason":"a build is running"}],
+        "truncated":false});
+    let value = json!({"type":"command_result","reqId":"r","ok":true,
+        "value":{"storageCompaction": totals}});
+    let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), value);
+    assert!(schema.is_valid(&value));
+    let mut missing = value;
+    missing["value"]["storageCompaction"]["buildOutputs"]["rows"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("bytes");
+    assert!(serde_json::from_value::<HostFrame>(missing).is_err());
 }
 
 #[test]

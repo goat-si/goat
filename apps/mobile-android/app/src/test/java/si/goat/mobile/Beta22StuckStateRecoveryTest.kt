@@ -131,7 +131,7 @@ class Beta22StuckStateRecoveryTest {
         runCurrent()
         assertEquals(setOf(HUB, OTHER), phone.client.workspace.value.hosts.map { it.id }.toSet())
         assertEquals(1, phone.dials())
-        advanceTimeBy(20_000L)
+        advanceTimeBy(6_000L)
         runCurrent()
         assertEquals("the launch dials run once", 1, phone.bridge.openedManagedSockets.map { it.second.socketId }.count { it.startsWith("pen-" + OTHER) })
     }

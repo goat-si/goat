@@ -43,6 +43,7 @@ struct FrameCx<'a> {
 
 pub(super) async fn connection(
     socket: WebSocket,
+    probe: Option<tcp_drain::Probe>,
     app: App,
     mut phone: Option<phone::PhoneSession>,
     sealed_sender: crate::api::SealedSender,
@@ -61,7 +62,15 @@ pub(super) async fn connection(
         .as_ref()
         .filter(|session| session.allows_keep_awake_lease())
         .and_then(|_| app.host.acquire_remote_keep_awake_lease());
-    let (mut sink, mut stream) = socket.split();
+    let (sink, mut stream) = socket.split();
+    let silence_limit = app.options.ping_interval.saturating_mul(3);
+    let stalled_host = app.host.clone();
+    let mut sink = tcp_drain::DrainGuard::new(
+        sink,
+        probe,
+        silence_limit,
+        Box::new(move |since| Duration::from_millis(stalled_host.stalled_ms_since(since))),
+    );
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
     let live_view_queue = Arc::new(LiveViewControlQueue::spawn(
@@ -874,7 +883,7 @@ pub(super) async fn connection(
             }
             _ = timer.tick() => {
                 let silence=last_seen.elapsed().saturating_sub(Duration::from_millis(app.host.stalled_ms_since(last_seen)));
-                if silence >= app.options.ping_interval.saturating_mul(3) { break; }
+                if silence >= silence_limit { break; }
                 send(&tx,HostFrame::Ping {at:util::now_rfc3339()});
             }
         }
