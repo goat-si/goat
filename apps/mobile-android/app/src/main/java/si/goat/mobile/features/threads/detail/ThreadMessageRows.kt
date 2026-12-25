@@ -240,7 +240,7 @@ internal fun ThreadAssistantMessageRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp)
-            .padding(bottom = if (hasOnlyMenu) 0.dp else if (footer == null) 4.dp else if (onOpenActions != null) 8.dp else 20.dp),
+            .padding(bottom = if (hasOnlyMenu) 0.dp else if (footer == null) 4.dp else if (onOpenActions != null && threadTargets.isEmpty() && artifacts.isEmpty()) 8.dp else 20.dp),
     ) {
         CompositionLocalProvider(LocalMessageQuote provides onQuote) { ThreadReplyBody(item, streamingState) }
         if (item.attachments.isNotEmpty()) ThreadAttachmentStrip(item.attachments)

@@ -11,7 +11,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
@@ -23,6 +26,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -38,7 +42,7 @@ internal val LocalMessageQuote = compositionLocalOf<((String) -> Unit)?> { null 
  * clears the focus to close the keyboard asks here first: the composer does not have it then.
  */
 internal object MessageSelectionFocus {
-    private var holder: Any? = null
+    private var holder by mutableStateOf<Any?>(null)
 
     val isHeld: Boolean get() = holder != null
 
@@ -76,7 +80,11 @@ internal fun MessageSelectionContainer(modifier: Modifier = Modifier, canQuote: 
     val systemClipboard = LocalClipboardManager.current
     val systemToolbar = LocalTextToolbar.current
     val view = LocalView.current
-    val quote = LocalMessageQuote.current.takeIf { canQuote }
+    val focus = LocalFocusManager.current
+    val quote = LocalMessageQuote.current.takeIf { canQuote }?.let { take ->
+        // The message gives the focus back, or the feed would scroll to it when the composer grows with the quote.
+        { words: String -> focus.clearFocus(); take(words) }
+    }
     val labels = MessageToolbarLabels(quote = stringResource(R.string.b33_quote_reply), share = stringResource(R.string.action_share))
     val clipboard = remember(systemClipboard) { SelectionClipboard(systemClipboard) }
     val toolbar = remember(view, clipboard) { MessageTextToolbar(view, clipboard) }

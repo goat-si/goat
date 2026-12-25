@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -627,6 +628,8 @@ class Beta21FeedForkApprovalsMediaGenTest {
             recomposer.cancel()
             job.cancel()
             controller.pause().stop().destroy()
+            // A menu fades in the system's own frames. One that is left waiting would keep every later screen in this process from drawing.
+            ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
         }
 
         private fun nodes(): List<SemanticsNode> {

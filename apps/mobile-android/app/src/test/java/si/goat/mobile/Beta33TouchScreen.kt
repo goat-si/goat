@@ -101,10 +101,17 @@ internal class Beta33TouchScreen(onOpenWebLink: (String) -> Boolean = { true }, 
         nodes()
     }
 
+    /**
+     * The toolbar and the menus fade in the system's own frames. A frame that is still waited for when the test ends never comes, and then
+     * no later screen in this process gets one either. So everything is closed and played to its end first.
+     */
     fun close() {
+        toolbar?.finish()
+        settle()
         recomposer.cancel()
         job.cancel()
         controller.pause().stop().destroy()
+        ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
     }
 
     // ---- What is on screen ----

@@ -35,6 +35,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.bots.work.BotChatApprovalCodec
 import si.goat.mobile.features.bots.work.ChatApprovalWord
 import si.goat.mobile.features.richcontent.selection.MessageSelectionFocus
+import si.goat.mobile.features.richcontent.selection.keepWordsUnderFinger
 
 private val BottomPullDistance = 72.dp
 
@@ -43,7 +44,7 @@ private val BottomPullDistance = 72.dp
  * links, buttons and long presses work as before. Leaving the field commits a Hangul syllable that is still open.
  *
  * Selected words have the focus themselves and end when they lose it. So a finger that goes on after a long press, which selects more
- * words, and a scroll with words selected leave the focus alone. A tap ends the selection.
+ * words, and a scroll with words selected leave the focus alone. A tap ends the selection. See also [keepWordsUnderFinger].
  */
 internal fun Modifier.dismissKeyboardOnTouch(): Modifier = composed {
     val focusManager by rememberUpdatedState(LocalFocusManager.current)
@@ -58,7 +59,7 @@ internal fun Modifier.dismissKeyboardOnTouch(): Modifier = composed {
                 if (moved || !change.pressed) break
             }
         }
-    }
+    }.keepWordsUnderFinger()
 }
 
 /** Counts how far a finger pulls past the newest message; the list itself cannot scroll there. */

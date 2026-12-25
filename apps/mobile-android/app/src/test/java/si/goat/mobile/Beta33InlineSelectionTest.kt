@@ -1,14 +1,25 @@
 package si.goat.mobile
 
 import android.app.Application
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
@@ -36,6 +47,7 @@ import si.goat.mobile.features.threads.detail.ThreadFeedPresenter
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
 import si.goat.mobile.features.threads.detail.ThreadMessageActionsResolver
+import si.goat.mobile.features.threads.detail.dismissKeyboardOnTouch
 
 /**
  * AND-B33-L2: a long press on the words of a message selects them in place, as in any Android app, and the actions of a message are in
@@ -91,7 +103,20 @@ class Beta33InlineSelectionTest {
     /** A list that ends at its newest message, as the one of Bot Chat does. */
     @Composable
     private fun Chat(message: @Composable () -> Unit) =
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), reverseLayout = true) { item { message() } }
+        LazyColumn(Modifier.fillMaxSize().dismissKeyboardOnTouch(), contentPadding = PaddingValues(16.dp), reverseLayout = true) { item { message() } }
+
+    /** A feed between a header and a composer that has the focus. As with the real ones, the focus and the keyboard change both heights. */
+    @Composable
+    private fun WhileWriting(feed: @Composable () -> Unit) {
+        var writes by remember { mutableStateOf(false) }
+        val field = remember { FocusRequester() }
+        Column(Modifier.fillMaxSize()) {
+            BasicText("Header", Modifier.height(if (writes) 48.dp else 64.dp))
+            Box(Modifier.weight(1f)) { feed() }
+            BasicTextField("Draft", {}, Modifier.height(if (writes) 380.dp else 80.dp).focusRequester(field).onFocusChanged { writes = it.isFocused })
+        }
+        LaunchedEffect(Unit) { field.requestFocus() }
+    }
 
     /** Every place where somebody reads a message. */
     private val messages: Map<String, @Composable () -> Unit> = mapOf(
@@ -174,6 +199,30 @@ class Beta33InlineSelectionTest {
         }
     }
 
+    /** The keyboard closes when words are selected. The words must stay under the finger, which can still move on to more of them. */
+    @Test
+    fun selectingWhileWritingKeepsTheWordsUnderTheFinger() {
+        val long = (1..60).joinToString("\n\n") { "Paragraph $it of a long reply" }
+        val shown = mapOf<String, @Composable () -> Unit>(
+            "thread" to { WhileWriting { Feed(rows(prompt("Go"), reply(long))) } },
+            "bot chat" to { WhileWriting { Chat { BotReply(long) } } },
+        )
+        for ((name, message) in shown) screen(message) {
+            settle(20)
+            val before = placeOf("Paragraph 57")
+            down(before - Offset(20 * density, 0f))
+            hold()
+            assertEquals("$name: the words stay under the finger", before, placeOf("Paragraph 57"))
+            moveTo(placeOf("58 of"))
+            up()
+            settle(30)
+            assertTrue("$name: the feed takes the room of the keyboard: $before, ${placeOf("Paragraph 57")}", placeOf("Paragraph 57").y > before.y + 200 * density)
+            assertEquals("$name: the two handles", 2, handles())
+            toolbarClick("Copy")
+            assertEquals(name, "Paragraph 57 of a long reply\n\nParagraph 58", clipboard())
+        }
+    }
+
     @Test
     fun aTapBesideTheWordsEndsTheSelection() = feed(prompt("Go"), reply(WORDS)) {
         longPress(placeOf("bravo"))
@@ -210,6 +259,10 @@ class Beta33InlineSelectionTest {
             "Before\n\nName\tNote\tEnd\none\t$wrapped\tx\n\t\ty\n\nAfter",
             wholeCopyOf("Before\n\n| Name | Note | End |\n|---|---|---|\n| one | $wrapped | x |\n| | | y |\n\nAfter", "Before"),
         )
+        assertEquals(
+            "a table without a name for its first column", "Before\n\n\tiOS\tAndroid\nSpeed\t1\t2",
+            wholeCopyOf("Before\n\n| | iOS | Android |\n|---|---|---|\n| Speed | 1 | 2 |", "Before"),
+        )
         assertEquals("a list with a heading", "• Title\n• second", wholeCopyOf("- # Title\n- second", "second"))
         assertEquals("a nested list", "1. first\n  ◦ inner\n2. second", wholeCopyOf("1. first\n   - inner\n2. second", "second"))
         assertEquals("tasks", "☑ done\n☐ open", wholeCopyOf("- [x] done\n- [ ] open", "done"))
@@ -223,9 +276,9 @@ class Beta33InlineSelectionTest {
         longPress(placeOf("bravo"))
         toolbarClick("Copy")
         assertEquals("bravo", clipboard())
-        longPress(placeOf("alpha"))
+        longPress(placeOf("charlie"))
         toolbarClick("Copy")
-        assertEquals("alpha", clipboard())
+        assertEquals("Also when it is the whole item", "charlie", clipboard())
     }
 
     @Test

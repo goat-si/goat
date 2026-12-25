@@ -14,7 +14,7 @@ internal sealed interface SelectionBlock {
     /** The first text of a list item. [marker] is its bullet, number or box with a space, which is drawn beside it and not selected. */
     data class ListItem(val marker: String) : SelectionBlock
 
-    /** A cell of the table that starts at [table] in the source. */
+    /** A cell of the table that [table] stands for. */
     data class Cell(val table: Int, val row: Int, val column: Int) : SelectionBlock
 }
 
@@ -55,25 +55,30 @@ internal fun selectedWords(selected: AnnotatedString): String {
 
     val out = StringBuilder()
     var before: SelectionBlock? = null
-    inReadingOrder(texts).forEachIndexed { index, text ->
+    val ordered = inReadingOrder(texts)
+    ordered.forEachIndexed { index, text ->
         val block = text.block
         val last = before
         out.append(
             when {
-                last == null -> ""
+                // An empty cell has no text. The tabs keep the columns of a table together, but one row alone needs none in front.
+                last == null -> if (block is SelectionBlock.Cell && ordered.any { it.block.isOtherRowOf(block) }) "\t".repeat(block.column) else ""
                 block is SelectionBlock.Cell && last is SelectionBlock.Cell && last.table == block.table ->
                     if (last.row == block.row) "\t".repeat(block.column - last.column) else "\n" + "\t".repeat(block.column)
                 block is SelectionBlock.ListItem && last is SelectionBlock.ListItem -> "\n"
+                block is SelectionBlock.Cell -> "\n\n" + "\t".repeat(block.column)
                 else -> "\n\n"
             },
         )
-        // A few words from the middle of an item are not the item.
-        if (block is SelectionBlock.ListItem && (index > 0 || text.isWhole)) out.append(block.marker)
+        // The words of one item alone are only these words, as is an item that is cut at its beginning.
+        if (block is SelectionBlock.ListItem && (index > 0 || ordered.size > 1 && text.isWhole)) out.append(block.marker)
         out.append(text.words)
         before = block
     }
     return out.toString()
 }
+
+private fun SelectionBlock.isOtherRowOf(cell: SelectionBlock.Cell) = this is SelectionBlock.Cell && table == cell.table && row != cell.row
 
 /** Cells of one row are centred, so where they stand does not say their order. */
 private fun inReadingOrder(texts: List<SelectedText>): List<SelectedText> {
