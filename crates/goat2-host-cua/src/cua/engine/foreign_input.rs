@@ -101,6 +101,10 @@ impl ForeignInputs {
     }
 
     /// Refuses an input that relies on what the thread saw before somebody else's input.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the engine's own refusal type, returned as it is by every caller"
+    )]
     pub(super) fn check(
         &self,
         thread: &ThreadId,
