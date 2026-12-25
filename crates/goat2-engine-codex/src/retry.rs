@@ -69,6 +69,21 @@ pub(crate) fn active_writer_message(rpc: &crate::protocol::RpcError) -> Option<&
     is_active_writer_conflict(rpc).then_some(ACTIVE_WRITER_CONFLICT_MESSAGE)
 }
 
+/// What to tell a person when Codex refuses to resume a session that was archived or deleted in Codex
+/// itself (#7315): an imported conversation still names it.
+pub(crate) fn closed_session_message(rpc: &crate::protocol::RpcError) -> Option<&'static str> {
+    let message = rpc.message.to_ascii_lowercase();
+    if rpc.code != -32600 {
+        None
+    } else if message.contains("is archived") {
+        Some("This conversation is archived in Codex. Unarchive it in Codex, then send again.")
+    } else if message.contains("no rollout found") {
+        Some("Codex no longer has this conversation. It was deleted there.")
+    } else {
+        None
+    }
+}
+
 /// True when a `thread/resume` JSON-RPC error represents `ModelProviderError::modelProviderMismatch`
 /// (`schema/codex-0.179.0/v2/ModelProviderError.json`). Structured `error.data` takes precedence
 /// so policy conflicts (`modelProviderPolicyConflict`) or unconfigured providers

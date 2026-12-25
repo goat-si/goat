@@ -980,6 +980,7 @@ fn format_open_error(stage: &'static str, error: OpenRpcError) -> (&'static str,
         OpenRpcError::Call(err) if stage == "thread/resume" || stage == "thread/fork" => {
             let msg = match &err {
                 CallError::Rpc(rpc) => crate::retry::active_writer_message(rpc)
+                    .or_else(|| crate::retry::closed_session_message(rpc))
                     .map(str::to_owned)
                     .unwrap_or_else(|| err.to_string()),
                 _ => err.to_string(),

@@ -447,6 +447,22 @@ async fn resume_unstructured_provider_mismatch_falls_back_unless_policy_excluded
     assert!(frames.iter().all(|f| f["method"] != "thread/fork"));
 }
 
+#[tokio::test]
+async fn a_session_archived_or_deleted_in_codex_says_so_and_is_never_forked() {
+    for (message, expected) in [
+        ("session thr-1 is archived", "Unarchive it in Codex"),
+        ("no rollout found for thread id thr-1", "deleted there"),
+    ] {
+        let refused = json!({"code": -32600, "message": message});
+        let (outcome, frames) =
+            run_resume_script(resume_spec("gpt-6-new", "thr-1"), false, refused, None).await;
+        let (stage, text) = outcome.expect_err("Codex refused");
+        assert_eq!(stage, "thread/resume");
+        assert!(text.contains(expected), "{text}");
+        assert!(frames.iter().all(|f| f["method"] != "thread/fork"));
+    }
+}
+
 async fn run_live_active_writer_decline(expected_method: &'static str, prompt: &str) {
     let (client_to_server, server_from_client) = tokio::io::duplex(64 * 1024);
     let (server_to_client, client_from_server) = tokio::io::duplex(64 * 1024);
