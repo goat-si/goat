@@ -118,6 +118,7 @@ fn request(
     hosts: Option<Vec<String>>,
 ) -> SearchRequest {
     SearchRequest {
+        for_person: true,
         query,
         project_ids,
         include_archived: include_archived == Some(true),

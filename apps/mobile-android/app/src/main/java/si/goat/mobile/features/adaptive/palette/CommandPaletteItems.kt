@@ -1,5 +1,7 @@
 package si.goat.mobile.features.adaptive.palette
 
+import si.goat.mobile.core.i18n.FormerKoreanWords
+
 /**
  * Entry kinds shown in the command palette.
  *
@@ -67,7 +69,9 @@ fun filterCommandPaletteItems(
     nowMs: Long = System.currentTimeMillis(),
 ): List<CommandPaletteResult> {
     val actionsOnly = query.startsWith(">")
-    val normalizedQuery = foldSearchQuery(if (actionsOnly) query.substring(1) else query)
+    val typed = if (actionsOnly) query.substring(1) else query
+    val normalizedQuery = foldSearchQuery(typed)
+    val currentWords = FormerKoreanWords.inCurrentWords(typed)?.let(::foldSearchQuery)
     val candidates = if (actionsOnly) {
         items.filter { it.kind == CommandPaletteItemKind.ACTION }
     } else {
@@ -93,45 +97,8 @@ fun filterCommandPaletteItems(
             )
         },
         score = { item, options, _ ->
-            val threadSubject = item.threadSearch
-            val raw: PaletteItemMatch? = if (threadSubject != null) {
-                scoreThreadSearch(
-                    normalizedQuery = normalizedQuery,
-                    thread = threadSubject,
-                    nowMs = nowMs,
-                    options = ThreadSearchOptions(typos = options.typos),
-                )?.let { match ->
-                    PaletteItemMatch(
-                        score = match.score,
-                        quality = match.quality,
-                        strong = match.strong,
-                        pickedAt = match.pickedAt,
-                        pickedExactly = match.pickedExactly,
-                        groupQuality = match.groupQuality,
-                        wholeWords = match.wholeWords,
-                        ranges = match.ranges,
-                        explain = match.explain,
-                    )
-                }
-            } else {
-                scoreSearchTerms(
-                    normalizedQuery = normalizedQuery,
-                    terms = listOf(item.title) + item.searchTerms,
-                    options = options,
-                )?.let { match ->
-                    PaletteItemMatch(
-                        score = match.score,
-                        quality = match.quality,
-                        strong = match.strong,
-                        pickedAt = null,
-                        pickedExactly = false,
-                        groupQuality = match.groupQuality,
-                        wholeWords = null,
-                        ranges = match.ranges,
-                        explain = null,
-                    )
-                }
-            }
+            val raw = scorePaletteItem(item, normalizedQuery, options, nowMs)
+                ?: currentWords?.let { scorePaletteItem(item, it, options, nowMs) }
             // The open thread, listed last, does not decide where its group sits.
             if (raw != null && item.secondary) raw.copy(groupQuality = 0.0) else raw
         },
@@ -173,6 +140,53 @@ fun filterCommandPaletteItems(
         }
     }
     return ranked + fromMessages
+}
+
+private fun scorePaletteItem(
+    item: CommandPaletteItem,
+    normalizedQuery: String,
+    options: SearchScoreOptions,
+    nowMs: Long,
+): PaletteItemMatch? {
+    val threadSubject = item.threadSearch
+    return if (threadSubject != null) {
+        scoreThreadSearch(
+            normalizedQuery = normalizedQuery,
+            thread = threadSubject,
+            nowMs = nowMs,
+            options = ThreadSearchOptions(typos = options.typos),
+        )?.let { match ->
+            PaletteItemMatch(
+                score = match.score,
+                quality = match.quality,
+                strong = match.strong,
+                pickedAt = match.pickedAt,
+                pickedExactly = match.pickedExactly,
+                groupQuality = match.groupQuality,
+                wholeWords = match.wholeWords,
+                ranges = match.ranges,
+                explain = match.explain,
+            )
+        }
+    } else {
+        scoreSearchTerms(
+            normalizedQuery = normalizedQuery,
+            terms = listOf(item.title) + item.searchTerms,
+            options = options,
+        )?.let { match ->
+            PaletteItemMatch(
+                score = match.score,
+                quality = match.quality,
+                strong = match.strong,
+                pickedAt = null,
+                pickedExactly = false,
+                groupQuality = match.groupQuality,
+                wholeWords = null,
+                ranges = match.ranges,
+                explain = null,
+            )
+        }
+    }
 }
 
 /**

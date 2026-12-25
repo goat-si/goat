@@ -210,3 +210,56 @@ async fn brief_omits_duplicate_standing_notes_when_l1_carries_bot_memory_and_rot
 
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_worker_with_google_workspace_data_gives_the_brief_no_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let cwd = dir.path().display().to_string();
+    let host = Host::open(
+        crate::core::HostOptions::new(dir.path().to_owned(), 1, "t".into(), cwd.clone()),
+        std::sync::Arc::new(store),
+        std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let thread = |id: &str, kind: &str, parent: Option<&ThreadId>| {
+        let id = ThreadId::new(id);
+        let selection = goat2_contracts::ModelSelection {
+            instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
+            model: "test".into(),
+            options: None,
+        };
+        let mut record = serde_json::json!({
+            "kind": kind, "title": "Words of a mail", "followUpMode": "steer",
+            "engine": crate::bot::engine_config(
+                &selection, goat2_contracts::RuntimeMode::FullAccess, cwd.clone()),
+            "googleWorkspaceConnectors": []
+        });
+        if let Some(parent) = parent {
+            record["parent"] = serde_json::json!({"threadId": parent});
+        }
+        host.create(&id, serde_json::from_value(record).unwrap())
+            .unwrap();
+        id
+    };
+    let bot = thread("thr_bot", "bot", None);
+    let worker = thread("thr_worker", "worker", Some(&bot));
+    let titles = || -> Vec<String> {
+        let kids = children(&host, &bot);
+        assert!(!kids.recent.is_empty());
+        (kids.recent.iter().chain(&kids.open))
+            .map(|card| card.title.clone())
+            .collect()
+    };
+    let says = |words: &str| titles().iter().any(|title| title.contains(words));
+    assert!(says("Words of a mail"));
+
+    let gmail = ["gmail".to_owned()].into();
+    host.note_workspace_data(&worker, &gmail).unwrap();
+    assert!(!says("Words of a mail"));
+    // A bot that holds the same data already may read about it.
+    host.note_workspace_data(&bot, &gmail).unwrap();
+    assert!(says("Words of a mail"));
+    host.shutdown().await;
+}

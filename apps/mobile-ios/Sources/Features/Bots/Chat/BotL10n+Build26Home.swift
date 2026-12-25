@@ -13,24 +13,24 @@ extension BotL10n {
 
 extension GoatBotHomeL10n {
     public static func chatTabRename(_ locale: Locale) -> String {
-        BotL10n.text(locale, en: "Rename chat", de: "Chat umbenennen", es: "Cambiar nombre del chat", fr: "Renommer le chat", ja: "チャット名を変更", ko: "채팅 이름 변경", ptBR: "Renomear chat", ru: "Переименовать чат", zh: "重命名聊天")
+        BotL10n.text(locale, en: "Rename chat", de: "Chat umbenennen", es: "Cambiar nombre del chat", fr: "Renommer le chat", ja: "チャット名を変更", ko: "대화 이름 바꾸기", ptBR: "Renomear chat", ru: "Переименовать чат", zh: "重命名聊天")
     }
 
     public static func chatTabNamePlaceholder(_ locale: Locale) -> String {
-        BotL10n.text(locale, en: "Chat name", de: "Chatname", es: "Nombre del chat", fr: "Nom du chat", ja: "チャット名", ko: "채팅 이름", ptBR: "Nome do chat", ru: "Название чата", zh: "聊天名称")
+        BotL10n.text(locale, en: "Chat name", de: "Chatname", es: "Nombre del chat", fr: "Nom du chat", ja: "チャット名", ko: "대화 이름", ptBR: "Nome do chat", ru: "Название чата", zh: "聊天名称")
     }
 
     public static func chatTabNameEmpty(_ locale: Locale) -> String {
-        BotL10n.text(locale, en: "Enter a chat name.", de: "Gib einen Chatnamen ein.", es: "Escribe un nombre para el chat.", fr: "Saisissez un nom de chat.", ja: "チャット名を入力してください。", ko: "채팅 이름을 입력하세요.", ptBR: "Digite um nome para o chat.", ru: "Введите название чата.", zh: "请输入聊天名称。")
+        BotL10n.text(locale, en: "Enter a chat name.", de: "Gib einen Chatnamen ein.", es: "Escribe un nombre para el chat.", fr: "Saisissez un nom de chat.", ja: "チャット名を入力してください。", ko: "대화 이름을 입력하세요.", ptBR: "Digite um nome para o chat.", ru: "Введите название чата.", zh: "请输入聊天名称。")
     }
 
     public static func chatTabNameTooLong(_ locale: Locale) -> String {
-        BotL10n.text(locale, en: "Chat names can be up to 200 characters.", de: "Chatnamen dürfen bis zu 200 Zeichen lang sein.", es: "Los nombres de chat pueden tener hasta 200 caracteres.", fr: "Les noms de chat peuvent contenir jusqu’à 200 caractères.", ja: "チャット名は200文字以内です。", ko: "채팅 이름은 200자까지 입력할 수 있어요.", ptBR: "Os nomes de chat podem ter até 200 caracteres.", ru: "Название чата может содержать не более 200 символов.", zh: "聊天名称最多200个字符。")
+        BotL10n.text(locale, en: "Chat names can be up to 200 characters.", de: "Chatnamen dürfen bis zu 200 Zeichen lang sein.", es: "Los nombres de chat pueden tener hasta 200 caracteres.", fr: "Les noms de chat peuvent contenir jusqu’à 200 caractères.", ja: "チャット名は200文字以内です。", ko: "대화 이름은 200자까지 입력할 수 있어요.", ptBR: "Os nomes de chat podem ter até 200 caracteres.", ru: "Название чата может содержать не более 200 символов.", zh: "聊天名称最多200个字符。")
     }
 
     public static func chatTabRenameFailed(_ reason: String, _ locale: Locale) -> String {
         let detail = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        return BotL10n.text(locale, en: "Could not rename the chat. \(detail)", de: "Der Chat konnte nicht umbenannt werden. \(detail)", es: "No se pudo cambiar el nombre del chat. \(detail)", fr: "Impossible de renommer le chat. \(detail)", ja: "チャット名を変更できませんでした。\(detail)", ko: "채팅 이름을 변경하지 못했어요. \(detail)", ptBR: "Não foi possível renomear o chat. \(detail)", ru: "Не удалось переименовать чат. \(detail)", zh: "无法重命名聊天。\(detail)")
+        return BotL10n.text(locale, en: "Could not rename the chat. \(detail)", de: "Der Chat konnte nicht umbenannt werden. \(detail)", es: "No se pudo cambiar el nombre del chat. \(detail)", fr: "Impossible de renommer le chat. \(detail)", ja: "チャット名を変更できませんでした。\(detail)", ko: "대화 이름을 변경하지 못했어요. \(detail)", ptBR: "Não foi possível renomear o chat. \(detail)", ru: "Не удалось переименовать чат. \(detail)", zh: "无法重命名聊天。\(detail)")
     }
 
     public static func workKindCoding(locale: Locale) -> String {

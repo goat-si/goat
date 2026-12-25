@@ -19,11 +19,16 @@
     "gesture_failed": true,
     "input_failed": false,
     "screenshot_failed": true,
+    "screenshot_unsupported": false,
+    "screen_covered": false,
     "conversation_changed": false,
     "notification_not_found": false,
     "reply_unavailable": false,
     "reply_failed": true,
     "device_locked": false,
+    "file_not_found": false,
+    "file_rejected": false,
+    "file_save_failed": false,
     "internal": false
   }
 }

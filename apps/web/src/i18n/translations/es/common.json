@@ -21,6 +21,8 @@
   "common.channelsHostUnexpectedReply": "El host devolvió una respuesta de canal inesperada.",
   "common.channelsHubConnectedMany": "{count} canales conectados",
   "common.channelsHubConnectedOne": "{platform} conectado",
+  "common.channelsHubConnectedShortMany": "{count} conectados",
+  "common.channelsHubConnectedShortOne": "1 conectado",
   "common.channelsHubConnecting": "Conectando",
   "common.channelsHubError": "Error de canal",
   "common.channelsHubNotSetUp": "Sin configurar",

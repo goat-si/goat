@@ -19,6 +19,7 @@ import ai.trygoat.bridge.notify.OperationIdempotencyStore
 import ai.trygoat.bridge.notify.ProtectedTextMatcher
 import ai.trygoat.bridge.notify.ReplyResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -42,6 +43,7 @@ class BridgeRpcDispatcher(
     private val presence: () -> PresencePort?,
     private val notifications: () -> NotificationPort?,
     private val health: () -> HealthInfo,
+    private val files: FileOperations,
     private val onActivity: () -> Unit = {},
 ) {
     private class Snapshot(val id: String, val packageName: String, val nodes: Map<String, UiNode>)
@@ -84,6 +86,10 @@ class BridgeRpcDispatcher(
             "resolve_url" -> { it, generation -> resolveUrl(it.params, generation) }
             "notifications_list" -> { _, generation -> notificationsList(generation) }
             "notification_reply" -> { it, generation -> notificationReply(it, generation) }
+            "file_list" -> { _, generation -> withFiles(generation) { files.list() } }
+            "file_read" -> { it, generation -> withFiles(generation) { _ -> files.read(it.params) } }
+            "file_remove" -> { it, generation -> withFiles(generation) { _ -> files.remove(it.params) } }
+            "file_put" -> { it, generation -> withFiles(generation) { allowed -> files.put(it.params, allowed) } }
             else -> throw BridgeException(ErrorCode.UNKNOWN_OP, "This phone does not know the operation.")
         }
         val generation = control.requireActive()
@@ -117,6 +123,8 @@ class BridgeRpcDispatcher(
             .putOpt("activePackage", if (hidden) null else active?.packageName)
             .put("secureWindow", active != null && hidden)
             .put("penConnected", info.penConnected)
+            .put("screenshotSupported", info.screenshotSupported)
+            .put("screenCovered", info.screenCovered)
     }
 
     private fun controlState(params: JSONObject): JSONObject {
@@ -186,9 +194,12 @@ class BridgeRpcDispatcher(
 
     private suspend fun screenshot(generation: Long): JSONObject {
         val port = requireDevice()
+        // Asked before anything on the display changes for the picture.
+        if (!port.canCapture) throw BridgeException(ErrorCode.SCREENSHOT_UNSUPPORTED, "Screenshots need Android 11 or later.")
         val before = port.readScreen(checkSecure = true)
         if (port.isLocked() || policy.hidesScreenshot(before)) return secureScreen(before)
-        val image = captureWithoutOverlay(port, generation)
+        val covered = presence()?.isScreenCovered == true
+        val image = if (covered) captureBelowCover(port, before, generation) else captureWithoutOverlay(port, generation)
         try {
             // Another app can come to the front while the picture is taken, so the screen is judged again afterwards.
             val after = port.readScreen(checkSecure = true)
@@ -220,6 +231,14 @@ class BridgeRpcDispatcher(
         } finally {
             withContext(NonCancellable) { overlay?.suppressForScreenshot(false) }
         }
+    }
+
+    private suspend fun captureBelowCover(port: DevicePort, read: ScreenRead, generation: Long): CapturedImage {
+        if (!port.canCaptureWindows) {
+            throw BridgeException(ErrorCode.SCREEN_COVERED, "The person turned the display black. Pictures then need Android 14.")
+        }
+        control.requireActive(generation)
+        return port.captureWindows(read)
     }
 
     private fun secureScreen(read: ScreenRead): JSONObject = JSONObject()
@@ -444,6 +463,16 @@ class BridgeRpcDispatcher(
 
     private fun requireUnlocked(port: DevicePort) {
         if (port.isLocked()) throw BridgeException(ErrorCode.DEVICE_LOCKED, "The phone is locked.")
+    }
+
+    /** Files need no screen control, so the lock is asked from the phone itself. What was read is not handed out after a pause. */
+    private suspend fun withFiles(generation: Long, work: (() -> Unit) -> JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        val allowed = {
+            control.requireActive(generation)
+            if (health.invoke().locked) throw BridgeException(ErrorCode.DEVICE_LOCKED, "The phone is locked.")
+        }
+        allowed()
+        work(allowed).also { control.requireActive(generation) }
     }
 
     private suspend fun startControl(port: DevicePort): ScreenRead {

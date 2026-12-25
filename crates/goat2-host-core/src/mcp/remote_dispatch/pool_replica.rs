@@ -5,6 +5,28 @@ use super::*;
 use crate::bot::pool_sync::PushError;
 use goat2_contracts::pool_replica::{PoolReplica, PoolReplicaAck};
 
+/// Whether the bot's conversation may hold Google Workspace data.
+fn holds_workspace_data(host: &Host, replica: &PoolReplica) -> bool {
+    WsHost::bots(host).iter().any(|bot| {
+        bot.bot_id.as_str() == replica.bot_id
+            && host.may_hold_workspace_data(&bot.session_thread_id)
+    })
+}
+
+/// The copy for a machine that does not know what the conversation holds: neither the conversation
+/// nor the notes. That machine keeps the notes it has.
+fn without_text(replica: &PoolReplica) -> PoolReplica {
+    PoolReplica {
+        omitted_messages: (replica.omitted_messages)
+            .saturating_add(u32::try_from(replica.conversation.len()).unwrap_or(u32::MAX)),
+        conversation: Vec::new(),
+        memory: None,
+        memory_rev: None,
+        memory_omitted: true,
+        ..replica.clone()
+    }
+}
+
 /// Pushes `replica` to one Pen member (by its device id), within `wait` from dial to answer.
 pub(crate) async fn pool_replica_push_rpc(
     host: &Host,
@@ -31,6 +53,8 @@ pub(crate) async fn pool_replica_push_rpc(
                 "the machine's identity changed".to_owned(),
             ));
         }
+        let bare = holds_workspace_data(host, replica).then(|| without_text(replica));
+        let replica = bare.as_ref().unwrap_or(replica);
         let body = PeerRpcBody::pool_replica_push(replica, &client.capabilities)
             .ok_or(PushError::TooOld)?;
         client.deadline = client.deadline.max(tokio::time::Instant::now() + wait);
@@ -64,4 +88,18 @@ pub(crate) async fn pool_replica_push_rpc(
     tokio::time::timeout(wait, ask)
         .await
         .unwrap_or_else(|_| Err(PushError::Unreachable("no answer in time".to_owned())))
+}
+
+#[cfg(test)]
+#[test]
+fn a_copy_without_text_keeps_the_receivers_notes() {
+    let replica: PoolReplica = serde_json::from_value(json!({
+        "v": 1, "botId": "goat", "machine": "m", "fence": 1, "seq": 1, "omittedMessages": 2,
+        "profile": {"name": "GOAT"}, "memory": "words of a mail", "memoryRev": "r"
+    }))
+    .unwrap();
+    let copy = without_text(&replica);
+    assert!(!serde_json::to_string(&copy).unwrap().contains("words"));
+    assert!(copy.memory_omitted && copy.memory_rev.is_none());
+    assert_eq!((copy.omitted_messages, &copy.bot_id), (2, &replica.bot_id));
 }

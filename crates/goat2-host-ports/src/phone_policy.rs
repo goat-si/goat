@@ -296,6 +296,8 @@ pub fn spawn_device_event_watcher(
     devices.attach_phone_bridge(Arc::new(DevicePhoneBridge {
         engine: Arc::downgrade(engine),
     }));
+    // Holds the devices weakly, so the engine does not keep them after the host is gone.
+    engine.attach_device_tools(Arc::new(goat2_host_device::HostPhoneTools::new(devices)));
     let weak_devices_for_notifier = Arc::downgrade(devices);
     engine.attach_state_change_notifier(Arc::new(move || {
         if let Some(devices) = weak_devices_for_notifier.upgrade() {

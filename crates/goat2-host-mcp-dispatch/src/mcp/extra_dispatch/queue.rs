@@ -122,6 +122,12 @@ async fn queue_write(
         Ok(guard) => guard,
         Err(e) => return *e,
     };
+    // The new text is the caller's, and the queued message then runs on the other thread's model.
+    if matches!(call, RemoteQueueCall::Edit(_))
+        && let Err(refusal) = host.admit_into_thread(&card.id, [&caller.thread_id])
+    {
+        return refusal.into();
+    }
     queue_effect(host, &card, call, &|k| mcp_command_key(caller, path, k)).await
 }
 

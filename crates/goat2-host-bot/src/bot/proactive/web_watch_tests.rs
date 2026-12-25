@@ -288,6 +288,7 @@ fn a_page_is_quoted_as_data() {
     let item = &batch.items[0];
     // The model that words the message has no tools, and gets the page as one line of data.
     let context = synthesis::Context {
+        korean: false,
         preferences: String::new(),
         recent: Vec::new(),
         earlier: Vec::new(),

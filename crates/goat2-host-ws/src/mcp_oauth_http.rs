@@ -33,6 +33,7 @@ use crate::account_http::{
     attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
     read_bounded_body,
 };
+use crate::connectors_http::transfer::login_failure;
 use crate::http_guard::HttpGuard;
 use crate::mcp_oauth_loopback::LoopbackListeners;
 use crate::mcp_oauth_relay::McpOAuthRelay;
@@ -145,6 +146,21 @@ pub(crate) fn oauth_error(
     )
 }
 
+/// [oauth_error] for a sign-in that did not start, with the reason a Google Workspace app may not be
+/// connected.
+pub(crate) fn login_error(
+    s: &McpOAuthHttpState,
+    headers: &HeaderMap,
+    server: &str,
+    code: McpOAuthErrorCode,
+) -> Response {
+    finish(
+        s,
+        headers,
+        login_failure(&*s.api, server, code, status_for(code)),
+    )
+}
+
 pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
     s: &McpOAuthHttpState,
     headers: &HeaderMap,
@@ -185,9 +201,10 @@ async fn post_login(
     let Some(redirect) = redirect_uri(&s) else {
         return oauth_error(&s, &headers, McpOAuthErrorCode::InvalidRequest);
     };
+    let server = req.server.clone();
     match s.api.begin_login(req, &redirect).await {
         Ok(started) => finish(&s, &headers, json_response(StatusCode::OK, started)),
-        Err(code) => oauth_error(&s, &headers, code),
+        Err(code) => login_error(&s, &headers, &server, code),
     }
 }
 

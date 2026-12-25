@@ -139,6 +139,7 @@ impl Goat2PhoneEngine {
 
     pub(super) async fn handle_open_url(
         &self,
+        ctx: &PhoneCallCtx,
         binding: &PhoneBinding,
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
@@ -178,6 +179,7 @@ impl Goat2PhoneEngine {
             self.screenshot_cache.evict_device(&binding.device_id);
             return Err(refusal("hard_denied_app"));
         }
+        let wait = self.parse_url_wait(args)?;
         let receipt = self
             .adapter
             .act(
@@ -193,7 +195,18 @@ impl Goat2PhoneEngine {
         {
             self.screenshot_cache.evict_device(&binding.device_id);
         }
-        map_receipt(receipt, true)
+        let mut reply = map_receipt(receipt, true)?;
+        if let Some((package, timeout_ms)) = wait
+            && reply.effect != Effect::Unknown
+        {
+            let waited = self
+                .wait_for_opened_app(ctx, binding, &package, timeout_ms)
+                .await;
+            if let Some(fields) = reply.value.as_object_mut() {
+                fields.insert("waited".into(), waited);
+            }
+        }
+        Ok(reply)
     }
 
     pub(super) async fn handle_clipboard(

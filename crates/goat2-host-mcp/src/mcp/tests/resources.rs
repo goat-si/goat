@@ -93,6 +93,15 @@ async fn read_resource_redacts_client_tokens_in_reply_and_error() {
         "expected [REDACTED] placeholder in resources/read Ok payload: {ok_text}"
     );
 
+    // The read passes the same screen as the tool of that name.
+    assert_eq!(
+        *host.screened.lock().unwrap(),
+        [(
+            "thread.replies_read".to_owned(),
+            json!({"threadId": "t-redact"})
+        )]
+    );
+
     // 2. Error message echoing raw bearer token must also be redacted.
     *host.replies_read_response.lock().unwrap() = Some(SurfaceResult::err(
         ErrorCode::Internal,

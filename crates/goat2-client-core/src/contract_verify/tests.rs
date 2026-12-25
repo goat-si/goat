@@ -288,6 +288,11 @@ fn p0_26_validates_phone_http_routes_and_pen_http_requests() {
     assert!(validate_phone_http_route("POST", "/api/media-gen/generate-image").valid);
     assert!(validate_phone_http_route("GET", "/api/account/room-key").valid);
     assert!(validate_phone_http_route("GET", "/api/connectors/snapshot").valid);
+    for route in ["consent", "paid-gemini-key"] {
+        let path = format!("/api/connectors/google-ai-transfer/{route}");
+        assert!(validate_phone_http_route("POST", &path).valid, "{route}");
+        assert!(!validate_phone_http_route("GET", &path).valid, "{route}");
+    }
     for route in ["google-disconnect-preview", "google-disconnect-purge"] {
         let path = format!("/api/connectors/{route}");
         assert!(validate_phone_http_route("POST", &path).valid, "{path}");

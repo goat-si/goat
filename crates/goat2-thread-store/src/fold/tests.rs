@@ -29,6 +29,7 @@ fn sample_created() -> ThreadCreated {
             cwd: "/w".into(),
         },
         follow_up_mode: FollowUpMode::Steer,
+        google_workspace_connectors: None,
     }
 }
 

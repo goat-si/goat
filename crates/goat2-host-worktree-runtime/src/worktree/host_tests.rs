@@ -371,6 +371,7 @@ async fn carried_checkout_retries_failed_setup_without_reusing_consumed_ref() {
             engine: fixture.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         },
         source_root: root.clone(),
         snapshot_oid: Some(oid),
@@ -550,6 +551,7 @@ async fn carried_checkout_recovers_stop_after_ref_deletion() {
                 engine: fixture.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -1342,6 +1344,7 @@ mod removal_tests {
                         engine,
                         follow_up_mode: FollowUpMode::Steer,
                         bot_work_kind: None,
+                        google_workspace_connectors: None,
                     },
                 )
                 .unwrap();
@@ -1769,6 +1772,7 @@ mod removal_tests {
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -2046,6 +2050,7 @@ mod removal_tests {
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -2274,6 +2279,7 @@ mod removal_tests {
                     request_hash: None,
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -4441,6 +4447,7 @@ mod removal_tests {
             engine: card.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         };
         store.create(&tid, created).unwrap();
         let opts = HostOptions::new(
@@ -4945,6 +4952,7 @@ mod worktree_safety_tests {
                     engine: fixture.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();

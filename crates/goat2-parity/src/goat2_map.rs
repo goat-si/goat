@@ -163,6 +163,8 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
         | LogEvent::InputSteering(_)
         | LogEvent::InputSteerRead(_)
         | LogEvent::Checkpoint(_) => {}
+        // Host policy bookkeeping, with nothing to compare.
+        LogEvent::GoogleWorkspaceData(_) => {}
         // A provider move has no trace event yet: fail the mapping rather than compare a run
         // that silently lost it (C5-24 review).
         LogEvent::ProviderSwitched(_) => {

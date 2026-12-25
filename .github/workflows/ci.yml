@@ -677,7 +677,7 @@ jobs:
     # Full suite only (see the CI policy at the top).
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'web') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
@@ -946,10 +946,11 @@ jobs:
 
       # The browser and phone e2e harnesses (Node built-ins only, no pnpm install): goat-browser-e2e's matrix, verdict and
       # printed goat_screen_run cell; mobile-paired-e2e's scratch guard, device commands, teardown and Replay agent;
+      # the Phone Use benchmark's cell and report against a fake phone;
       # the native client core's build stamp, 16 KB alignment and smoke source rules (native/goat-pen-rs/scripts).
       - name: Test the browser and phone e2e harnesses and the native client core scripts
         shell: bash
-        run: node --test scripts/goat-browser-e2e.test.ts scripts/mobile-paired-e2e.test.ts native/goat-pen-rs/scripts/*.test.ts
+        run: node --test scripts/goat-browser-e2e.test.ts scripts/mobile-paired-e2e.test.ts scripts/bench-phone-use.test.ts native/goat-pen-rs/scripts/*.test.ts
 
       # Maintainer-portable Dev signing and the computer use bench (docs/operations/computer-use-dev.md; bash and Node
       # built-ins only): the signing identity picker, the designated requirement comparison and
@@ -1355,7 +1356,7 @@ jobs:
     needs: [changes]
     if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
