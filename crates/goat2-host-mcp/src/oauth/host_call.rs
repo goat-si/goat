@@ -3,6 +3,7 @@
 //! taken the server, the account or the thread's access away since the session's last call.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderName, header};
 use goat2_contracts::{McpServerConfig, SessionScope};
@@ -12,6 +13,9 @@ use super::McpOAuthBroker;
 use super::credential::UpstreamCredential;
 use super::gateway::GatewayGrant;
 use super::server_requests::ServerSession;
+
+/// Time to reach the server and get the head of its answer.
+const SEND_TIME: Duration = Duration::from_secs(30);
 
 /// The headers that name the MCP session of the call this belongs to.
 const SESSION_HEADERS: [&str; 2] = ["mcp-session-id", "mcp-protocol-version"];
@@ -35,6 +39,15 @@ impl HostCall {
             .into_iter()
             .filter_map(|name| Some((HeaderName::from_static(name), incoming.get(name)?.clone())))
             .collect()
+    }
+
+    /// Takes the session the server opened with this answer, when the call had none.
+    pub(super) fn adopt_session(&mut self, answer: &HeaderMap) {
+        for (name, value) in Self::session_headers(answer) {
+            if let Some(name) = name {
+                self.headers.entry(name).or_insert(value);
+            }
+        }
     }
 
     pub(super) fn broker(&self) -> &McpOAuthBroker {
@@ -85,6 +98,12 @@ impl HostCall {
 
     /// Sends one message to the server. None when it may not be sent or did not arrive.
     pub(super) async fn post(&self, message: &Value) -> Option<reqwest::Response> {
+        tokio::time::timeout(SEND_TIME, self.send(message))
+            .await
+            .ok()?
+    }
+
+    async fn send(&self, message: &Value) -> Option<reqwest::Response> {
         if !self.still_allowed() {
             return None;
         }

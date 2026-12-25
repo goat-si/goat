@@ -6,13 +6,14 @@
 //! runtime mode. Everything that stands in the way (a bot's thread, no client, an unknown shape, a used up time) ends in a
 //! refusal to the server and never in an answer nobody gave.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{UserInputQuestion, text::clamp_chars};
 use serde_json::{Map, Value, json};
+use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
@@ -28,6 +29,8 @@ const COMPLETION_TIME: Duration = Duration::from_secs(90);
 const MAX_HELD: usize = 2;
 /// Requests handed to the engine whose answers are still open.
 const MAX_HANDED_ON: usize = 64;
+/// Answers of the host to one session that are not sent yet. A server that asks for more gets none.
+const MAX_OPEN_ANSWERS: usize = 16;
 const MAX_FORM_FIELDS: usize = 12;
 const MAX_SCHEMA_BYTES: usize = 64 * 1024;
 /// Characters of a message, and of a model request or answer. The person sees all of it on one card, which takes 4,000.
@@ -135,13 +138,64 @@ impl McpOAuthBroker {
 }
 
 /// What one gateway session remembers of its server's requests.
-#[derive(Default)]
-pub(super) struct ServerSession(Mutex<SessionState>);
+pub(super) struct ServerSession {
+    state: Mutex<SessionState>,
+    open_answers: Arc<Semaphore>,
+}
+
+impl Default for ServerSession {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            open_answers: Arc::new(Semaphore::new(MAX_OPEN_ANSWERS)),
+        }
+    }
+}
+
+/// A request the engine answers itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EngineRequest {
+    Ping,
+    Roots,
+}
+
+impl EngineRequest {
+    /// Reads one the gateway may hand on. It has the exact shape of a request: an engine that would not answer it leaves
+    /// its id open, and the server could use that id for something else.
+    pub(super) fn read(fields: &Map<String, Value>) -> Option<Self> {
+        let id = fields.get("id")?;
+        if fields.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+            || !(id.is_string() || id.is_i64() || id.is_u64())
+        {
+            return None;
+        }
+        match fields.get("method").and_then(Value::as_str)? {
+            "ping" => Some(Self::Ping),
+            "roots/list" => Some(Self::Roots),
+            _ => None,
+        }
+    }
+
+    /// Whether result answers this request and no other one.
+    fn takes(self, result: &Value) -> bool {
+        let Some(fields) = result.as_object() else {
+            return false;
+        };
+        let own = match self {
+            Self::Ping => None,
+            Self::Roots => Some("roots"),
+        };
+        fields
+            .keys()
+            .all(|k| k == "_meta" || Some(k.as_str()) == own)
+            && own.is_none_or(|k| fields.get(k).is_some_and(Value::is_array))
+    }
+}
 
 #[derive(Default)]
 struct SessionState {
     /// Requests the engine may still answer, by id.
-    handed_on: HashSet<String>,
+    handed_on: HashMap<String, EngineRequest>,
     /// Requests a person is deciding, by id.
     held: HashMap<String, Option<AbortHandle>>,
     describe_name_taken: bool,
@@ -149,21 +203,21 @@ struct SessionState {
 
 impl ServerSession {
     fn state(&self) -> std::sync::MutexGuard<'_, SessionState> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The engine may answer this request, once. A resumed stream can bring it again before that.
-    pub(super) fn hand_on(&self, id: &Value) -> bool {
+    pub(super) fn hand_on(&self, id: &Value, request: EngineRequest) -> bool {
         let mut state = self.state();
         let key = id.to_string();
-        if state.handed_on.len() >= MAX_HANDED_ON && !state.handed_on.contains(&key) {
+        if state.handed_on.len() >= MAX_HANDED_ON && !state.handed_on.contains_key(&key) {
             return false;
         }
-        state.handed_on.insert(key);
+        state.handed_on.insert(key, request);
         true
     }
 
-    fn take_handed_on(&self, id: &Value) -> bool {
+    fn take_handed_on(&self, id: &Value) -> Option<EngineRequest> {
         self.state().handed_on.remove(&id.to_string())
     }
 
@@ -246,10 +300,16 @@ pub(super) fn admit_answer(session: &ServerSession, message: &Value) -> bool {
     let shaped = fields.len() == 3
         && fields.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
         && (fields.contains_key("result") ^ fields.contains_key("error"));
-    shaped
-        && fields
-            .get("id")
-            .is_some_and(|id| session.take_handed_on(id))
+    if !shaped {
+        return false;
+    }
+    let Some(request) = fields.get("id").and_then(|id| session.take_handed_on(id)) else {
+        return false;
+    };
+    match fields.get("result") {
+        Some(result) => request.takes(result),
+        None => fields.get("error").is_some_and(Value::is_object),
+    }
 }
 
 /// Whether the host answers requests of this method itself.
@@ -265,6 +325,8 @@ pub(super) fn answer(
     params: Value,
 ) -> Option<AbortHandle> {
     let session = call.session().clone();
+    // The id is this request's from now on.
+    session.take_handed_on(&id);
     let held = if is_prompt(method) {
         if session.state().held.contains_key(&id.to_string()) {
             // The same request again, on a resumed stream.
@@ -277,6 +339,10 @@ pub(super) fn answer(
     } else {
         None
     };
+    let Ok(open) = session.open_answers.clone().try_acquire_owned() else {
+        tracing::warn!(server = %server_label(call.server()), "an MCP server sent more requests than GOAT answers");
+        return None;
+    };
     let (call, method, key) = (call.clone(), method.to_owned(), id.to_string());
     let task = tokio::spawn(async move {
         let mut message = match (method.as_str(), &held) {
@@ -288,8 +354,10 @@ pub(super) fn answer(
         };
         message["jsonrpc"] = json!("2.0");
         message["id"] = id;
-        let _ = call.post(&message).await;
+        // The person is done with it, so a slow server keeps no place for its next request.
         drop(held);
+        let _ = call.post(&message).await;
+        drop(open);
     })
     .abort_handle();
     if let Some(slot) = session.state().held.get_mut(&key) {

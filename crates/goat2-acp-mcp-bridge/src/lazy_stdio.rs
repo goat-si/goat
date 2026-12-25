@@ -678,7 +678,8 @@ impl Proxy {
         self.send_client(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
     }
 
-    fn reply_error(&self, id: Value, code: i64, message: &str) {
+    fn reply_error(&mut self, id: Value, code: i64, message: &str) {
+        self.describes.remove(&id_key(&id));
         self.send_client(&error_reply(id, code, message));
     }
 
@@ -969,6 +970,7 @@ impl Proxy {
                 else {
                     return;
                 };
+                self.describes.remove(&key);
                 if let Some(Running {
                     phase:
                         Phase::Starting {

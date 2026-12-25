@@ -110,11 +110,17 @@ async fn no_log_level_holds_answers_arguments_or_classifier_words() {
         (403, json!({"error": {"message": BODY}}).to_string()),
         (500, format!("internal error: {BODY}")),
     ] {
+        // A page sent as a successful JSON answer is refused, since no engine can read it.
+        let expected = if status == 200 && body.starts_with('<') {
+            "mcp_gateway_unreadable_answer"
+        } else {
+            "BODY_CANARY"
+        };
         *r.e.fake.mcp_body_override.lock().unwrap() =
             Some((StatusCode::from_u16(status).unwrap(), body));
         let (_, answer) = post(&r, &call(7, "list_messages", args.clone())).await;
         assert!(
-            answer.to_string().contains("BODY_CANARY"),
+            answer.to_string().contains(expected),
             "the agent still gets the answer: {answer}"
         );
         // The host's own reads of the same answers: the tool list, a draft and a peer's call.

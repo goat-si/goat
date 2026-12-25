@@ -23,7 +23,7 @@ fn prompts_of(host: &Host) -> Arc<HostThreadPrompts> {
         host: Arc::downgrade(&host.inner),
         policy: HostInteractiveUiPolicy(Arc::downgrade(&host.inner)),
         declined: Mutex::default(),
-        sign_ins: Mutex::default(),
+        sign_ins: Arc::default(),
     })
 }
 
@@ -287,6 +287,39 @@ async fn a_request_for_more_access_ends_with_the_scopes_it_needs() {
         cards(&fx.host, &fx.thread).is_empty()
     })
     .await;
+    fx.prompts.sign_in_needed(fx.need(None, true));
+    assert_eq!(
+        cards(&fx.host, &fx.thread).len(),
+        1,
+        "the next call asks again"
+    );
+}
+
+#[tokio::test]
+async fn an_ended_sign_in_replaces_a_request_for_more_access_even_a_dismissed_one() {
+    let fx = fixture().await;
+    let titles = || -> Vec<String> {
+        cards(&fx.host, &fx.thread)
+            .into_iter()
+            .map(|c| c.summary)
+            .collect()
+    };
+    fx.prompts.sign_in_needed(fx.need(None, true));
+    fx.prompts.sign_in_needed(fx.need(None, false));
+    assert_eq!(titles(), ["Sign in to docs again"]);
+    // It asks for the missing permissions too.
+    fx.prompts.sign_in_needed(fx.need(None, true));
+    assert_eq!(titles(), ["Sign in to docs again"]);
+
+    let fx = fixture().await;
+    fx.prompts.sign_in_needed(fx.need(None, true));
+    let card = fx.card().await;
+    fx.resolve(&card.request_id, RequestOutcome::Cancel, None)
+        .await;
+    fx.prompts.sign_in_needed(fx.need(None, true));
+    assert!(cards(&fx.host, &fx.thread).is_empty());
+    fx.prompts.sign_in_needed(fx.need(None, false));
+    assert_eq!(cards(&fx.host, &fx.thread).len(), 1);
 }
 
 #[tokio::test]

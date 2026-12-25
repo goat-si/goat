@@ -106,12 +106,8 @@ const FORWARD_REQUEST_HEADERS: [&str; 5] = [
     "last-event-id",
 ];
 /// Response headers passed back.
-const FORWARD_RESPONSE_HEADERS: [&str; 4] = [
-    "content-type",
-    "mcp-session-id",
-    "mcp-protocol-version",
-    "cache-control",
-];
+const FORWARD_RESPONSE_HEADERS: [&str; 3] =
+    ["mcp-session-id", "mcp-protocol-version", "cache-control"];
 
 /// What one gateway token opens.
 #[derive(Clone)]
@@ -1772,7 +1768,7 @@ async fn handle_gateway(
             goat2_host_ports::connectors::provenance::TurnProvenanceSource::ExternalToolOutput,
         );
     }
-    let call = HostCall {
+    let mut call = HostCall {
         broker: broker.clone(),
         grant: grant.clone(),
         account_id: active_account.clone(),
@@ -2071,7 +2067,11 @@ async fn handle_gateway(
         _ => false,
     });
     let blocked = if lists_tools { blocked } else { Vec::new() };
-    if let Some((id, describe)) = described {
+    call.adopt_session(resp.headers());
+    // An error of the server (a session it ended, above all) goes back as it is.
+    if let Some((id, describe)) = described
+        && resp.status().is_success()
+    {
         return describe_answer(resp, &call, id, describe, &blocked).await;
     }
     // Only a request of its own is shortened, since the pages of a list are read one by one.
@@ -2082,11 +2082,9 @@ async fn handle_gateway(
         .map(|m| m.pointer("/params/cursor").is_none_or(Value::is_null));
     let filter = MessageFilter::new(call, blocked, short_list);
     if is_event_stream(&resp) {
-        stream_back(resp, Some(filter))
-    } else if is_json(&resp) {
-        json_back(resp, filter).await
+        stream_back(resp, filter)
     } else {
-        stream_back(resp, None)
+        whole_back(resp, filter).await
     }
 }
 
@@ -2102,11 +2100,8 @@ fn is_event_stream(resp: &reqwest::Response) -> bool {
     content_type_is(resp, "text/event-stream")
 }
 
-fn is_json(resp: &reqwest::Response) -> bool {
-    content_type_is(resp, "application/json")
-}
-
-/// The status and headers of an upstream answer that go back. A redirect is never followed or passed on: its Location could
+/// The status and headers of an upstream answer that go back, without its content type: the gateway names the kind it read,
+/// since clients accept other spellings than it does. A redirect is never followed or passed on: its Location could
 /// point the engine elsewhere.
 fn answer_head(resp: &reqwest::Response) -> (StatusCode, HeaderMap) {
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -2131,9 +2126,10 @@ fn with_head((status, headers): (StatusCode, HeaderMap), body: Body) -> Response
     out
 }
 
-/// A JSON answer, read whole (same cap as a stream) because its messages are checked before the engine gets one.
-async fn json_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
-    let head = answer_head(&resp);
+/// An answer that is no event stream, read whole (same cap) because its messages are checked before the engine gets one.
+/// JSON goes back as JSON whatever the server called it. The text of an error goes back as text.
+async fn whole_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
+    let (status, mut headers) = answer_head(&resp);
     let Ok(bytes) = read_bounded_bytes(resp, MAX_GATEWAY_RESPONSE_BYTES).await else {
         return refusal(
             StatusCode::BAD_GATEWAY,
@@ -2141,11 +2137,25 @@ async fn json_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
             "The MCP server's answer could not be read.".to_owned(),
         );
     };
-    let text = filter.body(String::from_utf8_lossy(&bytes).into_owned());
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
+    let (kind, text) = match filter.body(raw.clone()) {
+        Some(text) => ("application/json", text),
+        None if !status.is_success() => ("text/plain; charset=utf-8", raw),
+        None => {
+            return refusal(
+                StatusCode::BAD_GATEWAY,
+                "mcp_gateway_unreadable_answer",
+                "The MCP server's answer is neither JSON nor an event stream.".to_owned(),
+            );
+        }
+    };
+    if !text.is_empty() {
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    }
     let mut redactor = goat2_secret_redaction::StreamingRedactor::new(64);
     let mut body = redactor.push(&text);
     body.push_str(&redactor.finish());
-    with_head(head, Body::from(body))
+    with_head((status, headers), Body::from(body))
 }
 
 /// The JSON-RPC answer with this id in an upstream response, as JSON or as an event stream.
@@ -2426,16 +2436,20 @@ impl Upstream<'_> {
     }
 }
 
-/// Streams an answer back redacted. An event stream passes through filter first, event by event.
-fn stream_back(resp: reqwest::Response, filter: Option<MessageFilter>) -> Response {
-    let head = answer_head(&resp);
+/// Streams an event stream back, redacted, after filter read it event by event.
+fn stream_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
+    let (status, mut headers) = answer_head(&resp);
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
     let stream = futures_util::stream::unfold(
         (
             Some(resp),
             0usize,
             Vec::<u8>::new(),
             Some(goat2_secret_redaction::StreamingRedactor::new(64)),
-            filter,
+            Some(filter),
         ),
         |(state, mut total_bytes, mut utf8_carry, mut redactor, mut filter)| async move {
             let Some(mut resp) = state else {
@@ -2538,12 +2552,17 @@ fn stream_back(resp: reqwest::Response, filter: Option<MessageFilter>) -> Respon
                         ))
                     }
                 }
-                Err(_) => Some((
-                    Err(std::io::Error::other("upstream stream ended")),
-                    (None, total_bytes, Vec::new(), None, None),
-                )),
+                Err(_) => {
+                    if let Some(f) = filter.as_mut() {
+                        f.detach();
+                    }
+                    Some((
+                        Err(std::io::Error::other("upstream stream ended")),
+                        (None, total_bytes, Vec::new(), None, None),
+                    ))
+                }
             }
         },
     );
-    with_head(head, Body::from_stream(stream))
+    with_head((status, headers), Body::from_stream(stream))
 }

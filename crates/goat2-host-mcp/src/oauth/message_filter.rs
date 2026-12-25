@@ -7,7 +7,7 @@ use serde_json::Value;
 use tokio::task::AbortHandle;
 
 use super::host_call::HostCall;
-use super::server_requests::{self, SignInNeed};
+use super::server_requests::{self, EngineRequest, SignInNeed};
 
 /// Splits a server-sent-event stream into whole events. A line ends with \r\n, \n or \r, as the format says, and an empty
 /// line ends an event.
@@ -85,6 +85,8 @@ enum Outcome {
     Changed(String),
     /// Nothing in it is for the engine.
     Gone,
+    /// Not JSON as GOAT reads it. Some clients read more (a lone surrogate, 1e999), so it never goes on.
+    Unreadable,
 }
 
 /// The messages of one answer of the server, on their way to the engine.
@@ -133,12 +135,22 @@ impl MessageFilter {
         out
     }
 
-    /// A whole JSON answer.
-    pub(super) fn body(mut self, text: String) -> String {
+    /// The server's side broke off. The call may go on there, so its open requests stay, as after finish.
+    pub(super) fn detach(&mut self) {
+        self.answers.clear();
+    }
+
+    /// A whole JSON answer. None when it is not JSON.
+    pub(super) fn body(mut self, text: String) -> Option<String> {
+        let text = match text.strip_prefix('\u{feff}') {
+            Some(rest) => rest.to_owned(),
+            None => text,
+        };
         let out = match self.messages(&text) {
-            Outcome::Same => text,
-            Outcome::Changed(text) => text,
-            Outcome::Gone => String::new(),
+            Outcome::Same => Some(text),
+            Outcome::Changed(text) => Some(text),
+            Outcome::Gone => Some(String::new()),
+            Outcome::Unreadable => None,
         };
         self.answers.clear();
         out
@@ -170,11 +182,15 @@ impl MessageFilter {
         match self.messages(&data) {
             Outcome::Same => event,
             Outcome::Changed(text) => keep(Some(&text)),
-            Outcome::Gone => keep(None),
+            Outcome::Gone | Outcome::Unreadable => keep(None),
         }
     }
 
     fn messages(&mut self, text: &str) -> Outcome {
+        // An event that only names a place to resume from, or an empty body.
+        if text.trim().is_empty() {
+            return Outcome::Same;
+        }
         let stripped = strip_blocked_tools_from_body(text, &self.blocked);
         let mut changed = stripped != text;
         match serde_json::from_str::<Value>(&stripped) {
@@ -204,8 +220,7 @@ impl MessageFilter {
                     Outcome::Same
                 }
             }
-            Err(_) if changed => Outcome::Changed(stripped),
-            Err(_) => Outcome::Same,
+            Err(_) => Outcome::Unreadable,
         }
     }
 
@@ -224,8 +239,9 @@ impl MessageFilter {
         let id = fields.get("id").filter(|id| !id.is_null());
         match (fields.get("method"), id) {
             (Some(Value::String(method)), Some(id)) => {
-                let passes = method == "ping" || (method == "roots/list" && !self.call.registered);
-                if passes && self.call.session().hand_on(id) {
+                let request = EngineRequest::read(fields)
+                    .filter(|r| *r != EngineRequest::Roots || !self.call.registered);
+                if request.is_some_and(|r| self.call.session().hand_on(id, r)) {
                     // Written again, so a key given twice is in it once.
                     *changed = true;
                     return true;
@@ -240,7 +256,9 @@ impl MessageFilter {
                     && message
                         .pointer("/params/requestId")
                         .is_some_and(|id| self.call.session().cancel(id));
-                !taken_back && !server_requests::is_prompt(method)
+                let keep = !taken_back && !server_requests::is_prompt(method);
+                *changed = true;
+                keep
             }
             (Some(_), _) => false,
             (None, _) => {

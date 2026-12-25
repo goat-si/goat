@@ -94,6 +94,14 @@ struct Fake {
     /// Answers to the server's own requests, as the MCP endpoint got them: (session id, message).
     mcp_answers: Mutex<Vec<(String, Value)>>,
     mcp_answered: tokio::sync::Notify,
+    /// Content type of mcp_events and mcp_body_override, instead of the usual one.
+    mcp_content_type: Mutex<Option<String>>,
+    /// Session id in the head of the mcp_events answer.
+    mcp_session: Mutex<Option<String>>,
+    /// The mcp_events stream breaks off after its text.
+    mcp_breaks: AtomicBool,
+    /// An answer to the server's own request arrives, and the server never says so.
+    mcp_answers_hang: AtomicBool,
 }
 
 type S = Arc<Fake>;
@@ -128,21 +136,45 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
         let session = session.unwrap_or("").to_owned();
         s.mcp_answers.lock().unwrap().push((session, message));
         s.mcp_answered.notify_one();
+        if s.mcp_answers_hang.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         return StatusCode::ACCEPTED.into_response();
     }
+    let kind = |usual: &str| {
+        let other = s.mcp_content_type.lock().unwrap().clone();
+        other.unwrap_or_else(|| usual.to_owned())
+    };
     if let Some((text, open)) = s.mcp_events.lock().unwrap().clone() {
         use futures_util::StreamExt as _;
         let first = futures_util::stream::iter([Ok::<_, std::io::Error>(text)]);
-        let rest = if open {
+        let rest = if s.mcp_breaks.load(Ordering::SeqCst) {
+            // Later than the text, which would be lost with the connection otherwise.
+            futures_util::stream::once(async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                Err(std::io::Error::other("broken"))
+            })
+            .boxed()
+        } else if open {
             futures_util::stream::pending().boxed()
         } else {
             futures_util::stream::empty().boxed()
         };
         let body = axum::body::Body::from_stream(first.chain(rest));
-        return ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response();
+        let mut resp = ([(header::CONTENT_TYPE, kind("text/event-stream"))], body).into_response();
+        if let Some(id) = s.mcp_session.lock().unwrap().as_ref() {
+            resp.headers_mut()
+                .insert("mcp-session-id", id.parse().unwrap());
+        }
+        return resp;
     }
     if let Some((status, body)) = s.mcp_body_override.lock().unwrap().clone() {
-        return (status, [(header::CONTENT_TYPE, "application/json")], body).into_response();
+        return (
+            status,
+            [(header::CONTENT_TYPE, kind("application/json"))],
+            body,
+        )
+            .into_response();
     }
     let valid = format!("Bearer {}", s.valid_access.lock().unwrap());
     if auth != valid || valid == "Bearer " || s.mcp_always_unauthorized.load(Ordering::SeqCst) {

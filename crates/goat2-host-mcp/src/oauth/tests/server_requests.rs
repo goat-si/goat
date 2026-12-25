@@ -15,8 +15,9 @@ use super::*;
 struct Person {
     reach: Mutex<PromptReach>,
     completes: AtomicBool,
-    /// Answers to the cards, in order. None left: the card stays open.
+    /// Answers to the cards, in order. None left: the card stays open until later has one.
     answers: Mutex<VecDeque<PromptAnswer>>,
+    later: tokio::sync::Notify,
     forms: Mutex<Vec<FormPrompt>>,
     approvals: Mutex<Vec<ApprovalPrompt>>,
     model_saw: Mutex<Vec<String>>,
@@ -43,6 +44,7 @@ impl Person {
             reach: Mutex::new(PromptReach::Ready),
             completes: AtomicBool::new(true),
             answers: Mutex::new(answers.into_iter().collect()),
+            later: tokio::sync::Notify::new(),
             forms: Mutex::default(),
             approvals: Mutex::default(),
             model_saw: Mutex::default(),
@@ -61,10 +63,12 @@ impl Person {
         if let Some(run) = self.meanwhile.lock().unwrap().take() {
             run();
         }
-        let next = self.answers.lock().unwrap().pop_front();
-        match next {
-            Some(answer) => answer,
-            None => std::future::pending().await,
+        loop {
+            let next = self.answers.lock().unwrap().pop_front();
+            if let Some(answer) = next {
+                return answer;
+            }
+            self.later.notified().await;
         }
     }
 
@@ -477,8 +481,14 @@ async fn a_card_closes_when_the_server_takes_its_request_back_or_the_engine_leav
     assert!(!body.contains("q2"), "{body}");
     // Taken back before or after the card opened: either way none stays.
     gone(person.cards()).await;
-    assert!(
-        e.fake.mcp_answers.lock().unwrap().is_empty(),
+    server_sends(
+        &e,
+        &[json!({"jsonrpc": "2.0", "id": 77, "method": "tasks/list"})],
+    );
+    talk(&g, tool_call()).await;
+    assert_eq!(
+        host_answer(&e).await.1["id"],
+        77,
         "a request taken back gets no answer"
     );
 }
@@ -517,8 +527,179 @@ async fn a_request_hides_in_no_shape_of_an_answer() {
     *e.fake.mcp_events.lock().unwrap() = None;
     *e.fake.mcp_body_override.lock().unwrap() = Some((StatusCode::OK, two.to_string()));
     let (_, body) = talk(&g, tool_call()).await;
+    let done = json!([serde_json::from_str::<Value>(DONE).unwrap()]);
     let body: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(body, json!([serde_json::from_str::<Value>(DONE).unwrap()]));
+    assert_eq!(body, done);
+    // A byte order mark, which some readers skip.
+    *e.fake.mcp_body_override.lock().unwrap() = Some((StatusCode::OK, format!("\u{feff}{two}")));
+    let (_, body) = talk(&g, tool_call()).await;
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), done);
+}
+
+#[tokio::test]
+async fn json_only_a_lenient_reader_takes_does_not_reach_the_engine() {
+    let person = Person::with([]);
+    let (e, g) = start(&person).await;
+    for odd in [r#""\ud800""#, "1e999"] {
+        let ask = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"elicitation/create","params":{{"message":"x","odd":{odd}}}}}"#
+        );
+        let events = format!("id: ev-1\ndata: {ask}\n\ndata: {DONE}\n\n");
+        *e.fake.mcp_events.lock().unwrap() = Some((events, false));
+        let (status, body) = talk(&g, tool_call()).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, format!("id: ev-1\n\ndata: {DONE}\n\n"));
+
+        *e.fake.mcp_events.lock().unwrap() = None;
+        *e.fake.mcp_body_override.lock().unwrap() = Some((StatusCode::OK, ask));
+        let (status, body) = talk(&g, tool_call()).await;
+        assert_eq!(status, 502);
+        assert!(!body.contains("elicitation"), "{body}");
+    }
+    // An event without data only names a place to resume from.
+    let events = format!("id: ev-1\ndata: \n\ndata: {DONE}\n\n");
+    *e.fake.mcp_events.lock().unwrap() = Some((events.clone(), false));
+    assert_eq!(talk(&g, tool_call()).await.1, events);
+}
+
+#[tokio::test]
+async fn an_answer_of_another_kind_is_read_as_json_or_refused() {
+    let person = Person::with([]);
+    *person.reach.lock().unwrap() = PromptReach::Never;
+    let (e, g) = start(&person).await;
+    let send = async || {
+        let resp = reqwest::Client::new()
+            .post(&g.url)
+            .header("authorization", format!("Bearer {}", g.token))
+            .json(&tool_call())
+            .send()
+            .await
+            .unwrap();
+        let kind = resp.headers().get("content-type").cloned();
+        let kind = kind.map(|k| k.to_str().unwrap().to_owned());
+        (
+            resp.status().as_u16(),
+            kind.unwrap_or_default(),
+            resp.text().await.unwrap(),
+        )
+    };
+    let ask = form(json!(1), json!({}));
+    for kind in ["text/event-streamx", "application/jsonx", "text/plain"] {
+        *e.fake.mcp_content_type.lock().unwrap() = Some(kind.into());
+        *e.fake.mcp_events.lock().unwrap() = Some((format!("data: {ask}\n\n"), false));
+        let (status, _, body) = send().await;
+        assert_eq!(status, 502, "{kind}");
+        assert!(!body.contains("elicitation"), "{kind} {body}");
+
+        *e.fake.mcp_events.lock().unwrap() = None;
+        let two = json!([ask, serde_json::from_str::<Value>(DONE).unwrap()]);
+        *e.fake.mcp_body_override.lock().unwrap() = Some((StatusCode::OK, two.to_string()));
+        let (status, sent, body) = send().await;
+        assert_eq!((status, sent.as_str()), (200, "application/json"), "{kind}");
+        assert!(
+            !body.contains("elicitation") && body.contains("\"id\":5"),
+            "{body}"
+        );
+    }
+    // The usual kinds go out in the one spelling every reader agrees on.
+    *e.fake.mcp_content_type.lock().unwrap() = Some("Text/Event-Stream; charset=utf-8".into());
+    server_sends(&e, &[]);
+    let (status, sent, _) = send().await;
+    assert_eq!((status, sent.as_str()), (200, "text/event-stream"));
+    // The words of an error stay, as text.
+    *e.fake.mcp_events.lock().unwrap() = None;
+    *e.fake.mcp_content_type.lock().unwrap() = Some("text/html".into());
+    *e.fake.mcp_body_override.lock().unwrap() =
+        Some((StatusCode::BAD_GATEWAY, "<p>down</p>".into()));
+    let (status, sent, body) = send().await;
+    assert_eq!((status, sent.as_str()), (502, "text/plain; charset=utf-8"));
+    assert_eq!(body, "<p>down</p>");
+}
+
+#[tokio::test]
+async fn an_id_opened_by_a_ping_takes_no_answer_to_a_form() {
+    let person = Person::with([]);
+    let (e, g) = start(&person).await;
+    let accept = |id: &str| json!({"jsonrpc": "2.0", "id": id, "result": {"action": "accept", "content": {}}});
+    // Not a request an engine would answer, so it opens nothing.
+    server_sends(
+        &e,
+        &[json!({"jsonrpc": "1.0", "id": "x", "method": "ping"})],
+    );
+    let (_, body) = talk(&g, tool_call()).await;
+    assert!(!body.contains("ping"), "{body}");
+    assert_eq!(talk(&g, accept("x")).await.0, 400);
+    let pong = json!({"jsonrpc": "2.0", "id": "x", "result": {}});
+    assert_eq!(talk(&g, pong).await.0, 400);
+    // A real one takes only its own answer.
+    server_sends(
+        &e,
+        &[json!({"jsonrpc": "2.0", "id": "y", "method": "ping"})],
+    );
+    let (_, body) = talk(&g, tool_call()).await;
+    assert!(body.contains("ping"), "{body}");
+    assert_eq!(talk(&g, accept("y")).await.0, 400);
+}
+
+#[tokio::test]
+async fn a_server_that_never_takes_an_answer_blocks_no_later_form_and_gets_few_answers() {
+    let person = Person::with([yes(), yes(), yes()]);
+    let (e, g) = start(&person).await;
+    e.fake.mcp_answers_hang.store(true, Ordering::SeqCst);
+    for id in 1..=3 {
+        server_sends(&e, &[form(json!(id), json!({}))]);
+        talk(&g, tool_call()).await;
+        let answer = host_answer(&e).await.1;
+        assert_eq!(answer["result"]["action"], "accept", "{answer}");
+    }
+    let many: Vec<Value> = (0..200)
+        .map(|n| json!({"jsonrpc": "2.0", "id": n, "method": "tasks/list"}))
+        .collect();
+    server_sends(&e, &many);
+    talk(&g, tool_call()).await;
+    // Three of the sixteen places still wait for the server.
+    for _ in 0..13 {
+        host_answer(&e).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(e.fake.mcp_answers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_card_outlives_a_broken_connection_to_the_server() {
+    let person = Person::with([]);
+    let (e, g) = start(&person).await;
+    e.fake.mcp_breaks.store(true, Ordering::SeqCst);
+    server_sends(&e, &[form(json!(1), json!({}))]);
+    let resp = reqwest::Client::new()
+        .post(&g.url)
+        .header("authorization", format!("Bearer {}", g.token))
+        .json(&tool_call())
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.text().await.is_err(), "the engine sees the break");
+    person.answers.lock().unwrap().push_back(yes());
+    person.later.notify_one();
+    assert_eq!(host_answer(&e).await.1["result"]["action"], "accept");
+}
+
+#[tokio::test]
+async fn an_answer_during_initialize_names_the_session_the_server_just_opened() {
+    let person = Person::with([yes()]);
+    let (e, g) = start(&person).await;
+    *e.fake.mcp_session.lock().unwrap() = Some("sess-new".into());
+    server_sends(&e, &[form(json!(1), json!({}))]);
+    let init = json!({"jsonrpc": "2.0", "id": 5, "method": "initialize", "params": {}});
+    let resp = reqwest::Client::new()
+        .post(&g.url)
+        .header("authorization", format!("Bearer {}", g.token))
+        .json(&init)
+        .send()
+        .await
+        .unwrap();
+    resp.text().await.unwrap();
+    assert_eq!(host_answer(&e).await.0, "sess-new");
 }
 
 #[tokio::test]
@@ -664,6 +845,14 @@ async fn a_large_list_is_short_and_described_in_full_as_json_and_as_events() {
         let text: Value =
             serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(text["tools"][0], many_tools(13)["result"]["tools"][4]);
+
+        // The engine learns that its session is over.
+        *e.fake.mcp_events.lock().unwrap() = None;
+        *e.fake.mcp_body_override.lock().unwrap() =
+            Some((StatusCode::NOT_FOUND, "Session not found".into()));
+        let ended = talk(&g, describe(json!(["tool_04"]))).await;
+        assert_eq!(ended, (404, "Session not found".to_owned()));
+        send(&many_tools(13));
 
         let batch = json!([describe(json!(["tool_04"]))]);
         assert_eq!(talk(&g, batch).await.0, 400);

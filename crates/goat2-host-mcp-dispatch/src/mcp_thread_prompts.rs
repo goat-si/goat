@@ -50,7 +50,7 @@ pub(crate) fn install(host: &Host) {
         host: Arc::downgrade(&host.inner),
         policy: HostInteractiveUiPolicy(Arc::downgrade(&host.inner)),
         declined: Mutex::default(),
-        sign_ins: Mutex::default(),
+        sign_ins: Arc::default(),
     });
     if broker.set_thread_prompts(|| prompts.clone())
         && let Ok(runtime) = tokio::runtime::Handle::try_current()
@@ -67,6 +67,8 @@ struct SignInCard {
     server: String,
     /// The run it was opened in. While that run goes on, a card the person dismissed does not come back.
     run_id: Option<RunId>,
+    /// It asks for more permissions. A sign-in that ended is another question.
+    missing_scope: bool,
 }
 
 struct HostThreadPrompts {
@@ -74,7 +76,7 @@ struct HostThreadPrompts {
     policy: HostInteractiveUiPolicy,
     /// Servers the person declined in a run: they ask no more in it.
     declined: Mutex<HashSet<(ThreadId, String, RunId)>>,
-    sign_ins: Mutex<HashMap<SignInKey, SignInCard>>,
+    sign_ins: Arc<Mutex<HashMap<SignInKey, SignInCard>>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -400,10 +402,22 @@ impl McpThreadPrompts for HostThreadPrompts {
         let record = oauth_storage_key(&need.server, need.account_id.as_deref());
         let key = (thread.clone(), record);
         let mut cards = locked(&self.sign_ins);
-        if let Some(card) = cards.get(&key)
-            && (card.run_id == run_id || is_open(&host, &thread, &card.request_id))
-        {
-            return;
+        if let Some(card) = cards.get(&key) {
+            let open = is_open(&host, &thread, &card.request_id);
+            // A new sign-in also asks for the permissions that are missing.
+            let covered = card.missing_scope == need.missing_scope || !card.missing_scope;
+            let dismissed = card.run_id == run_id && card.missing_scope == need.missing_scope;
+            if (open && covered) || (!open && dismissed) {
+                return;
+            }
+            let text = "This sign-in ended.";
+            close(
+                &host,
+                &thread,
+                &card.request_id,
+                RequestOutcome::Withdrawn,
+                text,
+            );
         }
         let id = RequestId::new(crate::util::new_id("mcpauth"));
         let Some(request) = sign_in_request(&id, &need) else {
@@ -417,6 +431,7 @@ impl McpThreadPrompts for HostThreadPrompts {
             request_id: id.clone(),
             server: need.server,
             run_id,
+            missing_scope: need.missing_scope,
         };
         cards.insert(key.clone(), card);
         drop(cards);
@@ -424,9 +439,16 @@ impl McpThreadPrompts for HostThreadPrompts {
         if need.missing_scope
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
-            let host = Arc::downgrade(&host.inner);
+            let (host, sign_ins) = (Arc::downgrade(&host.inner), Arc::downgrade(&self.sign_ins));
             runtime.spawn(async move {
                 tokio::time::sleep(Duration::from_millis(CHALLENGE_TTL_MS as u64)).await;
+                if let Some(cards) = sign_ins.upgrade() {
+                    // The next call that needs them asks again.
+                    let mut cards = locked(&cards);
+                    if cards.get(&key).is_some_and(|c| c.request_id == id) {
+                        cards.remove(&key);
+                    }
+                }
                 if let Some(inner) = host.upgrade() {
                     let text = "This request for more access expired.";
                     close(
