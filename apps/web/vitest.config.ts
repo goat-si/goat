@@ -2,6 +2,7 @@ import { playwright } from "@vitest/browser-playwright";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 import { exfilTrapCommands } from "./src/test/exfilTrapCommands.ts";
+import { stunListenerCommands } from "./src/test/stunListenerCommands.ts";
 import { LIFTED_OPTIMIZE_DEPS, webAlias } from "./vite-resolve.ts";
 
 // Vitest 5 applies process.env.VITEST_MAX_WORKERS after fileParallelism=false in resolveConfig(),
@@ -187,8 +188,8 @@ export default defineConfig({
             headless: true,
             provider: playwrightProvider,
             instances: [{ browser: "chromium" }],
-            // The document viewer's exfiltration proof listens on loopback from Node (src/test/exfilTrapCommands.ts).
-            commands: exfilTrapCommands,
+            // The exfiltration proofs listen on loopback from Node (src/test/exfilTrapCommands.ts, stunListenerCommands.ts).
+            commands: { ...exfilTrapCommands, ...stunListenerCommands },
           },
         },
       },

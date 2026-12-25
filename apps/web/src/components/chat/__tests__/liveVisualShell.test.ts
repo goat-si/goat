@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import NodeVM from "node:vm";
+import { SANDBOX_EGRESS_LOCKDOWN_SNIPPET } from "@goat2/client";
 import { describe, expect, it } from "vitest";
 import {
   GOAT_VIZ_CSP,
@@ -310,6 +311,14 @@ describe("liveVisualShell (dedicated live-only shell)", () => {
     expect(stepLiveVisualHeight(240, 3600, false)).toBeGreaterThanOrEqual(3600);
     expect(stepLiveVisualHeight(240, 3600, true)).toBe(3600);
     expect(stepLiveVisualHeight(240, 25_000, true)).toBe(20_000);
+  });
+
+  it("keeps the lockdown script the host includes byte-identical to the shared snippet", () => {
+    const hostCopy = readFileSync(
+      fileURLToPath(new URL("../../../../../../crates/goat2-host-assets/src/assets/sandbox_lockdown.js", import.meta.url)),
+      "utf8",
+    );
+    expect(hostCopy).toBe(SANDBOX_EGRESS_LOCKDOWN_SNIPPET);
   });
 
   it("keeps public/live-visual-shell.html byte-identical to buildLiveVisualShellHtml and enforces cross-file HTTP CSP SSOT + _headers detach", () => {

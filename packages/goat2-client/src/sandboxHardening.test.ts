@@ -3,6 +3,7 @@ import {
   ARTIFACT_IFRAME_PERMISSIONS_POLICY,
   SANDBOX_EGRESS_LOCKDOWN_SNIPPET,
   injectSandboxEgressLockdown,
+  neutralizeDeclarativeShadow,
   scheduleDoubleRafReveal,
   type AnimationFrameCallback,
 } from "./sandboxHardening.ts";
@@ -122,6 +123,21 @@ describe("sandboxHardening (@goat2/client)", () => {
     const fragment = injectSandboxEgressLockdown("<p>hi</p>");
     expect(fragment.startsWith("<script>")).toBe(true);
     expect(fragment.endsWith("<p>hi</p>")).toBe(true);
+  });
+
+  it("renames declarative shadow roots in the page text without changing its length or breaking scripts", () => {
+    const page = "<div><template ShadowRootMode='open'>a</template></div><script>const shadowRootMode='open';</script>";
+    const renamed = neutralizeDeclarativeShadow(page);
+    expect(renamed).toBe("<div><template ShadowRootModx='open'>a</template></div><script>const shadowRootModx='open';</script>");
+    expect(renamed.length).toBe(page.length);
+    expect(neutralizeDeclarativeShadow(renamed)).toBe(renamed);
+    expect(neutralizeDeclarativeShadow("<p>shadowroot</p>")).toBe("<p>shadowroot</p>");
+    expect(injectSandboxEgressLockdown(page).endsWith(renamed)).toBe(true);
+  });
+
+  it("carries the frame guard and can sit inside a script element", () => {
+    expect(SANDBOX_EGRESS_LOCKDOWN_SNIPPET).toContain("__goatSandboxFrameGuard");
+    expect(SANDBOX_EGRESS_LOCKDOWN_SNIPPET).not.toMatch(/<\/script|<!--/i);
   });
 
   it("defers reveal across two animation frames and cancels cleanly when unmounted early", () => {
