@@ -634,6 +634,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             enable_computer_screen_capture,
             cua_strict_input_guards,
             final_confirm,
+            vault_fence_enabled,
             default_execution_machine,
             prompt_suggestions,
             enable_agent_browser_access,
@@ -673,7 +674,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             machine,
         } => {
             // A phone may change, on this machine only, what reaches it (notifications), its own
-            // composer's prompt suggestions, the default execution machine and the person's memory and Dreaming choices (#5921:
+            // composer's prompt suggestions, whether agents run behind the Vault fence (SV-6B), the
+            // default execution machine and the person's memory and Dreaming choices (#5921:
             // memory on/off, retention, L1 approval, automatic Dreaming and which providers may
             // receive memory for Dreaming, so consent can be revoked from the phone) and the models
             // the person starred in the model picker (#6330). The Dreaming model, sync and semantic
@@ -683,6 +685,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 || proactive_bot.is_some()
                 || default_execution_machine.is_some()
                 || prompt_suggestions.is_some()
+                || vault_fence_enabled.is_some()
                 || set_model_favorites.is_some()
                 || memory_enabled.is_some()
                 || memory_episodic_retention.is_some()

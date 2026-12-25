@@ -143,6 +143,9 @@ impl PhoneEngine for Goat2PhoneEngine {
         method: PhoneMethod,
         args: Value,
     ) -> Result<PhoneReply, PhoneError> {
+        if let Some(refusal) = crate::screen::phone_port::fence_refusal(&ctx.thread) {
+            return Err(refusal);
+        }
         let device_id_hint = ctx.binding.as_ref().map(|b| b.device_id.clone());
         // A session tainted beforehand may have been refused by the host itself.
         let clean_before = match device_id_hint.as_deref() {

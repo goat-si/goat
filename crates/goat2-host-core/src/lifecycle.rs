@@ -93,6 +93,7 @@ pub fn router(host: Host, lifecycle: Arc<Lifecycle>) -> Router {
         .route("/lifecycle", get(status))
         .route("/lifecycle/detach", post(detach))
         .route("/lifecycle/release-for-update", post(release_for_update))
+        .route("/lifecycle/end-fenced-sessions", post(end_fenced_sessions))
         .route("/lifecycle/stop", post(stop))
         .route("/lifecycle/stop-if-owned", post(stop_if_owned))
         .route("/lifecycle/stop-if-idle", post(stop_if_idle))
@@ -156,6 +157,23 @@ async fn release_for_update(State(app): State<App>, headers: HeaderMap) -> Respo
         return StatusCode::CONFLICT.into_response();
     }
     StatusCode::OK.into_response()
+}
+
+/// Before an update switches links, and again with x-goat-switch-done after that (goat2_host_service::update::end_sessions).
+async fn end_fenced_sessions(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if request_header(&headers, "x-goat-switch-done") == "1" {
+        crate::core::session_fence::switch_is_done();
+    } else if !app.host.end_fenced_sessions().await {
+        return (
+            StatusCode::CONFLICT,
+            axum::Json(json!({ "refused": "busy" })),
+        )
+            .into_response();
+    }
+    axum::Json(json!({ "ended": true })).into_response()
 }
 
 async fn stop_if_owned(State(app): State<App>, headers: HeaderMap) -> Response {

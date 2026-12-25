@@ -57,8 +57,11 @@ impl DevImportTarget for Host {
         self.inner
             .providers
             .import_if_absent(self, sanitized)
-            .map_err(|_| {
-                DevImportError::Internal("Could not save imported provider instances.".into())
+            .map_err(|refusal| match refusal {
+                crate::providers::ProviderRefusal::NotAllowed(why) => {
+                    DevImportError::Unavailable(why)
+                }
+                _ => DevImportError::Internal("Could not save imported provider instances.".into()),
             })
     }
 

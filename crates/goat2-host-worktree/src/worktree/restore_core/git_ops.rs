@@ -86,8 +86,7 @@ impl Drop for TempIndexDir {
 }
 
 pub fn copy_index_preserving_mtime(source: &Path, target: &Path) -> std::io::Result<()> {
-    let modified = std::fs::metadata(source)?.modified()?;
-    std::fs::copy(source, target)?;
+    let modified = goat2_host_kit::fenced_files::named_by_git::copy(source, target)?;
     std::fs::OpenOptions::new()
         .write(true)
         .open(target)?

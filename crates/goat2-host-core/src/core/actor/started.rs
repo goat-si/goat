@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// After so many starts in a row the person hears about it.
+const MOST_FENCE_RESTARTS: u8 = 4;
+const FENCE_CHANGED: &str =
+    "What this session may access changed while it started. Ask for the goal again.";
+const FENCE_DOES_NOT_HOLD: &str = "This session was started several times, and its Vault fence did not hold each time. Send the message again, or turn the Vault fence off.";
+
 impl Actor {
     #[inline(never)]
     pub(super) fn on_started(&mut self, started: StartedPayload) -> BoxFuture<'_, ()> {
@@ -15,7 +21,7 @@ impl Actor {
             cwd,
             result,
             usage_epoch,
-            capabilities,
+            mut capabilities,
             approval_guards,
             frozen_l1,
             resumed_memory_state,
@@ -76,6 +82,32 @@ impl Actor {
                     self.maybe_start();
                     return;
                 }
+                // The same for the Vault fence. The access mode can have changed during the start, and the next turn takes
+                // the one that is saved now.
+                let fence = capabilities.vault_fence.as_deref();
+                if let Some(card) = self.host.inner.store.card(&self.id)
+                    && (self.host)
+                        .is_fence_outdated(&self.id, fence, &card.engine.runtime_mode)
+                        .await
+                {
+                    handle.session.shutdown().await;
+                    // Only messages start a session again by themselves.
+                    if self.pending_goal_control.is_some() {
+                        self.workspace_hold = None;
+                        self.fail_pending_goal_control(Reason::NotAvailable, FENCE_CHANGED);
+                    }
+                    self.fence_restarts += 1;
+                    if self.fence_restarts >= MOST_FENCE_RESTARTS {
+                        self.fence_restarts = 0;
+                        self.fail_before_send(permit, FENCE_DOES_NOT_HOLD).await;
+                        return;
+                    }
+                    drop(permit);
+                    self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
+                    self.arm_tick();
+                    return;
+                }
+                self.fence_restarts = 0;
                 // Provider start may finish after the policy changed, even if it had no L1
                 // memory. Do not admit a session built for an earlier capability generation.
                 let policy_fence = self.host.inner.secrets.memory().send_fence_read().await;
@@ -152,6 +184,8 @@ impl Actor {
                     );
                 }
                 self.host.engine_groups_changed();
+                let vault_fence = capabilities.vault_fence.take();
+                (self.host).runtime_update(&self.id, |rt| rt.vault_fence = vault_fence);
                 let (
                     provided_receipt_recorded,
                     recalled_chunks,
@@ -261,6 +295,7 @@ impl Actor {
                 }
             }
             Err(reason) => {
+                self.fence_restarts = 0;
                 self.host.revoke_tokens(&self.id);
                 if let Some(pending) = self.pending_goal_control.take() {
                     drop(permit);

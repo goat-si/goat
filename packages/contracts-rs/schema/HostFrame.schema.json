@@ -9378,6 +9378,10 @@
           "$ref": "#/$defs/ProviderAccounts",
           "description": "Result of patch_provider_accounts: the driver's account settings right after the edit."
         },
+        "providerNotice": {
+          "description": "set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault\nfence is on. A sentence for the person. Absent when everything counts.",
+          "type": "string"
+        },
         "publishRepository": {
           "$ref": "#/$defs/PublishRepositoryResult",
           "description": "Result of `publish_repository`. Absent-only; null is invalid."
@@ -16718,6 +16722,10 @@
           "description": "Extra instructions for generated thread titles (v1 `threadTitleInstructions`,\nsettings.ts:1331, a TrimmedString defaulting to \"\"). Trimmed of ECMAScript whitespace on\nread like v1; at most [THREAD_TITLE_INSTRUCTIONS_MAX_UTF16] UTF-16 units after trimming\n(a GOAT 2 bound; the schema's maxLength counts code points and applies before trimming, so\na padded value serde accepts can fail the schema; serde is authoritative).",
           "maxLength": 4096,
           "type": "string"
+        },
+        "vaultFenceEnabled": {
+          "description": "Whether agents start behind the Vault fence, where they cannot read GOAT's data folders or the\nKeychain. Off by default, and then nothing changes. Turning it on takes these away from a fenced\nagent: Git sign-ins that are only in the Keychain, Docker, Podman and tmux, changes to shell\nstartup files and login items, and synthetic keyboard and pointer input. A session can then not\nbe handed to the provider's own terminal UI. Sessions that GOAT cannot fence run as before, and\nGOAT goes on asking before it uses a saved secret for them. A person's setting, changed in this\ncomputer's window or on a paired phone. Left out of the JSON while off.",
+          "type": "boolean"
         },
         "worktreeCleanup": {
           "$ref": "#/$defs/WorktreeCleanup",
@@ -31973,11 +31981,11 @@
           "type": "boolean"
         },
         "blockedBrowserHosts": {
-          "description": "Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains.",
+          "description": "Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains. An entry \":<port>\" blocks that\nport on every host.",
           "items": {
             "type": "string"
           },
-          "maxItems": 256,
+          "maxItems": 272,
           "type": "array"
         },
         "generation": {

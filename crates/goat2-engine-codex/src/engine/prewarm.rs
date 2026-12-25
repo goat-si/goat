@@ -1,6 +1,8 @@
 //! A reservation belongs to one admitted user start. A warm app-server has received
 //! no initialize, instructions, MCP registrations or thread request. No idle refill.
+use super::fence::Purpose;
 use super::*;
+use goat2_engine_api::vault_fence;
 use goat2_engine_api::version_cache::Executable;
 use std::sync::Mutex;
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -51,7 +53,9 @@ impl Reservation {
         spec: &SessionSpec,
         hooks: u64,
     ) -> Option<Arc<Self>> {
-        if spec.resume.is_some() {
+        // Behind a Vault fence, or beside one, each start waits for the host's answer.
+        let is_fenced = spec.vault_fence.is_some();
+        if spec.resume.is_some() || is_fenced || vault_fence::active().is_some() {
             return None;
         }
         // These settings can change with the program's version, which a warm start does not read.
@@ -63,7 +67,7 @@ impl Reservation {
             return None;
         }
         let permit = CAPACITY.try_acquire().ok()?;
-        let (mut launch, _) = launch_for(&factory.options, spec).ok()?;
+        let (mut launch, _) = launch_for(&factory.options, spec, Purpose::Session).ok()?;
         launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
         launch.program = launch.resolved_program().ok()?;
         let key = Key::new(spec, &launch, hooks)?;

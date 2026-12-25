@@ -3,6 +3,8 @@
 
 pub mod agent_listener;
 pub mod alias;
+// Opening and publishing files relative to held folders, without following links.
+pub mod anchored;
 // The appearance CSS and theme color sanitizer (Wave B, out of goat2-host-core).
 pub mod appearance_sanitizer;
 // Layout slot checks and the agent theme review state machine (pure; the host stores the result).
@@ -21,9 +23,14 @@ pub mod chromium;
 // One shared computation per key for identical concurrent requests.
 pub mod coalesce;
 pub mod data_dir;
+// Which folders a fenced agent must not reach through the host, and opening files outside them.
+pub mod data_folders;
 pub mod delta_ota;
 pub mod durable_fs;
 pub mod exec_concurrency;
+// The files that GOAT opens, lists or writes for a fenced agent.
+pub mod fenced_files;
+pub mod fenced_start;
 pub mod fleet_routing;
 pub mod genui_sanitize;
 // Proof receipts, repeated-call and markup guards, terminal usage failures, the restart note.

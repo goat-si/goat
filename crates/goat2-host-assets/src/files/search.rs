@@ -29,11 +29,14 @@ use goat2_contracts::project_search::{
     ProjectEntryKindKnown, ProjectSearchContentsInput, ProjectSearchContentsResult,
     ProjectSearchEntriesInput, ProjectSearchEntriesResult,
 };
-use goat2_contracts::{AgentSurfaceErrorCode, CommandError, WorkspaceEntryKind, limits};
+use goat2_contracts::{
+    AgentSurfaceErrorCode, CommandError, WorkspaceEntryKind, WorkspaceListing, limits,
+};
+use goat2_host_kit::fenced_files::FencedFolder;
 
 use super::ignore_rules::IgnoreCache;
 use super::search_stream::{self, LineControl, StreamFileOutcome};
-use super::{list, paths};
+use super::{fenced, list, paths};
 
 pub use super::search_stream::{
     CONTEXT_SNIPPET_AFTER_CHARS, CONTEXT_SNIPPET_BEFORE_CHARS, context_snippet, smartcase_sensitive,
@@ -147,10 +150,8 @@ struct Walked {
 /// most [INDEX_MAX_ENTRIES]. The flag says the walk is incomplete: it stopped at that bound, or a
 /// folder could not be listed (the answer then says so instead of looking complete).
 fn walk(
-    cache: &IgnoreCache,
-    cwd: &str,
+    list: &dyn Fn(&str) -> Option<WorkspaceListing>,
     root: &Path,
-    held: Option<&list::HeldRoot>,
     excluded: Option<&Excluded>,
     deadline: Instant,
 ) -> Result<(Vec<Walked>, bool), SearchFailure> {
@@ -161,7 +162,7 @@ fn walk(
         if Instant::now() > deadline {
             return Err(SearchFailure::ScanTimedOut);
         }
-        let Ok(listing) = list::list_held(cache, cwd, &folder, held) else {
+        let Some(listing) = list(&folder) else {
             incomplete = true;
             continue;
         };
@@ -395,11 +396,24 @@ pub fn search_entries_excluding(
     let root = root_of(input.cwd.as_str())?;
     let excluded = excluded_dir(internal, &root)?;
     let (walked, walk_truncated) = walk(
-        cache,
-        input.cwd.as_str(),
+        &|folder| list::list_held(cache, input.cwd.as_str(), folder, None).ok(),
         &root,
-        None,
         excluded.as_ref(),
+        Instant::now() + SCAN_TIMEOUT,
+    )?;
+    Ok(rank_entries(&walked, walk_truncated, input))
+}
+
+/// [search_entries] for an agent behind the Vault fence.
+pub(super) fn search_entries_fenced(
+    cache: &IgnoreCache,
+    input: &ProjectSearchEntriesInput,
+    work: &FencedFolder,
+) -> Result<ProjectSearchEntriesResult, SearchFailure> {
+    let (walked, walk_truncated) = walk(
+        &|folder| fenced::list(cache, work, folder).ok(),
+        work.path(),
+        None,
         Instant::now() + SCAN_TIMEOUT,
     )?;
     Ok(rank_entries(&walked, walk_truncated, input))
@@ -417,10 +431,8 @@ pub fn search_entries_indexed(
     let excluded = excluded_dir(internal, &root)?;
     let (walked, walk_truncated) = indexes.get(&root, internal, || {
         walk(
-            cache,
-            input.cwd.as_str(),
+            &|folder| list::list_held(cache, input.cwd.as_str(), folder, None).ok(),
             &root,
-            None,
             excluded.as_ref(),
             Instant::now() + SCAN_TIMEOUT,
         )
@@ -714,6 +726,25 @@ pub fn search_contents_cancellable(
     internal: Option<&Path>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<ProjectSearchContentsResult, SearchFailure> {
+    search_contents_in(cache, input, internal, cancel, None)
+}
+
+/// [search_contents] for an agent behind the Vault fence.
+pub(super) fn search_contents_fenced(
+    cache: &IgnoreCache,
+    input: &ProjectSearchContentsInput,
+    work: &FencedFolder,
+) -> Result<ProjectSearchContentsResult, SearchFailure> {
+    search_contents_in(cache, input, None, None, Some(work))
+}
+
+fn search_contents_in(
+    cache: &IgnoreCache,
+    input: &ProjectSearchContentsInput,
+    internal: Option<&Path>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    fenced: Option<&FencedFolder>,
+) -> Result<ProjectSearchContentsResult, SearchFailure> {
     let started = Instant::now();
     // The root held once for the whole search, before anything else touches it (reviews on
     // 0b8e879b3, 4bce109aa, a33658bed and c3bc2a110): the named path is opened first, it and the
@@ -740,14 +771,14 @@ pub fn search_contents_cancellable(
         return Err(SearchFailure::OutsideRoot);
     }
     let excluded = excluded_dir(internal, &root)?;
-    let (walked, walk_truncated) = walk(
-        cache,
-        input.cwd.as_str(),
-        &root,
-        Some(&held),
-        excluded.as_ref(),
-        started + SCAN_TIMEOUT,
-    )?;
+    if fenced.is_some_and(|work| work.path() != root) {
+        return Err(SearchFailure::RootStatFailed);
+    }
+    let list = |folder: &str| match fenced {
+        Some(work) => fenced::list(cache, work, folder).ok(),
+        None => list::list_held(cache, input.cwd.as_str(), folder, Some(&held)).ok(),
+    };
+    let (walked, walk_truncated) = walk(&list, &root, excluded.as_ref(), started + SCAN_TIMEOUT)?;
     #[cfg(unix)]
     let held = held.1;
     #[cfg(unix)]
@@ -768,6 +799,7 @@ pub fn search_contents_cancellable(
         #[cfg(unix)]
         held: &held,
         excluded: excluded.as_ref(),
+        fenced,
         max_bytes: CONTENT_FILE_MAX_BYTES,
         deadline,
         cancel,

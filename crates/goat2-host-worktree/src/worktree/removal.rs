@@ -364,6 +364,8 @@ async fn tree_of(
     })
     .await
     .ok()??;
+    // Agents see neither folder.
+    let git = git.with_private_folders(&[moved, &tmp]);
     let index = tmp.join("index");
     // `common_dir` is canonical, so on Windows it is verbatim (`\\?\C:\...`), and git for Windows
     // exits 128 on a verbatim `--git-dir`: git gets the plain form of every path it is handed
@@ -376,7 +378,7 @@ async fn tree_of(
     let git_dir = format!("--git-dir={}", plain_path(common_dir).display());
     let work_tree = format!("--work-tree={}", plain_path(moved).display());
     let run = |args: Vec<String>| {
-        let env = env.clone();
+        let (env, git) = (env.clone(), &git);
         async move {
             let out = git
                 .run(

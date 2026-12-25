@@ -39,6 +39,7 @@ pub mod tool_assembler;
 pub mod tool_media;
 pub mod tool_redaction;
 pub mod tool_schema_strict;
+pub mod vault_fence;
 pub mod verbatim;
 pub mod version_cache;
 pub mod windows_installs;

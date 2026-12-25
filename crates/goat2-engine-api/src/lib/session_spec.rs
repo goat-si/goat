@@ -254,6 +254,10 @@ pub struct SessionSpec {
     /// runtime env flags (`GOAT_SCREEN_CODE_SKILL`, `GOAT_BROWSER_TOOLS`, `GOAT_CUA_*`,
     /// `GOAT_CODE_MODE_*`).
     pub skills: SessionSkills,
+    /// Start the engine behind the Vault fence with this request ([crate::vault_fence]). The host sets it only for an
+    /// account whose driver answers [crate::EngineFactory::vault_fence_support] with `Supported`, and keeps a clone to
+    /// see what became of it. None = start as without a fence.
+    pub vault_fence: Option<crate::vault_fence::FenceRequest>,
 }
 
 /// Allowlisted non-secret environment variable keys that [SessionSkills::runtime_env] may
@@ -488,7 +492,7 @@ impl SessionSpec {
     /// A first start of `thread_id`'s engine with nothing optional set: provider settings epoch
     /// 0, no resume pointer, host and process generation 1, no added instructions, the
     /// driver's default instance, no external MCP servers, the engine's own native subagent
-    /// default and no skills. Tests and drivers build on it with the `with_*` setters (or struct
+    /// default, no skills and no Vault fence. Tests and drivers build on it with the `with_*` setters (or struct
     /// update syntax), so a new optional field changes this one place. The host's own session
     /// start writes every field out, so it has to decide each new one.
     pub fn new(thread_id: ThreadId, engine: EngineConfig, mcp: McpEndpoint) -> Self {
@@ -506,6 +510,7 @@ impl SessionSpec {
             native_subagent_limit: None,
             prompt_suggestions: false,
             skills: SessionSkills::default(),
+            vault_fence: None,
         }
     }
 
@@ -555,6 +560,12 @@ impl SessionSpec {
     /// Set the session's skill directories and runtime flags.
     pub fn with_skills(mut self, skills: SessionSkills) -> Self {
         self.skills = skills;
+        self
+    }
+
+    /// Start behind the Vault fence with this request.
+    pub fn with_vault_fence(mut self, request: Option<crate::vault_fence::FenceRequest>) -> Self {
+        self.vault_fence = request;
         self
     }
 

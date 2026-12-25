@@ -40,6 +40,8 @@ impl Host {
             ));
         };
         let host = self.clone();
+        // The accounts in it name programs and homes, which only a person may choose while the Vault fence is on.
+        let sender = goat2_engine_api::vault_fence::Sender::of_this_task();
         // The fence moves into the blocking task: a cancelled caller cannot release it while the
         // import still runs (a running blocking task is not cancelled with its awaiting future).
         tokio::task::spawn_blocking(move || {
@@ -49,11 +51,13 @@ impl Host {
                 .dev_import_lock
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            let result = crate::dev_import::run_import(
-                &host,
-                &host.inner.opts.data_dir,
-                host.inner.opts.dev_data_dir.as_deref(),
-            );
+            let result = sender.run(|| {
+                crate::dev_import::run_import(
+                    &host,
+                    &host.inner.opts.data_dir,
+                    host.inner.opts.dev_data_dir.as_deref(),
+                )
+            });
             host.notify_host_status();
             result
         })

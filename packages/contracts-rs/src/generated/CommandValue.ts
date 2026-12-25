@@ -840,6 +840,11 @@ boardAction?: BoardWsActionResult,
  */
 providerAccounts?: ProviderAccounts,
 /**
+ * set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault
+ * fence is on. A sentence for the person. Absent when everything counts.
+ */
+providerNotice?: string,
+/**
  * Result of `delete_finished_threads`.
  */
 threadCleanup?: ThreadCleanupResult,

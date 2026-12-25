@@ -11,10 +11,11 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+use goat2_host_kit::fenced_files::FencedCaller;
 use sha2::{Digest, Sha256};
 
 use crate::error::MediaGenError;
-use crate::save_path::is_forbidden_segment;
+use crate::save_path::{fence_error, is_forbidden_segment};
 
 /// One admitted input media file with its pre-compression SHA-256 digest and detected MIME type.
 #[derive(Debug, Clone)]
@@ -31,6 +32,8 @@ pub struct InputRoots {
     pub workspace_root: Option<PathBuf>,
     pub thread_blobs_dir: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
+    /// The caller, when it is an agent behind the Vault fence.
+    pub fenced: Option<FencedCaller>,
 }
 
 /// Read an input image file (PNG/JPEG/WebP/GIF) safely under `roots`, bounded by `max_bytes`.
@@ -162,7 +165,10 @@ pub fn open_bounded_file(
         }
     }
 
-    let file = open_anchored_nofollow(&root, &segments)?;
+    let file = match &roots.fenced {
+        Some(caller) if !is_own_blobs(&root, roots) => open_fenced(caller, &root, &segments)?,
+        _ => open_anchored_nofollow(&root, &segments)?,
+    };
     let meta = file
         .metadata()
         .map_err(|_| MediaGenError::PathDenied("Could not inspect media input file.".into()))?;
@@ -187,6 +193,37 @@ pub fn open_bounded_file(
         .cloned()
         .unwrap_or_else(|| "input".to_owned());
     Ok((display_name, file, meta.len()))
+}
+
+/// Whether [resolve_anchored] chose the thread's own blobs. They lie in the data folder, and a fenced agent can read them
+/// itself.
+fn is_own_blobs(root: &Path, roots: &InputRoots) -> bool {
+    let own = [&roots.data_dir, &roots.thread_blobs_dir];
+    (own.into_iter().flatten()).any(|dir| {
+        dir == root || std::fs::canonicalize(dir).is_ok_and(|canonical| canonical == root)
+    })
+}
+
+/// [open_anchored_nofollow] by the guard of the Vault fence.
+fn open_fenced(
+    caller: &FencedCaller,
+    root: &Path,
+    segments: &[String],
+) -> Result<File, MediaGenError> {
+    let files = caller.files();
+    let files = files.map_err(|rule| MediaGenError::PathDenied(rule.to_string()))?;
+    let relative: PathBuf = segments.iter().collect();
+    let opened = files.work_folder(root).and_then(|work| {
+        // Resolved only to refuse a hidden folder before anything is said about a name in it. Links stay refused.
+        work.resolve(&relative)?;
+        work.read(&relative)
+    });
+    opened.map_err(|refusal| {
+        fence_error(
+            &refusal,
+            "Media input file is missing or is not a regular file.",
+        )
+    })
 }
 
 fn resolve_anchored(

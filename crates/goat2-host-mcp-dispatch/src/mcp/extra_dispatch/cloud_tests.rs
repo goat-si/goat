@@ -9,7 +9,6 @@ use goat2_host_ports::cloud::{CloudCall, CloudRuntimePort};
 use super::test_support::*;
 use super::*;
 use crate::api::{McpGrant, Reason, command_error};
-use crate::core::actor::{Msg, NewInput};
 
 /// Notes each request, and answers with the next scripted error or an answer of the request's own kind.
 #[derive(Default)]
@@ -333,67 +332,10 @@ async fn each_mode_asks_for_the_steps_it_should() {
 }
 
 /// A run a schedule started, as the scheduler sends it.
-async fn scheduled_run(lab: &Lab) -> Caller {
-    use crate::core::commands::{NewThread, ask, create_thread};
-    let person = lab.host.store().card(&lab.grant.thread_id).unwrap();
-    let thread = NewThread {
-        kind: goat2_contracts::ThreadKind::User,
-        title: "scheduled".into(),
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        bot_work_kind: None,
-        side_chat_of: None,
-        engine: person.engine,
-        project_id: None,
-    };
-    let id = create_thread(&lab.host, None, thread).unwrap().id;
-    let input = NewInput {
-        caller_run: None,
-        from: InputSource::System,
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        text: "scheduled".into(),
-        attachments: Vec::new(),
-        context_records: Vec::new(),
-        mode: None,
-        client_request_id: "fire_cloud".into(),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-    };
-    ask(&lab.host, &id, |tx| Msg::Input(input, tx))
-        .await
-        .unwrap();
-    let limit = std::time::Duration::from_secs(10);
-    let live = async {
-        loop {
-            let runtime = lab.host.runtime_of(&id);
-            if let Some((run_id, generation)) =
-                runtime.and_then(|rt| Some((rt.active_run?, rt.process_generation)))
-            {
-                return Caller {
-                    thread_id: id.clone(),
-                    run_id,
-                    process_generation: generation,
-                    kind: goat2_contracts::ThreadKind::User,
-                };
-            }
-            tokio::task::yield_now().await;
-        }
-    };
-    tokio::time::timeout(limit, live)
-        .await
-        .expect("the run starts")
-}
-
 #[tokio::test]
 async fn full_access_without_a_person_asks_for_a_paid_step() {
     let mut lab = Lab::new(RuntimeMode::FullAccess).await;
-    let caller = scheduled_run(&lab).await;
+    let caller = crate::control::tests::unattended_run(&lab.host, &lab.grant.thread_id).await;
     assert!(!crate::grants::full_access_person_run(&lab.host, &caller).await);
     lab.grant = grant(caller.thread_id.clone(), &caller);
     for (path, args) in writes("k").into_iter().take(4) {

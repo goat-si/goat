@@ -173,8 +173,14 @@ async fn init(git_dir: &Path) -> Result<(), String> {
 async fn make(made: &Path, git_dir: &Path) -> Result<(), String> {
     let parent = made.parent().ok_or("no parent folder")?;
     let dir = made.as_os_str().to_owned();
+    // Behind the Vault fence git sees nothing of the folder above, so there it works in its own one, which has to exist.
+    let is_fenced = goat2_engine_api::vault_fence::installed().is_some();
+    if is_fenced {
+        std::fs::create_dir(made).map_err(|e| e.to_string())?;
+    }
+    let work = if is_fenced { made } else { parent };
     Git::new(
-        parent,
+        work,
         [
             OsString::from("init"),
             "--bare".into(),
@@ -183,12 +189,13 @@ async fn make(made: &Path, git_dir: &Path) -> Result<(), String> {
         ],
     )
     .real_only()
+    .private_folder(made)
     .run()
     .await
     .map_err(|e| e.to_string())?;
     for (key, value) in [("core.bare", "false"), ("core.autocrlf", "false")] {
         Git::new(
-            parent,
+            work,
             [
                 OsString::from("--git-dir"),
                 dir.clone(),
@@ -198,6 +205,7 @@ async fn make(made: &Path, git_dir: &Path) -> Result<(), String> {
             ],
         )
         .real_only()
+        .private_folder(made)
         .run()
         .await
         .map_err(|e| e.to_string())?;

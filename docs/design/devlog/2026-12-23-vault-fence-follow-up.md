@@ -10,6 +10,26 @@ reading code, unless it says otherwise.
 
 Ticked items are done in SV-6A. See [its entry](2026-12-24-vault-fence-live-sv6a.md). The rest is SV-6B.
 
+## SV-6B, decisions and corrections (2026-12-24)
+
+Decided by the coordinator:
+
+- The fence is a setting that only a person can change, off by default. While it is off, nothing changes and saved secrets ask a person.
+- While it is on, everything GOAT itself starts from files an agent can write runs behind the fence. Shell startup files, LaunchAgents and systemd user units are read-only for fenced agents. What a person starts outside GOAT is a limit.
+
+Found by reading the code at `d3b10e6e8c`, in addition to the table in section 2:
+
+- Row 19 is not a route. Only tests use the stdio pool. The provider's program starts external MCP servers, so they inherit its fence.
+- Row 17: a project's check runs after every completed run, without a tool call, on files the agent wrote.
+- `thread.diff` follows `core.worktree`, and the review list copies the file git names as its index. Both can lead to hidden files.
+- GOAT starts provider programs itself for version, sign-in and model checks. An agent can replace a program in a user folder.
+- The launcher, `ps`, `lsof` and `ssh` are looked up on `PATH`.
+- Desktop, Chrome extension and Aside tabs can open the host's port.
+- A fenced program may be able to send key presses to other windows. Nothing covers this yet.
+- The macOS service swap, both rollbacks and the signed updater also switch versions.
+
+Limits that `Enforced` does not cover: unfenced agents on the same account, which can also change the setting; accounts whose sign-in is in the system store, such as Claude on macOS; programs that already run; ssh to this or a linked machine; project secrets that a project script receives; and startup files that do not exist yet on Linux.
+
 ## 1. Open findings in the fence itself
 
 From the second security review of `9c2ac23346`.
@@ -107,5 +127,302 @@ Unfinished code for the engine start, the agent listener and the crash dump prot
   host port and the hidden files. An earlier run at `55e680687c` failed the `lsof` test because the fence was too strict.
 - Linux: port, process and seccomp rules ran live.
 
-NOT RUN: a fenced start on Linux with its mounts. The machine used for this work blocks user namespaces
-(`kernel.apparmor_restrict_unprivileged_userns=1`).
+- Linux 6.12 x86_64 with Landlock 6, live at `797c599885`: fenced starts with their real mounts, 28 tests passed. The
+  tests for a second mount fail when that code is turned off.
+- macOS input, live at `8e1b8165a4` with the Accessibility permission (reported by the coordinator): 2 of 2 tests passed
+  with `cargo test --locked -p goat2-sandbox --test vault_fence_macos_input -- --include-ignored --test-threads=1`. Key
+  presses, button presses and text from a fenced program did not arrive. The same input without the fence did.
+- macOS at `8e1b8165a4`: Clippy for the changed crates, the fence tests of `goat2-sandbox`, `goat2-engine-api`,
+  `goat2-host-kit` and `goat2-host-projects`, the library tests of `goat2-host-core` and `goat2-host`, and two tests
+  with the real launcher passed.
+- macOS with the protection of shared libraries, on `13f5d61d48` and the test fix that follows it: Clippy for the four fence
+  crates, 299 library tests of `goat2-host-projects`, the tests of `goat2-host-kit` and `goat2-engine-api`, the library,
+  launcher and `vault_fence_stdio` tests of `goat2-sandbox`, and four tests with the real launcher passed.
+- Linux 6.12 x86_64, glibc 2.39, the same code: the four fence crates and the four tests with the real launcher passed after
+  seven differences from the loader of glibc were fixed, among them `/etc/ld.so.cache` and `/etc/ld.so.preload`, which GOAT
+  did not read. For 474 programs and libraries of that machine GOAT now knows every library that the real loader takes, and
+  refuses 17 of them. In six layouts a fenced program could not make a protected program load another library. NOT RUN:
+  aarch64, musl, glibc before 2.37, a real Homebrew or `aws` on Linux.
+
+Failing tests that are not from this work:
+
+- On a busy Mac two `git clone` tests in `goat2-host-projects` can fail with "the stub never started". Alone they passed 6 of
+  6 runs.
+- Seven `stdio_pool` tests in `goat2-host-mcp` fail on macOS, also on `goat2` at `2634dfb309`. Their mock server uses
+  `\|` in a `sed` pattern. The `sed` of macOS does not know it, so the server never answers.
+- Up to four tests in `goat2-host-engines` (`binary_identity`, `install_recipes`) fail now and then on a busy Mac. In 30
+  alternating runs each, `goat2` at `2634dfb309` failed 11 times and this branch 9 times, with the same tests. Temporary
+  logging showed that each failed probe reached its limit of 2 seconds. macOS is slow to start a script that was just
+  written.
+
+Open:
+
+- [x] Linux: a service that starts, or starts again, during a session is not hidden, because only what exists at the start
+  can be covered and a cover goes away with the name it lies on. macOS refuses the names themselves. GOAT now looks at
+  every hidden name before each turn, MCP call and automatic use of a secret, and makes tmux's folder and its own terminal
+  folders before each session starts.
+- [x] That look does not stop a hostile agent. It can move the new socket to another name before GOAT looks, and may be able
+  to make a service start again itself, because the fence allows signals to other processes. So a session on Linux never
+  reports `Enforced` (`LaterServicesReachable`), and GOAT asks before it uses a saved secret there. The fence is still put
+  up. For `Enforced` on Linux, the whole runtime folder and the container folders would have to be covered and signals
+  limited to the session (`LANDLOCK_SCOPE_SIGNAL`). Covering the runtime folder also takes away gpg-agent and sound. And
+  the tests with the real fence have to run.
+- [x] GOAT starts a program without the fence only when it was recorded as the setting was turned on, or lies where agents
+  cannot change it. That holds for full paths too, and still after the host starts again. A recorded program that is gone
+  or cannot be protected when something starts behind the fence is dropped from the list. Shims of version managers are
+  refused, because their own settings choose the program. The same rule holds for the homes of accounts whose sessions run
+  without the fence.
+- [x] The interpreters are protected from the start, and a session no longer counts as enforced after the setting goes off.
+- [x] Links and names that an agent prepares no longer stop later sessions: a link in place of a folder it may write to
+  (macOS), and on Linux the name of a container service that leads to a folder the session needs, and many `wayland-*`
+  names. On macOS a session is refused when a container service lies in a folder that holds its work folder, because the
+  service would stay reachable.
+- [ ] **Claude on macOS runs without the fence, and reads hooks and commands from the work folder, where a fenced agent can
+  leave one.** Decided on 2026-12-24, not built yet: with the setting on, GOAT starts Claude with `--setting-sources user`. In
+  Claude Code 2.1.353 this stopped the project's hooks, MCP servers, commands, skills and `apiKeyHelper`. When the flag is
+  given twice the last one counts, so GOAT puts its own last and refuses a person's. The home of the account becomes read-only
+  for fenced agents. If something in a project cannot be turned off, the session is refused.
+
+- [ ] **Other access modes read the same home.** A fenced Codex agent can write to its account's home. A later session of the
+  same account in another access mode runs without the fence and reads it, also files that name commands. The files that name
+  commands have to be read-only for the fenced session, or such a session has to be refused. This has to be settled before
+  activation.
+- [x] **Shared libraries.** A program that runs without the fence loads libraries, and with Homebrew these belong to the user.
+  When a recorded program lies in a Homebrew prefix, `Cellar`, `opt`, `lib`, `etc` and `Frameworks` are read-only for fenced
+  agents. Elsewhere the libraries that a program names are found and protected, or the program is refused. Limits: libraries
+  a program opens by a name in its code outside Homebrew, and an optional module that is missing and that an agent puts in a
+  `node_modules` folder further up. While the setting is on, `brew install` fails for fenced agents.
+- [x] **Two limits of the library protection on Linux.** When `/etc/ld.so.conf` lists a folder of the user, an agent can add a
+  library there that counts after the administrator's next `ldconfig`. And a provider that bun installs together with
+  `sharp` is refused, because a folder that `sharp` lists does not exist and an agent could make it.
+- [ ] Programs that a fenced agent leaves running in the background are not known to GOAT. They cannot change what was
+  recorded before, and they can change what is installed or recorded later.
+- [x] **The settings of the accounts choose what is protected.** With the setting on, GOAT reads the provider accounts before it
+  starts its first program (`crates/goat2-host-engines/src/providers/fence_choices.rs`). Programs, scripts and homes that the
+  settings name by a full path are written down before the login shell runs, names after it, on the `PATH` it gives. An
+  account that leads to something agents can change is refused by name, and so is one whose driver does not say which files
+  it reads (all but Codex and Claude) and a Codex account in the Keychain that shares its home with one that runs fenced.
+- [x] **Only the person changes what an account runs or reads.** While the setting is on, a new program, home, argument,
+  variable or address of an account is saved only when it came from the window of this computer
+  (`crates/goat2-host-engines/src/providers/fence_change.rs`). The socket marks such a command
+  (`crates/goat2-engine-api/src/vault_fence/own_device.rs`). Linked machines, browsers behind a proxy and agent tools are
+  refused with a reason. The change counts at once, and the answer says why when it does not. A phone could not change
+  accounts before either.
+- [x] **Installs and updates by GOAT.** Nothing fenced runs or starts meanwhile, and afterwards the program counts again. A new one
+  counts when the person started the install on this computer. This covers the installers of the providers page and the
+  update of the command line tools in the fleet updater.
+- [ ] **The command line tool counts as the window of this computer**, because it reads the host's token from `host.json`. A
+  fenced agent can read neither that file nor reach the port. An agent without the fence can do both.
+- [ ] An MCP server that a linked machine adds to this one's settings names a command, and nothing checks it. A session of Claude
+  on macOS would start it without the fence.
+- [ ] What GOAT installs for an ACP agent from the registry is not written down. Those agents do not run without the fence
+  once sessions of other providers are refused.
+- [ ] **What the settings files of Codex and Claude name themselves** is not followed: a hook, an MCP server, `notify` or a
+  `-c` launch argument can start a script that lies where agents work. The files are protected, that script is not.
+- [ ] **Git in a start without the fence.** `~/.gitconfig`, `~/.config/git` and `.git/config` in the work folder can name
+  commands, and a fenced agent can write all three. Claude on macOS runs git there. This is from reading the policy and has
+  not been measured.
+- [ ] Nothing asks `account_refusal` yet. Every start of an account without the fence has to, and has to pass on its
+  arguments and homes.
+- [ ] **Providers without a fence.** Decided on 2026-12-24: while the setting is on, full-access sessions of every provider
+  except Codex (behind the fence) and Claude (without project settings) are refused with a reason, because a fenced agent could
+  leave settings or commands for them in the work folder. Running the others behind the fence comes in later PRs. Each needs
+  an answer to four questions: where its sign-in is, which home it uses, what it reads from the work folder, and a live test.
+  - [ ] Grok
+  - [ ] OpenCode
+  - [ ] Cursor
+  - [ ] Pi
+  - [ ] Muse, which GOAT starts with `--trust-workspace`
+  - [ ] fx
+  - [ ] Antigravity
+  - [ ] ACP agents from the registry and local ones
+  - [ ] Codex with its sign-in in the Keychain
+- [ ] **Sending a saved item to another machine without asking** (`allowCrossMachineAutoTransfer`, from #7193) stays off. The
+  machine that has the item cannot check whether the fence of the other one is up. This is not part of SV-6B.
+
+Linux with the real fence, live at `2e1fb73648` (kernel 6.12.115, x86_64, Landlock 6, user namespaces required): 187 tests of
+`goat2-sandbox` passed in 10 of 10 runs, both tests that start the real launcher passed, and so did `goat2-host-projects`
+(225) and `goat2-host-kit` (475). Measured there with sockets of our own:
+
+| What happens outside while a fenced program runs | Can it reach the socket? |
+|---|---|
+| A socket is made in a folder that was covered at the start | no |
+| tmux starts in its folder, which existed at the start | no |
+| A socket is made at a name that was free at the start, also when it is renamed later | yes |
+| A covered socket or folder is deleted and made again | yes |
+
+A fenced program there can also end other programs of the same user. Both are reasons why Linux never reports `Enforced`.
+
+NOT RUN: Linux on aarch64, kernels with Landlock below 6, real container and display services, and the packaged app.
+## 5. Handover (2026-12-25)
+
+The host side of SV-6B is complete, and `VAULT_FENCE_READY` is still false. So the setting does nothing yet and no session reports
+`Enforced`. Section 6 says what has to happen before that changes.
+
+DONE
+
+- Phase 1 and 2: the fence itself, the host side, second mounts and planted links on Linux, the guard for data folders.
+- Phase 3, step 1: programs, homes, libraries and arguments that run without the fence are written down and protected, the
+  provider accounts are read before the first start, and only the person's own device changes them.
+- Phase 3, step 2, commands: `process.run`, setup scripts, project scripts, gate scripts and the login shell run behind the
+  fence. System programs are no longer looked up on `PATH`.
+- Phase 3, step 2, files: uploads, `workspace.*`, `docs.*`, `repo.map`, media, attachments, `html.*`, `thread.diff` and new
+  work folders refuse hidden folders for a fenced agent.
+
+REMAINING
+
+- [x] **Git and gh.** Every start of git and gh for a repository runs behind the fence, whoever asked, and so do the forge
+  helpers that hold a token. A folder with a token is visible to its own start only. macOS now compiles a profile once and
+  applies it often. The launcher still works out the rules itself and takes the compiled form only when the SHA-256 of its own
+  text matches, so a changed link or folder leads to a new compile. No rule was dropped. `git status`, 500 secret files, 200
+  runs, release build, macOS 26.6.2 on arm64, load 38 to 52:
+
+  | Start | median | p95 | with a full set of providers, median | p95 |
+  |---|---|---|---|---|
+  | no fence (before, after) | 23.1, 17.1 ms | 32.0, 25.1 ms | 15.9, 13.2 ms | 21.8, 14.3 ms |
+  | fence, text compiled each time | 89.7 ms | 102.8 ms | 83.7 ms | 126.7 ms |
+  | fence, compiled before | 42.3 ms | 52.8 ms | 33.2 ms | 40.2 ms |
+
+  So the fence adds 17 to 25 ms at the median and 18 to 28 ms at p95. The limit of 30 ms at p95 stays. The first start in a
+  work folder still pays for a compile. A sign-in that is only in the Keychain does not work for git and gh, and the
+  message says so.
+- [x] Browser and desktop. The host's ports are blocked in every tab on every host name, also after a redirect. The headless
+  browser listens on no port while the fence is on, and one that already listened ends when the fence goes on. A browser that
+  agents could change is not used, and neither is an outside browser tool. `screen.app()` is refused for fenced threads.
+- [x] **The simulator service was a way out, measured on macOS 26.6.2.** A fenced program could ask it to start another one,
+  and that one read a file the fence hides. The profile now denies that service and three similar ones, and the simulator's
+  app folder is read-only. `crontab` and `at` do not start behind the fence.
+- [x] Other programs: `aws`, `op`, device tools, the helpers that keep the machine awake and the Pen supervisor run without the
+  fence only when agents cannot change them. ssh runs behind it.
+- [x] A test that lists every program start of the host with a reason (`crates/goat2-host/tests/vault_fence_starts.rs`). It finds the
+  places and does not prove that each of them asks.
+- Limits: in the person's own Chrome one request can reach a blocked port before the tab closes. Programs of the person that take
+  commands over a socket of their own, such as a terminal with remote control or an editor server, are not covered. Building
+  an app for the simulator from a fenced session may fail, which was not measured.
+- [x] Engines: Codex through the launcher with the MCP-only listener, Claude with `--setting-sources user` last, every unfenced
+  start asks `account_refusal` and passes its arguments and homes.
+- [x] Codex home: a session works with its settings read-only (measured with 0.179.0 on macOS, a fake model and no sign-in). Codex
+  marks a project as trusted by itself, so sessions in other access modes then start the MCP servers of the project's
+  `.codex/config.toml`. Passing `projects={"<path>"={trust_level="untrusted"}}` turned that off in every mode tried.
+- [x] Phase 4: refusals by tool, `workflow.run`, `project.clone` with a target folder, marks on child threads and schedules, restart
+  when the access mode changes, refusal of other providers.
+- [x] Phase 5: fenced sessions end before an update switches links.
+- [x] Phase 6: `automatic_vault_use_allowed` reads the real status, live tests. The setting has no switch in the
+  app yet, because it would do nothing. The switch and its text come with the activation (SV-6B-2).
+- [x] An independent review of the whole branch, see section 6.
+
+Verified on macOS 26.6.2 for git, browser and programs: Clippy of the changed crates with `-D warnings`, their tests, 34 tests with the
+real launcher in `goat2-sandbox` and 14 in `goat2-host`, ratchets with unchanged limits, parity and discipline. Four tests fail there for
+other reasons, in code this branch does not change: an upload path test (`/var` against `/private/var`), an HTTP test (a
+refused connection arrives as a timeout), a sandbox test without `HOME`, and under load a checkpoint test with a 250 ms limit.
+
+The state of the merged tree is in section 7.
+
+## 6. Review of the whole branch (2026-12-25)
+
+Two independent reviewers (Opus 5.6, high) read the branch at `24f1219fb4` and found one P0 and six P1. All are fixed, and every
+fix that can be tested on macOS has a test that fails without it.
+
+| Found | Fixed |
+|---|---|
+| P0: the check for updates of the command line tools started every program with the name of a runtime from the login shell's `PATH` | On this machine the check runs behind the fence. It gets the record of the login `PATH` in its text, because nobody reads the data folder there |
+| P0, second half: an update ran npm, bun and others from folders in which agents work | It runs only programs that count as unchanged since the fence went on, else it is refused with the reason |
+| P1: a planted `gh` or `git` got a saved forge token | `gh` and `git` are written down when the fence goes on. A start with a credential takes that one or the system's own, and finds only unchangeable programs on its `PATH` |
+| P1 (Linux): the look for updates kept its own session alive, so no update could begin | It holds a weak link to the session |
+| P1: `thread_group.spawn` and `continueFrom` passed the rules for other machines and threads without the fence | Each task is checked like `task.create`, and `continueFrom` like `thread.send` |
+| P1: full access chosen during a start gave a turn without the fence | The decision is compared again when the start is done, and a thread that a fenced agent made is asked before every turn |
+| P1: `screen.phone()` was open, and a simulator shares this Mac's network | Refused for fenced threads, here and on other machines |
+
+Found while fixing: `~/.npmrc`, `~/.bunfig.toml` and `~/.curlrc` are open to agents and can name another registry or shell. Installs and
+updates by GOAT run without the fence, so they read none of them now. Only the `prefix` of npm is taken over. A private registry or a
+proxy in these files does not count for them while the fence is on.
+
+Also found: `/usr/bin/git` on macOS starts the program that `xcrun_db` in the user's temporary folder names, and a fenced agent could
+write that file. So a program outside the fence, such as Claude, would have started an agent's `git`. The file is read-only for
+fenced agents now. Measured on macOS 26.6.2: git works behind the fence with it, with and without an entry in the file. When an
+entry is missing, git looks for it again each time (2.5 s for a full look, with messages on its error output) until git runs once
+outside the fence. That can happen after the system cleared the folder. GOAT does not start developer tools by itself to avoid it.
+
+Consequences while the fence is on:
+
+- Updates in GOAT are refused for tools from Homebrew and Vite+, because agents can change `brew` and `vp`. The message says so.
+- An agent cannot detach a thread from the one that started it.
+- An update of GOAT also ends commands that agents left in the background. The signed updater checks the release first.
+- When `gh` comes from Homebrew, its packages are read-only for fenced agents, as with node before.
+
+Left as it is, on purpose: a post on a board, like a report to another machine, can wake a thread without the fence. The wake holds only
+numbers that GOAT wrote. What the agent posted is read there as data, never as an instruction.
+
+### Closing reviews of the merged branch
+
+Two more independent reviewers (Opus 5.6, high) read the branch at `3bd59df83c` and found one P0 and seven P1, all on routes that the
+review before had not named. The feature was off all the time.
+
+| Found | Fixed |
+|---|---|
+| P0: `thread.launch` with `linked: false` made a thread that nobody knew as started by a fenced agent | Refused for fenced agents |
+| P1: a side chat was not known as made by a fenced agent, and that knowledge depended on what the maker was later | When a thread is created, GOAT writes down that its maker ran behind the fence, in a file that agents cannot reach. Side chats count too |
+| P1: after a usage limit a fenced thread moved by itself to an account without the fence | It moves by itself only to an account whose sessions run behind it |
+| P1: the port for agents took the token of a program outside GOAT, whose calls have no fence rules | Such a token is refused there while the fence is on. The main port takes it as before |
+| P1: the folder of npm was on the `PATH` of installs, and an agent could put its own `node` beside npm | Installs find npm and its interpreter through small scripts in a private folder, and nothing beside them |
+| P1: the npm repair step started the program that was already there | No repair step while the fence is on |
+| P1: ssh to other machines ran without the fence in the updater, and its settings can include files of an agent | It runs behind the fence |
+| P1: a bun update installs what the global `package.json` names, and an agent can write that file | Updates through bun, and those of tools that update themselves, are refused when agents can change the settings they read. The message names the file |
+
+Also fixed: answers, `goal.resume` and `thread.merge_back` reach only threads behind the fence, a session whose fence does not hold is
+started at most four times in a row, and an update of GOAT ends nothing when nothing runs behind the fence.
+
+More consequences while the fence is on: most tools that update themselves have settings that agents can change, so GOAT refuses to
+update them and says to run the update in a terminal. A side chat that a person opens on a fenced thread has to run behind the fence too.
+
+A last reviewer (Opus 5.6, high) read these fixes and found two P1 and four P2 in or beside them. They are fixed as well:
+
+| Found | Fixed |
+|---|---|
+| P1: npm puts `node_modules/.bin` of every folder above a package before `PATH` for its install scripts, so an agent's `node` ran | npm gets a shell from GOAT for these scripts, which sets `PATH` back. bun has no such setting, so every update through bun is left to the person |
+| P1 (Linux): Codex takes `PATH` from `.env` in its home, and an agent could make that file before an update | The update is refused when agents can write or make it |
+| Found beside it (Linux): a settings file that appeared after the fence went on counted for sessions without it | It does not count, because Linux cannot keep a name free |
+| P2: a side chat of a fenced thread without a live session was not marked | It is |
+| P2: updates on this computer and over ssh refused each other | They run one after the other while the fence is on |
+| P2: a request for a goal got no answer when the fence changed during the start | It fails with the reason |
+
+CI found one defect that every review had missed, and it did not depend on the setting. In `thread.start` a new local name hid the
+lock of the calling thread, so the lock was held for as long as the thread waited for its child, and a person could not stop it in that
+time. The name is changed, and the test that caught it is `stop_agents_on_child_stops_wait_mode_and_async_grandchildren_and_holds_queues`.
+
+The last review (Opus 5.6, high) read `23662a15a5` and found no P0, no P1 and two P2. Both are fixed: image and video programs stay in
+the host's process group without the fence, as before, and a side chat counts as made behind the fence when the account of its main
+thread cannot start.
+
+Known limits of installs while the fence is on: a package whose install script loads a module that is missing from the package finds it
+in `node_modules` of a folder above, where agents can write. On Linux an agent that runs at that moment can still make a missing settings
+file between GOAT's check and the start of a session without the fence.
+
+Before `VAULT_FENCE_READY` becomes true:
+
+- [ ] The switch in the settings, with what is lost while it is on.
+- [ ] Linux: the missing settings file above.
+- [ ] The two tests for keyboard and mouse (`vault_fence_macos_input`) on the final code, started from a program with the Accessibility
+  permission. They passed at `8e1b8165a4`. On the final code the control without the fence could not send input, because the
+  program that ran it has no such permission.
+- [ ] Measure whether a fenced agent can use the socket of the phone helper in the temporary folder.
+
+## 7. Verification of the merged tree (2026-12-25)
+
+On macOS 26.6.2: Clippy of the changed crates with `-D warnings`, format, ratchets with unchanged limits (`host-core-src-lines` 87,711 of
+88,000), parity, discipline and layers. With the real launcher: 35 tests in `goat2-sandbox`, 185 tests of the fence in `goat2-host-projects` and 15 in
+`goat2-host`, all passed.
+
+CI on Linux and Windows ran with `lane=rust`. Three tests fail there on `goat2` at `14b6531ca4` as well, and this branch does not touch what
+they test: `the_rest_template_reads_below_its_address_only`, `a_purge_of_a_folder_with_a_persons_files_is_refused_before_anything_stops` and,
+now and then, `a_replay_that_leaves_newer_runs_out_still_names_the_newest`.
+
+While the local suite was stopped once, processes were ended by the name of a `cargo test` command and not by their number. A test run
+of another worktree on the same machine could have ended with it. None was seen to.
+
+NOT RUN:
+
+- The two tests for keyboard and mouse on the final code (`vault_fence_macos_input`), see section 6.
+- The packaged app, and an update of GOAT from one release to the next with the fence on.
+- Real sign-ins of `gh` in the Keychain, and real installs and updates of providers with the fence on. The tests use programs that stand in.
+- Linux on aarch64, kernels with Landlock below 6, real container and display services.

@@ -51,4 +51,6 @@ uuid.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+# A Vault fence of a test's own (providers/fence_support_tests.rs).
+goat2-engine-api = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

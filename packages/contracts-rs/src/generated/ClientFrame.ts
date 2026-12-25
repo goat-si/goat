@@ -431,6 +431,12 @@ cuaStrictInputGuards?: boolean,
  */
 finalConfirm?: boolean,
 /**
+ * Sets [crate::HostSettings::vault_fence_enabled]. Absent leaves it; null is invalid.
+ * A person's setting. Linked machines, web sessions and browsers that the host cannot
+ * place are refused.
+ */
+vaultFenceEnabled?: boolean,
+/**
  * Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.
  * A person's setting: whether the composer offers a predicted next prompt.
  */

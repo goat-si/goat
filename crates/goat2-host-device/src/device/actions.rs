@@ -558,7 +558,10 @@ async fn run_direct_command_with(
         None,
     )
     .map_err(|err| format!("Failed to spawn {program}: {err}"))?;
-    let mut cmd = Command::new(resolved);
+    let found = goat2_host_kit::fenced_start::find_tool(&resolved)
+        .await
+        .map_err(|err| format!("Failed to spawn {program}: {err}"))?;
+    let mut cmd = Command::new(&found.path);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     cmd.no_console_window();
     cmd.args(args)
@@ -571,8 +574,9 @@ async fn run_direct_command_with(
             Stdio::null()
         })
         .kill_on_drop(true);
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-        .map_err(|err| format!("Failed to spawn {program}: {err}"))?;
+    let has_input = stdin_bytes.is_some();
+    let started = goat2_host_kit::fenced_start::spawn_found(found, &mut cmd, has_input).await;
+    let mut child = started.map_err(|err| format!("Failed to spawn {program}: {err}"))?;
     if let Some(bytes) = stdin_bytes
         && let Some(mut stdin) = child.stdin.take()
     {

@@ -12,7 +12,9 @@ use goat2_engine_api::home::home_dir;
 use goat2_engine_api::private_fs::create_private_dir_all;
 use goat2_engine_api::process::{GroupGuard, scrub_inherited_env_for_provider};
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree, spawn_locked};
+use goat2_engine_api::vault_fence::FenceStartError;
 use goat2_engine_codex::home_layout;
+use goat2_host_kit::fenced_start::{NEVER_RAN, fenced_like, find_for_work, log_refusal, never_ran};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 
@@ -173,7 +175,9 @@ impl Group {
 }
 
 /// Starts a command as the leader of its own group. The child is killed when it is dropped.
+/// While the Vault fence is on nothing starts here: the programs would run without it, with the person's sign-in.
 pub(in crate::drivers) fn spawn(command: Command) -> io::Result<(Child, Group)> {
+    goat2_engine_api::vault_fence::refuse_unasked()?;
     let mut command = tokio::process::Command::from(command);
     #[cfg(unix)]
     command.process_group(0);
@@ -199,6 +203,8 @@ pub(in crate::drivers) enum RunError {
     NotStarted,
     /// It ran and did not end in time.
     TimedOut,
+    /// Nothing ran because of the Vault fence, in words for the person.
+    Fenced(String),
 }
 
 /// Reads into kept until the end, so what came is there also when the end does not come.
@@ -240,7 +246,58 @@ pub(in crate::drivers) async fn run_keeping(
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let (mut child, mut group) = spawn(command).map_err(|_| RunError::NotStarted)?;
+    if let Err(refused) = goat2_engine_api::vault_fence::refuse_unasked() {
+        return Err(RunError::Fenced(refused.to_string()));
+    }
+    let started = spawn(command).map_err(|_| RunError::NotStarted)?;
+    finish(started, input, limit, most).await
+}
+
+/// [run] for git and gh, which start what a repository or a settings folder names. Both are open to agents, so while the Vault
+/// fence is on they run behind it, or not at all.
+pub(in crate::drivers) async fn run_for_work(
+    command: Command,
+    limit: Duration,
+) -> Result<Output, RunError> {
+    let until = tokio::time::Instant::now() + limit;
+    let refused = |error: io::Error| {
+        log_refusal("git or gh for a cloud agent", &error);
+        match FenceStartError::of(&error) {
+            Some(reason) => RunError::Fenced(reason.to_string()),
+            None => RunError::NotStarted,
+        }
+    };
+    let start = async {
+        let program = PathBuf::from(command.get_program());
+        let folder = command.get_current_dir().map(Path::to_path_buf);
+        let folder = folder.unwrap_or_else(std::env::temp_dir);
+        let found = find_for_work(&program, &folder, &[]).await?;
+        let Some(request) = found.fence else {
+            return Ok(None);
+        };
+        let launcher = fenced_like(request, &found.path, false, &command).spawn()?;
+        launcher.confirm().await.map(Some)
+    };
+    let fenced = tokio::time::timeout_at(until, start).await;
+    let Some(child) = fenced.map_err(|_| RunError::TimedOut)?.map_err(refused)? else {
+        return run(command, None, limit).await;
+    };
+    let left = until.saturating_duration_since(tokio::time::Instant::now());
+    let leader = GroupGuard::new(child.id());
+    let tree = ProcessTree::default();
+    let output = finish((child, Group { leader, tree }), None, left, MAX_OUTPUT).await?;
+    if never_ran(true, output.code) {
+        return Err(RunError::Fenced(NEVER_RAN.to_owned()));
+    }
+    Ok(output)
+}
+
+async fn finish(
+    (mut child, mut group): (Child, Group),
+    input: Option<String>,
+    limit: Duration,
+    most: usize,
+) -> Result<Output, RunError> {
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let write = async move {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {

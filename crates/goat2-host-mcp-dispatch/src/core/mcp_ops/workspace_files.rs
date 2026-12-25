@@ -1,6 +1,172 @@
 //! Workspace file search, write, read and list: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
+use crate::mcp::fenced_paths;
+use goat2_contracts::workspace_files::{WorkspaceFile, WorkspaceTextFormat};
+use goat2_host_kit::data_folders::Access;
+use goat2_host_kit::fenced_files::{FencedCaller, FencedFolder};
+
+/// The work folder of a caller behind the Vault fence, and where `path` leads in it. Asked before anything else looks at the
+/// path, because the other checks can tell whether a name in a hidden folder exists.
+fn fenced_path(
+    fenced: Option<&FencedCaller>,
+    root: &str,
+    path: &str,
+) -> Result<Option<(FencedFolder, String)>, Box<SurfaceResult>> {
+    use crate::mcp::workspace_path::{AgentPathError, valid_agent_relative_path};
+    let Some(caller) = fenced else {
+        return Ok(None);
+    };
+    let work = fenced_paths::work_folder(caller, std::path::Path::new(root))?;
+    let real = (work.resolve(std::path::Path::new(path)))
+        .map_err(|refused| Box::new(fenced_paths::refusal(&refused)))?;
+    let real = real
+        .as_deref()
+        .and_then(std::path::Path::to_str)
+        .map(|real| real.replace(std::path::MAIN_SEPARATOR, "/"))
+        .filter(|real| valid_agent_relative_path(real, true));
+    match real {
+        Some(real) => Ok(Some((work, real))),
+        None => Err(Box::new(agent_path_refusal(AgentPathError::Invalid))),
+    }
+}
+
+/// The text format to save with when the file still has the version the caller read.
+fn format_of_version(
+    read: Result<WorkspaceFile, crate::files::file_io::FileFailure>,
+    version: &str,
+    wanted: Option<WorkspaceTextFormat>,
+) -> Result<Option<WorkspaceTextFormat>, Box<SurfaceResult>> {
+    use crate::files::file_io::FileFailure;
+    use goat2_contracts::workspace_files::{WorkspaceLineEnding, WorkspaceTextEncoding};
+    match read {
+        Ok(file) if file.version.as_deref() == Some(version) => {
+            if file.text_format.as_ref().is_some_and(|format| {
+                format.encoding != WorkspaceTextEncoding::Utf8
+                    || format.line_ending == WorkspaceLineEnding::Mixed
+            }) {
+                return Err(Box::new(err(
+                    ErrorCode::FailedPrecondition,
+                    "unsupported_text_format",
+                    "This text format cannot be saved safely",
+                )));
+            }
+            Ok(wanted.or(file.text_format))
+        }
+        Ok(_) | Err(FileFailure::DeletedOnDisk) => Err(Box::new(changed_on_disk())),
+        Err(failure) => {
+            let e = failure.to_command_error();
+            Err(Box::new(err(e.code, &e.reason, e.message)))
+        }
+    }
+}
+
+fn changed_on_disk() -> SurfaceResult {
+    err(
+        ErrorCode::Conflict,
+        "changed_on_disk",
+        "The file changed or was deleted. Read it again before saving.",
+    )
+}
+
+/// The refusal when the contents take more room on the disk than one write may have.
+fn check_encoded_size(
+    contents: &str,
+    format: Option<&WorkspaceTextFormat>,
+) -> Result<(), Box<SurfaceResult>> {
+    use goat2_contracts::workspace_files::WorkspaceLineEnding;
+    let encoded_size = match format {
+        None => contents.len(),
+        Some(format) => {
+            let normalized = contents.replace("\r\n", "\n").replace('\r', "\n");
+            let extra = if format.line_ending == WorkspaceLineEnding::Crlf {
+                normalized.bytes().filter(|b| *b == b'\n').count()
+            } else {
+                0
+            };
+            normalized.len() + extra + if format.bom { 3 } else { 0 }
+        }
+    };
+    if encoded_size > 32768 {
+        return Err(Box::new(err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "Encoded contents exceed 32768 bytes",
+        )));
+    }
+    Ok(())
+}
+
+/// The write of [McpSurface::mcp_workspace_write] for a caller behind the Vault fence. The fence's guard opens the file
+/// once. The version is read from that file, and it is replaced only when it is still the same one.
+fn write_fenced(
+    work: &FencedFolder,
+    relative: &str,
+    args: &WorkspaceWriteArgs,
+    is_late: impl Fn() -> bool,
+) -> SurfaceResult {
+    use crate::files::file_io;
+    use goat2_host_kit::data_folders::FolderRefusal;
+    use std::io::Write as _;
+    let access = match args.expected_version {
+        Some(_) => Access::Replace,
+        None => Access::Create,
+    };
+    let refused = |refused: FolderRefusal| match refused {
+        FolderRefusal::Exists | FolderRefusal::Changed => changed_on_disk(),
+        refused => fenced_paths::refusal(&refused),
+    };
+    let mut file = match work.open(std::path::Path::new(relative), access) {
+        Ok(file) => file,
+        Err(refusal) => return refused(refusal),
+    };
+    let format = match args.expected_version.as_deref() {
+        None => args.text_format.clone(),
+        Some(version) => {
+            let Some(old) = file.existing() else {
+                return changed_on_disk();
+            };
+            let range = goat2_contracts::workspace_files::WorkspaceFileRange {
+                offset: 0,
+                length: 32768,
+            };
+            let read = file_io::read_opened(old, relative, Some(range), 256 * 1024 - 4096);
+            match format_of_version(read, version, args.text_format.clone()) {
+                Ok(format) => format,
+                Err(refusal) => return *refusal,
+            }
+        }
+    };
+    if let Err(refusal) = check_encoded_size(&args.contents, format.as_ref()) {
+        return *refusal;
+    }
+    let bytes = match file_io::encode(&args.contents, format.as_ref()) {
+        Ok(bytes) => bytes,
+        Err(failure) => {
+            let e = failure.to_command_error();
+            return err(e.code, &e.reason, e.message);
+        }
+    };
+    // Right before the write, as without the fence.
+    if is_late() {
+        return crate::bot::pool_brain::deadline_refusal();
+    }
+    if let Err(error) = file.file().write_all(&bytes) {
+        return internal(error);
+    }
+    match file.commit() {
+        Ok(()) => {}
+        // The file is in place.
+        Err(FolderRefusal::NotConfirmed(error)) => {
+            tracing::warn!("the disk did not confirm a saved workspace file: {error}");
+        }
+        Err(refusal) => return refused(refusal),
+    }
+    if let Some(cwd) = work.path().to_str() {
+        crate::files::FilesService::shared().search_written(cwd);
+    }
+    SurfaceResult::ok(json!({"path": relative, "version": file_io::version_of(&bytes)}))
+}
 
 impl McpSurface {
     /// The [McpHost::workspace_search] effect.
@@ -33,6 +199,7 @@ impl McpSurface {
             return refusal;
         }
         let data_dir = self.options().data_dir.clone();
+        let fenced = fenced_paths::fenced(caller);
         match tokio::task::spawn_blocking(move || {
             if !crate::files::file_io::known_workspace(&root, &known) {
                 return err(
@@ -44,6 +211,10 @@ impl McpSurface {
             let cwd = match goat2_contracts::ProjectText::parse(&root) {
                 Ok(cwd) => cwd,
                 Err(_) => return internal("Invalid workspace root"),
+            };
+            let fenced = match fenced_path(fenced.as_ref(), &root, "") {
+                Ok(fenced) => fenced.map(|(work, _)| work),
+                Err(refusal) => return *refusal,
             };
             let private = match private_data(&data_dir) {
                 Ok(private) => private,
@@ -101,7 +272,11 @@ impl McpSurface {
                     whole_word: args.whole_word.unwrap_or(false),
                     use_regex: args.use_regex.unwrap_or(false),
                 };
-                match service.search_contents_excluding(&input, internal_dir) {
+                let found = match &fenced {
+                    Some(work) => service.search_contents_fenced(&input, work),
+                    None => service.search_contents_excluding(&input, internal_dir),
+                };
+                match found {
                     Ok(mut result) => {
                         let mut dropped = false;
                         result
@@ -130,7 +305,11 @@ impl McpSurface {
                     kind: None,
                     image_only: None,
                 };
-                match service.search_entries_excluding(&input, internal_dir) {
+                let found = match &fenced {
+                    Some(work) => service.search_entries_fenced(&input, work),
+                    None => service.search_entries_excluding(&input, internal_dir),
+                };
+                match found {
                     Ok(mut result) => {
                         let mut dropped = false;
                         result
@@ -196,6 +375,7 @@ impl McpSurface {
         let internal_dir = self.options().data_dir.clone();
         // Captured here: the blocking thread below does not see this task's call deadline.
         let brain_deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
+        let fenced = fenced_paths::fenced(caller);
         match tokio::task::spawn_blocking(move || {
             if !file_io::known_workspace(&root, &known) {
                 return err(
@@ -203,6 +383,14 @@ impl McpSurface {
                     "workspace_path_outside_root",
                     "Unknown workspace",
                 );
+            }
+            match fenced_path(fenced.as_ref(), &root, &args.path) {
+                Ok(None) => {}
+                Ok(Some((work, relative))) => {
+                    let is_late = || brain_deadline.is_some_and(|d| d.passed());
+                    return write_fenced(&work, &relative, &args, is_late);
+                }
+                Err(refusal) => return *refusal,
             }
             let target = match agent_workspace_path(std::path::Path::new(&root), &args.path, true) {
                 Ok(target) => target,
@@ -233,63 +421,22 @@ impl McpSurface {
                     offset: 0,
                     length: 32768,
                 };
-                match file_io::read_anchored(
+                let read = file_io::read_anchored(
                     &target.root,
                     &relative,
                     Some(range),
                     Some(&internal_dir),
                     256 * 1024 - 4096,
-                ) {
-                    Ok(file) if file.version.as_deref() == Some(version) => {
-                        if file.text_format.as_ref().is_some_and(|format| {
-                            format.encoding
-                                != goat2_contracts::workspace_files::WorkspaceTextEncoding::Utf8
-                                || format.line_ending
-                                    == goat2_contracts::workspace_files::WorkspaceLineEnding::Mixed
-                        }) {
-                            return err(
-                                ErrorCode::FailedPrecondition,
-                                "unsupported_text_format",
-                                "This text format cannot be saved safely",
-                            );
-                        }
-                        args.text_format.clone().or(file.text_format)
-                    }
-                    Ok(_) | Err(FileFailure::DeletedOnDisk) => {
-                        return err(
-                            ErrorCode::Conflict,
-                            "changed_on_disk",
-                            "The file changed or was deleted. Read it again before saving.",
-                        );
-                    }
-                    Err(failure) => {
-                        let e = failure.to_command_error();
-                        return err(e.code, &e.reason, e.message);
-                    }
+                );
+                match format_of_version(read, version, args.text_format.clone()) {
+                    Ok(format) => format,
+                    Err(refusal) => return *refusal,
                 }
             } else {
                 args.text_format.clone()
             };
-            let encoded_size = match &format {
-                None => args.contents.len(),
-                Some(format) => {
-                    let normalized = args.contents.replace("\r\n", "\n").replace('\r', "\n");
-                    let extra = if format.line_ending
-                        == goat2_contracts::workspace_files::WorkspaceLineEnding::Crlf
-                    {
-                        normalized.bytes().filter(|b| *b == b'\n').count()
-                    } else {
-                        0
-                    };
-                    normalized.len() + extra + if format.bom { 3 } else { 0 }
-                }
-            };
-            if encoded_size > 32768 {
-                return err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    "Encoded contents exceed 32768 bytes",
-                );
+            if let Err(refusal) = check_encoded_size(&args.contents, format.as_ref()) {
+                return *refusal;
             }
             // Right before the write: the Pool brain deadline of this call still holds.
             if brain_deadline.is_some_and(|d| d.passed()) {
@@ -378,6 +525,7 @@ impl McpSurface {
             return refusal;
         }
         let internal_dir = self.options().data_dir.clone();
+        let fenced = fenced_paths::fenced(caller);
         let result = tokio::task::spawn_blocking(move || {
             if !file_io::known_workspace(&root, &known) {
                 return err(
@@ -386,49 +534,63 @@ impl McpSurface {
                     "Unknown workspace",
                 );
             }
-            let target = match agent_workspace_path(std::path::Path::new(&root), &args.path, true) {
-                Ok(target) => target,
-                Err(e) => return agent_path_refusal(e),
-            };
-            // read_anchored allows the whole worktrees/ folder; only an individual managed
-            // worktree that is the workspace itself may be read (pre-merge review).
-            match private_data(&internal_dir) {
-                Ok(private) if private.contains(&target.root, &target.path) => {
-                    return private_data_refusal();
-                }
-                Ok(_) => {}
-                Err(refusal) => return *refusal,
-            }
-            if !target.exists {
-                return err(ErrorCode::NotFound, "not_found", "File not found");
-            }
-            // Read the resolved file the check approved, as a path inside the resolved root.
-            let Some(resolved) = target
-                .path
-                .strip_prefix(&target.root)
-                .ok()
-                .and_then(|p| p.to_str())
-                .map(|p| p.replace(std::path::MAIN_SEPARATOR, "/"))
-                .filter(|p| !p.is_empty())
-            else {
-                return agent_path_refusal(AgentPathError::Invalid);
-            };
-            // The read holds the resolved root and opens the file one name at a time without
-            // following links (file_io::read_anchored), so a link swapped in after the check above
-            // fails the read instead of leading outside the workspace or into .git (review r3 P1).
             let range = goat2_contracts::workspace_files::WorkspaceFileRange {
                 offset: args.offset.unwrap_or(0),
                 length: args.max_bytes.unwrap_or(8192),
             };
-            match file_io::read_anchored(
-                &target.root,
-                &resolved,
-                Some(range),
-                Some(&internal_dir),
-                256 * 1024 - 4096,
-            )
-            .and_then(file_io::checked_preview)
-            {
+            let budget = 256 * 1024 - 4096;
+            let read = match fenced_path(fenced.as_ref(), &root, &args.path) {
+                Err(refusal) => return *refusal,
+                Ok(Some((work, resolved))) => {
+                    let mut file = match work.read(std::path::Path::new(&resolved)) {
+                        Ok(file) => file,
+                        Err(refused) => return fenced_paths::refusal(&refused),
+                    };
+                    file_io::read_opened(&mut file, &resolved, Some(range), budget)
+                }
+                Ok(None) => {
+                    let target =
+                        match agent_workspace_path(std::path::Path::new(&root), &args.path, true) {
+                            Ok(target) => target,
+                            Err(e) => return agent_path_refusal(e),
+                        };
+                    // read_anchored allows the whole worktrees/ folder; only an individual managed
+                    // worktree that is the workspace itself may be read (pre-merge review).
+                    match private_data(&internal_dir) {
+                        Ok(private) if private.contains(&target.root, &target.path) => {
+                            return private_data_refusal();
+                        }
+                        Ok(_) => {}
+                        Err(refusal) => return *refusal,
+                    }
+                    if !target.exists {
+                        return err(ErrorCode::NotFound, "not_found", "File not found");
+                    }
+                    // Read the resolved file the check approved, as a path inside the resolved root.
+                    let Some(resolved) = target
+                        .path
+                        .strip_prefix(&target.root)
+                        .ok()
+                        .and_then(|p| p.to_str())
+                        .map(|p| p.replace(std::path::MAIN_SEPARATOR, "/"))
+                        .filter(|p| !p.is_empty())
+                    else {
+                        return agent_path_refusal(AgentPathError::Invalid);
+                    };
+                    // The read holds the resolved root and opens the file one name at a time without
+                    // following links (file_io::read_anchored), so a link swapped in after the check
+                    // above fails the read instead of leading outside the workspace or into .git
+                    // (review r3 P1).
+                    file_io::read_anchored(
+                        &target.root,
+                        &resolved,
+                        Some(range),
+                        Some(&internal_dir),
+                        budget,
+                    )
+                }
+            };
+            match read.and_then(file_io::checked_preview) {
                 Ok(file) => {
                     let mut value = json!({
                         "path": file.relative_path,
@@ -502,6 +664,7 @@ impl McpSurface {
             return refusal;
         }
         let data_dir = self.options().data_dir.clone();
+        let fenced = fenced_paths::fenced(caller);
         let result = tokio::task::spawn_blocking(move || {
             if !crate::files::file_io::known_workspace(&root, &known) {
                 return err(
@@ -510,6 +673,10 @@ impl McpSurface {
                     "Unknown workspace",
                 );
             }
+            let fenced = match fenced_path(fenced.as_ref(), &root, &path) {
+                Ok(fenced) => fenced.map(|(work, _)| work),
+                Err(refusal) => return *refusal,
+            };
             // Resolve a missing folder too, so the data-folder guard answers before not_found and
             // a missing private folder cannot be told from an existing one (review B P2).
             let target = match agent_workspace_path(std::path::Path::new(&root), &path, true) {
@@ -552,12 +719,19 @@ impl McpSurface {
                 },
                 None => None,
             };
-            let mut listing = match crate::files::FilesService::shared().list(&root, &path) {
-                Ok(listing) => listing,
-                Err(failure) => {
-                    let e = failure.to_command_error();
-                    return err(e.code, &e.reason, e.message);
-                }
+            let service = crate::files::FilesService::shared();
+            let mut listing = match &fenced {
+                Some(work) => match service.list_fenced(work, &path) {
+                    Ok(listing) => listing,
+                    Err(refused) => return fenced_paths::refusal(&refused),
+                },
+                None => match service.list(&root, &path) {
+                    Ok(listing) => listing,
+                    Err(failure) => {
+                        let e = failure.to_command_error();
+                        return err(e.code, &e.reason, e.message);
+                    }
+                },
             };
             listing.entries.retain(|entry| {
                 valid_agent_relative_path(&entry.path, false)

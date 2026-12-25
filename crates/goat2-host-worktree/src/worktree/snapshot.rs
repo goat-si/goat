@@ -132,9 +132,7 @@ fn identity(extra: Option<(&str, &Path)>) -> Vec<(String, String)> {
 /// keep the old content while `git status` (on the real index) shows the edit. v1's
 /// `fs.copyFile` has that gap (review on 686327b07bb).
 fn copy_index(source: &Path, target: &Path) -> std::io::Result<()> {
-    // Read first: an index rewritten meanwhile then only gets an older mtime, so git re-reads more.
-    let modified = std::fs::metadata(source)?.modified()?;
-    std::fs::copy(source, target)?;
+    let modified = goat2_host_kit::fenced_files::named_by_git::copy(source, target)?;
     std::fs::OpenOptions::new()
         .write(true)
         .open(target)?

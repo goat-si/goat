@@ -191,6 +191,7 @@ fn thread_ctx(workspace: &Path) -> MediaExecutionContext {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        fenced: None,
     }
 }
 

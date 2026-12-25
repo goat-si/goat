@@ -1,4 +1,5 @@
 use goat2_contracts::CloudAgentRepoAccess as Access;
+use goat2_host_kit::fenced_start::test_support::FakeFence;
 use serde_json::json;
 
 use super::super::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, SLOW, repo};
@@ -12,10 +13,11 @@ async fn asked(branch: Option<&str>, git: &str, gh: &str) -> (Facts, ProbedRepo)
     let kit = kit();
     let tools = kit.tools(git, gh);
     let repo = repo(branch);
-    let facts = tools.look(&repo).await;
+    let facts = tools.look(&repo).await.unwrap();
     let mut probed = tools
         .probe(&[repo], true, Some("https://github.com/apps/claude"))
-        .await;
+        .await
+        .unwrap();
     (facts, probed.remove(0))
 }
 
@@ -79,7 +81,10 @@ async fn what_cannot_be_asked_is_unknown() {
         gh: "/no/such/gh".into(),
         limit: SLOW,
     };
-    assert_eq!(missing.look(&repo(None)).await, unknown(&repo(None)));
+    assert_eq!(
+        missing.look(&repo(None)).await.unwrap(),
+        unknown(&repo(None))
+    );
 }
 
 /// A setting that rewrites addresses, a credential helper, a password file or a redirect would make a private repository look
@@ -87,7 +92,8 @@ async fn what_cannot_be_asked_is_unknown() {
 #[tokio::test]
 async fn the_public_check_uses_no_setting_of_this_machine() {
     let kit = kit();
-    kit.tools(PUBLIC, "exit 1").look(&repo(Some("main"))).await;
+    let tools = kit.tools(PUBLIC, "exit 1");
+    tools.look(&repo(Some("main"))).await.unwrap();
     let env = kit.log("git-env");
     let env: Vec<&str> = env.lines().collect();
     assert_eq!(env[..3], ["/dev/null", "1", "0"]);
@@ -133,4 +139,35 @@ fn a_branch_name_with_a_line_end_never_reaches_a_file() {
     let refs = "ref: refs/heads/ma in\tHEAD\nabc\tHEAD\n";
     assert_eq!(read_refs(refs, None), (None, false));
     assert!(!plain_branch("main\n[remote]") && !plain_branch(""));
+}
+
+/// Git and gh run what a repository names, so with a fence both start behind it. When they cannot, that is no answer about the
+/// repository.
+#[tokio::test]
+async fn with_a_fence_git_and_gh_start_behind_it_or_not_at_all() {
+    let private = r#"echo '{"private": true, "default_branch": "main"}'"#;
+    let kit = kit();
+    let tools = kit.tools(NEEDS_SIGN_IN, private);
+    {
+        let (fence, _seen) = FakeFence::working().on_this_thread();
+        let facts = tools.look(&repo(None)).await.unwrap();
+        assert_eq!(facts.visibility, CloudAgentRepoVisibility::Private);
+        assert_eq!(fence.starts().len(), 2);
+    }
+    for (fence, starts) in [
+        (FakeFence::refusing("kernel_too_old"), 0),
+        (FakeFence::launcher_refuses(), 1),
+        (FakeFence::with_launcher("printf 'exec\\n'; exit 126"), 1),
+    ] {
+        std::fs::remove_file(kit.dir.path().join("log/git-args")).ok();
+        let (fence, _seen) = fence.on_this_thread();
+        let answer = tools.look(&repo(None)).await;
+        assert!(matches!(answer, Err(DriverError::Refused(_))), "{answer:?}");
+        assert!(matches!(
+            tools.probe(&[repo(None)], true, None).await,
+            Err(DriverError::Refused(_))
+        ));
+        assert_eq!(fence.starts().len(), 2 * starts);
+        assert_eq!(kit.log("git-args"), "");
+    }
 }

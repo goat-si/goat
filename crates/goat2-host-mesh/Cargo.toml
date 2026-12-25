@@ -60,6 +60,9 @@ zeroize.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+goat2-engine-api = { workspace = true, features = ["test-support"] }
+# The fake Vault fence (fenced_start::test_support).
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true
 # host_process::process_gone for the Pen supervisor tests.
 goat2-host-service.workspace = true

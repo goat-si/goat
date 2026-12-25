@@ -50,6 +50,7 @@ fn test_policy(ws: &std::path::Path, data: &std::path::Path) -> SavePathPolicy {
         runtime_mode: RuntimeMode::ApprovalRequired,
         is_plan_mode: false,
         is_phone_caller: false,
+        fenced: None,
     }
 }
 
@@ -477,6 +478,7 @@ fn input_reader_blocks_symlinks_and_hashes_original_bytes() {
         workspace_root: Some(ws.clone()),
         thread_blobs_dir: None,
         data_dir: None,
+        fenced: None,
     };
     let ok = read_image_input("real.png", &roots, 1024 * 1024).unwrap();
     assert_eq!(ok.mime_type, "image/png");
@@ -656,6 +658,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        fenced: None,
     };
 
     // 1. OpenAI transparent PNG + save to workspace + idempotency replay.
@@ -843,6 +846,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: true,
+        fenced: None,
     };
     let mut studio_args = img_args.clone();
     studio_args.output_path = None;
@@ -861,6 +865,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         workspace_root: None,
         thread_blobs_dir: None,
         data_dir: Some(data_dir.clone()),
+        fenced: None,
     };
     assert!(
         read_image_input(
@@ -1209,6 +1214,7 @@ async fn dropped_jobs_release_their_image_slots() {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        fenced: None,
     };
     let args = MediaGenerateImageArgs {
         quality: None,
@@ -1360,6 +1366,7 @@ async fn byok_circuit_breaker_trips_fails_fast_deprioritizes_auto_and_resets_on_
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        fenced: None,
     };
 
     let google_args = MediaGenerateImageArgs {
@@ -1486,6 +1493,7 @@ async fn byok_circuit_breaker_trips_fails_fast_deprioritizes_auto_and_resets_on_
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        fenced: None,
     };
     let oa_args = MediaGenerateImageArgs {
         provider: Some(MediaProviderChoice::OpenAi),
@@ -1570,6 +1578,7 @@ async fn byok_circuit_breaker_does_not_trip_on_http_400_client_errors() {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        fenced: None,
     };
     let args = MediaGenerateImageArgs {
         quality: None,

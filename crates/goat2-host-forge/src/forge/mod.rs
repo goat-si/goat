@@ -1,8 +1,7 @@
 //! On-demand pull request reads with visibility leases and credential-scoped caching.
 //!
 //! Detail TTL/capacity and shared flights are adapted from GOAT v1 @ 25cd07b7ba5:
-//! `apps/server/src/pullRequest/PullRequestService.ts:158-177` and
-//! `apps/server/src/git/prLookupFlights.ts:12-41`.
+//! `apps/server/src/pullRequest/PullRequestService.ts:158-177`, `apps/server/src/git/prLookupFlights.ts:12-41`.
 
 use std::{
     collections::HashMap,
@@ -27,6 +26,7 @@ pub mod checkout_info;
 pub mod child_env;
 pub mod cli_credentials;
 pub mod credentials;
+mod fenced_starts;
 pub mod git_actions;
 pub mod gitea_credentials;
 pub mod github_app;

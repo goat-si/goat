@@ -10,6 +10,7 @@ mod slack_tiers;
 mod status_batch;
 mod tasks_protocol;
 mod tool_listing;
+mod vault_fence;
 use async_trait::async_trait;
 use goat2_contracts::{RunId, ThreadId, ThreadKind};
 use std::sync::atomic::{AtomicUsize, Ordering};
