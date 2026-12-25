@@ -95,7 +95,8 @@ Push notifications, `GoatBotPageProjection*.swift`, `GoatBotReplyText.kt`, `apps
 
 ### Checks
 
-- `cargo test` and Clippy for both crates, `cargo fmt --check`, `check:ratchets`, `check:parity`, `check:layers`, `check-discipline.ts`.
+- `cargo test` and Clippy for both crates, `cargo fmt --check`, `check:ratchets`, `check:parity`, `scripts/check-layers.py`,
+  `scripts/check-frontend-layers.py`, `check-discipline.ts`, `native/goat-pen-rs/scripts/check-apple-deps.sh`.
 - Android unit tests with stubs, and with the real library, each against its own baseline on 35f7f0c3a7.
 - Focused iOS tests with `-collect-test-diagnostics never`.
 - The library as shipped: a minified release APK with the new arm64-v8a or x86_64 `.so` starts on the shared emulator, opens a thread and makes a Rust call.
@@ -123,6 +124,12 @@ Push notifications, `GoatBotPageProjection*.swift`, `GoatBotReplyText.kt`, `apps
   the Kotlin stand-ins give the answers and refusal reasons of the old Swift classifier in all of them.
 - Rust, both crates: 1,578 tests before (4d128836e0, Linux), 1,580 after with the two new vector tests, 0 failed. Clippy with `-D warnings` clean.
 - iOS, stand-ins, simulator, 8 test classes: 96 passed. Android, stubs: baseline 5,421 unit (24 skipped) and 727 Compose tests (1 skipped), 0 failed.
+- iOS files split between top-level types, each original line found again exactly once: `PullRequestCandidatePickersView` 780 lines into 191, 199, 209 and 184,
+  `GoatCoreThreadFeedModels` 785 into 342, 230 and 215, `SettingsBotSettingsModels` 783 into 398 and 387. Swift files over 600 lines still in the app: 143.
+- iOS test helpers: one `write` in five thread feed tests and one `render` in four Settings tests, all exact copies, now live in
+  `SnapshotRenderingSupport.swift` (66 lines). The nine files lost 213 lines and gained 9. Test functions: 7,193 before and after. The written assertion
+  calls drop because the copies are gone. Every test still runs the same checks, and a failure now points at the calling test. The nine
+  classes ran on the simulator with PNG output on: 20 tests, 0 failed, 32 feed and 90 Settings images written.
 
 ### Exports removed on 2026-12-25
 
