@@ -36,6 +36,8 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     private var heartbeatItem: DispatchWorkItem?
     private var heartbeatGeneration: UInt64 = 0
     private var slowProbeAtNsByEnv: [String: UInt64] = [:]
+    /// Sockets closed in a row because a probe got no answer, and when the last one was.
+    private var probeClosuresByEnv: [String: (count: Int, atNs: UInt64)] = [:]
     private var settleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var onlinePeersByEnv: [String: Set<String>] = [:]
     /// environment -> subscription id -> key ("threadId", or "nodeId::threadId" for a relayed one) of threads that caught up.
@@ -85,6 +87,25 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     }
 
     var hasHeartbeat: Bool { lock.withLock { heartbeatItem != nil } }
+
+    /// How long a probe waits. An answer queues behind a page that is still arriving, and only whole frames are heard, so on a slow
+    /// link a working socket can look dead. After a closure the next probe waits twice as long, until a page arrives.
+    func probeTimeout(_ base: TimeInterval, environmentID: String) -> TimeInterval {
+        let now = DispatchTime.now().uptimeNanoseconds
+        return lock.withLock {
+            guard let last = probeClosuresByEnv[environmentID],
+                  now &- last.atNs < UInt64(LiveFastRecovery.probeClosureMemory * 1_000_000_000) else { return base }
+            return min(max(base, LiveFastRecovery.longestProbe), base * pow(2, Double(min(last.count, 10))))
+        }
+    }
+
+    func noteProbeClosure(environmentID: String) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        lock.withLock { probeClosuresByEnv[environmentID] = ((probeClosuresByEnv[environmentID]?.count ?? 0) + 1, now) }
+    }
+
+    /// The link carries whole pages, so the next silence counts as usual.
+    func notePageArrived(environmentID: String) { lock.withLock { _ = probeClosuresByEnv.removeValue(forKey: environmentID) } }
 
     /// True when no slow read had this machine's socket asked within the spacing.
     func claimSlowProbe(environmentID: String) -> Bool {

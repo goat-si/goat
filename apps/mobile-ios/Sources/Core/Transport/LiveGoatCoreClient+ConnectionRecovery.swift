@@ -85,12 +85,10 @@ extension LiveGoatCoreClient {
         for entry in evicted where entry.wasGoverned { scheduleReconnectBackoff(for: entry.environmentID) }
         // Only returns the home machine when it has no socket, dial or timer left to bring it back.
         connectMachinesWithStagger(governedHomeMachineForAutoConnect(), immediateWaveSize: 1)
-        if !hasLivenessProbeInFlight {
-            let intervals = state.currentIntervals
-            let silentSince = DispatchTime.now().uptimeNanoseconds &- UInt64(intervals.heartbeat * 1_000_000_000)
-            probeConnectedSocketsOnReconnectQueue(reason: "heartbeat", timeout: intervals.heartbeatProbeTimeout) {
-                state.heard(environmentID: $0, socketID: $1, sinceNs: silentSince)
-            }
+        let intervals = state.currentIntervals
+        let silentSince = DispatchTime.now().uptimeNanoseconds &- UInt64(intervals.heartbeat * 1_000_000_000)
+        probeConnectedSocketsOnReconnectQueue(reason: "heartbeat", timeout: intervals.heartbeatProbeTimeout) {
+            isProbing(environmentID: $0, socketID: $1) || state.heard(environmentID: $0, socketID: $1, sinceNs: silentSince)
         }
         if lock.withLock({ !pairedMachines.isEmpty }) { armConnectionHeartbeatIfNeeded() }
     }

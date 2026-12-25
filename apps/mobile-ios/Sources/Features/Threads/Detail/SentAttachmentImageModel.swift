@@ -39,7 +39,8 @@ struct SentAttachmentReloads {
     private var used = 0
 
     /// False when only another connection asks for this load and the limit is reached. `retry` counts the taps on Retry.
-    mutating func admits(connection next: String?, retry nextRetry: Int) -> Bool {
+    /// `hasFailed` is false for a load that the connection took down: that says nothing about the file, so it does not count.
+    mutating func admits(connection next: String?, retry nextRetry: Int, hasFailed: Bool) -> Bool {
         let isNewConnection = next != nil && connection != nil && next != connection
         if let next { connection = next }
         if nextRetry != retry {
@@ -47,7 +48,7 @@ struct SentAttachmentReloads {
             used = 0
             return true
         }
-        guard isNewConnection else { return true }
+        guard isNewConnection, hasFailed else { return true }
         guard used < Self.limit else { return false }
         used += 1
         return true
@@ -288,6 +289,8 @@ final class SentAttachmentImageModel {
     private var generation = 0
     private var reloads = SentAttachmentReloads()
     private var lastRetry = 0
+    /// The last load failed because the computer was away.
+    private var lostConnection = false
     private let cache: SentAttachmentByteCache?
     private let retryDelaysNanoseconds: [UInt64]
 
@@ -313,7 +316,7 @@ final class SentAttachmentImageModel {
     ) async {
         let isAsked = retry != lastRetry
         lastRetry = retry
-        let isAdmitted = reloads.admits(connection: connection, retry: retry)
+        let isAdmitted = reloads.admits(connection: connection, retry: retry, hasFailed: state == .failed && !lostConnection)
         if !isAsked, case .loaded(let data) = state, !data.isEmpty { return }
         guard isAdmitted else {
             generation += 1
@@ -364,6 +367,7 @@ final class SentAttachmentImageModel {
                     continue
                 }
                 GoatCoreLog.warning("SentAttachmentImageModel load failed attachment=\(attachment.id) errorType=\(type(of: error))")
+                lostConnection = if case GoatCoreError.environmentOffline = error { true } else { false }
                 state = .failed
                 return
             }

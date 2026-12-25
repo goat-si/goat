@@ -23,7 +23,7 @@ final class Build33DeadSocketTests: XCTestCase {
 
     func testAnAnswerOfTheHostKeepsTheSocket() async throws {
         let host = try await SlowNetHost()
-        host.client.setForegroundProbeTimeoutForTesting(0.4)
+        host.client.setForegroundProbeTimeoutForTesting(3)
         host.client.handleSceneDidEnterBackground()
         host.client.handleSceneDidBecomeActive()
         await eventually("The return to the app probes the socket") { host.client.hasActiveForegroundProbeForTesting }

@@ -78,6 +78,7 @@ struct WorkItemImageThumbnail: View {
     private func load() async {
         // What is drawn stays when only the connection changed.
         if decoded?.id == image.id { return }
+        let hasFailed = failedID == image.id
         failedID = nil
         if !isSVG, GoatImageCache.shared.cachedImage(forKey: cacheKey) != nil { return }
         let result: GoatCachedImage?
@@ -96,7 +97,7 @@ struct WorkItemImageThumbnail: View {
             result = await ThreadWorkItemImageDecoder.decode(data, key: cacheKey)
         case .workspace(let path):
             guard let workspaceLoader else { return }
-            guard reloads.admits(connection: connection, retry: retryNonce) else {
+            guard reloads.admits(connection: connection, retry: retryNonce, hasFailed: hasFailed) else {
                 failedID = image.id
                 return
             }

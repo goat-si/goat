@@ -15,6 +15,9 @@ enum LiveFastRecovery {
     /// A read without an answer for this long has its socket asked, at most once per `slowProbeSpacing` and machine.
     static let stallDelay: TimeInterval = 3.5
     static let slowProbeSpacing: TimeInterval = 5
+    /// A probe that follows closed ones waits up to this long. Closures older than the memory do not count.
+    static let longestProbe: TimeInterval = 30
+    static let probeClosureMemory: TimeInterval = 120
 }
 
 extension LiveGoatCoreClient {

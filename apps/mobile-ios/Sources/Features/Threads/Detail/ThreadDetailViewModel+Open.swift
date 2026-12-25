@@ -77,7 +77,8 @@ public final class ThreadOpenStatus {
     func noteFailure(_ failure: ThreadOpenFailure, socket: ThreadSocketStatus?) {
         self.failure = failure
         heardSinceFailure = false
-        failedSocketID = if case .up(let id) = socket { id } else { nil }
+        // The socket the page was asked for on. Another one that is up by now has not failed yet.
+        failedSocketID = if case .up = socket { askedSocketID } else { nil }
         update { $0.failure = failure.kind }
         if let socket { noteSocket(socket) }
     }
@@ -218,7 +219,8 @@ extension ThreadDetailViewModel {
         if socketID != opening.askedSocketID, wasBehind || opening.reads.isWaiting(besides: socketID) {
             readAgain(on: socketID)
         } else if wasOffline, isDetailLoaded {
-            requestLiveRefresh(debounceMs: 150)
+            // A machine behind a hub can stay away while the hub's socket is up. Then every change asks, so those wait their turn.
+            requestLiveRefresh(debounceMs: 150, urgent: opening.failure?.kind != .unreachable)
         }
     }
 

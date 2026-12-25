@@ -49,6 +49,31 @@ final class Build33FastRecoveryTests: XCTestCase {
         XCTAssertEqual(probes(host), 0)
     }
 
+    /// A large page on a slow link holds the answer back. Closing the socket again after the same time would never let it through.
+    func testAProbeWaitsLongerAfterAClosureUntilAPageArrives() async throws {
+        let host = try await SlowNetHost(), state = host.client.connectionRecovery
+        func wait() -> TimeInterval { state.probeTimeout(3, environmentID: "env-1") }
+        XCTAssertEqual(wait(), 3)
+        var waits: [TimeInterval] = []
+        for _ in 0..<5 { state.noteProbeClosure(environmentID: "env-1"); waits.append(wait()) }
+        XCTAssertEqual(waits, [6, 12, 24, 30, 30])
+        XCTAssertEqual(state.probeTimeout(3, environmentID: "env-2"), 3, "Another machine's link is its own")
+        host.bridge.setLog(SlowNetHost.messages(1...2))
+        await host.screen().load()
+        XCTAssertEqual(wait(), 3)
+    }
+
+    /// The closure itself makes the next probe wait longer.
+    func testAClosedSocketMakesTheNextProbePatient() async throws {
+        let host = try await SlowNetHost()
+        host.client.connectionRecovery.updateIntervals { $0.slowProbeTimeout = 0.1 }
+        host.client.probeIfSlow(environmentID: "env-1")
+        await eventually("The silent socket is closed") { host.bridge.inner.closedSockets.contains(host.socketID) }
+        await quiet(host)
+        XCTAssertEqual(host.client.connectionRecovery.probeTimeout(3, environmentID: "env-1"), 6)
+        host.client.handleSceneDidEnterBackground()
+    }
+
     func testNothingIsAskedInTheBackground() async throws {
         let host = try await SlowNetHost()
         host.client.handleSceneDidEnterBackground()
@@ -165,14 +190,14 @@ final class Build33FastRecoveryTests: XCTestCase {
 
     /// The same for the reads behind an open chat's live stream.
     func testTheLiveStreamReadsAgainAtOnceOnANewConnection() async {
-        let connection = Build24Box<String?>("a"), reads = Build24Box(0), works = Build24Box(false)
+        let connection = Build24Box<String?>("a"), reads = Build24Box(0)
         let reloads = GoatBotChatReloads(retryAfter: { _ in .seconds(600) }, connection: { connection.value }) {
             reads.value += 1
-            return works.value
+            // Only the first read fails, whatever the test did meanwhile.
+            return reads.value > 1
         }
         reloads.request(after: .zero)
         await eventually("The first read fails") { reads.value == 1 }
-        works.value = true
         connection.value = "b"
         NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
         await eventually("It reads again") { reads.value == 2 }
