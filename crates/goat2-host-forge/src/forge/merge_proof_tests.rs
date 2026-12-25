@@ -403,6 +403,9 @@ fn a_page_report_is_incomplete_when_the_page_is_cut_or_continues() {
         revision: None,
         withheld_files_readable: None,
         merge_proof: None,
+        patches_deferred: None,
+        files: None,
+        patches_cursor: None,
     };
     assert!(scan_page(&page(false, None)).complete);
     assert!(!scan_page(&page(true, None)).complete);

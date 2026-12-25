@@ -16,6 +16,10 @@ use super::one_password::{
 use super::requests::{ReadAdmission, shared_admission};
 use super::store::write_verified;
 
+/// The items of an account, as references.
+#[path = "one_password_items.rs"]
+pub mod items;
+
 /// 1Password may ask the person at the computer to unlock it. A linked machine that asked waits 30 seconds in all.
 const TEST_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_LABEL_CHARS: usize = 64;
@@ -56,6 +60,8 @@ pub struct ProviderAccounts {
     admission: Arc<ReadAdmission>,
     program: String,
     run: Arc<dyn Run>,
+    /// Runs op item list, whose answer is longer than any other.
+    list_run: Arc<dyn Run>,
 }
 
 impl std::fmt::Debug for ProviderAccounts {
@@ -71,7 +77,13 @@ struct File {
 
 impl ProviderAccounts {
     pub fn new(data_dir: &Path) -> Self {
-        Self::with_run(data_dir, "op", Arc::new(BoundedRun::default()))
+        Self {
+            list_run: Arc::new(BoundedRun {
+                max_output: items::LIST_MAX_BYTES,
+                ..BoundedRun::default()
+            }),
+            ..Self::with_run(data_dir, "op", Arc::new(BoundedRun::default()))
+        }
     }
 
     /// [Self::new] with another program and runner (tests).
@@ -82,6 +94,7 @@ impl ProviderAccounts {
             testing: tokio::sync::Mutex::default(),
             admission: shared_admission(),
             program: program.to_owned(),
+            list_run: run.clone(),
             run,
         }
     }
