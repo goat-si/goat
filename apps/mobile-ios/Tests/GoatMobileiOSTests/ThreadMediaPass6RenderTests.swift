@@ -5,29 +5,7 @@ import XCTest
 
 /// Headless evidence renders for parity pass 6 (P6G2-10/11/12), Light and Dark; set THREAD_FEED_EVIDENCE_DIR to write PNGs.
 @MainActor
-final class ThreadMediaPass6RenderTests: XCTestCase {
-    private func write<V: View>(_ name: String, height: CGFloat? = nil, _ content: () -> V) throws {
-        for (palette, scheme, suffix) in [(GoatColorPalette.light, ColorScheme.light, "light"), (GoatColorPalette.dark, ColorScheme.dark, "dark")] {
-            let view = content()
-                .frame(width: 393, height: height, alignment: .topLeading)
-                .fixedSize(horizontal: false, vertical: height == nil)
-                .background(ThreadRNFeedStyle.threadCanvas(for: palette).color)
-                .environment(\.goatPalette, palette)
-                .environment(\.colorScheme, scheme)
-                .environment(\.threadFeedStaticRendering, true)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 3
-            let image = try XCTUnwrap(renderer.cgImage, "\(name) \(suffix)")
-            XCTAssertGreaterThan(image.height, 150)
-            if let dir = ProcessInfo.processInfo.environment["THREAD_FEED_EVIDENCE_DIR"] {
-                let url = URL(fileURLWithPath: dir).appendingPathComponent("headless-\(name)-\(suffix).png")
-                let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-                CGImageDestinationAddImage(destination, image, nil)
-                XCTAssertTrue(CGImageDestinationFinalize(destination))
-            }
-        }
-    }
-
+final class ThreadMediaPass6RenderTests: XCTestCase, ThreadFeedEvidenceRendering {
     /// P6G2-10: a PDF and an audio link stay plain text beside a file link the file screen opens.
     func testPDFAndAudioLinksStayText() throws {
         try write("pdf-audio-links-in-prose") {

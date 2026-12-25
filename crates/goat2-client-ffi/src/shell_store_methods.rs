@@ -35,26 +35,6 @@ impl ConversationCache {
         )
     }
 
-    /// Upserts a batch of bounded KV entries in one transaction.
-    pub fn put_kv_batch(
-        &self,
-        generation: u64,
-        kind: CacheWriteClass,
-        entries: Vec<FfiCacheKvEntry>,
-    ) -> Result<CacheWriteReceipt, ConversationCacheError> {
-        let ops = entries
-            .into_iter()
-            .map(|entry| CacheWrite::PutKv {
-                key: entry.key,
-                value: entry.value,
-                version: entry.version,
-                updated_at_ms: entry.updated_at_ms,
-                expires_at_ms: entry.expires_at_ms,
-            })
-            .collect();
-        self.commit(generation, kind, CacheWrite::Batch(ops))
-    }
-
     /// Reads one live KV entry (`None` when absent or expired at `now_ms`).
     pub fn get_kv(
         &self,
@@ -292,5 +272,28 @@ impl ConversationCache {
             .into_iter()
             .map(FfiShellCardRecord::from)
             .collect())
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl ConversationCache {
+    /// Upserts a batch of bounded KV entries in one transaction.
+    pub fn put_kv_batch(
+        &self,
+        generation: u64,
+        kind: CacheWriteClass,
+        entries: Vec<FfiCacheKvEntry>,
+    ) -> Result<CacheWriteReceipt, ConversationCacheError> {
+        let ops = entries
+            .into_iter()
+            .map(|entry| CacheWrite::PutKv {
+                key: entry.key,
+                value: entry.value,
+                version: entry.version,
+                updated_at_ms: entry.updated_at_ms,
+                expires_at_ms: entry.expires_at_ms,
+            })
+            .collect();
+        self.commit(generation, kind, CacheWrite::Batch(ops))
     }
 }

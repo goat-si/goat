@@ -41,12 +41,7 @@ class NewTaskCheckoutBackRobolectricTest {
     private val ui = ComposeWindowDriver()
 
     @After
-    fun closeWindows() {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().forEach { remove.invoke(global, it, true) }
-    }
+    fun closeWindows() = removeAllWindows(ui)
 
     @Test
     fun backWaitsForABranchCheckoutThenTheDraftShowsTheBranch() {

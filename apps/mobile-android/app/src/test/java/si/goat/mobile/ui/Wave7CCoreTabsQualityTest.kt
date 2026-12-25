@@ -1,5 +1,6 @@
 package si.goat.mobile.ui
 
+import si.goat.mobile.testsupport.tabsSource as source
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -506,10 +507,4 @@ class Wave7CCoreTabsQualityTest {
         }
     }
 
-    private fun source(relativeUnderMobile: String): String {
-        val relative = "src/main/java/si/goat/mobile/$relativeUnderMobile"
-        val file = listOf(File(relative), File("app/$relative"), File("apps/mobile-android/app/$relative"))
-            .firstOrNull { it.isFile } ?: error("missing $relative")
-        return file.readText()
-    }
 }
