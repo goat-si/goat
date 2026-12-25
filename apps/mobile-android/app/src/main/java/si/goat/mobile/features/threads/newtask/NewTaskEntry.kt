@@ -20,6 +20,12 @@ private const val FOLDER_PREFIX = "goat2-folder:"
 /** RN `NO_PROJECT_START_LOCATION_ID` (lib/initialThreadProject.ts:3). */
 const val NO_PROJECT_START_LOCATION_ID = FOLDER_PREFIX + NO_PROJECT_ROOT
 
+/** An id of No project or Folder path. Only this app knows it, so it never goes to a host. */
+internal fun isStartLocationId(projectId: String): Boolean = projectId.startsWith(FOLDER_PREFIX)
+
+/** The folder a start location's id names, or null for the id of a project. */
+internal fun startLocationPath(projectId: String): String? = projectId.takeIf(::isStartLocationId)?.removePrefix(FOLDER_PREFIX)
+
 /** RN `noProjectStartLocation` (new-task-start-locations.ts:10-24). */
 fun noProjectStartLocation(environmentId: String): NewTaskProject = NewTaskProject(
     environmentId = environmentId,

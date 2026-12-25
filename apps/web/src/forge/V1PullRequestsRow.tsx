@@ -8,7 +8,7 @@ import { toastManager } from "../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { cn } from "../lib/utils";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { PullRequestActorAvatar, PullRequestLabelChip } from "./V1PullRequestDetailHeader.tsx";
 import {
@@ -175,7 +175,7 @@ export function V1PullRequestsRow({
 }) {
   const webT = useWebT();
   const { summary } = entry;
-  const updated = formatShortRelativeTime(summary.updatedAt ?? summary.syncedAt);
+  const updated = formatShortRelativeTime(summary.updatedAt ?? summary.syncedAt, useWebLocale());
   const bodyExcerpt = enrichment?.bodyExcerpt ?? entry.bodyExcerpt;
   const labels = enrichment?.labels ?? entry.labels ?? [];
   const compactLabels = density === "compact" && labels.length > 0;

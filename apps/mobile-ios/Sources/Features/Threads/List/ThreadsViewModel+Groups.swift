@@ -21,6 +21,7 @@ public final class ThreadGroupsStore {
     var groupPrompt: ThreadGroupPrompt?
     var groupTitleDraft = ""
     var parentPickerThread: ThreadSummary?
+    var projectMoveThread: ThreadSummary?
     var isArrangePresented = false
     /// The group whose board is open, the members being stopped, and what the last stop answered.
     var boardGroup: ThreadGroupRecord?

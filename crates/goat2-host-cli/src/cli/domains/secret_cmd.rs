@@ -71,7 +71,45 @@ pub async fn execute_with_reader<R: Read>(
         SecretCommand::List => execute_list(data_dir),
         SecretCommand::Set { name, source } => execute_set(data_dir, name, source, reader),
         SecretCommand::Delete { name } => execute_delete(data_dir, name),
+        SecretCommand::Discover { provider, vault } => {
+            execute_discover(data_dir, provider, vault.as_deref(), person_here()).await
+        }
     }
+}
+
+/// goat2 secret discover: the items of a 1Password account as references, for a person only.
+/// Titles are private, so nothing is listed in a GOAT thread's shell or without a terminal.
+/// --json changes the form of the output and not who may see it.
+pub(crate) async fn execute_discover(
+    data_dir: &Path,
+    provider: &str,
+    vault: Option<&str>,
+    person: bool,
+) -> CliOutcome {
+    if !person {
+        return CliOutcome::error(
+            "interactive_terminal_required",
+            "goat2 secret discover lists private item titles, so it runs only for a person in their own terminal",
+        );
+    }
+    let accounts = crate::secrets::ProviderAccounts::new(data_dir);
+    match accounts.items(provider, vault).await {
+        Ok(items) => match serde_json::to_value(items) {
+            Ok(value) => CliOutcome::Applied(value),
+            Err(_) => CliOutcome::error("one_password_failed", "the list could not be shown"),
+        },
+        Err(error) => CliOutcome::error("one_password_failed", error.to_string()),
+    }
+}
+
+fn person_here() -> bool {
+    use std::io::IsTerminal as _;
+    crate::connect::person_at_terminal(
+        false,
+        std::io::stdin().is_terminal(),
+        std::io::stderr().is_terminal(),
+        |name: &str| std::env::var_os(name),
+    )
 }
 
 fn execute_list(data_dir: &Path) -> CliOutcome {
@@ -245,5 +283,71 @@ fn execute_delete(data_dir: &Path, name: &str) -> CliOutcome {
             "secret_store_error",
             format!("failed to delete secret ({})", err.kind()),
         ),
+    }
+}
+
+#[cfg(test)]
+mod discover_tests {
+    use super::*;
+    use crate::cli::args::{self, CliCommand};
+
+    #[test]
+    fn discover_is_parsed_and_needs_a_provider() {
+        let parsed = args::parse([
+            "--json",
+            "secret",
+            "discover",
+            "--provider",
+            "work",
+            "--vault=My vault",
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed.command,
+            CliCommand::Secret(SecretCommand::Discover {
+                provider: "work".into(),
+                vault: Some("My vault".into()),
+            })
+        );
+        for bad in [
+            &["secret", "discover"][..],
+            &["secret", "discover", "--provider"],
+            &["secret", "discover", "--provider=a", "--provider=b"],
+            &["secret", "discover", "work"],
+        ] {
+            assert!(args::parse(bad.iter().copied()).is_err(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_person_gets_past_the_terminal_check() {
+        let data = tempfile::tempdir().unwrap();
+        let code = |outcome: CliOutcome| match outcome {
+            CliOutcome::Error { code, message } => (code, message),
+            other => panic!("{other:?}"),
+        };
+        let refused = code(execute_discover(data.path(), "work", None, false).await);
+        assert_eq!(refused.0, "interactive_terminal_required");
+        // A person gets on to the account, which this folder does not have.
+        let asked = code(execute_discover(data.path(), "work", None, true).await);
+        assert_eq!(
+            asked,
+            (
+                "one_password_failed".into(),
+                "No 1Password account has this name.".into()
+            )
+        );
+    }
+
+    /// --json is a form of output: it changes nothing about who may see the list.
+    #[test]
+    fn a_thread_shell_is_no_person_even_in_a_terminal() {
+        let person = |marker: Option<&str>| {
+            crate::connect::person_at_terminal(false, true, true, |name: &str| {
+                (Some(name) == marker).then(|| "1".into())
+            })
+        };
+        assert!(person(None));
+        assert!(!person(Some("GOAT_THREAD_ID")));
     }
 }

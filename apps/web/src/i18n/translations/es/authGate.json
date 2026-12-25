@@ -8,7 +8,7 @@
   "authGate.continueGithub": "Continuar con GitHub",
   "authGate.continueGoogle": "Continuar con Google",
   "authGate.continueToApp": "Continuar",
-  "authGate.continueWithoutSignIn": "Continuar sin iniciar sesion",
+  "authGate.continueWithoutSignIn": "Continuar sin iniciar sesión",
   "authGate.continueWithoutSignInCaption": "Las funciones locales funcionan de inmediato. Activa la sincronización de dispositivos cuando quieras en Configuración.",
   "authGate.deviceCodePrompt": "Introduce este código en tu navegador",
   "authGate.expiresIn": "Expira en {time}",

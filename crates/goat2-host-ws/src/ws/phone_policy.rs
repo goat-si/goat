@@ -135,7 +135,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ArtifactPreviews { .. }
         | ClientFrame::ArtifactSetArchived { .. }
         | ClientFrame::ArtifactSetPurpose { .. }
-        | ClientFrame::ArtifactMarkOpened { .. } => artifact_policy(frame),
+        | ClientFrame::ArtifactMarkOpened { .. }
+        | ClientFrame::ArtifactShare { .. } => artifact_policy(frame),
         // Hub-pivoted project feed (`subscribe_projects` with `machine: Some(_)`) requires Owner +
         // `orchestration:read`; remote MCP app execution stays desktop-only.
         ClientFrame::SubscribeProjects { machine: Some(_), .. } => {

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -39,10 +40,11 @@ internal class LiveVoiceLocalTurns(
         for (said in waiting) {
             try {
                 answer(said)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: LiveVoiceV2Error) {
-                listener.onRefused(error)
+            } catch (_: CancellationException) {
+                // Only the end of the call ends the turns. A reply that was given up is no reason to keep the microphone closed.
+                ensureActive()
+            } catch (error: Exception) {
+                listener.onRefused(error as? LiveVoiceV2Error ?: LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, recoverable = false))
                 break
             }
             if (waiting.isEmpty) listener.onTurn(null)

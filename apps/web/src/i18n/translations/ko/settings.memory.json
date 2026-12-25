@@ -36,7 +36,7 @@
   "settings.memory.config.lastBuilt": "마지막 생성: {time}",
   "settings.memory.config.retention30d": "30일",
   "settings.memory.config.retention90d": "90일",
-  "settings.memory.config.retentionNever": "보관 안 함",
+  "settings.memory.config.retentionNever": "삭제하지 않음",
   "settings.memory.config.retentionSubtitle": "GOAT의 메모리 사용 여부와 일별 메모 보관 기간을 정해요.",
   "settings.memory.config.retentionTitle": "메모리 및 보관 기간",
   "settings.memory.config.semanticChunks": "색인된 섹션 {count}개",

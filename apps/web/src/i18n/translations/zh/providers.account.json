@@ -2,7 +2,7 @@
   "providers.account.creditsAvailable": "可用",
   "providers.account.creditsUnlimited": "无限",
   "providers.account.default": "默认",
-  "providers.account.deleteNote": "删除会移除该账户以及 GOAT 在这台机器上为它创建的专用文件夹。",
+  "providers.account.deleteNote": "删除会移除该账户以及 GOAT 在这台设备上为它创建的专用文件夹。",
   "providers.account.extraCredits": "额外额度：{amount}",
   "providers.account.hereOnly": "仅此处：{account}",
   "providers.account.logoutBody": "只会退出 {account}。其他 {provider} 账户保持登录。",

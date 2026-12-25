@@ -9,7 +9,7 @@
   "settings.about.installPolicy.restartWhenIdle": "Перезапускать при простое",
   "settings.about.installPolicyDescription": "Выберите, когда устанавливать загруженные обновления.",
   "settings.about.installPolicyTitle": "Установка обновлений",
-  "settings.about.licenses.countAll": "{count} уведомлений",
+  "settings.about.licenses.countAll": "Уведомлений: {count}",
   "settings.about.licenses.countFiltered": "{filtered} из {total}",
   "settings.about.licenses.emptySearch": "Нет лицензий, соответствующих запросу.",
   "settings.about.licenses.errorFailed": "Не удалось загрузить манифест лицензий.",

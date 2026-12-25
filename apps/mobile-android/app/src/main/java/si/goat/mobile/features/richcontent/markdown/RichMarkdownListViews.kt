@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Feedback
 import androidx.compose.material.icons.outlined.Info
@@ -61,6 +62,16 @@ private const val CHECKBOX_BASELINE = 0.8f
 /** The bullet of a list [depth] levels inside other lists. */
 internal fun bulletForDepth(depth: Int): String = BULLETS[depth.coerceAtLeast(0) % BULLETS.size]
 
+/** What stands before the words of item [index] of [list] when they are copied. */
+internal fun listMarker(list: RichBlock.ListBlock, index: Int, depth: Int): String {
+    val marker = when (list.items[index].checked) {
+        true -> "\u2611"
+        false -> "\u2610"
+        null -> if (list.ordered) "${list.start + index}." else bulletForDepth(depth)
+    }
+    return "  ".repeat(depth) + marker + " "
+}
+
 /** Texts whose widest one is at least as wide as every number of the list: the longest number, once in each digit. */
 internal fun orderedMarkerProbes(start: Int, count: Int): List<String> {
     val digits = (start.toLong() + (count - 1).coerceAtLeast(0)).toString().length
@@ -71,7 +82,7 @@ internal fun orderedMarkerProbes(start: Int, count: Int): List<String> {
 @Composable
 internal fun RichListView(list: RichBlock.ListBlock, env: RichBlockEnv) {
     val inner = env.copy(listDepth = env.listDepth + 1)
-    RichListLayout(list, env.body, env.listDepth) { _, item -> RichBlockChildren(item.blocks, inner) }
+    RichListLayout(list, env.body, env.listDepth) { index, item -> RichBlockChildren(item.blocks, inner.copy(marker = listMarker(list, index, env.listDepth))) }
 }
 
 /**
@@ -100,13 +111,16 @@ internal fun RichListLayout(
                         TaskCheckbox(item.checked, checkboxSize)
                     }
                 } else {
-                    Text(
-                        text = if (list.ordered) "${list.start + index}." else bulletForDepth(depth),
-                        style = markerStyle.copy(textAlign = if (list.ordered) TextAlign.End else TextAlign.Start),
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.width(markerWidth).alignByBaseline(),
-                    )
+                    // The first text of the item brings its marker along when it is copied, see [listMarker].
+                    DisableSelection {
+                        Text(
+                            text = if (list.ordered) "${list.start + index}." else bulletForDepth(depth),
+                            style = markerStyle.copy(textAlign = if (list.ordered) TextAlign.End else TextAlign.Start),
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.width(markerWidth).alignByBaseline(),
+                        )
+                    }
                 }
                 Column(
                     modifier = Modifier.weight(1f).padding(start = MarkerGap).alignByBaseline(),
@@ -217,7 +231,7 @@ private fun alertColor(kind: MarkdownAlertKind, colors: GoatColorTokens): Color 
 /** The blocks inside a list item, quote or fold, in order. */
 @Composable
 internal fun RichBlockChildren(blocks: List<RichBlock>, env: RichBlockEnv) {
-    blocks.forEach { block ->
-        key(block.sourceOffset, block::class) { RichBlockView(block, env) }
+    blocks.forEachIndexed { index, block ->
+        key(block.sourceOffset, block::class) { RichBlockView(block, if (index == 0 || env.marker == null) env else env.copy(marker = null)) }
     }
 }

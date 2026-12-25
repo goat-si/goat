@@ -1,6 +1,6 @@
 {
   "settings.notifications.agentsAll": "Todos os agentes",
-  "settings.notifications.agentsDescription": "Apenas meus agentes: alertas apenas dos seus próprios tópicos e bots.",
+  "settings.notifications.agentsDescription": "Apenas meus agentes: alertas apenas das suas próprias conversas e bots.",
   "settings.notifications.agentsOwned": "Apenas meus agentes",
   "settings.notifications.agentsTitle": "Agentes",
   "settings.notifications.allowAction": "Permitir notificações",

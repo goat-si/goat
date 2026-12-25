@@ -37,5 +37,5 @@
   "threadCleanup.unreadable": "Der Ordner konnte nicht gelesen werden.",
   "threadCleanup.unsaved": "Nicht gesicherte Arbeit",
   "threadCleanup.unsavedHint": "Diese Arbeit gibt es nur im angezeigten Ordner. Wähle einen Thread nur aus, wenn du sie nicht mehr brauchst. Der Ordner bleibt, solange sich der Thread wiederherstellen lässt.",
-  "threadCleanup.unsavedPermanentHint": "Diese Arbeit gibt es nur im angezeigten Ordner, und dieser Rechner kann gelöschte Threads nicht wiederherstellen. Sichere die Arbeit zuerst."
+  "threadCleanup.unsavedPermanentHint": "Diese Arbeit gibt es nur im angezeigten Ordner, und diese Maschine kann gelöschte Threads nicht wiederherstellen. Sichere die Arbeit zuerst."
 }

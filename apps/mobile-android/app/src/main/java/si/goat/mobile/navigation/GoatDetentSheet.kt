@@ -31,6 +31,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Surface
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatSheetGrabber
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.sheet
@@ -234,13 +236,15 @@ internal fun GoatDetentSheet(
             navBottomPx = navBottomPx,
         )
         val effectiveTallest = geometry.effectiveTallestFraction
+        val closeSheet = stringResource(R.string.a8_media_close_sheet)
+        val sheetTitle = title ?: stringResource(R.string.b33_bottom_sheet)
         // Scrim: Material's scrim, announced and clickable like M3's "Close sheet".
         Box(
             Modifier
                 .fillMaxSize()
                 .background(BottomSheetDefaults.ScrimColor.copy(alpha = BottomSheetDefaults.ScrimColor.alpha * visibleShare(state)))
                 .semantics {
-                    contentDescription = "Close sheet"
+                    contentDescription = closeSheet
                     onClick { hide(); true }
                 }
                 .pointerInput(Unit) { detectTapGestures(onTap = { hide() }) },
@@ -295,7 +299,7 @@ internal fun GoatDetentSheet(
                     }
                 }
                 .anchoredDraggable(state, Orientation.Vertical)
-                .semantics { paneTitle = title ?: "Bottom sheet" },
+                .semantics { paneTitle = sheetTitle },
             // Lane A4's sheet look (iOS ComposerPickerState.swift:418): GoatRadius.Sheet corners, the sheet fill.
             shape = RoundedCornerShape(topStart = GoatRadius.Sheet, topEnd = GoatRadius.Sheet),
             color = colors.sheet,

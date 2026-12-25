@@ -19,11 +19,11 @@
   "settings.devices.inviteExpired": "このペアリングコードは有効期限が切れました。",
   "settings.devices.inviteGenerateNew": "新しいコードを作成",
   "settings.devices.inviteReplaced": "新しいペアリングコードがこのコードを置き換えました。「{action}」を選ぶと新しいコードを表示できます。",
-  "settings.devices.lanFailed": "このコンピュータはこのネットワークでの接続を受け付けられませんでした: {message}",
+  "settings.devices.lanFailed": "このコンピューターはこのネットワークでの接続を受け付けられませんでした: {message}",
   "settings.devices.lanOfferAction": "オンにしてペアリング",
-  "settings.devices.lanOfferLine": "GOAT アカウントがない場合、スマートフォンは Tailscale またはこの Wi-Fi 経由でこのコンピュータに直接接続します。そのためには「このネットワークでの接続」をオンにする必要があります。ペアリング後もスマートフォンが使えるようオンのままになり、設定 › マシンでオフにできます。",
-  "settings.devices.lanOfferTitle": "スマートフォンからこのコンピュータに接続できるようにする",
-  "settings.devices.lanTimeout": "このコンピュータが時間内にこのネットワークでの接続の受け付けを開始しませんでした。もう一度「デバイスをペアリング」をお試しください。",
+  "settings.devices.lanOfferLine": "GOAT アカウントがない場合、スマートフォンは Tailscale またはこの Wi-Fi 経由でこのコンピューターに直接接続します。そのためには「このネットワークでの接続」をオンにする必要があります。ペアリング後もスマートフォンが使えるようオンのままになり、設定 › マシンでオフにできます。",
+  "settings.devices.lanOfferTitle": "スマートフォンからこのコンピューターに接続できるようにする",
+  "settings.devices.lanTimeout": "このコンピューターが時間内にこのネットワークでの接続の受け付けを開始しませんでした。もう一度「デバイスをペアリング」をお試しください。",
   "settings.devices.lastSeenAgo": "最終確認 {time}",
   "settings.devices.linkCopied": "リンクをコピーしました。コードの有効期限が切れる前にスマートフォンで開いてください。",
   "settings.devices.loading": "デバイス設定を読み込んでいます…",
@@ -63,8 +63,8 @@
   "settings.devices.revokeAllOthers": "ほかをすべて取り消す",
   "settings.devices.scanDetail": "スマートフォンに 6 桁のコードが表示されます。一致する場合は、ここで承認してください。",
   "settings.devices.scanTitle": "スマートフォンの GOAT でスキャンしてください",
-  "settings.devices.statusWait": "このコンピュータはまだ接続設定を報告していません。しばらくしてからもう一度お試しください。",
+  "settings.devices.statusWait": "このコンピューターはまだ接続設定を報告していません。しばらくしてからもう一度お試しください。",
   "settings.devices.title": "接続できるデバイス",
   "settings.devices.wantsToConnect": "{name} が接続を求めています",
-  "settings.devices.windowsSignIn": "Windows コンピュータは GOAT アカウントを通じてスマートフォンと接続します。スマートフォンをペアリングするには、このコンピュータでサインインしてください。"
+  "settings.devices.windowsSignIn": "Windows コンピューターは GOAT アカウントを通じてスマートフォンと接続します。スマートフォンをペアリングするには、このコンピューターでサインインしてください。"
 }

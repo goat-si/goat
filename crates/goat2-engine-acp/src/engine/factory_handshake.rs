@@ -650,7 +650,7 @@ impl AcpEngineFactory {
                     .take(&shared.provider_instance_key, rid)
             });
         let opened = {
-            let mut state = shared.state.lock().expect("state");
+            let mut state = shared.state();
             state.subagents.set_session(&session_id);
             state.modes = setup.modes.clone().or_else(|| parse_modes(&setup.raw));
             if !state.config_options_from_update {
@@ -684,12 +684,7 @@ impl AcpEngineFactory {
         }
         // Commands can arrive before session/new completes. Publish again after the account
         // becomes visible to probes so an early refresh cannot lose the advertisement.
-        let commands = shared
-            .state
-            .lock()
-            .expect("state")
-            .available_commands
-            .clone();
+        let commands = shared.state().available_commands.clone();
         if let Some(commands) = commands {
             flavor.available_commands_updated(&shared.provider_instance_key, &commands);
         }

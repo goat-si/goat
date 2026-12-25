@@ -15,6 +15,7 @@
 
 #![cfg(unix)]
 
+use crate::tool_catalog::{self, DescribeCall, Shortened};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
@@ -99,6 +100,8 @@ pub struct LazyStdioConfig {
     pub server_name: Option<String>,
     /// Optional bounded NDJSON event spool file (`<dataDir>/cache/mcp-lazy/mcp-events.jsonl`).
     pub events_spool: Option<PathBuf>,
+    /// Lists of many tools go to the client in the short form of [crate::tool_catalog].
+    pub short_lists: bool,
     /// The reaper command (this binary with `lazy-reaper`); it leads the server's process group.
     pub reaper_program: PathBuf,
     pub reaper_args: Vec<OsString>,
@@ -121,6 +124,7 @@ impl LazyStdioConfig {
             reset_quarantine: false,
             server_name: None,
             events_spool: None,
+            short_lists: false,
             reaper_program,
             reaper_args: Vec::new(),
         }
@@ -345,6 +349,8 @@ impl Cache {
 
 struct Inflight {
     tools_first_page: bool,
+    /// A tools/list request of the client: its answer may be shortened.
+    lists_tools: bool,
     cancelled_at: Option<Instant>,
 }
 
@@ -395,6 +401,10 @@ struct Proxy {
     cache: Cache,
     served_tools: Option<Value>,
     inflight: HashMap<String, Inflight>,
+    /// Open goat_describe_tools calls by the client's request id: the server is asked for its tool list instead.
+    describes: HashMap<String, DescribeCall>,
+    /// The server has a tool of that name itself, so calls of it are the server's.
+    describe_name_taken: bool,
     /// Server-to-client requests waiting for the client: rewritten id -> original id.
     server_pending: HashMap<String, Value>,
     last_activity: Instant,
@@ -593,6 +603,8 @@ where
         cache,
         served_tools: None,
         inflight: HashMap::new(),
+        describes: HashMap::new(),
+        describe_name_taken: false,
         server_pending: HashMap::new(),
         last_activity: Instant::now(),
         failures: 0,
@@ -666,7 +678,8 @@ impl Proxy {
         self.send_client(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
     }
 
-    fn reply_error(&self, id: Value, code: i64, message: &str) {
+    fn reply_error(&mut self, id: Value, code: i64, message: &str) {
+        self.describes.remove(&id_key(&id));
         self.send_client(&error_reply(id, code, message));
     }
 
@@ -842,9 +855,17 @@ impl Proxy {
                     && self.negotiated.is_some()
                     && self.cache.tools.is_some() =>
             {
-                let tools = self.cache.tools.clone().unwrap_or_default();
+                let mut tools = self.cache.tools.clone().unwrap_or_default();
                 self.served_tools = Some(tools.clone());
+                self.shorten(&mut tools, true);
                 self.reply_result(id, tools);
+            }
+            "tools/call"
+                if self.cfg.short_lists
+                    && !self.describe_name_taken
+                    && let Some(call) = tool_catalog::describe_call(&msg) =>
+            {
+                self.describe(id, call).await;
             }
             _ => self.dispatch_request(id, method, msg).await,
         }
@@ -913,6 +934,7 @@ impl Proxy {
             id_key(id),
             Inflight {
                 tools_first_page,
+                lists_tools: method == "tools/list",
                 cancelled_at: None,
             },
         );
@@ -948,6 +970,7 @@ impl Proxy {
                 else {
                     return;
                 };
+                self.describes.remove(&key);
                 if let Some(Running {
                     phase:
                         Phase::Starting {
@@ -1070,10 +1093,19 @@ impl Proxy {
                         }
                     }
                 }
-                if req.is_some_and(|r| r.tools_first_page)
+                let first_page = req.as_ref().is_some_and(|r| r.tools_first_page);
+                if first_page
                     && let Some(result) = msg.get("result").filter(|r| r.is_object()).cloned()
                 {
                     self.store_tools(&result);
+                }
+                if let Some(call) = self.describes.remove(&key) {
+                    return self.on_describe_page(id, call, msg).await;
+                }
+                if req.is_some_and(|r| r.lists_tools)
+                    && let Some(result) = msg.get_mut("result")
+                {
+                    self.shorten(result, first_page);
                 }
                 self.send_client(&msg);
             }
@@ -1130,6 +1162,41 @@ impl Proxy {
             }
             (None, None) => {}
         }
+    }
+
+    /// The form of a tool list the client gets. The cache keeps the full one.
+    fn shorten(&mut self, result: &mut Value, first_page: bool) {
+        if self.cfg.short_lists
+            && tool_catalog::shorten_page(result, first_page) == Shortened::NameTaken
+        {
+            self.describe_name_taken = true;
+        }
+    }
+
+    /// Answers a goat_describe_tools call from the cached list, else asks the server for its list under the client's
+    /// request id, so a cancel or a stopped server ends the call like any other.
+    async fn describe(&mut self, id: Value, mut call: DescribeCall) {
+        if let Some(tools) = &self.cache.tools {
+            call.add_page(tools);
+            return self.reply_result(id, call.finish());
+        }
+        self.describes.insert(id_key(&id), call);
+        let list = json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"});
+        self.dispatch_request(id, "tools/list".to_owned(), list)
+            .await;
+    }
+
+    async fn on_describe_page(&mut self, id: Value, mut call: DescribeCall, msg: Value) {
+        let Some(result) = msg.get("result") else {
+            return self.send_client(&msg);
+        };
+        let Some(cursor) = call.add_page(result) else {
+            return self.reply_result(id, call.finish());
+        };
+        self.describes.insert(id_key(&id), call);
+        let list = json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {"cursor": cursor}});
+        self.dispatch_request(id, "tools/list".to_owned(), list)
+            .await;
     }
 
     fn store_tools(&mut self, result: &Value) {
@@ -1438,6 +1505,7 @@ impl Proxy {
             self.record_failure(ran_for);
         }
         self.server_pending.clear();
+        self.describes.clear();
         let mut open: Vec<Value> = Vec::new();
         for (key, req) in self.inflight.drain() {
             if req.cancelled_at.is_none()

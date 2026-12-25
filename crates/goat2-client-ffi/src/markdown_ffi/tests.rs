@@ -271,6 +271,17 @@ fn security_gate_validates_web_urls_and_restricts_images_to_web() {
             thread_id: "thr_123".to_owned(),
         }
     );
+    let session = "019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b";
+    assert_eq!(
+        ffi_classify_markdown_link(format!("codex://threads/{session}")),
+        FfiMarkdownLinkTarget::Thread {
+            thread_id: format!("codex-{session}"),
+        }
+    );
+    assert!(matches!(
+        ffi_classify_markdown_link("codex://threads/new".to_owned()),
+        FfiMarkdownLinkTarget::Blocked { .. }
+    ));
     let artifact = "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?version=2&host=peer-b";
     assert_eq!(
         ffi_classify_markdown_link(artifact.to_owned()),

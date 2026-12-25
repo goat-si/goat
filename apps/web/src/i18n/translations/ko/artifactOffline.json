@@ -1,0 +1,9 @@
+{
+  "artifactOffline.back": "닫기",
+  "artifactOffline.copy": "{machine}의 버전 {version} 저장본, {date}",
+  "artifactOffline.more": "{count}개 더 보기",
+  "artifactOffline.row": "{machine}, {date}",
+  "artifactOffline.section": "오프라인용으로 저장됨",
+  "artifactOffline.sectionNote": "이 브라우저에서 열어 본 아티팩트예요.",
+  "artifactOffline.unreadable": "이 저장본을 읽을 수 없어요."
+}

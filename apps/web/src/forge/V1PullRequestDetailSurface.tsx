@@ -30,7 +30,7 @@ import { findThreadCard, machineForNode, threadKeyParts } from "../host/threadId
 import { useMainComposer } from "../threads/mainComposer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
-import { getWebLocale, useWebT, webT as translate, type WebTranslationKey } from "../i18n/index.ts";
+import { getWebLocale, useWebLocale, useWebT, webT as translate, type WebTranslationKey } from "../i18n/index.ts";
 import { PullRequestTitleEditor } from "../components/pullRequest/PullRequestTitleEditor";
 import { PullRequestComposer } from "../components/pullRequest/PullRequestComposer";
 import { PullRequestDiscussionContext, type PullRequestDiscussionControls } from "../components/pullRequest/PullRequestDiscussionContext";
@@ -166,6 +166,7 @@ export function V1PullRequestDetailSurface({
   headerInset = "panel",
 }: V1PullRequestDetailSurfaceProps) {
   const webT = useWebT();
+  const locale = useWebLocale();
   const client = useOptionalHostClient();
   const mainComposer = useMainComposer(threadId);
   const { port, enabled, reconnecting, version } = useForgePort(client);
@@ -677,7 +678,7 @@ export function V1PullRequestDetailSurface({
               </div>
               {activeDetail.summary.updatedAt ? (
                 <div className="rounded-xl border border-border bg-card p-2.5 text-muted-foreground">
-                  {webT("pullRequest.lastUpdated", { time: formatShortRelativeTime(activeDetail.summary.updatedAt) })}
+                  {webT("pullRequest.lastUpdated", { time: formatShortRelativeTime(activeDetail.summary.updatedAt, locale) })}
                 </div>
               ) : null}
             </div>

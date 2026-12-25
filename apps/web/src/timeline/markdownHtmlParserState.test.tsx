@@ -70,7 +70,7 @@ describe("markdown that needs the HTML parser", () => {
     expectSafe();
     const early = render(HTML);
     expect(isProvisionalMarkdown(early)).toBe(true);
-    render.remember(HTML, early);
+    render.retain(HTML, early);
 
     await act(async () => { chunk.arrive(); });
     expect(markdownHtmlParserState()).toBe("ready");
@@ -79,7 +79,7 @@ describe("markdown that needs the HTML parser", () => {
     expectSafe();
     const final = render(HTML);
     expect(isProvisionalMarkdown(final)).toBe(false);
-    render.remember(HTML, final);
+    render.retain(HTML, final)();
     expect(render(HTML)).toBe(final);
   });
 

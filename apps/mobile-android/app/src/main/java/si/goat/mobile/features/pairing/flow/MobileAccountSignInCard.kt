@@ -20,7 +20,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -380,6 +384,8 @@ private fun SignedInMachinesSection(
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val browser = LocalUriHandler.current
+    var asksToSignOut by rememberSaveable { mutableStateOf(false) }
+    if (asksToSignOut) AccountSignOutDialog(onDismiss = { asksToSignOut = false }, onSignOut = onSignOut)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -408,7 +414,7 @@ private fun SignedInMachinesSection(
                 .testTag("mobile-account-signout")
                 .clip(ActionButtonShape)
                 .border(GoatTokens.BorderWidth, colors.border, ActionButtonShape)
-                .clickable(role = Role.Button, onClick = onSignOut)
+                .clickable(role = Role.Button) { asksToSignOut = true }
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {

@@ -50,10 +50,10 @@
     <string name="library_rn_732335dfdf7e7ef7" formatted="false">Машина не подключена.</string>
     <string name="library_rn_7f99aaba0befc867" formatted="false">Компьютеры</string>
     <string name="library_rn_daf2d32015369cd8" formatted="false">Я</string>
-    <string name="library_rn_32f5b805bc37a878" formatted="false">Память, сохранённая на {machine} в ~/.goat2/memory, появится здесь.</string>
+    <string name="library_rn_32f5b805bc37a878" formatted="false">Память, сохранённая на {machine} в {path}, появится здесь.</string>
     <string name="library_rn_2f890e1e55af5ae5" formatted="false">Память</string>
     <string name="library_rn_830837a9da9b58cb" formatted="false">Файл памяти не найден.</string>
-    <string name="library_rn_f938f53ce737dbd1" formatted="false">Файлы памяти в ~/.goat2/memory станут доступны после повторного подключения машины.</string>
+    <string name="library_rn_f938f53ce737dbd1" formatted="false">Файлы памяти в {path} станут доступны после повторного подключения машины.</string>
     <string name="library_rn_d1c7b6e7d2c93bbb" formatted="false">Память управляется на {machine}</string>
     <string name="library_rn_a5d6d6aff21f8d40" formatted="false">Память недоступна для этого устройства.</string>
     <string name="library_rn_b5efd270578af6bd" formatted="false">Память хранится на вашем компьютере</string>

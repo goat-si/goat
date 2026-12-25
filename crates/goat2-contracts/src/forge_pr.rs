@@ -12,6 +12,12 @@ fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
     }
     Ok(s)
 }
+fn nonempty_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d).and_then(|s| match s.is_empty() {
+        true => Err(serde::de::Error::custom("expected nonempty string")),
+        false => Ok(s),
+    })
+}
 fn thread_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThreadId, D::Error> {
     nonempty(d).map(ThreadId)
 }
@@ -506,6 +512,57 @@ pub struct PullRequestDiffArgs {
     #[schemars(with = "bool")]
     #[ts(optional)]
     pub merge_proof: Option<bool>,
+    /// List this page's files with their sizes, and leave large patches out
+    /// (`PullRequestDiffResult.files`). Cannot be combined with a commit, a path or `mergeProof`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub patches_deferred: Option<bool>,
+    /// Read the patches of these listed files. `cursor` is the `patchesCursor` of their page.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<String>", length(min = 1, max = 20))]
+    #[ts(optional)]
+    pub paths: Option<Vec<String>>,
+}
+
+/// Most files one `paths` read may name.
+pub const PULL_REQUEST_DIFF_PATHS_MAX: usize = 20;
+
+impl PullRequestDiffArgs {
+    /// Whether the read is for a file list or a batch of its patches.
+    pub fn is_batch(&self) -> bool {
+        self.patches_deferred == Some(true) || self.paths.is_some()
+    }
+
+    /// Whether the options that belong together, and only those, are given.
+    pub fn options_agree(&self) -> bool {
+        if !self.is_batch() {
+            return true;
+        }
+        let alone = self.commit.is_none()
+            && self.path.is_none()
+            && self.revision.is_none()
+            && self.merge_proof != Some(true);
+        let paths = self.paths.as_ref().is_none_or(|paths| {
+            self.patches_deferred != Some(true)
+                && self.cursor.is_some()
+                && (1..=PULL_REQUEST_DIFF_PATHS_MAX).contains(&paths.len())
+                && paths.iter().enumerate().all(|(at, path)| {
+                    !path.is_empty()
+                        && path.encode_utf16().count() <= 4096
+                        && !paths[..at].contains(path)
+                })
+        });
+        alone && paths
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -559,6 +616,56 @@ pub struct PullRequestDiffResult {
     #[schemars(with = "PullRequestMergeProof")]
     #[ts(optional)]
     pub merge_proof: Option<PullRequestMergeProof>,
+    /// For a `patchesDeferred` read: whether `patch` leaves out any of `files`. Absent when the
+    /// forge has no file list, and `patch` is then an ordinary page.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub patches_deferred: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<PullRequestDiffFile>")]
+    #[ts(optional)]
+    pub files: Option<Vec<PullRequestDiffFile>>,
+    /// Send it as `cursor` with `paths` to read the patches this page left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub patches_cursor: Option<String>,
+}
+
+/// One changed file of a `patchesDeferred` read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestDiffFile {
+    #[serde(deserialize_with = "nonempty_text")]
+    #[schemars(length(min = 1))]
+    pub path: String,
+    /// The old path of a renamed file.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub previous_path: Option<String>,
+    pub change_type: PullRequestChangeType,
+    pub additions: u32,
+    pub deletions: u32,
+    /// `patch` does not hold this file.
+    pub patch_deferred: bool,
 }
 
 /// The worst merge-proof finding: `block` (conflict markers, credentials), `warn` (debug

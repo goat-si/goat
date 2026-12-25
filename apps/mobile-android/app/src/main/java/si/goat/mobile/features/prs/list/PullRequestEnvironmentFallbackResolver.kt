@@ -11,12 +11,16 @@ import si.goat.mobile.features.prs.data.PullRequestTarget
  * into [pullRequestFallbackEnvironment] so PR screens and live RPCs transparently fall back to
  * another connected environment hosting the same canonical repository when the requested host is
  * disabled, offline, or fails (1:1 with RN `usePullRequestEnvironmentFallback.ts`).
+ *
+ * `mayAnswer` says which other computers the person lets step in. A page that moves asks with the right to write, because
+ * from then on the other computer counts as the pull request's own and no later call is checked again.
  */
 internal object PullRequestEnvironmentFallbackResolver {
 
     fun resolveFallbackTarget(
         target: PullRequestTarget,
         catalog: NewTaskCatalog,
+        mayAnswer: (environmentId: String) -> Boolean,
         prEnvironments: List<PullRequestEnvironment> = emptyList(),
         extraProjects: List<PullRequestProjectOption> = emptyList(),
         treatRequestedAsFailed: Boolean = false,
@@ -29,6 +33,7 @@ internal object PullRequestEnvironmentFallbackResolver {
                 host = target.host,
             ),
             catalog = catalog,
+            mayAnswer = mayAnswer,
             prEnvironments = prEnvironments,
             extraProjects = extraProjects,
             treatRequestedAsFailed = treatRequestedAsFailed,
@@ -39,6 +44,7 @@ internal object PullRequestEnvironmentFallbackResolver {
     fun resolveFallbackRef(
         ref: PullRequestRef,
         catalog: NewTaskCatalog,
+        mayAnswer: (environmentId: String) -> Boolean,
         prEnvironments: List<PullRequestEnvironment> = emptyList(),
         extraProjects: List<PullRequestProjectOption> = emptyList(),
         treatRequestedAsFailed: Boolean = false,
@@ -51,6 +57,7 @@ internal object PullRequestEnvironmentFallbackResolver {
                 host = ref.host,
             ),
             catalog = catalog,
+            mayAnswer = mayAnswer,
             prEnvironments = prEnvironments,
             extraProjects = extraProjects,
             treatRequestedAsFailed = treatRequestedAsFailed,
@@ -61,6 +68,7 @@ internal object PullRequestEnvironmentFallbackResolver {
     private fun resolveFallbackMatch(
         target: PullRequestEnvironmentTarget,
         catalog: NewTaskCatalog,
+        mayAnswer: (environmentId: String) -> Boolean,
         prEnvironments: List<PullRequestEnvironment>,
         extraProjects: List<PullRequestProjectOption>,
         treatRequestedAsFailed: Boolean,
@@ -87,6 +95,7 @@ internal object PullRequestEnvironmentFallbackResolver {
             }
         }
         if (projectMap.isEmpty()) return null
+        val projects = projectMap.values.filter { it.environmentId == target.environmentId || mayAnswer(it.environmentId) }
 
         val envMap = LinkedHashMap<String, PullRequestFallbackEnvironmentInfo>()
         for (env in catalog.environments) {
@@ -126,7 +135,7 @@ internal object PullRequestEnvironmentFallbackResolver {
 
         return pullRequestFallbackEnvironment(
             target = target,
-            projects = projectMap.values.toList(),
+            projects = projects,
             environments = envMap.values.toList(),
         )
     }

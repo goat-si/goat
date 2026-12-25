@@ -375,6 +375,8 @@ data class ThreadDetailSnapshot(
     val loadError: String? = null,
     /** What the thread showed when its computer began the log anew. It stays until the new log says something. */
     val outdated: ThreadOutdatedRows? = null,
+    /** Where lines between two rows are still on their way. */
+    val gaps: List<si.goat.mobile.core.rpc.ThreadHistoryGap> = emptyList(),
 )
 
 /** The rows and turns of a log that is gone. */

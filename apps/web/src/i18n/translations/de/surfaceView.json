@@ -38,7 +38,7 @@
   "surfaceView.dismissError": "Gerätefehler schließen",
   "surfaceView.dismissWarning": "Gerätewarnung schließen",
   "surfaceView.displayFailed": "Der Gerätestream konnte nicht angezeigt werden. Verbinde dich neu, um es erneut zu versuchen.",
-  "surfaceView.duo3dUpdate": "iPhone Duo in 3D braucht eine neuere Geräteunterstützung. Aktualisiere GOAT auf diesem Rechner.",
+  "surfaceView.duo3dUpdate": "iPhone Duo in 3D braucht eine neuere Geräteunterstützung. Aktualisiere GOAT auf dieser Maschine.",
   "surfaceView.duoCodec": "Dieser Browser kann den {codec}-Stream des Duo-Displays nicht dekodieren.",
   "surfaceView.duoDisconnected": "Das Gerät ist getrennt.",
   "surfaceView.duoFailed": "Gerätesteuerung fehlgeschlagen. Die Stellung ist unbekannt.",

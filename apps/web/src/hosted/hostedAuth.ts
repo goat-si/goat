@@ -599,12 +599,20 @@ export function enterHostedTemporaryWebSession(opts: {
 }
 
 export function signOutHostedAuth(): void {
+  const temporary = authState.session?.mode === "temporary_web_session";
   clearTempSessionTimersAndLifecycle();
   wipeHostedSessionKeys();
   authGeneration += 1;
   clearHostedAssetBlobs();
   resetHostedLiveWorkspace();
   emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: null });
+  // The artifacts saved for offline reading go with the session, in every window (artifacts/offline/offlineCopies.ts
+  // reads the mark). A temporary session saved none, and the account's are not its to drop.
+  if (temporary) return;
+  try {
+    localStorage.setItem("goat2-artifact-offline", String(Date.now()));
+    indexedDB.deleteDatabase("goat2-artifact-offline");
+  } catch { /* a browser without storage kept none */ }
 }
 
 export function getHostedAuthSnapshot(): HostedAuthSnapshot {

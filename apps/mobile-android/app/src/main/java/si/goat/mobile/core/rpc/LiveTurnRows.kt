@@ -49,7 +49,7 @@ internal fun ThreadDetailSnapshot.awaitingNewLog(writtenByRow: Map<String, Strin
     return copy(
         items = rows,
         runBoundaries = runBoundaries.map { if (it.finishedAtEpochMs == null) it.copy(finishedAtEpochMs = nowMs, isEndGuessed = true) else it },
-        hasLoadedHistory = false, hasMoreHistory = false, oldestSeq = null, loadError = null, isStreaming = false,
+        hasLoadedHistory = false, hasMoreHistory = false, oldestSeq = null, loadError = null, isStreaming = false, gaps = emptyList(),
         outdated = ThreadOutdatedRows(rows.mapTo(HashSet()) { it.id }, runBoundaries.mapTo(HashSet()) { it.runId }).takeIf { rows.isNotEmpty() },
     )
 }

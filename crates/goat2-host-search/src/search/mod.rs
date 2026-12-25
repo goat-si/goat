@@ -37,6 +37,9 @@ pub mod rules;
 pub mod scope;
 mod wrapper;
 
+mod heal;
+#[cfg(test)]
+mod heal_tests;
 #[cfg(test)]
 mod peer_scope_tests;
 #[cfg(test)]
@@ -64,6 +67,7 @@ use crate::store::{Appended, ThreadStore};
 pub use backfill::{LoadPressure, Pressure, Step};
 use documents::queue::enqueue;
 use documents::source::{DocumentRef, attached, named};
+use heal::META_DAMAGED;
 pub use sqlite::SearchStorageCompaction;
 #[cfg(test)]
 use sqlite::is_trigram_table;
@@ -423,7 +427,9 @@ pub struct SearchIndex {
     pair_text_pending: AtomicBool,
     backfill: Mutex<backfill::State>,
     /// The background backfill: stop flag, its wake-up and its thread, joined at host shutdown.
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
+    /// A write already reported damage since this file was opened ([SearchIndex::heal_after]).
+    damage_met: AtomicBool,
     wake: (Mutex<()>, std::sync::Condvar),
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Bumped (under the write lock) when a rebuild empties the index, so a backfill pass that
@@ -693,6 +699,14 @@ impl SearchIndex {
         {
             return Err(SearchError::Schema("a table is missing".into()));
         }
+        // An earlier run found damage it could not repair in place ([SearchIndex::heal]).
+        if tables.contains("meta")
+            && write
+                .prepare("SELECT 1 FROM meta WHERE key = ?1")?
+                .exists([META_DAMAGED])?
+        {
+            return Err(SearchError::Schema("the text index is damaged".into()));
+        }
         // Substring and Korean / Chinese / Japanese search rely on the trigram tokenizer; a
         // message table written with another one (an older index, a hand-made file) answers
         // whole words only, so it is recreated whatever its schema label says.
@@ -807,7 +821,8 @@ impl SearchIndex {
             pairs_complete: AtomicBool::new(pairs_complete),
             pair_text_pending: AtomicBool::new(existing),
             backfill: Mutex::new(backfill::State::default()),
-            stop: AtomicBool::new(false),
+            stop: Arc::default(),
+            damage_met: AtomicBool::new(false),
             wake: (Mutex::new(()), std::sync::Condvar::new()),
             worker: Mutex::new(None),
             generation: AtomicU64::new(0),

@@ -4,6 +4,9 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use super::read_after::AFTER_SNAPSHOT;
 use super::*;
@@ -352,6 +355,33 @@ fn a_log_cut_outside_the_store_is_refused_and_quarantined() {
     assert!(store.append(&tid("t"), vec![notified("lost")]).is_err());
 }
 
+/// Runs `write` on its own thread once the next read on this one took its snapshot. The read goes on
+/// when `write` is done. On Windows a file that is open cannot be replaced, so the swap or the delete
+/// in `write` waits for the read: there the read goes on while `write` still runs. Join after the read.
+fn write_after_snapshot(write: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+    let (go, start) = channel();
+    let (began, running) = channel();
+    let (finished, done) = channel();
+    let writer = std::thread::spawn(move || {
+        start.recv().unwrap();
+        began.send(()).unwrap();
+        write();
+        // On Windows nobody listens any more.
+        let _ = finished.send(());
+    });
+    AFTER_SNAPSHOT.set(Some(Box::new(move || {
+        go.send(()).unwrap();
+        running.recv().unwrap();
+        if cfg!(windows) {
+            let waiting = done.recv_timeout(Duration::from_millis(200));
+            assert_eq!(waiting, Err(RecvTimeoutError::Timeout));
+        } else {
+            done.recv().unwrap();
+        }
+    })));
+    writer
+}
+
 /// Lines appended and sealed after the read took its snapshot change nothing in it.
 #[test]
 fn a_read_keeps_its_snapshot_across_appends_and_a_compaction() {
@@ -360,34 +390,42 @@ fn a_read_keeps_its_snapshot_across_appends_and_a_compaction() {
     let expected = only_lines(paged(&store, 0).unwrap());
     let segments = sealed(&store).len();
     let writer = store.clone();
-    AFTER_SNAPSHOT.set(Some(Box::new(move || {
+    let writer = write_after_snapshot(move || {
         add_runs(&writer, 1000, 1400);
         assert!(sealed(&writer).len() > segments, "a compaction ran");
-    })));
+    });
     let (opened, lines) = opens(|| store.read_after(&tid("t"), 0).unwrap());
     assert!(AFTER_SNAPSHOT.take().is_none(), "the hook ran");
     assert_eq!(lines, expected);
     assert_eq!(opened, segments);
+    writer.join().unwrap();
     let later = store.read_after(&tid("t"), 0).unwrap();
     assert_eq!(later, only_lines(paged(&store, 0).unwrap()));
     assert!(later.len() > lines.len());
 }
 
 /// A thread deleted and made again while it is read: the answer is the first thread's lines or an
-/// error, never lines of both.
+/// error, never lines of both. On Windows the delete waits for the read, which gets every line.
 #[test]
 fn a_read_never_mixes_two_threads_of_one_id() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(compacted(dir.path()));
+    let first = only_lines(paged(&store, 0).unwrap());
     let writer = store.clone();
-    AFTER_SNAPSHOT.set(Some(Box::new(move || {
+    let writer = write_after_snapshot(move || {
         writer.delete_thread(&tid("t")).unwrap();
         writer
             .create_thread(Some(tid("t")), created("second", "/w"))
             .unwrap();
-    })));
-    assert!(store.read_after(&tid("t"), 0).is_err());
+    });
+    let read = store.read_after(&tid("t"), 0);
     assert!(AFTER_SNAPSHOT.take().is_none(), "the hook ran");
+    if cfg!(windows) {
+        assert_eq!(read.unwrap(), first);
+    } else {
+        assert!(read.is_err());
+    }
+    writer.join().unwrap();
     assert_eq!(store.read_after(&tid("t"), 0).unwrap().len(), 1);
 }
 

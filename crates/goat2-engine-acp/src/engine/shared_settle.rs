@@ -43,7 +43,7 @@ impl Shared {
         usage_limit: Option<(String, Option<String>)>,
     ) -> bool {
         {
-            let mut guard = self.state.lock().expect("state");
+            let mut guard = self.state();
             let state = &mut *guard;
             let Some(turn) = state.turn.as_ref() else {
                 return false;
@@ -81,8 +81,8 @@ impl Shared {
                 turn.prompt_seq = prior_seq;
                 rolled_back = true;
             }
-            if state.turn.as_ref().expect("turn").prompt_seq != prompt_seq {
-                let turn = state.turn.as_mut().expect("turn");
+            if state.active_turn().prompt_seq != prompt_seq {
+                let turn = state.active_turn_mut();
                 turn.note_prompt_finished(prompt_seq, finished);
                 // An earlier steered prompt settled after a newer steer took over:
                 // - Clean finish -> settle its untainted steer batch as Completed immediately so a
@@ -153,11 +153,9 @@ impl Shared {
                 return false;
             }
             state
-                .turn
-                .as_mut()
-                .expect("turn")
+                .active_turn_mut()
                 .note_prompt_finished(prompt_seq, finished);
-            let turn = state.turn.as_ref().expect("turn");
+            let turn = state.active_turn();
             if finished && !turn.interrupted {
                 let defers = self
                     .init
@@ -176,7 +174,7 @@ impl Shared {
                         || turn.projector.has_deferred_background_work()
                         || awaits_background_command_report(turn));
                 if background_only || (defers && deferred_work(state, turn)) {
-                    let turn = state.turn.as_mut().expect("turn");
+                    let turn = state.active_turn_mut();
                     turn.background_only_deferral = background_only;
                     turn.prompt_settled = Some(result);
                     let completed_steers = if turn.permission_decline_without_reply().is_some()
@@ -236,7 +234,7 @@ impl Shared {
     /// debounce unless another update arrives first.
     pub(super) fn rearm_deferred_finalize(self: &Arc<Self>) {
         let (turn_id, prompt_seq, generation) = {
-            let mut guard = self.state.lock().expect("state");
+            let mut guard = self.state();
             let state = &mut *guard;
             let Some(turn) = state.turn.as_ref() else {
                 return;
@@ -250,7 +248,7 @@ impl Shared {
                     && !turn.background_hold_armed
                     && !state.subagents.batch_blocks_turn(&turn.turn_id)
                 {
-                    let turn = state.turn.as_mut().expect("turn");
+                    let turn = state.active_turn_mut();
                     turn.background_hold_armed = true;
                     turn.last_deferred_update = std::time::Instant::now();
                     let (turn_id, prompt_seq) = (turn.turn_id.clone(), turn.prompt_seq);
@@ -259,7 +257,7 @@ impl Shared {
                 }
                 return;
             }
-            let turn = state.turn.as_mut().expect("turn");
+            let turn = state.active_turn_mut();
             turn.finalize_generation += 1;
             (
                 turn.turn_id.clone(),
@@ -276,7 +274,7 @@ impl Shared {
                 tokio::time::sleep(debounce).await;
             }
             let result = {
-                let state = shared.state.lock().expect("state");
+                let state = shared.state();
                 match state.turn.as_ref() {
                     Some(turn)
                         if turn.turn_id == turn_id
@@ -312,7 +310,7 @@ impl Shared {
                     return;
                 };
                 let wait = {
-                    let mut guard = shared.state.lock().expect("state");
+                    let mut guard = shared.state();
                     let state = &mut *guard;
                     let Some(turn) = state.turn.as_mut() else {
                         return;
@@ -324,9 +322,9 @@ impl Shared {
                     {
                         return;
                     }
-                    if !deferred_work(state, state.turn.as_ref().expect("turn")) {
+                    if !deferred_work(state, state.active_turn()) {
                         // Ended normally; the deferred finalize owns it. A later hold re-arms.
-                        state.turn.as_mut().expect("turn").background_hold_armed = false;
+                        state.active_turn_mut().background_hold_armed = false;
                         return;
                     }
                     // Applied only to the same held run (checked above) and to children it still
@@ -334,7 +332,7 @@ impl Shared {
                     let children_progressed = state
                         .subagents
                         .note_child_record_lengths(&turn_id, &lengths);
-                    let turn = state.turn.as_mut().expect("turn");
+                    let turn = state.active_turn_mut();
                     if children_progressed {
                         turn.last_deferred_update = std::time::Instant::now();
                     }
@@ -392,7 +390,7 @@ impl Shared {
             return;
         }
         let armed = {
-            let mut guard = self.state.lock().expect("state");
+            let mut guard = self.state();
             let state = &mut *guard;
             let Some(turn) = state.turn.as_ref() else {
                 return;
@@ -403,7 +401,7 @@ impl Shared {
                 return;
             }
             let plan = idle_settlement_plan(self.idle_turn_settlement, state, turn);
-            let turn = state.turn.as_mut().expect("turn");
+            let turn = state.active_turn_mut();
             if let Some(prev) = turn.idle_timer.take() {
                 prev.abort();
             }
@@ -433,7 +431,7 @@ impl Shared {
             }
             shared.finalize_idle(&task_turn_id, prompt_seq, generation, plan.outcome);
         });
-        let mut state = self.state.lock().expect("state");
+        let mut state = self.state();
         if let Some(turn) = state.turn.as_mut()
             && turn.turn_id == turn_id
             && turn.prompt_seq == prompt_seq
@@ -459,7 +457,7 @@ impl Shared {
         let mut out = Vec::new();
         let terminate_reason;
         let settled_tx = {
-            let mut guard = self.state.lock().expect("state");
+            let mut guard = self.state();
             let state = &mut *guard;
             let plan = state.turn.as_ref().and_then(|turn| {
                 (turn.turn_id == turn_id
@@ -506,7 +504,7 @@ impl Shared {
                 false,
                 &mut out,
             );
-            let turn = state.turn.as_mut().expect("turn");
+            let turn = state.active_turn_mut();
             turn.abort_prompts();
             state.emit_turn_token_usage(turn_id, None, &mut out);
             let turn = state.turn.as_mut().expect("turn");
@@ -557,7 +555,7 @@ impl Shared {
             return;
         }
         let armed = {
-            let mut guard = self.state.lock().expect("state");
+            let mut guard = self.state();
             let state = &mut *guard;
             let Some(turn) = state.turn.as_ref() else {
                 return;
@@ -568,7 +566,7 @@ impl Shared {
                 return;
             }
             let policy = can_fast_settle_from_transcript(self.transcript_settlement, state, turn);
-            let turn = state.turn.as_mut().expect("turn");
+            let turn = state.active_turn_mut();
             if let Some(prev) = turn.transcript_timer.take() {
                 prev.abort();
             }
@@ -596,7 +594,7 @@ impl Shared {
             }
             loop {
                 let baseline = {
-                    let state = shared.state.lock().expect("state");
+                    let state = shared.state();
                     state.turn.as_ref().and_then(|turn| {
                         (turn.turn_id == task_turn_id
                             && turn.prompt_seq == prompt_seq
@@ -646,7 +644,7 @@ impl Shared {
                 tokio::time::sleep(step).await;
             }
         });
-        let mut state = self.state.lock().expect("state");
+        let mut state = self.state();
         if let Some(turn) = state.turn.as_mut()
             && turn.turn_id == turn_id
             && turn.prompt_seq == prompt_seq
@@ -670,7 +668,7 @@ impl Shared {
     ) -> bool {
         let mut out = Vec::new();
         let settled_tx = {
-            let mut guard = self.state.lock().expect("state");
+            let mut guard = self.state();
             let state = &mut *guard;
             let ready = state.turn.as_ref().is_some_and(|turn| {
                 turn.turn_id == turn_id
@@ -697,7 +695,7 @@ impl Shared {
                 false,
                 &mut out,
             );
-            let turn = state.turn.as_mut().expect("turn");
+            let turn = state.active_turn_mut();
             turn.abort_prompts();
             state.emit_turn_token_usage(turn_id, usage, &mut out);
             let turn = state.turn.as_mut().expect("turn");
@@ -739,7 +737,7 @@ impl Shared {
         prompt_seq: u64,
     ) {
         let baseline = {
-            let state = self.state.lock().expect("state");
+            let state = self.state();
             state.turn.as_ref().and_then(|turn| {
                 (turn.turn_id == turn_id
                     && turn.prompt_seq == prompt_seq
@@ -764,7 +762,7 @@ impl Shared {
         .ok()
         .flatten();
         if let Some(usage) = usage {
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             if let Some(turn) = state.turn.as_mut()
                 && turn.turn_id == turn_id
                 && turn.prompt_seq == prompt_seq
@@ -843,7 +841,7 @@ impl Shared {
         let mut out = Vec::new();
         let mut restart = false;
         let settled_tx = {
-            let mut guard = self.state.lock().expect("state");
+            let mut guard = self.state();
             let state = &mut *guard;
             if let Some(generation) = generation
                 && state.turn.as_ref().is_none_or(|turn| {
@@ -931,7 +929,7 @@ impl Shared {
                 preserve_runtime,
                 &mut out,
             );
-            let turn = state.turn.as_mut().expect("turn");
+            let turn = state.active_turn_mut();
             turn.abort_prompts();
             state.emit_turn_token_usage(turn_id, None, &mut out);
             let turn = state.turn.as_mut().expect("turn");

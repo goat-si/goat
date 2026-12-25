@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +40,11 @@ import si.goat.mobile.features.richcontent.marks.describeInlineMarks
 import si.goat.mobile.features.richcontent.marks.drawInlineMarks
 import si.goat.mobile.features.richcontent.math.INLINE_MATH_ID_PREFIX
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
+import si.goat.mobile.features.richcontent.selection.LinkPress
+import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
+import si.goat.mobile.features.richcontent.selection.SelectionBlock
+import si.goat.mobile.features.richcontent.selection.asSelectionBlock
+import si.goat.mobile.features.richcontent.selection.watchLinkPress
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
@@ -65,6 +69,7 @@ internal fun MarkdownText(
     modifier: Modifier = Modifier,
     tableCell: Boolean = false,
     inline: RustRichMarkdownText? = null,
+    block: SelectionBlock = SelectionBlock.Paragraph,
 ) {
     val colors = GoatTheme.colors
     val marks = LocalGoatMarks.current
@@ -76,7 +81,8 @@ internal fun MarkdownText(
     val mathEnabled = LocalDocumentMathRendering.current ?: scope?.mathRenderingEnabled ?: true
     var unavailableThread by remember { mutableStateOf<ThreadLinkTarget?>(null) }
     val lookups = rememberCoroutineScope()
-    val annotated = remember(text, inline, colors, markLook, allowFileLinks, navigator, scope, mathEnabled, tableCell) {
+    val linkPress = remember { LinkPress() }
+    val annotated = remember(text, inline, colors, markLook, allowFileLinks, navigator, scope, mathEnabled, tableCell, block) {
         val inlineColors = InlineMarkdownColors(colors.link, colors.foreground, colors.groupedCard, markLook)
         val canOpenThreadLink = { threadId: String -> navigator.canOpenThreadLink(threadId, scope?.environmentId) }
         val parsed = if (inline != null) {
@@ -99,14 +105,17 @@ internal fun MarkdownText(
             )
         }
         withClickableLinks(if (tableCell) MarkdownTableLineBreaks.apply(parsed) else parsed) { href ->
-            openMarkdownLink(context, navigator, scope, href, lookups) { target -> unavailableThread = target }
-        }
+            if (!linkPress.wasHeld) openMarkdownLink(context, navigator, scope, href, lookups) { target -> unavailableThread = target }
+        }.asSelectionBlock(block)
     }
-    val content: @Composable (Modifier) -> Unit = { contentModifier -> InlineMarkdownText(annotated, style, markLook, contentModifier) }
+    val hasLinks = remember(annotated) { annotated.hasLinkAnnotations(0, annotated.length) }
+    val content: @Composable (Modifier) -> Unit = { contentModifier ->
+        InlineMarkdownText(annotated, style, markLook, if (hasLinks) contentModifier.watchLinkPress(linkPress) else contentModifier)
+    }
     if (LocalInsideSelectionContainer.current) {
         content(modifier)
     } else {
-        SelectionContainer(modifier) { content(Modifier) }
+        MessageSelectionContainer(modifier) { content(Modifier) }
     }
     unavailableThread?.let { target ->
         // RN onMarkdownLinkPress (useThreadFeedMarkdown.tsx:183-189): a link that resolves to no single thread opens nothing.
@@ -247,6 +256,7 @@ internal fun openInAppMarkdownLink(
             contextThreadId = scope.threadId,
             refs = scope.host.heldThreadRefs(),
             placeTurnThread = scope.placeTurnThread,
+            codexThreads = scope.host::threadsOnCodexSession,
         )
         if (target !is ThreadLinkTarget.Thread) {
             onThreadUnavailable(target)

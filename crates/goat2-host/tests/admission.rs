@@ -1251,6 +1251,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_artifacts: false,
         artifact_library: false,
         remote_artifact_library: false,
+        artifact_shares: false,
+        artifact_ai: false,
         thread_groups: false,
         external_jobs: false,
         codex_hooks: false,

@@ -363,7 +363,8 @@ impl McpHost for McpSurface {
         caller: &Caller,
         args: crate::api::TerminalListArgs,
     ) -> SurfaceResult {
-        super::mcp_terminal::list(self, caller, args).await
+        let listed = super::mcp_terminal::list(self, caller, args).await;
+        super::mcp_terminal_activity::add(self, caller, listed).await
     }
 
     async fn terminal_read(
