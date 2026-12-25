@@ -27,9 +27,8 @@ import si.goat.mobile.features.settings.visibleSnapshot
 import si.goat.mobile.features.settings.withVisibleSnapshot
 
 /**
- * This device's lock-screen preview choice, the app's [AppPreferences.notificationPrivacy]. Whatever posts local alerts
- * reads that same preference and words a [NotificationPrivacyMode.SAFE_GENERIC] alert as RN formatPrivateLocalTitleBody
- * does (phoneAlerts.ts): title "GOAT" and the notifications_generic_* text of its kind, never a thread, bot or message.
+ * This device's lock-screen preview choice, the app's [AppPreferences.notificationPrivacy]. Every alert reads it, and
+ * under [NotificationPrivacyMode.SAFE_GENERIC] says only what kind it is.
  */
 interface SettingsLockScreenPreviewStore {
     val current: NotificationPrivacyMode
@@ -39,7 +38,7 @@ interface SettingsLockScreenPreviewStore {
 }
 
 class InMemoryLockScreenPreviewStore(
-    initial: NotificationPrivacyMode = NotificationPrivacyMode.SAFE_GENERIC,
+    initial: NotificationPrivacyMode = NotificationPrivacyMode.FULL,
 ) : SettingsLockScreenPreviewStore {
     override var current: NotificationPrivacyMode = initial
         private set
@@ -95,7 +94,7 @@ sealed interface SettingsAgentScopeError {
 data class SettingsNotificationsCopy(
     val hideLockScreenContent: String = "Hide message content on lock screen",
     val hideLockScreenContentDetail: String =
-        "Alerts on this device show only GOAT and the kind of update. Turn off to show thread names and message previews.",
+        "When on, alerts on this device show only what kind of alert it is. When off, they show the conversation's name and text.",
     val alertsFromAgents: String = "Alerts from agents",
     val agentScopeAll: String = "All agents",
     val agentScopeAllDetail: String = "Your threads, your bots and agents others share with you.",

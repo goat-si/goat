@@ -5,17 +5,18 @@
 //! ([ThreadKind::User], no parent, not launched by another thread or a bot) and only when a person's own message woke
 //! that run ([Wake::Human]); a schedule, a pull request or remote report, a child's report, an agent's message or a
 //! goal continuation ends quietly. A bot's answer rings when a person or a child's report on their work woke it, not
-//! for its own scheduled or system wakes. An ask that needs the person (never a usage limit) still rings everywhere.
+//! for its own scheduled or system wakes. A routine rings when it fails, and when it succeeds only under the important
+//! updates policy ([ring_for_routine]). A stalled worker rings once per notice of the watchdog. An ask that needs the person (never a usage limit) still rings everywhere.
 
 use super::{
+    content::AlertContent,
     doorbell::{Doorbell, DoorbellEvent},
-    preview::alert_preview,
     sign::PushKind,
     wake::Wake,
 };
 use goat2_contracts::{
-    LogEvent, LogLine, NotifyKind, RequestKind, RequestOpened, RunOutcome, ThreadCard, ThreadId,
-    ThreadKind,
+    LogEvent, LogLine, NotifyKind, PhoneAlertDetail, RequestKind, RequestOpened, RunId, RunOutcome,
+    ThreadCard, ThreadId, ThreadKind,
 };
 
 /// A thread a person started and owns: no parent, not launched by another thread, not a bot's work.
@@ -30,7 +31,7 @@ pub fn is_top_level_user_thread(card: &ThreadCard) -> bool {
 /// thread's finished or failed run (TurnCompleted / TurnFailed) and an open request (NeedsYou;
 /// never a usage limit), under the rules above. quiet_or_archived silences replies and turns. A
 /// child thread's request rings only when child_request_rings says the engine callback will not
-/// route it. Each alert carries the first line of its reply, failure or ask as its preview.
+/// route it. Each alert carries the words of its reply, failure or ask ([super::content]).
 pub fn ring_for_lines(
     doorbell: &Doorbell,
     id: &ThreadId,
@@ -61,7 +62,17 @@ pub fn ring_for_lines(
                         .is_none_or(|run| doorbell.wakes().wake(run) >= Wake::Child) =>
             {
                 let mut ev = DoorbellEvent::new(PushKind::BotReply, id.clone(), bot_id.clone());
-                ev.preview = alert_preview(&n.text);
+                ev.seq = line.seq;
+                ev.content = AlertContent::summary(&n.text);
+                if let Some(run) = &n.run_id {
+                    doorbell.wakes().rings_first(run);
+                }
+                doorbell.ring(ev);
+            }
+            LogEvent::UserNotified(n) if bot && !quiet_or_archived && n.stall.is_some() => {
+                let mut ev = DoorbellEvent::new(PushKind::TurnFailed, id.clone(), bot_id.clone());
+                ev.seq = line.seq;
+                ev.content.detail = Some(PhoneAlertDetail::Stalled);
                 doorbell.ring(ev);
             }
             LogEvent::RunFinished(done)
@@ -71,6 +82,7 @@ pub fn ring_for_lines(
                 if !top_level
                     || quiet_or_archived
                     || doorbell.wakes().wake(&done.run_id) != Wake::Human
+                    || !doorbell.wakes().rings_first(&done.run_id)
                 {
                     continue;
                 }
@@ -81,13 +93,14 @@ pub fn ring_for_lines(
                     PushKind::TurnCompleted
                 };
                 let mut ev = DoorbellEvent::new(kind, id.clone(), bot_id.clone());
+                ev.seq = line.seq;
                 ev.turn_duration_ms = duration;
-                let reason = done
-                    .reason
-                    .as_deref()
-                    .filter(|_| failed)
-                    .and_then(alert_preview);
-                ev.preview = reason.or_else(|| doorbell.wakes().reply(&done.run_id));
+                if failed {
+                    ev.content = AlertContent::failure(done.reason.as_deref());
+                }
+                if ev.content.body.is_none() {
+                    ev.content.body = doorbell.wakes().reply(&done.run_id);
+                }
                 doorbell.ring(ev);
             }
             // Only direct-child turn requests are routed by the engine callback.
@@ -98,13 +111,80 @@ pub fn ring_for_lines(
                     && (card.parent.is_none() || child_request_rings(request)) =>
             {
                 let mut ev = DoorbellEvent::new(PushKind::NeedsYou, id.clone(), bot_id.clone());
+                ev.seq = line.seq;
                 ev.request_id = Some(request.request_id.as_str().to_owned());
-                ev.preview = alert_preview(&request.summary);
+                ev.content = AlertContent::request(request, lines);
                 doorbell.ring(ev);
             }
             _ => {}
         }
     }
+}
+
+/// A thread the person put away for now: only its asks ring.
+pub fn is_quiet(card: &ThreadCard) -> bool {
+    card.archived_at.is_some()
+        || card
+            .snoozed_until
+            .as_deref()
+            .and_then(crate::thread_rules::parse_ms)
+            .is_some_and(|ms| ms > crate::thread_rules::now_ms())
+}
+
+/// A request that was first given to a parent agent and is now the person's.
+pub fn ring_for_request(doorbell: &Doorbell, card: &ThreadCard, request: &RequestOpened, seq: u64) {
+    let bot = card.bot_id.as_ref().map(|b| b.as_str().to_owned());
+    let mut ev = DoorbellEvent::new(PushKind::NeedsYou, card.id.clone(), bot);
+    ev.seq = seq;
+    ev.request_id = Some(request.request_id.as_str().to_owned());
+    ev.content = AlertContent::request(request, &[]);
+    doorbell.ring(ev);
+}
+
+/// How a routine's firing ended.
+pub struct RoutineEnd<'a> {
+    pub title: &'a str,
+    /// None when it never started one.
+    pub run_id: Option<&'a RunId>,
+    /// Its last answer, or why it failed.
+    pub result: Result<Option<&'a str>, &'a str>,
+    /// The person chose important updates only, so a success it reports is one.
+    pub important_updates: bool,
+}
+
+/// Rings for a routine that failed, or that succeeded under the important updates policy. The caller leaves out what
+/// was stopped, cancelled or withheld. Any other success is quiet: "all runs" is what a routine has when nobody chose.
+pub fn ring_for_routine(doorbell: &Doorbell, card: &ThreadCard, end: RoutineEnd<'_>, seq: u64) {
+    if (end.result.is_ok() && !end.important_updates)
+        || is_quiet(card)
+        || card.parent.is_some()
+        || end
+            .run_id
+            .is_some_and(|run| !doorbell.wakes().rings_first(run))
+    {
+        return;
+    }
+    let bot = card.bot_id.as_ref().map(|b| b.as_str().to_owned());
+    let (kind, content) = match end.result {
+        Err(reason) => (PushKind::TurnFailed, AlertContent::failure(Some(reason))),
+        Ok(reply) => (
+            if bot.is_some() {
+                PushKind::BotReply
+            } else {
+                PushKind::TurnCompleted
+            },
+            reply.map(AlertContent::summary).unwrap_or_default(),
+        ),
+    };
+    let mut ev = DoorbellEvent::new(kind, card.id.clone(), bot);
+    ev.seq = seq;
+    // The person asked for this one by its policy, however short the run was.
+    ev.turn_duration_ms = Some(u64::MAX);
+    ev.content = AlertContent {
+        subtitle: Some(end.title.to_owned()),
+        ..content
+    };
+    doorbell.ring(ev);
 }
 
 #[cfg(test)]

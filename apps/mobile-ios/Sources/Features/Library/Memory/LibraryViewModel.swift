@@ -26,7 +26,7 @@ public final class LibraryViewModel {
     }
 
     public var notificationPrivacy: NotificationPrivacyMode {
-        settings?.notificationPrivacy ?? .safeGeneric
+        settings?.notificationPrivacy ?? .fullPreview
     }
 
     public var appearance: AppearancePreference {

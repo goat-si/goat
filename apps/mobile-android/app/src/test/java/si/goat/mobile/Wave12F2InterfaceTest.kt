@@ -276,6 +276,13 @@ class Wave12F2InterfaceTest {
         assertFalse(quietOffControls.any { it.id == SettingsControlIds.NOTIFICATIONS_QUIET_PRESET })
         assertFalse(quietOffControls.any { it.id == SettingsControlIds.NOTIFICATIONS_NEEDS_YOU })
 
+        // The wait only exists while alerts wait for the person to step away.
+        fun titles(away: Boolean) = SettingsPages.build(
+            SettingsRoute.NOTIFICATIONS, base.copy(notifications = base.notifications.copy(onlyWhenAway = away)), SettingsPageUi(),
+        ).sections.map { it.title }
+        assertTrue("Wait before sending requests" in titles(away = true))
+        assertFalse("Wait before sending requests" in titles(away = false))
+
         // Unconfigured service fails closed on new calls
         val unconfigured = UnconfiguredSettingsSuiteService()
         assertTrue(unconfigured.requestNotificationPermission() is M4CResult.Failure)

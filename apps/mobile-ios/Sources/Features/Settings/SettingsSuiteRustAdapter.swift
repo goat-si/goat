@@ -150,7 +150,7 @@ public final class RustSettingsSuiteStore: @unchecked Sendable {
         let patch = ((root["settings"] as? [String: Any])?["notifications"] as? [String: Any]) ?? (root["notifications"] as? [String: Any]) ?? root
         return try lock.withLock {
             var current = (sectionsByEnv[envID]?[RustSettingsSection.notifications.rawValue] as? [String: Any]) ?? [
-                "turnCompleteMode": "unfocused", "phoneOnlyWhenAway": true, "awayAfterSecs": 60, "heldEscalationSecs": 30, "muteExemptNeedsYou": true, "hidePreviews": false,
+                "turnCompleteMode": "unfocused", "phoneOnlyWhenAway": false, "awayAfterSecs": 60, "heldEscalationSecs": 30, "muteExemptNeedsYou": true, "hidePreviews": false,
             ]
             for (k, v) in patch {
                 switch k {
@@ -368,7 +368,7 @@ public final class RustSettingsSuiteStore: @unchecked Sendable {
         return HostNotificationSettings(
             quietHours: quiet,
             turnCompleteMode: (obj["turnCompleteMode"] as? String).flatMap(TurnCompleteNotificationMode.init(rawValue:)) ?? .unfocused,
-            phoneOnlyWhenAway: (obj["phoneOnlyWhenAway"] as? Bool) ?? true,
+            phoneOnlyWhenAway: (obj["phoneOnlyWhenAway"] as? Bool) ?? false,
             awayAfterSecs: (obj["awayAfterSecs"] as? Int) ?? 60,
             heldEscalationSecs: (obj["heldEscalationSecs"] as? Int) ?? 30,
             muteExemptNeedsYou: (obj["muteExemptNeedsYou"] as? Bool) ?? true,
@@ -389,6 +389,8 @@ public final class RustSettingsSuiteStore: @unchecked Sendable {
         }
         payload["turnCompleteMode"] = settings.turnCompleteMode.rawValue
         payload["phoneOnlyWhenAway"] = settings.phoneOnlyWhenAway
+        // A computer that has the newer member gets both, saying the same.
+        if payload["phoneDelivery"] != nil { payload["phoneDelivery"] = settings.phoneOnlyWhenAway ? "when_away" : "always" }
         payload["awayAfterSecs"] = max(5, min(3600, settings.awayAfterSecs))
         payload["heldEscalationSecs"] = max(0, min(300, settings.heldEscalationSecs))
         payload["muteExemptNeedsYou"] = settings.muteExemptNeedsYou

@@ -26,6 +26,7 @@ async fn decision_history_keeps_each_requests_own_card_when_item_ids_repeat() {
             prompt: Some(prompt.into()),
             reason: None,
             options: None,
+            exact: false,
         };
         assert!(t.fake.emit(
             &id,

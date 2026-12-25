@@ -48,13 +48,13 @@ internal object SealedPushNotifications {
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, PhoneAlertPoster.CHANNEL_NEEDS_YOU) else Notification.Builder(context)
         val notification = builder.setSmallIcon(R.drawable.ic_goat_bots)
             .setContentTitle("GOAT")
-            .setContentText(context.getString(R.string.notifications_generic_sealed))
+            .setContentText(context.phoneAlertWord("hidden_unopened"))
             .setContentIntent(tap)
             .setAutoCancel(true)
             .addExtras(Bundle().apply(mark::putInto))
             .build()
         try {
-            manager.notify(tag, 0, notification)
+            PhoneAlertGroups.post(context, tag, 0, notification)
         } catch (_: SecurityException) {
             // The permission was taken back.
         }
@@ -66,9 +66,8 @@ internal object SealedPushNotifications {
      * under ([pairedAs]) or by its own; the payload has its own.
      */
     fun clear(context: Context, cleared: SealedPushPayload, clear: SealedPushMark, pairedAs: String) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        for (active in manager.activeNotifications) {
-            val extras = active.notification.extras
+        PhoneAlertGroups.cancelIf(context) { active ->
+            val extras = active.extras
             val host = extras.getString("goat.host")?.let { if (it == pairedAs) cleared.environmentId else it }
             val thread = extras.getString("goat.thread")
             val alert = SealedPushMark.from(extras)
@@ -80,9 +79,9 @@ internal object SealedPushNotifications {
             val later = if (alert.kid == clear.kid && alert.sequence != null && clear.sequence != null) {
                 alert.sequence > clear.sequence
             } else {
-                active.notification.`when` > cleared.tsMs
+                active.`when` > cleared.tsMs
             }
-            if (covered && !later) manager.cancel(active.tag, active.id)
+            covered && !later
         }
     }
 }

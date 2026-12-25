@@ -1,14 +1,14 @@
 import Foundation
 import SwiftUI
 
-/// Lock-screen notification privacy level. Defaults strictly to `safe_generic`.
+/// How much a lock-screen alert shows. The default is the full text.
 public enum NotificationPrivacyMode: String, CaseIterable, Identifiable, Sendable, Equatable, Codable {
     case safeGeneric = "safe_generic", senderAndTitle = "sender_and_title", fullPreview = "full_preview"
     public var id: String { rawValue }
 
     public var displayTitle: String {
         switch self {
-        case .safeGeneric: "Safe generic (Recommended)"
+        case .safeGeneric: "Safe generic"
         case .senderAndTitle: "Bot & thread title"
         case .fullPreview: "Full message preview"
         }
@@ -71,7 +71,7 @@ public struct LibrarySettingsSnapshot: Sendable, Equatable {
     public let storage: StorageCacheBreakdown
     public let diagnostics: DiagnosticsSnapshot
 
-    public init(notificationPrivacy: NotificationPrivacyMode = .safeGeneric, appearance: AppearancePreference = .system, storage: StorageCacheBreakdown, diagnostics: DiagnosticsSnapshot) {
+    public init(notificationPrivacy: NotificationPrivacyMode = .fullPreview, appearance: AppearancePreference = .system, storage: StorageCacheBreakdown, diagnostics: DiagnosticsSnapshot) {
         self.notificationPrivacy = notificationPrivacy; self.appearance = appearance; self.storage = storage; self.diagnostics = diagnostics
     }
 }
