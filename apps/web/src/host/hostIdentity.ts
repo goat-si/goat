@@ -96,6 +96,18 @@ export function hostUiScope(desktop: boolean, url: string | null, credential: st
 /** The UI scope of each verified local client (set by HostProvider, read by ui-state/sessionUiStore.ts). */
 export const hostUiScopes = new WeakMap<object, string>();
 
+/**
+ * The owner a desktop client's drafts and waiting messages belong to: its hostUiScope, which the same verified account
+ * keeps when its host restarts with a new token or port. Only HostProvider sets it, for a client whose account the host
+ * confirmed. Cards, the sealed queue and the prompt history stay under the credential's own storageScope.
+ */
+export const hostOwnerScopes = new WeakMap<object, string>();
+
+/** The scope of a client's drafts. A ?host= page, the hosted browser and an unverified client keep their storageScope. */
+export function hostDraftScope(client: { readonly storageScope?: string | null } | null): string | null {
+  return client === null ? null : hostOwnerScopes.get(client) ?? client.storageScope ?? null;
+}
+
 export function onAccountBoundary(listener: () => void) {
   listeners.add(listener);
   const changed = (event: StorageEvent) => {

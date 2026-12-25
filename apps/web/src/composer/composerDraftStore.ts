@@ -1,4 +1,5 @@
 import { getActiveHostClient } from "../host/HostProvider.tsx";
+import { hostDraftScope } from "../host/hostIdentity.ts";
 import { registerUpdateDraftFlusher, setUpdateDraftBlocker } from "../desktop/updateDraftGuard.ts";
 import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
 // Per-thread and new-thread persistent composer draft store (bounded, quota-safe). Storage is written by
@@ -321,7 +322,7 @@ function updateKey(
 
 export function composerDraftKeyForThread(threadId: string | null): string {
   const key = threadId ?? NEW_THREAD_DRAFT_KEY;
-  const scope = getActiveHostClient()?.storageScope;
+  const scope = hostDraftScope(getActiveHostClient());
   return scope ? `${scope}:${key}` : key;
 }
 

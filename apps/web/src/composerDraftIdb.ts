@@ -3,6 +3,7 @@ import type { DesktopSnapShotContext } from "./env.d.ts";
 import type { ComposerAttachmentDraftEntry } from "./composerAttachmentDrafts";
 import type { ComposerThreadTarget } from "./composerDraftStore";
 import type { HostClient } from "./host/client.ts";
+import { hostDraftScope } from "./host/hostIdentity.ts";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { readAttachmentUpload, startAttachmentUpload, subscribeAttachmentUploadReady } from "./lib/attachmentUploadQueue";
@@ -250,7 +251,7 @@ function ownsDraft(client: HostClient, key: string): boolean {
   if (state?.accessRefused || state?.intentionallyClosed || client.storageScope?.startsWith("volatile:")) return false;
   try {
     const parsed: unknown = JSON.parse(key);
-    return Array.isArray(parsed) && (parsed[3] ?? null) === (client.storageScope ?? null);
+    return Array.isArray(parsed) && (parsed[3] ?? null) === hostDraftScope(client);
   } catch { return false; }
 }
 
@@ -269,6 +270,8 @@ export async function hydrateDraft(
   }
   if (started.has(key)) return;
   started.add(key);
+  // The last client of this owner may still be writing the draft (a host restart).
+  await writeChain;
   const restored = await readComposerAttachmentDraftPersistence(key);
   if (!ownsDraft(client, key) || restored == null || restored.length === 0 || clearsSinceHydration.get(client)?.delete(key) === true) return;
   const entries = mergeRestoredEntries(restored, host.drafts.get(client)?.drafts.get(key) ?? []);

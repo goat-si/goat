@@ -1,4 +1,5 @@
 {
+  "app.boot.checkingAccount": "Vérification de votre compte. Votre texte et vos messages non envoyés restent dans cette fenêtre jusqu’à la fin.",
   "app.boot.connecting": "Connexion à l’hôte GOAT…",
   "app.boot.hostDown": "L’hôte local GOAT s’est arrêté.",
   "app.boot.retry": "Réessayer",

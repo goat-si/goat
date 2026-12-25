@@ -1,4 +1,5 @@
 {
+  "app.boot.checkingAccount": "正在确认你的账户。确认完成之前，你输入的内容和未发送的消息会保留在此窗口中。",
   "app.boot.connecting": "正在连接 GOAT 主机…",
   "app.boot.hostDown": "GOAT 本地主机已停止。",
   "app.boot.retry": "重试",

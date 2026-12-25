@@ -1,0 +1,143 @@
+// A desktop app whose host can stop and start again with a new token and port, over the real transport, client and
+// account store. The thread log outlives each host process, as the real one does; what a process answers does not.
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { vi } from "vitest";
+import type { DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
+import { demoWorld } from "./demoWorld.ts";
+import { FakeHost } from "./fakeHost.ts";
+import type { ClientFrame, HostFrame } from "./wire.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+export type AccountAnswer = string | null | "refused" | "forbidden" | "starting" | "network-error" | "never";
+const DOWN: DesktopHostEndpoint = { wsUrl: null, token: null, status: "pending" };
+
+interface Socket { readyState: number; onopen?: () => void; onclose?: () => void; onmessage?: (event: { data: string }) => void }
+
+export class RestartableHost {
+  readonly world = demoWorld();
+  /** Every send_input the host processes read, with the token of the process that read it. */
+  readonly inputs: Array<{ token: string; clientRequestId: string; text: string }> = [];
+  /** What /api/account/status says: an account id, null for signed out, or a failure. */
+  account: AccountAnswer = "owner";
+  /** The process writes the next message to its log and dies before it answers. */
+  dieAfterAccept = false;
+  private endpoint: DesktopHostEndpoint = DOWN;
+  private readonly listeners = new Set<(next: DesktopHostEndpoint) => void>();
+  private readonly sockets = new Set<Socket>();
+  private ports = 4100;
+
+  constructor() {
+    const host = this;
+    vi.stubGlobal("WebSocket", class {
+      static OPEN = 1;
+      readyState = 0;
+      onopen?: () => void;
+      onclose?: () => void;
+      onmessage?: (event: { data: string }) => void;
+      private readonly fake: FakeHost;
+      private readonly token = host.endpoint.token ?? "";
+      private muted = false;
+      constructor() {
+        host.sockets.add(this);
+        this.fake = new FakeHost(host.world, { connect: "never", startDelayMs: 60_000 });
+        this.fake.onFrame((frame: HostFrame) => { if (this.readyState === 1 && !this.muted) this.onmessage?.({ data: JSON.stringify(frame) }); });
+        setTimeout(() => {
+          if (this.readyState !== 0) return;
+          this.readyState = 1;
+          (this.fake as unknown as { setState(state: "open"): void }).setState("open");
+          this.onopen?.();
+        }, 0);
+      }
+      send(raw: string) {
+        const frame = JSON.parse(raw) as ClientFrame | { type: "transport_negotiate" };
+        if (frame.type === "transport_negotiate" || frame.type === "client_ping") return;
+        if (frame.type !== "send_input") { this.fake.send(frame); return; }
+        host.inputs.push({ token: this.token, clientRequestId: frame.clientRequestId, text: frame.text });
+        const known = host.world.threads[frame.threadId]?.lines.some((line) => line.type === "input.accepted" && line.clientRequestId === frame.clientRequestId);
+        // The host reads its thread log for the id (goat2-host-core accept.rs prior_input), so a restart forgets nothing.
+        if (known) { this.onmessage?.({ data: JSON.stringify({ type: "command_result", reqId: frame.reqId, ok: true, value: { deduped: true } }) }); return; }
+        this.muted = host.dieAfterAccept;
+        this.fake.send(frame);
+        if (host.dieAfterAccept) { host.dieAfterAccept = false; host.stop(); }
+      }
+      close() { this.readyState = 3; host.sockets.delete(this); }
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ticket: "fixture" })));
+    window.goat2Host = {
+      wsUrl: null, token: null,
+      getHostEndpoint: () => this.endpoint,
+      onHostEndpointChanged: (listener) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; },
+    };
+  }
+
+  /** The account store's fetch. */
+  readonly accountFetch = async (): Promise<Response> => {
+    const answer = this.account;
+    if (answer === "never") return new Promise<Response>(() => {});
+    if (answer === "network-error") throw new TypeError("Failed to fetch");
+    if (answer === "starting") return Response.json({ error: "pen_unavailable", message: "Pen is starting" }, { status: 503 });
+    if (answer === "refused") return Response.json({ error: "unauthenticated" }, { status: 401 });
+    if (answer === "forbidden") return Response.json({ error: "permission_denied" }, { status: 403 });
+    return Response.json(answer === null ? { authenticated: false } : { authenticated: true, account: { accountId: answer } });
+  };
+
+  private publish(next: DesktopHostEndpoint) {
+    this.endpoint = next;
+    for (const listener of [...this.listeners]) listener(next);
+  }
+
+  /** A new process: new port, new token. */
+  start(): string {
+    this.ports += 1;
+    const token = `run-${this.ports}`;
+    this.publish({ wsUrl: `ws://127.0.0.1:${this.ports}/ws`, token, status: "ready" });
+    return token;
+  }
+
+  stop() {
+    for (const socket of [...this.sockets]) { this.sockets.delete(socket); socket.readyState = 3; socket.onclose?.(); }
+    this.publish(DOWN);
+  }
+
+  /** The texts in the thread's log, in order. */
+  accepted(threadId: string): string[] {
+    return (this.world.threads[threadId]?.lines ?? []).flatMap((line) => line.type === "input.accepted" && line.clientRequestId.length > 0 ? [line.text] : []);
+  }
+}
+
+/** A renderer: fresh modules, so an app quit or update keeps only what is on disk. */
+export async function renderer() {
+  vi.resetModules();
+  const [provider, account, drafts, identity, popouts, dock] = await Promise.all([
+    import("./HostProvider.tsx"), import("../auth/cloudAccountClient.ts"), import("../composer/composerDraftStore.ts"),
+    import("./hostIdentity.ts"), import("../desktop/threadPopoutOutbox.ts"), import("../requests/useDock.tsx"),
+  ]);
+  return { provider, account, drafts, identity, popouts, dock };
+}
+export type Renderer = Awaited<ReturnType<typeof renderer>>;
+
+/** One window on this renderer. */
+export function openWindow(m: Renderer, host: RestartableHost, children: ReactNode, path = "/") {
+  history.replaceState({}, "", path);
+  m.account.__resetCloudAccountStoreForTests({ fetchImpl: host.accountFetch });
+  const value = m.provider.createHostFromLocation()!;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  act(() => root.render(<m.provider.HostProvider value={value} offline={<p data-offline="" />}>{children}</m.provider.HostProvider>));
+  return {
+    container,
+    client: () => value.localSession!.getSnapshot().client,
+    /** Lets answers, frames and timers of the next `ms` happen. */
+    pass: (ms = 400) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }),
+    /** The window goes: the page writes what it holds, as pagehide does. */
+    close() {
+      window.dispatchEvent(new Event("pagehide"));
+      act(() => root.unmount());
+      container.remove();
+      value.localSession!.getSnapshot().client.close();
+    },
+  };
+}

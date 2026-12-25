@@ -42,7 +42,7 @@ import { checkPermissionsAgain, sendSecretAnswer } from "./requestDockRequests.t
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 import { derivePendingUserInputProgress } from "../pendingUserInput.ts";
 import { composerPlaceholder } from "../composerPlaceholder.ts";
-import { keptDocks, type DockDrafts } from "./keptDocks.ts";
+import { keepDock, keptDock, keptDocks, type DockDrafts } from "./keptDocks.ts";
 import { DockArrivalRegion, DockNewMark, DockPendingList } from "./DockPendingList.tsx";
 import { NO_ARRIVALS, nextArrivals } from "./pendingArrivals.ts";
 import { ComposerBanner } from "../components/chat/ComposerBanner.tsx";
@@ -102,6 +102,8 @@ export interface V1RequestDockInput {
   readonly machine?: MachineRef;
   /** Where typed answers are kept across a remount; the thread id when absent (a remote thread adds its machine). */
   readonly draftScope?: string | null;
+  /** The draft store key that keeps them beyond this page as well (keptDocks.ts); absent: this page only. */
+  readonly keptDraftKey?: string | null;
   readonly openRequests: ReadonlyArray<Goat2OpenRequest>;
   readonly requestItems: Readonly<Record<string, TurnItem>>;
   /** Sends resolve_request; resolves to an error message, or null when the host accepted it. */
@@ -176,7 +178,8 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const imeForm = useImeSafeFormProps();
   const { threadId, resolve, draft, setDraft } = input;
   const keepKey = input.draftScope ?? threadId;
-  const [kept] = useState(() => (keepKey === null ? undefined : keptDocks.get(keepKey)));
+  const keptDraftKey = input.keptDraftKey ?? null;
+  const [kept] = useState(() => (keepKey === null ? undefined : keptDock(keepKey, keptDraftKey)));
   const loadedKey = useRef(keepKey);
   const hostClient = useOptionalHostClient();
   const navigate = useNavigate();
@@ -197,7 +200,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     draftsRef.current = drafts;
     if (loadedKey.current === keepKey) return null;
     loadedKey.current = keepKey;
-    const next = keepKey === null ? undefined : keptDocks.get(keepKey);
+    const next = keepKey === null ? undefined : keptDock(keepKey, keptDraftKey);
     draftsRef.current = next?.drafts ?? {};
     return { drafts: draftsRef.current, indexes: next?.indexes ?? {} };
   });
@@ -342,7 +345,12 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     swapComposerText();
     // After every commit: what this dock holds now is what a remount finds (#3474).
     if (keepKey !== null) {
-      keptDocks.set(keepKey, { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals });
+      keepDock(
+        keepKey,
+        { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals },
+        keptDraftKey,
+        input.disabled === true ? null : new Set(input.openRequests.map((request) => request.requestId)),
+      );
     }
   });
   // ratchet-allow react-effect-hooks -- clears request-scoped submission error when the active request changes

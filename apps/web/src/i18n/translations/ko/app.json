@@ -1,4 +1,5 @@
 {
+  "app.boot.checkingAccount": "계정을 확인하고 있어요. 확인이 끝날 때까지 입력한 내용과 보내지 않은 메시지는 이 창에 그대로 있어요.",
   "app.boot.connecting": "GOAT 호스트에 연결하는 중…",
   "app.boot.hostDown": "GOAT 로컬 호스트가 멈췄어요.",
   "app.boot.retry": "다시 시도",
