@@ -95,6 +95,26 @@ describe("AccountJoinDock", () => {
     expect(container.querySelector("[data-account-join-dock]")).toBeNull();
   });
 
+  it("can be put aside without an answer, says what waits, and opens again for a new request", async () => {
+    const { fake, container } = mountDock();
+    await settle();
+    const request = (id: string) => ({ id, fingerprint: id + " 933E", name: "Mac " + id, nodeId: "node_" + id, email: "owner@trygoat.ai", requestedAt: NOW, expiresAt: "2026-12-11T02:00:00Z" });
+    act(() => fake.serveAccountJoinApprovals([request("8D65 E213")]));
+    await settle();
+    act(() => container.querySelector<HTMLButtonElement>("[data-join-later]")!.click());
+    expect(container.querySelector('[data-admission-action="allow"]')).toBeNull();
+    expect(fake.accountJoinCalls).toHaveLength(0);
+    const line = container.querySelector<HTMLButtonElement>("[data-join-aside]")!;
+    expect(line.textContent).toBe("1 join request waiting");
+    act(() => line.click());
+    expect(container.querySelector('[data-admission-action="allow"]')).not.toBeNull();
+
+    act(() => container.querySelector<HTMLButtonElement>("[data-join-later]")!.click());
+    act(() => fake.serveAccountJoinApprovals([request("8D65 E213"), request("11AA 22BB")]));
+    await settle();
+    expect(container.querySelectorAll('[data-admission-action="allow"]')).toHaveLength(2);
+  });
+
   it("sends accept=false when clicking Deny", async () => {
     const { fake, container } = mountDock();
     await settle();

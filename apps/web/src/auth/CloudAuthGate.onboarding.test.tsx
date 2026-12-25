@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { CloudAuthGate } from "./CloudAuthGate.tsx";
 import type { CloudAccountStatusPayload } from "./cloudAccountCodec.ts";
-import { __resetCloudAccountStoreForTests, refreshCloudAccountStatus } from "./cloudAccountClient.ts";
+import { __resetCloudAccountStoreForTests, buildFakeAccountSnapshot, refreshCloudAccountStatus } from "./cloudAccountClient.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -140,6 +140,9 @@ describe("CloudAuthGate onboarding lifecycle regressions", () => {
     const { container } = mountGate({ onUnlocked });
     const input = container.querySelector<HTMLInputElement>("[data-auth-gate-invite-input]");
     expect(input).not.toBeNull();
+    // Enter must never sign out: the code field has the focus, the button beside the address does not.
+    expect(document.activeElement).toBe(input);
+    expect(container.querySelector("h1")?.textContent).toBe("Early access required");
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     act(() => {
       setter.call(input, "  GOAT-ABCD-1234  ");
@@ -154,9 +157,21 @@ describe("CloudAuthGate onboarding lifecycle regressions", () => {
     });
     const continueBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-continue]");
     expect(continueBtn).not.toBeNull();
+    expect(document.activeElement).toBe(continueBtn);
+    expect(container.querySelector("h1")?.textContent).toBe("Early access is on");
+    expect(container.textContent).not.toContain("on the waitlist");
     act(() => {
       continueBtn!.click();
     });
     expect(onUnlocked).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["conflict_non_solo", "refused", "expired"] as const)("%s says the join stopped, never that it goes on", (state) => {
+    const scene = buildFakeAccountSnapshot("auth-gate-mesh-conflict");
+    const data = scene.data!;
+    const { container } = mountGate({ snapshotOverride: { ...scene, data: { ...data, meshJoin: { ...data.meshJoin!, state } } } });
+    expect(container.textContent).toContain("Joining has stopped.");
+    expect(container.textContent).not.toContain("continues in the background");
+    expect(container.querySelector("[data-auth-gate-skip-local]")?.textContent).toBe("Start on this computer");
   });
 });
