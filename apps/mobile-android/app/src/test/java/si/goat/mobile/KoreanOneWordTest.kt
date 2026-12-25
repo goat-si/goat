@@ -34,10 +34,12 @@ class KoreanOneWordTest {
 
     /** The Korean string literals of the Kotlin files. Comments do not count. */
     private fun kotlinTexts(): List<Pair<String, String>> {
-        val literal = Regex("\"(?:[^\"\\\\]|\\\\.)*[가-힣](?:[^\"\\\\]|\\\\.)*\"")
+        // Possessive, because a plain alternation overflows the stack on a long literal.
+        val literal = Regex("\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"")
+        val korean = Regex("[가-힣]")
         return File(main, "java").walkTopDown().filter { it.extension == "kt" && it.name != "FormerKoreanWords.kt" }.flatMap { file ->
             file.readLines().filterNot { it.trimStart().startsWith("//") || it.trimStart().startsWith("*") }
-                .flatMap { line -> literal.findAll(line).map { file.name to it.value }.toList() }
+                .flatMap { line -> literal.findAll(line).map { file.name to it.value }.filter { korean in it.second }.toList() }
         }.toList()
     }
 
