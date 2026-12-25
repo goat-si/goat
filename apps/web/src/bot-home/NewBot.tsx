@@ -26,6 +26,7 @@ import { useWebT, webT } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useWelcomeDefault } from "../onboarding/useWelcomeDefault.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { keptPlace, useKeptForm } from "../ui-state/keptText.ts";
 import { BotFacePicker } from "./BotFacePicker.tsx";
 import { openMediaStudio } from "../media-gen/studio.ts";
 
@@ -44,26 +45,12 @@ function TextButton({ el, children, primary = false }: { el: P.El; children: Rea
   );
 }
 
-interface SavedNewBotDraft {
+interface NewBotEntries {
   readonly name: string;
   readonly purpose: string;
   readonly face: Face;
-  readonly modelSelection: Selection | null;
+  readonly pickedSelection: Selection | null;
   readonly pickedMachine: MachineRef | null | undefined;
-}
-
-// Preserved when the user jumps out of New Bot to Media Studio or Settings > Providers so unsaved form input is not lost.
-let preservedMediaSetupDraft: SavedNewBotDraft | null = null;
-function takePreservedMediaSetupDraft(): SavedNewBotDraft | null {
-  const saved = preservedMediaSetupDraft;
-  preservedMediaSetupDraft = null;
-  return saved;
-}
-function savePreservedMediaSetupDraft(draft: SavedNewBotDraft): void {
-  preservedMediaSetupDraft = draft;
-}
-function clearPreservedMediaSetupDraft(): void {
-  preservedMediaSetupDraft = null;
 }
 
 interface NewBotProps {
@@ -74,25 +61,29 @@ interface NewBotProps {
   scopedMachine?: MachineRef | null;
 }
 
-// Keep the person's work when a change of machine replaces the entire provider scope.
-function useBotDraft(initial: NewBotProps["initial"]) {
-  const [restoredDraft] = useState<SavedNewBotDraft | null>(() => (initial ? null : takePreservedMediaSetupDraft()));
-  const [name, setName] = useState(initial?.name ?? restoredDraft?.name ?? "");
-  const [purpose, setPurpose] = useState(initial?.purpose ?? restoredDraft?.purpose ?? "");
-  const [face, setFace] = useState<Face>({ ...(initial?.face ?? restoredDraft?.face ?? { shape: "squircle", color: "goat" }), goat: false });
-  const [pickedSelection, setPickedSelection] = useState<Selection | null>(initial?.modelSelection ?? restoredDraft?.modelSelection ?? null);
-  const [pickedMachine, setPickedMachine] = useState(restoredDraft?.pickedMachine);
-  const [moreOpen, setMoreOpen] = useState(Boolean(initial?.purpose ?? restoredDraft?.purpose));
+// What the person entered. It is kept when the dialog closes (Escape, a click outside, the x, a visit to a setup page)
+// and when a change of machine replaces the entire provider scope; Cancel and a created bot clear it.
+function useBotDraft({ initial, scopedMachine }: NewBotProps) {
+  const [start] = useState<NewBotEntries>(() => ({
+    name: initial?.name ?? "",
+    purpose: initial?.purpose ?? "",
+    face: { ...(initial?.face ?? { shape: "squircle", color: "goat" }), goat: false },
+    pickedSelection: initial?.modelSelection ?? null,
+    pickedMachine: undefined,
+  }));
+  const form = useKeptForm<NewBotEntries>(keptPlace("new-bot", scopedMachine?.nodeId, initial ? JSON.stringify(initial) : null), start);
+  const [moreOpen, setMoreOpen] = useState(Boolean(form.values.purpose));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  return { name, setName, purpose, setPurpose, face, setFace, pickedSelection, setPickedSelection, moreOpen, setMoreOpen,
-    pickedMachine, setPickedMachine, error, setError, busy, setBusy };
+  return { ...form.values, setName: form.set("name"), setPurpose: form.set("purpose"), setFace: form.set("face"),
+    setPickedSelection: form.set("pickedSelection"), setPickedMachine: form.set("pickedMachine"), clear: form.clear,
+    moreOpen, setMoreOpen, error, setError, busy, setBusy };
 }
 
 type Draft = ReturnType<typeof useBotDraft>;
 
 export function NewBotDialog(props: NewBotProps) {
-  const draft = useBotDraft(props.initial);
+  const draft = useBotDraft(props);
   return props.scopedMachine !== undefined
     ? <NewBotForm {...props} draft={draft} machine={props.scopedMachine} blocked={false} />
     : <NewBotDestination {...props} draft={draft} />;
@@ -242,13 +233,8 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
   const providersRefused = useProvidersRefused();
   const { name, setName, purpose, setPurpose, face, setFace, pickedSelection, setPickedSelection, moreOpen, setMoreOpen,
     error, setError, busy, setBusy } = draft;
-  const dismissDialog = () => {
-    clearPreservedMediaSetupDraft();
-    onClose();
-  };
-  // Leaving for a setup page: the dialog covers the whole window, so it closes and keeps what was typed.
-  const leaveForSetup = () => {
-    savePreservedMediaSetupDraft({ name, purpose, face, modelSelection: pickedSelection, pickedMachine: draft.pickedMachine });
+  const cancel = () => {
+    draft.clear();
     onClose();
   };
   // Keep an explicit pick even if it disappears so submit explains why it cannot be used.
@@ -270,7 +256,7 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
       ...(machine && scopedMachine === undefined ? { machine } : {}) });
     setBusy(false);
     if (r.ok && r.value?.botId) {
-      clearPreservedMediaSetupDraft();
+      draft.clear();
       if (recordLast) recordLastExecutionMachine(machine?.nodeId ?? null);
       if (machine) onCreated(r.value.botId, machine, r.value.threadId);
       else onCreated(r.value.botId);
@@ -279,12 +265,12 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
     }
   };
   return (
-    <div style={{ position: "fixed", inset: 0, zIndex: 50 }} data-new-bot="" onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape") { if (document.querySelector("[data-model-chip-popup]")) return; dismissDialog(); } }}>
-      <P.NewBotBackdrop root={{ "data-backdrop": "", onClick: (e) => { if (e.target === e.currentTarget) dismissDialog(); } }}>
+    <div style={{ position: "fixed", inset: 0, zIndex: 50 }} data-new-bot="" onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape") { if (document.querySelector("[data-model-chip-popup]")) return; onClose(); } }}>
+      <P.NewBotBackdrop root={{ "data-backdrop": "", onClick: (e) => { if (e.target === e.currentTarget) onClose(); } }}>
         <div role="dialog" aria-modal="true" aria-label={t("nav.newBot")} style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: "var(--radius-card)", boxShadow: "var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, maxHeight: "calc(100vh - 32px)", maxWidth: "calc(100vw - 32px)", overflow: "hidden", width: 640 }}>
           <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", paddingBottom: 4, paddingInline: 24, paddingTop: 20 }}>
             <div style={{ color: INK, fontFamily: FONT, fontSize: 16, fontWeight: 600, lineHeight: "20px" }}>{t("nav.newBot")}</div>
-            <div {...btn(t("common.memoryPromptClose"), dismissDialog)} style={{ alignItems: "center", borderRadius: "calc(var(--radius-control) - 2px)", cursor: "pointer", display: "flex", height: 28, justifyContent: "center", width: 28 }}>
+            <div {...btn(t("common.memoryPromptClose"), onClose)} style={{ alignItems: "center", borderRadius: "calc(var(--radius-control) - 2px)", cursor: "pointer", display: "flex", height: 28, justifyContent: "center", width: 28 }}>
               <span aria-hidden="true" style={{ color: "var(--goat2-faint, #8A8A90)", fontFamily: FONT, fontSize: 18, lineHeight: "22px" }}>×</span>
             </div>
           </div>
@@ -309,7 +295,7 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
                 disabled={busy}
                 onChange={(next) => setFace({ ...next, goat: false })}
                 onOpenMediaSettings={() => {
-                  leaveForSetup();
+                  onClose();
                   openMediaStudio();
                 }}
               />
@@ -333,7 +319,7 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
                     <div style={label}>{t("welcome.providers.modelLabel")}</div>
-                    <ModelChip variant="field" selection={selection} onChange={(next) => { setPickedSelection(next); setError(null); }} label={name.trim() || t("nav.newBot")} locked={null} onOpenProviders={leaveForSetup} />
+                    <ModelChip variant="field" selection={selection} onChange={(next) => { setPickedSelection(next); setError(null); }} label={name.trim() || t("nav.newBot")} locked={null} onOpenProviders={onClose} />
                   </div>
                 </div>
               ) : null}
@@ -341,7 +327,7 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
           </div>
           <div style={{ borderTop: "1px solid " + BORDER, display: "flex", flexShrink: 0, gap: 8, justifyContent: "end", paddingBlock: 16, paddingInline: 24 }}>
             {error ? <div role="alert" style={{ alignSelf: "center", color: MUTED, fontFamily: FONT, fontSize: 13, marginRight: "auto", maxHeight: "20dvh", overflowY: "auto", overflowWrap: "anywhere" }}>{error}</div> : null}
-            <TextButton el={btn(t("welcome.bot.cancel"), dismissDialog)}>{t("welcome.bot.cancel")}</TextButton>
+            <TextButton el={btn(t("welcome.bot.cancel"), cancel)}>{t("welcome.bot.cancel")}</TextButton>
             <TextButton primary el={{ ...btn(t("newBot.create"), () => void create()), "aria-busy": busy, "aria-disabled": blocked || busy }}>{busy ? t("newBot.creating") : t("newBot.create")}</TextButton>
           </div>
         </div>
