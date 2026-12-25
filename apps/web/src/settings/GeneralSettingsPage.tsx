@@ -1,13 +1,14 @@
 // Settings › General (App group): single-column 720px surface with segmented tabs for
 // General (#general), Notifications (#notifications), and Shortcuts (#shortcuts incl. Voice & Snapshots).
 // Duplicate in-page search bar removed (SettingsNav `/` search is canonical).
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { GeneralSettingsScreen, V1Boundary } from "../surfaces.ts";
 import {
   V1SettingsButton,
   V1SettingsRow,
   V1SettingsSection,
   V1SettingsSwitch,
+  scrollToSettingsTarget,
 } from "../surfaces.settings.ts";
 import { openWelcomeReplay } from "../onboarding/identityEditorStore.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -121,6 +122,11 @@ export function GeneralSettingsMain({
   };
 
   useSettingsV1Location(SETTINGS_GENERAL_PATH, hash);
+  const section = activeTab === "shortcuts" ? (hash ?? "").replace(/^#/, "") : "";
+  // oxlint-disable-next-line goat/react-effect-budget -- an address that names a section below the shortcuts opens there
+  useEffect(() => {
+    if (section === "voice" || section === "snapshots") scrollToSettingsTarget(section, { highlight: false });
+  }, [section]);
 
   return (
     <div

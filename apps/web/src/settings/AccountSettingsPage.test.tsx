@@ -680,12 +680,26 @@ describe("AccountSettingsPage states and interactions", () => {
     });
     expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("Paired devices · 2");
 
-    // Manage machines button navigates via onOpenMachines.
+    // Without a Fleet page to open, the button falls back to Machines.
     const openMachinesBtn = container.querySelector<HTMLButtonElement>("[data-account-open-machines]");
     expect(openMachinesBtn).not.toBeNull();
     act(() => {
       openMachinesBtn?.click();
     });
+    expect(onOpenMachines).toHaveBeenCalledTimes(1);
+
+    const onOpenFleet = vi.fn();
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <AccountSettingsMain onOpenMachines={onOpenMachines} onOpenFleetControlCenter={onOpenFleet} />
+        </HostProvider>,
+      );
+    });
+    const openFleet = container.querySelector<HTMLButtonElement>("[data-account-open-machines]")!;
+    expect(openFleet.textContent).toBe("Open Fleet");
+    act(() => openFleet.click());
+    expect(onOpenFleet).toHaveBeenCalledTimes(1);
     expect(onOpenMachines).toHaveBeenCalledTimes(1);
   });
 
