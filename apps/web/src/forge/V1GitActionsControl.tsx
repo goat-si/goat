@@ -7,7 +7,8 @@ import { PrBasePicker } from "./PrBasePicker";
 import { PrTemplatePicker, type PrTemplateChoice } from "./PrTemplatePicker";
 import { useMachinePrTemplates } from "./useMachinePrTemplates";
 import { buildGitDialogSubmission, type GitActionInput, type PendingDefaultBranchAction } from "./gitDialogSubmission";
-import { keepGitDialogText, readGitDialogText } from "./gitDialogText";
+import { gitDialogCopy } from "./gitDialogCopy";
+import { forgetUsedGitDialogText, keepGitDialogText, readGitDialogText } from "./gitDialogText";
 import { ForkParentNotice } from "./ForkParentNotice";
 import { useMachineRepositoryParent } from "./useMachineRepositoryParent";
 import { PublishRepositoryDialog } from "./deferredPublishRepositoryDialog";
@@ -424,10 +425,8 @@ function LocalGitActionsControl({
   };
   const openDialog = (dialog: GitDialogAction, commitAction: GitStackedAction = "commit") => {
     const text = readGitDialogText(client, textScope);
-    setCommitMessage(text.message);
-    setPrTitle(text.title);
-    setPrBody(text.body);
-    setPrBodyEdited(text.body !== "");
+    setCommitMessage(text.message); setPrTitle(text.title);
+    setPrBody(text.body); setPrBodyEdited(text.body !== "");
     setDialogCommitAction(commitAction);
     setActiveDialog(dialog);
   };
@@ -435,13 +434,7 @@ function LocalGitActionsControl({
   const typeTitle = (title: string) => { setPrTitle(title); keepGitDialogText(client, textScope, { title }); };
   const typeBody = (body: string) => { setPrBody(body); setPrBodyEdited(true); keepGitDialogText(client, textScope, { body }); };
   const commitNeedsTitle = !gitTextGeneration && dialogCommitAction === "commit_push_pr";
-  // The dialog's title, help and buttons name every step the click runs, in the words of the action that opened it.
-  // The help promises to write an empty text only while the host can; without that it says what the person has to type.
-  const commitDialogCopy = dialogCommitAction === "commit_push_pr"
-    ? { title: t("forge.commitPushKind", { kind: shortLabel }), help: t(gitTextGeneration ? "forge.commitPushKindHelp" : "forge.commitPushKindHelpTyped", { kind: shortLabel }), submit: t("forge.commitPushKind", { kind: shortLabel }), newBranch: t("forge.commitPushKindNewBranch", { kind: shortLabel }) }
-    : dialogCommitAction === "commit_push"
-      ? { title: t("forge.commitPush"), help: t(gitTextGeneration ? "forge.commitPushHelp" : "forge.commitPushHelpTyped"), submit: t("forge.commitPush"), newBranch: t("forge.commitPushNewBranch") }
-      : { title: t("forge.commitChanges"), help: t(gitTextGeneration ? "forge.commitHelp" : "forge.commitHelpTyped"), submit: t("common.developerCommit"), newBranch: t("forge.commitNewBranch") };
+  const dialogCopy = gitDialogCopy(t, { dialog: visibleDialog, commitAction: dialogCommitAction, generation: gitTextGeneration, kind: shortLabel, gitStatus });
   async function executeGitAction(input: GitActionInput) {
     if (!gitCwd || actionBusy.current || draftWriteBlocked) return;
     if (input.prTargetParent && !canUseFork) { toastManager.add({ type: "error", title: t("forge.actionFailed"), description: t("forge.forkParentUnavailable") }); return; }
@@ -499,10 +492,7 @@ function LocalGitActionsControl({
           },
         },
       );
-      keepGitDialogText(client, textScope, {
-        ...(includesCommit ? { message: "" } : {}),
-        ...(input.action === "create_pr" || input.action === "commit_push_pr" ? { title: "", body: "" } : {}),
-      });
+      forgetUsedGitDialogText(client, textScope, input.action);
       const outcome = resolveGitActionOutcomeCopy(result, shortLabel);
       if (outcome.openPullRequest) onOpenPullRequest?.(outcome.openPullRequest);
       if (isPanel) {
@@ -806,18 +796,10 @@ function LocalGitActionsControl({
         <DialogPopup>
           <DialogHeader>
             <DialogTitle>
-              {visibleDialog === "push"
-                ? t("forge.pushCommits")
-                : visibleDialog === "create_pr"
-                  ? t("forge.createKind", { kind: shortLabel })
-                  : commitDialogCopy.title}
+              {dialogCopy.title}
             </DialogTitle>
             <DialogDescription>
-              {visibleDialog === "push"
-                ? t((gitStatus?.aheadCount ?? 0) === 1 ? "forge.pushDescriptionOne" : "forge.pushDescriptionOther", { count: gitStatus?.aheadCount ?? 0, branch: gitStatus?.refName ?? t("forge.currentBranch") })
-                : visibleDialog === "create_pr"
-                  ? t(gitTextGeneration ? "forge.createDescription" : "forge.createDescriptionTyped", { kind: shortLabel, branch: gitStatus?.refName ?? t("forge.currentBranch") })
-                  : commitDialogCopy.help}
+              {dialogCopy.help}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
@@ -969,14 +951,14 @@ function LocalGitActionsControl({
                   disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(true)}
                 >
-                  {commitDialogCopy.newBranch}
+                  {dialogCopy.newBranch}
                 </Button>
                 <Button
                   size="sm"
                   disabled={noneSelected || isBusy || (!gitTextGeneration && (!commitMessage.trim() || (dialogCommitAction === "commit_push_pr" && !prTitle.trim())))}
                   onClick={() => handleDialogSubmit(false)}
                 >
-                  {commitDialogCopy.submit}
+                  {dialogCopy.submit}
                 </Button>
               </>
             ) : activeDialog === "push" ? (
