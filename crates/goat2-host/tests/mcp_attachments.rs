@@ -1207,20 +1207,20 @@ async fn delivery_refuses_links_secrets_and_files_of_others() {
     std::fs::write(&secret, b"KEY=1").unwrap();
     let foreign = t.folder(&other).join("theirs.pdf");
     std::fs::write(&foreign, b"pdf").unwrap();
-    let mut cases = vec![
+    #[cfg(unix)]
+    let link = folder.join("link.pdf");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&foreign, &link).unwrap();
+    let cases = [
         (secret, "attachment_secret_path"),
         (folder.join("card.json"), "attachment_host_file"),
         (foreign.clone(), "attachment_outside_boundary"),
         (folder.join("gone.pdf"), "attachment_not_found"),
         (folder.join("../x.pdf"), "invalid_params"),
         (folder.clone(), "not_a_file"),
+        #[cfg(unix)]
+        (link, "attachment_symlink"),
     ];
-    #[cfg(unix)]
-    {
-        let link = folder.join("link.pdf");
-        std::os::unix::fs::symlink(&foreign, &link).unwrap();
-        cases.push((link, "attachment_symlink"));
-    }
     for (i, (bad, why)) in cases.iter().enumerate() {
         let result = t.deliver(&caller, &[&good, bad], &format!("bad{i}")).await;
         assert_eq!(reason(result), *why, "{}", bad.display());
