@@ -415,8 +415,7 @@ class LiveVoiceV2MuteTest {
 
     private class Call(val test: TestScope, transport: String) {
         /** A recorder blocks the thread that reads it, so a call with one cannot run on the test's only thread. */
-        private val hasRecorder = !transport.endsWith("webrtc")
-        val phone = Phone(if (hasRecorder) Dispatchers.IO else StandardTestDispatcher(test.testScheduler))
+        val phone = Phone(if (!transport.endsWith("webrtc")) Dispatchers.IO else StandardTestDispatcher(test.testScheduler))
         val peers = mutableListOf<Peer>()
         val talk = Talk()
         val speaker = Voice()
@@ -462,14 +461,7 @@ class LiveVoiceV2MuteTest {
         val state get() = holder.state.value.sessionState
         val isMuted get() = holder.state.value.isMuted
 
-        fun settle() {
-            test.runCurrent()
-            if (!hasRecorder) return
-            repeat(20) {
-                Thread.sleep(5)
-                test.runCurrent()
-            }
-        }
+        fun settle() = test.runCurrent()
 
         /** Waits for work on another thread. */
         fun until(what: String, done: () -> Boolean) = waitFor(what) {
@@ -540,7 +532,7 @@ class LiveVoiceV2MuteTest {
             val deadline = System.nanoTime() + 20_000_000_000L
             while (!done()) {
                 assertTrue(what, System.nanoTime() < deadline)
-                Thread.sleep(5)
+                Thread.sleep(5) // discipline-allow: test-fixed-sleep the pause between two looks at another thread, with a deadline
             }
         }
     }
