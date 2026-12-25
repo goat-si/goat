@@ -59,7 +59,9 @@ enum WorkspaceCommandPalette {
     /// Ranks like RN and Web. A leading ">" searches actions only. `items` come in recency order within a kind.
     static func results(_ items: [WorkspaceCommandPaletteItem], query: String) -> [WorkspaceCommandPaletteItem] {
         let actionsOnly = query.hasPrefix(">")
-        let terms = fold(actionsOnly ? String(query.dropFirst()) : query).split(whereSeparator: \.isWhitespace).map(String.init)
+        let typed = actionsOnly ? String(query.dropFirst()) : query
+        let terms = searchTerms(typed)
+        let currentTerms = FormerKoreanWords.inCurrentWords(typed).map(searchTerms)
         let candidates = actionsOnly ? items.filter { $0.kind == .action } : items
         guard !terms.isEmpty else {
             let threads = candidates.filter { $0.kind == .thread }.prefix(browseThreadLimit)
@@ -67,7 +69,8 @@ enum WorkspaceCommandPalette {
         }
         let groups = [WorkspaceCommandPaletteItem.Kind.action, .thread, .project].compactMap { kind -> (best: Int, items: [WorkspaceCommandPaletteItem])? in
             let ranked = candidates.enumerated().compactMap { index, item -> (item: WorkspaceCommandPaletteItem, score: Int, index: Int)? in
-                guard item.kind == kind, let score = score(item, terms: terms) else { return nil }
+                guard item.kind == kind,
+                      let score = Self.score(item, terms: terms) ?? currentTerms.flatMap({ Self.score(item, terms: $0) }) else { return nil }
                 return (item, score, index)
             }.sorted {
                 if $0.item.isOpen != $1.item.isOpen { return !$0.item.isOpen }
@@ -85,6 +88,10 @@ enum WorkspaceCommandPalette {
                 let limit = isThreads ? threadLimit : threadsMatch ? secondaryLimit : group.items.count
                 return group.items.prefix(limit)
             }
+    }
+
+    private static func searchTerms(_ text: String) -> [String] {
+        fold(text).split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
     /// Every term has to match. A title that starts with a term beats a word start, any part of the title, then other text.

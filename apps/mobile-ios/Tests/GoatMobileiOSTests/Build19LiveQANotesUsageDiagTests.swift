@@ -522,7 +522,7 @@ final class Build19LiveQANotesUsageDiagTests: XCTestCase {
         )
         XCTAssertEqual(
             UsageFormatting.omittedMachinesNotice(count: snapshot.fleetOmittedMachines, locale: Locale(identifier: "ko_KR")),
-            "조회하지 않은 머신: 7대"
+            "조회하지 않은 기기: 7대"
         )
         XCTAssertNil(LiveGoatCoreClient.parseUsageLedgerScopeOmittedMachines(["omittedMachines": -1]))
         XCTAssertEqual(LiveGoatCoreClient.parseUsageLedgerScopeOmittedMachines([:]), 0)

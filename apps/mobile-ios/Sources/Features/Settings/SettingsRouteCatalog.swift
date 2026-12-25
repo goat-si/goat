@@ -109,7 +109,7 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settingsMemory: return l10n(.memoryTitle)
         case .settingsProviderAccounts: return isKo ? "공급자 계정" : "Provider accounts"
         case .settingsSecretProviders: return isKo ? "1Password 계정" : "1Password accounts"
-        case .settingsEnvironmentNewThreads: return isKo ? "새 스레드" : "New threads"
+        case .settingsEnvironmentNewThreads: return isKo ? "새 대화" : "New threads"
         case .settingsEnvironmentSourceControl: return isKo ? "소스 제어" : "Source control"
         case .settingsEnvironmentAgentBehavior: return isKo ? "에이전트 동작" : "Agent behavior"
         case .settingsEnvironmentMaintenance: return isKo ? "유지 관리" : "Maintenance"

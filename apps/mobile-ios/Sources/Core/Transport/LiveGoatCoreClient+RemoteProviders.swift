@@ -417,7 +417,7 @@ extension MobileWireRoutingBridge {
         }
         let visible = peers.filter(\.hasReading), collapsed = peers.filter { !$0.hasReading }
         let online = collapsed.filter(\.online).count, offline = collapsed.count - online
-        let summary = collapsed.isEmpty ? "" : (localeTag?.lowercased().hasPrefix("ko") == true ? "표시할 사용량이 없는 머신 \(collapsed.count)대" : "\(collapsed.count) machines with no reading")
+        let summary = collapsed.isEmpty ? "" : (localeTag?.lowercased().hasPrefix("ko") == true ? "표시할 사용량이 없는 기기 \(collapsed.count)대" : "\(collapsed.count) machines with no reading")
         return MobileWireUsagePeerCollapseResult(visiblePeers: visible, collapsedEmptyPeers: collapsed, collapsedCount: collapsed.count, collapsedOnlineCount: online, collapsedOfflineCount: offline, summaryLocalized: summary, detailLocalized: summary, singlePeerEmptyLabel: nil)
         #endif
     }

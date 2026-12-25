@@ -10,7 +10,7 @@ enum ThreadConversationL10n {
     static func continueWithoutSetup(_ locale: Locale) -> String { text("Continue without setup", "설정 없이 계속", locale) }
     static func workLocally(_ locale: Locale) -> String { text("Work locally", "로컬에서 작업", locale) }
     static func workLocallyHint(_ locale: Locale) -> String {
-        text("Stops the setup and starts a new thread in the project folder", "설정을 멈추고 프로젝트 폴더에서 새 스레드를 시작합니다", locale)
+        text("Stops the setup and starts a new thread in the project folder", "설정을 멈추고 프로젝트 폴더에서 새 대화를 시작합니다", locale)
     }
     static var setupNotRetried: String { text("The computer did not start the setup again.", "컴퓨터가 설정을 다시 시작하지 않았습니다.", nil) }
     static var localThreadNotStarted: String {

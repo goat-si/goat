@@ -92,7 +92,7 @@ fn peer_collapse_20_empty_and_2_active_peers_en_and_ko() {
         &UsagePeerCollapseScope::AllEnvironments,
         Some("ko_KR"),
     );
-    assert_eq!(res_ko.summary_ko, "한도 정보 없는 머신 18대");
+    assert_eq!(res_ko.summary_ko, "한도 정보 없는 기기 18대");
     assert_eq!(res_ko.detail_ko, "온라인 13 · 오프라인 5");
     assert_eq!(res_ko.summary_localized, res_ko.summary_ko);
     assert_eq!(res_ko.detail_localized, res_ko.detail_ko);
@@ -210,7 +210,7 @@ fn omitted_machines_validation_and_notices() {
     );
     assert_eq!(
         format_omitted_machines_notice(1_250, Some("ko_KR")),
-        "조회하지 않은 머신: 1,250대"
+        "조회하지 않은 기기: 1,250대"
     );
 }
 
@@ -309,7 +309,7 @@ fn fleet_aggregation_dedups_overlapping_hubs_and_sums_disjoint_meshes() {
     );
     assert_eq!(
         result.omitted_notice_ko.as_deref(),
-        Some("조회하지 않은 머신: 7대")
+        Some("조회하지 않은 기기: 7대")
     );
     // hub-node-a normalized to env-a (P1-3).
     assert!(result.machines.iter().any(|m| m.id == "env-a"));
