@@ -367,6 +367,7 @@ describe("microphone at the start of a WebRTC call", () => {
       const stream = { getAudioTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream;
       const offer = createLiveWebRtcOffer({
         isMuted: () => muted,
+        providerEvents: false,
         openMicrophone: () => new Promise((resolve) => (open = () => resolve(stream))),
         onRemoteStream: () => {},
         onFailed: () => {},

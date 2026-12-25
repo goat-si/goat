@@ -23,7 +23,7 @@ import { HintButton } from "../../media-gen/HintButton.tsx";
 import { formatMediaRatioLabel, formatMediaSizeLabel, mediaFormatLabel, mediaQualityLabel } from "../../media-gen/studio.ts";
 import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
 import { observeResize } from "../../uiHelpersEntry.ts";
-import { FormatOptions, ModelOptions } from "./deferredMediaStudioParts.ts";
+import { FormatOptions, ModelOptions } from "./deferredMediaStudioParts.tsx";
 import type { MediaStudioController } from "./useMediaStudioController.ts";
 
 type T = (key: WebTranslationKey, vars?: WebTranslationVars) => string;

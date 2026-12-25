@@ -7,7 +7,7 @@ const CHANGED_IMPORTS: Readonly<Record<string, ReadonlyArray<readonly [now: stri
   ],
   "V2ItemInspector.tsx": [
     // #7115: the diff target moved to fileChangeDiffTarget.ts, so a collapsed row does not load the inspector.
-    ["import { fileChangeDiffTarget } from \"./fileChangeDiffTarget\";\n", ""],
+    ["import { fileChangeDiffTarget } from \"../../timeline/fileChangeDiffTarget\";\n", ""],
     ["import type { OpenTurnDiff } from \"../../diffPanelStore\";", "import type { DiffPanelSourceItem, OpenTurnDiff } from \"../../diffPanelStore\";"],
     ["  OrchestrationV2TurnItem,\n", "  OrchestrationV2TurnItem,\n  RunId,\n"],
     ["function SyntaxTokens(", "/**\n * The diff a file-change summary opens: the whole run for multi-file edits, else that file. An\n * edit whose patch the server holds names itself too, so the panel shows that edit's own patch.\n */\nexport function fileChangeDiffTarget(projectedItem: OrchestrationV2ProjectedTurnItem): {\n  readonly runId: RunId;\n  readonly filePath: string | undefined;\n  readonly sourceItem: DiffPanelSourceItem | undefined;\n} | null {\n  const item = projectedItem.item;\n  if (item.type !== \"file_change\" || item.runId === null) return null;\n  return {\n    runId: item.runId,\n    filePath: item.changes !== undefined && item.changes.length > 1 ? undefined : item.fileName,\n    sourceItem:\n      item.patchOmitted === true\n        ? {\n            threadId: projectedItem.sourceThreadId,\n            itemId: projectedItem.sourceItemId,\n            revision: turnItemDetailRevision(item),\n          }\n        : undefined,\n  };\n}\n\nfunction SyntaxTokens("],
@@ -19,7 +19,7 @@ const CHANGED_IMPORTS: Readonly<Record<string, ReadonlyArray<readonly [now: stri
   ],
   "TimelineWorkEntryRow.tsx": [
     // #7115: an expanded row's body is a deferred chunk (deferredTimelineParts.tsx).
-    ["import { FetchedToolOutput, FileChangeInlineDiff, V2ItemInspector, fileChangeDiffTarget } from \"./deferredTimelineParts\";", "import { FetchedToolOutput, V2ItemInspector, fileChangeDiffTarget } from \"./V2ItemInspector\";\nimport { FileChangeInlineDiff } from \"./FileChangeInlineDiff\";"],
+    ["import { FetchedToolOutput, FileChangeInlineDiff, V2ItemInspector, fileChangeDiffTarget } from \"../../timeline/deferredTimelineParts\";", "import { FetchedToolOutput, V2ItemInspector, fileChangeDiffTarget } from \"./V2ItemInspector\";\nimport { FileChangeInlineDiff } from \"./FileChangeInlineDiff\";"],
     ["} from \"~/timeline/workLogUserInput.ts\";\n", "} from \"@goat2/client-runtime/work-log/user-input\";\n"],
     ["import { notificationChildThreadId } from \"@goat2/client/runtime/state/threadExecution\";\n", "import { notificationChildThreadId } from \"@goat2/client-runtime/state/thread-execution\";\n"],
     ["} from \"@goat2/client/runtime/work-log/presentation\";\n", "} from \"@goat2/client-runtime/work-log/presentation\";\n"],

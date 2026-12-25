@@ -71,7 +71,7 @@ import { cn } from "~/lib/utils";
 import { isImeComposingEvent } from "~/ui-state/ime";
 import { SessionClearedDivider } from "../../timeline/SessionClearedDivider";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
-import { FetchedToolOutput, FileChangeInlineDiff, V2ItemInspector, fileChangeDiffTarget } from "./deferredTimelineParts";
+import { FetchedToolOutput, FileChangeInlineDiff, V2ItemInspector, fileChangeDiffTarget } from "../../timeline/deferredTimelineParts";
 import { ComputerUseRunCard } from "./ComputerUseRunCard";
 import { ComputerUseHistorySection } from "./ComputerUseHistorySection";
 import { fileChangeTargetPaths } from "@goat2/client/work-log";

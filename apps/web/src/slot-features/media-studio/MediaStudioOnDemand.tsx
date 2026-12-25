@@ -1,5 +1,5 @@
 // What Media Studio draws only after a click: the model list, the Add menu, the body of More, the options sheet of a
-// narrow window, and the line that says what a model switch changed. One chunk (deferredMediaStudioParts.ts), so the
+// narrow window, and the line that says what a model switch changed. One chunk (deferredMediaStudioParts.tsx), so the
 // page's first chunk does not carry them (#7115).
 import { useState, type ReactNode } from "react";
 import { groupMediaModelsByRoute, mediaModelKey, mediaModelRouteKind, type MediaModelCapability, type MediaRouteKind, type MediaStudioOptionChange } from "@goat2/client";

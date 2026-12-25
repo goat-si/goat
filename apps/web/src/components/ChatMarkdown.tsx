@@ -174,7 +174,7 @@ import { IssueLinkPreview, resolveIssuePreviewTarget } from "./issue/IssueLinkPr
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
 import { loadMarkdownHtmlParser } from "@goat2/shared/markdownHtmlParser";
 import { createMarkdownRenderer } from "./chat/markdownRenderer";
-import { renderMarkdownWithParser, useMarkdownHtmlParserState } from "./chat/markdownHtmlParserState";
+import { renderMarkdownWithParser, useMarkdownHtmlParserState } from "../timeline/markdownHtmlParserState";
 import {
   EMPTY_FINISHED_MARKDOWN_BLOCKS,
   splitStreamingMarkdownBlocks,

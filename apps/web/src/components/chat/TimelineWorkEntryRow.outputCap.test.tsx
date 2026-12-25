@@ -15,7 +15,7 @@ vi.mock("../../state/queries", async (importOriginal) => ({
   useTurnItemDetail: () => ({ data: { item: state.fetched }, isPending: false, error: null }),
 }));
 vi.mock("~/hooks/useCopyToClipboard", () => ({ useCopyToClipboard: () => ({ copyToClipboard: state.copy, isCopied: false }) }));
-import { FetchedToolOutput, V2ItemInspector } from "./deferredTimelineParts";
+import { FetchedToolOutput, V2ItemInspector } from "../../timeline/deferredTimelineParts";
 import { SimpleWorkEntryRow } from "./TimelineWorkEntryRow";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

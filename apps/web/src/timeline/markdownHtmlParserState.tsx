@@ -6,9 +6,9 @@ import {
   subscribeMarkdownHtmlParser,
   type MarkdownHtmlParserState,
 } from "@goat2/shared/markdownHtmlParser";
-import { webT } from "../../i18n/index.ts";
-import { Button } from "../ui/button";
-import { isProvisionalMarkdown } from "./markdownRenderer";
+import { webT } from "../i18n/index.ts";
+import { Button } from "../components/ui/button";
+import { isProvisionalMarkdown } from "../components/chat/markdownRenderer";
 
 export const useMarkdownHtmlParserState = (): MarkdownHtmlParserState =>
   useSyncExternalStore(subscribeMarkdownHtmlParser, markdownHtmlParserState, markdownHtmlParserState);

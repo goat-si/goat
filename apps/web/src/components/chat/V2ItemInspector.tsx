@@ -40,7 +40,7 @@ import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
 import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPanel";
 import { formatFileChangeLine } from "./V2ItemInspector.logic";
-import { fileChangeDiffTarget } from "./fileChangeDiffTarget";
+import { fileChangeDiffTarget } from "../../timeline/fileChangeDiffTarget";
 import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { CopyRegion, ShellCommandLine, ToolCallCard } from "./ToolCallCard";

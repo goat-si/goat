@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import type { MediaModelCapability } from "@goat2/client";
-import { MEDIA_STUDIO_PARTS } from "./deferredMediaStudioParts.ts";
+import { loadMediaStudioParts } from "./deferredMediaStudioParts.tsx";
 import { ModelPicker } from "./MediaStudioOptions.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -19,7 +19,7 @@ it("focuses the chosen model when the list arrives after the popover opened", as
   act(() => container.querySelector<HTMLElement>("[data-media-model-open]")!.click());
   expect(container.querySelector("[role=dialog]")).not.toBeNull();
   expect(container.querySelector("[data-media-model]")).toBeNull();
-  await act(async () => { await Promise.all(MEDIA_STUDIO_PARTS.map((part) => part.preload())); });
+  await act(async () => { await loadMediaStudioParts(); });
   expect(document.activeElement?.getAttribute("data-media-model")).toBe("second");
   act(() => root.unmount());
   container.remove();

@@ -12,7 +12,7 @@ const gate = vi.hoisted(() => {
   const opened = new Promise<void>((resolve) => { open = resolve; });
   return { open, opened };
 });
-vi.mock("./HtmlRenderFrame", async () => {
+vi.mock("../components/chat/HtmlRenderFrame", async () => {
   await gate.opened;
   return { HtmlRenderFrame: () => createElement("p", { "data-frame": "" }, "visual") };
 });
@@ -35,7 +35,7 @@ it("holds a saved visual's height until its chunk arrives", async () => {
 });
 
 it("keeps every part out of the timeline's static imports", () => {
-  for (const file of ["TimelineWorkEntryRow.tsx", "TimelineV2EventRow.tsx", "TimelineAssistantRows.tsx", "ViewedToolImages.tsx", "../../timeline/timelineHelpers.tsx", "../../timeline/V1ThreadTimeline.tsx"]) {
+  for (const file of ["../components/chat/TimelineWorkEntryRow.tsx", "../components/chat/TimelineV2EventRow.tsx", "../components/chat/TimelineAssistantRows.tsx", "../components/chat/ViewedToolImages.tsx", "timelineHelpers.tsx", "V1ThreadTimeline.tsx"]) {
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
     expect(source.match(/^import (?!type ).*from "[^"]*\/(?:V2ItemInspector|HtmlRenderFrame|FileChangeInlineDiff|MediaGenCard)(?:\.tsx)?";$/gmu), file).toBeNull();
   }

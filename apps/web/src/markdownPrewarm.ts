@@ -17,7 +17,7 @@ let scheduled = false;
 async function prewarmMarkdown(): Promise<void> {
   const [{ prewarmChatMarkdown }, { TIMELINE_PARTS }, { DOCK_PANELS }, { default: GitActionsControl }] = await Promise.all([
     import("./components/ChatMarkdown.tsx"),
-    import("./components/chat/deferredTimelineParts.tsx"),
+    import("./timeline/deferredTimelineParts.tsx"),
     import("./dock/deferredDockPanels.tsx"),
     import("./components/GitActionsControl.tsx"),
   ]);

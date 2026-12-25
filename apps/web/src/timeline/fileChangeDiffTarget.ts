@@ -1,6 +1,6 @@
 import type { OrchestrationV2ProjectedTurnItem, RunId } from "@goat2/contracts";
 import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
-import type { DiffPanelSourceItem } from "../../diffPanelStore";
+import type { DiffPanelSourceItem } from "../diffPanelStore";
 
 /**
  * The diff a file-change summary opens: the whole run for multi-file edits, else that file. An

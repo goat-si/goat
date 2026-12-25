@@ -80,6 +80,7 @@ import {
   sendByokDataChannelJson,
   stopMediaStream,
   type ByokChannelHandle,
+  type LiveWebRtcOffer,
 } from "./liveVoiceByokChannel.ts";
 import { createHeldWorkNotifier, isOutsideLiveTextField, LIVE_VOICE_IDLE_SNAPSHOT, liveVoiceCallIdentity, liveVoiceInputOf, resolveLiveVoiceKey } from "./liveVoiceStateMachine.ts";
 import {
@@ -129,8 +130,7 @@ let activeSocket: WebSocket | null = null;
 let activePeer: RTCPeerConnection | null = null;
 let activeDataChannel: RTCDataChannel | null = null;
 let activeByok: ByokChannelHandle | null = null;
-/** Set before the first call on the OpenAI Realtime channel is wired, and kept (openWebRtc). */
-let wireByokDataChannel: typeof import("./liveVoiceByokEvents.ts").wireByokDataChannel | null = null;
+let wireActiveEvents: LiveWebRtcOffer["wireEvents"] = null;
 let activeV2: LiveV2Channel | null = null;
 let activePcm: LivePcmPlayer | null = null;
 let activeCapture: VoiceCapture | null = null;
@@ -586,7 +586,7 @@ async function startPcmCapture(gen: number, send: (frame: Uint8Array) => void, m
 
 function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, initialItems: ReturnType<typeof buildLiveVoiceInitialItems>, v2: boolean): void {
   // Attach DataChannel listeners BEFORE setRemoteDescription so open/events never race.
-  activeByok = wireByokDataChannel!(channel, mode, initialItems, {
+  activeByok = wireActiveEvents?.(channel, mode, initialItems, {
     isCurrent: () => gen === activeGeneration,
     getState: () => getLiveVoiceSnapshot(),
     getAudioElement: () => activeAudioElement,
@@ -615,16 +615,13 @@ function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, ini
           targetRefFor: (threadId: string) => liveV2ProposalTarget(getLiveVoiceSnapshot(), activeV2, threadId),
         }
       : {}),
-  });
+  }) ?? null;
 }
 
 async function openWebRtc(gen: number, providerEvents: boolean): Promise<string | undefined> {
-  // Loads while the microphone opens. The channel is wired as soon as this returns, before the answer is applied.
-  const wiring = providerEvents && !wireByokDataChannel ? import("./liveVoiceByokEvents.ts").then((m) => { wireByokDataChannel = m.wireByokDataChannel; }) : undefined;
-  wiring?.catch(() => undefined); // reported below, once the microphone it would leave open is known
   const devices = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
   const created = await createLiveWebRtcOffer({
-    isMuted: () => micMuted,
+    isMuted: () => micMuted, providerEvents,
     openMicrophone: async () => (devices?.getUserMedia ? openLiveMicrophone(devices) : null),
     // The new output starts at the gain the call asks for: a muted speaker stays muted across a reconnect.
     onRemoteStream: (stream) => {
@@ -633,18 +630,9 @@ async function openWebRtc(gen: number, providerEvents: boolean): Promise<string 
     // The host may be out of reach too. A close that is not final waits for it, and onReattach looks at the peer again.
     onFailed: () => (gen === activeGeneration && activeSocket ? activeSocket.close(4000) : handleSocketClosed(gen)),
   });
-  const discard = () => {
+  if (gen !== activeGeneration) {
     stopMediaStream(created?.media ?? null);
     created?.peer.close();
-  };
-  try {
-    await wiring;
-  } catch (err) {
-    discard();
-    throw err;
-  }
-  if (gen !== activeGeneration) {
-    discard();
     return undefined;
   }
   if (!created) return undefined;
@@ -653,6 +641,7 @@ async function openWebRtc(gen: number, providerEvents: boolean): Promise<string 
   applyMicMute();
   activePeer = created.peer;
   activeDataChannel = created.dataChannel;
+  wireActiveEvents = created.wireEvents;
   return created.sdpOffer;
 }
 

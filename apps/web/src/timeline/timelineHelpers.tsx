@@ -3,7 +3,7 @@ import { use, type ReactNode } from "react";
 import { RunId, type OrchestrationV2RunStatus } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import type { ChatMessage } from "../types.ts";
-import { HtmlRenderFrame } from "../components/chat/deferredTimelineParts.tsx";
+import { HtmlRenderFrame } from "./deferredTimelineParts.tsx";
 import type { MessagesTimelineRow, TimelineLatestRun } from "../components/chat/MessagesTimeline.logic.ts";
 import { TimelineRowCtx } from "../components/chat/timelineRowContext.ts";
 import { screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";

@@ -23,7 +23,7 @@ import { useWebT } from "../../i18n/index.ts";
 
 interface ThreadFindBarProps {
   /** Attached while the bar is shown. */
-  readonly barRef?: RefCallback<HTMLDivElement> | undefined;
+  readonly attach?: RefCallback<HTMLDivElement> | undefined;
   readonly open: boolean;
   readonly query: string;
   readonly matchCount: number;
@@ -46,7 +46,7 @@ interface ThreadFindBarProps {
 
 export const THREAD_FIND_BAR_RESERVED_HEIGHT = 36 + THREAD_DETAILS_CARD_GAP;
 
-export function ThreadFindBar(props: ThreadFindBarProps) {
+export function ThreadFindBar({ attach, ...props }: ThreadFindBarProps) {
   const t = useWebT();
   const inputRef = useRef<HTMLInputElement | null>(null);
   // An IME syllable being composed is shown but not searched: find searches it
@@ -111,7 +111,7 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
 
   return (
     <div
-      ref={props.barRef}
+      ref={attach}
       data-thread-find-bar
       className="absolute top-3 right-3 z-40 w-[min(var(--thread-details-panel-width),calc(100%-1.5rem))] transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none"
     >

@@ -37,7 +37,7 @@ export function preloadStartContent(client: Pick<HostClient, "getSnapshot">, sta
   const { html, visuals } = startContentOf(client.getSnapshot().state.threads, state);
   const loads = [
     ...(html ? [import("@goat2/shared/markdownHtmlParser").then((m) => m.loadMarkdownHtmlParser())] : []),
-    ...(visuals ? [import("../components/chat/deferredTimelineParts.tsx").then((m) => Promise.all(m.TIMELINE_VISUAL_PARTS.map((part) => part.preload())))] : []),
+    ...(visuals ? [import("../timeline/deferredTimelineParts.tsx").then((m) => Promise.all(m.TIMELINE_VISUAL_PARTS.map((part) => part.preload())))] : []),
   ];
   return loads.length === 0 ? null : Promise.all(loads);
 }

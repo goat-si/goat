@@ -7,7 +7,7 @@ import { use } from "react";
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import type { InlineToolOutputImageRef } from "./MessagesTimeline.logic.ts";
 import { TimelineRowCtx } from "./timelineRowContext.ts";
-import { MediaGenCard } from "./deferredTimelineParts.tsx";
+import { MediaGenCard } from "../../timeline/deferredTimelineParts.tsx";
 import { openMediaInThreadPanel } from "../../rightPanel/mediaPanel.ts";
 import { usePanelThreadId } from "../../rightPanel/panelThreadContext.ts";
 import { useAssetUrlState } from "../../assets/assetUrls.ts";

@@ -24,11 +24,10 @@ import {
   ReferenceSlots,
   SizeOptions,
 } from "./MediaStudioOptions.tsx";
-import { MEDIA_STUDIO_PARTS, OptionsSheet } from "./deferredMediaStudioParts.ts";
+import { loadMediaStudioParts, OptionsSheet } from "./deferredMediaStudioParts.tsx";
 import { mediaStudioStore, takePendingMediaView, useMediaStudioState } from "../../media-gen/studio.ts";
 import { useMediaStudioController } from "./useMediaStudioController.ts";
 import { uploadMediaInputViaApi } from "../../media-gen/api.ts";
-import { preloadWhenIdle } from "../../deferredSurface.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
 import "../../media-gen/media-studio.css";
 import { MediaButton } from "../../media-gen/HintButton.tsx";
@@ -111,7 +110,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
   // ratchet-allow react-effect-hooks -- the page loads its library and model list when it opens and mints fresh file links on focus.
   useEffect(() => {
     ensureMediaCapabilitiesLoaded();
-    preloadWhenIdle(MEDIA_STUDIO_PARTS);
+    void loadMediaStudioParts();
     if (store.getState().status === "idle") store.setFilter("all");
     else store.refreshIfStale();
     const onFocus = () => store.refreshIfStale();

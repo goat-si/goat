@@ -4,19 +4,19 @@
 // the thread it opens already holds one.
 import type { ComponentProps } from "react";
 import { htmlRenderFrameHeight, HTML_RENDER_COLUMN_WIDTH, HTML_RENDER_WIDE_WIDTH } from "@goat2/shared/htmlRender";
-import { DeferredLoadFailedNotice } from "../../DeferredLoadFailed.tsx";
-import { deferredSurface } from "../../deferredSurface.ts";
-import type { MediaGenCard as MediaGenCardType } from "../../media-gen/MediaGenCard.tsx";
-import { getSharedWidgetViewportLru } from "../../timeline/widgetViewportLru";
-import type { FileChangeInlineDiff as FileChangeInlineDiffType } from "./FileChangeInlineDiff";
-import type { HandoffCard as HandoffCardType } from "./HandoffCard";
-import type { HtmlRenderFrame as HtmlRenderFrameType } from "./HtmlRenderFrame";
-import type { FetchedToolOutput as FetchedToolOutputType, V2ItemInspector as V2ItemInspectorType } from "./V2ItemInspector";
+import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
+import { deferredSurface } from "../deferredSurface.ts";
+import type { MediaGenCard as MediaGenCardType } from "../media-gen/MediaGenCard.tsx";
+import { getSharedWidgetViewportLru } from "./widgetViewportLru";
+import type { FileChangeInlineDiff as FileChangeInlineDiffType } from "../components/chat/FileChangeInlineDiff";
+import type { HandoffCard as HandoffCardType } from "../components/chat/HandoffCard";
+import type { HtmlRenderFrame as HtmlRenderFrameType } from "../components/chat/HtmlRenderFrame";
+import type { FetchedToolOutput as FetchedToolOutputType, V2ItemInspector as V2ItemInspectorType } from "../components/chat/V2ItemInspector";
 
 export { fileChangeDiffTarget } from "./fileChangeDiffTarget";
 
 const failed = DeferredLoadFailedNotice;
-const inspector = () => import("./V2ItemInspector");
+const inspector = () => import("../components/chat/V2ItemInspector");
 
 export const V2ItemInspector = deferredSurface<ComponentProps<typeof V2ItemInspectorType>>(
   () => inspector().then((m) => m.V2ItemInspector),
@@ -27,7 +27,7 @@ export const FetchedToolOutput = deferredSurface<ComponentProps<typeof FetchedTo
   { failed },
 );
 export const FileChangeInlineDiff = deferredSurface<ComponentProps<typeof FileChangeInlineDiffType>>(
-  () => import("./FileChangeInlineDiff").then((m) => m.FileChangeInlineDiff),
+  () => import("../components/chat/FileChangeInlineDiff").then((m) => m.FileChangeInlineDiff),
   { failed },
 );
 
@@ -49,17 +49,17 @@ function HtmlRenderFramePending({ htmlRender }: HtmlRenderFrameProps) {
 }
 
 export const HtmlRenderFrame = deferredSurface<HtmlRenderFrameProps>(
-  () => import("./HtmlRenderFrame").then((m) => m.HtmlRenderFrame),
+  () => import("../components/chat/HtmlRenderFrame").then((m) => m.HtmlRenderFrame),
   { pending: HtmlRenderFramePending, failed },
 );
 
 export const MediaGenCard = deferredSurface<ComponentProps<typeof MediaGenCardType>>(
-  () => import("../../media-gen/MediaGenCard.tsx").then((m) => m.MediaGenCard),
+  () => import("../media-gen/MediaGenCard.tsx").then((m) => m.MediaGenCard),
   { failed },
 );
 
 export const HandoffCard = deferredSurface<ComponentProps<typeof HandoffCardType>>(
-  () => import("./HandoffCard").then((m) => m.HandoffCard),
+  () => import("../components/chat/HandoffCard").then((m) => m.HandoffCard),
   { failed },
 );
 

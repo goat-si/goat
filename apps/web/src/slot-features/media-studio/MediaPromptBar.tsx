@@ -23,7 +23,7 @@ import {
   sizeResultText,
   usePopoverDismiss,
 } from "./MediaStudioOptions.tsx";
-import { AddMenu, ModelOptions, SwitchNotice } from "./deferredMediaStudioParts.ts";
+import { AddMenu, ModelOptions, SwitchNotice } from "./deferredMediaStudioParts.tsx";
 import { formatMediaRatioLabel, mediaQualityLabel, useMediaStudioFocusNonce } from "../../media-gen/studio.ts";
 import type { MediaStudioController } from "./useMediaStudioController.ts";
 

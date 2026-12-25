@@ -455,6 +455,7 @@ describe("HostClientCore on its platform", () => {
     expect(toolTimer).toBeDefined();
 
     // The batch comes due while a frame is already asked for: it joins that frame.
+    toolTimer!.cleared = true;
     toolTimer!.run();
     expect(allWakes).toHaveBeenCalledTimes(0);
 

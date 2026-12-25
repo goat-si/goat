@@ -11,7 +11,11 @@ export interface LiveWebRtcOffer {
   readonly dataChannel: RTCDataChannel;
   readonly media: MediaStream | null;
   readonly sdpOffer: string;
+  /** Wires the events channel (liveVoiceByokEvents.ts); null on a route whose events the host reads. */
+  readonly wireEvents: WireEvents | null;
 }
+
+type WireEvents = typeof import("./liveVoiceByokEvents.ts").wireByokDataChannel;
 
 export function stopMediaStream(stream: MediaStream | null): void {
   for (const track of stream?.getTracks() ?? []) {
@@ -30,6 +34,8 @@ export function stopMediaStream(stream: MediaStream | null): void {
 export async function createLiveWebRtcOffer(options: {
   /** The person's mute choice at this moment; read when the tracks are attached, not when the call started. */
   readonly isMuted: () => boolean;
+  /** The page reads the provider's events: their code loads while the microphone opens. */
+  readonly providerEvents: boolean;
   /** Opens the microphone, or null where the browser has none to offer. The session owns that call. */
   readonly openMicrophone: () => Promise<MediaStream | null>;
   readonly onRemoteStream: (stream: MediaStream) => void;
@@ -39,6 +45,8 @@ export async function createLiveWebRtcOffer(options: {
   if (typeof RTCPeerConnection === "undefined") return null;
   const peer = new RTCPeerConnection();
   let media: MediaStream | null = null;
+  const events = options.providerEvents ? import("./liveVoiceByokEvents.ts") : null;
+  events?.catch(() => undefined); // reported where it is awaited, which also releases the microphone
   try {
     const dataChannel = peer.createDataChannel("oai-events");
     peer.ontrack = (event) => {
@@ -58,7 +66,8 @@ export async function createLiveWebRtcOffer(options: {
     }
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
-    return { peer, dataChannel, media, sdpOffer: offer.sdp ?? "" };
+    const wireEvents = events ? (await events).wireByokDataChannel : null;
+    return { peer, dataChannel, media, sdpOffer: offer.sdp ?? "", wireEvents };
   } catch (err) {
     stopMediaStream(media);
     peer.close();

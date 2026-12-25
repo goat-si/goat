@@ -11,7 +11,7 @@ import { Button } from "../components/ui/button";
 import { TextSearchIcon } from "../components/solar";
 import { useWebT } from "../i18n/index.ts";
 const loadHistorySearch = () => import("../historySearch/historySearch.ts");
-import { useMarkdownHtmlParserState } from "../components/chat/markdownHtmlParserState.tsx";
+import { useMarkdownHtmlParserState } from "./markdownHtmlParserState.tsx";
 import { ThreadFindTimelineContext } from "../components/chat/ThreadFindProvider.tsx";
 import { closeThreadFind, setThreadFindQuery, useThreadFindStore } from "../components/chat/threadFindStore.ts";
 import { stepThreadFindIndex } from "../components/chat/threadFind.ts";
@@ -222,7 +222,7 @@ export function ThreadFind({
 
   const bar = (
     <ThreadFindBar
-      barRef={cancelWithBar}
+      attach={cancelWithBar}
       open={open} query={query} matchCount={total} counting={Boolean(trimmed) && hostLoading && matches.length === 0}
       status={error ? "error" : null} onRetry={() => { cursorRef.current = null; if (hostFailed) setRetryNonce((n) => n + 1); else loadOlder(); }}
       activeIndex={index} navigationId={navigationId} settled={(!hostLoading && !error) || matches.length > 0}

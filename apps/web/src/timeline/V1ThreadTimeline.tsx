@@ -18,7 +18,7 @@ import type { InlineSkill } from "../composer/inlineSkills.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries.ts";
 import { useStableCallback } from "../hooks/useStableCallback.ts";
-import { HtmlRenderFrame } from "../components/chat/deferredTimelineParts.tsx";
+import { HtmlRenderFrame } from "./deferredTimelineParts.tsx";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../components/chat/MessagesTimeline.tsx";
 import { TimelineSystemDivider } from "../components/chat/TimelineSystemDivider.tsx";
 import { GitForkIcon } from "../components/solar/index.tsx";

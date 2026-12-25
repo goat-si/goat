@@ -5,7 +5,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi, beforeAll } from "vitest";
-import { TIMELINE_PARTS } from "../components/chat/deferredTimelineParts.tsx";
+import { TIMELINE_PARTS } from "../timeline/deferredTimelineParts.tsx";
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { LogLine, ThreadCard } from "@goat2/contracts-rs";

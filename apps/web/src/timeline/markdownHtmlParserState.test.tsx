@@ -7,9 +7,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadMarkdownHtmlParser, markdownHtmlParserState, setMarkdownHtmlParserLoader } from "@goat2/shared/markdownHtmlParser";
 import { searchableMessageSegments } from "@goat2/shared/threadFindText";
-import { CHAT_MARKDOWN_REHYPE_PLUGINS, CHAT_MARKDOWN_REMARK_PLUGINS } from "../../lib/markdownPipeline.ts";
+import { CHAT_MARKDOWN_REHYPE_PLUGINS, CHAT_MARKDOWN_REMARK_PLUGINS } from "../lib/markdownPipeline.ts";
 import { renderMarkdownWithParser, useMarkdownHtmlParserState } from "./markdownHtmlParserState.tsx";
-import { createMarkdownRenderer, isProvisionalMarkdown } from "./markdownRenderer.ts";
+import { createMarkdownRenderer, isProvisionalMarkdown } from "../components/chat/markdownRenderer.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
