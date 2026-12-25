@@ -4,6 +4,8 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
+#[path = "bot_exchange/boards.rs"]
+mod boards;
 #[path = "bot_exchange/prs.rs"]
 mod prs;
 #[path = "bot_exchange/wakes.rs"]
@@ -291,5 +293,48 @@ async fn a_restart_does_not_reset_the_count() {
         ["hop_limit", "unknown_origin"].contains(&sent.as_str()),
         "{sent}"
     );
+    w.host.shutdown().await;
+}
+
+/// A thread that is no bot takes part under its own name: it is counted, and it cannot carry work round without end.
+#[tokio::test]
+async fn messages_between_a_bot_and_an_ordinary_thread_are_counted() {
+    let w = World::new().await;
+    let (a, b, _) = w.bots();
+    let thread = w.ordinary_thread("notes").await;
+    w.person(&a, "compare the prices").await;
+    let ca = w.caller(&a).await;
+    ok(&w.send(&ca, &thread, "hop one").await);
+    w.read(&thread, "hop one").await;
+    let ct = w.caller(&thread).await;
+    ok(&w.send(&ct, &b, "hop two").await);
+    w.read(&b, "hop two").await;
+    let cb = w.caller(&b).await;
+    ok(&w.send(&cb, &thread, "hop three").await);
+    w.read(&thread, "hop three").await;
+    ok(&w.send(&ct, &b, "hop four").await);
+    w.read(&b, "hop four").await;
+    assert_eq!(
+        outcome(&w.send(&cb, &thread, "hop five").await),
+        "hop_limit"
+    );
+    w.host.shutdown().await;
+}
+
+/// GOAT does not know what woke this ordinary thread. It may still ask a bot, and all it asks counts together until a
+/// person writes there.
+#[tokio::test]
+async fn an_ordinary_thread_of_unknown_origin_has_one_exchange() {
+    let w = World::new().await;
+    let (_, b, c) = w.bots();
+    let thread = w.ordinary_thread("notes").await;
+    w.wake(&thread, "something finished").await;
+    ok(&w.send(&w.caller(&thread).await, &b, "check this").await);
+    w.finish(&thread, "Asked.").await;
+    w.wake(&thread, "something else finished").await;
+    w.read(&thread, "something else finished").await;
+    ok(&w.send(&w.caller(&thread).await, &c, "check that").await);
+    let flows = w.flows();
+    assert_eq!(flows.len(), 1, "{flows:?}");
     w.host.shutdown().await;
 }

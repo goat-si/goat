@@ -150,6 +150,20 @@ impl World {
         (main.session_thread_id, scout, critic)
     }
 
+    /// A thread that is no bot's. A person starts it, and its first run has ended.
+    pub async fn ordinary_thread(&self, title: &str) -> ThreadId {
+        let start = serde_json::json!({
+            "type": "start_thread", "reqId": title, "clientRequestId": title, "kind": "user", "title": title,
+            "cwd": self.dir.path(), "modelSelection": {"instanceId": "codex", "model": "test-model"},
+            "runtimeMode": "full-access", "text": "take notes"
+        });
+        let start: ClientFrame = serde_json::from_value(start).unwrap();
+        let started = self.host.command(start).await.unwrap();
+        let thread = started.thread_id.unwrap();
+        self.finish(&thread, "Ready.").await;
+        thread
+    }
+
     /// The person writes `text` in `thread`.
     pub async fn person(&self, thread: &ThreadId, text: &str) {
         self.host
