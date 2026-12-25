@@ -218,6 +218,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 lastInboundMsProvider = { maxOf(rt.lastInboundFrameMsByEnv[envId] ?: 0L, rt.lastAnswerMsByEnv[envId] ?: 0L) },
                 onSendKeepalivePing = {
                     val probeSubId = "${LiveFastRecovery.KEEPALIVE_PREFIX}$envId-${rt.zombieProbeCounter.getAndIncrement()}"
+                    rt.fastRecovery.onQuietQuestion(envId, probeSubId)
                     val pingFrame = JSONObject().put("type", LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS).put("subId", probeSubId)
                     if (rt.sendFireAndForgetFrame(envId, pingFrame)) probeSubId else null
                 },

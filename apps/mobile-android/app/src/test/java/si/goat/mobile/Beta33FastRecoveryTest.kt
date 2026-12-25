@@ -246,6 +246,68 @@ class Beta33FastRecoveryTest {
         assertTrue(download.isCompleted)
     }
 
+    /** A thread asks for small files again and again while its page needs its time. */
+    @Test
+    fun aSmallDownloadDoesNotTakeThePatienceOfAPage() = phone { p ->
+        p.connect()
+        p.client.observeThread(key)
+        p.bridge.answersLinkQuestions = false
+        advanceTimeBy(7_200)
+        val second = p.connect()
+        val download = async { p.client.fetchMediaLibrary(HUB, MediaLibraryQuery()) }
+        advanceTimeBy(500)
+        p.transfer.complete(JSONObject().put("status", 404))
+        runCurrent()
+        assertTrue(download.isCompleted)
+        advanceTimeBy(8_500)
+        assertFalse("The page still has six seconds after its four", p.isClosed(second))
+    }
+
+    @Test
+    fun anUploadThatStartsAfterTheQuestionGetsTheLongTimeToo() = phone { p ->
+        val socket = p.connect()
+        p.bridge.answersLinkQuestions = false
+        advanceTimeBy(9_000)
+        assertFalse(p.isClosed(socket))
+        val upload = async { p.client.uploadMediaInput(HUB, ByteArray(9), "image/png") }
+        advanceTimeBy(15_000)
+        assertFalse(p.isClosed(socket))
+        p.transfer.complete(JSONObject().put("status", 200).put("body", "{}"))
+        runCurrent()
+        assertTrue(upload.isCompleted)
+    }
+
+    @Test
+    fun aQuickAnswerEndsTheLongTimeOfAQuietConnection() = phone { p ->
+        val first = p.connect()
+        p.bridge.answersLinkQuestions = false
+        advanceTimeBy(12_600)
+        assertTrue(p.isClosed(first))
+        p.bridge.answersLinkQuestions = true
+        val second = p.connect()
+        advanceTimeBy(17_000)
+        p.bridge.answersLinkQuestions = false
+        advanceTimeBy(12_000)
+        assertTrue("Three seconds again", p.isClosed(second))
+    }
+
+    @Test
+    fun pullToRefreshReplacesADeadConnectionAfterEightSecondsAtMost() = phone { p ->
+        p.connect()
+        p.client.observeThread(key)
+        p.bridge.answersLinkQuestions = false
+        advanceTimeBy(7_200)
+        p.connect()
+        advanceTimeBy(10_300)
+        val third = p.connect()
+        val pull = async { p.client.runtime.linkCheck.forceReconnectAndRefresh("pull") }
+        advanceTimeBy(7_800)
+        assertFalse(p.isClosed(third))
+        advanceTimeBy(500)
+        assertTrue(p.isClosed(third))
+        pull.cancel()
+    }
+
     @Test
     fun pullToRefreshHasThePatienceOfASlowLink() = phone { p ->
         p.connect()

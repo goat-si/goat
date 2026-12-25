@@ -38,6 +38,7 @@ internal class LiveFastRecovery(
     private class Probe { var isWantedAgain = false }
 
     private val questions = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private val quietQuestions = ConcurrentHashMap<String, Pair<String, Long>>()
     private val questionSeq = AtomicLong()
     private val probes = HashMap<String, Probe>()
     private val lastSlowProbeMs = ConcurrentHashMap<String, Long>()
@@ -66,8 +67,10 @@ internal class LiveFastRecovery(
      * All 30 while something is sent: that fills the way up, the answer is late, and an upload without its socket is lost.
      */
     fun probeTimeoutMs(environmentId: String): Long =
-        if (rt.attachedSockets[environmentId]?.let { uploads.containsKey(it.socketId) } == true) MAX_PROBE_MS
+        if (isSending(environmentId)) MAX_PROBE_MS
         else (PROBE_TIMEOUT_MS shl (silentSockets[environmentId] ?: 0).coerceAtMost(MAX_SHIFT)).coerceAtMost(MAX_PROBE_MS)
+
+    fun isSending(environmentId: String): Boolean = rt.attachedSockets[environmentId]?.let { uploads.containsKey(it.socketId) } == true
 
     /** 8, 16, then 30 seconds. */
     fun dialTimeoutMs(environmentId: String): Long =
@@ -97,6 +100,9 @@ internal class LiveFastRecovery(
      */
     fun onInboundText(rawJson: String): Boolean {
         for ((subId, answer) in questions) if (rawJson.contains("\"$subId\"")) answer.complete(Unit)
+        for ((id, question) in quietQuestions) {
+            if (rawJson.contains("\"${question.first}\"") && quietQuestions.remove(id, question)) onAnswer(id, rt.clockMs() - question.second)
+        }
         // A quote inside a message is escaped, so no text can look like this.
         return rawJson.contains(LINK_QUESTION_ID) || rawJson.contains(KEEPALIVE_ID)
     }
@@ -132,12 +138,20 @@ internal class LiveFastRecovery(
             return transfer().also { isDone = true }
         } finally {
             val left = running.countDown(key)
-            if (isDone && !isSending && left == null) silentSockets.remove(environmentId)
+            if (isDone && !isSending && left == null && !waitingReads.containsKey(environmentId)) silentSockets.remove(environmentId)
         }
     }
 
     private fun ConcurrentHashMap<String, Int>.countDown(key: String): Int? =
         computeIfPresent(key) { _, count -> (count - 1).takeIf { it > 0 } }
+
+    /** While a page or a file is on its way, one quick answer says nothing about how long that needs. */
+    private fun onAnswer(environmentId: String, tookMs: Long) {
+        if (tookMs <= PROBE_TIMEOUT_MS && !waitingReads.containsKey(environmentId) && !downloads.containsKey(environmentId)) silentSockets.remove(environmentId)
+    }
+
+    /** The quiet check asks [subId]. Whoever sends it waits for the answer. This only sees how quick it was. */
+    fun onQuietQuestion(environmentId: String, subId: String) { quietQuestions[environmentId] = subId to rt.clockMs() }
 
     /** The socket of [environmentId] was given up because it stayed silent. */
     fun onSilent(environmentId: String) { silentSockets.merge(environmentId, 1, Int::plus) }
@@ -228,8 +242,7 @@ internal class LiveFastRecovery(
                 }
             }
             if (!answer.isCompleted || rt.attachedSockets[id] != attached) return false
-            // While a page is on its way, one quick answer says nothing about how long that page needs.
-            if (waited <= PROBE_TIMEOUT_MS && !waitingReads.containsKey(id) && !downloads.containsKey(id)) silentSockets.remove(id)
+            onAnswer(id, waited)
             rt.unsubscribeOnHost(id, subId)
             return true
         } finally {

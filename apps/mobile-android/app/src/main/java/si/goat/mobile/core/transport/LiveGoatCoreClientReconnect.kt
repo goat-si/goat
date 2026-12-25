@@ -76,6 +76,7 @@ internal class LiveGoatCoreClientReconnect(
         @Volatile var lastSyncedInboundMs: Long,
         @Volatile var activeProbeSubId: String? = null,
         @Volatile var awaitingPongDeadlineMs: Long? = null,
+        @Volatile var askedAtMs: Long = 0L,
         @Volatile var directIdleDeadlineMs: Long? = null,
     )
 
@@ -270,12 +271,16 @@ internal class LiveGoatCoreClientReconnect(
             return
         }
         tracked.activeProbeSubId = probeSubId
+        tracked.askedAtMs = nowMs
         tracked.awaitingPongDeadlineMs = nowMs + pongTimeoutFor(envId)
     }
 
     private fun replaceSilentPeers(now: Long) {
         for ((envId, tracked) in socketMonitors.entries.copyWhileShared()) {
             if (now < (tracked.awaitingPongDeadlineMs ?: continue)) continue
+            // An upload that began after the question makes its answer late.
+            val later = tracked.askedAtMs + pongTimeoutFor(envId)
+            if (now < later) { tracked.awaitingPongDeadlineMs = later; continue }
             unregisterKeepaliveMonitor(envId)
             tracked.monitor.onKeepaliveTimeout()
         }

@@ -22,3 +22,49 @@ keep spinning. Read in the code of that base:
 
 Pings: `UniFFIPenSocketProxy.handleFrame` answers a `ping` and drops it, so it never counted as a sign of life in the app. The
 runtime itself did not check this. It does now.
+
+## Decisions
+
+All by the lane unless another source is named. Everything below holds only while the app is in front. Nothing runs in the background.
+
+- **Only an answer counts.** A question is `subscribe_host_status` with its own `subId`, and only a frame with that id proves the
+  connection. Frames that still arrive show that the answer is behind them and give it more time. Pings give none.
+- **When it asks.** After 8 s of silence, when a thread or bot chat read waits longer than 4 s (at most once in 5 s), when the app
+  comes back, when the network changes, and when somebody taps Retry or pulls to refresh.
+- **A slow link is not a dead one** (review of the iOS lane). The time for an answer is 3 s, and 6, 12, 24 and 30 s after each
+  connection that was replaced for its silence. It starts at 3 s again once a page or the last running download arrived. Dials get 8, 16 and 30 s.
+- **An upload gets 30 s** (review, round 1). It fills the way up, so the answer is late, and an upload whose connection was replaced
+  is thrown away. The price is that a dead connection is noticed up to 27 s later while something is sent over it.
+- **The 60 s of the relay stay.** After close code 4430 no dial is made earlier.
+- **Threads** that failed are read again after 1, 2, 4 and 8 s, 20 times at most (4 when the computer answered with an error), and at
+  once over a new connection. The row "Slow connection" has a Retry button now, with the words that the "Couldn't update" row already used.
+- **Bot chats** are loaded again after 0.5, 1, 2, 4 and 8 s, over a new connection at once. The older pages belong to lane L3 and are unchanged.
+- **Images** load again over a new connection while they are not here. Only a failure over a connection that stayed counts, five at most.
+  Downloads end with their connection, so that no retry waits behind one that hangs.
+- No new words were needed, so there is no `strings_beta33_l8.xml`.
+
+## Active Branches/SHAs
+
+| Branch | Owner | Scope | Tip |
+|---|---|---|---|
+| `goat2_android_b33_l8_fast_5g_recovery_threads_bots` | AND-B33-L8 | everything above | 605fa847e9, d76b18a8f6 and the commit with this line, on 039284051d (2026-12-25), no pull request |
+
+## Verification Proofs
+
+- Tests of the lane over the old code: 32 tests, 17 failed (`Beta33FastRecoveryTest` and the tests around it on 039284051d). With the
+  reaction to a new connection taken out of `ConnectionReloads` and `GoatBotLoadRetry`, all 7 tests of `Beta33ReconnectReloadTest` fail.
+- Review findings: the four tests of round 1 fail on 605fa847e9, the four of round 2 fail on d76b18a8f6.
+- `:app:testPreviewDebugUnitTest` on d76b18a8f6: 5443 tests, 24 skipped, 1 failed. That one,
+  `Wave12FGoatBotFullTest.b2_dayLabelUsesLocaleUsAndUtc`, fails on 039284051d in the same way (date format of the JDK 21 used here).
+- `node scripts/check-native-mobile-ratchets.ts`: pass.
+- The row with its Retry button was drawn without a device in English and Korean, Light and Dark, and looked at.
+- Independent reviews (Opus 5.6, high), reading only. Round 1 on 605fa847e9: one P1 (uploads), one P2, two P3. Round 2 on d76b18a8f6:
+  one P1 (a small download took the patience of a waiting page), two P2, one P3. All were fixed, except that no test runs the native supervisor.
+- NOT RUN: a phone on 5G or an emulator, a run against a real computer, the native Rust supervisor (its code was read),
+  `node scripts/check-ratchets.ts` (this checkout has no node packages), CI.
+
+## Open Gaps
+
+1. Nobody has seen this on a real phone whose connection dies. Next step: Build 33 on 5G, open a thread and a bot chat after the
+   phone was asleep, and look for "Replacing a silent connection" in the log.
+2. The tests use the Kotlin supervisor. The native one differs in its own fixed 10 s for an answer, which every prompt clears.

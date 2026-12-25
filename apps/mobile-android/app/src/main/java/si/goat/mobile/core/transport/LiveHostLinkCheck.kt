@@ -72,7 +72,7 @@ internal class LiveHostLinkCheck(
 
     private suspend fun check(id: String, reason: String): Boolean {
         val attached = rt.attachedSockets[id]
-        if (attached != null && (!isDialable(id) || rt.fastRecovery.answers(attached) { maxOf(ANSWER_TIMEOUT_MS, rt.fastRecovery.probeTimeoutMs(id)) })) {
+        if (attached != null && (!isDialable(id) || rt.fastRecovery.answers(attached) { answerTimeoutMs(id) })) {
             LiveGoatCoreClientRuntimeSocketLifecycle.onHostConnected(rt, attached, replaceSubscriptions = true)
             return true
         }
@@ -92,6 +92,11 @@ internal class LiveHostLinkCheck(
         return true
     }
 
+    /** Ends before the budget, or nothing would be dialed. Only what is being sent is worth more than the refresh somebody asked for. */
+    private fun answerTimeoutMs(id: String): Long =
+        if (rt.fastRecovery.isSending(id)) LiveFastRecovery.MAX_PROBE_MS
+        else rt.fastRecovery.probeTimeoutMs(id).coerceIn(ANSWER_TIMEOUT_MS, MAX_ANSWER_TIMEOUT_MS)
+
     /** Dials now unless a newer socket or a dial that just began is already there. */
     private fun redial(id: String, dead: LiveGoatCoreClientRuntime.AttachedSocket?) = synchronized(rt.dialLock(id)) {
         val current = rt.attachedSockets[id]
@@ -108,6 +113,7 @@ internal class LiveHostLinkCheck(
     companion object {
         const val CHECK_BUDGET_MS: Long = 10_000L
         const val ANSWER_TIMEOUT_MS: Long = 5_000L
+        const val MAX_ANSWER_TIMEOUT_MS: Long = 8_000L
         private const val FRESH_DIAL_MS: Long = 5_000L
         private const val POLL_MS: Long = 100L
         private const val MAX_IDLE_POLLS: Int = 3
