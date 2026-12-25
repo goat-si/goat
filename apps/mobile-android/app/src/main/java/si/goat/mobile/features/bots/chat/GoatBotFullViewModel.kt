@@ -63,9 +63,10 @@ class GoatBotFullViewModel(
     private val waitingMessages = GoatBotWaitingMessages(
         service, viewModelScope, writeMutex, queueCalls, discardedEntryIds, { _uiState.value }, ::edit, { applySnapshot(it) }, ::pullRefresh,
     )
+    private val loadRetry = GoatBotLoadRetry(viewModelScope, { _uiState.value }, { writeMutex.isLocked }) { loadInternal(isAutoRecovery = true) }
     private val historyRefreshController = GoatBotHistoryRefreshController(
         service, viewModelScope, loadGeneration, snapshotEpoch, { _uiState.value }, ::edit,
-        replaceLoadJob = { job -> loadJob?.cancel(); loadJob = job },
+        replaceLoadJob = { job -> loadJob?.cancel(); loadJob = job; loadRetry.follow(job, isAsked = true) },
         ensureLiveUpdates = ::ensureLiveUpdatesStarted,
     )
 
@@ -74,6 +75,7 @@ class GoatBotFullViewModel(
         _uiState.value = initial
         _transcriptState.value = initial.toTranscriptState()
         _streamingEntry.value = initial.extractStreamingEntry()
+        loadRetry.follow(service.observeLink())
     }
 
     fun load() = loadInternal(isAutoRecovery = false)
@@ -84,10 +86,12 @@ class GoatBotFullViewModel(
         if (!isAutoRecovery) autoRecoveryReloads = 0
         val generation = loadGeneration.incrementAndGet()
         val keepSnapshot = _uiState.value.snapshot != null
+        val oldError = _uiState.value.actionErrorMessage.takeIf { isAutoRecovery }
         edit {
             it.copy(
-                loadState = if (keepSnapshot) it.loadState else GoatBotLoadState.Loading,
-                actionErrorMessage = null,
+                loadState = if (keepSnapshot || isAutoRecovery) it.loadState else GoatBotLoadState.Loading,
+                // A retry nobody asked for takes a message away only once it helped.
+                actionErrorMessage = it.actionErrorMessage.takeIf { isAutoRecovery },
             )
         }
         loadJob?.cancel()
@@ -119,7 +123,7 @@ class GoatBotFullViewModel(
                     val notice = result.value.takeIf { it.historyFailed && it.entries.isNotEmpty() }?.let { GoatBotEmptyCopy.historyFailure(it.botName) }
                     edit { s ->
                         reconcileBotFilesWithSnapshot(
-                            s.copy(loadState = GoatBotLoadState.Loaded(result.value), actionErrorMessage = notice ?: s.actionErrorMessage),
+                            s.copy(loadState = GoatBotLoadState.Loaded(result.value), actionErrorMessage = notice ?: s.actionErrorMessage.takeUnless { it == oldError }),
                             s.snapshot, result.value, explicitReload = true,
                         )
                     }
@@ -128,6 +132,7 @@ class GoatBotFullViewModel(
             }
         }
         loadJob = job
+        loadRetry.follow(job, isAsked = !isAutoRecovery)
         ensureLiveUpdatesStarted()
         job.start()
     }

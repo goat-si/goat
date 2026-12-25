@@ -140,6 +140,8 @@ class Beta24ThreadOpenScreenTest {
         assertShown(if (ko) "연결 느림 · 저장된 메시지 표시 중" else "Slow connection · Showing saved messages")
         assertShown(if (ko) "연결 느림" else "Slow connection")
         assertNothingSays("ffline", "오프라인")
+        val retry = requireNotNull(byTag("thread_open_retry")) { "A slow thread can be asked for again" }
+        assertTrue("${retry.size}", retry.size.height >= 48 * density && retry.size.width >= 48 * density)
     }
 
     @Test

@@ -8,9 +8,12 @@ import java.util.UUID
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import org.json.JSONObject
@@ -129,6 +132,12 @@ internal class LiveGoatRichContentHost(
                 }
             }.stateIn(runtime.scope, SharingStarted.Eagerly, EnvironmentLinkPhase.DISCONNECTED)
         }
+
+    override fun observeConnection(environmentId: String): Flow<Long> =
+        combine(runtime.fastRecovery.connections, observeEnvironmentLink(environmentId)) { connections, link ->
+            // A computer behind another one has no connection of its own.
+            if (link != EnvironmentLinkPhase.CONNECTED) 0L else connections[environmentId] ?: connections.values.maxOrNull() ?: 0L
+        }.distinctUntilChanged()
 
     // ---- Artifacts delegation ----
     override suspend fun openArtifactCache(environmentId: String) = artifacts.openArtifactCache(environmentId)

@@ -13,6 +13,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -377,7 +379,9 @@ internal class LivePenHttp private constructor(
                 check(socket == socketFor(id) && host == hostFor(id))
                 val result = checkNotNull(
                     withTimeoutOrNull(125_000) {
-                        execute?.invoke(request, body) ?: defaultService.execute(request, body)
+                        val transfer: suspend () -> JSONObject = { execute?.invoke(request, body) ?: defaultService.execute(request, body) }
+                        // Its result would be thrown away below, and whoever wants the same file next would wait behind it.
+                        if (body == null) whileConnected({ socketFor(id) == socket }, transfer) else transfer()
                     },
                 )
                 check(socket == socketFor(id) && host == hostFor(id))
@@ -392,7 +396,19 @@ internal class LivePenHttp private constructor(
             }
         }
 
+    /** Ends [download] as soon as the connection it was started for is gone. */
+    private suspend fun whileConnected(isConnected: () -> Boolean, download: suspend () -> JSONObject): JSONObject = coroutineScope {
+        val running = async { download() }
+        var result: JSONObject? = null
+        while (result == null) {
+            result = withTimeoutOrNull(CONNECTION_CHECK_MS) { running.await() }
+            if (result == null) check(isConnected())
+        }
+        result
+    }
+
     companion object {
+        private const val CONNECTION_CHECK_MS = 500L
         const val MAX_AVATAR_BYTES = 5 * 1024 * 1024
         const val MAX_JSON_BYTES = 16L * 1024L * 1024L
         const val MAX_VIDEO_BYTES = 100L * 1024L * 1024L

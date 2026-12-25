@@ -458,7 +458,7 @@ internal object ThreadSheetActionHelper {
     /**
      * Retries loading an uncached or errored thread: reconnects its host when offline and re-triggers
      * `observeThread(threadId)` so `read_page` runs immediately once connected (Board seq 920 P0). Over a connection that
-     * works only the messages are asked for again: `refreshWorkspace` closes one that takes five seconds to answer.
+     * works only the messages are asked for again. One that stays silent for three seconds is replaced.
      */
     suspend fun retryThreadLoad(
         coreClient: si.goat.mobile.core.models.GoatCoreClient,
@@ -473,6 +473,8 @@ internal object ThreadSheetActionHelper {
         if (live != null && !needsReconnect) {
             // The app's own client keeps one flow per thread, so looking at it again asks for nothing.
             live.ensureThreadSubscribed(live.resolveScopedThreadId(threadId), loadInitialPage = true)
+            // A load that still waits is not asked for twice. Whether its connection works is worth knowing now.
+            live.fastRecovery.probeNow(envId)
             return null
         }
         var reconnectOutcome: CoreActionResult? = null

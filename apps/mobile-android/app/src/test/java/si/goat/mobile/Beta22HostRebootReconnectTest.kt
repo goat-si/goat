@@ -306,6 +306,7 @@ class Beta22HostRebootReconnectTest {
 
     @Test
     fun pullingOnADeadLinkClosesItAndDialsAFreshOne() = phoneTest { phone ->
+        phone.bridge.answersLinkQuestions = false
         val dead = phone.connect()
         val result = phone.pull()
         advanceTimeBy(5_500L)
@@ -321,6 +322,7 @@ class Beta22HostRebootReconnectTest {
 
     @Test
     fun pullingWhileTheMachineIsStillDownEndsInTimeAndKeepsRetrying() = phoneTest { phone ->
+        phone.bridge.answersLinkQuestions = false
         phone.connect()
         val started = testScheduler.currentTime
         val result = phone.pull().await()
@@ -348,6 +350,7 @@ class Beta22HostRebootReconnectTest {
 
     @Test
     fun framesThatWereAlreadyOnTheWayDoNotProveALiveLink() = phoneTest { phone ->
+        phone.bridge.answersLinkQuestions = false
         val dead = phone.connect()
         phone.pull()
         advanceTimeBy(1_000L)
@@ -409,7 +412,7 @@ class Beta22HostRebootReconnectTest {
     @Test
     fun pullingReplacesADialThatHangs() = phoneTest { phone ->
         val hung = phone.lastSocket()
-        advanceTimeBy(20_000L)
+        advanceTimeBy(6_000L) // After eight seconds it is replaced without a pull.
         phone.pull()
         assertTrue(phone.bridge.closedSocketIds.any { it.first == hung })
         assertEquals(2, phone.dials())
@@ -572,7 +575,7 @@ class Beta22HostRebootReconnectTest {
             val dials = phone.dials()
             phone.close(HUB, phone.lastSocket(), code)
             assertEquals("closed $code", cause())
-            advanceTimeBy(30_500L)
+            advanceTimeBy(2_000L)
             runCurrent()
             assertTrue("still retried", phone.dials() > dials)
         }

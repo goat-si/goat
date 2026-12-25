@@ -1,8 +1,10 @@
 package si.goat.mobile.core.media
 
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Host calls the rich renderers, artifact screens and MCP app screen need (lane A12). Every call has a
@@ -12,6 +14,12 @@ import kotlinx.coroutines.flow.asStateFlow
 interface GoatRichContentHost {
     /** A machine's link phase. RN: `useWorkspaceState().environments[].connectionState` (ArtifactViewerScreen.tsx:67-70). */
     fun observeEnvironmentLink(environmentId: String): StateFlow<EnvironmentLinkPhase> = DISCONNECTED_LINK
+
+    /**
+     * A number for the connection that reaches [environmentId] now, and 0 while there is none. A new number means that whatever was
+     * asked before gets no answer any more.
+     */
+    fun observeConnection(environmentId: String): Flow<Long> = emptyFlow()
 
     /** The machine's offline artifact store. RN: `openArtifactCache` (useArtifactCache.ts) over the paired display store. */
     suspend fun openArtifactCache(environmentId: String): HostCallResult<ArtifactKeyValueStore> = notAttached()
