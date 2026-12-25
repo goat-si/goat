@@ -138,6 +138,7 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .frame(height: GoatTokens.Layout.workspaceHeaderHeight)
+        .clearsWindowControls()
     }
 
     /// RN `WorkspaceTabHeaderButton` sits on `GlassSurface`.
@@ -181,16 +182,28 @@ public struct WorkspaceCompactBrandTitle: View {
         self.onStatusTap = onStatusTap
     }
 
+    /// The sidebar of an iPad is narrower than a phone. The channel goes first, then the words of the status, then the name.
     public var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(showsName: true, showsChannel: true, showsStatusWords: true)
+            row(showsName: true, showsChannel: false, showsStatusWords: true)
+            row(showsName: true, showsChannel: false, showsStatusWords: false)
+            row(showsName: false, showsChannel: false, showsStatusWords: false)
+        }
+    }
+
+    private func row(showsName: Bool, showsChannel: Bool, showsStatusWords: Bool) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 GoatWordmarkView(height: 15, color: palette.foreground.color)
-                Text("GOAT")
-                    .font(.system(size: 18, weight: .bold))
-                    .tracking(0.72)
-                    .foregroundStyle(palette.foreground.color)
-                    .lineLimit(1)
-                if let penChannel {
+                if showsName {
+                    Text("GOAT")
+                        .font(.system(size: 18, weight: .bold))
+                        .tracking(0.72)
+                        .foregroundStyle(palette.foreground.color)
+                        .lineLimit(1)
+                }
+                if showsChannel, let penChannel {
                     GoatBrandChannelPill(channel: penChannel)
                 }
             }
@@ -210,10 +223,14 @@ public struct WorkspaceCompactBrandTitle: View {
                                 .foregroundStyle(palette.iconMuted.color)
                                 .accessibilityHidden(true)
                         }
-                        Text(connectionSubtitle)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .lineLimit(1)
+                        if showsStatusWords || !isDegraded {
+                            Text(connectionSubtitle)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .lineLimit(1)
+                                // Enough for a few letters. A longer name is cut at its end.
+                                .frame(idealWidth: Self.statusWordsWidth)
+                        }
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 2)
@@ -228,6 +245,8 @@ public struct WorkspaceCompactBrandTitle: View {
             }
         }
     }
+
+    private static let statusWordsWidth: CGFloat = 56
 }
 
 /// Exact RN `WorkspaceSearchField` (`height: 48`, `cornerRadius: 24`, pill surface directly below the `52pt` header).
@@ -520,4 +539,19 @@ public extension MachineConnectionStatus {
 public extension Collection where Element == MachineSummary {
     /// The `online` of RN's `<online>/<total>` machine counts.
     var onlineCount: Int { filter { $0.status.countsAsOnline }.count }
+}
+
+extension View {
+    /// An iPad app in a window has the system's window controls in its top corner. This moves a bar of the app out from under them.
+    @ViewBuilder func clearsWindowControls() -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            containerCornerOffset(.leading, sizeToFit: true)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
 }
