@@ -425,7 +425,7 @@ class Wave7CCoreTabsQualityTest {
                 ThreadsCatalogEmptyInput(hasConnections = false),
                 projectCount = 0,
             )
-            assertEquals("Connect your hub", noConnections.title)
+            assertEquals("Connect your computer", noConnections.title)
             assertEquals(ThreadsEmptyActionKind.PAIR, noConnections.actionKind)
         }
 

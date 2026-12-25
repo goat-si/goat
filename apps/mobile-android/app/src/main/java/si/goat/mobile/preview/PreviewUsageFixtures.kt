@@ -542,7 +542,7 @@ internal class PreviewUsageStore(
                 label = "Mac Studio (Office)",
                 answering = true,
                 connectionLabel = "Connected",
-                subtitle = "Hub · Direct LAN",
+                subtitle = "Main computer · Direct LAN",
                 threads = listOf(
                     UsageFleetThread(
                         threadId = "thread-1",

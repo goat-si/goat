@@ -129,18 +129,18 @@ class Wave12F2RoutesTest {
         assertFalse(isSleepProneMachine("Mac Studio (Office)", "desktop"))
 
         val confirmOnline = hubConfirmDialogCopy(macbook.label, studio.label, laptopEval)
-        assertEquals("Set MacBook Air as Hub?", confirmOnline.title)
-        assertTrue(confirmOnline.message.contains("Move primary Hub routing from Mac Studio (Office) to MacBook Air?"))
+        assertEquals("Set MacBook Air as main computer?", confirmOnline.title)
+        assertTrue(confirmOnline.message.contains("Change your main computer from Mac Studio (Office) to MacBook Air?"))
         assertTrue(confirmOnline.message.contains("Laptops sleep when closed."))
 
         val offlineHubEval = evaluateMobileHubCandidate(macbook, studio.copy(connected = false))
         assertTrue(offlineHubEval.currentHubOffline)
         val confirmOffline = hubConfirmDialogCopy(macbook.label, studio.label, offlineHubEval)
-        assertTrue(confirmOffline.message.contains("Mac Studio (Office) is currently offline. Make MacBook Air your primary Hub?"))
+        assertTrue(confirmOffline.message.contains("Mac Studio (Office) is currently offline. Make MacBook Air your main computer?"))
 
-        assertEquals("Enable this machine before setting it as Hub.", hubDisabledReasonCopy(evaluateMobileHubCandidate(disabledBox, studio).disabledReason!!))
-        assertEquals("Update GOAT on this machine before setting it as Hub.", hubDisabledReasonCopy(evaluateMobileHubCandidate(outdatedBox, studio).disabledReason!!))
-        assertEquals("Connect this machine before setting it as Hub.", hubDisabledReasonCopy(evaluateMobileHubCandidate(offlineBox, studio).disabledReason!!))
+        assertEquals("Enable this machine before setting it as main computer.", hubDisabledReasonCopy(evaluateMobileHubCandidate(disabledBox, studio).disabledReason!!))
+        assertEquals("Update GOAT on this machine before setting it as main computer.", hubDisabledReasonCopy(evaluateMobileHubCandidate(outdatedBox, studio).disabledReason!!))
+        assertEquals("Connect this machine before setting it as main computer.", hubDisabledReasonCopy(evaluateMobileHubCandidate(offlineBox, studio).disabledReason!!))
         assertEquals(
             "This environment did not accept your session. Reconnect to try again.",
             sessionPermissionsUnavailableMessage(connected = true, failed = false, rejected = true),
@@ -218,11 +218,11 @@ class Wave12F2RoutesTest {
         assertTrue(buildVm.uiState.value.hubCandidate!!.canSetAsHub)
 
         buildVm.requestSetAsHub()
-        assertEquals("Set cc-03 (Linux Builder) as Hub?", buildVm.uiState.value.pendingHubConfirm?.title)
+        assertEquals("Set cc-03 (Linux Builder) as main computer?", buildVm.uiState.value.pendingHubConfirm?.title)
         buildVm.confirmSetAsHub()
         advanceUntilIdle()
         assertTrue(buildVm.uiState.value.hubCandidate!!.isCurrentHub)
-        assertEquals("cc-03 (Linux Builder) is now your Hub.", buildVm.uiState.value.notice)
+        assertEquals("cc-03 (Linux Builder) is now your main computer.", buildVm.uiState.value.notice)
 
         buildVm.updateWorktreeKeepRecent("12")
         advanceUntilIdle()

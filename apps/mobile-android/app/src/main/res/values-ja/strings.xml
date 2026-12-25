@@ -358,8 +358,8 @@
     <string name="adaptive_rail_navigation">ナビゲーション</string>
     <string name="adaptive_rail_close">閉じる</string>
     <string name="adaptive_pending_badge">%1$d件保留中</string>
-    <string name="adaptive_connect_hub_title">ハブを接続</string>
-    <string name="adaptive_connect_hub_detail">ハブに表示される QR コードをスキャンすると、ここにセッションが表示されます。</string>
+    <string name="adaptive_connect_hub_title">コンピューターを接続</string>
+    <string name="adaptive_connect_hub_detail">コンピューターに表示される QR コードをスキャンすると、ここにセッションが表示されます。</string>
     <string name="adaptive_scan_qr_code">QRコードをスキャン</string>
     <string name="adaptive_empty_thread_title">スレッドを選択</string>
     <string name="adaptive_empty_thread_detail">サイドバーからスレッドを選択するか、新しいスレッドを開始してください。</string>

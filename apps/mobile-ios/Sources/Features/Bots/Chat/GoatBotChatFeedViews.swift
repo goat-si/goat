@@ -53,14 +53,11 @@ struct GoatBotChatFeedItem: View {
             .padding(.top, position.rowGap)
             .id(item.id)
         case .row(let row, let position):
-            let gap = row.kind == .bot && (position == .middle || position == .last)
-                ? max(position.rowGap, 8)
-                : position.rowGap
             VStack(alignment: .leading, spacing: 4) {
                 if row.kind == .bot { stepsMark(before: row.id) }
                 rowView(row, position)
             }
-            .padding(.top, gap)
+            .padding(.top, position.rowGap)
             .id(item.id)
         }
     }
@@ -95,6 +92,7 @@ struct GoatBotChatFeedItem: View {
                 viewModel: viewModel,
                 botName: viewModel.bot?.name ?? "",
                 clock: viewModel.clock,
+                showsMenu: viewModel.lastBubbleIDs.contains(row.id),
                 onReplyToggle: onReplyToggle
             )
         case .user:
@@ -158,6 +156,7 @@ struct GoatBotAssistantBubbleCard<Content: View>: View {
         content()
             .padding(GoatBotFullMetrics.botBubblePadding)
             .frame(maxWidth: isWide ? .infinity : maxCardWidth, alignment: .leading)
+            .background { GoatBotBubbleMenuArea() }
             .background(colors.fill, in: shape)
             .overlay(shape.strokeBorder(colors.border, lineWidth: GoatTokens.Layout.hairlineWidth))
     }
@@ -172,6 +171,8 @@ struct GoatBotBotReplyView: View {
     let viewModel: GoatBotFullViewModel
     let botName: String
     let clock: GoatBotClock
+    /// Only the last bubble of a group has the ellipsis under it.
+    var showsMenu = true
     var onReplyToggle: ((Bool) -> Void)? = nil
 
     private var prefersFullWidth: Bool {
@@ -241,7 +242,7 @@ struct GoatBotBotReplyView: View {
                 )
                 .id(viewModel.generation)
             })
-            .goatBotMessageActions(actionText, of: row.id, actions: botActions, alignment: .leading, in: viewModel) { time }
+            .goatBotMessageActions(actionText, of: row.id, actions: botActions, alignment: .leading, in: viewModel, showsMenu: showsMenu) { time }
         } else {
             let colors = GoatBotAssistantMessageColors(palette: palette, isFailure: row.isFailure)
             let botActions = GoatBotMessageActionsResolver.actionsForBotMessage(
@@ -285,7 +286,7 @@ struct GoatBotBotReplyView: View {
                     }
                 }
             })
-            .goatBotMessageActions(row.text, of: row.id, actions: botActions, alignment: .leading, in: viewModel) { time }
+            .goatBotMessageActions(row.text, of: row.id, actions: botActions, alignment: .leading, in: viewModel, showsMenu: showsMenu) { time }
         }
     }
 

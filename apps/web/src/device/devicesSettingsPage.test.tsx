@@ -253,6 +253,9 @@ describe("Settings › Devices page", () => {
     for (const id of ["devices", "device-support", "device-platform-support", "agent-device-access", "device-project-overrides"]) {
       expect(container.querySelector(`#${id}`)).not.toBeNull();
     }
+    // Every search result lands on something to see.
+    expect(container.querySelector("#device-project-overrides")?.textContent).toContain("Allow agents to control devices");
+    expect(container.querySelector("#device-platform-support")?.textContent).not.toBe("");
     for (const jargon of ["Device Hub", "RSD", "DDI", "usbmuxd"]) {
       expect(container.textContent).not.toContain(jargon);
     }

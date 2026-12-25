@@ -21,19 +21,19 @@
     <string name="fleet_online_count">%1$s de %2$s en línea</string>
     <string name="fleet_needs_count">Requiere atención · %1$s</string>
     <string name="fleet_working_count">%1$s · %2$s en curso</string>
-    <string name="fleet_hub">Hub</string>
+    <string name="fleet_hub">Ordenador principal</string>
     <string name="fleet_no_paired">Aún no hay equipos emparejados</string>
     <string name="fleet_no_matching">No hay equipos coincidentes</string>
     <string name="fleet_pair_explanation">Empareja tu escritorio con un código QR para controlar bots e hilos desde aquí.</string>
     <string name="fleet_search_explanation">Prueba otro término de búsqueda o filtro de estado.</string>
     <string name="fleet_unpin">Desfijar %1$s</string>
     <string name="fleet_pin">Fijar %1$s</string>
-    <string name="fleet_hub_offline">El Hub (%1$s) está sin conexión</string>
-    <string name="fleet_hub_switch">Cambia a %1$s ahora o promuévelo como tu Hub principal.</string>
-    <string name="fleet_hub_set">Establecer %1$s como Hub</string>
-    <string name="fleet_hub_question">¿Establecer %1$s como Hub?</string>
-    <string name="fleet_hub_explanation">¿Establecer %1$s como Hub principal? %2$s seguirá guardado en este teléfono y se reconectará al volver.</string>
-    <string name="fleet_hub_laptop">Los portátiles se suspenden al cerrarse. El Hub funciona mejor en una máquina siempre encendida como un Mac Studio, Mac mini o servidor Linux.</string>
-    <string name="fleet_hub_confirm">Establecer como Hub</string>
+    <string name="fleet_hub_offline">El ordenador principal (%1$s) está sin conexión</string>
+    <string name="fleet_hub_switch">Cambia a %1$s ahora o conviértelo en tu ordenador principal.</string>
+    <string name="fleet_hub_set">Establecer %1$s como ordenador principal</string>
+    <string name="fleet_hub_question">¿Establecer %1$s como ordenador principal?</string>
+    <string name="fleet_hub_explanation">¿Convertir %1$s en tu ordenador principal? %2$s seguirá guardado en este teléfono y se reconectará automáticamente cuando vuelva.</string>
+    <string name="fleet_hub_laptop">Los portátiles se suspenden al cerrarse. Como ordenador principal funciona mejor uno siempre encendido, como un Mac Studio, un Mac mini o un servidor Linux.</string>
+    <string name="fleet_hub_confirm">Establecer como ordenador principal</string>
     <string name="fleet_cancel">Cancelar</string>
 </resources>

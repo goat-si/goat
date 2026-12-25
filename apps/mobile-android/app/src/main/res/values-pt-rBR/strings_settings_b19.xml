@@ -14,7 +14,7 @@
 
     <!-- Settings > Machines (S2-P1-14) -->
     <string name="settings_machines_empty_detail">Emparelhe este telefone com um computador executando GOAT para acessar seus bots, threads e aprovações aqui.</string>
-    <string name="settings_machines_no_hub_selected">Nenhum Hub selecionado</string>
+    <string name="settings_machines_no_hub_selected">Nenhum computador principal selecionado</string>
     <string name="settings_machines_hub_summary">Máquina principal sempre ligada que coordena sua frota, sincronização móvel e bots.</string>
     <string name="settings_machines_fleet_online_count">Frota %1$d/%2$d online</string>
     <string name="settings_machines_saved_environment">Ambiente salvo</string>

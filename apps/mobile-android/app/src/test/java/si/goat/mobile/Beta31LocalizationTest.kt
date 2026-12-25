@@ -195,7 +195,7 @@ class Beta31LocalizationTest {
         val texts = SettingsChecklistStep.entries.drop(3).flatMap { listOf(it.title, it.description) } + listOf(
             "Environment", "Loading environment\u2026", "This environment is no longer saved on this device.", "Host controls", "New threads", "Source control",
             "Agent behavior & skills", "Maintenance", "Connected", "Offline", "Off", "Allowed", "Not granted", "Unknown", "Update GOAT on this machine.",
-            "Connect this environment to manage it.", "This connection does not have permission to manage the environment.", "Set as Hub", "Memory",
+            "Connect this environment to manage it.", "This connection does not have permission to manage the environment.", "Set as main computer", "Memory",
         )
         val base = ApplicationProvider.getApplicationContext<Context>()
         for (text in texts) {

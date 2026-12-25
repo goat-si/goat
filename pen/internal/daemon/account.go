@@ -138,7 +138,7 @@ func (d *Daemon) queueRequest(card *mesh.Card, c mesh.Claim) (string, error) {
 	if err := d.pending.add(p, d.now()); err != nil {
 		return "", err
 	}
-	d.opt.Logf("queued %s (%s, %s); approve with: goat2-pen approve '%s'", p.Name, p.Email, fp, fp)
+	d.opt.Logf("queued %s (%s, %s); approve with: goat2-pen approve '%s'", p.Name, accountName(p.Email), fp, fp)
 	return p.ID, nil
 }
 
@@ -202,7 +202,7 @@ func (d *Daemon) serveAccount(ctx context.Context, sec *session.Secure, slot *ac
 		return
 	}
 	if res.Admitted != nil {
-		d.opt.Logf("admitted %s (%s) via Google %s", res.Admitted.Name, res.Admitted.NodeID, res.Admitted.Email)
+		d.opt.Logf("admitted %s (%s) via %s", res.Admitted.Name, res.Admitted.NodeID, accountName(res.Admitted.Email))
 		sec.Close(wire.CodeNormal)
 	}
 }
@@ -2669,4 +2669,12 @@ func NewHTTPPushRevoker(baseURL string, id *ident.Identity, now func() time.Time
 		}
 		return errors.Join(errs...)
 	}, nil
+}
+
+// accountName names an account in the log by its email, which it may not share (Sign in with Apple).
+func accountName(email string) string {
+	if email == "" {
+		return "an account without an email"
+	}
+	return "Google " + email
 }

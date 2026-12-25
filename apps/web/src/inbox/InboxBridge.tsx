@@ -47,6 +47,10 @@ function shallowRecordEqual<T>(a: Readonly<Record<string, T>>, b: Readonly<Recor
   return true;
 }
 
+/** A thread read to its end that asks nothing any more, whatever its card still says. */
+const readAsAnswered = (view: ThreadView | undefined): boolean =>
+  view?.caughtUp === true && !deriveThreadCached(view).openRequests.some((request) => request.kind !== "usage_limit");
+
 const oldestFirst = (a: ThreadCard, b: ThreadCard) =>
   (a.needsYouAt ?? a.updatedAt).localeCompare(b.needsYouAt ?? b.updatedAt) ||
   threadKey(a.id, a.machine).localeCompare(threadKey(b.id, b.machine));
@@ -155,8 +159,10 @@ export function InboxBridge(): null {
     setGoat2InboxSource({
       connected,
       loading,
-      waiting: waiting.filter((id) => !outdated.includes(id)),
-      unwatched: [...unwatched, ...outdated],
+      // Away from the host nothing is read or answered here, but what waited still waits: every waiting thread stays
+      // listed as its card row, without the request's private details.
+      waiting: connected ? waiting.filter((id) => !outdated.includes(id)) : [],
+      unwatched: connected ? [...unwatched, ...outdated] : [...waiting.filter((id) => !readAsAnswered(views[id])), ...unwatched],
       outdated,
       cards,
       threads,

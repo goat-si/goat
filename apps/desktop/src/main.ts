@@ -41,6 +41,7 @@ import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
 import { startMainBench } from "./bench/mainBench.ts";
 import { readHostRecord } from "./hostAttach.ts";
 import { createTrayPicks, dispatchTrayAction } from "./tray/trayPicks.ts";
+import { onTrayRendererGone } from "./tray/trayRendererGone.ts";
 // Types only: the tray payload parser and the emergency stop load with the subsystems (lazy.*), see mainSubsystems.ts.
 import type { parseTrayMenuPayload, TrayAction, TrayComputerUse } from "./tray/trayMenuPayload.ts";
 import type { StopComputerUseOutcome } from "./tray/stopComputerUse.ts";
@@ -484,8 +485,7 @@ ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
     const registered = renderer;
     trayRenderers.set(event.sender, renderer);
     const gone = () => { trayMenus.delete(registered); trayPicks.gone(registered); };
-    event.sender.on('did-start-loading', gone);
-    event.sender.once('destroyed', gone);
+    onTrayRendererGone(event.sender, gone);
   }
   lastActiveTrayComputerUse =
     menu.computerUse && menu.computerUse.threadCount > 0 ? menu.computerUse : null;

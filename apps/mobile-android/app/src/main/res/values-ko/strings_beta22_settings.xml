@@ -70,16 +70,16 @@
     <string name="b22_pairing_relay_limit">지금 릴레이가 연결을 제한하고 있어요. 1분 정도 기다린 뒤 다시 시도해 주세요.</string>
     <string name="b22_pairing_step_tailscale">Tailscale</string>
     <string name="b22_pairing_step_network">네트워크</string>
-    <string name="b22_pairing_step_hub">허브 응답</string>
+    <string name="b22_pairing_step_hub">컴퓨터 응답</string>
     <string name="b22_pairing_step_code">페어링 코드</string>
     <string name="b22_pairing_state_passed">통과</string>
     <string name="b22_pairing_state_failed">실패</string>
     <string name="b22_pairing_state_unchecked">미확인</string>
     <string name="b22_pairing_advice_offline">휴대전화가 오프라인입니다. Wi-Fi 또는 모바일 데이터에 연결한 뒤 다시 시도하세요.</string>
-    <string name="b22_pairing_advice_tailnet">Tailscale을 통해 허브에 연결할 수 없습니다. 이 휴대전화에서 Tailscale을 열어 켜고 허브와 같은 tailnet에 로그인하세요. 이미 켜져 있다면 허브가 깨어 있는지 확인하세요.</string>
-    <string name="b22_pairing_advice_network">이 주소에 연결할 수 없습니다. 휴대전화가 허브와 같은 네트워크에 있는지 확인하거나 허브의 Tailscale QR 코드를 사용하세요.</string>
-    <string name="b22_pairing_advice_hub">주소에서 응답했지만 이 앱이 사용할 수 있는 GOAT 허브가 아닙니다. 주소와 허브의 GOAT 버전을 확인하세요.</string>
-    <string name="b22_pairing_advice_code">허브가 페어링 코드를 거부했습니다. 이미 사용되었거나 만료되었을 수 있습니다. 허브에서 새 QR 코드를 띄워 다시 스캔하세요.</string>
+    <string name="b22_pairing_advice_tailnet">Tailscale을 통해 컴퓨터에 연결할 수 없습니다. 이 휴대전화에서 Tailscale을 열어 켜고 컴퓨터와 같은 tailnet에 로그인하세요. 이미 켜져 있다면 컴퓨터가 깨어 있는지 확인하세요.</string>
+    <string name="b22_pairing_advice_network">이 주소에 연결할 수 없습니다. 휴대전화가 컴퓨터와 같은 네트워크에 있는지 확인하거나 컴퓨터의 Tailscale QR 코드를 사용하세요.</string>
+    <string name="b22_pairing_advice_hub">주소에서 응답했지만 이 앱이 사용할 수 있는 GOAT 컴퓨터가 아닙니다. 주소와 컴퓨터의 GOAT 버전을 확인하세요.</string>
+    <string name="b22_pairing_advice_code">컴퓨터가 페어링 코드를 거부했습니다. 이미 사용되었거나 만료되었을 수 있습니다. 컴퓨터에서 새 QR 코드를 띄워 다시 스캔하세요.</string>
     <!-- Settings, Channels -->
     <string name="b22_channels_mode_full">전체 권한</string>
     <string name="b22_channels_mode_auto">자동</string>

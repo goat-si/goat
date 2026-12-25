@@ -1,5 +1,7 @@
 import { useGT } from "gt-react";
 import { useEffect, useRef, useState } from "react";
+import { useWebT } from "../../i18n/index.ts";
+import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import {
   NumberField,
@@ -8,6 +10,12 @@ import {
   NumberFieldIncrement,
   NumberFieldInput,
 } from "../ui/number-field";
+
+/** The age as typed, which NumberField hands over only on blur. */
+function shownAge(row: HTMLElement | null): number | null {
+  const digits = row?.querySelector("input")?.value.replace(/[^0-9]/g, "") ?? "";
+  return digits === "" ? null : Number(digits);
+}
 
 export function RetentionControl({
   label,
@@ -27,6 +35,7 @@ export function RetentionControl({
   offLabel?: string;
 }) {
   const gt = useGT();
+  const webT = useWebT();
   const unitLabel = unit ?? gt("days");
   const revision = useRef(0);
   const currentValue = useRef(value);
@@ -37,7 +46,8 @@ export function RetentionControl({
   }, [value]);
   const [draft, setDraft] = useState(value);
   const [savedValue, setSavedValue] = useState(value);
-  // Saving an age can start a cleanup sweep, so turning a rule on only opens a draft.
+  // Saving an age can start a cleanup sweep, so turning a rule on only opens a draft. It stays open, says that the rule
+  // is not on yet and offers Save, until the person saves it, switches it off or presses Escape.
   // While its first save is in flight this holds that submission.
   const [enabling, setEnabling] = useState<"draft" | "edited" | { days: number } | null>(null);
   // Holds an age until Enter or focus leaves the row: one edited before focus moved to the
@@ -91,9 +101,17 @@ export function RetentionControl({
       onBlur={(event) => {
         if (event.currentTarget.contains(event.relatedTarget)) return;
         if (held && draft !== null) commit(draft);
-        else setEnabling((current) => (typeof current === "string" ? null : current));
       }}
     >
+      {typeof enabling === "string" ? (
+        <span role="status" data-retention-unsaved="" className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span>{webT("settings.storage.retention.notSaved")}</span>
+          {/* Keeps focus in the age field: what is shown there is what this saves. */}
+          <Button size="xs" variant="outline" data-retention-save="" onMouseDown={(event) => event.preventDefault()} onClick={() => { const age = shownAge(row.current); if (age !== null) commit(age); }}>
+            {webT("common.memoryEditorSave")}
+          </Button>
+        </span>
+      ) : null}
       {on ? (
         <NumberField
           value={draft}

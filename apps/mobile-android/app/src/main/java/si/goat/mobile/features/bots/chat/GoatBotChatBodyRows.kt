@@ -35,6 +35,7 @@ internal fun GoatBotEntryBody(
     isFound: Boolean = false,
     /** Reads the messages of a gap again that could not be loaded. */
     onReadGap: (() -> Unit)? = null,
+    hasFooter: Boolean = true,
 ) {
     when (entry) {
         is GoatBotEntry.User -> GoatBotUserBubble(
@@ -77,6 +78,7 @@ internal fun GoatBotEntryBody(
                     onQuote = onQuoteMessage,
                     onCopyFeedback = onCopyFeedback,
                     onActionError = onActionError,
+                    hasFooter = hasFooter,
                 )
             }
             // An open request is answered in the dock, with all its questions. Its card stays once it is answered.

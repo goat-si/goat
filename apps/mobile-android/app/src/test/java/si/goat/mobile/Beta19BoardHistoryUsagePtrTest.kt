@@ -689,8 +689,8 @@ class Beta19BoardHistoryUsagePtrTest {
     fun s2P1_14_threadsEmptyStateCatalogAndFilteredLocalizeKoAndPreserveEn() {
         val koCatalog = deriveThreadsEmptyState(ThreadsCatalogEmptyInput(hasConnections = false), 0, Locale.KOREAN)
         val enCatalog = deriveThreadsEmptyState(ThreadsCatalogEmptyInput(hasConnections = false), 0, Locale.US)
-        assertEquals("허브 연결", koCatalog.title)
-        assertEquals("Connect your hub", enCatalog.title)
+        assertEquals("컴퓨터를 연결하세요", koCatalog.title)
+        assertEquals("Connect your computer", enCatalog.title)
 
         val koSearching = deriveThreadsFilteredEmptyState("deploy", true, false, null, null, Locale.KOREAN)
         val koNoResults = deriveThreadsFilteredEmptyState("deploy", false, false, null, null, Locale.KOREAN)

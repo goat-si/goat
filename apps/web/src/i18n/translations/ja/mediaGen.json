@@ -163,6 +163,7 @@
   "mediaGen.studio.mode": "モード",
   "mediaGen.studio.model": "モデル",
   "mediaGen.studio.modelValue": "モデル: {model}",
+  "mediaGen.studio.modelsFailed": "モデル一覧を読み込めませんでした。",
   "mediaGen.studio.more": "その他",
   "mediaGen.studio.needsKey": "API キーが必要",
   "mediaGen.studio.noHost": "ホストに接続すると作成できます",

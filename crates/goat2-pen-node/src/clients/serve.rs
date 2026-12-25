@@ -14,6 +14,7 @@ use goat2_pen_net::splice::splice;
 use goat2_pen_proto::wire::close_code;
 
 use super::Clients;
+use super::activity::{ProgramReader, watch_gone_phone};
 use super::admission::{ClientSlot, ClientTicket, member_or_revoked};
 use super::live::{ClientLive, Kind};
 use super::slots::RoamStep;
@@ -92,6 +93,7 @@ impl Link for ClientLink {
         Box::pin(async move {
             self.alive()?;
             let p = self.live.session.recv().await?;
+            self.live.activity.record();
             self.alive()?;
             Ok(p)
         })
@@ -105,8 +107,8 @@ impl Link for ClientLink {
 }
 
 impl Clients {
-    /// `roamPhone`: for a confirmed handshake whose slot is past its key's cap, closes the key's oldest registered
-    /// session (4409, replaced by the phone's newer one) and reports whether the slot is now an ordinary one. Only a
+    /// `roamPhone`: for a confirmed handshake whose slot is past a cap, closes a session of the key (4409, replaced by
+    /// the phone's newer one), whose place the slot takes, and reports whether the slot is now an ordinary one. Only a
     /// confirmed handshake gets here, so only the key's owner, never a replay of its message 1, closes one of its
     /// sessions.
     pub(crate) async fn roam(&self, slot: &ClientSlot) -> bool {
@@ -120,11 +122,11 @@ impl Clients {
             RoamStep::Stuck => false,
             RoamStep::Claimed(victim) => {
                 self.core.log(
-                    "phone slots: closing the oldest session of a listed phone for its new session",
+                    "phone slots: closing an older session of a listed phone for its new session",
                 );
                 victim.session.cut().cut(close_code::REPLACED);
                 victim.closed().await;
-                self.slots.settle(slot)
+                self.slots.ordinary(slot)
             }
         }
     }
@@ -157,7 +159,7 @@ impl Clients {
             && let Some(slot) = ticket.slot.as_ref()
             && !self.roam(slot).await
         {
-            // Confirmed past the key's cap and no older session of the key is left: busy, like any other over the cap.
+            // Confirmed past a cap and no session of the key may make way any more: busy, like any other over the caps.
             session.close(close_code::CAPS).await;
             return;
         }
@@ -167,6 +169,7 @@ impl Clients {
             ticket.kind.clone(),
             ticket.epoch,
             Arc::clone(&session),
+            Arc::clone(&self.phone_now),
         );
         let mut fin = Finish {
             clients: Arc::clone(&self),
@@ -249,11 +252,17 @@ impl Clients {
             clients: Arc::clone(self),
             live: Arc::clone(live),
         };
+        let gone = tokio::spawn(watch_gone_phone(Arc::clone(live)));
         let (r, w) = d.conn.split();
+        let r = ProgramReader {
+            inner: r,
+            live: Arc::clone(live),
+        };
         let res = splice(&link, r, w, true).await;
         if res.as_ref().map_or_else(|e| e.delivered, |()| true) {
             let _ = socket2::SockRef::from(&d.conn).set_linger(None);
         }
+        gone.abort();
         if let Some(w) = watcher {
             w.abort();
         }

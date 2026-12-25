@@ -405,12 +405,9 @@ impl RollupIndex {
                 continue;
             };
             self.change(&id, |e| {
-                e.marks.read = if e.marks.through >= e.applied {
-                    e.marks.news
-                } else {
-                    // nothing new since the store opened, so all of its history was there to see
-                    e.applied
-                };
+                // Its newest news was there to see, and what follows it is none. The phone's alert of a finished run is
+                // placed at the run's end, after the news.
+                e.marks.read = e.applied;
             });
             let unsynced = !self.unsynced.insert(id.clone());
             before.push(ReadBefore {

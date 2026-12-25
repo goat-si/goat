@@ -66,6 +66,7 @@
   "settings.storage.manualCleanupTitle": "手動クリーンアップ",
   "settings.storage.manualCleanupUnavailable": "このホストでは、手動クリーンアップはまだ利用できません。",
   "settings.storage.remotePreviewPending": "確認待ちのワークツリーは {environment} 上で確認します。",
+  "settings.storage.retention.notSaved": "保存するまで有効になりません",
   "settings.storage.unavailable": "このホストではストレージ設定を利用できません。",
   "settings.storage.worktreeCleanupFailed": "ワークツリー整理の設定を保存できませんでした。",
   "settings.storage.worktreeLocationUnavailable": "このホストでは、ワークツリーの保存場所はまだ利用できません。",

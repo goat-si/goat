@@ -120,7 +120,7 @@
     <string name="b21_machine_title">%1$s의 기본 기기</string>
     <string name="b21_machine_detail">다른 기기를 고르지 않으면 새 작업이 여기서 시작돼요.</string>
     <string name="b21_machine_last">마지막 사용</string>
-    <string name="b21_machine_hub">허브</string>
+    <string name="b21_machine_hub">메인 기기</string>
     <string name="b21_machine_offline">오프라인</string>
     <string name="b21_machine_update">기본 기기를 고르려면 %1$s의 GOAT를 업데이트하세요.</string>
     <string name="b21_machine_not_saved">컴퓨터가 설정을 저장하지 않았어요.</string>

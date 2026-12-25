@@ -174,8 +174,8 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 				d.opt.ClientConfirmed()
 			}
 			if client.roam && !d.roamPhone(client.slot) {
-				// Confirmed past the key's cap and no older session of the key is left on another path: busy, like
-				// any handshake over the cap.
+				// Confirmed past a cap and no session of the key may make way any more: busy, like any handshake
+				// over the caps.
 				sec.Close(wire.CodeCaps)
 				err = errNoPhoneSlot
 			}

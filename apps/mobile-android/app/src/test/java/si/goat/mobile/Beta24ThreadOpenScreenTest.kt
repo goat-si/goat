@@ -58,6 +58,7 @@ import si.goat.mobile.features.threads.detail.ThreadLinkClock
 import si.goat.mobile.features.threads.detail.ThreadLoadProblem
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.ThreadOpenStore
+import si.goat.mobile.features.threads.detail.SlowLinkSource
 import si.goat.mobile.features.threads.detail.ThreadSyncStore
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -80,7 +81,9 @@ class Beta24ThreadOpenScreenTest {
     private val loads = mutableListOf<Job>()
 
     /** One thread whose messages and connection the test decides. */
-    private inner class Client(first: ThreadDetailSnapshot, private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base {
+    private inner class Client(first: ThreadDetailSnapshot, private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base, SlowLinkSource {
+        val isSlow = MutableStateFlow(false)
+        override fun observeSlowLink(environmentId: String) = isSlow
         val thread = MutableStateFlow<ThreadDetailSnapshot?>(first)
         val shell = MutableStateFlow(base.workspace.value.let { now ->
             now.copy(
@@ -135,7 +138,7 @@ class Beta24ThreadOpenScreenTest {
     }
 
     @Test
-    fun state4_aSlowConnectionSaysSoAndKeepsTheMessages() = inEveryLook("4-slow", { Client(messages()).also { savedAt(12); load() } }, waitMs = 4_800) {
+    fun state4_aSlowConnectionSaysSoAndKeepsTheMessages() = inEveryLook("4-slow", { Client(messages()).also { savedAt(12); load(); it.isSlow.value = true } }, waitMs = 1_000) {
         assertShown("The build is green again")
         assertShown(if (ko) "연결 느림 · 저장된 메시지 표시 중" else "Slow connection · Showing saved messages")
         assertShown(if (ko) "연결 느림" else "Slow connection")
@@ -144,8 +147,15 @@ class Beta24ThreadOpenScreenTest {
         assertTrue("${retry.size}", retry.size.height >= 48 * density && retry.size.width >= 48 * density)
     }
 
+    /** The words the owner saw over messages that were complete and live. */
     @Test
-    fun state4_aSlowFirstLoadHasOneCaption() = inEveryLook("4-slow-cold", { Client(empty()).also { load() } }, waitMs = 4_800) {
+    fun state4_aLongSyncOverAConnectionThatWorksIsNotCalledSlow() = inEveryLook("4-long-sync", { Client(messages()).also { savedAt(12); load() } }, waitMs = 9_000) {
+        assertShown("The build is green again")
+        assertNothingSays("Slow", "느")
+    }
+
+    @Test
+    fun state4_aSlowFirstLoadHasOneCaption() = inEveryLook("4-slow-cold", { Client(empty()).also { load(); it.isSlow.value = true } }, waitMs = 1_000) {
         assertShown(if (ko) "연결이 느립니다. 계속 불러오는 중입니다." else "Slow connection. Still loading.")
         assertNothingSays("ffline", "오프라인")
     }

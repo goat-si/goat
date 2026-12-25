@@ -19,6 +19,8 @@ export interface PullsSidebarProps {
   readonly selectedProjectId: string;
   readonly projects: ReadonlyArray<PullsSidebarProject>;
   readonly projectsUnavailable: string | null;
+  /** False until the host has listed its projects. */
+  readonly projectsLoaded?: boolean | undefined;
   readonly searchInputRef?: RefObject<HTMLInputElement | null> | undefined;
   readonly onSearchQueryChange: (query: string) => void;
   readonly onSearchSubmit: () => void;
@@ -226,6 +228,7 @@ export function PullsSidebar({
   selectedProjectId,
   projects,
   projectsUnavailable,
+  projectsLoaded = true,
   searchInputRef,
   onSearchQueryChange,
   onSearchSubmit,
@@ -341,7 +344,7 @@ export function PullsSidebar({
             <div role="status" data-pulls-sidebar-projects-unavailable="" className="pl-sb-empty">
               {webT("pulls.sidebar.projectsUnavailable")}
             </div>
-          ) : projects.length === 0 ? (
+          ) : projects.length === 0 && !projectsLoaded ? null : projects.length === 0 ? (
             <div data-pulls-sidebar-projects-empty="" className="pl-sb-empty">
               {webT("pulls.sidebar.noProjects")}
             </div>

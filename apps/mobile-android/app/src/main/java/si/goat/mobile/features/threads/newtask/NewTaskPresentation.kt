@@ -98,7 +98,7 @@ fun deriveProjectEmptyState(catalog: NewTaskCatalog): ProjectEmptyState {
         return ProjectEmptyState("Loading environments", "Checking saved environments on this device.", loading = true)
     }
     if (!catalog.hasConnections) {
-        return ProjectEmptyState("Connect your hub", "Connect your hub before creating a task.", loading = false)
+        return ProjectEmptyState("Connect your computer", "Connect your computer before creating a task.", loading = false)
     }
     val phases = catalog.environments.map { it.phase }.toSet()
     val unsupported = NewTaskConnectionPhase.UNSUPPORTED in phases && NewTaskConnectionPhase.CONNECTED !in phases

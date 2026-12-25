@@ -16,7 +16,7 @@ use goat2_pen_store::Home;
 use serde_json::json;
 
 use super::Invocation;
-use super::common::{Flags, open_state, sanitize as safe};
+use super::common::{Flags, open_state, shown_email};
 use super::login::{LOGIN_FILE, OP_TIMEOUT};
 use super::revoke::{CallError, call};
 
@@ -122,7 +122,7 @@ pub(super) async fn run_with(
         let _ = writeln!(
             out,
             "signed out of {}; this node stays in mesh {} (goat2-pen leave leaves it)",
-            safe(&ls.email),
+            shown_email(&ls.email),
             ls.mesh_id
         );
     } else if had_account {

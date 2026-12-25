@@ -34,7 +34,7 @@
     <string name="settings_suite_section_app">应用</string>
     <string name="settings_suite_route_account">账号</string>
     <string name="settings_suite_route_account_delete">删除账号</string>
-    <string name="settings_suite_route_hub_devices">中枢设备</string>
+    <string name="settings_suite_route_hub_devices">已关联的电脑</string>
     <string name="settings_suite_route_paired_hosts">已配对主机</string>
     <string name="settings_suite_route_machines">设备</string>
     <string name="settings_suite_route_notifications">通知</string>
@@ -166,9 +166,9 @@
     <string name="settings_suite_version">版本</string>
     <string name="settings_suite_connection">连接</string>
     <string name="settings_suite_reconnect">重新连接</string>
-    <string name="settings_suite_hub_role">中心角色</string>
-    <string name="settings_suite_set_as_hub">设为中心</string>
-    <string name="settings_suite_current_hub">当前中心</string>
+    <string name="settings_suite_hub_role">主电脑角色</string>
+    <string name="settings_suite_set_as_hub">设为主电脑</string>
+    <string name="settings_suite_current_hub">当前主电脑</string>
     <string name="settings_suite_worktree_cleanup">清理工作树</string>
     <string name="settings_suite_check_for_updates">检查更新</string>
     <string name="settings_suite_providers">提供方</string>

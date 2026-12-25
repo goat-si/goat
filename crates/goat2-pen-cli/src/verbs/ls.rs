@@ -19,6 +19,7 @@ use serde_json::Value;
 use super::Invocation;
 use super::common::{
     Dialed, Flags, answer_error, dial_checked, fail, local_view, open_state, sanitize, short,
+    shown_email,
 };
 
 /// `daemon.ErrNotRunning`.
@@ -310,7 +311,10 @@ fn in_out(t: &Value) -> String {
 
 fn via(m: &Value) -> String {
     if m["via"].as_str() == Some(VIA_GOOGLE) {
-        return format!("google {}", sanitize(m["email"].as_str().unwrap_or("")));
+        return match m["email"].as_str().unwrap_or("") {
+            "" => "account".into(),
+            email => format!("google {}", sanitize(email)),
+        };
     }
     if m["admittedBy"].as_str().unwrap_or("").is_empty() {
         return "-".into();
@@ -490,10 +494,13 @@ fn print_members(ls: &Value, state_dir: &str, alias: &str) -> String {
         if m["via"].as_str() == Some(VIA_GOOGLE)
             && chrono::Utc::now().timestamp_millis() - since < week
         {
+            let account = match str_of(m, "email") {
+                "" => shown_email(""),
+                email => format!("Google {}", sanitize(email)),
+            };
             w.push_str(&format!(
-                "{} joined via Google {}, fingerprint {} ({})\n",
+                "{} joined via {account}, fingerprint {} ({})\n",
                 str_of(m, "name"),
-                sanitize(str_of(m, "email")),
                 str_of(m, "fingerprint"),
                 ago(since)
             ));

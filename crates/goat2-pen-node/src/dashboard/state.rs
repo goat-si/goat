@@ -15,7 +15,7 @@ use goat2_pen_proto::control::reply::{LsMember, RelayState, RelayTraffic, Status
 use goat2_pen_proto::identity::node_id;
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::mesh::record::{
-    TYPE_ACCOUNT, TYPE_ADMIT, TYPE_FOUND, TYPE_LOCK, TYPE_NAME, TYPE_REVOKE, VIA_GOOGLE,
+    TYPE_ACCOUNT, TYPE_ADMIT, TYPE_FOUND, TYPE_LOCK, TYPE_NAME, TYPE_REVOKE, VIA_GOOGLE, email_of,
 };
 use goat2_pen_proto::mesh::set::MAX_ORDINARY;
 use goat2_pen_proto::mesh::view::View;
@@ -252,7 +252,7 @@ pub fn events(core: &Core, v: &View) -> Vec<DashEvent> {
                 e.kind = "admit".into();
                 e.who = vec![card_name()];
                 e.via = b.via.clone().unwrap_or_else(|| "invite".into());
-                e.email = b.email.clone().unwrap_or_default();
+                e.email = email_of(b.email.as_deref().unwrap_or_default()).to_owned();
             }
             TYPE_REVOKE => {
                 let subjects = b.subjects();

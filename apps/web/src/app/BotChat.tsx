@@ -36,7 +36,7 @@ import { useBotChatRowsFilter } from "../bot-home/useBotChatRowsFilter.ts";
 import type { OutboxEntry } from "../host/outbox.ts";
 import { botTargetRecord, chatAddressesBots, isSessionCommand, otherBotTarget, outboxBotTarget } from "../composer/botTargetRecord.ts";
 import { ComposerBotTargetBar } from "../composer/ComposerBotTargetBar.tsx";
-import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "../bot-home/BotChatPolish.tsx";
+import { BotChatReadError, BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "../bot-home/BotChatPolish.tsx";
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "../bot-home/BotEmptyState.tsx";
 import { BotLiveStatusFooter, hasActiveBotTool, hasStreamedBotAssistantText } from "../bot-home/BotLiveStatusFooter.tsx";
 import { useBotActiveWork } from "../bot-home/botActiveWork.ts";
@@ -188,7 +188,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     if (!card || card.machine) return;
     if (isThreadManuallyUnread(id)) return;
     clearThreadManualUnread(id);
-    void client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq, ...(client.readAttended() && !readByPerson() ? { attended: false } : {}) }).catch(() => undefined);
+    void client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq, ...(client.readAttended() && !readByPerson(client, id) ? { attended: false } : {}) }).catch(() => undefined);
   });
   useAttendedRead(chatKey);
   // ratchet-allow react-effect-hooks -- Mark the visible bot chat read on open, card arrival, focus return, and leave so host unread state stays synced.
@@ -672,7 +672,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       <BotTranscriptSkeleton />
     ) : chatKey && view ? (
       // Scoped strictly to the transcript lane: Paper bot-home shell (header, sidebar, composer) stays outside [data-v1].
-      <BotChatTranscriptLayer polish={polish} emptyState={emptyStateNode}>
+      <><BotChatReadError threadId={chatKey} error={view.subscriptionError} /><BotChatTranscriptLayer polish={polish} emptyState={emptyStateNode}>
       <V1Boundary
         data-bot-timeline={chatKey}
         data-transcript=""
@@ -721,7 +721,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         />
         <BotHistoryPlaceholder view={view} connected={snap.connection === "open"} sending={outbox.length > 0 || pending.length > 0 || startingTurn} />
       </V1Boundary>
-      </BotChatTranscriptLayer>
+      </BotChatTranscriptLayer></>
     ) : emptyStateNode ?? (
       fallbackTranscript()
     );

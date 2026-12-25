@@ -147,6 +147,21 @@ class BotCleanChatTest {
         assertEquals("another run can use the id again", false, BotAnsweredRuns.hides("thr", "r2", "e"))
     }
 
+    @Test
+    fun aReplyOfOnlyFilesCanHoldTheTimeOfItsGroup() {
+        val file = GoatBotUserAttachment(id = "f", name = "3. 팀 서약서.hwp")
+        fun rows(vararg entries: GoatBotEntry.Bot) = goatBotShownRows(
+            entries.mapIndexed { at, entry ->
+                val position = if (entries.size == 1) GoatBotGroupPosition.SINGLE else if (at == 0) GoatBotGroupPosition.FIRST else GoatBotGroupPosition.LAST
+                GoatBotChatRow.Item(entry, position, showReceipt = false)
+            },
+        ) { false }.map { (it as GoatBotChatRow.Item).hasFooter }
+        val words = GoatBotEntry.Bot(id = "a", text = "Done.", createdAtMillis = 1)
+        val files = GoatBotEntry.Bot(id = "b", text = "", createdAtMillis = 2, attachments = listOf(file))
+        assertEquals(listOf(true), rows(files))
+        assertEquals(listOf(false, true), rows(words, files))
+    }
+
     /** The vectors of crates/goat2-contracts/tests/fixtures/leaf-directives.json, where the text changes. */
     @Test
     fun directiveLinesComeOff() {

@@ -199,7 +199,7 @@ class NewTaskPickerAndLinkTest {
 
     @Test
     fun theChooserExplainsWhyItHasNoProjects() {
-        assertEquals("Connect your hub", deriveProjectEmptyState(NewTaskCatalog.NotAttached).title)
+        assertEquals("Connect your computer", deriveProjectEmptyState(NewTaskCatalog.NotAttached).title)
         assertEquals("Loading environments", deriveProjectEmptyState(NewTaskCatalog(attached = true, isLoadingConnections = true)).title)
         val offline = NewTaskCatalog(attached = true, hasConnections = true, environments = listOf(NewTaskEnvironment("m", "M", NewTaskConnectionPhase.OFFLINE)))
         assertEquals("Environment unavailable", deriveProjectEmptyState(offline).title)
