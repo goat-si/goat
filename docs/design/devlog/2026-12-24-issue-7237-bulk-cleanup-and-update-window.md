@@ -111,6 +111,15 @@ Round 2 on `e2045c8ad1`: 0 P0, 0 P1, 2 P3, both left open:
 
 After round 2, #7288 added a check of up to 15 s to provider installs. The admission lock is now taken only when the installer starts.
 
+## Follow-up, 2026-12-25: the Rust client core did not know the new frame
+#7312 (`a0ded6bad1`) left `delete_finished_threads` out of two tables in `crates/goat2-client-core`. On `abccdd52f9` two library
+tests failed (781 passed, 2 failed):
+- `contract_verify::tests::golden_contract_fixtures_client_frame_and_host_frame_all_parse_and_classify`
+- `rpc::tests_remote_gates::exhaustive_client_frame_contract_parity_across_all_344_variants`
+
+The frame is now in `STRICTLY_LOCAL_UI_ONLY_METHODS`, as `phone_policy.rs` refuses it on phones, and in
+`CLIENT_FRAME_OPTIONAL_MACHINE_REF`, as it carries an optional `machine`. The phone apps do not send it, so they do not change.
+
 ## Known failures on macOS, also on unmodified `goat2` (`f7e13ecfc0` or `f11179d7b3`)
 - Seven `goat2-host-mcp` `stdio_pool` tests (their fake server needs GNU `sed`).
 - `scheduled_cleanup_snapshots_removes_restores_and_expires_managed_bare_repo_worktree` (at `f7e13ecfc0`).

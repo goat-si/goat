@@ -174,6 +174,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "create_secret",
     "create_side_chat",
     "delete_bot",
+    "delete_finished_threads",
     "delete_provider_instance",
     "delete_thread",
     "device_settings",
