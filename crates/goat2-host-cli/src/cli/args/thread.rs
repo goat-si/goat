@@ -1,4 +1,5 @@
-//! Argument parsing for `goat2 wait <thread_id>` and `goat2 thread wait <thread_id>`.
+//! Argument parsing for `goat2 wait <thread_id>`, `goat2 thread wait <thread_id>` and
+//! `goat2 thread delete-finished <thread_id>`.
 
 use super::{CliCommand, ParseError, flag_name_only, require_non_empty};
 
@@ -11,6 +12,18 @@ pub struct ThreadWaitArgs {
     pub stream: bool,
 }
 
+/// Arguments for `goat2 thread delete-finished`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadDeleteFinishedArgs {
+    /// The thread above them. It stays.
+    pub thread_id: String,
+    pub include_unsaved: bool,
+    pub yes: bool,
+}
+
+const DELETE_FINISHED_USAGE: &str =
+    "usage: goat2 thread delete-finished <thread_id> [--include-unsaved] [--yes]";
+
 const USAGE: &str =
     "usage: goat2 [thread] wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]";
 
@@ -20,12 +33,33 @@ pub(super) fn parse_thread(tail: &[String], json: bool) -> Result<CliCommand, Pa
     };
     match sub.as_str() {
         "wait" => parse_wait(rest, json),
+        "delete-finished" => parse_delete_finished(rest, json),
         other => Err(ParseError::new(
             "unknown_command",
-            format!("unknown thread subcommand '{other}'; {USAGE}"),
+            format!("unknown thread subcommand '{other}'; {USAGE}; {DELETE_FINISHED_USAGE}"),
             json,
         )),
     }
+}
+
+fn parse_delete_finished(tail: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let usage = || ParseError::new("invalid_arguments", DELETE_FINISHED_USAGE, json);
+    let mut thread_id: Option<String> = None;
+    let mut include_unsaved = false;
+    let mut yes = false;
+    for arg in tail {
+        match arg.as_str() {
+            "--include-unsaved" => include_unsaved = true,
+            "--yes" => yes = true,
+            other if other.starts_with('-') || thread_id.is_some() => return Err(usage()),
+            other => thread_id = Some(require_non_empty(other, "thread_id", json)?),
+        }
+    }
+    Ok(CliCommand::ThreadDeleteFinished(ThreadDeleteFinishedArgs {
+        thread_id: thread_id.ok_or_else(usage)?,
+        include_unsaved,
+        yes,
+    }))
 }
 
 pub(super) fn parse_wait(tail: &[String], json: bool) -> Result<CliCommand, ParseError> {

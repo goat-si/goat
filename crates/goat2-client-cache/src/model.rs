@@ -373,6 +373,12 @@ pub enum CacheWrite {
     },
     /// Remove all shell cards across all machines.
     ClearAllShellCards,
+    /// Keep only the newest shell cards. When any goes, the KV entries under `clear_kv_prefix` go in the same
+    /// transaction.
+    TrimShellCards {
+        keep: u32,
+        clear_kv_prefix: String,
+    },
     /// Several writes in one transaction.
     Batch(Vec<CacheWrite>),
 }
@@ -463,7 +469,11 @@ impl CacheWrite {
                 *bytes = bytes.saturating_add(key.len()).saturating_add(value.len());
             }
             CacheWrite::DeleteKv { key } => check_kv_key(key)?,
-            CacheWrite::ClearKvPrefix { prefix } => {
+            CacheWrite::ClearKvPrefix { prefix }
+            | CacheWrite::TrimShellCards {
+                clear_kv_prefix: prefix,
+                ..
+            } => {
                 if prefix.len() > MAX_KV_KEY_BYTES {
                     return Err(CacheError::InvalidInput(format!(
                         "kv prefix {} bytes exceeds max {MAX_KV_KEY_BYTES}",

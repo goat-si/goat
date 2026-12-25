@@ -15,6 +15,7 @@ use goat2_engine_api::{Instructions, TurnOutcome};
 use serde_json::Value;
 use tokio::sync::watch;
 
+use super::step_end::StepEnd;
 use crate::seam::Settings;
 
 /// A string-keyed map that iterates in insertion order (the JS `Map` the TS used; replacing a
@@ -159,6 +160,8 @@ pub(super) struct Turn {
     pub steers: Ordered<SteerReceipt>,
     pub prompt_ids: HashSet<String>,
     pub usage_owners: HashMap<String, bool>,
+    /// How the steps of this turn ended, by part id.
+    pub step_ends: HashMap<String, StepEnd>,
     pub usage_pending: HashMap<String, HashMap<String, OrderedUsage>>,
     pub usage_part_ids: HashSet<String>,
     pub usage_order: u64,
@@ -205,6 +208,7 @@ impl Turn {
             steers: Ordered::default(),
             prompt_ids: HashSet::from([prompt_id.clone()]),
             usage_owners: HashMap::new(),
+            step_ends: HashMap::new(),
             usage_pending: HashMap::new(),
             usage_part_ids: HashSet::new(),
             usage_order: 0,

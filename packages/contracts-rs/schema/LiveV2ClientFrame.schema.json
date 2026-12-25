@@ -15,6 +15,17 @@
     "LiveV2Decide": {
       "additionalProperties": false,
       "properties": {
+        "approvalDigest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The digest of the approval payload the person saw. An approval without it is refused."
+        },
         "approve": {
           "type": "boolean"
         },

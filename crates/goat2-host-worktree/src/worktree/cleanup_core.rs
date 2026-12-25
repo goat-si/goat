@@ -222,13 +222,42 @@ pub fn keep_any_local_files(keep_when: &WorktreeKeepWhen) -> bool {
     )
 }
 
+/// Files that exist only in a worktree folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LocalFiles {
+    /// Changed and, unless only tracked files were asked for, new files.
+    pub changed: usize,
+    /// Entries git ignores that are no build output (`any-local-files`).
+    pub ignored: usize,
+}
+
 /// v1 `localChangesReason` (storageCleanup.ts:398-437), the GOAT 2 way for any-local-files: build
 /// output folders and `.worktreeinclude` copies are not "local files" (PRD decision).
 pub async fn local_changes(git: &Git, path: &Path, keep_when: &WorktreeKeepWhen) -> Option<String> {
+    match local_files(git, path, keep_when).await {
+        Err(why) => Some(why.into()),
+        Ok(LocalFiles {
+            changed: 0,
+            ignored: 0,
+        }) => None,
+        Ok(LocalFiles { changed: 0, .. }) => Some("has local files git ignores".into()),
+        Ok(LocalFiles { changed, .. }) => Some(format!(
+            "has uncommitted changes ({changed} {})",
+            if changed == 1 { "file" } else { "files" }
+        )),
+    }
+}
+
+/// The local files `keep_when` counts, or why they could not be read (never assumed clean).
+pub async fn local_files(
+    git: &Git,
+    path: &Path,
+    keep_when: &WorktreeKeepWhen,
+) -> Result<LocalFiles, &'static str> {
     let Ok(isolated) =
         crate::worktree::isolated_index::IsolatedGitIndex::for_repo_async(path.to_path_buf()).await
     else {
-        return Some("its index could not be isolated".into());
+        return Err("its index could not be isolated");
     };
     let index_env = vec![isolated.env_pair()];
     let untracked = if matches!(keep_when, WorktreeKeepWhen::TrackedChanges) {
@@ -249,32 +278,23 @@ pub async fn local_changes(git: &Git, path: &Path, keep_when: &WorktreeKeepWhen)
         index_env.clone(),
         30,
     )
-    .await;
-    let Some(status) = status else {
-        return Some("its status could not be read".into());
-    };
+    .await
+    .ok_or("its status could not be read")?;
     let records: Vec<&str> = status.split('\0').filter(|r| !r.is_empty()).collect();
-    let mut count = 0;
+    let mut files = LocalFiles::default();
     let mut i = 0;
     while i < records.len() {
-        count += 1;
+        files.changed += 1;
         let b = records[i].as_bytes();
         if matches!(b.first(), Some(b'R' | b'C')) || matches!(b.get(1), Some(b'R' | b'C')) {
             i += 1;
         }
         i += 1;
     }
-    if count > 0 {
-        return Some(format!(
-            "has uncommitted changes ({count} {})",
-            if count == 1 { "file" } else { "files" }
-        ));
-    }
     if !keep_any_local_files(keep_when) {
-        return None;
+        return Ok(files);
     }
-    // Fail closed if ignored local files cannot be read (never assume clean on git failure).
-    let Some(ignored) = crate::worktree::remove_core::line_with_env(
+    let ignored = crate::worktree::remove_core::line_with_env(
         git,
         path,
         &[
@@ -289,23 +309,25 @@ pub async fn local_changes(git: &Git, path: &Path, keep_when: &WorktreeKeepWhen)
         30,
     )
     .await
-    else {
-        return Some("its local files could not be read".into());
-    };
+    .ok_or("its local files could not be read")?;
     let build = crate::worktree::include::REFUSED_FOLDERS;
     let configured_outputs = crate::worktree::symlinks::load_project_build_outputs(path).paths;
-    let local = ignored.split('\0').filter(|e| !e.is_empty()).any(|e| {
-        let trimmed = e.trim_end_matches('/');
-        let first = trimmed.split('/').next().unwrap_or("");
-        let is_builtin = build.iter().any(|b| b.eq_ignore_ascii_case(first));
-        let is_configured = crate::worktree::symlinks::matches_configured_build_output(
-            trimmed,
-            &configured_outputs,
-        )
-        .is_some();
-        !is_builtin && !is_configured
-    });
-    local.then(|| "has local files git ignores".to_string())
+    files.ignored = ignored
+        .split('\0')
+        .filter(|e| !e.is_empty())
+        .filter(|e| {
+            let trimmed = e.trim_end_matches('/');
+            let first = trimmed.split('/').next().unwrap_or("");
+            let is_builtin = build.iter().any(|b| b.eq_ignore_ascii_case(first));
+            let is_configured = crate::worktree::symlinks::matches_configured_build_output(
+                trimmed,
+                &configured_outputs,
+            )
+            .is_some();
+            !is_builtin && !is_configured
+        })
+        .count();
+    Ok(files)
 }
 
 /// Whether HEAD is already in the default branch (used strictly by `worktree_unchanged` on settled
@@ -414,6 +436,8 @@ pub struct PendingCheck<'a> {
     pub reason: Reason,
     /// Why it stays when the default-branch check answers no.
     pub no_rule: String,
+    /// A deleted thread that a person can still restore worked here (#7237).
+    pub restorable: bool,
 }
 
 impl PendingCheck<'_> {
@@ -458,6 +482,16 @@ impl PendingCheck<'_> {
         // Only commits held elsewhere may go (v1: proof that the commits shipped).
         if commits_saved(git, repo, facts).await.is_none() {
             return keep("has commits on no remote or other branch".into());
+        }
+        // A removal's snapshot has no ignored files and is not filed under a deleted thread, so
+        // restoring that thread would not bring them back.
+        if self.restorable
+            && let Some(changes) =
+                local_changes(git, &facts.entry.path, &WorktreeKeepWhen::AnyLocalFiles).await
+        {
+            return keep(format!(
+                "its deleted thread can still be restored and it {changes}"
+            ));
         }
         // A snapshot covers local changes: no status read is needed to decide (the removal
         // still reads it before it snapshots and moves the worktree).

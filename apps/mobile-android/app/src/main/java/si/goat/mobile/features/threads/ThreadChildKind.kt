@@ -1,7 +1,6 @@
 package si.goat.mobile.features.threads
 
 import androidx.compose.ui.graphics.Color
-import java.util.Locale
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 
@@ -105,49 +104,6 @@ fun isSubagentExcludedFromThreadsList(meta: ThreadListItemMetadata?): Boolean {
         if (!isCrossMachine) return true
     }
     return false
-}
-
-/** Structured counts for a parent thread's folded launch summary pill. */
-data class LaunchGroupKindCounts(
-    val totalCount: Int,
-    val subthreadCount: Int = 0,
-    val subagentCount: Int = 0,
-    val attentionCount: Int = 0,
-    val workingCount: Int = 0,
-) {
-    val effectiveSubthreadCount: Int
-        get() = totalCount.coerceAtLeast(0)
-}
-
-/**
- * Formats a parent thread's fold summary pill matching RN `launchGroupSummaryText`
- * (`packages/client-runtime/src/state/launchFold.ts:327-337`) in English or Korean:
- * - EN: `"{count} threads · {running} running · {attention} needs you"`
- * - KO: `"스레드 {count} · {running}개 실행 중 · {attention}건 확인 필요"`
- *
- * Never displays subagent counts or `"하위 스레드 X · 서브에이전트 Y"` in the Home Threads List.
- */
-fun formatLaunchGroupSummary(
-    counts: LaunchGroupKindCounts,
-    locale: Locale = Locale.US,
-): String {
-    val total = counts.totalCount.coerceAtLeast(0)
-    val running = counts.workingCount.coerceAtLeast(0)
-    val attention = counts.attentionCount.coerceAtLeast(0)
-    val isKorean = locale.language.equals("ko", ignoreCase = true)
-    val parts = ArrayList<String>(3)
-    if (isKorean) {
-        if (total > 0) parts += "스레드 $total"
-        if (running > 0) parts += "${running}개 실행 중"
-        if (attention > 0) parts += "${attention}건 확인 필요"
-    } else {
-        if (total > 0) parts += "$total ${if (total == 1) "thread" else "threads"}"
-        if (running > 0) parts += "$running running"
-        if (attention > 0) {
-            parts += "$attention ${if (attention == 1) "needs you" else "need you"}"
-        }
-    }
-    return parts.joinToString(" · ")
 }
 
 /** WCAG 2.2 AA (>= 4.5:1) verified color triplet for [ThreadChildKindBadge]. */

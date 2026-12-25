@@ -45,9 +45,9 @@
       "theme.set",
       "goat_theme_set"
     ],
-    "summary": "Restyle this host's GOAT in one call: colors, light/dark variants, optional CSS and layout slots.",
-    "description": "Set or clear the host theme (colors, light/dark variants, sanitized CSS) and layout slots (composer, toolbar, corners, sidebar, chat width, typography, accessories). Requires enableAgentThemeWrites and clientRequestId. Each change opens a 15 second review on every GOAT window and paired phone; unless the person presses Keep, the previous look returns. Reconcile with appearance.theme_read.",
-    "guide": "Colors: semantic roles such as canvas, surface, text, mutedForeground, accent, accentForeground, border, sidebar, sidebarForeground, messageSurface, codeBackground; give variants.light and variants.dark so the theme follows the person's light/dark mode; text pairs need 4.5:1 contrast and accent/accentForeground 3:1 (NEEDS_CONTRAST_LOW otherwise). Send, stop, approval, auth, settings, modelPicker, runtimeMode and usage can never be hidden (PROTECTED_UI_HIDDEN). Send only layout to keep the current colors; layout {} restores the default structure; clear: true restores the default look. CSS may not hide or move UI (display, opacity, position, transform and similar); use layout slots. appearance.theme_read has the full guide: every color role, the CSS selectors and limits, marks and sidebarRowSlots. CSS over 6,000 bytes is left out of the answer; read it back with theme_read. Returns AGENT_THEME_DISABLED until the person allows agent theme changes (Settings > Appearance > Customize with a prompt). Tell the person to press Keep within 15 seconds or it reverts.",
+    "summary": "Restyle this host's GOAT in one call: colors, light/dark variants, CSS and layout slots.",
+    "description": "Set or clear the host theme (colors, light/dark variants, sanitized CSS) and layout slots (composer, toolbar, corners, sidebar, chat width, typography, accessories). Requires enableAgentThemeWrites. Each change opens a 15 second review on every GOAT window and paired phone; unless the person presses Keep, the previous look returns. Reconcile with appearance.theme_read.",
+    "guide": "Colors: roles such as canvas, surface, text, mutedForeground, accent, accentForeground, border, sidebar, sidebarForeground, messageSurface, codeBackground; give variants.light and variants.dark to follow the person's light/dark mode; text pairs need 4.5:1 contrast and accent/accentForeground 3:1 (else NEEDS_CONTRAST_LOW). Send, stop, approval, auth, settings, modelPicker, runtimeMode and usage can never be hidden (PROTECTED_UI_HIDDEN). CSS may not hide or move UI (display, opacity, position, transform and similar); use layout slots. appearance.theme_read has the full guide (color roles, CSS selectors and limits, marks, sidebarRowSlots) and any CSS over 6,000 bytes, which the answer omits. Returns AGENT_THEME_DISABLED until the person allows agent theme changes (Settings > Appearance > Customize with a prompt). Tell the person to press Keep within 15 seconds.",
     "effect": "write",
     "capability": "settings.write",
     "idempotency": "key",
@@ -69,7 +69,7 @@
         "label": {
           "type": "string",
           "minLength": 1,
-          "description": "Display name of the theme."
+          "description": "Display name."
         },
         "appearance": {
           "type": "string",
@@ -77,7 +77,7 @@
             "light",
             "dark"
           ],
-          "description": "Base mode of the theme."
+          "description": "Base mode."
         },
         "colors": {
           "type": "object",
@@ -247,13 +247,13 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 64,
-                  "description": "Installed font by name, wins over uiFont. Letters, digits, spaces, - _ . only."
+                  "description": "By name, wins over uiFont. Letters, digits, spaces, - _ . only."
                 },
                 "monoFontFamily": {
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 64,
-                  "description": "Installed code font by name, wins over monoFont. Same rules."
+                  "description": "By name, wins over monoFont. Same rules."
                 },
                 "fontScale": {
                   "type": "number",
@@ -264,7 +264,7 @@
             "toolbarVisibility": {
               "type": "object",
               "additionalProperties": false,
-              "description": "Composer accessories to show or hide; only these three can be hidden.",
+              "description": "false hides; only these three can be hidden.",
               "properties": {
                 "attach": {
                   "type": "boolean"

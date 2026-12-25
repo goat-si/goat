@@ -26,6 +26,27 @@
       ],
       "type": "string"
     },
+    "LiveV2Approval": {
+      "additionalProperties": false,
+      "description": "What an approval of this job runs, complete and unchangeable. The digest binds the request, its\ntarget, the action and the text: a decision names the digest it was shown, and the host refuses\nany other. Sent only to a socket that asked for it, because older clients refuse unknown fields.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "digest": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "text": {
+          "$ref": "#/$defs/LiveV2Input"
+        }
+      },
+      "required": [
+        "action",
+        "text",
+        "digest"
+      ],
+      "type": "object"
+    },
     "LiveV2Caption": {
       "additionalProperties": false,
       "allOf": [
@@ -488,6 +509,16 @@
                 }
               ]
             },
+            "approval": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Approval"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "jobId": {
               "$ref": "#/$defs/LiveV2Id"
             },
@@ -747,6 +778,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/LiveV2Activity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveV2Approval"
             },
             {
               "type": "null"

@@ -68,6 +68,7 @@
   "sidebar.list.threads": "Threads",
   "sidebar.menu.clearSession": "Clear session",
   "sidebar.menu.copyThreadLink": "Copy thread link",
+  "sidebar.menu.deleteFinished": "Delete finished threads below…",
   "sidebar.menu.more": "More",
   "sidebar.menu.move": "Move",
   "sidebar.menu.newChatOnBranch": "New chat on {branch}",

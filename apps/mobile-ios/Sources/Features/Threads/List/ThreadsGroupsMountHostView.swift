@@ -161,9 +161,18 @@ struct ThreadOrganizeSheetHeader: View {
     var subtitleLineLimit = 1
     let closeLabel: String
     let onClose: () -> Void
+    /// A second button beside Close.
+    var action: Action?
+
+    struct Action {
+        let label: String
+        let systemImage: String
+        let isEnabled: Bool
+        let run: () -> Void
+    }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.headline)
@@ -176,20 +185,29 @@ struct ThreadOrganizeSheetHeader: View {
                         .lineLimit(subtitleLineLimit)
                 }
             }
-            Spacer(minLength: 8)
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(palette.foreground.color)
-                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                    .contentShape(Circle())
+            Spacer(minLength: 12)
+            if let action {
+                button(action.systemImage, label: action.label, run: action.run)
+                    .disabled(!action.isEnabled)
+                    .opacity(action.isEnabled ? 1 : 0.5)
             }
-            .buttonStyle(GoatPlainChromeButtonStyle())
-            .accessibilityLabel(closeLabel)
+            button("xmark", label: closeLabel, run: onClose)
         }
         .padding(.leading, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.trailing, 6)
         .padding(.vertical, 8)
+    }
+
+    private func button(_ systemImage: String, label: String, run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(palette.foreground.color)
+                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Circle())
+        }
+        .buttonStyle(GoatPlainChromeButtonStyle())
+        .accessibilityLabel(label)
     }
 }
 

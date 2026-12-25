@@ -305,6 +305,7 @@ mod tests {
             lan_connections: Some(false),
             public_webhook_base_url: Some("https://hooks.example.com".to_owned()),
             direct_mode: Some(goat2_contracts::DirectMode::Off),
+            automatic_update_window: goat2_contracts::AutomaticUpdateWindow::new(240, 300),
             // Left out of the JSON while rust (its default).
             pen_impl: goat2_contracts::PenImplChoice::Go,
             memory_dream_authorized_providers: vec!["codex".to_owned()],

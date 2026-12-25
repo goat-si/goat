@@ -502,11 +502,7 @@ class ThreadsPerfDOptimizationTest {
         )
         assertEquals(
             ThreadsListItemContentType.LAUNCH_GROUP_ROW,
-            threadListV2ContentType(ThreadListV2Entry.LaunchGroupRow("k", 0, "2 launched", emptyList(), false, false)),
-        )
-        assertEquals(
-            ThreadsListItemContentType.LAUNCH_MORE_ROW,
-            threadListV2ContentType(ThreadListV2Entry.LaunchMoreRow("k", 0, 3)),
+            threadListV2ContentType(ThreadListV2Entry.LaunchGroupRow("t1", "k", 0, emptyList())),
         )
         assertEquals(
             ThreadsListItemContentType.SHELF_HEADER,
@@ -618,7 +614,7 @@ class ThreadsPerfDOptimizationTest {
     @Test
     fun swipeRowAndThreadsScreenAvoidIntrinsicEffectsReflectionAndEagerMenu() {
         val swipeSrc = source("designsystem/components/GoatRowInteractionComponents.kt")
-        val screenSrc = source("features/threads/list/ThreadsScreen.kt")
+        val screenSrc = source("features/threads/list/ThreadsScreen.kt") + source("features/threads/list/ThreadsListContentTypes.kt")
         val componentsSrc = source("features/threads/list/ThreadsComponents.kt")
 
         assertFalse("GoatSwipeActionRow must not use IntrinsicSize.Min", swipeSrc.contains("IntrinsicSize.Min"))

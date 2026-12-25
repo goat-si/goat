@@ -114,7 +114,7 @@ pub(super) fn delete_approval_standing_in(
                     let state = match resolved.outcome {
                         RequestOutcome::Accept => DeleteApprovalStanding::Allowed,
                         RequestOutcome::Decline => DeleteApprovalStanding::Declined,
-                        RequestOutcome::AcceptForSession if scope.starts_with("thread.delete:") => {
+                        RequestOutcome::AcceptForSession if scope.starts_with("thread.delete") => {
                             DeleteApprovalStanding::Declined
                         }
                         _ => DeleteApprovalStanding::Ask(grant_attempt_id(
@@ -135,7 +135,7 @@ pub(super) fn delete_approval_standing_in(
     }
 }
 
-pub(super) fn caller_live_for_approval(host: &Host, caller: &Caller) -> bool {
+pub(crate) fn caller_live_for_approval(host: &Host, caller: &Caller) -> bool {
     !host.is_shutting_down()
         && host.runtime_of(&caller.thread_id).is_some_and(|rt| {
             rt.active_run.as_ref() == Some(&caller.run_id)
@@ -204,7 +204,7 @@ pub(super) async fn ensure_project_delete_human_approval(
 }
 
 #[allow(clippy::result_large_err)] // reason: the shared MCP refusal type is returned by value
-pub(super) async fn ensure_delete_human_approval(
+pub(crate) async fn ensure_delete_human_approval(
     host: &Host,
     caller: &Caller,
     scope: String,

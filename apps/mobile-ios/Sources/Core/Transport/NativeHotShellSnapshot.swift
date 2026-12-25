@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - RN-Parity Hot-Shell Snapshot Persistence (256 KiB / 30 machines / 50 cards + bots)
+// MARK: - RN-Parity Hot-Shell Snapshot Persistence (512 KiB / 30 machines / 200 cards + bots)
 
 public struct NativeHotShellMachineSummary: Codable, Sendable, Equatable {
     public let id: String
@@ -25,6 +25,12 @@ public struct NativeHotShellCardSummary: Codable, Sendable, Equatable {
     public let unreadCount: Int
     public let updatedAtMs: Int64
     public var preview: String?
+    /// What a coordinator's line says. Missing in snapshots saved by an older version.
+    public var childCounts: ThreadChildCounts?
+    /// Keeps a thread under the coordinator that started it.
+    public var launchOrigin: ThreadLaunchOrigin?
+    /// Missing in snapshots saved by an older version.
+    public var externalJob: ExternalJobRef?
 
     func toThreadSummary(machineName fallbackMachineName: String) -> ThreadSummary {
         let resolvedStatus: ThreadListStatus = switch status {
@@ -52,7 +58,10 @@ public struct NativeHotShellCardSummary: Codable, Sendable, Equatable {
             status: resolvedStatus,
             projectID: projectID,
             projectTitle: projectName.isEmpty ? nil : projectName,
-            updatedAt: updatedAtMs > 0 ? Date(timeIntervalSince1970: Double(updatedAtMs) / 1000.0) : nil
+            updatedAt: updatedAtMs > 0 ? Date(timeIntervalSince1970: Double(updatedAtMs) / 1000.0) : nil,
+            launchOrigin: launchOrigin,
+            childCounts: childCounts ?? .zero,
+            externalJob: externalJob
         )
     }
 }
@@ -100,13 +109,14 @@ public struct NativeHotShellInboxCounts: Codable, Sendable, Equatable {
 }
 
 /// Compact cold-start shell snapshot matching RN `hotShellSnapshotCodec.ts` (`hot-shell:v1`):
-/// max 256 KiB JSON UTF-8, max 30 machines, max 50 prioritized cards (pinned > waiting > active > idle),
+/// max 512 KiB JSON UTF-8 (200 cards with full Korean titles and previews take about 360 KiB), max 30 machines, max 200
+/// prioritized cards (rows of the list before the threads under them, then pinned > waiting > active > idle),
 /// plus cached bot roster summaries so cold launch renders immediately before 0/21 sockets finish connecting.
 public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
     public static let schemaVersion = 1
-    public static let maxBytes = 256 * 1024
+    public static let maxBytes = 512 * 1024
     public static let maxMachines = 30
-    public static let maxCards = 50
+    public static let maxCards = 200
     public static let maxBots = 30
 
     public let schemaVersion: Int
@@ -135,8 +145,10 @@ public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
             return 3
         }
         let sortedCards = snapshot.threads
-            .filter { !$0.isArchived }
+            .filter { !$0.isArchived && !$0.isHiddenLineageChild }
             .sorted { lhs, rhs in
+                let isChild = (lhs.launchOrigin?.kind == "launch", rhs.launchOrigin?.kind == "launch")
+                if isChild.0 != isChild.1 { return isChild.1 }
                 let lp = cardPriority(lhs)
                 let rp = cardPriority(rhs)
                 if lp != rp { return lp < rp }
@@ -170,7 +182,10 @@ public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
                     isOwnedAgent: t.isOwnedAgent,
                     unreadCount: max(0, t.unreadCount),
                     updatedAtMs: Int64((t.updatedAt?.timeIntervalSince1970 ?? 0) * 1000.0),
-                    preview: t.previewText.isEmpty ? nil : String(t.previewText.prefix(200))
+                    preview: t.previewText.isEmpty ? nil : String(t.previewText.prefix(200)),
+                    childCounts: t.childCounts == .zero ? nil : t.childCounts,
+                    launchOrigin: t.launchOrigin,
+                    externalJob: t.externalJob
                 )
             }
         let bots = Array(snapshot.bots.prefix(maxBots)).map { b in

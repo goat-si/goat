@@ -1,0 +1,29 @@
+{
+  "$defs": {
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A thread to delete, as the preview showed it.",
+  "properties": {
+    "seq": {
+      "description": "The preview's [ThreadCleanupItem::seq]. A thread that changed since is kept.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "threadId",
+    "seq"
+  ],
+  "title": "ThreadCleanupTarget",
+  "type": "object"
+}

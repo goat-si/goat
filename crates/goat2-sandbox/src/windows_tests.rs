@@ -568,6 +568,39 @@ fn windows_wfp_egress_plan_scopes_all_rules_to_app_container_sid_and_preserves_l
 }
 
 #[test]
+fn an_allowlist_with_a_running_proxy_opens_only_the_proxys_port() {
+    let sid = "S-1-15-2-1-2-3-4-5-6-7";
+    let allowlist = SandboxPolicy {
+        network: NetworkPolicy::Allowlist {
+            hosts: vec!["example.com".into()],
+            ports: vec![443],
+        },
+        ..Default::default()
+    };
+    // Job Object callers have no network filter, so for them it stays refused, with a proxy as well.
+    assert!(build_windows_plan_for_profile(&allowlist, None).is_err());
+    let bound = allowlist.with_egress_proxy(8123).unwrap();
+    assert!(build_windows_plan_for_profile(&bound, None).is_err());
+    let plan = |mode| build_windows_plan_with_wfp(&bound, None, sid, &[], mode);
+    assert!(plan(WfpEnforcementMode::CleanDegradeWhenUnprivileged).is_err());
+    let plan = plan(WfpEnforcementMode::StrictFailClosed).unwrap();
+    let permits: Vec<_> = plan
+        .wfp_egress
+        .rules
+        .iter()
+        .filter(|rule| rule.action == WfpRuleAction::Permit)
+        .collect();
+    assert_eq!(permits.len(), 2, "{permits:?}");
+    assert!(permits.iter().all(|rule| rule.remote_port == Some(8123)));
+    assert!(
+        !plan
+            .app_container
+            .capabilities
+            .contains(&CAPABILITY_INTERNET_CLIENT)
+    );
+}
+
+#[test]
 fn windows_wfp_error_classification_handles_non_elevated_degradation_and_fail_closed() {
     for access_code in [WIN32_ERROR_ACCESS_DENIED, WFP_ERROR_ACCESS_DENIED] {
         // StrictFailClosed always fails closed on access denied.

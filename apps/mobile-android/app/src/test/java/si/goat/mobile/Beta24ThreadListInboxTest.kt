@@ -539,7 +539,7 @@ class Beta24ThreadListInboxTest {
     // ---- TH-19: stopping a child thread of this machine ----
 
     @Test
-    fun aRunningChildThreadIsStoppedFromTheList() {
+    fun aRunningChildThreadIsStoppedFromTheSheetOfItsCoordinator() {
         val parent = thread("thr_1", "Plan the release")
         val running = thread("thr_2", "Write the notes", status = ThreadListStatus.WORKING)
         val done = thread("thr_3", "Check the links", status = ThreadListStatus.WAITING)
@@ -548,9 +548,10 @@ class Beta24ThreadListInboxTest {
         val client = Client(threads = listOf(parent, running, done, held), metadata = listOf(meta(parent), child(running), child(done), child(held)))
         val model = model(client)
         screen(client, model).use { screen ->
-            val group = model.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.LaunchGroupRow>().single()
-            model.toggleLaunchGroup(group.parentKey, group.expanded)
-            screen.await("The children are listed") { model.rows().size == 4 }
+            screen.awaitText("3 threads")
+            screen.tap("3 threads")
+            screen.tap("All")
+            screen.awaitText("Check the links")
             for (title in listOf("Plan the release", "Check the links")) {
                 screen.longPress(title)
                 assertFalse("$title has nothing to stop", screen.shows("Stop"))

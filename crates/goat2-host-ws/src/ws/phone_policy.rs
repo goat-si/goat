@@ -420,6 +420,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // A move stops and archives the thread and starts one on another machine under this
         // machine's trust there: from the desktop only.
         ClientFrame::OffloadThread { .. } => PhoneFramePolicy::LocalUiOnly,
+        // Deletes many threads after a list the phone apps do not show yet.
+        ClientFrame::DeleteFinishedThreads { .. } => PhoneFramePolicy::LocalUiOnly,
 
         // Routine create, edit, delete and signing-secret rotation (W2-B09): owner scopes, with gate
         // scripts, team-routine prompts, thread bindings and webhook schedules local-UI only.
@@ -646,6 +648,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
+            automatic_update_window,
             computer_use_enabled,
             enable_computer_screen_capture,
             cua_strict_input_guards,
@@ -721,6 +724,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && pen_impl.is_none()
                 && automatic_runtime_updates.is_none()
                 && automatic_server_updates.is_none()
+                && automatic_update_window.is_none()
                 && computer_use_enabled.is_none()
                 && enable_computer_screen_capture.is_none()
                 && cua_strict_input_guards.is_none()

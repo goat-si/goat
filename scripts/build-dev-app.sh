@@ -1136,6 +1136,12 @@ xcrun swiftc -O -gnone -target "$(uname -m)-apple-macos13.0" \
   apps/desktop/native/passkey-helper/*.swift -o "$OUT/goat2-passkey-helper"
 install -m 755 "$OUT/goat2-passkey-helper" "$RES/bin/goat2-passkey-helper"
 rm -f "$OUT/goat2-passkey-helper"
+# Follows an app moved while its update waits, then runs the swap script (updates/updateSupervisor.ts).
+xcrun swiftc -O -gnone -target "$(uname -m)-apple-macos13.0" -framework Foundation \
+  apps/desktop/native/update-supervisor/main.swift apps/desktop/native/update-supervisor/Relocation.swift \
+  -o "$OUT/goat2-update-supervisor"
+install -m 755 "$OUT/goat2-update-supervisor" "$RES/bin/goat2-update-supervisor"
+rm -f "$OUT/goat2-update-supervisor"
 # Host.app: a background-only bundle (LSBackgroundOnly) whose launcher checks in with LaunchServices and then
 # execs Contents/Resources/bin/goat2-host in place (apps/desktop/native/host-launcher/main.swift, started by
 # apps/desktop/src/backend/hostLaunch.ts). macOS 27 gives a program without a bundle of its own (an agent's
@@ -1241,6 +1247,7 @@ codesign --verify --deep --strict "$APP"
 codesign --verify --strict "$RES/bin/goat2-host"
 codesign --verify --strict "$HOST_APP"
 codesign --verify --strict "$RES/bin/goat2-passkey-helper"
+codesign --verify --strict "$RES/bin/goat2-update-supervisor"
 [[ -x "$RES/bin/goat2" ]] && codesign --verify --strict "$RES/bin/goat2"
 APP_TEAM="$(codesign -dvvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]]; then
@@ -1259,6 +1266,11 @@ fi
 PASSKEY_TEAM="$(codesign -dvvv "$RES/bin/goat2-passkey-helper" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$PASSKEY_TEAM" != "$APP_TEAM" ]]; then
   echo "goat2-passkey-helper TeamIdentifier '$PASSKEY_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
+  exit 1
+fi
+SUPERVISOR_TEAM="$(codesign -dvvv "$RES/bin/goat2-update-supervisor" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$SUPERVISOR_TEAM" != "$APP_TEAM" ]]; then
+  echo "goat2-update-supervisor TeamIdentifier '$SUPERVISOR_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
   exit 1
 fi
 HOST_TEAM="$(codesign -dvvv "$RES/bin/goat2-host" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
@@ -1317,6 +1329,14 @@ SPEECH_CHECK="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
 CLI_CHECK="$(env -i "$RES/bin/goat2" --help 2>&1 || true)"
 [[ "$CLI_CHECK" == *"Usage: goat2"* ]] \
   || { echo "the bundled goat2 CLI does not run: not installing $APP_NAME" >&2; exit 1; }
+# The update supervisor must run and refuse an unknown argument.
+SUPERVISOR_CHECK="$(env -i "$RES/bin/goat2-update-supervisor" --probe)" \
+  || { echo "the bundled update supervisor failed to run: not installing $APP_NAME" >&2; exit 1; }
+node -e 'const p = JSON.parse(process.argv[1]); if (p.helper !== "goat2-update-supervisor" || p.version !== 1 || p.platform !== "mac_os") process.exit(1)' -- "$SUPERVISOR_CHECK" \
+  || { echo "the bundled update supervisor failed probe schema check: not installing $APP_NAME" >&2; exit 1; }
+if env -i "$RES/bin/goat2-update-supervisor" --invalid-arg >/dev/null 2>&1; then
+  echo "the bundled update supervisor accepted an invalid argument: not installing $APP_NAME" >&2; exit 1
+fi
 # The bundled macOS passkey helper must run its read-only probe cleanly and fail closed on bad args.
 PASSKEY_CHECK="$(env -i "$RES/bin/goat2-passkey-helper" --probe)" \
   || { echo "the bundled passkey helper failed to run: not installing $APP_NAME" >&2; exit 1; }

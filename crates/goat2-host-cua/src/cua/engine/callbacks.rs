@@ -420,6 +420,7 @@ impl CuaAppEngine {
             activity_tx: self.activity_tx.clone(),
             expiry_task: self.activity_expiry_task.clone(),
             live_frames_signal: self.live_frames_signal.clone(),
+            foreground: self.foreground_mark.clone(),
         }
     }
 
@@ -435,6 +436,11 @@ impl CuaAppEngine {
     pub fn is_session_locked(&self) -> bool {
         self.session_locked
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The window the agent holds in front, for the desktop shell's stage.
+    pub fn watch_foreground(&self) -> tokio::sync::watch::Receiver<Option<ForegroundWindow>> {
+        self.foreground_mark.subscribe()
     }
 
     /// Live snapshot of computer-use activity and safety state.

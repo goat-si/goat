@@ -433,6 +433,19 @@ impl Sink for EventSink {
         });
     }
 
+    fn provider_retry(
+        &self,
+        turn_id: &str,
+        failure: goat2_contracts::ProviderFailure,
+        retry: goat2_contracts::ProviderRetry,
+    ) {
+        self.emit(EngineEvent::ProviderRetry {
+            turn_id: turn_id.to_owned(),
+            failure,
+            retry,
+        });
+    }
+
     fn account_signal(&self, signal: goat2_engine_api::AccountSignal) {
         self.emit(EngineEvent::AccountSignal { signal });
     }

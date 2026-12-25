@@ -123,6 +123,14 @@ impl CuaAppEngine {
     /// forgets the fingerprints of the screenshots it took.
     pub fn finish_cursor_run(&self, run_id: &str) {
         self.forget_run_screenshots(run_id);
+        if self.foreground_mark.clear_run(run_id) {
+            self.publish_activity();
+        }
+        self.unbind_run_overlay(run_id);
+        self.note_run_ended(run_id);
+    }
+
+    pub(super) fn unbind_run_overlay(&self, run_id: &str) {
         let (cmd, forgets) = {
             let mut bridge = self
                 .overlay_bridge

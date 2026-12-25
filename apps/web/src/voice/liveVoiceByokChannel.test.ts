@@ -368,6 +368,7 @@ describe("microphone at the start of a WebRTC call", () => {
         isMuted: () => muted,
         openMicrophone: () => new Promise((resolve) => (open = () => resolve(stream))),
         onRemoteStream: () => {},
+        onFailed: () => {},
       });
       muted = true;
       open();
@@ -617,6 +618,19 @@ describe("a v2 OpenAI call before the host's event socket is open (a browser tha
       const outputs = sentDc.filter((raw) => raw.includes("call-long") && raw.includes("function_call_output"));
       expect(outputs).toHaveLength(1);
       expect(outputs[0]).toContain("request_too_long");
+    } finally {
+      unregister();
+    }
+  });
+
+  it("answers a request with hidden characters at once, because the host would refuse it", async () => {
+    try {
+      const { starting, socket } = await startUntilSocket();
+      socket.open();
+      await starting;
+      fireDc({ type: "response.function_call_arguments.done", call_id: "call-hidden", name: "steer_current_thread", arguments: JSON.stringify({ text: "run \u202egnp.exe" }) });
+      expect(socket.controls().some((control) => control.kind === "provider_event" && control.args["type"] === "tool_proposal")).toBe(false);
+      expect(sentDc.some((raw) => raw.includes("call-hidden") && raw.includes("request_too_long"))).toBe(true);
     } finally {
       unregister();
     }

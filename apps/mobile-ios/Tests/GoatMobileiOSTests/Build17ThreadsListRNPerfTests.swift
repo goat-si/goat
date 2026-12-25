@@ -118,7 +118,6 @@ final class Build17ThreadsListRNPerfTests: XCTestCase {
         )
 
         var input = ThreadListPartitionInput(threads: [parent, pinnedChild] + loadedChildren)
-        input.expandedLaunchGroups = [parent.id: true]
         input.launcherRollups = [
             parent.id: ThreadLauncherCountRollup(totalCards: 12, runningCards: 2, needsYouCards: 1)
         ]
@@ -139,18 +138,9 @@ final class Build17ThreadsListRNPerfTests: XCTestCase {
             return nil
         }.first)
         // Rollup total 12 - 1 unfolded pinned child = 11 local; hostTotal 42 - 1 unfolded = 41 -> 30 unsent -> 41 total!
-        XCTAssertEqual(group.summary.count, 41)
-        XCTAssertEqual(group.summary.running, 2)
-        XCTAssertEqual(group.summary.attention, 1)
-        XCTAssertEqual(group.loadedCount, 5)
-        XCTAssertEqual(group.unsentCount, 30)
-
-        // Expanded shows the 5 loaded children AND emits `.launchMore` for the remaining 36 (41 - 5)!
-        let moreHidden = try XCTUnwrap(layout.items.compactMap { item -> Int? in
-            if case .launchMore(let pid, _, let hidden) = item, pid == parent.id { return hidden }
-            return nil
-        }.first)
-        XCTAssertEqual(moreHidden, 36, "launchMore must surface remaining rollup + unsent children instead of hardcoded unsent: 0")
+        XCTAssertEqual(group.counts.total, 41)
+        XCTAssertEqual(group.counts.running, 2)
+        XCTAssertEqual(group.counts.needsYou, 1)
     }
 
     func testPR6838_Lazy25RowChildMaterializationAvoidsEagerCollapsedExpansion() async throws {
@@ -205,34 +195,9 @@ final class Build17ThreadsListRNPerfTests: XCTestCase {
             if case .launchGroup(let g) = item { return g }
             return nil
         }.first)
-        XCTAssertEqual(collapsedGroup.summary.count, 120)
-        XCTAssertEqual(collapsedGroup.summary.running, 1)
-        XCTAssertEqual(collapsedGroup.summary.attention, 1)
-
-        // Expanded (Page 1): materializes 25 children active-first, +95 remaining!
-        vm.toggleLaunchGroup(parentID: parent.id, isExpanded: false, onRoute: false)
-        let page1Listed = vm.listedThreads(workspaceThreads: all, selectedThreadID: nil)
-        XCTAssertLessThanOrEqual(page1Listed.count, 27, "Expanded page 1 must lazily materialize only the 25-row child window")
-        let page1Layout = vm.layout(threads: page1Listed, selectedThreadID: nil)
-        XCTAssertEqual(page1Layout.rows.count, 26, "1 parent + 25 expanded children")
-        XCTAssertEqual(page1Layout.rows[1].id, "env-1::child-7")
-        XCTAssertEqual(page1Layout.rows[2].id, "env-1::child-19")
-        let more1 = try XCTUnwrap(page1Layout.items.compactMap { item -> Int? in
-            if case .launchMore(let pid, _, let hidden) = item, pid == parent.id { return hidden }
-            return nil
-        }.first)
-        XCTAssertEqual(more1, 95)
-
-        // Show more (Page 2): grows lazily to 50 children, +70 remaining!
-        vm.showMoreLaunchChildren(parentID: parent.id)
-        let page2Listed = vm.listedThreads(workspaceThreads: all, selectedThreadID: nil)
-        let page2Layout = vm.layout(threads: page2Listed, selectedThreadID: nil)
-        XCTAssertEqual(page2Layout.rows.count, 51, "1 parent + 50 expanded children")
-        let more2 = try XCTUnwrap(page2Layout.items.compactMap { item -> Int? in
-            if case .launchMore(let pid, _, let hidden) = item, pid == parent.id { return hidden }
-            return nil
-        }.first)
-        XCTAssertEqual(more2, 70)
+        XCTAssertEqual(collapsedGroup.counts.total, 120)
+        XCTAssertEqual(collapsedGroup.counts.running, 1)
+        XCTAssertEqual(collapsedGroup.counts.needsYou, 1)
     }
 
     // MARK: - 2. PR #6936: Bare-Repo Suffix Stripping & Cross-Machine `repositoryIdentity` Grouping
@@ -354,171 +319,6 @@ final class Build17ThreadsListRNPerfTests: XCTestCase {
 
     // MARK: - 3. PR #6404 (OPT-19): Saved-Group 25-Cap, Auto-Read Re-Arm & Visible-Only Child Ticks
 
-    func testPR6404_OPT19_SavedAndRouteExpandedGroupsCapAt25AndEmitZeroLoadedUnsentMarker() throws {
-        let base = Date(timeIntervalSince1970: 1_800_000_000)
-        let parent = ThreadSummary(
-            id: "env-1::saved-parent",
-            title: "Saved Expanded Group",
-            projectName: "goat",
-            machineName: "Mac",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-1",
-            updatedAt: base
-        )
-        let children = (0..<40).map { idx in
-            ThreadSummary(
-                id: "env-1::saved-child-\(idx)",
-                title: "Child \(idx)",
-                projectName: "goat",
-                machineName: "Mac",
-                previewText: "",
-                runState: .idle,
-                unreadCount: 0,
-                isPinned: false,
-                machineID: "env-1",
-                updatedAt: base.addingTimeInterval(Double(-idx)),
-                launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "saved-parent", via: "thread_launch")
-            )
-        }
-
-        // Persist expanded state across relaunch; initial window MUST stay capped at 25 (not 40!).
-        let suite = "b17.opt19.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store1 = ThreadListPreferencesStore(defaults: defaults)
-        store1.setLaunchGroupExpanded(parent.id, expanded: true)
-
-        let vm = ThreadsViewModel(preferences: ThreadListPreferencesStore(defaults: defaults))
-        let layout = vm.layout(threads: [parent] + children, selectedThreadID: nil)
-        XCTAssertEqual(layout.rows.count, 26, "Saved-expanded group must open capped at 25 children")
-        let more1 = try XCTUnwrap(layout.items.compactMap { item -> Int? in
-            if case .launchMore(let pid, _, let hidden) = item, pid == parent.id { return hidden }
-            return nil
-        }.first)
-        XCTAssertEqual(more1, 15)
-
-        // Growing to 50 then switching scope resets session limit back to 25 cap!
-        vm.showMoreLaunchChildren(parentID: parent.id)
-        XCTAssertEqual(vm.layout(threads: [parent] + children, selectedThreadID: nil).rows.count, 41)
-        vm.selectMachine("env-1")
-        vm.syncPageWindow()
-        XCTAssertEqual(vm.layout(threads: [parent] + children, selectedThreadID: nil).rows.count, 26)
-
-        // OPT-19 P2: Zero-loaded expanded group with unsent > 0 MUST still emit `.launchGroup` + `.launchMore`!
-        let emptyParent = ThreadSummary(
-            id: "env-1::zero-loaded",
-            title: "Zero Loaded Launcher",
-            projectName: "goat",
-            machineName: "Mac",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-1",
-            updatedAt: base
-        )
-        var zeroInput = ThreadListPartitionInput(threads: [emptyParent])
-        zeroInput.expandedLaunchGroups = [emptyParent.id: true]
-        zeroInput.launchPages = [
-            emptyParent.id: ThreadLaunchPageTarget(
-                pagerGeneration: 1,
-                parentID: emptyParent.id,
-                unsent: 18,
-                hostTotal: 18,
-                crossMachineLaunchChildren: true
-            )
-        ]
-        let zeroLayout = ThreadListPartition.build(zeroInput)
-        let zeroGroup = try XCTUnwrap(zeroLayout.items.compactMap { item -> ThreadListLaunchGroupModel? in
-            if case .launchGroup(let g) = item, g.parentID == emptyParent.id { return g }
-            return nil
-        }.first)
-        XCTAssertEqual(zeroGroup.summary.count, 18)
-        XCTAssertEqual(zeroGroup.loadedCount, 0)
-        XCTAssertEqual(zeroGroup.unsentCount, 18)
-        let zeroMore = try XCTUnwrap(zeroLayout.items.compactMap { item -> Int? in
-            if case .launchMore(let pid, _, let hidden) = item, pid == emptyParent.id { return hidden }
-            return nil
-        }.first)
-        XCTAssertEqual(zeroMore, 18)
-    }
-
-    func testPR6404_OPT19_AutoReadTrackerReadsOncePerPagerAndRearmsOnResetOrReconnect() {
-        var tracker = ThreadLaunchGroupAutoReadTracker()
-        let group = ThreadListLaunchGroupModel(
-            parentID: "env-1::p1",
-            depth: 0,
-            summary: summarizeLaunchGroup([], unsent: 20),
-            expanded: true,
-            loadedCount: 5,
-            unsentCount: 20
-        )
-        let items: [ThreadListItem] = [.launchGroup(group)]
-        let target1 = ThreadLaunchPageTarget(
-            pagerGeneration: 1,
-            parentID: "env-1::p1",
-            unsent: 20,
-            hostTotal: 25,
-            crossMachineLaunchChildren: true,
-            loading: false,
-            failed: false
-        )
-
-        // Hidden tab dispatches zero reads.
-        XCTAssertTrue(tracker.nextReadsToDispatch(
-            visible: false,
-            items: items,
-            targets: ["env-1::p1": target1]
-        ).isEmpty)
-
-        // First visible pass dispatches once; second pass with same pagerGeneration is deduplicated.
-        let first = tracker.nextReadsToDispatch(visible: true, items: items, targets: ["env-1::p1": target1])
-        XCTAssertEqual(first.map(\.parentID), ["env-1::p1"])
-        let second = tracker.nextReadsToDispatch(visible: true, items: items, targets: ["env-1::p1": target1])
-        XCTAssertTrue(second.isEmpty, "Must not re-read on same pagerGeneration while already attempted")
-
-        // Failed target does NOT retry-loop!
-        let failedTarget = ThreadLaunchPageTarget(
-            pagerGeneration: 1,
-            parentID: "env-1::p1",
-            unsent: 20,
-            hostTotal: 25,
-            crossMachineLaunchChildren: true,
-            loading: false,
-            failed: true
-        )
-        XCTAssertTrue(tracker.nextReadsToDispatch(visible: true, items: items, targets: ["env-1::p1": failedTarget]).isEmpty)
-
-        // Same-pager reset (failed -> !failed) re-arms ONE fresh read (OPT-19 Round 2!).
-        let resetTarget = ThreadLaunchPageTarget(
-            pagerGeneration: 1,
-            parentID: "env-1::p1",
-            unsent: 20,
-            hostTotal: 25,
-            crossMachineLaunchChildren: true,
-            loading: false,
-            failed: false
-        )
-        let afterReset = tracker.nextReadsToDispatch(visible: true, items: items, targets: ["env-1::p1": resetTarget])
-        XCTAssertEqual(afterReset.map(\.parentID), ["env-1::p1"], "Failed -> reset transition must re-arm one initial read")
-
-        // New pagerGeneration (reconnect) re-arms one fresh read.
-        let reconnected = ThreadLaunchPageTarget(
-            pagerGeneration: 2,
-            parentID: "env-1::p1",
-            unsent: 20,
-            hostTotal: 25,
-            crossMachineLaunchChildren: true,
-            loading: false,
-            failed: false
-        )
-        let afterReconnect = tracker.nextReadsToDispatch(visible: true, items: items, targets: ["env-1::p1": reconnected])
-        XCTAssertEqual(afterReconnect.map(\.parentID), ["env-1::p1"])
-    }
-
     func testPR6404_OPT19_VisibleOnlyChildTicksAndRecycledCellTokenGuard() {
         // Tick gate requires ALL THREE: tab active, scene active, AND row visible in viewport.
         XCTAssertTrue(ThreadRowTickGate.shouldTick(isTabActive: true, scenePhase: .active, isRowVisible: true))
@@ -631,7 +431,6 @@ final class Build17ThreadsListRNPerfTests: XCTestCase {
         await vm.loadPage { _ in
             ThreadPageResult(items: [subagentOnlyParent, mixedParent], nextCursor: nil, hasMore: false, totalCount: 2)
         }
-        vm.toggleLaunchGroup(parentID: mixedParent.id, isExpanded: false, onRoute: false)
         let listed = vm.listedThreads(workspaceThreads: all, selectedThreadID: nil)
         let layout = vm.layout(threads: listed, selectedThreadID: nil)
 
@@ -646,12 +445,7 @@ final class Build17ThreadsListRNPerfTests: XCTestCase {
             if case .launchGroup(let g) = item, g.parentID == mixedParent.id { return g }
             return nil
         }.first)
-        XCTAssertEqual(mixedGroup.summary.count, 4)
-        XCTAssertEqual(mixedGroup.loadedCount, 4)
-        XCTAssertFalse(layout.items.contains {
-            if case .launchMore(let pid, _, _) = $0 { return pid == mixedParent.id }
-            return false
-        })
+        XCTAssertEqual(mixedGroup.counts.total, 4)
     }
 
     func testCGateR1_P1_1_And_P1_3_NoDoubleSubtractionOfPinnedChildrenAndNoRawHostCountsPhantomGroup() async throws {
@@ -687,7 +481,7 @@ final class Build17ThreadsListRNPerfTests: XCTestCase {
             if case .launchGroup(let g) = item, g.parentID == parent.id { return g }
             return nil
         }.first)
-        XCTAssertEqual(group.summary.count, 50, "Pinned children already excluded from computedLauncherRollups must never be double-subtracted")
+        XCTAssertEqual(group.counts.total, 50, "Pinned children already excluded from computedLauncherRollups must never be double-subtracted")
 
         // P1-3: When rollup - unfolded == 0 (the launcher's only running child is pinned), raw hostCounts.running
         // must NOT fabricate a phantom "1 thread · 1 running" group!

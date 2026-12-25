@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
 use crate::providers::usage_ledger::cursor::{CodexCumulativeTotals, FileParserState};
+use crate::providers::usage_ledger::refused::{LoggedError, is_refused};
 use crate::providers::usage_ledger::types::{TokenCounts, UsageEvent, UsageProvider};
 
 use super::{CODEX_FORK_BURST_WINDOW_MS, EPOCH_MILLIS_THRESHOLD};
@@ -270,6 +271,8 @@ pub(super) fn parse_codex_line(
                 timestamp,
                 tokens,
                 reported_cost_usd,
+                accepted: true,
+                credential_header_id: None,
             })
         }
         _ => None,
@@ -360,7 +363,15 @@ pub(super) fn parse_claude_line(
         reasoning_tokens,
     };
 
-    if tokens.is_zero() {
+    let reported_cost_usd = extract_cost_usd(value);
+    // A synthetic line that stands for a request the API answered with an error.
+    let error = (value.get("isApiErrorMessage") == Some(&Value::Bool(true))).then(|| LoggedError {
+        status: ["apiErrorStatus", "api_error_status"]
+            .into_iter()
+            .find_map(|key| value.get(key).and_then(Value::as_u64)),
+    });
+    let refused = is_refused(error, &tokens, reported_cost_usd);
+    if tokens.is_zero() && !refused {
         return None;
     }
 
@@ -389,8 +400,6 @@ pub(super) fn parse_claude_line(
         .or_else(|| parser.session_id.clone())
         .unwrap_or_else(|| session_fallback.to_owned());
 
-    let reported_cost_usd = extract_cost_usd(value);
-
     Some(UsageEvent {
         provider: UsageProvider::Claude,
         model,
@@ -399,6 +408,8 @@ pub(super) fn parse_claude_line(
         timestamp,
         tokens,
         reported_cost_usd,
+        accepted: !refused,
+        credential_header_id: None,
     })
 }
 

@@ -37,8 +37,17 @@ const KIND_LABEL: Readonly<Record<LiveActivity["activity"], WebTranslationKey>> 
 
 type T = ReturnType<typeof useWebT>;
 
+/** When an approved text reaches its thread. Another action is left out, never shown as a raw code. */
+const APPROVAL_ACTION: Readonly<Record<string, WebTranslationKey>> = {
+  "thread.send:queue": "liveVoiceOrb.approveQueue",
+  "thread.send:steer": "liveVoiceOrb.approveSteer",
+};
+
 /** The card's one-line title. Client cards carry a catalog key; a host job carries its own title as data. */
 export function liveActivityTitle(item: LiveActivity, t: T): string {
+  // A host job that waits for the person names the thread its text goes to, like a send of this page.
+  const thread = item.state === "needs_approval" && item.approval?.digest ? item.links?.find((link) => link.kind === "thread")?.label : undefined;
+  if (thread) return t("liveVoiceOrb.approveSendTitle", { thread });
   if (item.title.key.startsWith("liveVoiceOrb.")) return t(item.title.key as WebTranslationKey, item.title.params);
   const hostTitle = item.title.params?.["title"];
   return typeof hostTitle === "string" && hostTitle.trim() ? hostTitle : t(KIND_LABEL[item.activity]);
@@ -128,13 +137,14 @@ export const LiveActivityCard = memo(function LiveActivityCard({ id, spin, onPre
   const [busy, setBusy] = useState(false);
   if (!item || item.kind !== "activity") return null;
   const waiting = item.state === "needs_approval";
-  // A client approval carries the exact text. A host job does not yet, so it can be declined or opened, not approved.
-  const clientApproval = waiting && item.approval !== undefined;
+  // Only a card that shows the exact text can be approved. A job of an older host has none: it can be declined or opened.
+  const approvable = waiting && item.approval !== undefined;
   const hostApproval = waiting && item.approval === undefined;
   const rows = item.rows ?? [];
   const threadId = item.target?.threadId ?? threadIdOf(item.links?.find((link) => link.kind === "thread")?.targetRef);
   const seconds = item.endedAtMs !== undefined ? Math.round((item.endedAtMs - item.startedAtMs) / 1_000) : 0;
-  const meta = [item.meta?.machineName, item.meta?.model, seconds >= 3 ? t("liveVoiceOrb.durationSeconds", { n: seconds }) : null].filter(Boolean);
+  const actionKey = waiting ? APPROVAL_ACTION[item.approval?.action ?? ""] : undefined;
+  const meta = [actionKey ? t(actionKey) : null, item.meta?.machineName, item.meta?.model, seconds >= 3 ? t("liveVoiceOrb.durationSeconds", { n: seconds }) : null].filter(Boolean);
   const hasBody = waiting || rows.length > 0 || Boolean(item.detail) || meta.length > 0 || threadId !== null || item.state === "unknown";
   const open = hasBody && (toggled ?? waiting);
   const title = liveActivityTitle(item, t);
@@ -143,7 +153,7 @@ export const LiveActivityCard = memo(function LiveActivityCard({ id, spin, onPre
       className="goat2-live-card"
       data-live-activity={item.activity}
       data-live-activity-state={item.state}
-      data-live-voice-confirm-card={clientApproval ? "" : undefined}
+      data-live-voice-confirm-card={approvable ? "" : undefined}
       data-open={open ? "" : undefined}
     >
       <button
@@ -167,13 +177,13 @@ export const LiveActivityCard = memo(function LiveActivityCard({ id, spin, onPre
       {open ? (
         <div className="goat2-live-act-body">
           {meta.length > 0 ? <div className="goat2-live-act-meta">{meta.join(" · ")}</div> : null}
-          {clientApproval ? (
+          {approvable ? (
             <div className="goat2-live-act-payload" data-live-voice-confirm-text="">
               {item.approval?.text}
             </div>
           ) : null}
           {hostApproval ? <div className="goat2-live-act-meta">{t("liveVoiceOrb.approveElsewhere")}</div> : null}
-          {!clientApproval && rows.length > 0 ? (
+          {!approvable && rows.length > 0 ? (
             <ul className="goat2-live-act-rows">
               {rows.slice(0, 5).map((row, index) => (
                 <li key={row.threadId ?? index}>
@@ -194,9 +204,9 @@ export const LiveActivityCard = memo(function LiveActivityCard({ id, spin, onPre
               ))}
             </ul>
           ) : null}
-          {!clientApproval && rows.length === 0 && item.detail ? <div className="goat2-live-act-line">{item.detail}</div> : null}
+          {!approvable && rows.length === 0 && item.detail ? <div className="goat2-live-act-line">{item.detail}</div> : null}
           <div className="goat2-live-actions">
-            {threadId && !clientApproval ? (
+            {threadId && !approvable ? (
               <button type="button" className="goat2-live-btn" data-live-card-open="" onClick={(event) => onPreviewThread(threadId, event.currentTarget)}>
                 {t("liveVoiceOrb.openThread")}
               </button>
@@ -207,7 +217,7 @@ export const LiveActivityCard = memo(function LiveActivityCard({ id, spin, onPre
                 {t("liveVoiceOrb.cancelJob")}
               </button>
             ) : null}
-            {clientApproval || (hostApproval && item.requestId && item.actions?.includes("decline")) ? (
+            {approvable || (hostApproval && item.requestId && item.actions?.includes("decline")) ? (
               <button
                 type="button"
                 className="goat2-live-btn"
@@ -218,7 +228,7 @@ export const LiveActivityCard = memo(function LiveActivityCard({ id, spin, onPre
                 {t("liveVoiceOrb.declineSend")}
               </button>
             ) : null}
-            {clientApproval ? (
+            {approvable ? (
               <button
                 type="button"
                 className="goat2-live-btn goat2-live-btn-primary"

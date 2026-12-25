@@ -778,6 +778,37 @@ impl Providers {
         result
     }
 
+    /// Lets no provider install or removal start again and answers true, unless one runs now or `others`
+    /// (the updater's own installs) refuses: then nothing changes (#7237).
+    pub fn close_installs(&self, others: impl FnOnce() -> bool) -> bool {
+        let Ok(mut closed) = self.installs_closed.try_lock() else {
+            return false;
+        };
+        let installing = (self.state.lock().unwrap_or_else(|p| p.into_inner()))
+            .installs
+            .values()
+            .any(|s| install_running(&s.phase));
+        let removing = !(self.removing.lock().unwrap_or_else(|p| p.into_inner())).is_empty();
+        if installing || removing || !others() {
+            return false;
+        }
+        *closed = true;
+        true
+    }
+
+    /// Held while an install or a removal starts. Refused once the host is stopping for its own update.
+    pub(super) async fn admit_install(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, bool>, ProviderRefusal> {
+        let closed = self.installs_closed.lock().await;
+        if *closed {
+            return Err(ProviderRefusal::NotAvailable(
+                "GOAT is stopping for its own update. Try again when it is back.".into(),
+            ));
+        }
+        Ok(closed)
+    }
+
     /// `provider_install_start` (per driver): a running install of the driver is returned.
     pub async fn install_start(
         &self,
@@ -805,6 +836,8 @@ impl Providers {
         if let Some(running) = running {
             return Ok(running);
         }
+        // Taken only when an installer starts: the check before it may last a while.
+        let _open;
         let (tx, rx) = mpsc::unbounded_channel();
         let state = match self.install_recipe(&instance, factory.as_ref()) {
             Some(recipe) => {
@@ -836,10 +869,14 @@ impl Providers {
                         recipe.display_name
                     )));
                 }
+                _open = self.admit_install().await?;
                 install_recipes::start_for_host(&self.recipe_installs, recipe, prefix, tx)
                     .map_err(ProviderRefusal::Internal)?
             }
-            None => bounded(factory.install_start(None, tx)).await?,
+            None => {
+                _open = self.admit_install().await?;
+                bounded(factory.install_start(None, tx)).await?
+            }
         };
         self.record_install(host, &instance.driver, state.clone())?;
         let watching = host.clone_host();

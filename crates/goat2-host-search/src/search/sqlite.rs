@@ -102,13 +102,18 @@ impl Drop for ProgressHandlerGuard<'_> {
 
 const MERGE_PAGES: i32 = 8;
 const MERGE_BUDGET: Duration = Duration::from_millis(40);
-const MERGES: [&str; 2] = [
+pub(super) const FTS_TABLES: usize = 4;
+const MERGES: [&str; FTS_TABLES] = [
     "INSERT INTO message_search(message_search, rank) VALUES('merge', ?1)",
     "INSERT INTO pair_search(pair_search, rank) VALUES('merge', ?1)",
+    "INSERT INTO document_search(document_search, rank) VALUES('merge', ?1)",
+    "INSERT INTO document_pairs(document_pairs, rank) VALUES('merge', ?1)",
 ];
-const OPTIMIZES: [&str; 2] = [
+const OPTIMIZES: [&str; FTS_TABLES] = [
     "INSERT INTO message_search(message_search) VALUES('optimize')",
     "INSERT INTO pair_search(pair_search) VALUES('optimize')",
+    "INSERT INTO document_search(document_search) VALUES('optimize')",
+    "INSERT INTO document_pairs(document_pairs) VALUES('optimize')",
 ];
 
 fn merge(conn: &Connection, sql: &str, pages: i32) -> rusqlite::Result<bool> {
