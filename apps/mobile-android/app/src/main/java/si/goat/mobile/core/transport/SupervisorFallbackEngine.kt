@@ -59,6 +59,8 @@ internal data class DialSlotDecision(
 
 internal interface SupervisorFleetBinding : AutoCloseable {
     val isNativeRust: Boolean
+    /** The link rules of the library, or null when it has none. */
+    val link: SupervisorLinkBinding? get() = null
     fun syncCatalog(hosts: List<SupervisorHostSpec>, homeHostId: String?): List<SupervisorAction>
     fun setHomeHost(environmentId: String?): List<SupervisorAction>
     fun focusHost(environmentId: String?, nowMs: Long): List<SupervisorAction>

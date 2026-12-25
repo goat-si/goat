@@ -33,6 +33,7 @@ import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.transport.LiveFastRecovery
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.LiveHostLinkCheck
+import si.goat.mobile.core.transport.LiveLinkHealth
 import si.goat.mobile.core.transport.LiveOutboxRetryTimer
 import si.goat.mobile.core.transport.LiveRemoteThreadRecovery
 import si.goat.mobile.core.transport.PenChannel
@@ -153,7 +154,12 @@ internal class LiveGoatCoreClientRuntime(
         isRelayed = ::isConnected,
         dialTimeoutFor = { fastRecovery.dialTimeoutMs(it) },
         pongTimeoutFor = { fastRecovery.probeTimeoutMs(it) },
+        linkProgressOf = { linkHealth.progress(it) },
+        onReplacementDue = { environmentId, leg -> scope.launch { linkHealth.dialSecond(environmentId, leg) } },
     )
+    internal fun dialHost(host: PersistedPairedHost) { reconnectHostCallback?.invoke(host) }
+
+    internal val linkHealth = LiveLinkHealth(this)
 
     internal val fastRecovery = LiveFastRecovery(this)
     internal val threadRetry = LiveThreadRetry(this)
@@ -211,8 +217,9 @@ internal class LiveGoatCoreClientRuntime(
                 val rawJson = rpcCoordinator.withScreenSubscriptionId(wireJson)
                 // A ping comes by itself, so it says nothing about the way to the computer. An answer to a question about the
                 // connection says that it works, and nothing about whether a page is on its way.
-                if (fastRecovery.onInboundText(rawJson)) lastAnswerMsByEnv[envId] = clockMs()
+                if (fastRecovery.onInboundText(socketId, rawJson)) lastAnswerMsByEnv[envId] = clockMs()
                 else if (UniFFIPenSocketProxy.buildPongReplyIfPing(rawJson) == null) lastInboundFrameMsByEnv[envId] = clockMs()
+                if (fastRecovery.isClientPong(rawJson)) return@setInboundFrameListener
                 if (!firstCards.accepts(envId, rawJson) || !cardRestart.accepts(envId, rawJson)) return@setInboundFrameListener
                 val frameType = frames.handleInboundFrame(envId, socketId, rawJson)
                 if (frameType == "push_seal_key") onPushSealKey?.invoke(envId, socketId, rawJson) else if (frameType == "phone_hello") firstCards.afterHello(envId)
@@ -268,6 +275,7 @@ internal class LiveGoatCoreClientRuntime(
         activeTransportPathByEnv.remove(environmentId)
         pendingSocketOpenedAtMs.remove(environmentId)
         val attached = removeAttachedSocket(environmentId)
+        linkHealth.onLost(environmentId)
         frames.onEnvironmentDisconnected(environmentId)
         rpcCoordinator.onSocketClosed(environmentId, attached?.socketId.orEmpty(), closeCode = 1000)
         rpcCoordinator.clearEnvironmentSubscriptions(environmentId)
@@ -301,6 +309,7 @@ internal class LiveGoatCoreClientRuntime(
         this, targetEnvironmentId, remoteMachineNodeId, remoteMachineName,
     )
     fun setForeground(active: Boolean) {
+        if (!active) linkHealth.onBackground()
         fastRecovery.setForeground(active)
         reconnect.setForeground(active)
         threadRetry.setForeground(active)
@@ -308,6 +317,7 @@ internal class LiveGoatCoreClientRuntime(
     fun probeConnectedSocketsOnForeground() {
         if (!wasBackgrounded) return
         wasBackgrounded = false
+        linkHealth.onForegroundWake()
         fastRecovery.probeAll()
     }
     fun loadNextCardPage(environmentId: String? = null, projectKey: String? = null): Boolean =
