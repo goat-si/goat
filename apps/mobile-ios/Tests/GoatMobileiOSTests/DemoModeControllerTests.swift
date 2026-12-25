@@ -264,7 +264,7 @@ final class DemoModeControllerTests: XCTestCase {
             XCTAssertEqual(entry != .standardSend, expectsVoice)
         }
         let model = GoatBotFullViewModel(service: GoatBotRouteScreen.service(for: client))
-        await model.load()
+        model.seed(from: try await client.loadWorkspaceSnapshot())
         XCTAssertNotNil(model.liveVoiceTarget, "the chat is open, so only the demo hides the call")
         model.offersLiveVoice = false
         XCTAssertNil(model.liveVoiceTarget)
