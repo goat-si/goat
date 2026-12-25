@@ -1,0 +1,69 @@
+# iOS Build 33, lane 10: fast recovery of threads, bot chats and pictures
+
+## Goal
+
+With the app open on a phone network, a thread or bot chat that lost its connection is current again within seconds, and its pictures load. The owner
+reported a thread that said "Slow connection, showing saved messages" for more than 20 minutes on full 5G, with two pictures that kept spinning.
+In the background the app does no work for this.
+
+Status: the code is written and pushed. The build and tests of the final head, the full suite, the iOS type-check and the second review are open.
+
+## Baseline & Audit Evidence
+
+Baseline 009d00126f. Found by reading the code:
+
+- A silent socket was asked for a sign of life after 20 s and had 8 s to answer. A keepalive of the relay counted as an answer of the host.
+- A dial that hung was cancelled after 18 s, and the app looked for one every 12 s.
+- A thread asked again on a new socket only when it had been offline before. After a slow answer it waited for a frame that a dead feed never sends.
+- A bot chat waited up to 30 s between tries, and at least 2 s after its computer was back. Returning to the app kept the old failures.
+- Pictures did not notice a new connection, and a download that hung on the old one kept every tile waiting.
+
+## Decisions
+
+- **Limits in the foreground.** Heartbeat 8 s, probe 3 s, look for a hanging dial every 5 s, dial 8 s, feed of a thread 0.5 to 8 s. They are in
+  `LiveGoatCoreClient+FastRecovery.swift`. This is sooner than the retry policy of the React Native client, on purpose.
+- **Only the host proves that it is there.** `ping` no longer satisfies a probe and no longer counts as heard.
+- **A slow read asks its socket.** After 3.5 s (bot chat) or when the thread turns slow, at most once per 5 s and machine. A socket without an answer is
+  closed, the Pen paths are reset, and the machine is dialled again.
+- **A slow link is not a dead one (review round 1, P1).** Only whole frames are heard, so an answer can wait behind a large page. After a probe closed a
+  socket, the next one waits twice as long, up to 30 s. A page that arrives resets this, and closures older than 120 s do not count. The first large page
+  on a slow link can still cost one connection.
+- **Dial limit.** The brief asks for 8 s, and Pen itself allows up to 15 s. A dial after a cancelled one gets 16 s.
+- **Threads.** Every state that is behind reads again on a new socket. Reads that wait on the old socket are given up. A slow answer is tried again after
+  1, 2, 4 and 8 s while the thread is on screen, and its row offers Retry.
+- **Bot chats.** Tries after 0.5, 1, 2, 4 and 8 s. A computer that is back is asked after 150 ms. Returning to the app forgets earlier failures.
+- **Pictures.** They load again on a new connection. A picture that failed for another reason than the connection does so three times, then it waits for
+  Retry.
+- **Overtaken answers in bot chats.** A late older answer took the chat back to an earlier line, but the chat still believed that it reached the newer one.
+  The next page could then follow with lines missing and nothing that said so. The fault is older than this lane, and more reads make it more likely. The
+  chat now remembers the line it really ends at.
+
+## Existing tests that changed
+
+- `Build24BotsTests.testTheWaitGrowsToHalfAMinute` is `testTheWaitGrowsToEightSeconds`, because the waits are shorter.
+- `Build25SlowNetPresentationTests.testEveryStateReadsAsSpecified` expects Retry in the row of a slow connection.
+- `Build31BotHost` answers when the phone asks for a sign of life, as a computer that works does. `FakeNativeClientBridge` got a hook for that.
+
+## Active Branches/SHAs
+
+| Branch | Scope | Commits |
+|---|---|---|
+| `goat2_ios_b33_l10_fast_5g_recovery_threads_bots` | this lane | a5a4f92196 failing tests, 6bd742f5e4 fix, 470e2de465 slow links, 054d98cf4c tests, f842bda1c8 overtaken answers |
+
+## Verification Proofs
+
+- Reported by the build lane, macOS, a5a4f92196: `Build33DeadSocketTests` 12 tests, 11 failed with 17 assertions. The guard
+  `testAnAnswerOfTheHostKeepsTheSocket` passed.
+- Reported by the build lane, macOS, 470e2de465: `swift build --build-tests -Xswiftc -warnings-as-errors` exit 0. Focused suite 524 tests, 1 skipped, 2 failed.
+  - `Build25SlowNetPresentationTests.testEveryStateReadsAsSpecified`: 0 of 3 alone. The new assertion was wrong where there is no row. 054d98cf4c corrects it.
+  - `Build31BotHistoryTests.testARefreshThatGetsAnOlderAnswerCatchesUpByItself`: messages were missing. 3 of 3 alone. The cause is not confirmed. The
+    overtaken answer above would look like this.
+- Observed on f842bda1c8: native ratchets and discipline 0 findings.
+- Review round 1 on 6bd742f5e4: 0 P0, 1 P1. 470e2de465 answers it.
+
+NOT RUN: build and tests of f842bda1c8, the full suite, the iOS type-check, review round 2, a failing run without the fix for the pictures and for the
+overtaken answer, a simulator, a physical phone, a throttled network and real 5G.
+
+## Open Gaps
+
+- The transport could say when it last received bytes. A probe would then never close a connection that a large page is still using.
