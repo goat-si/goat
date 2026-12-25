@@ -425,7 +425,7 @@ final class Build26GitPrsIssuesTests: XCTestCase {
 
     // MARK: - Build 33 P2-5: a write to the forge outlasts the host's own limit
 
-    /// The host gives a GitHub command 30 seconds. Giving up earlier here says "failed" for a comment that is then posted.
+    /// The host asks for permissions and then writes, with 30 seconds for each. Giving up earlier here says "failed" for a comment that is then posted.
     func testPullRequestWritesOutlastTheHostsLimit() async throws {
         let harness = try await makeHarness()
         let client = harness.client
@@ -444,7 +444,7 @@ final class Build26GitPrsIssuesTests: XCTestCase {
             "pull_request_update", "pull_request_run_action",
         ] {
             let call = try XCTUnwrap(harness.bridge.recorded.first { $0.method == method }, method)
-            XCTAssertEqual(call.timeoutMs, 35_000, method)
+            XCTAssertEqual(call.timeoutMs, 75_000, method)
         }
         XCTAssertEqual(
             harness.bridge.recorded.first { $0.method == "pull_request_get" }?.timeoutMs, LiveGoatCoreClient.defaultRpcTimeoutMs,

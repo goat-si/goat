@@ -147,7 +147,6 @@ public struct PullRequestEditView: View {
             Button("Cancel") { if isUnchanged { closeSheet() } else { asksToDiscard = true } }
                 .font(GoatTokens.Typography.pill)
                 .foregroundStyle(palette.foreground.color)
-                .disabled(isSaving)
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.vertical, 12)
@@ -316,6 +315,8 @@ public struct PullRequestEditView: View {
 
     private func closeSheet() {
         if let navigator, !navigator.presentations.isEmpty {
+            // A save can finish after the sheet was closed. It must not close the page below.
+            guard navigator.shows(.pullRequestEdit(params)) else { return }
             navigator.dismissPresentation()
         } else {
             dismiss()

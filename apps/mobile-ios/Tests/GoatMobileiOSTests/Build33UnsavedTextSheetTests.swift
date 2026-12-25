@@ -142,6 +142,50 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
         try await checkTextIsKept(in: navigator, closeLabel: GitL10n.cancelCommit(locale: Locale(identifier: "en")))
     }
 
+    /// The commit can finish after the person closed the sheet.
+    func testACommitThatFinishesLateLeavesThePageBelow() async throws {
+        let thread = GoatThreadRef(environmentId: "mac-studio", threadId: "thr-ios-scaffold")
+        let (navigator, _) = try await present(.gitCommit(thread))
+        XCTAssertTrue(navigator.shows(.gitCommit(thread)))
+        navigator.goBack()
+        navigator.path = [.thread(.existing(thread))]
+        XCTAssertFalse(navigator.shows(.gitCommit(thread)), "so the sheet does not go back a second time")
+    }
+
+    // MARK: - P2-6: text that returns while the field is in use
+
+    private final class Draft { var text = "" }
+
+    private func remoteField(_ draft: Draft) async throws -> (HostedScreen, RemoteBrowserTextField.KeyForwardingField) {
+        let hosted = HostedScreen(RemoteBrowserTextField(
+            placeholder: "Text", text: Binding(get: { draft.text }, set: { draft.text = $0 }), isEditing: .constant(false), onSubmit: {}, onKey: { _ in }
+        ))
+        func found() -> RemoteBrowserTextField.KeyForwardingField? {
+            HostedScreen.views(in: hosted.controller.view).compactMap { $0 as? RemoteBrowserTextField.KeyForwardingField }.first
+        }
+        _ = await hosted.wait { found() != nil }
+        return (hosted, try XCTUnwrap(found()))
+    }
+
+    func testReturnedTextSurvivesTheNextKeyAndTheEndOfEditing() async throws {
+        let draft = Draft()
+        let (hosted, field) = try await remoteField(draft)
+        defer { hosted.close() }
+        func key(_ text: String) {
+            field.text = text
+            field.sendActions(for: .editingChanged)
+        }
+        key("ni")
+        XCTAssertEqual(draft.text, "ni")
+        draft.text = "hello ni"
+        key("nih")
+        XCTAssertEqual(draft.text, "hello nih", "a composition goes on behind the returned text")
+        key("niho")
+        XCTAssertEqual(draft.text, "hello niho")
+        field.delegate?.textFieldDidEndEditing?(field)
+        XCTAssertEqual(draft.text, "hello niho", "the field does not put its old text back")
+    }
+
     // MARK: - P2-7
 
     private func paste(_ text: String, into kind: SecretInputKind) async throws -> String {

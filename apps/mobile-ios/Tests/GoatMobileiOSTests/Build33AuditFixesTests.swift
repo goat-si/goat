@@ -179,6 +179,22 @@ final class Build33AuditFixesTests: XCTestCase {
         XCTAssertEqual(model.textDraft, "hello")
     }
 
+    /// Enter alone would submit the form without the text.
+    func testEnterIsNotPressedWhenItsTextWasNotSent() async throws {
+        let service = RefusingTextService()
+        let model = RemoteBrowserViewModel(service: service, threadId: "thr-b33", sleep: { _ in await Task.yield() })
+        await model.load()
+        await waitUntilPolled("first frame") { model.frame != nil }
+        _ = await model.takeControl()
+        model.textDraft = "hello"
+        model.pressKey(.enter)
+        await model.drainInputQueue()
+        let refused = await service.base.recordedInputs().map(\.event)
+        XCTAssertEqual(refused, [], "control stays, but the key belongs to the text")
+        XCTAssertEqual(model.textDraft, "hello")
+        model.teardown()
+    }
+
     func testSentTextDoesNotReturn() async throws {
         let (model, service) = try await controlledBrowser()
         model.textDraft = "hello"
@@ -199,5 +215,40 @@ final class Build33AuditFixesTests: XCTestCase {
         XCTAssertEqual(form.submission(.login).password, " pass word ")
         form.value = " 123456 "
         XCTAssertEqual(form.submission(.code).value, "123456", "a one-time code has no spaces around it")
+    }
+}
+
+/// Refuses text while the connection and the control stay.
+private actor RefusingTextService: RemoteBrowserServiceProtocol {
+    nonisolated let base = PreviewRemoteBrowserService()
+
+    nonisolated func sessionStates() -> AsyncStream<RemoteBrowserSessionState> { base.sessionStates() }
+    func capabilities() async throws -> RemoteBrowserCapabilities { try await base.capabilities() }
+    func liveAccess(surface: RemoteBrowserSurface) async throws -> RemoteBrowserLiveAccess { try await base.liveAccess(surface: surface) }
+    func listTabs(threadId: String) async throws -> [RemoteBrowserTab] { try await base.listTabs(threadId: threadId) }
+    nonisolated func tabUpdates(threadId: String) -> AsyncStream<[RemoteBrowserTab]> { base.tabUpdates(threadId: threadId) }
+    nonisolated func frames(surface: RemoteBrowserSurface, threadId: String, tabId: String?) -> AsyncStream<RemoteBrowserFrameEvent> {
+        base.frames(surface: surface, threadId: threadId, tabId: tabId)
+    }
+    nonisolated func controlUpdates(surface: RemoteBrowserSurface, threadId: String, tabId: String?) -> AsyncStream<RemoteBrowserControlState?> {
+        base.controlUpdates(surface: surface, threadId: threadId, tabId: tabId)
+    }
+    func takeControl(surface: RemoteBrowserSurface, threadId: String, tabId: String?) async throws -> RemoteBrowserControlState? {
+        try await base.takeControl(surface: surface, threadId: threadId, tabId: tabId)
+    }
+    func releaseControl(surface: RemoteBrowserSurface, threadId: String, tabId: String?) async throws -> RemoteBrowserControlState? {
+        try await base.releaseControl(surface: surface, threadId: threadId, tabId: tabId)
+    }
+    func sendInput(
+        surface: RemoteBrowserSurface, threadId: String, tabId: String?, event: RemoteBrowserInputEvent, session: UInt64?
+    ) async throws -> UInt64 {
+        if case .text = event { throw GoatCoreError.rpcFailure(message: "Refused.") }
+        return try await base.sendInput(surface: surface, threadId: threadId, tabId: tabId, event: event, session: session)
+    }
+    func navigate(threadId: String, tabId: String?, url: String) async throws -> RemoteBrowserControlState? {
+        try await base.navigate(threadId: threadId, tabId: tabId, url: url)
+    }
+    func stopBrowserControl(surface: RemoteBrowserSurface, reason: String) async throws {
+        try await base.stopBrowserControl(surface: surface, reason: reason)
     }
 }

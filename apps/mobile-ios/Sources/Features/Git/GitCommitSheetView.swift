@@ -254,8 +254,10 @@ public struct GitCommitSheetView: View {
         return (name.isEmpty ? path : name, directory.isEmpty ? nil : directory)
     }
 
+    /// A commit can finish after the sheet was closed. Going back then would close the page below.
     private func closeSheet() {
         if let navigator {
+            guard navigator.shows(.gitCommit(viewModel.thread)) else { return }
             navigator.goBack()
         } else {
             dismiss()

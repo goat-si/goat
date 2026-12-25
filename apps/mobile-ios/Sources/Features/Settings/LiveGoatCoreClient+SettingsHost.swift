@@ -617,9 +617,12 @@ final class LiveHostAppearanceService: SettingsHostAppearanceResetReporting {
     }
 
     func current() async -> SettingsHostAppearance? {
-        shownEnvironmentID = nil
+        // Until the answer is here the page still shows the old look.
         guard let live = try? await mobileLiveClient(client), let envID = activeEnvironmentID(live),
-              let look = try? await live.readHostAppearance(environmentID: envID) else { return nil }
+              let look = try? await live.readHostAppearance(environmentID: envID) else {
+            shownEnvironmentID = nil
+            return nil
+        }
         shownEnvironmentID = envID
         return look
     }

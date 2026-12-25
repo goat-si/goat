@@ -12,3 +12,11 @@ extension View {
             }
     }
 }
+
+extension GoatNavigator {
+    /// Whether the page is the one on top.
+    func shows(_ page: GoatRoute) -> Bool {
+        guard let layer = presentations.last else { return path.last == page }
+        return (layer.path.last ?? layer.root) == page
+    }
+}
