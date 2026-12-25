@@ -64,8 +64,8 @@ the review.
 On `21a46dd64dfe02e18a9eeceb899894a67be88c4d`:
 
 - `swift build --build-tests`: 0 warnings.
-- `swift test`: three full runs, each with 6,905 XCTest tests, 92 skipped and **1 failure**, and 904 Swift Testing tests without one. **No run was free of
-  failures.** It was another test each time, and all three also fail now and then on the baseline when run alone:
+- `swift test`: five full runs, each with 6,905 XCTest tests, 92 skipped and **1 failure**, and 904 Swift Testing tests without one. **No run was free of
+  failures.** It was another test each time. The first three also fail now and then on the baseline when run alone:
 
   | Test | Failed on the baseline | Failed on this branch |
   |---|---|---|
@@ -73,11 +73,15 @@ On `21a46dd64dfe02e18a9eeceb899894a67be88c4d`:
   | `Build26LiveVoiceWebRTCTests.testThePageTalksWebRTCWithTheSystemWebView` | 4 of 25 | 1 of 10 |
   | `Build31HistoryOscillationTests` (`testARefreshAfterTheStoreLostTheThreadReadsItAgain`) | 6 of 25 | 4 of 25 |
 
+  The fourth, `testCGateR1_P1_3_WatchdogRespectsHealthyExponentialBackoffWithoutClobbering`, failed in 2 of 25 runs alone on this branch. The fifth was
+  `testReconnectRetriesPastThree4404FailuresAndShowsOfflineWhileDown`. Neither was compared with the baseline. The load was 20 to 50. The record of
+  Build 32 has a full run without a failure on another Mac, for the other eight lanes without this one.
+
   The history test uses the store and the view model without a feed, and this branch changes neither.
 - `GOAT Dev iPhone` simulator, debug build: 1,289 tests of 116 classes (Builds 15 to 32, `ThreadFeed*`), 2 skipped, 0 failures.
 - Native ratchets for iOS and the discipline check: 0 findings. No touched Swift file has more than 800 lines.
 
-The commit after it changes this file and the wording of one test comment.
+The commit after it (`d0539361e9`) changes this file and the wording of one test comment. Build 32 took the branch there.
 
 Reviews:
 
@@ -91,10 +95,30 @@ NOT RUN: three tests of `Build26NewTaskListInboxTests` on macOS, which hang ther
 NOT RUN: screenshots in Light and Dark. The PR that takes this branch needs them.
 NOT RUN: tests after a merge with the current `goat2`.
 
+## After Build 32: the first thread of a process
+
+Not in Build 32. For Build 33.
+
+The runs above had twice evaluated mounted rows again, both times in the first launch after a build. On the joined Build 32 code (`3ebdadcc79`, debug
+build) it could be reproduced with the mixed thread as the first test of its process. SwiftUI reported `ThreadFeedRowHost` as changed at nearly every
+step of the window, although it was equal. It happens only early in a process, so runs with other tests before it do not show it.
+
+| `ThreadFeedRowHost` holds | First launches with repeated evaluations |
+|---|---|
+| the row itself (Build 32) | 6 of 9 |
+| one object, a new one each time, compared by its content | 5 of 10 |
+| one object, the same one while nothing changes | 0 of 13 |
+
+So the actions of the feed now remember, weakly, what each mounted row is made from. The likely reason is that SwiftUI compares bytes until it knows the
+layout of a type. That is a conclusion from these numbers and not from its source. The palette had a similar fault (`009d00126f`).
+
+`testAFastScrollThroughAMixedThread` checks the first pass again. It only proves this when it is the first test of its process.
+
+Verification: `swift build --build-tests` with 0 warnings and 47 focused macOS tests with 0 failures on this branch. On the joined code with this change,
+476 simulator tests of 59 feed and Build 32 files, 3 skipped, 0 failures. NOT RUN: the full `swift test` with this change, and a new benchmark.
+
 ## Known limits
 
-- Twice, both times in the first launch after a new build, mounted rows were evaluated again in the first pass (120 and 42 evaluations). The cause is not
-  known. The test reports the number and does not fail on it in the first pass.
 - The end of the display link after a feed change removes a half built reply was checked by reading only.
 - The test for a setting that changes under the parser changes the text size, which clears the same caches. It does not change Render math itself.
 - Times on delivery cards and titles of scheduled tasks can stay old a little longer, because a drag no longer draws every row again.

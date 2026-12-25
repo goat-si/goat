@@ -37,6 +37,20 @@ final class ThreadFeedRowActions {
         self.loadDeferredWork = loadDeferredWork
         self.surroundings = surroundings
     }
+
+    private struct Held { weak var input: ThreadFeedRowInput? }
+
+    /// What the rows on screen are made from. The rows keep it, and it keeps these actions.
+    private var inputs: [String: Held] = [:]
+
+    /// The same object for a row as long as nothing of it changes.
+    func input(_ row: ThreadFeedRow, viewModel: ThreadDetailViewModel, workspace: WorkspaceViewModel?) -> ThreadFeedRowInput {
+        let new = ThreadFeedRowInput(row: row, viewModel: viewModel, actions: self, workspace: workspace)
+        if let held = inputs[row.id]?.input, held.isSame(as: new) { return held }
+        if inputs.count >= 256 { inputs = inputs.filter { $1.input != nil } }
+        inputs[row.id] = Held(input: new)
+        return new
+    }
 }
 
 /// Keeps the actions of the rows while the feed shows the same. The feed looks at itself again at the beginning and end of each
@@ -67,34 +81,49 @@ final class ThreadFeedRowActionsStore {
     }
 }
 
-/// One row of the feed. SwiftUI leaves it alone while its row, its thread and its actions are the same.
-struct ThreadFeedRowHost: View, Equatable {
+/// What one row of the feed is made from.
+@MainActor
+final class ThreadFeedRowInput {
     let row: ThreadFeedRow
     let viewModel: ThreadDetailViewModel
     let actions: ThreadFeedRowActions
     /// The snapshot of the workspace this row names a bot or another thread from. Zero for all other rows.
     let snapshot: UInt64
 
-    init(row: ThreadFeedRow, viewModel: ThreadDetailViewModel, actions: ThreadFeedRowActions, workspace: WorkspaceViewModel? = nil) {
+    init(row: ThreadFeedRow, viewModel: ThreadDetailViewModel, actions: ThreadFeedRowActions, workspace: WorkspaceViewModel?) {
         self.row = row
         self.viewModel = viewModel
         self.actions = actions
         snapshot = row.namesOtherThreads ? workspace?.snapshotCommitGeneration ?? 0 : 0
     }
 
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.actions === rhs.actions && lhs.snapshot == rhs.snapshot && lhs.viewModel === rhs.viewModel && lhs.row == rhs.row
+    nonisolated func isSame(as other: ThreadFeedRowInput) -> Bool {
+        self === other || (actions === other.actions && snapshot == other.snapshot && viewModel === other.viewModel && row == other.row)
     }
+}
+
+/// One row of the feed. SwiftUI leaves it alone while its row, its thread and its actions are the same.
+///
+/// It holds a single object, and the same one while nothing changes. In the first thread of a process, SwiftUI can take a row for a
+/// changed one although it is equal, and it then draws all of them again with each step of the window.
+struct ThreadFeedRowHost: View, Equatable {
+    let input: ThreadFeedRowInput
+
+    init(row: ThreadFeedRow, viewModel: ThreadDetailViewModel, actions: ThreadFeedRowActions, workspace: WorkspaceViewModel? = nil) {
+        input = actions.input(row, viewModel: viewModel, workspace: workspace)
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.input.isSame(as: rhs.input) }
 
     var body: some View {
         ThreadFeedRowView(
-            row: row,
-            viewModel: viewModel,
-            disclose: actions.disclose,
-            onOpenThread: actions.openThread,
-            onOpenTurnDiff: actions.openTurnDiff,
-            onOpenArtifact: actions.openArtifact,
-            onLoadDeferredWork: actions.loadDeferredWork
+            row: input.row,
+            viewModel: input.viewModel,
+            disclose: input.actions.disclose,
+            onOpenThread: input.actions.openThread,
+            onOpenTurnDiff: input.actions.openTurnDiff,
+            onOpenArtifact: input.actions.openArtifact,
+            onLoadDeferredWork: input.actions.loadDeferredWork
         )
     }
 }
