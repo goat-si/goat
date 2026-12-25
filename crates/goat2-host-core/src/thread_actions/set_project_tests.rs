@@ -275,7 +275,7 @@ async fn a_project_delete_leaves_a_thread_that_moved_out_meanwhile() {
     let id = env.thread("t", "a", |t| t.project_id = Some(a.clone()));
     let threads = HostThreads::new(env.host.clone());
     let listed = threads.thread_ids(&a).unwrap();
-    assert_eq!(listed, [id.clone()]);
+    assert_eq!(listed, std::slice::from_ref(&id));
     env.host
         .set_thread_project(&id, Some(&b), None)
         .await

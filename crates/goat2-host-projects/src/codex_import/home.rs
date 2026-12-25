@@ -50,9 +50,9 @@ pub struct Head {
 }
 
 type HeadKey = (u64, SystemTime);
+type Heads = HashMap<PathBuf, (HeadKey, Option<Arc<Head>>)>;
 /// Heads by path. A head is read again when the file's size or time changed.
-static HEADS: LazyLock<Mutex<HashMap<PathBuf, (HeadKey, Option<Arc<Head>>)>>> =
-    LazyLock::new(Default::default);
+static HEADS: LazyLock<Mutex<Heads>> = LazyLock::new(Default::default);
 
 /// The id in `rollout-<time>-<uuid>.jsonl`.
 fn id_in_name(name: &str) -> Option<String> {
@@ -159,7 +159,7 @@ fn read_head(path: &Path) -> Option<Head> {
 /// The session's first line, or `None` when it is not one GOAT can read.
 pub fn head(file: &SessionFile) -> Option<Arc<Head>> {
     let key = (file.size, file.modified);
-    let cached = |heads: &HashMap<PathBuf, (HeadKey, Option<Arc<Head>>)>| {
+    let cached = |heads: &Heads| {
         heads
             .get(&file.path)
             .filter(|(held, _)| *held == key)
