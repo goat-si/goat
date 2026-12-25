@@ -58,7 +58,10 @@ pub async fn restore_pack(
 ) -> Result<RestoreReceipt, HandoffError> {
     let manifest = pack.manifest();
     manifest.validate()?;
-    pack.verify()?;
+    let whole = pack.clone();
+    crate::worktree::blocking::off_worker(move || whole.verify())
+        .await
+        .map_err(|e| HandoffError::new(HandoffRefusal::Failed, e.to_string()))??;
     let (cwd, branch, checkout) = match &target {
         RestoreTarget::FreshWorktree {
             repository,

@@ -61,13 +61,12 @@ fn host(base: &Path) -> (crate::core::Host, Arc<crate::store::LaneAStore>, PathB
     (host, store, data)
 }
 
-/// A card whose engine runs in `cwd`, with an optional workspace (root, worktree path).
-fn add_card(
-    store: &crate::store::LaneAStore,
+/// A thread whose engine runs in `cwd`, with an optional workspace (root, worktree path).
+fn thread_created(
     id: &str,
     cwd: &Path,
     workspace: Option<(&Path, Option<&Path>)>,
-) {
+) -> goat2_contracts::ThreadCreated {
     let mut card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
         "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
     ))
@@ -85,7 +84,7 @@ fn add_card(
         }))
         .unwrap()
     });
-    let created = goat2_contracts::ThreadCreated {
+    goat2_contracts::ThreadCreated {
         capability_ceiling: None,
         kind: goat2_contracts::ThreadKind::User,
         title: id.into(),
@@ -102,9 +101,21 @@ fn add_card(
         engine: card.engine,
         follow_up_mode: goat2_contracts::FollowUpMode::Steer,
         bot_work_kind: None,
-    };
+    }
+}
+
+/// A card of [thread_created].
+fn add_card(
+    store: &crate::store::LaneAStore,
+    id: &str,
+    cwd: &Path,
+    workspace: Option<(&Path, Option<&Path>)>,
+) {
     store
-        .create(&goat2_contracts::ThreadId::new(id), created)
+        .create(
+            &goat2_contracts::ThreadId::new(id),
+            thread_created(id, cwd, workspace),
+        )
         .unwrap();
 }
 
@@ -120,6 +131,23 @@ fn git_runs(base: &Path, operation: &str) -> usize {
         })
         .map(|(_, count)| count)
         .sum()
+}
+
+/// Fails unless the cleanup did this read of folder, each time off the calling thread.
+#[track_caller]
+fn assert_read_off_this_thread(read: &str, folder: &Path) {
+    let threads: Vec<_> = super::read_probe::HITS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(r, f, _)| *r == read && f == folder)
+        .map(|(_, _, thread)| *thread)
+        .collect();
+    assert!(!threads.is_empty(), "{read} did not run");
+    assert!(
+        !threads.contains(&std::thread::current().id()),
+        "{read} ran on the async worker"
+    );
 }
 
 #[derive(Clone, Default)]
@@ -308,4 +336,62 @@ async fn failures_name_their_folder_and_stop_warning_after_three() {
     let summary = logs.lines("WARN", "more fork snapshot cleanup failures");
     assert_eq!(summary.len(), 1, "{summary:#?}");
     assert!(summary[0].contains("suppressed=2"), "{}", summary[0]);
+}
+
+/// Startup reads every saved launch: the forks of more than a day, the references of the other launches for each of
+/// them, and the folders to scan. None of it runs on the async worker (#7116).
+#[tokio::test]
+async fn an_expired_fork_is_cleaned_without_holding_the_worker() {
+    use sha2::{Digest, Sha256};
+    let (_dir, base) = base_dir();
+    let (host, _store, data) = host(&base);
+    let repo = base.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let oid = git(&repo, &["rev-parse", "HEAD"]);
+    let reference = format!("refs/goat/snapshots/fork-{}", uuid::Uuid::new_v4());
+    git(&repo, &["update-ref", &reference, &oid]);
+
+    let key = "fork-request";
+    let digest: String = Sha256::digest(key.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let id = goat2_contracts::ThreadId::new(format!("thr_fork_{}", &digest[..24]));
+    let mut created = thread_created(&id.to_string(), &repo, None);
+    created.client_request_id = Some(key.into());
+    let launch = crate::worktree::wiring::StoredLaunch {
+        strategy: goat2_contracts::WorkspaceStrategy::Root { branch: None },
+        extras: crate::worktree::prepare::PrepareExtras {
+            carry_snapshot: Some(reference.clone()),
+            ..Default::default()
+        },
+        planned_branch: None,
+        created: None,
+        fork_admission: Some(crate::worktree::wiring::ForkAdmission {
+            created,
+            source_root: repo.clone(),
+            snapshot_oid: Some(oid),
+        }),
+    };
+    crate::worktree::wiring::save_launch(&data, &id, &launch).unwrap();
+    let folder = data.join("worktree-launch");
+    let saved = folder.join(format!("{id}.json"));
+    std::fs::File::options()
+        .write(true)
+        .open(&saved)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 60 * 60))
+        .unwrap();
+
+    super::cleanup_orphan_forks(&host).await;
+
+    assert!(!saved.exists(), "the expired launch stayed");
+    assert_eq!(git(&repo, &["for-each-ref", &reference]), "");
+    assert_read_off_this_thread("expired forks", &folder);
+    assert_read_off_this_thread("referenced snapshots", &data);
+    assert_read_off_this_thread("snapshot roots", &data);
 }
