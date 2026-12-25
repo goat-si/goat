@@ -348,6 +348,22 @@ class BridgeRpcDispatcherTest {
     }
 
     @Test
+    fun filesObeyPauseRevokeAndLock() = runTest {
+        val rig = Rig()
+        val file = rig.inbox.add("a.txt", "hi".byteInputStream())
+        assertEquals("aGk=", rig.call("file_read", "id" to file.id, "offset" to 0).result.getString("dataBase64"))
+        rig.device.locked = true
+        assertEquals("device_locked", rig.call("file_list").code)
+        rig.device.locked = false
+        rig.control.pause(Origin.PERSON)
+        for (op in listOf("file_list", "file_read", "file_remove", "file_put")) assertEquals(op, "paused", rig.call(op).code)
+        rig.control.resume(Origin.PERSON)
+        rig.control.revoke(Origin.PERSON)
+        assertEquals("revoked", rig.call("file_list").code)
+        assertEquals("nothing was removed", 1, rig.inbox.list().size)
+    }
+
+    @Test
     fun aPictureIsDroppedWhenAProtectedAppAppearsOrThePersonPauses() = runTest {
         val switching = Rig()
         switching.device.onCapture = { switching.device.windows = listOf(window(BANK)) }

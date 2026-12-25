@@ -41,6 +41,9 @@ enum class ErrorCode(val wire: String, val retryable: Boolean = false) {
     REPLY_UNAVAILABLE("reply_unavailable"),
     REPLY_FAILED("reply_failed", true),
     DEVICE_LOCKED("device_locked"),
+    FILE_NOT_FOUND("file_not_found"),
+    FILE_REJECTED("file_rejected"),
+    FILE_SAVE_FAILED("file_save_failed"),
     INTERNAL("internal"),
 }
 

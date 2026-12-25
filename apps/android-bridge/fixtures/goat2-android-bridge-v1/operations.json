@@ -22,7 +22,9 @@
         "notificationAccessEnabled",
         "batteryExempt",
         "secureWindow",
-        "penConnected", "screenshotSupported", "screenCovered"
+        "penConnected",
+        "screenshotSupported",
+        "screenCovered"
       ],
       "optionalKeys": [
         "activePackage",
@@ -261,6 +263,103 @@
       }
     },
     {
+      "name": "file_list",
+      "request": {
+        "id": "r20",
+        "op": "file_list",
+        "params": {}
+      },
+      "resultKeys": [
+        "files"
+      ],
+      "optionalKeys": [],
+      "fileKeys": [
+        "id",
+        "name",
+        "size",
+        "sha256",
+        "sharedAtMs"
+      ]
+    },
+    {
+      "name": "file_read",
+      "request": {
+        "id": "r21",
+        "op": "file_read",
+        "params": {
+          "id": "$file",
+          "offset": 0
+        }
+      },
+      "resultKeys": [
+        "size",
+        "sha256",
+        "dataBase64"
+      ],
+      "optionalKeys": []
+    },
+    {
+      "name": "file_remove",
+      "request": {
+        "id": "r22",
+        "op": "file_remove",
+        "params": {
+          "id": "$file"
+        }
+      },
+      "result": {}
+    },
+    {
+      "name": "file_put, first part",
+      "request": {
+        "id": "r23",
+        "op": "file_put",
+        "params": {
+          "transferId": "00000000000000000000000000000001",
+          "offset": 0,
+          "name": "note.txt",
+          "size": 5,
+          "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+          "dataBase64": "aGVs"
+        }
+      },
+      "result": {
+        "received": 3
+      }
+    },
+    {
+      "name": "file_put, last part",
+      "request": {
+        "id": "r24",
+        "op": "file_put",
+        "params": {
+          "transferId": "00000000000000000000000000000001",
+          "offset": 3,
+          "dataBase64": "bG8="
+        }
+      },
+      "result": {
+        "received": 5,
+        "savedAs": "note.txt"
+      }
+    },
+    {
+      "name": "file_put of a closed transfer",
+      "request": {
+        "id": "r25",
+        "op": "file_put",
+        "params": {
+          "transferId": "00000000000000000000000000000001",
+          "offset": 3,
+          "dataBase64": ""
+        }
+      },
+      "error": {
+        "code": "file_not_found",
+        "retryable": false
+      }
+    },
+    {
       "name": "control_state pause",
       "request": {
         "id": "r13",
@@ -341,6 +440,10 @@
     "maxRequestChars": 262144,
     "maxScreenshotBytes": 4194304,
     "maxSwipeMs": 3000,
-    "maxWaitingRequests": 32
-  }
+    "maxWaitingRequests": 32,
+    "maxFileBytes": 16777216,
+    "maxFilePutBytes": 131072,
+    "maxFileReadBytes": 1048576
+  },
+  "fileNote": "$file stands for the id of a file the person shared."
 }

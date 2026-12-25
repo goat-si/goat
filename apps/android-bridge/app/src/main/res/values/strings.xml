@@ -66,5 +66,15 @@
     <string name="exit_crash">GOAT Bridge stopped because of an error and has started again.</string>
     <string name="dismiss">Close</string>
     <string name="copy_phone_id">Copy phone ID</string>
+    <string name="share_label">Send to computer</string>
+    <string name="share_title">Send to your computer?</string>
+    <string name="share_body">The paired computer can then read these files until it removes them or you revoke access.</string>
+    <string name="share_send">Send</string>
+    <string name="share_done">Ready for your computer</string>
+    <string name="share_nothing">There is no file to send</string>
+    <string name="share_not_paired">Pair this phone with a computer first</string>
+    <string name="share_too_large">Files can be 16 MB at most</string>
+    <string name="share_full">Too many files are waiting for your computer</string>
+    <string name="share_unreadable">The other app did not hand over the file</string>
     <string name="phone_id">Phone ID</string>
 </resources>

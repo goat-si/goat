@@ -15,6 +15,9 @@ import ai.trygoat.bridge.control.PausedBy
 import ai.trygoat.bridge.control.PreferencesControlStore
 import ai.trygoat.bridge.diag.AccessibilityDisconnect
 import ai.trygoat.bridge.diag.NotificationDisconnect
+import ai.trygoat.bridge.files.IncomingFile
+import ai.trygoat.bridge.files.MediaStoreDownloads
+import ai.trygoat.bridge.files.ShareInbox
 import ai.trygoat.bridge.net.BridgeLinkSupervisor
 import ai.trygoat.bridge.net.BridgeTransport
 import ai.trygoat.bridge.net.LinkState
@@ -33,6 +36,7 @@ import ai.trygoat.bridge.pairing.SecretBox
 import ai.trygoat.bridge.rpc.BridgeRpcDispatcher
 import ai.trygoat.bridge.rpc.BridgeSession
 import ai.trygoat.bridge.rpc.DevicePort
+import ai.trygoat.bridge.rpc.FileOperations
 import ai.trygoat.bridge.rpc.HealthInfo
 import ai.trygoat.bridge.service.DeviceBridgeForegroundService
 import kotlinx.coroutines.CoroutineScope
@@ -61,6 +65,10 @@ class BridgeRuntime(
     private val matcher = ProtectedTextMatcher(hashes)
     val notificationReader = NotificationReader(guard, matcher, hashes)
 
+    /** Not in a backup, and not in the cache, which Android may empty while the person waits for the computer. */
+    val inbox = ShareInbox(context.noBackupFilesDir.resolve("share-inbox"))
+    private val incoming = IncomingFile(context.noBackupFilesDir.resolve("incoming"), MediaStoreDownloads(context)).also { it.drop() }
+
     @Volatile
     private var device: DevicePort? = null
 
@@ -86,6 +94,7 @@ class BridgeRuntime(
         presence = { overlay },
         notifications = { notifications },
         health = ::health,
+        files = FileOperations(inbox, incoming),
         onActivity = { scope.launch(Dispatchers.Main) { overlay?.showActivity() } },
     )
     private val monitor = PenNetworkMonitor(context.getSystemService(ConnectivityManager::class.java))
@@ -108,6 +117,7 @@ class BridgeRuntime(
     init {
         control.addListener(::onControlChanged)
         scope.launch(Dispatchers.Main) { link.state.collect { overlay?.setConnected(it == LinkState.CONNECTED) } }
+        scope.launch { link.state.collect { if (it != LinkState.CONNECTED) incoming.drop() } }
         scope.launch {
             monitor.state.map { it.isOnline to it.current?.transport }.distinctUntilChanged().drop(1).collect { (online, transport) ->
                 emit("network_changed", JSONObject().put("online", online).putOpt("transport", transport))
@@ -186,6 +196,9 @@ class BridgeRuntime(
     /** False when the phone could not store the token safely. Only call this after the person confirmed the address. */
     fun pair(target: PairingLink): Boolean {
         if (runCatching { pairing.save(target) }.isFailure) return false
+        // What was shared with the earlier computer is not for this one.
+        inbox.wipe()
+        incoming.drop()
         control.allowAfterPairing()
         link.stop()
         DeviceBridgeForegroundService.start(context)
@@ -251,11 +264,14 @@ class BridgeRuntime(
         if (after.revoked && !before.revoked) {
             // The token goes first, whatever happens to the connection.
             pairing.wipe()
+            inbox.wipe()
+            incoming.drop()
             // A host that asked for this still gets its answer. BridgeSession calls finishRevoke afterwards.
             if (origin == Origin.PERSON) finishRevoke()
             return
         }
         if (after.paused && !before.paused) {
+            incoming.drop()
             emit("paused", statePayload(after).put("by", if (after.pausedBy == PausedBy.HOST) "host" else "person"))
         } else {
             emitServiceState()

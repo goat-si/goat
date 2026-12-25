@@ -17,6 +17,8 @@ import ai.trygoat.bridge.control.PausedBy
 import ai.trygoat.bridge.control.TouchFence
 import ai.trygoat.bridge.diag.AccessibilityDisconnect
 import ai.trygoat.bridge.diag.NotificationDisconnect
+import ai.trygoat.bridge.files.IncomingFile
+import ai.trygoat.bridge.files.ShareInbox
 import ai.trygoat.bridge.notify.KeyedHash
 import ai.trygoat.bridge.notify.NotificationItem
 import ai.trygoat.bridge.notify.NotificationPort
@@ -31,6 +33,7 @@ import ai.trygoat.bridge.rpc.BridgeRpcDispatcher
 import ai.trygoat.bridge.rpc.CapturedImage
 import ai.trygoat.bridge.rpc.DeviceKey
 import ai.trygoat.bridge.rpc.DevicePort
+import ai.trygoat.bridge.rpc.FileOperations
 import ai.trygoat.bridge.rpc.ErrorCode
 import ai.trygoat.bridge.rpc.HealthInfo
 import ai.trygoat.bridge.rpc.PresencePort
@@ -246,6 +249,10 @@ class Rig(windows: List<UiWindow> = listOf(window("com.example.notes"))) {
     var hasListener = true
     var notificationsAllowed = true
     var penConnected = true
+    private val folder = kotlin.io.path.createTempDirectory("bridge-files").toFile().apply { deleteOnExit() }
+    val inbox = ShareInbox(folder.resolve("inbox"))
+    val incoming = IncomingFile(folder.resolve("incoming"), { name, content -> name.also { saved[it] = content.readBytes() } }) { nowMs }
+    val saved = LinkedHashMap<String, ByteArray>()
     val dispatcher = BridgeRpcDispatcher(
         control = control,
         guard = guard,
@@ -262,6 +269,7 @@ class Rig(windows: List<UiWindow> = listOf(window("com.example.notes"))) {
                 NotificationDisconnect.of(hasListener, notificationsAllowed),
             )
         },
+        files = FileOperations(inbox, incoming),
     )
 
     suspend fun call(op: String, vararg params: Pair<String, Any>, operationId: String? = null): JSONObject {

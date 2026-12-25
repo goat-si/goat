@@ -112,6 +112,29 @@ class BridgeRuntimeTest {
     }
 
     @Test
+    fun sharedFilesEndWithTheirPairing() {
+        connect()
+        runtime.inbox.add("for the first computer", "a".byteInputStream())
+        assertTrue(runtime.pair(PairingLink("ws://127.0.0.1:9001/android-bridge/v1", "u".repeat(40))))
+        assertTrue("another computer", runtime.inbox.list().isEmpty())
+        for (origin in Origin.entries) {
+            runtime.inbox.add("before the revoke", "a".byteInputStream())
+            runtime.control.revoke(origin)
+            assertTrue("revoked by $origin", runtime.inbox.list().isEmpty())
+            assertTrue(runtime.pair(target))
+        }
+    }
+
+    @Test
+    fun theChoicesOfThePersonSurviveARestart() {
+        assertFalse("off until the person wants it", runtime.pausesWithVolumeKey || runtime.isScreenCovered)
+        runtime.pausesWithVolumeKey = true
+        runtime.isScreenCovered = true
+        val restarted = BridgeRuntime(context, ReversingBox(), transport, scope)
+        assertTrue(restarted.pausesWithVolumeKey && restarted.isScreenCovered)
+    }
+
+    @Test
     fun thePersonCanProtectAndAllowApps() {
         assertFalse(runtime.guard.isBlocked("com.example.notes"))
         runtime.setAppAllowed("com.example.notes", false)
