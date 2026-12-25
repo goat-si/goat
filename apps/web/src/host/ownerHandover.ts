@@ -1,14 +1,34 @@
-// A desktop host restart gives this window a new endpoint, and a new client once the account is confirmed there. What
-// the person still had to send stays in this window's memory in between, for as long as the window lives or until an
-// answer about the account: the same owner's next client takes it over, with each message's own clientRequestId and in
-// order. Another account, a sign-out or a refusal (each gives another owner scope, or none) ends it, neither shown nor
-// sent. No answer (Pen still starting, a timeout, the next restart) ends nothing. Never on disk: the queue is stored
-// sealed under the credential, which is gone with the old host.
+// What a person typed or sent in a desktop window, while the window changes clients.
+//
+// A host restart gives the window a new endpoint, and the account has to be confirmed there again. Until then the last
+// owner's queue stays in this window's memory, for as long as the window lives: no answer (Pen still starting, a
+// timeout, the next restart) ends nothing. The same owner's next client takes it over, each message with its own
+// clientRequestId and in order. Another account, a sign-out or a refusal (each gives another owner scope, or none) ends
+// it, neither shown nor sent. It is never on disk in between: the stored queue is sealed under the old host's credential.
+//
+// What is typed while nobody is confirmed belongs to the window's own unverified client. It goes to the confirmed
+// account when that is the one this window had before, or on a cold start when the answer is the first thing this
+// window hears about the account. After a sign-in, a sign-out or another account it may be someone else's: it is dropped.
 import type { StoragePort } from "@goat2/client";
 import type { HostClient } from "./client.ts";
-import { hostOwnerScopes } from "./hostIdentity.ts";
+import { hostAccountAnswered, hostOwnerScopes } from "./hostIdentity.ts";
 import type { OutboxEntry } from "./outbox.ts";
 import { ownerStores, priorOwnerStores } from "./secureSnapshot.ts";
+
+/** Settles what a store holds for a client that goes, and returns how to hand it to the window's next one. */
+export type TypedCarrier = (from: HostClient) => (to: HostClient) => void;
+const carriers = new Set<TypedCarrier>();
+
+/** The stores of typed text and files name themselves here, so this module (in the entry chunk) loads none of them. */
+export function registerTypedCarrier(carrier: TypedCarrier): void {
+  carriers.add(carrier);
+}
+
+/** Two texts for one place: neither is lost, the earlier one comes first. */
+export function joinTyped(earlier: string, typed: string): string {
+  if (typed.trim() === "" || typed === earlier) return earlier;
+  return earlier.trim() === "" ? typed : earlier + "\n\n" + typed;
+}
 
 interface Kept {
   readonly owner: string;
@@ -19,25 +39,33 @@ interface Kept {
 
 export function createOwnerHandover(outboxKey: (storageScope: string) => string) {
   let kept: Kept | null = null;
+  let typed: ReadonlyArray<(to: HostClient) => void> = [];
   return {
-    /** An owner's text and messages wait for an answer about the account. */
+    /** The last owner's messages wait for an answer about the account. */
     waiting: () => kept !== null,
-    /** The endpoint of this retired client is gone. A client nobody was confirmed for changes nothing. */
-    keep(retired: HostClient) {
-      const owner = hostOwnerScopes.get(retired);
-      const store = ownerStores.get(retired);
-      if (owner && store && retired.storageScope) kept = { owner, entries: retired.outbox.list(), storageScope: retired.storageScope, store };
+    /** Before `client` retires. `restarted`: its endpoint is gone and nobody has said anything about the account. */
+    leave(client: HostClient, restarted: boolean) {
+      const carried = [...carriers].map((carrier) => carrier(client));
+      const entries = client.outbox.list();
+      const owner = hostOwnerScopes.get(client);
+      const store = ownerStores.get(client);
+      typed = owner ? [] : [...carried, (to) => { to.adoptOutboxEntries(entries); }];
+      if (restarted && owner && store && client.storageScope) kept = { owner, entries, storageScope: client.storageScope, store };
     },
-    /** `next` took over. Without a confirmed owner it only ends the wait when the account did answer. */
-    settle(next: HostClient, unanswered: boolean) {
+    /** `next` took over. */
+    settle(next: HostClient, restarted: boolean) {
       const owner = hostOwnerScopes.get(next);
-      if (!owner && unanswered) return;
+      const unanswered = !owner && restarted;
       const prior = kept;
-      kept = null;
-      if (!prior || prior.owner !== owner) return;
-      priorOwnerStores.set(next, prior);
-      next.adoptOutboxEntries(prior.entries);
-      if (next.storageScope !== prior.storageScope) prior.store.removeItem(outboxKey(prior.storageScope));
+      if (!unanswered) kept = null;
+      const same = prior ? unanswered || prior.owner === owner : !hostAccountAnswered() && (owner !== undefined || unanswered);
+      if (same && prior && owner) {
+        priorOwnerStores.set(next, prior);
+        next.adoptOutboxEntries(prior.entries);
+        if (next.storageScope !== prior.storageScope) prior.store.removeItem(outboxKey(prior.storageScope));
+      }
+      if (same) for (const deliver of typed) deliver(next);
+      typed = [];
     },
   };
 }

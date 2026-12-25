@@ -7,6 +7,9 @@
 // its bounds, its writes and its rules between windows. Secret, sign-in and handoff cards never enter it.
 import type { PendingUserInputDraftAnswer } from "@goat2/client/user-input-draft";
 import { getComposerDraft, setComposerDraftText } from "../composer/composerDraftStore.ts";
+import type { HostClient } from "../host/client.ts";
+import { hostOwnerScopes } from "../host/hostIdentity.ts";
+import { joinTyped, registerTypedCarrier } from "../host/ownerHandover.ts";
 import type { PendingArrivals } from "./pendingArrivals.ts";
 
 export type DockDrafts = Record<string, Record<string, PendingUserInputDraftAnswer>>;
@@ -19,6 +22,15 @@ export interface KeptDock {
   readonly shownMode: string | null;
   /** A dock that lists its requests: the open one and what is new, so coming back finds the same question open. */
   readonly arrivals?: PendingArrivals | undefined;
+  /** Puts the set-aside message back into the composer's draft, also after the chat is gone. */
+  readonly restore?: ((message: string) => void) | undefined;
+}
+
+/** Where a client's dock is kept in this page, and in the draft store for a verified desktop owner. */
+export function dockKeys(client: HostClient, thread: ReadonlyArray<unknown>): { readonly key: string; readonly draftKey: string | null } {
+  const owner = hostOwnerScopes.get(client);
+  const key = JSON.stringify([owner ?? client.rendererSession, ...thread]);
+  return { key, draftKey: owner ? `${owner}:dock:${key}` : null };
 }
 
 export const keptDocks = new Map<string, KeptDock>();
@@ -56,6 +68,54 @@ function stored({ drafts, indexes, message, shownMode }: KeptDock, open: Readonl
   const kept = Object.fromEntries(Object.entries(drafts).filter(([id]) => open === null || open.has(id)));
   if (message === null && shownMode === null && Object.keys(kept).length === 0) return "";
   return JSON.stringify({ drafts: kept, indexes, message, shownMode });
+}
+
+/**
+ * The client goes while a question may be open: the message set aside goes back into its draft, so the draft is a message
+ * again before anything else reads or moves it, and the typed answers wait here for the question to open again. Answers
+ * typed under a client nobody was confirmed for then go to the window's next client, after an earlier one if it has any.
+ */
+registerTypedCarrier((from) => {
+  const left: Array<{ readonly thread: ReadonlyArray<unknown>; readonly dock: KeptDock }> = [];
+  for (const [key, dock] of [...keptDocks]) {
+    const thread = threadOf(key);
+    if (thread === null) continue;
+    const own = dockKeys(from, thread);
+    if (own.key !== key) continue;
+    if (dock.message !== null) dock.restore?.(dock.message);
+    const settled: KeptDock = { drafts: dock.drafts, indexes: dock.indexes, message: null, shownMode: null };
+    keepDock(key, settled, own.draftKey, null);
+    left.push({ thread, dock: settled });
+  }
+  return (to) => {
+    for (const { thread, dock } of left) {
+      const { key, draftKey } = dockKeys(to, thread);
+      const earlier = keptDock(key, draftKey);
+      keepDock(key, { drafts: joinAnswers(earlier?.drafts ?? {}, dock.drafts), indexes: { ...earlier?.indexes, ...dock.indexes }, message: null, shownMode: null }, draftKey, null);
+    }
+  };
+});
+
+function threadOf(key: string): ReadonlyArray<unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(key);
+    return Array.isArray(parsed) ? parsed.slice(1) : null;
+  } catch {
+    return null;
+  }
+}
+
+function joinAnswers(earlier: DockDrafts, typed: DockDrafts): DockDrafts {
+  const joined: DockDrafts = { ...earlier };
+  for (const [request, answers] of Object.entries(typed)) {
+    const before = joined[request] ?? {};
+    joined[request] = { ...before };
+    for (const [question, answer] of Object.entries(answers)) {
+      const text = joinTyped(before[question]?.customAnswer ?? "", answer.customAnswer ?? "");
+      joined[request][question] = { ...before[question], ...answer, ...(text ? { customAnswer: text } : {}) };
+    }
+  }
+  return joined;
 }
 
 /** Tests: forget every kept dock (a fresh page). */

@@ -183,7 +183,7 @@ describe("messages waiting to be sent while the host restarts", () => {
   });
 
   it.each<[string, AccountAnswer]>([["503 while Pen starts", "starting"], ["a network error", "network-error"], ["no answer at all", "never"]])(
-    "keeps them through %s and a second restart, and sends nothing before the account is confirmed", async (_name, answer) => {
+    "keeps them through %s and a second restart, and sends none of them before the account is confirmed", async (_name, answer) => {
       const { app, sent } = await waitingApp();
       app.type("half a thought");
       host.account = answer;
@@ -194,9 +194,7 @@ describe("messages waiting to be sent while the host restarts", () => {
       host.start();
       await app.pass(120_000);
       expect(host.inputs).toEqual([]);
-      // Nothing to type into while nobody knows whose text it would be, and the window says why.
-      expect(app.field()).toBeNull();
-      expect(app.container.textContent).toContain("your account");
+      expect(app.field()?.value ?? "").toBe("");
       expect(app.container.textContent).not.toContain("first waiting");
       host.account = "owner";
       if (answer === "never") { host.stop(); host.start(); }
@@ -209,7 +207,7 @@ describe("messages waiting to be sent while the host restarts", () => {
     const { app, sent } = await waitingApp();
     host.account = "starting";
     host.start();
-    await app.pass(60_000);
+    await app.pass(16_000);
     host.account = "owner";
     act(() => { app.container.querySelector<HTMLButtonElement>("[data-boot-retry]")!.click(); });
     await app.pass(2_000);
@@ -283,12 +281,8 @@ describe("messages waiting to be sent while the host restarts", () => {
   it("does not send again by itself what may have arrived, and shows it as not confirmed", async () => {
     host.start();
     const app = await editor(await renderer());
-    // The process dies before it writes the message to its log.
-    const thread = host.world.threads[THREAD]!;
-    const lines = [...thread.lines];
-    host.dieAfterAccept = true;
+    host.dropNext = true;
     await app.send("lost on the way");
-    thread.lines = lines;
     await app.pass();
     host.start();
     await app.pass(10_000);
@@ -399,6 +393,159 @@ describe("an open question's answer and the message set aside for it", () => {
     host.start();
     await app.pass(2_000);
     expect(app.asking()).toBe(true);
+    expect(app.field()?.value).toBe("");
+  });
+});
+describe("while nobody has said whose account it is", () => {
+  const notice = (app: { container: HTMLElement }) => app.container.querySelector("[data-owner-pending]");
+  /** A window whose host restarted with a draft and a message kept, and whose account cannot be read. */
+  async function unanswered(answer: AccountAnswer = "starting") {
+    host.start();
+    const m = await renderer();
+    const app = await editor(m, { children: <m.pending.OwnerPendingNotice /> });
+    app.type("the earlier draft");
+    host.stop();
+    await app.pass();
+    await app.send("kept message");
+    host.account = answer;
+    host.start();
+    await app.pass(1_000);
+    return { app, m, sent: host.accepted(THREAD) };
+  }
+
+  it("shows the boot screen only as long as a window waits today, then opens for work, although Pen never answers", async () => {
+    const { app, sent } = await unanswered();
+    expect(app.field()).toBeNull();
+    expect(app.container.textContent).toContain("Checking your account");
+    await app.pass(26_000);
+    expect(app.field()).toBeNull();
+    await app.pass(2_000);
+    expect(app.field()?.value).toBe("");
+    expect(app.waiting()).toEqual([]);
+    expect(notice(app)?.textContent).toContain("not confirmed yet");
+    expect(app.container.textContent).not.toMatch(/earlier draft\b(?!s)|kept message/);
+    app.type("new work");
+    await app.send("new message");
+    await app.pass(4 * 60 * 60_000);
+    expect(app.field()?.value).toBe("new work");
+    expect(host.accepted(THREAD)).toEqual([...sent, "new message"]);
+    expect(notice(app)).not.toBeNull();
+  });
+
+  it("puts the earlier draft and what was typed since together, and sends the kept message, once the same account answers", async () => {
+    const { app, m, sent } = await unanswered();
+    await app.pass(60_000);
+    app.type("typed since");
+    // The next restart in between takes nothing away, and a message without a host waits for it.
+    host.stop();
+    await app.pass(1_000);
+    await app.send("sent since");
+    host.start();
+    await app.pass(60_000);
+    expect(app.field()?.value).toBe("typed since");
+    expect(host.accepted(THREAD)).toEqual([...sent, "sent since"]);
+    host.account = "owner";
+    await app.pass(15_000);
+    expect(app.field()?.value).toBe("the earlier draft\n\ntyped since");
+    expect(notice(app)).toBeNull();
+    expect(host.accepted(THREAD)).toEqual([...sent, "sent since", "kept message"]);
+    app.close();
+    expect(Object.keys((JSON.parse(localStorage.getItem("goat2:composer-drafts:v1")!) as { byKey: object }).byKey)).toHaveLength(1);
+    expect(m.identity.hostAccountAnswered()).toBe(true);
+  });
+
+  it("opens at once for a network error, as today, and still brings everything back", async () => {
+    const { app, sent } = await unanswered("network-error");
+    expect(app.field()?.value).toBe("");
+    app.type("typed since");
+    host.account = "owner";
+    await app.pass(15_000);
+    expect(app.field()?.value).toBe("the earlier draft\n\ntyped since");
+    expect(host.accepted(THREAD)).toEqual([...sent, "kept message"]);
+  });
+
+  it.each<[string, AccountAnswer]>([["another account", "someone-else"], ["a signed-out host", null], ["a refused device", "refused"]])(
+    "drops what was typed since for %s", async (_name, answer) => {
+      const { app, sent } = await unanswered();
+      await app.pass(60_000);
+      app.type("typed since");
+      host.account = answer;
+      await app.pass(15_000);
+      expect(app.field()?.value).toBe("");
+      expect(app.waiting()).toEqual([]);
+      expect(notice(app)).toBeNull();
+      host.account = "owner";
+      host.stop();
+      host.start();
+      await app.pass(40_000);
+      expect(app.field()?.value).toBe("");
+      expect(host.accepted(THREAD)).toEqual(sent);
+    });
+
+  /** An app that starts while Pen does not answer. Its last run left a draft. */
+  async function coldStart() {
+    host.start();
+    const first = await editor(await renderer());
+    first.type("from the last run");
+    first.close();
+    host.stop();
+    host.account = "starting";
+    host.start();
+    const m = await renderer();
+    const app = await editor(m, { children: <m.pending.OwnerPendingNotice /> });
+    await app.pass(40_000);
+    expect(app.field()?.value).toBe("");
+    // The window cannot know that anyone was signed in: someone signed out sees what they see today.
+    expect(notice(app)).toBeNull();
+    app.type("typed before the answer");
+    return { app, m };
+  }
+
+  it("gives what was typed on a cold start to the first account the host confirms, beside the draft of the last run", async () => {
+    const { app } = await coldStart();
+    host.stop();
+    host.start();
+    await app.pass(40_000);
+    expect(app.field()?.value).toBe("typed before the answer");
+    host.account = "owner";
+    await app.pass(15_000);
+    expect(app.field()?.value).toBe("from the last run\n\ntyped before the answer");
+  });
+
+  it("drops it when that account comes from a sign-in in this window, or after a signed-out answer", async () => {
+    const signIn = await coldStart();
+    const login = { deviceCode: "d", userCode: "U", verificationUri: "https://example.test", provider: "google", intervalSec: 5, expiresAtMs: Date.now() + 600_000 };
+    const plain = host.accountFetch;
+    signIn.m.account.__resetCloudAccountStoreForTests({ fetchImpl: async (url, init) => init?.method === "POST" ? Response.json(login) : plain(url, init) });
+    await act(async () => { await signIn.m.account.beginCloudSignIn("google"); });
+    expect(signIn.m.identity.hostAccountAnswered()).toBe(true);
+    host.account = "someone-else";
+    await signIn.app.pass(15_000);
+    expect(signIn.app.field()?.getAttribute("data-scope")).not.toMatch(/^volatile:/);
+    expect(signIn.app.field()?.value).toBe("");
+    signIn.app.close();
+
+    const signedOut = await coldStart();
+    host.account = null;
+    await signedOut.app.pass(15_000);
+    host.account = "owner";
+    await act(async () => { await signedOut.m.account.refreshCloudAccountStatus(); });
+    await signedOut.app.pass(1_000);
+    expect(signedOut.app.field()?.getAttribute("data-scope")).not.toMatch(/^volatile:/);
+    expect(signedOut.app.field()?.value).not.toContain("typed before the answer");
+  });
+
+  it("leaves a signed-out person's window as it is: nothing moves at a restart and nothing keeps asking", async () => {
+    host.account = null;
+    host.start();
+    const app = await editor(await renderer());
+    app.type("typed signed out");
+    const asked = vi.spyOn(host, "accountAsked");
+    await app.pass(120_000);
+    expect(asked).not.toHaveBeenCalled();
+    host.stop();
+    host.start();
+    await app.pass(2_000);
     expect(app.field()?.value).toBe("");
   });
 });

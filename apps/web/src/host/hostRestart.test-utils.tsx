@@ -23,6 +23,10 @@ export class RestartableHost {
   account: AccountAnswer = "owner";
   /** The process writes the next message to its log and dies before it answers. */
   dieAfterAccept = false;
+  /** The process reads the next message and dies before it writes anything. */
+  dropNext = false;
+  /** Processes take attachment uploads. */
+  uploads = false;
   private endpoint: DesktopHostEndpoint = DOWN;
   private readonly listeners = new Set<(next: DesktopHostEndpoint) => void>();
   private readonly sockets = new Set<Socket>();
@@ -42,6 +46,7 @@ export class RestartableHost {
       constructor() {
         host.sockets.add(this);
         this.fake = new FakeHost(host.world, { connect: "never", startDelayMs: 60_000 });
+        if (host.uploads) this.fake.enableComposerAttachments();
         this.fake.onFrame((frame: HostFrame) => { if (this.readyState === 1 && !this.muted) this.onmessage?.({ data: JSON.stringify(frame) }); });
         setTimeout(() => {
           if (this.readyState !== 0) return;
@@ -55,6 +60,7 @@ export class RestartableHost {
         if (frame.type === "transport_negotiate" || frame.type === "client_ping") return;
         if (frame.type !== "send_input") { this.fake.send(frame); return; }
         host.inputs.push({ token: this.token, clientRequestId: frame.clientRequestId, text: frame.text });
+        if (host.dropNext) { host.dropNext = false; host.stop(); return; }
         const known = host.world.threads[frame.threadId]?.lines.some((line) => line.type === "input.accepted" && line.clientRequestId === frame.clientRequestId);
         // The host reads its thread log for the id (goat2-host-core accept.rs prior_input), so a restart forgets nothing.
         if (known) { this.onmessage?.({ data: JSON.stringify({ type: "command_result", reqId: frame.reqId, ok: true, value: { deduped: true } }) }); return; }
@@ -64,7 +70,12 @@ export class RestartableHost {
       }
       close() { this.readyState = 3; host.sockets.delete(this); }
     });
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ticket: "fixture" })));
+    const page = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith("http://127.0.0.1:")) return page(input, init);
+      return url.endsWith("/auth/ws-ticket") ? Response.json({ ticket: "fixture" }) : new Response(null, { status: 404 });
+    }));
     window.goat2Host = {
       wsUrl: null, token: null,
       getHostEndpoint: () => this.endpoint,
@@ -72,8 +83,11 @@ export class RestartableHost {
     };
   }
 
+  accountAsked(): void {}
+
   /** The account store's fetch. */
-  readonly accountFetch = async (): Promise<Response> => {
+  readonly accountFetch: typeof fetch = async () => {
+    this.accountAsked();
     const answer = this.account;
     if (answer === "never") return new Promise<Response>(() => {});
     if (answer === "network-error") throw new TypeError("Failed to fetch");
@@ -110,11 +124,12 @@ export class RestartableHost {
 /** A renderer: fresh modules, so an app quit or update keeps only what is on disk. */
 export async function renderer() {
   vi.resetModules();
-  const [provider, account, drafts, identity, popouts, dock] = await Promise.all([
+  const [provider, account, drafts, identity, popouts, dock, pending] = await Promise.all([
     import("./HostProvider.tsx"), import("../auth/cloudAccountClient.ts"), import("../composer/composerDraftStore.ts"),
     import("./hostIdentity.ts"), import("../desktop/threadPopoutOutbox.ts"), import("../requests/useDock.tsx"),
+    import("./OwnerPending.tsx"),
   ]);
-  return { provider, account, drafts, identity, popouts, dock };
+  return { provider, account, drafts, identity, popouts, dock, pending };
 }
 export type Renderer = Awaited<ReturnType<typeof renderer>>;
 

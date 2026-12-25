@@ -1,4 +1,5 @@
 {
+  "app.accountPending": "アカウントはまだ確認されていません。確認されると、以前の下書きと待機中のメッセージがここに戻ります。",
   "app.boot.checkingAccount": "アカウントを確認しています。確認が終わるまで、入力した内容と未送信のメッセージはこのウィンドウに残ります。",
   "app.boot.connecting": "GOAT ホストに接続しています…",
   "app.boot.hostDown": "GOAT のローカルホストが停止しました。",

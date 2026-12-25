@@ -162,6 +162,11 @@ function reviveEntries(record: StoredAttachmentDraft): ReadonlyArray<ComposerAtt
   return entries;
 }
 
+/** The same files for another client: the previews of the one that held them end with it. */
+export function copyDraftEntries(entries: ReadonlyArray<ComposerAttachmentDraftEntry>): ReadonlyArray<ComposerAttachmentDraftEntry> {
+  return reviveEntries({ version: 1, updatedAt: 0, entries: storedEntries(entries) });
+}
+
 function mergeRestoredEntries(
   restored: ReadonlyArray<ComposerAttachmentDraftEntry>,
   current: ReadonlyArray<ComposerAttachmentDraftEntry>,
@@ -270,9 +275,9 @@ export async function hydrateDraft(
   }
   if (started.has(key)) return;
   started.add(key);
-  // The last client of this owner may still be writing the draft (a host restart).
-  await writeChain;
-  const restored = await readComposerAttachmentDraftPersistence(key);
+  // A write of the same owner's last client (a host restart) that is not on disk yet is the draft.
+  const unwritten = unsettledWrites.get(key);
+  const restored = unwritten ? copyDraftEntries(unwritten) : await readComposerAttachmentDraftPersistence(key);
   if (!ownsDraft(client, key) || restored == null || restored.length === 0 || clearsSinceHydration.get(client)?.delete(key) === true) return;
   const entries = mergeRestoredEntries(restored, host.drafts.get(client)?.drafts.get(key) ?? []);
   if (entries.length === 0) return;
@@ -286,6 +291,8 @@ type PendingWrite = {
 };
 
 const pendingWrites = new Map<string, PendingWrite>();
+/** The newest entries of each draft whose write has not settled. */
+const unsettledWrites = new Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>();
 const localWriteRevision = new Map<string, number>();
 let writeChain: Promise<void> = Promise.resolve();
 let writeClock = 0;
@@ -384,7 +391,9 @@ async function drainPersistenceWrites(): Promise<void> {
     } catch {
       tx.abort();
     }
-    if (await done) broadcastWrites(batch);
+    const written = await done;
+    for (const [key, write] of batch) if (unsettledWrites.get(key) === write.entries) unsettledWrites.delete(key);
+    if (written) broadcastWrites(batch);
   }
 }
 
@@ -444,6 +453,7 @@ export function writeDraftPersistence(
   const updatedAt = nextWriteRevision();
   localWriteRevision.set(key, updatedAt);
   pendingWrites.set(key, { entries: currentEntries, updatedAt });
+  unsettledWrites.set(key, currentEntries);
   writeChain = writeChain.then(drainPersistenceWrites, drainPersistenceWrites);
 }
 
@@ -456,6 +466,7 @@ export function resetDraftPersistenceForTests(): void {
   hydrationStarted = new WeakMap();
   clearsSinceHydration = new WeakMap();
   localWriteRevision.clear();
+  unsettledWrites.clear();
 }
 
 function draftUploadTarget(key: string): { readonly draftTarget?: ComposerThreadTarget } {
@@ -472,7 +483,7 @@ function draftUploadTarget(key: string): { readonly draftTarget?: ComposerThread
 }
 
 /** Rehydrated bytes have no in-memory upload job after a process restart; verify their persisted id or upload again. */
-function restartRecoveredUploads(key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
+export function restartRecoveredUploads(key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
   const target = draftUploadTarget(key);
   for (const entry of entries) {
     if (entry.error || entry.preparing || !entry.attachment.file) continue;

@@ -8,7 +8,7 @@ import { webT, type WebLocale } from "../i18n/index.ts";
 import { CodeCellApprovalContext } from "./CodeCellApprovalContext.tsx";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { newId } from "../host/client.ts";
-import { hostOwnerScopes } from "../host/hostIdentity.ts";
+import { dockKeys } from "../dock/keptDocks.ts";
 import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 
@@ -74,14 +74,13 @@ export function useComposerDock(input: {
     () => client.decisionFreeText() === true,
   );
   // A verified desktop owner's answers go with the drafts through a host restart and an app quit; others end with the client.
-  const owner = hostOwnerScopes.get(client);
-  const draftScope = threadId === null ? null : JSON.stringify([owner ?? client.rendererSession, input.machine?.nodeId, input.draftScope ?? threadId]);
+  const kept = threadId === null ? null : dockKeys(client, [input.machine?.nodeId, input.draftScope ?? threadId]);
   const dock = useV1RequestDock({
     threadId,
     ...(input.machine ? { machine: input.machine } : {}),
     // A remote thread's id can repeat on another machine: its typed answers are kept under both (node id, stable).
-    draftScope,
-    keptDraftKey: owner && draftScope !== null ? `${owner}:dock:${draftScope}` : null,
+    draftScope: kept?.key ?? null,
+    keptDraftKey: kept?.draftKey ?? null,
     openRequests: live ? input.openRequests : [],
     requestItems: live ? input.requestItems : {},
     draft: input.draft,

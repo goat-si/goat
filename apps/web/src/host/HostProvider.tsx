@@ -15,7 +15,7 @@ import { ownerStores, snapshotStorage } from "./secureSnapshot.ts";
 import { hostOwnerScopes, hostStorageScope, hostUiScope, hostUiScopes, onAccountBoundary } from "./hostIdentity.ts";
 import { memoryStorage, localStorageOutbox } from "./outbox.ts";
 import { createOwnerHandover } from "./ownerHandover.ts";
-import { OwnerPending } from "./OwnerPending.tsx";
+import { AskForAccount, OwnerPending } from "./OwnerPending.tsx";
 import { SwitchableTransport } from "./switchableTransport.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
@@ -69,14 +69,14 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
   let current: HostContextValue;
   let bound: DesktopHostEndpoint | null = null;
   const outboxKey = (scope: string) => popout ? threadPopoutOutboxKey(popout, scope) : `goat2.outbox.v2.${scope}`;
-  const handover = createOwnerHandover(outboxKey);
+  const handover = desktop ? createOwnerHandover(outboxKey) : null;
   /** `restarted`: only the endpoint changed, and nobody has said yet whose account it is. Else the account answered. */
   const replace = (endpoint: DesktopHostEndpoint, pending: Transport | null, restarted: boolean) => {
+    handover?.leave(current.client, restarted);
     current.client.retire();
-    if (restarted) handover.keep(current.client);
     current = make(endpoint, pending);
-    handover.settle(current.client, restarted);
-    if (handover.waiting()) current = { ...current, ownerPending: true };
+    handover?.settle(current.client, restarted);
+    if (handover?.waiting()) current = { ...current, ownerPending: true };
     for (const notify of [...listeners]) notify();
   };
   const make = (endpoint: DesktopHostEndpoint, pending?: Transport | null): HostContextValue => {
@@ -247,7 +247,10 @@ export function HostProvider({ value, children, offline }: { value: HostContextV
     document.addEventListener("visibilitychange", syncVisibility);
     return () => document.removeEventListener("visibilitychange", syncVisibility);
   }, [resolvedValue.client]);
-  return <Ctx.Provider key={resolvedValue.client.rendererSession} value={resolvedValue}>{!local ? children : resolvedValue.ownerPending ? <OwnerPending offline={offline} /> : <InitialAccount offline={offline}>{children}</InitialAccount>}</Ctx.Provider>;
+  return <Ctx.Provider key={resolvedValue.client.rendererSession} value={resolvedValue}>{!local ? children : <>
+    <AskForAccount ownerPending={resolvedValue.ownerPending === true} />
+    {resolvedValue.ownerPending ? <OwnerPending offline={offline}>{children}</OwnerPending> : <InitialAccount offline={offline}>{children}</InitialAccount>}
+  </>}</Ctx.Provider>;
 }
 
 /**

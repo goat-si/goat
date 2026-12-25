@@ -1,4 +1,5 @@
 {
+  "app.accountPending": "Tu cuenta aún no está confirmada. Cuando lo esté, volverán aquí tus borradores anteriores y los mensajes en espera.",
   "app.boot.checkingAccount": "Comprobando tu cuenta. Lo que escribiste y tus mensajes sin enviar se quedan en esta ventana hasta que termine.",
   "app.boot.connecting": "Conectando con el host de GOAT…",
   "app.boot.hostDown": "El host local de GOAT se detuvo.",

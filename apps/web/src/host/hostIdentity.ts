@@ -9,6 +9,8 @@ const digest = (parts: readonly unknown[]) => bytesToHex(sha256(new TextEncoder(
 /** `host` names the host's UI fence (uiHostKey); equality is decided by endpoint and account only. */
 let verified: { endpoint: string; account: string; host: string } | null = null;
 let blocked = false;
+/** This window has heard something about its account since it loaded (hostAccountAnswered). */
+let answered = false;
 /** Hosts this renderer already fenced after a signed-out account answer, so repeated answers do not write again. */
 const fencedHosts = new Set<string>();
 const listeners = new Set<() => void>();
@@ -21,13 +23,22 @@ export function confirmHostAccount(config: { baseUrl: string; token: string }, a
   const next = accountId && config.token
     ? { endpoint: digest([config.baseUrl, config.token]), account: digest([accountId]), host: hostKeyOf(config.baseUrl) }
     : null;
-  if (verified?.endpoint === next?.endpoint && verified?.account === next?.account) return;
+  if (verified?.endpoint === next?.endpoint && verified?.account === next?.account) { answered = true; return; }
   // Only a different owner (another account, or none) starts a new generation. The same account answering on a new
   // credential (the host issues one per server start) keeps it, so the owner's UI state outlives a host restart.
   const changed = verified !== null && verified.account !== next?.account;
   verified = next;
   if (changed) rotate();
   notify();
+  answered = true;
+}
+
+/**
+ * True once the host confirmed an account, said that nobody is signed in or refused this device, or a sign-in was started
+ * in this window. While listeners hear the first confirmed account it is still false: what was typed before is theirs.
+ */
+export function hostAccountAnswered(): boolean {
+  return answered;
 }
 
 /** Desktop windows share their app's one host (its port can change between starts); a ?host= page names its host. */
@@ -134,7 +145,9 @@ export function syncHostAccount(
   next: CloudAccountStoreSnapshot,
   resolve: () => { baseUrl: string; token: string } | null,
 ) {
-  if (previous.fakeMode || next.fakeMode || previous.data === next.data) return;
+  if (previous.fakeMode || next.fakeMode) return;
+  if (next.pendingLogin) answered = true;
+  if (previous.data === next.data) return;
   const config = resolve();
   if (next.data && config) {
     if (!next.data.authenticated) fenceSignedOutHost(config);

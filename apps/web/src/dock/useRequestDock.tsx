@@ -347,7 +347,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     if (keepKey !== null) {
       keepDock(
         keepKey,
-        { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals },
+        { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals, restore: setDraft },
         keptDraftKey,
         input.disabled === true ? null : new Set(input.openRequests.map((request) => request.requestId)),
       );

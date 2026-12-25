@@ -1,4 +1,5 @@
 {
+  "app.accountPending": "계정이 아직 확인되지 않았어요. 확인되면 이전에 쓰던 내용과 대기 중인 메시지가 여기에 다시 나타나요.",
   "app.boot.checkingAccount": "계정을 확인하고 있어요. 확인이 끝날 때까지 입력한 내용과 보내지 않은 메시지는 이 창에 그대로 있어요.",
   "app.boot.connecting": "GOAT 호스트에 연결하는 중…",
   "app.boot.hostDown": "GOAT 로컬 호스트가 멈췄어요.",

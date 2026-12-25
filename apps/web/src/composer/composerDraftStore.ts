@@ -1,5 +1,6 @@
 import { getActiveHostClient } from "../host/HostProvider.tsx";
 import { hostDraftScope } from "../host/hostIdentity.ts";
+import { joinTyped, registerTypedCarrier } from "../host/ownerHandover.ts";
 import { registerUpdateDraftFlusher, setUpdateDraftBlocker } from "../desktop/updateDraftGuard.ts";
 import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
 // Per-thread and new-thread persistent composer draft store (bounded, quota-safe). Storage is written by
@@ -9,6 +10,7 @@ import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { create } from "zustand";
 import {
   areContextRecordsEqual,
+  mergeContextRecords,
   pruneStaleTabContextRecords,
   sanitizeContextRecords,
 } from "./composerContextRecords.ts";
@@ -471,6 +473,30 @@ export function clearComposerDraft(key: string): void {
     immediatePersist: true,
   });
 }
+
+/**
+ * What was typed under a client nobody was confirmed for goes to the window's next client. A draft that is already there
+ * stays: its text comes first and the newly typed text after it, with the pastes, chips and records of both. A draft
+ * has one recipient: the newer draft's.
+ */
+registerTypedCarrier((from) => (to) => {
+  const [before, after] = [hostDraftScope(from), hostDraftScope(to)];
+  if (before === null || after === null) return;
+  for (const [key, typed] of Object.entries(useComposerDraftStoreInternal.getState().byKey)) {
+    if (!key.startsWith(`${before}:`)) continue;
+    updateKey(after + key.slice(before.length), (earlier) => ({
+      text: joinTyped(earlier.text, typed.text),
+      largePastes: [...earlier.largePastes, ...typed.largePastes.filter((chip) => !earlier.largePastes.some((known) => known.contentHash === chip.contentHash))],
+      contextRecords: mergeContextRecords(earlier.contextRecords ?? [], typed.contextRecords ?? []),
+      draftChips: {
+        pullRequestChips: [...(earlier.draftChips?.pullRequestChips ?? []), ...(typed.draftChips?.pullRequestChips ?? [])],
+        skillChips: [...(earlier.draftChips?.skillChips ?? []), ...(typed.draftChips?.skillChips ?? [])],
+      },
+      botTarget: typed.botTarget ?? null,
+    }), { immediatePersist: true });
+    clearComposerDraft(key);
+  }
+});
 
 export function useComposerDraft(key: string | null) {
   const entry = useComposerDraftStoreInternal((state) =>
