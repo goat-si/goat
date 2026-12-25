@@ -93,6 +93,11 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/bots/avatars/{filename}", Wire::Immutable),
     // no-store: secrets, tokens, per-request state, one-shot reads (snapshot passes them through).
     ("/api/artifacts/render/{token}/{slug}", Wire::NoStore),
+    // The listener guests of a shared artifact reach (artifact_shares/listener.rs): its three routes
+    // answer no-store, refusals too, because a link can end at any time.
+    ("/share/artifact", Wire::NoStore),
+    ("/api/artifacts/shared/open", Wire::NoStore),
+    ("/api/artifacts/shared/view/{ticket}", Wire::NoStore),
     ("/api/browser/chrome-bridge/status", Wire::NoStore),
     ("/api/connectors/snapshot", Wire::NoStore),
     ("/api/gateway/outbound-webhooks", Wire::NoStore),

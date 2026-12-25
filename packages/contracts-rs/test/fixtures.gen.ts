@@ -2043,6 +2043,19 @@ export const client_frame__artl_artifact_set_purpose = {
   "type": "artifact_set_purpose"
 } satisfies ClientFrame;
 
+export const client_frame__arts_artifact_share = {
+  "action": {
+    "op": "create",
+    "reviewSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "ttlMs": 604800000,
+    "version": 2
+  },
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "artifact_share"
+} satisfies ClientFrame;
+
 export const client_frame__board_action = {
   "action": {
     "action": "join_thread",

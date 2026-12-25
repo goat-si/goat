@@ -1422,7 +1422,7 @@
         },
         "share": {
           "default": false,
-          "description": "A published copy of a pinned version exists (public publishing,\n`docs/design/artifacts-publish.md`); always `false` until that design ships.",
+          "description": "Kept for the wire; always `false`. The live links of an artifact come from `artifact_share`.",
           "type": "boolean"
         },
         "storage": {
@@ -1901,7 +1901,7 @@
           "$ref": "#/$defs/ArtifactId"
         },
         "bridgeHandle": {
-          "description": "Bearer credential for `/api/artifacts/storage/{op}`; present only when a bridge was granted.",
+          "description": "Bearer credential for `/api/artifacts/storage/{op}` and `/api/artifacts/ai/{op}`; present only\nwhen a bridge was granted.",
           "type": [
             "string",
             "null"
@@ -1959,6 +1959,10 @@
       "additionalProperties": false,
       "description": "The bridges a shell asks for when it renders an artifact. A bridge is granted only when the\nartifact declared the capability too (`ArtifactCapabilities`).",
       "properties": {
+        "ai": {
+          "description": "`window.goat.ai` (tool-free completions a person allowed, through the shell). Asked for only\nwhen `host_status.artifactAi` is set, and omitted when false: older hosts and clients refuse\na field they do not know.",
+          "type": "boolean"
+        },
         "storage": {
           "default": false,
           "description": "`window.goat.storage` (per-artifact key-value storage through the shell).",
@@ -2003,6 +2007,228 @@
         "overwritten"
       ],
       "type": "object"
+    },
+    "ArtifactShareFinding": {
+      "description": "One line that changes in the shared copy. Line 0 is a secret that spans lines.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ArtifactShareFindingKind"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "line",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ArtifactShareFindingKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "secret",
+            "local_path"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactShareLink": {
+      "description": "One live link.",
+      "properties": {
+        "createdAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "redactions": {
+          "description": "How many findings were taken out of the copy.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/PublishedSnapshotId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "The whole link. Its secret part follows `#`, which a browser never sends to a server.",
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "version",
+        "title",
+        "redactions",
+        "createdAtMs",
+        "expiresAtMs",
+        "url"
+      ],
+      "type": "object"
+    },
+    "ArtifactShareReach": {
+      "anyOf": [
+        {
+          "enum": [
+            "this_machine",
+            "network",
+            "public"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactShareReview": {
+      "description": "What a link to one version would show.",
+      "properties": {
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSnapshotErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why this version cannot be shared; omitted when it can."
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/ArtifactShareFinding"
+          },
+          "type": "array"
+        },
+        "reviewSha256": {
+          "description": "Names this exact review: source, findings, title and text.",
+          "type": "string"
+        },
+        "sharedText": {
+          "description": "The text a guest would read; omitted when it is the version's own text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharedTitle": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "reviewSha256",
+        "findings",
+        "sharedTitle"
+      ],
+      "type": "object"
+    },
+    "ArtifactSharesValue": {
+      "description": "The answer to `artifact_share`.",
+      "properties": {
+        "created": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublishedSnapshotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The link `create` made."
+        },
+        "listening": {
+          "description": "The links' listener runs. False with live links means that another program holds its address\nand that they do not open now.",
+          "type": "boolean"
+        },
+        "reach": {
+          "$ref": "#/$defs/ArtifactShareReach"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactShareReview"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shares": {
+          "description": "The artifact's live links, newest first.",
+          "items": {
+            "$ref": "#/$defs/ArtifactShareLink"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "shares",
+        "reach",
+        "listening"
+      ],
+      "type": "object"
+    },
+    "ArtifactSnapshotErrorCode": {
+      "anyOf": [
+        {
+          "enum": [
+            "invalid_request",
+            "redaction_review_required",
+            "capability_not_publishable",
+            "publish_not_configured",
+            "not_found",
+            "already_exists",
+            "revoked",
+            "expired",
+            "revocation_unavailable",
+            "integrity_failed",
+            "wrong_key",
+            "ai_not_declared",
+            "provider_not_isolated",
+            "google_ai_transfer_blocked",
+            "no_live_channel",
+            "provider_failed",
+            "io_error"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ArtifactSourceKind": {
       "anyOf": [
@@ -8713,6 +8939,10 @@
         "artifactSaved": {
           "$ref": "#/$defs/ArtifactSavedValue",
           "description": "`artifact_save_to_workspace`: the written file."
+        },
+        "artifactShares": {
+          "$ref": "#/$defs/ArtifactSharesValue",
+          "description": "`artifact_share`."
         },
         "artifactText": {
           "$ref": "#/$defs/ArtifactTextValue"
@@ -27922,6 +28152,10 @@
       ],
       "type": "object"
     },
+    "PublishedSnapshotId": {
+      "description": "A published snapshot (`pub_<32 hex>`, 128 random bits): the unguessable part of its link.",
+      "type": "string"
+    },
     "PullRequestActionResult": {
       "additionalProperties": false,
       "properties": {
@@ -45367,8 +45601,16 @@
           "description": "[crate::ARCHIVED_PAGES_CAPABILITY]: `projectPage.archived`. Omitted when false.",
           "type": "boolean"
         },
+        "artifactAi": {
+          "description": "This host takes `ai` in the capabilities of `artifact_render_open`. Omitted when false.",
+          "type": "boolean"
+        },
         "artifactLibrary": {
           "description": "This host serves the artifact library: `artifact_query`, `artifact_facets`,\n`artifact_previews`, `artifact_set_archived`, `artifact_set_purpose` and\n`artifact_mark_opened`. Omitted when false, which is also what a host before it sends.",
+          "type": "boolean"
+        },
+        "artifactShares": {
+          "description": "This window may share artifacts of this machine by link (`artifact_share`). Omitted when\nfalse: a phone, the hosted web and a host before it.",
           "type": "boolean"
         },
         "artifacts": {

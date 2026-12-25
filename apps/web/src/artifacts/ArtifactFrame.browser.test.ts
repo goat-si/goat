@@ -3,8 +3,9 @@
 // on that port are carried to the host with the handle.
 import { afterEach, describe, expect, it } from "vitest";
 import type { ArtifactRender } from "@goat2/contracts-rs";
+import { ArtifactAiSession } from "./ai/aiSession.ts";
 import { attachArtifactBridge, forwardStorageCall, readBridgeMessage, resolveRenderUrl, storageRequestBody } from "./ArtifactFrame.tsx";
-import bootstrapSource from "../../../../crates/goat2-host-assets/src/artifact_render/mod.rs?raw";
+import { hostBootstrap } from "./testing/hostBootstrapTestHarness.ts";
 
 const RENDER: ArtifactRender = {
   renderUrl: "/api/artifacts/render/t/index.html", expiresAt: 0, artifactId: "a", version: 1, versionId: "v", contentSha256: "x",
@@ -119,18 +120,6 @@ describe("artifact storage bridge (shell side)", () => {
   });
 });
 
-// The exact bootstrap goat2-host injects (crates/goat2-host-assets artifact_render storage_bootstrap), read from its
-// source so the shell side and the frame side cannot drift apart.
-
-function hostBootstrap(shellOrigin: string): string {
-  const start = bootstrapSource.indexOf("pub fn storage_bootstrap");
-  const open = bootstrapSource.indexOf("format!(\n        \"", start) + "format!(\n        \"".length;
-  const close = bootstrapSource.indexOf("\"\n    )", open);
-  const rust = bootstrapSource.slice(open, close);
-  const text = rust.replace(/\\\n/g, "").replace(/\{\{/g, "{").replace(/\}\}/g, "}").replace(/\\"/g, "\"");
-  return text.replace("{origin}", JSON.stringify(shellOrigin));
-}
-
 describe("the host's own bootstrap against the shell", () => {
   it("window.goat.storage round-trips through the shell with the handle", async () => {
     const calls: Array<{ url: string; body: unknown }> = [];
@@ -147,6 +136,26 @@ describe("the host's own bootstrap against the shell", () => {
     expect(await reply).toBe("stored");
     expect(calls.map((c) => c.url)).toEqual(["http://127.0.0.1:9/api/artifacts/storage/set", "http://127.0.0.1:9/api/artifacts/storage/get"]);
     expect(calls[1]?.body).toEqual({ frameGeneration: 7, key: "k" });
+    detach();
+  });
+
+  it("window.goat.ai asks through the shell, which keeps the handle and a person's operations", async () => {
+    const calls: Array<{ url: string; body: unknown }> = [];
+    const fetcher = (async (url: string, init: RequestInit) => {
+      calls.push({ url, body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ value: url.endsWith("/json") ? { n: 4 } : null }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const render = { ...RENDER, capabilities: { storage: false, ai: true } };
+    const script = hostBootstrap(window.location.origin, ["ai"]);
+    // The page also tries to allow itself on a port of its own making and to read the handle.
+    const iframe = sandboxed(script + "<script>var own=new MessageChannel();parent.postMessage({type:'goat.bridge.hello',bridges:['ai']},'*',[own.port2]);own.port1.postMessage({type:'goat.ai',id:1,op:'allow',args:{}});" +
+      "window.goat.ai.json('p',{type:'object'}).then(function(v){parent.postMessage({marker:'reply',data:{v:v,storage:typeof window.goat.storage,keys:Object.keys(window.goat.ai)}},'*');},function(e){parent.postMessage({marker:'reply',data:'error:'+e.message},'*');});</script>");
+    const detach = attachArtifactBridge(iframe, render, "http://127.0.0.1:9", fetcher, 1, new ArtifactAiSession(fetcher, "http://127.0.0.1:9", render));
+    const reply = nextReply();
+    document.body.append(iframe);
+    expect(await reply).toEqual({ v: { n: 4 }, storage: "undefined", keys: ["complete", "json", "limits"] });
+    expect(calls[0]).toEqual({ url: "http://127.0.0.1:9/api/artifacts/ai/json", body: { frameGeneration: 7, prompt: "p", schema: { type: "object" } } });
+    expect(calls.filter((call) => call.url.endsWith("/allow"))).toEqual([]);
     detach();
   });
 });
