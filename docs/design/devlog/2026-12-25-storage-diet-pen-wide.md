@@ -190,9 +190,43 @@ Field chain: `storage_cleanup.rs` (default, bounds, patch, apply), `packages/con
 `check:layers`; `node scripts/check-discipline.ts`. A fixture built by real Cargo measures bytes before and after.
 `go test` applies only if `pen/` changes, which this plan does not do.
 
+## Build (Phase B)
+
+Where the code is: worktree/build_reclaim/ in goat2-host-worktree-runtime (rules, producers, removal, host side), the
+"Links" count in worktree/disk_usage.rs and its macOS walker, "holders" in diagnostics reclaim/in_use.rs,
+storage_breakdown/details.rs, and cli/domains/storage_build_outputs.rs. The low-disk check is per worktree, by its own volume.
+
+Found while building:
+
+- A lock closed by the removal stayed held while the host was starting another process (the child has a copy of the
+  descriptor until it runs its own program). The removal now unlocks by name.
+- Right after a build a helper of the compiler cache can still work in the worktree. The cleanup then keeps the output
+  and the next pass takes it. No idle worktree with build output on the measured host was held by any process.
+
+### Measured before and after
+
+| Fixture | Before | After | Reported |
+|---|---|---|---|
+| Real Cargo project, 12 programs, debug and one release build | 59,473,920 B | 819,200 B | 58,589,184 B |
+
+The rest of the difference (65,536 B) is the folders themselves. HEAD and status are the same before and after, the release
+program stays, and "cargo run" builds again. Run it with
+"cargo test -p goat2-host-worktree-runtime --lib -- --ignored --nocapture measure_a_real_cargo_project".
+
+Compiler cache (D8): after a build from its store, files in target/debug have a second name in the store. With the parts
+gone the store's file has one name left, so its own size limit can take it. GOAT calls nothing.
+
+Expected on the measured host from the sizes above (computed, not run on live data): about 112 GB from the two worktrees idle
+for 2 to 6 hours once the 50 GiB limit applies. None of the Cargo output there was idle for 24 hours.
+
+### Tests that notice a broken check
+
+Removed or broken on purpose, one at a time, each caught: the second look after the rename, unlocking by name, keeping
+database files, leaving out our own locks.
+
 ## Open Gaps
 
-- NOT RUN: everything under Verification (plan stage).
+- NOT RUN: macOS and Windows builds and tests, SwiftPM output made by a real build, a removal on live data.
 - The architect consultation of the internal loop was not used; the independent plan audit covers this plan.
 - Gradle output of idle worktrees stays until the worktree goes. SwiftPM output may stay when its index holds a database file.
 - Open files of other users (root, containers) cannot be read. Their Cargo builds still show through the lock files.

@@ -3575,7 +3575,11 @@ pub(super) mod removal_tests {
         }
     }
 
-    pub(in crate::worktree) async fn send_to(host: &crate::core::Host, tid: &goat2_contracts::ThreadId, key: &str) {
+    pub(in crate::worktree) async fn send_to(
+        host: &crate::core::Host,
+        tid: &goat2_contracts::ThreadId,
+        key: &str,
+    ) {
         use crate::api::WsHost;
         host.command(goat2_contracts::ClientFrame::SendInput {
             machine: None,

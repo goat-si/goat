@@ -138,6 +138,9 @@ fn swift(root: &str, build: &Path) -> Vec<Output> {
         .collect()
 }
 
+/// Reads the outputs of one tool from its top folder (its name in the worktree, its path).
+type Look = fn(&str, &Path) -> Vec<Output>;
+
 /// The outputs beside "manifests" (tracked files, relative to "worktree", from git). "worktree" must
 /// be its real path.
 pub fn find(worktree: &Path, manifests: &[String]) -> Vec<Output> {
@@ -147,7 +150,7 @@ pub fn find(worktree: &Path, manifests: &[String]) -> Vec<Output> {
         let (Some(folder), Some(name)) = (manifest.parent(), manifest.file_name()) else {
             continue;
         };
-        let (built, look): (&str, fn(&str, &Path) -> Vec<Output>) = match name.to_str() {
+        let (built, look): (&str, Look) = match name.to_str() {
             Some("Cargo.toml") => ("target", cargo),
             Some("Package.swift") => (".build", swift),
             _ => continue,

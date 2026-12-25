@@ -11,7 +11,8 @@ use goat2_contracts::storage_cleanup::{
     WorkspaceRestoreMode,
 };
 use goat2_contracts::{
-    BuildOutputCleanup, CommandError, ThreadCard, ThreadId, ThreadWorkspace, WorktreeMcpHandoffResult, WorktreeRemoval,
+    BuildOutputCleanup, CommandError, ThreadCard, ThreadId, ThreadWorkspace,
+    WorktreeMcpHandoffResult, WorktreeRemoval,
 };
 use goat2_host_core::core::Host;
 use goat2_host_core::worktree::WorktreeRuntimePort;
