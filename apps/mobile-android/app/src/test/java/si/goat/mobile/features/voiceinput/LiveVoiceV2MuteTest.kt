@@ -304,8 +304,10 @@ class LiveVoiceV2MuteTest {
         assertFalse("An engine may start slowly", reading.isCompleted)
         advanceTimeBy(10_000)
         val isOver = reading.isCompleted
+        val isStopped = shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance()).isStopped
         reading.cancel()
         assertTrue(isOver)
+        assertTrue("An engine that starts now must not talk into the open microphone", isStopped)
     }
 
     /** Starts to read on an engine that never says a word about it. */

@@ -178,7 +178,11 @@ async function renew() {
     own(track);
     await sender.replaceTrack(track);
     if (!stopped) listen();
-  } catch { isRefused = true; }
+  } catch {
+    // A microphone that the peer does not send must not pass for a working one.
+    stream.getTracks().forEach(t => t.stop());
+    isRefused = true;
+  }
   renewing = false;
   if (stopped || muted) return;
   if (isRefused) silent();

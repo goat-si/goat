@@ -149,6 +149,25 @@ test('a busy microphone leaves the call muted', async () => {
   assert.deepEqual(events, [{ microphone: false }]);
 });
 
+test('a microphone the peer does not take is not taken for a working one', async () => {
+  const { events, openings, sender, first, command } = await openPage();
+  command({ mute: true });
+  first.ends();
+  command({ mute: false });
+  sender.onReplace = () => { throw new Error('refused'); };
+  const unused = openings[1]!.give();
+  await settle();
+  assert.equal(unused.readyState, 'ended');
+  assert.deepEqual(events, [{ microphone: false }]);
+  sender.onReplace = () => {};
+  command({ mute: true });
+  command({ mute: false });
+  const next = openings[2]!.give();
+  await settle();
+  assert.equal(sender.track, next);
+  assert.equal(next.enabled, true);
+});
+
 test('a mute while the microphone opens holds', async () => {
   const { openings, first, command } = await openPage();
   command({ mute: true });

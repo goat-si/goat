@@ -218,12 +218,12 @@ internal class AndroidLiveVoiceSpeaker(private val context: Context) : LiveVoice
             while (withTimeoutOrNull(SPEECH_CHECK_MS) { done.await() } == null) {
                 // The engine's service can be gone, and then nobody reports the end. A slow start is not that.
                 silentChecks = if (speech.isSpeaking) 0 else silentChecks + 1
-                if (silentChecks == MAX_SILENT_CHECKS) break
+                if (silentChecks == MAX_SILENT_CHECKS) return
             }
             isOver = stops == stopsBefore
         } finally {
             reading = null
-            // A stop that came just before the engine took the words did not reach them.
+            // The engine may still start: a stop came just before it took the words, or it was given up.
             if (!isOver) speech.stop()
         }
     }
