@@ -34,6 +34,7 @@ use crate::swipe::{
     parse_cached_observation, segment_intersects_box, swipe_error_code,
 };
 pub use config::Goat2PhoneConfig;
+pub(crate) use gestures::extract_viewport_dims;
 
 type SnapshotGenMap = BTreeMap<String, Vec<(SnapshotId, u64)>>;
 
@@ -767,6 +768,7 @@ mod config;
 mod fill_target;
 pub use fill_target::FillPlan;
 
+mod agent_swipe;
 mod foreground;
 mod gestures;
 mod home_escape;

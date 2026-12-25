@@ -313,6 +313,51 @@ impl DeviceService {
         operations::screenshot(self.host.http(), &ready.origin, &device).await
     }
 
+    /// [Self::screenshot] for an agent: refused while an app that agents stay out of is on the
+    /// screen, before and after the picture, and while an Android phone does not say what is.
+    pub async fn screenshot_for_agent(
+        &self,
+        host_id: Option<&str>,
+        device_id: &str,
+    ) -> Result<DeviceScreenshot, DeviceError> {
+        let host = Self::ensure_local_host_id(host_id)?;
+        operations::validate_udid(device_id)?;
+        let guarded = self.phone_guards.has_app_rules()
+            && self
+                .lookup_physical_ios_device("screenshot", host, device_id)
+                .await?
+                .is_none();
+        if !guarded {
+            // An iPhone or iPad is checked by its own service.
+            return self.screenshot(host_id, device_id).await;
+        }
+        let (_, device) = self.resolve_device(host_id, device_id).await?;
+        if device.platform != DevicePlatform::Android {
+            return self.screenshot(host_id, device_id).await;
+        }
+        self.agent_may_see_android(host, &device.id).await?;
+        let shot = self.screenshot(host_id, &device.id).await?;
+        self.agent_may_see_android(host, &device.id).await?;
+        Ok(shot)
+    }
+
+    async fn agent_may_see_android(&self, host: &str, serial: &str) -> Result<(), DeviceError> {
+        use crate::physical_ios::PhysicalIosError;
+        let refused = match super::actions_android::apps_on_screen(serial).await {
+            None => PhysicalIosError::ForegroundUnknown,
+            Some(apps) if apps.iter().any(|app| self.phone_guards.denies(app)) => {
+                PhysicalIosError::BlockedBundle
+            }
+            Some(_) => return Ok(()),
+        };
+        Err(Self::map_physical_ios_error(
+            "screenshot",
+            host,
+            serial,
+            refused,
+        ))
+    }
+
     pub(super) fn is_physical_ios_target(
         &self,
         target: &AgentSessionTarget,

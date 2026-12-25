@@ -188,6 +188,7 @@ impl DeviceService {
             agent_access_enabled: config.enable_agent_device_access,
             block_sensitive_apps: config.block_sensitive_apps,
             phone_secure_screen_curtain: config.phone_secure_screen_curtain,
+            protected_apps: service_phone_guards::shown(&config.protected_apps),
             project_agent_access: (!config.project_agent_access.is_empty())
                 .then(|| config.project_agent_access.clone()),
             hub_base_path: DEVICE_HUB_ROUTE_PREFIX.to_owned(),
@@ -196,10 +197,8 @@ impl DeviceService {
         let (events_tx, _) = broadcast::channel(128);
         let (media_stop_tx, _) = watch::channel(false);
         let (media_revocations, _) = watch::channel(0u64);
-        let phone_guards = service_phone_guards::PhoneGuardState::new(
-            config.block_sensitive_apps,
-            config.phone_secure_screen_curtain,
-        );
+        let phone_guards =
+            service_phone_guards::PhoneGuardState::new(service_phone_guards::choice_of(&config));
         let inner = Arc::new(StdMutex::new(DeviceServiceInner {
             config,
             state,

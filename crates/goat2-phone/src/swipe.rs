@@ -30,6 +30,8 @@ pub(crate) struct CachedObservationGuard {
     /// partial or unreadable.
     pub cover_elements: Option<Arc<Vec<CoverElement>>>,
     pub keyboard: KeyboardView,
+    /// The size of the screen in points.
+    pub viewport: Option<(f64, f64)>,
     /// Only GOAT saw this observation, for a step of its own.
     pub unshown: bool,
     /// True only when this observation passed host multi-surface leak screening
@@ -61,6 +63,7 @@ impl CachedObservationGuard {
             os_version: None,
             cover_elements: None,
             keyboard: KeyboardView::default(),
+            viewport: None,
             unshown: false,
             surface_screened: false,
             observed_at: None,
@@ -153,6 +156,7 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         os_version,
         cover_elements,
         keyboard,
+        viewport: crate::adapter::extract_viewport_dims(&receipt.detail),
         unshown: false,
         surface_screened: false,
         observed_at: None,

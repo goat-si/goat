@@ -51,6 +51,17 @@ def is_bundle_blocked(bundle_id, extra_blocked=()):
     return False
 
 
+def is_blocked_for_agents(bundle_id, block_sensitive, protected_apps=None):
+    """Whether an agent has to stay out of an app: always for one the person added, and for the
+    built-in ones while blocking is on unless the person allowed it. `protected_apps` is the
+    host's `{added, excluded}`; the host validated it."""
+    lists = protected_apps if isinstance(protected_apps, dict) else {}
+    low = bundle_id.strip().lower() if isinstance(bundle_id, str) else ""
+    if low in (lists.get("added") or ()):
+        return True
+    return bool(block_sensitive) and low not in (lists.get("excluded") or ()) and is_bundle_blocked(bundle_id)
+
+
 def select_text_input_strategy(value):
     # Default to Pasteboard + Cmd+V even for ASCII so Korean/CJK/non-US IMEs
     # never mangle typed text; callers may explicitly request "ascii_hid".
@@ -167,6 +178,183 @@ async def _create_usbmux_lockdown(factory, serial, *, autopair=False):
         await _close_if_present(client)
         raise _pairing_required()
     return client
+
+
+_VERIFY_REJECTED = (0x02, 0x04)  # authentication failed, unknown peer
+_TLV_ERROR = 0x07
+_PAIRING_HOOKS = ("_send_receive_pairing_data", "_save_pair_record_on_peer", "pair_record_path",
+                  "save_pair_record", "connect")
+
+
+def _tlv8_value(data, wanted):
+    """The first value of one type in a TLV8 buffer, else None."""
+    pos = 0
+    while pos + 2 <= len(data):
+        kind, size = data[pos], data[pos + 1]
+        if kind == wanted:
+            return bytes(data[pos + 2:pos + 2 + size])
+        pos += 2 + size
+    return None
+
+
+def _observed_pairing_service(base):
+    """The library's USB pairing service, with two additions: the record can live in a file the
+    caller names, and the phone's answer to our own key is kept.
+
+    The library reports every refusal the same way, a passing one ("try later") included. Only the
+    answer to the second message says that the phone does not know our key.
+    """
+    if any(not hasattr(base, name) for name in _PAIRING_HOOKS):
+        raise BridgeError(503, "sidecar_unavailable", "Explicit pairing controls unavailable")
+
+    class ObservedPairingService(base):
+        goat_record_path = None
+        goat_key_answer = None
+
+        @property
+        def pair_record_path(self):
+            return self.goat_record_path or super().pair_record_path
+
+        async def _send_receive_pairing_data(self, pairing_data):
+            reply = await super()._send_receive_pairing_data(pairing_data)
+            if pairing_data.get("kind") == "verifyManualPairing" and pairing_data.get("startNewSession") is False:
+                error = _tlv8_value(reply, _TLV_ERROR)
+                self.goat_key_answer = None if not error else error[0]
+            return reply
+
+        async def _save_pair_record_on_peer(self):
+            before = self.ed25519_private_key
+            try:
+                return await super()._save_pair_record_on_peer()
+            finally:
+                # The phone may know this key from here on, whatever happens to the connection.
+                if self.ed25519_private_key is not before:
+                    if not hasattr(self, "remote_unlock_host_key"):
+                        self.remote_unlock_host_key = ""
+                    self.save_pair_record()
+
+        def save_pair_record(self):
+            # Whole or not at all: the phone may accept this key already.
+            target = self.pair_record_path
+            partial = target.with_name(f"goat-partial-{target.name}")
+            partial.unlink(missing_ok=True)
+            os.close(os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            self.goat_record_path = partial
+            try:
+                super().save_pair_record()
+                os.replace(partial, target)
+            finally:
+                self.goat_record_path = target
+                partial.unlink(missing_ok=True)
+
+    return ObservedPairingService
+
+
+def _usable_pair_record(path):
+    """Whether a RemotePairing record can be tried. A file that is no record counts as none; one
+    that can not be read at all is an error, so it is never replaced."""
+    try:
+        record = plistlib.loads(path.read_bytes())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise
+    except Exception:
+        return False
+    key = record.get("private_key") if isinstance(record, dict) else None
+    return isinstance(key, bytes) and len(key) == 32
+
+
+async def _check_pair_record(service_cls, lockdown, path):
+    """Asks the phone about the key in `path`: True when it knows it, False when it says it does
+    not. Anything else raises, so a lost connection never counts as a refusal."""
+    service = await _maybe_await(service_cls.create(lockdown))
+    try:
+        service.goat_record_path = path
+        await _maybe_await(service.connect(autopair=False))
+        if getattr(service, "client_cip", None) is not None:
+            return True
+        if service.goat_key_answer in _VERIFY_REJECTED:
+            return False
+        raise BridgeError(502, "upstream_error", "The device did not check the pairing. Try again.")
+    finally:
+        await _close_if_present(service)
+
+
+async def _ensure_pair_record(service_cls, completed_error, lockdown):
+    """Leaves a RemotePairing record the phone accepts, and touches a working one never.
+
+    A new key is written to a file next to the record, checked over a new connection and only then
+    moved over the record. A key the phone may already know is kept there and tried first next time.
+    """
+    probe = await _maybe_await(service_cls.create(lockdown))
+    try:
+        record = probe.pair_record_path
+    finally:
+        await _close_if_present(probe)
+    # Not `remote_*`: the library reads every such file as a record.
+    pending = record.with_name(f"goat-pending-{record.name}")
+    if _usable_pair_record(pending):
+        if await _check_pair_record(service_cls, lockdown, pending):
+            os.replace(pending, record)
+            return
+    pending.unlink(missing_ok=True)
+    if _usable_pair_record(record) and await _check_pair_record(service_cls, lockdown, record):
+        return
+    service = await _maybe_await(service_cls.create(lockdown))
+    try:
+        service.goat_record_path = pending
+        await _maybe_await(service.connect(autopair=True))
+    except Exception as exc:
+        if completed_error is None or not isinstance(exc, completed_error):
+            raise
+    finally:
+        await _close_if_present(service)
+    if not await _check_pair_record(service_cls, lockdown, pending):
+        pending.unlink(missing_ok=True)
+        raise BridgeError(502, "upstream_error", "The device did not keep the new pairing. Try again.")
+    os.replace(pending, record)
+
+
+async def _may_request_trust(client):
+    """Whether the phone may be asked for trust without the person asking for a new one: only when
+    this machine has no record of it, or the phone itself says it does not know this machine."""
+    if getattr(client, "pair_record", None) is None:
+        # The library also forgets the record when TLS ends early, which a dropped cable does too.
+        await _maybe_await(client.fetch_pair_record())
+        return client.pair_record is None
+    try:
+        await _maybe_await(client._request(
+            "StartSession", {"HostID": client.host_id, "SystemBUID": client.system_buid}))
+    except Exception as exc:
+        return any(cls.__name__ == "InvalidHostIDError" for cls in type(exc).__mro__)
+    return False
+
+
+async def _open_pairing_lockdown(factory, serial, renew_trust):
+    """A trusted USB lockdown session for pairing. `renew_trust` is the person's own request to
+    replace a trust that this machine still has a record of."""
+    kwargs = {"serial": serial, "autopair": False, "connection_type": "USB"}
+    try:
+        if not kwargs.keys() <= inspect.signature(factory).parameters.keys():
+            raise TypeError("Missing explicit lockdown controls")
+    except (TypeError, ValueError) as exc:
+        raise BridgeError(503, "sidecar_unavailable", "Explicit pairing controls unavailable") from exc
+    client = await _maybe_await(factory(**kwargs))
+    try:
+        actual = getattr(client, "udid", None)
+        if isinstance(actual, str) and actual.upper() != serial.upper():
+            raise _pairing_required()
+        if getattr(client, "paired", None) is True and isinstance(actual, str):
+            kept, client = client, None
+            return kept
+        if not renew_trust and not await _may_request_trust(client):
+            raise BridgeError(409, "pairing_required",
+                              "The device did not confirm the trust this computer has. Reconnect the "
+                              "cable and try again, or renew the trust.")
+    finally:
+        await _close_if_present(client)
+    return await _create_usbmux_lockdown(factory, serial=serial, autopair=True)
 
 
 async def capture_ax_with_visuals(service, capture, ax_include_frames=False, toggle_timeout=2.0):
@@ -829,6 +1017,7 @@ import ipaddress
 import importlib.util
 import json
 import os
+import plistlib
 import shutil
 import socket
 import sys
@@ -841,6 +1030,11 @@ _LAN_NETWORKS = tuple(ipaddress.ip_network(network) for network in (
     '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16',
     '169.254.0.0/16', 'fe80::/10', 'fc00::/7',
 ))
+# Addresses a tailnet hands out. The IPv6 block lies inside the private range above.
+_TAILNET_V4 = ipaddress.ip_network('100.64.0.0/10')
+_TAILNET_V6 = ipaddress.ip_network('fd7a:115c:a1e0::/48')
+# Its own services: DNS, and the range kept for service addresses.
+_TAILNET_SERVICES = tuple(ipaddress.ip_network(n) for n in ('100.100.100.100/32', '100.115.92.0/23'))
 _LAN_DIAGNOSTIC = ('iOS kernel requires same-LAN/router or USB for CoreDevice RemotePairing; '
                    'connect from a LAN-local GOAT 2 host and access remotely via Pen 2 mesh')
 
@@ -852,9 +1046,30 @@ def validate_lan_wifi_host(host):
         address = ipaddress.ip_address(host)
     except ValueError:
         raise BridgeError(400, "remote_vpn_blocked", _LAN_DIAGNOSTIC) from None
+    if address.version == 6 and address in _TAILNET_V6:
+        raise BridgeError(400, "remote_vpn_blocked", _LAN_DIAGNOSTIC)
     if not any(address.version == network.version and address in network for network in _LAN_NETWORKS):
         raise BridgeError(400, "remote_vpn_blocked", _LAN_DIAGNOSTIC)
     return host
+
+
+def validate_tailnet_host(host):
+    """A canonical tailnet device address. Only the host process may name one: it checked that the
+    address belongs to an online iPhone or iPad of its own tailnet."""
+    try:
+        address = ipaddress.IPv4Address(host) if isinstance(host, str) else None
+    except ValueError:
+        address = None
+    if address is None or address not in _TAILNET_V4 or any(address in net for net in _TAILNET_SERVICES):
+        raise BridgeError(400, "remote_vpn_blocked", _LAN_DIAGNOSTIC)
+    return str(address)
+
+
+def validate_port(value):
+    text = str(value) if isinstance(value, (int, str)) and not isinstance(value, bool) else ""
+    if not text.isascii() or not text.isdigit() or not 1 <= int(text) <= 65535:
+        raise ValueError("invalid port")
+    return int(text)
 
 
 def assert_offer_omits_vrae0(avc_features):
@@ -1459,6 +1674,7 @@ def classify_foreground_snapshot(
     incoming_call = False
     top_banner = False
     observed_bundles = []
+    seen_bundles = []
     blocked_bundle = None
     ax_lockscreen_detected = False
 
@@ -1470,6 +1686,8 @@ def classify_foreground_snapshot(
             bid_low = bid_str.lower()
             if bid_low == "com.apple.incallservice":
                 incoming_call = True
+            if bid_str and bid_str not in seen_bundles:
+                seen_bundles.append(bid_str)
             if is_bundle_blocked(bid_str):
                 blocked_bundle = bid_str
             if bid_low != "com.apple.springboard" and bid_str not in observed_bundles:
@@ -1527,6 +1745,9 @@ def classify_foreground_snapshot(
 
     return {
         "bundleId": foreground_bundle,
+        # Every app that was named, for a caller that knows the person's own list. The pinned library
+        # names none, so with protected apps the guards below keep agents out of every screen.
+        "observedBundleIds": seen_bundles,
         "locked": locked,
         "incomingCallDetected": incoming_call,
         "topBannerDetected": top_banner,
@@ -1562,6 +1783,7 @@ class CoreDeviceTransportAdapter:
     AX_VISUAL_BUDGET_ITEMS = 12
     AX_VISUAL_SHOT_TIMEOUT_SECS = 1.5
     AX_ITEM_TIMEOUT_SECS = 1.5
+    TAILNET_CONNECT_TIMEOUT_SECS = 8.0
 
     def __init__(self):
         self._tunnels = {}
@@ -1582,6 +1804,9 @@ class CoreDeviceTransportAdapter:
         self._kbd_svcs = {}
         self._screen_capture_svcs = {}
         self._wifi_hosts = {}
+        self._tailnet_hosts = {}
+        self._pairing_ports = {}
+        self._pair_lock = asyncio.Lock()
         self._keep_awake = {}
         self._background_tasks = set()
         self._block_sensitive_apps = (
@@ -1601,10 +1826,25 @@ class CoreDeviceTransportAdapter:
         elif len(self._wifi_hosts) >= 256:
             self._wifi_hosts.pop(next(iter(self._wifi_hosts)), None)
         self._wifi_hosts[udid] = validated
+        self._tailnet_hosts.pop(udid, None)
         return validated
 
+    def set_tailnet_host(self, udid, host, port):
+        """Uses the tailnet address the host process verified for this device."""
+        udid = validate_udid(udid)
+        target = (validate_tailnet_host(host), validate_port(port))
+        if udid not in self._tailnet_hosts and len(self._tailnet_hosts) >= 256:
+            self._tailnet_hosts.pop(next(iter(self._tailnet_hosts)))
+        self._wifi_hosts.pop(udid, None)
+        self._tailnet_hosts[udid] = target
+
+    def forget_tailnet_host(self, udid):
+        return self._tailnet_hosts.pop(validate_udid(udid), None) is not None
+
     def wifi_host_for(self, udid):
-        return self._wifi_hosts.get(validate_udid(udid))
+        udid = validate_udid(udid)
+        tailnet = self._tailnet_hosts.get(udid)
+        return tailnet[0] if tailnet is not None else self._wifi_hosts.get(udid)
 
     def _require_pmd3(self):
         if "pymobiledevice3" in sys.modules:
@@ -1699,13 +1939,18 @@ class CoreDeviceTransportAdapter:
             cur = cur.__cause__ or cur.__context__
         return False
 
-    async def _ensure_rsd(self, udid, wifi_host=None):
+    async def _ensure_rsd(self, udid, wifi_host=None, tailnet=None):
         """Cached RSD per UDID. A cached RSD is only trusted until a call over it fails with a
         transport error: `invalidate_rsd` then drops it so the next call reconnects."""
         self._require_pmd3()
-        effective_host = wifi_host if wifi_host is not None else self._wifi_hosts.get(udid)
-        if effective_host is not None:
-            validate_lan_wifi_host(effective_host)
+        if tailnet is None and wifi_host is None:
+            tailnet = self._tailnet_hosts.get(udid)
+        if tailnet is not None:
+            effective_host = validate_tailnet_host(tailnet[0])
+        else:
+            effective_host = wifi_host if wifi_host is not None else self._wifi_hosts.get(udid)
+            if effective_host is not None:
+                validate_lan_wifi_host(effective_host)
         if udid in self._rsds:
             if self._rsd_hosts.get(udid) == effective_host:
                 return self._rsds[udid]
@@ -1733,6 +1978,11 @@ class CoreDeviceTransportAdapter:
             UserspaceRsdTunnel = None
 
         async def _resolve_remotepairing_service():
+            if tailnet is not None:
+                # Discovery does not cross a tailnet, so the port is the one seen on the LAN.
+                return await _maybe_await(create_core_device_tunnel_service_using_remotepairing(
+                    udid, effective_host, tailnet[1], autopair=False,
+                    connect_timeout=self.TAILNET_CONNECT_TIMEOUT_SECS))
             params = inspect.signature(create_core_device_tunnel_service_using_remotepairing).parameters
             if "port" in params:
                 # Discovery verifies existing pair records for this device. Never
@@ -1743,6 +1993,7 @@ class CoreDeviceTransportAdapter:
                 candidates = await _maybe_aiter(getter(udid=udid))
                 matched = None
                 for cand in candidates:
+                    self._note_pairing_port(udid, cand)
                     if matched is None and getattr(cand, "hostname", None) == effective_host:
                         matched = cand
                     else:
@@ -1785,10 +2036,17 @@ class CoreDeviceTransportAdapter:
                 await _close_if_present(handle)
                 _raise_if_trust_error(exc)
                 raise BridgeError(502, "wifi_unavailable", _LAN_DIAGNOSTIC) from exc
+            if tailnet is not None and str(getattr(rsd, "udid", None) or "").upper() != udid:
+                # Pair-verify is one-way: only the tunnel itself names the device behind it.
+                await _close_if_present(handle)
+                raise BridgeError(502, "wifi_unavailable", "Another device answered at this address")
             self._tunnels[udid] = ("preferred", handle, None)
             self._rsds[udid] = rsd
             self._rsd_hosts[udid] = effective_host
             return rsd
+
+        if tailnet is not None:
+            raise BridgeError(503, "sidecar_unavailable", "Tailnet tunnels unavailable")
 
         # Legacy/mock fallback when PreferredRsdTunnel / UserspaceRsdTunnel are not available.
         tunnel_ctx = None
@@ -1840,6 +2098,36 @@ class CoreDeviceTransportAdapter:
         self._rsds[udid] = rsd
         self._rsd_hosts[udid] = effective_host
         return rsd
+
+    def _note_pairing_port(self, udid, service):
+        with contextlib.suppress(ValueError):
+            port = validate_port(getattr(service, "port", None))
+            if udid not in self._pairing_ports and len(self._pairing_ports) >= 256:
+                self._pairing_ports.pop(next(iter(self._pairing_ports)))
+            self._pairing_ports[udid] = port
+
+    async def _find_pairing_port(self, udid):
+        """The port this device answers pairing on, from its own announcement on the LAN."""
+        from pymobiledevice3.remote import tunnel_service as ts_mod
+        for service in await _maybe_aiter(ts_mod.get_remote_pairing_tunnel_services(udid=udid)):
+            self._note_pairing_port(udid, service)
+            await _close_if_present(service)
+        port = self._pairing_ports.get(udid)
+        if port is None:
+            raise BridgeError(502, "wifi_unavailable",
+                              "Connect the device and this computer to the same network once, then "
+                              "add its tailnet address.")
+        return port
+
+    async def open_tailnet(self, udid, host):
+        """Opens a tunnel to a tailnet address and keeps the address only when this device answers."""
+        udid = validate_udid(udid)
+        host = validate_tailnet_host(host)
+        port = await self._find_pairing_port(udid)
+        await self.close_tunnel(udid)
+        await self._ensure_rsd(udid, tailnet=(host, port))
+        self.set_tailnet_host(udid, host, port)
+        return port
 
     async def list_devices(self):
         self._require_pmd3()
@@ -2183,7 +2471,7 @@ class CoreDeviceTransportAdapter:
                 except Exception:
                     # On Wi-Fi-only sessions usbmux may be absent; allow AX fallback only if
                     # CoreDevice explicitly reported get_lockstate() unimplemented.
-                    if coredevice_lockstate_unsupported and self._wifi_hosts.get(udid):
+                    if coredevice_lockstate_unsupported and self.wifi_host_for(udid):
                         lockdown_lockstate_missing = True
                 finally:
                     await _close_if_present(ld)
@@ -2506,7 +2794,9 @@ class CoreDeviceTransportAdapter:
         finally:
             await _close_if_present(ld)
 
-    async def pair_wifi(self, udid, wifi_host=None):
+    async def pair_wifi(self, udid, wifi_host=None, renew_trust=False):
+        """Pairs over USB. A pairing that works is left as it is, and one that could not be checked
+        (a timeout, a lost connection) is never replaced."""
         udid = validate_udid(udid)
         validated_host = validate_lan_wifi_host(wifi_host) if wifi_host is not None else None
         self._require_pmd3()
@@ -2517,20 +2807,14 @@ class CoreDeviceTransportAdapter:
             rp_cls = getattr(ts_mod, "RemotePairingLockdownService", None)
             if rp_cls is None:
                 raise BridgeError(503, "sidecar_unavailable", "USB pairing service unavailable")
-            completed_err = getattr(ts_mod, "RemotePairingCompletedError", None)
-            ld = await _create_usbmux_lockdown(create_using_usbmux, serial=udid, autopair=True)
-            if hasattr(ld, "set_enable_wifi_connections"):
-                await _maybe_await(ld.set_enable_wifi_connections(True))
-            else:
-                ld.enable_wifi_connections = True
-            rp = await _maybe_await(rp_cls.create(ld))
-            try:
-                await _maybe_await(rp.connect(autopair=True))
-            except Exception as rp_exc:
-                if completed_err is None or not isinstance(rp_exc, completed_err):
-                    raise
-            finally:
-                await _close_if_present(rp)
+            rp_cls = _observed_pairing_service(rp_cls)
+            async with self._pair_lock:
+                ld = await _open_pairing_lockdown(create_using_usbmux, udid, renew_trust)
+                if hasattr(ld, "set_enable_wifi_connections"):
+                    await _maybe_await(ld.set_enable_wifi_connections(True))
+                else:
+                    ld.enable_wifi_connections = True
+                await _ensure_pair_record(rp_cls, getattr(ts_mod, "RemotePairingCompletedError", None), ld)
             if validated_host is not None:
                 self.set_wifi_host(udid, validated_host)
             return {"udid": udid, "paired": True, "address": validated_host}
@@ -2838,13 +3122,15 @@ class CoreDeviceTransportAdapter:
                 ) from exc
             raise BridgeError(502, "upstream_error", "Failed to inject HID input") from exc
 
-    async def launch_app(self, udid, bundle_id, revocation_check=None, block_sensitive_apps=None):
+    async def launch_app(
+        self, udid, bundle_id, revocation_check=None, block_sensitive_apps=None, protected_apps=None
+    ):
         effective_block = (
             self._block_sensitive_apps
             if block_sensitive_apps is None
             else bool(block_sensitive_apps)
         )
-        if effective_block and is_bundle_blocked(bundle_id):
+        if is_blocked_for_agents(bundle_id, effective_block, protected_apps):
             raise BridgeError(403, "blocked_bundle", "App is blocked")
         rsd = await self._ensure_rsd(udid)
         if revocation_check is not None:
@@ -3563,13 +3849,46 @@ class DeviceBridgeManager:
             self.transport_adapter.ax_elements(udid, ax_include_frames=bool(ax_include_frames))
         )
 
-    async def pair_wifi(self, udid, wifi_host=None):
-        udid = validate_udid(udid)
-        if wifi_host is not None:
-            validate_lan_wifi_host(wifi_host)
-        return await _maybe_await(self.transport_adapter.pair_wifi(udid, wifi_host=wifi_host))
+    # Below the 30 s the host process waits, so nothing is changed after it gave up.
+    PAIR_TIMEOUT_SECS = 27.0
 
-    async def _enforce_sidecar_foreground_guard(self, udid, block_sensitive_apps=None, operator_input=False):
+    async def pair_wifi(self, udid, wifi_host=None, tailnet=False, renew_trust=False):
+        """`tailnet` is set by the host process after it checked the address against its tailnet."""
+        udid = validate_udid(udid)
+        adapter = self.transport_adapter
+        if wifi_host is not None:
+            wifi_host = validate_tailnet_host(wifi_host) if tailnet else validate_lan_wifi_host(wifi_host)
+
+        async def _pair():
+            if wifi_host is None or not tailnet:
+                return await _maybe_await(
+                    adapter.pair_wifi(udid, wifi_host=wifi_host, renew_trust=renew_trust))
+            paired = await _maybe_await(adapter.pair_wifi(udid, renew_trust=renew_trust))
+            async with self.lock_for(udid):
+                port = await adapter.open_tailnet(udid, wifi_host)
+            return {**paired, "address": wifi_host, "tailnetPort": port}
+
+        try:
+            return await asyncio.wait_for(_pair(), timeout=self.PAIR_TIMEOUT_SECS)
+        except asyncio.TimeoutError as exc:
+            raise BridgeError(504, "timeout", "Pairing took too long. Try again.") from exc
+
+    async def follow_wifi_headers(self, udid, headers):
+        """Uses the address the host process sends with a request. A tailnet address comes with its
+        port each time; without one, the address is no longer allowed and its tunnel closes."""
+        host, port = headers.get("x-goat-wifi-host"), headers.get("x-goat-tailnet-port")
+        adapter = self.transport_adapter
+        if host is not None and port is not None:
+            adapter.set_tailnet_host(udid, host, port)
+            return
+        if hasattr(adapter, "forget_tailnet_host") and adapter.forget_tailnet_host(udid):
+            await self.close_tunnel(udid)
+        if host is not None:
+            self.set_wifi_host(udid, host)
+
+    async def _enforce_sidecar_foreground_guard(
+        self, udid, block_sensitive_apps=None, operator_input=False, protected_apps=None
+    ):
         """Final fail-closed authorization check under the per-UDID sidecar lock.
 
         Agent input fails closed on locked/unknown screens and incoming calls. Authenticated
@@ -3587,12 +3906,16 @@ class DeviceBridgeManager:
             if block_sensitive_apps is None
             else bool(block_sensitive_apps)
         )
-        bundle = fg.get("bundleId")
-        if effective_block and bundle and is_bundle_blocked(bundle):
+        on_screen = [b for b in (fg.get("bundleId"), *(fg.get("observedBundleIds") or ())) if b]
+        if any(is_blocked_for_agents(b, effective_block, protected_apps) for b in on_screen):
             raise BridgeError(403, "blocked_bundle", "App is blocked")
+        added = protected_apps.get("added") if isinstance(protected_apps, dict) else None
+        if not on_screen and not operator_input and (effective_block or added):
+            raise BridgeError(409, "foreground_unknown", "The app on the screen is unknown")
 
     async def send_input(
-        self, udid, command, orientation="rot0", control_epoch=None, block_sensitive_apps=None, operator_input=False
+        self, udid, command, orientation="rot0", control_epoch=None, block_sensitive_apps=None,
+        operator_input=False, protected_apps=None
     ):
         udid = validate_udid(udid)
         self._check_control_epoch(udid, control_epoch)
@@ -3600,7 +3923,8 @@ class DeviceBridgeManager:
         async with self.lock_for(udid):
             check()
             await self._enforce_sidecar_foreground_guard(
-                udid, block_sensitive_apps=block_sensitive_apps, operator_input=operator_input
+                udid, block_sensitive_apps=block_sensitive_apps, operator_input=operator_input,
+                protected_apps=protected_apps
             )
             check()
             fn = self.transport_adapter.send_input
@@ -3611,7 +3935,8 @@ class DeviceBridgeManager:
                 await _maybe_await(fn(udid, command, orientation=orientation))
 
     async def launch_app(
-        self, udid, bundle_id, control_epoch=None, block_sensitive_apps=None, operator_input=False
+        self, udid, bundle_id, control_epoch=None, block_sensitive_apps=None, operator_input=False,
+        protected_apps=None
     ):
         udid = validate_udid(udid)
         effective_block = (
@@ -3619,14 +3944,15 @@ class DeviceBridgeManager:
             if block_sensitive_apps is None
             else bool(block_sensitive_apps)
         )
-        if effective_block and is_bundle_blocked(bundle_id):
+        if is_blocked_for_agents(bundle_id, effective_block, protected_apps):
             raise BridgeError(403, "blocked_bundle", "App is blocked")
         self._check_control_epoch(udid, control_epoch)
         check = lambda: self._check_control_epoch(udid, control_epoch)
         async with self.lock_for(udid):
             check()
             await self._enforce_sidecar_foreground_guard(
-                udid, block_sensitive_apps=effective_block, operator_input=operator_input
+                udid, block_sensitive_apps=effective_block, operator_input=operator_input,
+                protected_apps=protected_apps
             )
             check()
             fn = self.transport_adapter.launch_app
@@ -3636,6 +3962,8 @@ class DeviceBridgeManager:
                 kwargs["revocation_check"] = check
             if "block_sensitive_apps" in sig.parameters:
                 kwargs["block_sensitive_apps"] = effective_block
+            if "protected_apps" in sig.parameters:
+                kwargs["protected_apps"] = protected_apps
             await _maybe_await(fn(udid, bundle_id, **kwargs))
 
     async def release_hid(self, udid):
@@ -3917,6 +4245,7 @@ class BridgeServer:
                             bundle,
                             control_epoch=epoch,
                             block_sensitive_apps=block_sensitive,
+                            protected_apps=msg.get("protectedApps"),
                         )
                     else:
                         await self.manager.send_input(
@@ -3925,6 +4254,7 @@ class BridgeServer:
                             orientation=str(msg.get("orientation", "rot0")),
                             control_epoch=epoch,
                             block_sensitive_apps=block_sensitive,
+                            protected_apps=msg.get("protectedApps"),
                         )
                     await _ws_write_frame(writer, 0x01, json.dumps({"ok": True}).encode())
                 except BridgeError as exc:
@@ -3968,8 +4298,7 @@ class BridgeServer:
                     await self._response(writer, 404, {"code": "not_found"})
                     return
                 udid = validate_udid(unquote(match.group(1)))
-                if "x-goat-wifi-host" in headers:
-                    self.manager.set_wifi_host(udid, headers["x-goat-wifi-host"])
+                await self.manager.follow_wifi_headers(udid, headers)
                 await self._handle_ws(reader, writer, headers, udid, match.group(2), query_map)
                 return
             if "transfer-encoding" in headers:
@@ -4010,8 +4339,9 @@ class BridgeServer:
                 udid = validate_udid(unquote(match.group(1)))
                 device_udid = udid
                 action = match.group(2)
-                if action != "pair-wifi" and "x-goat-wifi-host" in headers:
-                    self.manager.set_wifi_host(udid, headers["x-goat-wifi-host"])
+                # A revocation carries no address, and must not wait for a tunnel to close.
+                if action not in ("pair-wifi", "revoke-control"):
+                    await self.manager.follow_wifi_headers(udid, headers)
                 payload = json.loads(body or b"{}") if method == "POST" else {}
                 if not isinstance(payload, dict):
                     raise ValueError("invalid request body")
@@ -4043,7 +4373,12 @@ class BridgeServer:
                     )
                 elif method == "POST" and action == "pair-wifi":
                     wifi_host = payload.get("wifiHost", payload.get("wifi_host"))
-                    await self._response(writer, 200, await self.manager.pair_wifi(udid, wifi_host=wifi_host))
+                    await self._response(writer, 200, await self.manager.pair_wifi(
+                        udid,
+                        wifi_host=wifi_host,
+                        tailnet=payload.get("tailnet") is True,
+                        renew_trust=payload.get("renewTrust") is True,
+                    ))
                 elif method == "POST" and action == "revoke-control":
                     epoch = int(payload.get("controlEpoch", 0))
                     recorded = self.manager.revoke_control(udid, epoch)
@@ -4055,6 +4390,7 @@ class BridgeServer:
                         bundle,
                         control_epoch=payload.get("controlEpoch"),
                         block_sensitive_apps=payload.get("blockSensitiveApps"),
+                        protected_apps=payload.get("protectedApps"),
                         operator_input=payload.get("operatorInput") is True,
                     )
                     await self._response(writer, 200, {"ok": True})
@@ -4070,6 +4406,7 @@ class BridgeServer:
                             cmd.get("bundleId", cmd.get("bundle_id")),
                             control_epoch=epoch,
                             block_sensitive_apps=block_sensitive,
+                            protected_apps=payload.get("protectedApps"),
                         )
                     else:
                         await self.manager.send_input(
@@ -4079,6 +4416,7 @@ class BridgeServer:
                             operator_input=payload.get("operatorInput") is True,
                             control_epoch=epoch,
                             block_sensitive_apps=block_sensitive,
+                            protected_apps=payload.get("protectedApps"),
                         )
                     await self._response(writer, 200, {"ok": True})
                 elif method == "POST" and action == "release-hid":
