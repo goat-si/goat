@@ -18,7 +18,7 @@ const TITLES = ["Zebra notes", "apple plan", "Apple Report", "Ａｐｐｌｅ wi
 
 test("real goat2-host: pages, order, counts, archive, purpose, opened and previews", async ({ page, baseURL }) => {
   // discipline-allow: test-fixed-sleep the test's own ceiling for a real host, nothing waits for it
-  test.setTimeout(90_000);
+  test.setTimeout(180_000);
   const origin = new URL(baseURL!).origin;
   const run = resolve(root, "run-" + String(process.pid) + "-" + String(Date.now()));
   const work = resolve(run, "project");
@@ -77,7 +77,7 @@ test("real goat2-host: pages, order, counts, archive, purpose, opened and previe
     await page.goto("/?host=" + encodeURIComponent(wsUrl) + "&token=" + encodeURIComponent(token));
     // A new data folder starts with the sign-in offer, and may show more first-run steps after it.
     const rail = page.locator('[data-rail-dest="artifacts"] .artifact-rail-item');
-    await page.getByRole("button", { name: "Continue without signing in" }).click({ timeout: 20_000 });
+    await page.getByRole("button", { name: "Continue without signing in" }).click({ timeout: 60_000 });
     await rail.click({ timeout: 20_000 });
     const library = page.locator("[data-artifacts-library]");
     const names = library.locator("[data-artifact-row] .library-entry-name");

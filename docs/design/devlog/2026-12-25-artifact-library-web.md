@@ -49,21 +49,29 @@ Baseline: `goat2_artifacts_library_host` at `5d0cc0cbab6` merged with `goat2` at
   and its thread still show it.
 
 ## Verification Proofs
-On the merge of the host branch at `07d44806cd6` and `goat2` at `bd6059e1644`:
+On the merge of the host branch at `0ea8041d583` and `goat2` at `aa43d2b51b5`, `e97534ec219`:
 
-- `pnpm test` in `packages/goat2-client`: 314 files, 4205 tests passed.
+- `pnpm lint:oxlint`, `check:ratchets` (`device-action-and-frame-parity` 0 / 0, `rust-file-lines-over-1000` 118 / 118),
+  `check:parity` (0 findings), `check:frontend`, `check:entry-bundle` and `pnpm -r typecheck`: exit 0.
+- `pnpm test` in `packages/goat2-client`: 315 files, 4210 tests passed.
 - `vitest run --project unit --project unit-compiled` in `apps/web` over the artifact, host, sidebar, chat, right panel, bot
-  inspector and i18n tests: 1931 tests passed, 1 failed (`failedMarks.test.tsx`, see Open Gaps).
-- `pnpm typecheck` in both packages, `pnpm lint:oxlint`, `check:ratchets`, `check:parity`, `check:frontend` and
-  `check:entry-bundle`: exit 0.
-- `e2e/artifacts-library.real.spec.ts` against a real `goat2-host` with 130 artifacts: every page once in the host's title order,
-  no `artifact_list`, live change, title and content search, purpose, opened, archive and undo, previews. Passed.
-- Playwright with installed Chrome, all `e2e/artifact*.spec.ts` files: 57 passed, 2 failed. The two,
-  `artifacts-lifecycle.spec.ts` (diagram to PNG) and `artifacts-viewer-polish.spec.ts` (rail tooltip, dark), failed before this
-  work too.
+  inspector and i18n tests: 1942 tests passed, 1 failed (`failedMarks.test.tsx`, see Open Gaps).
+- `cargo fmt --all --check` and `cargo check --workspace --all-targets --locked`: exit 0.
+- On the merge before the last `goat2` commit, `c538c9dbb5c`: `cargo test` of `goat2-contracts`, the artifact tests of
+  `goat2-host-store`, the setting tests of `goat2-host-ports` and `goat2-host-mcp-dispatch`, and `artifacts_ws`,
+  `artifacts_mcp`, `host_json_contract` and `remote_thread_view` of `goat2-host` passed.
+- Playwright with installed Chrome, all `e2e/artifact*.spec.ts` files, on a machine at load 107: 56 passed, 4 failed. Two passed
+  when run again, `artifacts-library.real.spec.ts` and one of `artifacts.spec.ts`. The other two, `artifacts-lifecycle.spec.ts`
+  (diagram to PNG) and `artifacts-viewer-polish.spec.ts` (rail tooltip, dark), failed before this work too.
+- `e2e/artifacts-library.real.spec.ts` runs a real `goat2-host` with 130 artifacts: every page once in the host's title order, no
+  `artifact_list`, live change, title and content search, purpose, opened, archive and undo, previews.
 - `artifacts-library.spec.ts` on the demo host: 100,000 artifacts, at most 60 drawn.
-- Independent review, two rounds: 2 P1 and 9 P2 at `7d23c23f559`, then no P0 or P1 and 4 P2 at `4523676a6d6`. All were
-  changed. The changes after the second round have tests and no further review yet.
+- Independent review, three rounds: 2 P1 and 9 P2 at `7d23c23f559`, 4 P2 at `4523676a6d6`, 2 P2 at `4aaee7fedbf`. All were
+  changed. The changes after the third round have tests and no further review.
+
+`worktree_threads` and `remote_thread_view` fail in a shell that has `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST=0`, as a shell started by
+an agent can: the tests expect the approval that this variable turns off.
+
 NOT RUN: 100,000 artifacts in a real host behind the page, two real machines, a packaged app, the browser test project.
 
 ## Open Gaps
