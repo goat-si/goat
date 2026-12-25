@@ -63,6 +63,19 @@ class ThreadsListV2PartitionTest {
     )
 
     @Test
+    fun aProjectNamedAsItsFolderIsNamedOnce() {
+        fun label(origin: String) = buildThreadListV2Partition(
+            ThreadListV2Input(
+                threads = listOf(thread("t")),
+                metadataByThreadId = mapOf("t" to ThreadListItemMetadata("t", "host-1", projectWorkspaceRoot = "/work/goat", originLabel = origin)),
+                nowEpochMs = 10_000L,
+            ),
+        ).entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().single().folderAndOriginLabel
+        assertEquals("goat", label("goat"))
+        assertEquals("goat · Website", label("Website"))
+    }
+
+    @Test
     fun shelfAssignmentAndOrderFollowRnSpecAndDisableWhilePreferencesLoad() {
         val threads = listOf(
             thread("p-approval", updated = 100),

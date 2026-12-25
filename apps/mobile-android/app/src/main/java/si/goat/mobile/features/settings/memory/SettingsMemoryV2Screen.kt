@@ -9,10 +9,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -57,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -558,6 +562,36 @@ private fun MemoryV2SegmentedTabs(
     }
 }
 
+/** How long daily notes stay. Each choice is written out in full in every language. */
+@Composable
+internal fun MemoryRetentionChoice(current: SettingsMemoryV2Retention?, onSelect: (SettingsMemoryV2Retention) -> Unit) {
+    val colors = GoatTheme.colors
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingsMemoryV2Retention.entries.forEach { option ->
+            val selected = option == current
+            OutlinedButton(
+                onClick = { onSelect(option) },
+                shape = CircleShape,
+                border = BorderStroke(GoatTokens.BorderWidth, if (selected) colors.foreground else colors.border),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .heightIn(min = GoatTokens.MinTouchTarget),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    localizedSettingsText(option.label),
+                    color = if (selected) colors.foreground else colors.foregroundMuted,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    textAlign = TextAlign.Center,
+                    // "Ne jamais supprimer" takes two. On one line only its first words were left.
+                    maxLines = 2,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun MemoryV2ConfigureSection(
     snapshot: SettingsSuiteSnapshot,
@@ -607,26 +641,7 @@ private fun MemoryV2ConfigureSection(
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(localizedSettingsText("Episodic retention"), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 4.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SettingsMemoryV2Retention.entries.forEach { option ->
-                    val selected = option == config.retention
-                    OutlinedButton(
-                        onClick = { onPatchConfig(SettingsMemoryV2ConfigPatch(retention = option)) },
-                        shape = CircleShape,
-                        border = BorderStroke(GoatTokens.BorderWidth, if (selected) colors.foreground else colors.border),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = GoatTokens.MinTouchTarget),
-                    ) {
-                        Text(
-                            localizedSettingsText(option.label),
-                            color = if (selected) colors.foreground else colors.foregroundMuted,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
+            MemoryRetentionChoice(config.retention) { onPatchConfig(SettingsMemoryV2ConfigPatch(retention = it)) }
         }
 
         if (snapshot.goatBot.members.isNotEmpty()) {
