@@ -213,7 +213,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         // Also before [onAttached] forgets who asked for this socket.
         rt.reconnect.onConnected(
             envId, nowMs, managedByDial = rt.managedHosts.contains(envId),
-            replacesUnannounced = existing != null && existing.socketId != socketId && !rt.linkHealth.isSecondAnnounced(envId),
+            isUnannounced = existing?.socketId != socketId && !rt.linkHealth.isSecondAnnounced(envId),
         )
         rt.linkHealth.onAttached(envId, socketId)
         synchronized(stateLock) { stateFor(rt) }

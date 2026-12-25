@@ -368,6 +368,7 @@ internal class LiveGoatCoreClientReconnect(
         }
         // A second socket shares the slot of the open one, which the supervisor goes on counting on.
         if (isConnected(environmentId)) return DialSlotDecision(permitted = true)
+        keepalive.forgetDroppedSocket(environmentId)
         val actions = supervisor.requestConnect(environmentId, nowMs)
         val evicted = actions.filterIsInstance<SupervisorAction.CloseSocket>()
             .map { it.environmentId }.filter { it != environmentId }.distinct()
@@ -376,18 +377,14 @@ internal class LiveGoatCoreClientReconnect(
         return DialSlotDecision(dialed || supervisor.hostState(environmentId) is SupervisorHostState.Connected, evicted)
     }
 
-    /**
-     * [replacesUnannounced]: this socket takes the place of an open one, and the app dialled it by itself. The supervisor starts over
-     * with it, or a check of the older socket would end this one.
-     */
-    fun onConnected(environmentId: String, nowMs: Long = nowMs(), managedByDial: Boolean = true, replacesUnannounced: Boolean = false) {
+    fun onConnected(environmentId: String, nowMs: Long = nowMs(), managedByDial: Boolean = true, isUnannounced: Boolean = false) {
         userDisconnectedEnvs.remove(environmentId)
         revokedEnvs.remove(environmentId)
         cancelPendingTimer(environmentId)
         consecutiveTestWatchdogPasses = 0
         stopOfflineWatchdog()
         syncCatalog()
-        if (replacesUnannounced && link.ownsKeepaliveDeadline) supervisor.requestDisconnect(environmentId)
+        if (isUnannounced) keepalive.forgetDroppedSocket(environmentId)
         val actions = supervisor.onSocketConnected(environmentId, nowMs)
         if (managedByDial) dispatchSupervisorActions(actions, nowMs)
     }
@@ -481,7 +478,8 @@ internal class LiveGoatCoreClientReconnect(
         val st = supervisor.hostState(environmentId)
         if (!hasPendingTimer(environmentId) && !hasPendingSocket(environmentId) && eligible(environmentId, supersedePending = false) &&
             (st is SupervisorHostState.Backoff || st is SupervisorHostState.CircuitOpen)
-        ) scheduleFromSupervisorState(environmentId, st, nowMs)
+        ) if (st is SupervisorHostState.Backoff && st.retryAtMs <= nowMs) armRetryTimer(environmentId, OVERDUE_LINK_TICK_MS, "refused") // It was due.
+        else scheduleFromSupervisorState(environmentId, st, nowMs)
         armOfflineWatchdog(nowMs)
     }
 

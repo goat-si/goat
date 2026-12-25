@@ -22,6 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.DirectLinkHealthUniFfi
 import si.goat.mobile.core.ffi.DirectSupervisorUniFfi
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntimeSocketLifecycle
 import si.goat.mobile.core.transport.LinkPhase
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect.Companion.OVER_CAP_FLOOR_MS
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect.Companion.WS_CLOSE_OVER_CAP
@@ -202,6 +203,35 @@ class Beta34JoinedLinkTest {
         advanceTimeBy(20_000)
         assertTrue("It is still asked", bridge.pings.size > asked)
         assertTrue("And replaced when it is silent", p.isClosed(older))
+    }
+
+    /** The phone has one route to a computer, and Rust rests a route for five minutes when a dial beside a working socket fails on it. */
+    @Test
+    fun aDialThatFailsAfterTheOpenSocketWasDroppedIsRepeated() = phone { p, _ ->
+        p.connect()
+        LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(p.client.runtime, Beta34Phone.HUB, "dropped by the app")
+        advanceTimeBy(20_000)
+        val dials = p.dials()
+        assertTrue("Dialled again", dials > 1)
+        p.refuseDial()
+        advanceTimeBy(20_000)
+        assertTrue("And again after that one failed", p.dials() > dials)
+    }
+
+    /** The older socket ends first, and the supervisor never heard of the one that is on its way. */
+    @Test
+    fun aSocketOfReconnectStartsOverWhenTheOlderOneEndedFirst() = phone { p, bridge ->
+        val older = p.connect()
+        bridge.answers = false
+        p.leaveFor(20_000)
+        p.reconnect()
+        p.drop(older)
+        bridge.answers = true
+        val second = p.connect()
+        advanceTimeBy(30_000)
+        assertFalse(p.isClosed(second))
+        assertEquals(second, p.attached())
+        assertEquals(2, p.dials())
     }
 
     /** The check of the older socket must not end the socket that took its place. */

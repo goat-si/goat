@@ -31,6 +31,14 @@ internal class KeepaliveMonitors(
     /** The id the supervisor knows the connection of [environmentId] by. It is not the id of the Pen socket. */
     fun linkSocketId(environmentId: String): String = (supervisor.hostState(environmentId) as? SupervisorHostState.Connected)?.socketId ?: environmentId
 
+    /**
+     * The app has no socket any more that the supervisor still counts on. A dial beside that one would rest the only route of the phone
+     * for five minutes when it fails, and the check of that one would end the next socket.
+     */
+    fun forgetDroppedSocket(environmentId: String) {
+        if (link.ownsKeepaliveDeadline && supervisor.hostState(environmentId) is SupervisorHostState.Connected) supervisor.requestDisconnect(environmentId)
+    }
+
     fun ask(envId: String, nowMs: Long) {
         val tracked = sockets[envId] ?: return
         if (!tracked.monitor.isSameSocketConnected()) return unregister(envId)
