@@ -36,7 +36,7 @@ fun pairingDiagnosticStepTitle(
     tailnet: Boolean,
 ): String = when (id) {
     PairingDiagnosticStepId.NETWORK -> if (tailnet) "Tailscale" else "Network"
-    PairingDiagnosticStepId.HUB -> "Hub responds"
+    PairingDiagnosticStepId.HUB -> "Computer responds"
     PairingDiagnosticStepId.TOKEN -> "Pairing code"
 }
 
@@ -52,14 +52,14 @@ fun pairingDiagnosticsCopy(
         diagnosis.offline ->
             "This phone is offline. Connect to Wi\u2011Fi or cellular, then try again."
         diagnosis.tailnet ->
-            "Can't reach the hub over Tailscale. Open Tailscale on this phone, turn it on, and sign in to the same tailnet as the hub. If it is on, check the hub is awake."
+            "Can't reach the computer over Tailscale. Open Tailscale on this phone, turn it on, and sign in to the same tailnet as the computer. If it is on, check the computer is awake."
         else ->
-            "Can't reach this address. Check the phone is on the same network as the hub, or use the hub's Tailscale QR code."
+            "Can't reach this address. Check the phone is on the same network as the computer, or use the computer's Tailscale QR code."
     }
     PairingDiagnosticStepId.HUB ->
-        "The address answered, but not as a GOAT hub this app can use. Check the address and that GOAT on the hub is up to date."
+        "The address answered, but not as a computer with a GOAT this app can use. Check the address and that GOAT on the computer is up to date."
     PairingDiagnosticStepId.TOKEN ->
-        "The hub rejected the pairing code. It may be used or expired. Show a new QR code on the hub and scan again."
+        "The computer rejected the pairing code. It may be used or expired. Show a new QR code on the computer and scan again."
     null -> errorMessage
 }
 

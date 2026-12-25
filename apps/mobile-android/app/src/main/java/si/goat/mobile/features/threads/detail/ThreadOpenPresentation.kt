@@ -11,11 +11,12 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
-import si.goat.mobile.core.transport.LiveFastRecovery
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 
 /** The connection to the computer that runs the thread. */
 enum class ThreadLink { UP, RECONNECTING, DOWN, SIGN_IN }
@@ -33,13 +34,15 @@ data class ThreadLinkPresentation(
 )
 
 /** How long the newest page is on its way. */
-internal enum class ThreadLoadAge { NONE, FRESH, NOTICEABLE, SLOW }
+internal enum class ThreadLoadAge { NONE, FRESH, NOTICEABLE }
 
 internal data class ThreadOpenSignals(
     val link: ThreadLink = ThreadLink.UP,
     /** The connection is gone for longer than a blip. */
     val isDownLong: Boolean = false,
     val load: ThreadLoadAge = ThreadLoadAge.NONE,
+    /** The connection itself is slow or gone (`LinkHealth.showSlowNotice`). A list that takes long says nothing about it. */
+    val isLinkSlow: Boolean = false,
     val record: ThreadOpenRecord? = null,
     val label: ThreadLinkState = ThreadLinkState.QUIET,
 )
@@ -48,7 +51,6 @@ internal data class ThreadOpenSignals(
 internal object ThreadOpenTiming {
     const val SKELETON_MS = 150L
     const val SYNCING_MS = 800L
-    const val SLOW_MS = LiveFastRecovery.SLOW_MS
     const val OFFLINE_MS = 5_000L
     const val MIN_LABEL_MS = 600L
 }
@@ -72,7 +74,7 @@ internal fun threadLinkLabel(signals: ThreadOpenSignals, hasContent: Boolean): T
         signals.link == ThreadLink.SIGN_IN || problem == ThreadLoadProblem.SIGN_IN -> ThreadLinkState.SIGN_IN
         problem == ThreadLoadProblem.DELETED -> ThreadLinkState.FAILED
         signals.isDownLong -> if (signals.link == ThreadLink.RECONNECTING) ThreadLinkState.RECONNECTING else ThreadLinkState.OFFLINE
-        signals.load == ThreadLoadAge.SLOW -> ThreadLinkState.SLOW
+        signals.isLinkSlow -> ThreadLinkState.SLOW
         signals.load != ThreadLoadAge.NONE && !hasContent -> ThreadLinkState.LOADING
         signals.load == ThreadLoadAge.NOTICEABLE -> ThreadLinkState.SYNCING
         signals.load == ThreadLoadAge.FRESH -> ThreadLinkState.QUIET
@@ -89,6 +91,7 @@ internal fun threadOpenSignals(
     threadKey: String,
     thread: Flow<ThreadDetailSnapshot?>,
     workspace: Flow<WorkspaceSnapshot>,
+    isLinkSlow: Flow<Boolean> = flowOf(false),
     nowMs: () -> Long = System::currentTimeMillis,
 ): Flow<ThreadOpenSignals> {
     val environmentId = HostScopedThreadId.parse(threadKey).environmentId
@@ -109,14 +112,25 @@ internal fun threadOpenSignals(
             emit(ThreadLoadAge.FRESH)
             delay(ThreadOpenTiming.SYNCING_MS)
             emit(ThreadLoadAge.NOTICEABLE)
-            delay(ThreadOpenTiming.SLOW_MS - ThreadOpenTiming.SYNCING_MS)
-            emit(ThreadLoadAge.SLOW)
         }
     }
-    val signals = combine(link, isDownLong, load, ThreadOpenStore.observe(threadKey)) { l, down, age, record -> ThreadOpenSignals(l, down, age, record) }
+    val signals = combine(link, isDownLong, load, isLinkSlow.distinctUntilChanged(), ThreadOpenStore.observe(threadKey)) { l, down, age, slow, record ->
+        ThreadOpenSignals(l, down, age, slow, record)
+    }
     val label = combine(signals, thread.map { it.hasContent() }.distinctUntilChanged(), ::threadLinkLabel).distinctUntilChanged().heldLongEnough()
     return combine(signals, label) { now, shown -> now.copy(label = shown) }.distinctUntilChanged()
 }
+
+/** A client that says by itself whether a connection is slow. The live one says it through its runtime. */
+internal interface SlowLinkSource {
+    fun observeSlowLink(environmentId: String): Flow<Boolean>
+}
+
+/** Whether the connection to [environmentId] may be called slow. The live client can come later than the screen. */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun observeSlowLink(client: GoatCoreClient, environmentId: String): Flow<Boolean> =
+    (client as? SlowLinkSource)?.observeSlowLink(environmentId) ?: client.workspace.map { resolveLiveThreadRuntime(client)?.linkHealth }.distinctUntilChanged()
+        .flatMapLatest { it?.observeSlowNotice(environmentId) ?: flowOf(false) }
 
 /** A label that shows stays for [ThreadOpenTiming.MIN_LABEL_MS], so a connection that comes and goes does not flash. */
 private fun Flow<ThreadLinkState>.heldLongEnough(): Flow<ThreadLinkState> = flow {

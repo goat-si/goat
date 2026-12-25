@@ -675,9 +675,13 @@ class LiveGoatCoreClient private constructor(
         runtime.scheduleDrain()
     }
 
-    /** Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer. */
-    fun onNetworkAvailable() {
+    /**
+     * Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer, and a
+     * second one is dialled beside each. Without [isPathChange] this is the first network the app sees, which replaces nothing.
+     */
+    fun onNetworkAvailable(isPathChange: Boolean = true) {
         runtime.fastRecovery.onNetworkChanged()
+        if (visible && isPathChange) runtime.linkHealth.onNetworkPathChange()
         runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
         if (visible) runtime.fastRecovery.probeAll()
     }

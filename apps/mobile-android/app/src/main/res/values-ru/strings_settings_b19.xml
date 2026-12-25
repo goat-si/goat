@@ -14,7 +14,7 @@
 
     <!-- Settings > Machines (S2-P1-14) -->
     <string name="settings_machines_empty_detail">Свяжите этот телефон с компьютером, на котором запущен GOAT, чтобы работать с его ботами, тредами и подтверждениями здесь.</string>
-    <string name="settings_machines_no_hub_selected">Хаб не выбран</string>
+    <string name="settings_machines_no_hub_selected">Основной компьютер не выбран</string>
     <string name="settings_machines_hub_summary">Постоянно включённая основная машина, координирующая флот, мобильную синхронизацию и ботов.</string>
     <string name="settings_machines_fleet_online_count">Флот %1$d/%2$d в сети</string>
     <string name="settings_machines_saved_environment">Сохранённое окружение</string>

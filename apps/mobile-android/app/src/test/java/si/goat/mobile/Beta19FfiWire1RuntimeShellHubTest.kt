@@ -240,6 +240,32 @@ class Beta19FfiWire1RuntimeShellHubTest {
 
     // ---- 2. Wave 18-A: Managed Sockets, GSB1 sendManagedText, SQLite v3 ShellStore & Unbounded Cursor KV ----
 
+    /** Rust offers everything on a managed socket when it opens, client-ping/1 too, and refuses a second offer. */
+    @Test
+    fun beta34_aManagedSocketGetsNoOfferFromKotlin() {
+        val session = Wave18ARecordingSession()
+        val bridge = UniFFINativeClientBridge.createForTest(session)
+        fun open(id: String) = bridge.openManagedSocket(
+            "env-m-1",
+            PenOpenSocketRequest(
+                socketId = id, generation = 1L, nodeId = "n", remoteNoisePubB64 = "", localNoiseKeyB64 = "", localSignKeyB64 = "",
+                relays = emptyList(), fallbackRelays = emptyList(), direct = emptyList(), service = "s", wsPath = "/ws", timeoutMs = 1L,
+            ),
+            1L,
+        )
+        open("managed")
+        assertTrue(bridge.offerTransportCapabilitiesWithPing("managed", "r-1"))
+        assertEquals(0, session.transportReads)
+        session.isManaged = false
+        open("raw")
+        bridge.offerTransportCapabilitiesWithPing("raw", "r-2")
+        assertTrue("A raw socket gets one", session.transportReads > 0)
+        session.transportReads = 0
+        bridge.closePenSocket("managed", 1000, "x")
+        bridge.offerTransportCapabilitiesWithPing("managed", "r-3")
+        assertTrue("Forgotten with its socket", session.transportReads > 0)
+    }
+
     private class Wave18ARecordingSession : NativeClientFfiSession {
         var lastManagedOpenEnv: String? = null
         var lastManagedOpenOpts: RustManagedSocketOptions? = null
@@ -257,6 +283,11 @@ class Beta19FfiWire1RuntimeShellHubTest {
         var subscribeWakeCalls = 0
         val pendingChangeBatches = CopyOnWriteArrayList<NativeChangeBatch>()
 
+        /** Offers go to the transport itself. */
+        var transportReads = 0
+        var isManaged = true
+        override val penTransportHandle: Any? get() { transportReads += 1; return null }
+
         override fun openManagedSocketWithOptions(
             environmentId: String,
             options: PenOpenSocketRequest,
@@ -264,6 +295,7 @@ class Beta19FfiWire1RuntimeShellHubTest {
             listener: RustManagedSocketListener?,
             nowMs: Long,
         ): Boolean {
+            if (!isManaged) return false
             lastManagedOpenEnv = environmentId
             lastManagedOpenOpts = managedOptions
             lastManagedListener = listener

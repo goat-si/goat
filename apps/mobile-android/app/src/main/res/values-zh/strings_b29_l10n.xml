@@ -126,7 +126,7 @@
         <item>功能</item>
         <item>类别</item>
         <item>更改文件</item>
-        <item>更换中心节点</item>
+        <item>更换电脑</item>
         <item>更换设备</item>
         <item>此主机上无法查看已更改的文件。</item>
         <item>更改</item>
@@ -188,13 +188,13 @@
         <item>请先连接已配对的 GOAT2 电脑。</item>
         <item>连接一个环境</item>
         <item>连接一个环境以查看用量。</item>
-        <item>连接中心节点</item>
+        <item>连接电脑</item>
         <item>使用 Google 连接</item>
-        <item>连接你的中枢</item>
-        <item>创建任务前请先连接你的中枢。</item>
+        <item>连接你的电脑</item>
+        <item>创建任务前请先连接你的电脑。</item>
         <item>已连接</item>
         <item>已连接的机器</item>
-        <item>已连接到新中枢，但无法移除 {0}。请在“环境”中将其移除。</item>
+        <item>已连接到新电脑，但无法移除 {0}。请在“环境”中将其移除。</item>
         <item>正在连接</item>
         <item>正在连接到环境</item>
         <item>正在连接…</item>
@@ -282,7 +282,7 @@
         <item>无法连接环境：{0}</item>
         <item>无法读取其他机器的用量。请重试。</item>
         <item>无法读取 {0} 的用量。请重试。</item>
-        <item>无法保存新中枢。</item>
+        <item>无法保存新电脑。</item>
         <item>无法搜索主机</item>
         <item>无法在主机上搜索用户</item>
         <item>无法取消关联此{0*}</item>
@@ -429,8 +429,8 @@
         <item>隐藏草稿</item>
         <item>时</item>
         <item>小时</item>
-        <item>中心</item>
-        <item>无法连接中枢</item>
+        <item>主电脑</item>
+        <item>无法连接电脑</item>
         <item>空闲</item>
         <item>如果你的服务器服务商显示了主机密钥，请核对两者是否一致。</item>
         <item>图片可为 PNG、JPEG、GIF、WebP、HEIC、AVIF、BMP、TIFF 或 SVG，最大 10 MB。</item>
@@ -690,7 +690,7 @@
         <item>请重新连接以保存更改。</item>
         <item>请重新连接以在 {0} 上启动线程。</item>
         <item>正在重新连接</item>
-        <item>正在重新连接中枢…</item>
+        <item>正在重新连接电脑…</item>
         <item>正在重新连接到 {0}</item>
         <item>正在重新连接…</item>
         <item>重新生成标题</item>
@@ -876,7 +876,7 @@
         <item>主机没有响应。请稍后重试。</item>
         <item>消息保持不变，工作文件夹会改为项目的文件夹。Codex 以外的智能体会带着最近的历史记录在新会话中继续。</item>
         <item>新电脑现在可以加入您的 GOAT2 mesh。您可以随时在“设置 &gt; 账户”中撤销其访问权限。</item>
-        <item>新中心节点已连接。{0*}</item>
+        <item>新电脑已连接。{0*}</item>
         <item>克隆开始后，提示词会在新任务中打开。</item>
         <item>提供方无法完成此操作。请重试。</item>
         <item>提供商拥有的审查者多于此处列出的数量。请搜索查找。</item>

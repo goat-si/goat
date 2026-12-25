@@ -117,7 +117,7 @@
     <string name="b21_machine_title">Equipo predeterminado en %1$s</string>
     <string name="b21_machine_detail">El trabajo nuevo empieza aquí salvo que elijas otro equipo.</string>
     <string name="b21_machine_last">Último usado</string>
-    <string name="b21_machine_hub">Hub</string>
+    <string name="b21_machine_hub">Ordenador principal</string>
     <string name="b21_machine_offline">Sin conexión</string>
     <string name="b21_machine_update">Actualiza GOAT en %1$s para elegir un equipo predeterminado.</string>
     <string name="b21_machine_not_saved">El ordenador no guardó el ajuste.</string>

@@ -358,8 +358,8 @@
     <string name="adaptive_rail_navigation">Навигация</string>
     <string name="adaptive_rail_close">Закрыть</string>
     <string name="adaptive_pending_badge">Ожидают: %1$d</string>
-    <string name="adaptive_connect_hub_title">Подключите свой хаб</string>
-    <string name="adaptive_connect_hub_detail">Отсканируйте QR-код на хабе, чтобы увидеть его сессии здесь.</string>
+    <string name="adaptive_connect_hub_title">Подключите свой компьютер</string>
+    <string name="adaptive_connect_hub_detail">Отсканируйте QR-код на компьютере, чтобы увидеть его сессии здесь.</string>
     <string name="adaptive_scan_qr_code">Сканировать QR-код</string>
     <string name="adaptive_empty_thread_title">Выберите тред</string>
     <string name="adaptive_empty_thread_detail">Выберите тред на боковой панели или начните новый тред.</string>

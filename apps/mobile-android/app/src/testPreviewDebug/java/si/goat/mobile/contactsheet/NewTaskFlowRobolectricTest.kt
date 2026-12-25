@@ -177,7 +177,7 @@ class NewTaskFlowRobolectricTest {
         ui.click("Choose environment, Mac Studio (Office), connected")
         shot("03-environment", dark)
         // Pass 6 N7-207: a paired machine's connection details.
-        ui.click("Show connection details for Cloud Hub EU")
+        ui.click("Show connection details for Cloud EU")
         shot("03b-environment-details", dark)
         ui.click("cc-03 (Linux Builder)")
         ui.assertShows("on cc-03 (Linux Builder)")
@@ -327,7 +327,7 @@ class NewTaskFlowRobolectricTest {
         val session = open(UnboundGoatCoreClient(), dark)
         val nav = session.navigator
         assertTrue(nav.startNewTask(UnboundGoatCoreClient().newTaskCatalog.value))
-        ui.assertShows("Connect your hub before creating a task.")
+        ui.assertShows("Connect your computer before creating a task.")
         shot("12-choose-project-not-attached", dark)
         nav.popToWorkspace()
         nav.selectDetail(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft(environmentId = "env-1", projectId = NO_PROJECT_START_LOCATION_ID))))

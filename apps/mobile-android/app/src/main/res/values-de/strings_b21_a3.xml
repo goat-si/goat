@@ -117,7 +117,7 @@
     <string name="b21_machine_title">Standardcomputer auf %1$s</string>
     <string name="b21_machine_detail">Neue Aufgaben starten hier, sofern du keinen anderen Computer wählst.</string>
     <string name="b21_machine_last">Zuletzt verwendet</string>
-    <string name="b21_machine_hub">Hub</string>
+    <string name="b21_machine_hub">Hauptcomputer</string>
     <string name="b21_machine_offline">Offline</string>
     <string name="b21_machine_update">Aktualisiere GOAT auf %1$s, um einen Standardcomputer zu wählen.</string>
     <string name="b21_machine_not_saved">Der Computer hat die Einstellung nicht gespeichert.</string>

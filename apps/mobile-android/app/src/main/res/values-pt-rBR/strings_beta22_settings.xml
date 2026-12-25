@@ -70,16 +70,16 @@
     <string name="b22_pairing_relay_limit">O relay está limitando as conexões agora. Aguarde um minuto e tente de novo.</string>
     <string name="b22_pairing_step_tailscale">Tailscale</string>
     <string name="b22_pairing_step_network">Rede</string>
-    <string name="b22_pairing_step_hub">Resposta do hub</string>
+    <string name="b22_pairing_step_hub">Resposta do computador</string>
     <string name="b22_pairing_step_code">Código de pareamento</string>
     <string name="b22_pairing_state_passed">Aprovado</string>
     <string name="b22_pairing_state_failed">Falhou</string>
     <string name="b22_pairing_state_unchecked">Não verificado</string>
     <string name="b22_pairing_advice_offline">Este telefone está offline. Conecte-se ao Wi-Fi ou à rede móvel e tente novamente.</string>
-    <string name="b22_pairing_advice_tailnet">Não foi possível alcançar o hub pelo Tailscale. Abra o Tailscale neste telefone, ative-o e entre na mesma tailnet do hub. Se já estiver ligado, verifique se o hub está acordado.</string>
-    <string name="b22_pairing_advice_network">Não foi possível alcançar este endereço. Verifique se o telefone está na mesma rede do hub ou use o QR code do Tailscale do hub.</string>
-    <string name="b22_pairing_advice_hub">O endereço respondeu, mas não como um hub GOAT compatível com este app. Verifique o endereço e se o GOAT no hub está atualizado.</string>
-    <string name="b22_pairing_advice_code">O hub recusou o código de pareamento. Ele pode já ter sido usado ou expirado. Exiba um novo QR code no hub e escaneie novamente.</string>
+    <string name="b22_pairing_advice_tailnet">Não foi possível alcançar o computador pelo Tailscale. Abra o Tailscale neste telefone, ative-o e entre na mesma tailnet do computador. Se já estiver ligado, verifique se o computador está acordado.</string>
+    <string name="b22_pairing_advice_network">Não foi possível alcançar este endereço. Verifique se o telefone está na mesma rede do computador ou use o QR code do Tailscale do computador.</string>
+    <string name="b22_pairing_advice_hub">O endereço respondeu, mas não como um computador com um GOAT compatível com este app. Verifique o endereço e se o GOAT no computador está atualizado.</string>
+    <string name="b22_pairing_advice_code">O computador recusou o código de pareamento. Ele pode já ter sido usado ou expirado. Exiba um novo QR code no computador e escaneie novamente.</string>
     <!-- Settings, Channels -->
     <string name="b22_channels_mode_full">Acesso total</string>
     <string name="b22_channels_mode_auto">Automático</string>
