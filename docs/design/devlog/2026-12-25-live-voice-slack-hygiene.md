@@ -60,7 +60,18 @@ Baseline `1636d966ec` (2026-12-25), read in the code. #7355, #7360 and #7359 lan
 
 ## Verification Proofs
 
-In progress.
+- Failed before the fix, observed: 6 cases of `liveVoiceContext.test.ts`, the `context.rs` case, two `slack_agent` cases and the
+  one-click Slack run `a_raw_directive_reaches_slack_neither_live_nor_later`. The review's directive with a brace inside a
+  value failed at the commit that was reviewed.
+- At `37cad2f27b`, merged with `goat2` at `8d09bebbef`. Rust: `goat2-host-channels` 514 passed, `goat2-host-speech` 225,
+  `goat2-host-core` 766 (lib), `goat2-host-ws` 779, `goat2-host-slack` 46, `live_action_bridge` 10. `goat2-contracts` and
+  `goat2-client-core` pass. Clippy for the whole workspace and all targets with `-D warnings` is clean.
+- `goat2-host-mcp-dispatch`: 793 passed, 2 failed. Both are in `headless_browser_host_tests` and fail the same way on plain
+  `goat2` at `674f29c5c5` on the same machine, where the headless browser refuses a tab.
+- Web: 12393 unit tests and 4268 client tests passed. Typecheck, oxlint, ratchets, parity, i18n, linear regex, frontend layers,
+  discipline and the entry bundle check pass without a raised limit.
+- Plan audit: two rounds, four P1, all fixed. Code review: one P1 and one P2, both fixed, second round PASS.
+- NOT RUN: a call to a real voice vendor, a real Slack workspace, two linked machines, and the browser test projects.
 
 ## Open Gaps
 
@@ -71,3 +82,5 @@ In progress.
 - A browser tab still open from before the update refuses a v2 OpenAI start reply that carries `linkedChatsAllowed`, until it is
   reloaded.
 - Commentary itself can still stream to Slack from coding threads. #7360 mutes the notes of bots.
+- The TypeScript twin of the directive rule can drop one line break while `::\n::` is still being written. Settled text is not
+  affected and Slack does not use it.
