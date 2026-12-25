@@ -90,6 +90,8 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var openManagedSocketError: Throwable? = null
     var identityFromNoiseKeyError: Throwable? = null
     var subscribeError: Throwable? = null
+    /** Gives every subscription an id of its own, as the Rust client does. */
+    var numbersSubscriptions = false
     val recordedEpochs = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Long>()
     var deviceLoginStartHandler: ((noiseKeyB64: String, loginUrl: String, provider: String, deviceName: String) -> String)? = null
     var deviceTokenPollHandler: ((noiseKeyB64: String, loginUrl: String, deviceCode: String) -> String)? = null
@@ -272,7 +274,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
             attachmentEpoch = attachmentEpoch,
             requestId = null,
             clientRequestId = null,
-            subscriptionId = "sub-$scopeId",
+            subscriptionId = if (numbersSubscriptions) "sub-${sentSubscriptions.size}" else "sub-$scopeId",
             payloadJson = paramsJson ?: "{}",
         )
     }

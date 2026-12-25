@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// One row of the composer `/` menu.
 public struct ComposerSlashCommand: Identifiable, Sendable, Equatable {
@@ -117,18 +120,10 @@ public enum ComposerSlashCommandCatalog {
         return result
     }
 
-    /// Filters and ranks for the typed query (RN `use-composer-command-menu.ts:302-313`): empty keeps order,
-    /// otherwise score descending then original index.
+    /// The commands that match the typed query, in the order of the shared core.
     public static func matches(_ context: ComposerSlashContext, query: String) -> [ComposerSlashCommand] {
         let all = commands(context)
-        let normalized = normalize(query)
-        guard !normalized.isEmpty else { return all }
-        return all.enumerated()
-            .compactMap { index, command in
-                score(name: command.name, description: command.description, query: query).map { (command, $0, index) }
-            }
-            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.2 < $1.2 }
-            .map(\.0)
+        return composerRankSlashMenu(query: query, commands: all.map(\.ranked), skills: []).commands.map { all[Int($0)] }
     }
 
     /// Full `/` trigger rows combining ranked built-in + provider commands with `/skill:<name>` rows
@@ -138,43 +133,11 @@ public enum ComposerSlashCommandCatalog {
         query: String,
         locale: Locale = GoatL10n.activeLocale
     ) -> [ComposerTriggerRow] {
-        let normalizedQuery = normalize(query)
-        let matchedCommands = matches(context, query: query)
-        let commandRows = matchedCommands.map(triggerRow(for:))
-
-        let eligibleSkills = context.skills.filter(\.isMenuEligible)
-        guard !eligibleSkills.isEmpty else { return commandRows }
-
-        let skillQuery: String
-        if normalizedQuery == "skill" {
-            skillQuery = ""
-        } else if normalizedQuery.hasPrefix("skill:") {
-            skillQuery = String(normalizedQuery.dropFirst("skill:".count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            skillQuery = normalizedQuery
-        }
-
-        let matchedSkills: [ComposerSkillEntry]
-        if skillQuery.isEmpty {
-            matchedSkills = eligibleSkills
-        } else {
-            matchedSkills = eligibleSkills.compactMap { skill -> (ComposerSkillEntry, Double)? in
-                let candidate = skill.triggerCandidate(locale: locale)
-                let secondary = candidate.subtitle.map { [($0, 0.6)] } ?? []
-                guard let match = scoreTriggerCandidate(
-                    query: skillQuery,
-                    primary: skill.name,
-                    aliases: candidate.aliases,
-                    secondary: secondary
-                ) else {
-                    return nil
-                }
-                return (skill, 100 * match + 6)
-            }
-            .sorted { $0.1 == $1.1 ? $0.0.name < $1.0.name : $0.1 > $1.1 }
-            .map(\.0)
-        }
+        let commands = Self.commands(context)
+        let skills = context.skills.filter(\.isMenuEligible)
+        let order = composerRankSlashMenu(
+            query: query, commands: commands.map(\.ranked), skills: skills.map { $0.triggerCandidate(locale: locale).rankedSkill }
+        )
 
         func skillRow(_ skill: ComposerSkillEntry) -> ComposerTriggerRow {
             ComposerTriggerRow(
@@ -188,107 +151,7 @@ public enum ComposerSlashCommandCatalog {
             )
         }
 
-        var rows = commandRows + matchedSkills.map(skillRow)
-        if !normalizedQuery.isEmpty,
-           normalizedQuery != "skill",
-           !normalizedQuery.hasPrefix("skill:"),
-           "skill".hasPrefix(normalizedQuery) {
-            let seen = Set(matchedSkills.map(\.id))
-            rows += eligibleSkills.filter { !seen.contains($0.id) }.map(skillRow)
-        }
-        return rows
-    }
-
-    /// RN `scoreMobileSlashCommand` (`composerTriggerParity.ts:738-749`): name first, description at >= 2
-    /// characters weighted 0.45.
-    public static func score(name: String, description: String, query: String) -> Double? {
-        let normalized = normalize(query)
-        guard !normalized.isEmpty else { return 1 }
-        func scoreToken(_ token: String) -> Double? {
-            var best = scoreField(name, token: token)
-            if normalized.count >= 2, !description.isEmpty, let secondary = scoreField(description, token: token) {
-                let weighted = secondary * 0.45
-                if best == nil || weighted > best! { best = weighted }
-            }
-            return best
-        }
-        let tokens = normalized.split(separator: " ").map(String.init)
-        guard tokens.count > 1 else { return scoreToken(normalized) }
-        let phrase = scoreToken(normalized)
-        var sum = 0.0
-        for token in tokens {
-            guard let value = scoreToken(token) else { return nil }
-            sum += value
-        }
-        let average = sum / Double(tokens.count) * 0.94
-        return phrase.map { max($0, average) } ?? average
-    }
-
-    static func normalize(_ query: String) -> String {
-        var trimmed = Substring(query.trimmingCharacters(in: .whitespacesAndNewlines))
-        while trimmed.first == "/" { trimmed = trimmed.dropFirst() }
-        return fold(String(trimmed))
-            .split(whereSeparator: { $0.isWhitespace })
-            .joined(separator: " ")
-    }
-
-    static func fold(_ text: String) -> String {
-        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).precomposedStringWithCanonicalMapping
-    }
-
-    static func scoreField(_ raw: String, token: String) -> Double? {
-        let folded = fold(raw)
-        guard !folded.isEmpty else { return nil }
-        if isHangulChoseongQuery(token) {
-            let query = token.replacingOccurrences(of: " ", with: "")
-            let choseong = hangulChoseong(raw).replacingOccurrences(of: " ", with: "")
-            if choseong == query { return 0.92 }
-            if choseong.hasPrefix(query) { return 0.84 }
-            if choseong.contains(query) { return 0.72 }
-            return nil
-        }
-        if folded == token { return 1.0 }
-        if folded.hasPrefix(token) { return 0.92 }
-        var best: Double?
-        if let range = folded.range(of: token) {
-            let boundary = range.lowerBound == folded.startIndex
-                || folded[folded.index(before: range.lowerBound)].isWhitespace
-                || "-_/.:".contains(folded[folded.index(before: range.lowerBound)])
-            best = boundary ? 0.82 : 0.62
-        } else if let skipped = subsequenceGap(folded, token) {
-            best = max(0.25, 0.5 - Double(skipped) * 0.005)
-        }
-        let acronym = String(raw.split(whereSeparator: { $0.isWhitespace || "-_/.".contains($0) }).compactMap(\.first))
-        if acronym.count >= 2, fold(acronym).hasPrefix(token) {
-            best = max(best ?? 0, 0.78)
-        }
-        return best
-    }
-
-    private static func subsequenceGap(_ value: String, _ token: String) -> Int? {
-        var skipped = 0
-        var iterator = token.makeIterator()
-        var next = iterator.next()
-        for character in value {
-            guard let wanted = next else { break }
-            if character == wanted { next = iterator.next() } else { skipped += 1 }
-        }
-        return next == nil ? skipped : nil
-    }
-
-    private static let choseongTable: [Character] = Array("ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ")
-
-    static func isHangulChoseongQuery(_ token: String) -> Bool {
-        let compact = token.replacingOccurrences(of: " ", with: "")
-        return !compact.isEmpty && compact.allSatisfy { choseongTable.contains($0) }
-    }
-
-    static func hangulChoseong(_ text: String) -> String {
-        String(text.precomposedStringWithCanonicalMapping.map { character -> Character in
-            guard let scalar = character.unicodeScalars.first, character.unicodeScalars.count == 1,
-                  (0xAC00...0xD7A3).contains(scalar.value) else { return character }
-            return choseongTable[Int(scalar.value - 0xAC00) / 588]
-        })
+        return order.commands.map { triggerRow(for: commands[Int($0)]) } + order.skills.map { skillRow(skills[Int($0)]) }
     }
 
     /// Maps a catalog command to a `ComposerTriggerRow` for `ComposerTriggerMenuView` (`kind: .slashCommand`).
@@ -310,6 +173,10 @@ public enum ComposerSlashCommandCatalog {
             action: action
         )
     }
+}
+
+private extension ComposerSlashCommand {
+    var ranked: FfiProviderSlashCommandInput { FfiProviderSlashCommandInput(name: name, description: description) }
 }
 
 /// Mounts `ComposerTriggerMenuView` above the capsule while a `/` trigger is active at the editor caret

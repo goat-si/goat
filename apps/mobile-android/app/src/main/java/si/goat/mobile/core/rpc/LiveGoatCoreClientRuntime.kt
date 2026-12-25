@@ -200,7 +200,7 @@ internal class LiveGoatCoreClientRuntime(
                 val rawJson = rpcCoordinator.withScreenSubscriptionId(wireJson)
                 lastInboundFrameMsByEnv[envId] = clockMs()
                 linkCheck.onInboundText(rawJson)
-                if (!cardRestart.accepts(envId, rawJson)) return@setInboundFrameListener
+                if (!firstCards.accepts(envId, rawJson) || !cardRestart.accepts(envId, rawJson)) return@setInboundFrameListener
                 val frameType = frames.handleInboundFrame(envId, socketId, rawJson)
                 if (frameType == "push_seal_key") onPushSealKey?.invoke(envId, socketId, rawJson) else if (frameType == "phone_hello") firstCards.afterHello(envId)
                 if (frameType != null) remoteThreads.onFrame(envId, frameType, rawJson)
@@ -547,15 +547,13 @@ internal class LiveGoatCoreClientRuntime(
     /** [wholeList] asks for every card again instead of the changes since the last one. */
     internal fun refreshCardsAndBotsInPlace(environmentId: String, wholeList: Boolean = false): Boolean {
         val attached = attachedSockets[environmentId] ?: return false
-        val scopeId = "ws:cards:$environmentId"
+        val isHeld = firstCards.isHeld(environmentId)
         frames.botRoster.prepareInPlaceRefresh(environmentId, attached.socketId)
-        rpcCoordinator.subscriptionIdForScope(environmentId, scopeId)?.let { unsubscribeOnHost(environmentId, it) }
+        if (!isHeld) firstCards.endOpenRequest(environmentId)
         // Again after the old subscription ended: a frame of it that was already on its way may have saved one.
         if (wholeList) frames.cardsStore.forgetCursor(environmentId)
-        val savedCursor = if (wholeList) null else firstCards.cursor(environmentId)
-        val includeRemote = LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(this, environmentId)
-        return subscribeOnHost(scopeId, environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
-            firstCards.params(environmentId, savedCursor, includeRemote), savedCursor)
+        if (isHeld) return true // The request that waits for the hello brings the list.
+        return firstCards.send(environmentId, LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(this, environmentId))
     }
 
     private fun persistCardsCursor(environmentId: String, cursorJson: String?) {

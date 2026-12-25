@@ -150,6 +150,14 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
     /// False only when the host said on this connection that it does not count groups. Without a hello its last counts stand.
     func mayCountGroups(for environmentID: String) -> Bool { !hasNegotiatedHello(for: environmentID) || supportsZeroIdle(for: environmentID) }
 
+    /// Whether the host said on this socket what it can do.
+    func hasHello(from socketID: String, environmentID: String) -> Bool {
+        lock.withLock {
+            guard let s = statesByEnv[environmentID], s.hasNegotiatedHello else { return false }
+            return s.helloSocketID.isEmpty || s.helloSocketID == socketID
+        }
+    }
+
     /// For a socket that took the place of another one. True when the last hello came through the old one, and is forgotten.
     func forgetHello(notFrom socketID: String, environmentID: String) -> Bool {
         lock.withLock {
