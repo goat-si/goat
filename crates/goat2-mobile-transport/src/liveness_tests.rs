@@ -39,6 +39,12 @@ fn clock() -> Arc<FakeClock> {
     })
 }
 
+/// Lets paused time go by. Nothing waits for real: tokio moves its clock to the next timer when every task is idle.
+pub(crate) async fn pass(time: Duration) {
+    // discipline-allow: test-fixed-sleep every caller runs under start_paused, so this is virtual time and no race
+    tokio::time::sleep(time).await;
+}
+
 /// The other end: it counts pings and answers them after `delay` while `answers` is set.
 struct Peer {
     answers: Arc<AtomicBool>,
@@ -65,7 +71,7 @@ async fn pair(delay: Duration) -> (WebSocketStream<DuplexStream>, Peer) {
                     Some(Ok(Message::Text(t))) if t.as_str() == "ping" => {
                         let _ = ping_tx.send(Instant::now());
                         if on.load(Ordering::Relaxed) {
-                            tokio::time::sleep(delay).await;
+                            pass(delay).await;
                             let _ = far.send(Message::Text("pong".into())).await;
                         }
                     }
@@ -169,7 +175,7 @@ async fn a_check_ends_a_dead_link_after_three_and_a_half_seconds() {
     liveness.set_mode(LivenessMode::Foreground);
     let mut l = running(&liveness, NO_DELAY).await;
     l.peer.answers.store(false, Ordering::Relaxed);
-    tokio::time::sleep(secs(2)).await;
+    pass(secs(2)).await;
     assert_eq!(liveness.probe(PROBE_ANSWER_MIN), 1);
     assert_eq!(
         l.ends_before(secs(60)).await,
@@ -186,7 +192,7 @@ async fn a_check_leaves_a_link_that_answers_alone_and_measures_it() {
     liveness.set_mode(LivenessMode::Foreground);
     let mut l = running(&liveness, Duration::from_millis(400)).await;
     liveness.probe(PROBE_ANSWER_MIN);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    pass(Duration::from_millis(100)).await;
     assert!(l.link.stats().probing_ms.is_some());
     assert_eq!(l.ends_before(secs(9)).await, None);
     let stats = l.link.stats();
@@ -209,7 +215,7 @@ async fn quiet_is_never_checked() {
 async fn entering_the_foreground_asks_first_and_does_not_end_a_quiet_link() {
     let liveness = Liveness::new(clock());
     let mut l = running(&liveness, NO_DELAY).await;
-    tokio::time::sleep(secs(25)).await;
+    pass(secs(25)).await;
     liveness.set_mode(LivenessMode::Foreground);
     assert_eq!(l.ends_before(secs(40)).await, None);
     assert_eq!(l.pings(), vec![25, 35]);
@@ -223,10 +229,10 @@ async fn messages_move_the_deadline_of_a_check_and_only_a_pong_ends_it() {
     l.peer.answers.store(false, Ordering::Relaxed);
     liveness.probe(PROBE_ANSWER_MIN);
     for _ in 0..4 {
-        tokio::time::sleep(secs(2)).await;
+        pass(secs(2)).await;
         l.peer.say.send(Message::Text("a:1".into())).expect("peer");
     }
-    tokio::time::sleep(Duration::from_millis(1)).await;
+    pass(Duration::from_millis(1)).await;
     assert!(l.link.stats().probing_ms.is_some(), "still asking");
     let (at, code) = l.ends_before(secs(60)).await.expect("ends");
     assert_eq!((at.as_millis(), code), (11_500, close_code::TIMEOUT));
@@ -239,7 +245,7 @@ async fn an_upload_in_flight_gets_thirty_seconds_and_an_answer_ends_its_grace() 
     let mut l = running(&liveness, NO_DELAY).await;
     l.peer.answers.store(false, Ordering::Relaxed);
     l.link.write(vec![0; 70 * 1024]).await;
-    tokio::time::sleep(Duration::from_millis(1)).await;
+    pass(Duration::from_millis(1)).await;
     assert!(l.link.stats().uplink_busy);
     liveness.probe(PROBE_ANSWER_MIN);
     let (at, _) = l.ends_before(secs(120)).await.expect("ends");
@@ -306,7 +312,7 @@ async fn of_two_checks_at_the_same_time_the_shorter_wait_holds() {
     assert_eq!(at.as_millis(), 3_500);
 
     liveness.forget_silence();
-    tokio::time::sleep(secs(5)).await;
+    pass(secs(5)).await;
     let mut l = running(&liveness, NO_DELAY).await;
     l.peer.answers.store(false, Ordering::Relaxed);
     liveness.probe(PROBE_ANSWER_CAUTIOUS);
@@ -322,9 +328,9 @@ async fn the_answer_to_an_older_ping_does_not_end_a_check() {
         liveness.set_mode(LivenessMode::Foreground);
         let mut l = running(&liveness, NO_DELAY).await;
         l.peer.answers.store(false, Ordering::Relaxed);
-        tokio::time::sleep(secs(12)).await;
+        pass(secs(12)).await;
         liveness.probe(PROBE_ANSWER_MIN);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        pass(Duration::from_millis(100)).await;
         // From here on the peer answers, or it is gone.
         l.peer.answers.store(answered, Ordering::Relaxed);
         l.peer.say.send(Message::Text("pong".into())).expect("peer");

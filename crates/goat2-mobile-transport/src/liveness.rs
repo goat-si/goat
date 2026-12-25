@@ -588,4 +588,4 @@ impl Drop for Watchdog {
 
 #[cfg(test)]
 #[path = "liveness_tests.rs"]
-mod tests;
+pub(crate) mod tests;

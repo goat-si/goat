@@ -193,7 +193,6 @@ impl PenTransportManager {
 
     /// `offer_transport_capabilities` that can offer `client-ping/1` too. A host takes the first offer of a socket only. A
     /// managed socket of `NativeClientHandle` sends its own, with `client-ping/1`, so this is for other sockets.
-    #[allow(clippy::too_many_arguments)]
     pub fn offer_transport_capabilities_with_ping(
         &self,
         socket_id: String,

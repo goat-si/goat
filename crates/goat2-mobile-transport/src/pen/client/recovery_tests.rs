@@ -807,7 +807,7 @@ async fn a_check_ends_a_dead_direct_socket_with_4408() {
     let began = tokio::time::Instant::now();
     let mut link =
         super::outer::start_outer_link(ws, true, Duration::from_secs(10), &liveness, began);
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    crate::liveness::tests::pass(Duration::from_secs(1)).await;
     assert_eq!(liveness.probe(PROBE_ANSWER_MIN), 1);
     let err = link.recv_binary().await.expect_err("dead");
     assert_eq!(err.close_code(), Some(close_code::TIMEOUT));

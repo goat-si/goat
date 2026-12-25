@@ -1,6 +1,7 @@
 //! Tunnels that went stale, and the sessions of a tunnel whose socket is dead.
 
 use super::*;
+use crate::liveness::tests::pass;
 use crate::liveness::{LivenessMode, PROBE_ANSWER_MIN};
 use std::sync::atomic::AtomicU64;
 use tokio_tungstenite::tungstenite::protocol::Role;
@@ -49,7 +50,7 @@ async fn only_stale_tunnels_are_taken_out_of_use() {
     let (tunnels, clock, liveness) = set();
     let (old, _far) = tunnel(&tunnels, "old").await;
     let _busy = old.open_stream().await.expect("session");
-    tokio::time::sleep(Duration::from_secs(16)).await;
+    pass(Duration::from_secs(16)).await;
     let (_young, _far2) = tunnel(&tunnels, "young").await;
     assert_eq!(tunnels.retire_stale(), 0, "45 s in Quiet");
     liveness.set_mode(LivenessMode::Foreground);
