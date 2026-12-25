@@ -35,14 +35,19 @@ final class Build33PadAppearanceTests: XCTestCase {
             case .settings: navigator.selectSettingsTab()
             case .environments:
                 navigator.selectSettingsTab()
-                navigator.navigate(.settingsEnvironments)
+                openSettingsPage(.settingsEnvironments, navigator)
             case .appearance:
                 navigator.selectSettingsTab()
-                navigator.navigate(.settingsAppearance)
+                openSettingsPage(.settingsAppearance, navigator)
             case .thread:
                 navigator.selectTab(.threads)
                 workspace.openThread(id: "thr-ios-scaffold", machineID: "mac-studio")
             }
+        }
+
+        @MainActor private func openSettingsPage(_ name: GoatRouteName, _ navigator: GoatNavigator) {
+            guard let route = GoatRoute.settingsPageRoute(name) else { return XCTFail("\(name) is no Settings page") }
+            XCTAssertTrue(navigator.navigate(route), "\(name) opens")
         }
     }
 
