@@ -70,6 +70,21 @@ while IFS= read -r line; do
           printf '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"401 bad key sk-secret-999"}}\n'
           printf '{"type":"agent_settled","aborted":false}\n'
           ;;
+        schema-*)
+          echo prompt >> "$FAKE_DIR/prompts"
+          failure='{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"SECRET (schema_enforcement_failed)"}}'
+          case "$FAKE_MODE" in
+            schema-once) [ "$(wc -l < "$FAKE_DIR/prompts")" -gt 1 ] || printf '%s\n' "$failure" ;;
+            schema-always) printf '%s\n' "$failure" ;;
+            schema-own-retries)
+              for attempt in 1 2 3 4 5 6; do
+                printf '%s\n{"type":"auto_retry_start","attempt":%s,"maxAttempts":9,"delayMs":1,"errorMessage":"schema_enforcement_failed"}\n' "$failure" "$attempt"
+              done
+              sleep 30
+              ;;
+          esac
+          printf '{"type":"agent_settled","aborted":false}\n'
+          ;;
         slow)
           sleep 30
           ;;
@@ -226,4 +241,36 @@ async fn pi_and_omo_generate_text_disable_tools_and_extensions_and_handle_errors
 unsafe extern "C" {
     #[link_name = "kill"]
     fn libc_kill(pid: i32, sig: i32) -> i32;
+}
+
+#[tokio::test]
+async fn a_schema_failure_is_tried_again_at_most_three_times_counting_pis_own_retries() {
+    for (mode, prompts) in [
+        ("schema-once", 2),
+        ("schema-always", 4),
+        ("schema-own-retries", 1),
+    ] {
+        let (factory, dir, target) = fake_pi(PiProfile::Pi, mode);
+        let started = Instant::now();
+        let result = factory
+            .generate_text(
+                &target,
+                request(&dir, "openai/gpt-5-mini", Duration::from_secs(25)),
+            )
+            .await;
+        if mode == "schema-once" {
+            assert_eq!(result.unwrap()["title"], "Pi Generated Title");
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error, EngineError::SchemaEnforcement { .. }),
+                "{mode}: {error:?}"
+            );
+            assert!(!error.to_string().contains("SECRET"));
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{mode}");
+        let asked = std::fs::read_to_string(dir.join("prompts")).unwrap();
+        assert_eq!(asked.lines().count(), prompts, "{mode}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

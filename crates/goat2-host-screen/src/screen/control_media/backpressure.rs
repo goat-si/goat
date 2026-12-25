@@ -2,10 +2,11 @@
 //!
 //! 1. **Control/Signal Queue** (bounded, lossless, priority): drained strictly BEFORE any media
 //!    frame. Carries `PrivateWipe`, `Unavailable`, `ControlState`, and `TakeoverAck` signals.
-//! 2. **Media Slot** (1-slot latest-only): overwrites stale unread binary frames under
-//!    backpressure so slow consumers never accumulate latency or RAM; tracks `dropped_frames`.
-//! 3. **Atomic Slot Clear & Revocation Fence**: `revoke()` and `push_private_wipe()` atomically
-//!    clear the pending media slot, bump the generation fence, and preserve sticky
+//! 2. **Media Lane** (`credits.rs`): a keyframe replaces every unread frame, so slow consumers
+//!    never accumulate latency or RAM. Delta frames wait behind it within frame and byte credits
+//!    that keep a share for keyframes; tracks `dropped_frames`.
+//! 3. **Atomic Lane Clear & Revocation Fence**: `revoke()` and `push_private_wipe()` atomically
+//!    clear the unread frames, bump the generation fence, and preserve sticky
 //!    `undelivered_private` obligations so no stale pixel frame can ever leak after a privacy
 //!    wipe or session revocation.
 
@@ -15,6 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::Notify;
 
+use super::credits::{FrameKind, MediaLane, PendingMediaFrame};
 use super::envelope::{ControlMediaFrameEnvelope, ControlMediaSurface};
 
 /// Bounded capacity of the lossless high-priority control/signal queue.
@@ -58,17 +60,32 @@ pub enum OutboundMediaItem {
 
 struct QueueInner {
     signals: VecDeque<ControlSignal>,
-    media_slot: Option<PendingMediaFrame>,
+    media: MediaLane,
     undelivered_private: bool,
     private_surface: ControlMediaSurface,
     revoked_reason: Option<String>,
     closed: bool,
 }
 
-struct PendingMediaFrame {
-    bytes: Vec<u8>,
-    gate_generation: u64,
-    queue_generation: u64,
+impl QueueInner {
+    /// Put one `PrivateWipe` signal in the queue (consecutive wipes are one).
+    fn queue_private_wipe(&mut self, seq: u32, cadence_stage: u8) {
+        if self
+            .signals
+            .iter()
+            .any(|sig| matches!(sig, ControlSignal::PrivateWipe { .. }))
+        {
+            return;
+        }
+        if self.signals.len() >= CONTROL_SIGNAL_QUEUE_CAP {
+            self.signals.pop_front();
+        }
+        self.signals.push_back(ControlSignal::PrivateWipe {
+            surface: self.private_surface,
+            seq,
+            cadence_stage,
+        });
+    }
 }
 
 /// Lock-free revocable dual-queue backing one `/ws/control/media` connection.
@@ -85,7 +102,7 @@ impl DualMediaQueue {
         Arc::new(Self {
             inner: Mutex::new(QueueInner {
                 signals: VecDeque::with_capacity(8),
-                media_slot: None,
+                media: MediaLane::new(),
                 undelivered_private: false,
                 private_surface: surface,
                 revoked_reason: None,
@@ -147,12 +164,12 @@ impl DualMediaQueue {
         self.notify.notify_waiters();
     }
 
-    /// Atomically clear the pending media slot without closing the queue.
+    /// Atomically drop every unread frame without closing the queue.
     pub fn clear_slot_atomic(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         {
             let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            st.media_slot = None;
+            st.media.clear();
         }
         self.notify.notify_waiters();
     }
@@ -164,7 +181,7 @@ impl DualMediaQueue {
         self.generation.fetch_add(1, Ordering::AcqRel);
         {
             let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            st.media_slot = None;
+            st.media.clear();
             st.signals.clear();
             st.revoked_reason = Some(reason.into());
         }
@@ -189,24 +206,10 @@ impl DualMediaQueue {
         self.generation.fetch_add(1, Ordering::AcqRel);
         {
             let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            st.media_slot = None;
+            st.media.clear();
             st.undelivered_private = true;
             st.private_surface = surface;
-            // Coalesce consecutive duplicate PrivateWipe entries while guaranteeing one is present.
-            if !st
-                .signals
-                .iter()
-                .any(|sig| matches!(sig, ControlSignal::PrivateWipe { .. }))
-            {
-                if st.signals.len() >= CONTROL_SIGNAL_QUEUE_CAP {
-                    st.signals.pop_front();
-                }
-                st.signals.push_back(ControlSignal::PrivateWipe {
-                    surface,
-                    seq,
-                    cadence_stage,
-                });
-            }
+            st.queue_private_wipe(seq, cadence_stage);
         }
         self.notify.notify_waiters();
     }
@@ -224,24 +227,10 @@ impl DualMediaQueue {
             if matches!(signal, ControlSignal::Unavailable { .. }) {
                 // Any refusal invalidates queued stale pixels.
                 self.generation.fetch_add(1, Ordering::AcqRel);
-                st.media_slot = None;
+                st.media.clear();
                 // Sticky private obligation wins over subsequent Paused/Stopped refusals.
                 if st.undelivered_private {
-                    if !st
-                        .signals
-                        .iter()
-                        .any(|sig| matches!(sig, ControlSignal::PrivateWipe { .. }))
-                    {
-                        if st.signals.len() >= CONTROL_SIGNAL_QUEUE_CAP {
-                            st.signals.pop_front();
-                        }
-                        let surface = st.private_surface;
-                        st.signals.push_back(ControlSignal::PrivateWipe {
-                            surface,
-                            seq: 0,
-                            cadence_stage: 0,
-                        });
-                    }
+                    st.queue_private_wipe(0, 0);
                     self.notify.notify_waiters();
                     return true;
                 }
@@ -264,8 +253,12 @@ impl DualMediaQueue {
         true
     }
 
-    /// Push a latest-only encoded binary frame into the 1-slot media buffer.
-    /// Overwrites any unread previous binary frame and increments `dropped_frames`.
+    /// Offer an encoded binary frame. A keyframe replaces every unread frame, a delta waits behind
+    /// them within its credits. Returns whether the frame was taken; replaced and refused frames
+    /// count as `dropped_frames`.
+    ///
+    /// `carry_private_wipe` means older pixels may show what is private now: they are dropped, and
+    /// when this frame cannot replace them a `PrivateWipe` signal does.
     pub fn push_binary_frame(
         &self,
         bytes: Vec<u8>,
@@ -275,26 +268,58 @@ impl DualMediaQueue {
         if self.is_revoked() {
             return false;
         }
+        // Read before the lock: a wipe that lands in between makes this frame stale.
         let queue_generation = self.generation.load(Ordering::Acquire);
-        {
+        let kind = FrameKind::of(&bytes);
+        let admitted = {
             let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             if st.closed {
                 return false;
             }
+            let stale = self.generation.load(Ordering::Acquire) != queue_generation;
+            let mut dropped = 0;
             if carry_private_wipe {
                 st.undelivered_private = true;
+                dropped += st.media.clear();
             }
-            if st.media_slot.is_some() {
-                self.dropped_frames.fetch_add(1, Ordering::Relaxed);
+            let admitted = if stale {
+                false
+            } else {
+                let offer = st.media.offer(
+                    kind,
+                    PendingMediaFrame {
+                        bytes,
+                        gate_generation,
+                        queue_generation,
+                    },
+                );
+                dropped += offer.superseded;
+                offer.admitted
+            };
+            if !admitted {
+                dropped += 1;
+                if carry_private_wipe {
+                    st.queue_private_wipe(0, 0);
+                }
             }
-            st.media_slot = Some(PendingMediaFrame {
-                bytes,
-                gate_generation,
-                queue_generation,
-            });
-        }
+            self.count_dropped(dropped);
+            admitted
+        };
         self.notify.notify_waiters();
-        true
+        admitted
+    }
+
+    /// The writer took a frame and did not send it. Deltas that follow it cannot be decoded and are
+    /// dropped; a keyframe that arrived since stays.
+    pub fn note_frame_skipped(&self) {
+        let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let dropped = st.media.skipped();
+        self.count_dropped(dropped);
+    }
+
+    fn count_dropped(&self, frames: usize) {
+        self.dropped_frames
+            .fetch_add(frames as u64, Ordering::Relaxed);
     }
 
     /// Confirm that a `PrivateWipe` or replacement public frame was actually written to the socket,
@@ -309,7 +334,9 @@ impl DualMediaQueue {
     /// Pop the next outbound item, strictly prioritizing:
     /// 1. Revocation (`4401`)
     /// 2. Lossless control/signal queue (`PrivateWipe`, `Unavailable`, `JsonText`)
-    /// 3. Latest-only binary media frame (re-checking `queue_generation` and `revoked`)
+    /// 3. Next unread binary media frame (re-checking `queue_generation` and `revoked`)
+    ///
+    /// One writer calls this: asking for the next item returns the credits of the frame it took before.
     pub async fn next_item(&self) -> Option<OutboundMediaItem> {
         loop {
             let notified = self.notify.notified();
@@ -319,7 +346,7 @@ impl DualMediaQueue {
             if self.revoked.load(Ordering::Acquire) {
                 let reason = {
                     let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-                    st.media_slot = None;
+                    st.media.clear();
                     st.signals.clear();
                     st.revoked_reason
                         .clone()
@@ -330,20 +357,22 @@ impl DualMediaQueue {
 
             let popped = {
                 let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                st.media.written();
                 if let Some(sig) = st.signals.pop_front() {
                     Some(OutboundMediaItem::Signal(sig))
-                } else if let Some(frame) = st.media_slot.take() {
+                } else if let Some(frame) = st.media.take() {
                     let cur_gen = self.generation.load(Ordering::Acquire);
                     if frame.queue_generation != cur_gen {
-                        if st.undelivered_private {
-                            Some(OutboundMediaItem::Signal(ControlSignal::PrivateWipe {
-                                surface: st.private_surface,
-                                seq: 0,
-                                cadence_stage: 0,
-                            }))
-                        } else {
-                            None
+                        // Whatever moved the generation also drops every frame unread at that point.
+                        st.media.clear();
+                        if !st.undelivered_private {
+                            continue;
                         }
+                        Some(OutboundMediaItem::Signal(ControlSignal::PrivateWipe {
+                            surface: st.private_surface,
+                            seq: 0,
+                            cadence_stage: 0,
+                        }))
                     } else {
                         let carry = st.undelivered_private;
                         Some(OutboundMediaItem::BinaryFrame {
@@ -368,13 +397,20 @@ impl DualMediaQueue {
         }
     }
 
-    /// Whether the media slot currently holds a pending frame (for deterministic tests).
+    /// The first half of a wipe: the generation moved and the frames are not dropped yet.
+    #[cfg(test)]
+    pub(super) fn bump_generation_for_test(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Whether the queue holds an unread frame (for deterministic tests).
     pub fn has_pending_media(&self) -> bool {
-        self.inner
+        !self
+            .inner
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .media_slot
-            .is_some()
+            .media
+            .is_empty()
     }
 }
 

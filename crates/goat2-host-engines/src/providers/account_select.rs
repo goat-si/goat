@@ -328,7 +328,7 @@ impl Providers {
     /// The accounts of selector's provider that a session may use: on, allowed on this host, installed and not
     /// failing. One not checked yet counts as open. One that a limit closes is listed also when its check failed,
     /// so the search still ends at it ([choose]).
-    fn account_candidates(
+    pub(super) fn account_candidates(
         &self,
         settings: &HostSettings,
         among: &dyn Fn(&ProviderInstance) -> bool,
@@ -371,7 +371,7 @@ impl Providers {
     /// While the person has a subscription of selector's provider, new work costs nothing extra: the built-in slot, a
     /// default nobody chose, is left out like every other key, and an account that may bill per use has to wait for its
     /// check. A default the person chose is theirs to use either way.
-    fn leave_out_paid(
+    pub(super) fn leave_out_paid(
         &self,
         among: &dyn Fn(&ProviderInstance) -> bool,
         candidates: &mut Vec<AccountCandidate>,

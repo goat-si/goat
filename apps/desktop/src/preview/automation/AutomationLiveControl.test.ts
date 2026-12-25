@@ -10,9 +10,11 @@ function controlled(options: { readonly direct?: Direct; readonly beforeSession?
   const got: Array<readonly [string, string, unknown]> = [];
   const tab = { threadKey: "t", generation: 1, controller: "human", remoteHumanTakeover: true, authorizedLoopbackOrigin: null, inFlightAgentNavOrigin: null, closed: false };
   const settled: boolean[] = [];
+  const marked: unknown[] = [];
+  let marking = false;
   const session = {
     devtoolsOpen: () => false,
-    send: async (method: string, params?: Record<string, unknown>) => { if (method.startsWith("Input.")) got.push(["cdp", method, params?.["type"] ?? params?.["text"]]); return {}; },
+    send: async (method: string, params?: Record<string, unknown>) => { if (marking) marked.push(params?.["type"]); if (method.startsWith("Input.")) got.push(["cdp", method, params?.["type"] ?? params?.["text"]]); return {}; },
     onEvent: () => () => undefined,
     onDetach: () => () => undefined,
   };
@@ -25,6 +27,7 @@ function controlled(options: { readonly direct?: Direct; readonly beforeSession?
     tabs: {
       state: () => ({ tabId: "tab", controller: "agent" }),
       noteRemoteInput: () => (ok: boolean) => settled.push(ok),
+      withRemotePointerInput: async (_tab: string, run: () => Promise<unknown>) => { marking = true; try { return await run(); } finally { marking = false; } },
       ...(options.direct ? {
         dispatchDirectInput: async (_tab: string, method: string, params: Record<string, unknown>, admit?: () => void) => {
           const delivered = await options.direct!(method, params, admit);
@@ -35,7 +38,7 @@ function controlled(options: { readonly direct?: Direct; readonly beforeSession?
     },
   } as never);
   const input = (event: LiveViewInputEventPayload) => live.humanInput({ threadId: "t", tabId: "tab", generation: 1 }, event);
-  return { got, tab, live, input, settled };
+  return { got, tab, live, input, settled, marked };
 }
 const down = { type: "key", action: "down", key: "a", code: "KeyA", text: "a", modifiers: 0 } as const;
 const up = { type: "key", action: "up", key: "a", code: "KeyA", modifiers: 0 } as const;
@@ -95,4 +98,15 @@ test("a held key is let go the way it was pressed, also after the takeover ended
   tab.remoteHumanTakeover = false;
   await live.releaseHeldOnLocalTakeover("tab");
   assert.deepEqual(got.map(([way, , type]) => [way, type]), [["direct", "keyDown"], ["direct", "keyUp"]]);
+});
+
+test("every pointer input goes out marked as the remote person's, the release of a held button too", async () => {
+  const { got, input, live, marked } = controlled();
+  await input(click);
+  await input({ ...click, action: "up", buttons: 0 });
+  await input({ type: "wheel", x: 5, y: 6, deltaX: 0, deltaY: 10, modifiers: 0 });
+  await input(click);
+  await live.releaseHeldOnLocalTakeover("tab");
+  assert.deepEqual(got.map(([, , type]) => type), ["mousePressed", "mouseReleased", "mouseWheel", "mousePressed", "mouseReleased"]);
+  assert.deepEqual(marked, got.map(([, , type]) => type), "preview/backgroundPointerGuard.ts would drop an unmarked press behind another window");
 });

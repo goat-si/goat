@@ -7,8 +7,11 @@
 //! protected steps) are never relaxed here.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 
 use serde_json::{Map, Value};
+
+use super::ProtectedAppsConfig;
 
 /// The `agent-iphone serve` switch that turns the sidecar's own Tier A sensitive-app denylist off.
 pub const ALLOW_SENSITIVE_APPS_ARG: &str = "--allow-sensitive-apps";
@@ -69,6 +72,7 @@ const FLAG_SECURE_FIRED: &[&str] = &["S1", "S4"];
 pub struct PhoneGuardToggles {
     block_sensitive_apps: AtomicBool,
     secure_screen_curtain: AtomicBool,
+    protected_apps: RwLock<Arc<ProtectedAppsConfig>>,
 }
 
 impl PhoneGuardToggles {
@@ -76,7 +80,26 @@ impl PhoneGuardToggles {
         Self {
             block_sensitive_apps: AtomicBool::new(block_sensitive_apps),
             secure_screen_curtain: AtomicBool::new(secure_screen_curtain),
+            protected_apps: RwLock::default(),
         }
+    }
+
+    /// The person's own additions to and exclusions from the protected apps.
+    pub fn protected_apps(&self) -> Arc<ProtectedAppsConfig> {
+        let apps = self
+            .protected_apps
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        Arc::clone(&apps)
+    }
+
+    /// Follows a changed list at once. Exclusions relax this host's guards only: the sidecar keeps
+    /// its own whole list while `blockSensitiveApps` is on ([Self::serve_args]).
+    pub fn set_protected_apps(&self, apps: ProtectedAppsConfig) {
+        *self
+            .protected_apps
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Arc::new(apps.normalized());
     }
 
     pub fn block_sensitive_apps(&self) -> bool {

@@ -236,12 +236,39 @@ pub struct UsageEvent {
     /// Cost explicitly reported by the CLI log in USD, when present and valid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_cost_usd: Option<f64>,
+    /// False for an attempt the provider refused (or that was aborted before it cost anything). It
+    /// counts in no total and is stored apart from the events (see [FileCursor::refused]).
+    ///
+    /// [FileCursor::refused]: super::cursor::FileCursor::refused
+    #[serde(default = "accepted", skip_serializing_if = "is_accepted")]
+    pub accepted: bool,
+    /// Names the account the usage was billed to, when the host knows it: a hash of the provider
+    /// instance, never of a credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_header_id: Option<String>,
+}
+
+fn accepted() -> bool {
+    true
+}
+
+fn is_accepted(accepted: &bool) -> bool {
+    *accepted
 }
 
 impl UsageEvent {
     /// Merge a newer or duplicated observation of the same logical message into `self`
-    /// using per-field token maximums.
+    /// using per-field token maximums. An accepted observation replaces a refused one.
     pub fn merge_duplicate(&mut self, other: &Self) {
+        if self.accepted != other.accepted {
+            if other.accepted {
+                *self = other.clone();
+            }
+            return;
+        }
+        if self.credential_header_id.is_none() {
+            self.credential_header_id = other.credential_header_id.clone();
+        }
         self.tokens.merge_max(&other.tokens);
         if self.model == "unknown" && other.model != "unknown" {
             self.model = other.model.clone();

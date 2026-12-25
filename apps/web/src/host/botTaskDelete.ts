@@ -54,7 +54,7 @@ export async function deleteBotTask(input: {
           softDeleteReceipts: client.softDeleteReceipts(),
           machine: card.machine ?? null,
         }).message;
-    if (!(await confirmWithDialogFallback(message, { variant: "destructive", initialFocus: "cancel", confirmLabel: webT("sidebar.childMenu.delete") }))) return { status: "cancelled" };
+    if (!(await confirmWithDialogFallback(message, { variant: "destructive", initialFocus: "cancel", labels: { confirm: webT("sidebar.childMenu.delete") } }))) return { status: "cancelled" };
     let deleted;
     try {
       deleted = card.machine ? await client.deleteThread(card.id, card.machine) : await client.deleteThread(card.id);

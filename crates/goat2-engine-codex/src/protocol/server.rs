@@ -42,6 +42,7 @@ pub enum Notification {
     ReasoningTextDelta(Delta),
     CommandOutputDelta(Delta),
     FileChangeOutputDelta(Delta),
+    McpToolCallProgress(McpToolCallProgress),
     ServerRequestResolved {
         thread_id: String,
         request_id: RpcId,
@@ -86,6 +87,17 @@ pub enum Notification {
 }
 
 impl Notification {
+    /// Text the model is writing: the provider answers.
+    pub fn is_model_text(&self) -> bool {
+        matches!(
+            self,
+            Self::AgentMessageDelta(_)
+                | Self::PlanDelta(_)
+                | Self::ReasoningSummaryDelta(_)
+                | Self::ReasoningTextDelta(_)
+        )
+    }
+
     /// The turn a notification belongs to, when it names one.
     pub fn turn_id(&self) -> Option<&str> {
         match self {
@@ -100,6 +112,7 @@ impl Notification {
             | Self::ReasoningTextDelta(d)
             | Self::CommandOutputDelta(d)
             | Self::FileChangeOutputDelta(d) => Some(&d.turn_id),
+            Self::McpToolCallProgress(n) => Some(&n.turn_id),
             Self::TokenUsageUpdated { turn_id, .. } => turn_id.as_deref(),
             _ => None,
         }
@@ -114,6 +127,16 @@ pub struct ErrorNotification {
     pub turn_id: String,
     #[serde(default)]
     pub will_retry: bool,
+}
+
+/// `item/mcpToolCall/progress`: what an MCP server says about a running call.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolCallProgress {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub item_id: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -285,6 +308,7 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
         methods::REASONING_SUMMARY_DELTA => decode(params).map(Notification::ReasoningSummaryDelta),
         methods::REASONING_TEXT_DELTA => decode(params).map(Notification::ReasoningTextDelta),
         methods::COMMAND_OUTPUT_DELTA => decode(params).map(Notification::CommandOutputDelta),
+        methods::MCP_TOOL_CALL_PROGRESS => decode(params).map(Notification::McpToolCallProgress),
         methods::FILE_CHANGE_OUTPUT_DELTA => {
             decode(params).map(Notification::FileChangeOutputDelta)
         }

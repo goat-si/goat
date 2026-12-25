@@ -105,10 +105,15 @@ fn prefix_with(versions: &[&str]) -> Prefix {
 fn update_refuses_a_locked_prefix_before_recovery() {
     if std::env::var_os("GOAT_PREFIX_LOCK_TEST").is_none() {
         let home = tempfile::tempdir().unwrap();
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
             .env_clear()
             .env("HOME", home.path())
-            .env("GOAT_PREFIX_LOCK_TEST", "1")
+            .env("GOAT_PREFIX_LOCK_TEST", "1");
+        // Without them the temp folder is the Windows folder. The real profile stays out.
+        #[cfg(windows)]
+        child.env("TEMP", home.path()).env("TMP", home.path());
+        let result = child
             .args([
                 "--exact",
                 "update::activation::tests::update_refuses_a_locked_prefix_before_recovery",

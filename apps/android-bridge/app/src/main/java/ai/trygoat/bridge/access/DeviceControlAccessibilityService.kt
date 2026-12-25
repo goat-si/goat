@@ -1,9 +1,9 @@
 package ai.trygoat.bridge.access
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
 import android.app.KeyguardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -19,6 +19,8 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.EditorInfo
 import androidx.annotation.RequiresApi
 import ai.trygoat.bridge.BridgeApplication
+import ai.trygoat.bridge.control.TouchFence
+import ai.trygoat.bridge.diag.AccessibilityDisconnect
 import ai.trygoat.bridge.rpc.BridgeException
 import ai.trygoat.bridge.rpc.CapturedImage
 import ai.trygoat.bridge.rpc.DeviceKey
@@ -39,6 +41,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var overlay: AgentPresenceOverlay? = null
+    private val touch = FencedGesture { gesture, callback -> dispatchGesture(gesture, callback, null) }
 
     @Volatile
     private var activity: Pair<String, String>? = null
@@ -62,20 +65,20 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
     override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: Intent?): Boolean {
-        disconnect()
+        disconnect(AccessibilityDisconnect.UNBOUND)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        disconnect()
+        disconnect(AccessibilityDisconnect.DESTROYED)
         scope.cancel()
         super.onDestroy()
     }
 
-    private fun disconnect() {
+    private fun disconnect(reason: AccessibilityDisconnect) {
         overlay?.detach()
         overlay = null
-        (application as BridgeApplication).runtime.detachDevice(this)
+        (application as BridgeApplication).runtime.detachDevice(this, reason)
     }
 
     override fun isLocked(): Boolean = getSystemService(KeyguardManager::class.java).isKeyguardLocked
@@ -183,33 +186,15 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         return withTimeoutOrNull(CAPTURE_TIMEOUT_MS) { answer.await() } ?: (null to ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR)
     }
 
-    override suspend fun tap(x: Int, y: Int): Boolean =
-        gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, TAP_MS)
+    override suspend fun tap(x: Int, y: Int, fence: TouchFence): Boolean =
+        touch.run(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, TAP_MS, fence)
 
-    override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
+    override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, fence: TouchFence): Boolean {
         val path = Path().apply {
             moveTo(x1.toFloat(), y1.toFloat())
             lineTo(x2.toFloat(), y2.toFloat())
         }
-        return gesture(path, durationMs.toLong())
-    }
-
-    private suspend fun gesture(path: Path, durationMs: Long): Boolean {
-        val done = CompletableDeferred<Boolean>()
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
-            .build()
-        val callback = object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription) {
-                done.complete(true)
-            }
-
-            override fun onCancelled(gestureDescription: GestureDescription) {
-                done.complete(false)
-            }
-        }
-        if (!dispatchGesture(gesture, callback, null)) return false
-        return withTimeoutOrNull(durationMs + GESTURE_TIMEOUT_MS) { done.await() } ?: false
+        return touch.run(path, durationMs.toLong(), fence)
     }
 
     override fun focusedInput(): UiNode? = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let(::AndroidUiNode)
@@ -317,6 +302,17 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         return runCatching { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
     }
 
+    override fun handlerOf(url: String): String? {
+        val view = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+        val chosen = packageManager.resolveActivity(view, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo ?: return null
+        // Without one clear app Android names its own chooser, which is not among the apps that can open the address.
+        return chosen.packageName.takeIf {
+            packageManager.queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY).any {
+                it.activityInfo.packageName == chosen.packageName && it.activityInfo.name == chosen.name
+            }
+        }
+    }
+
     private companion object {
         const val CAPTURED = 0
         const val IME_COMMIT = "ime_commit"
@@ -324,7 +320,6 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         const val TAP_MS = 60L
         const val CAPTURE_TIMEOUT_MS = 3000L
         const val CAPTURE_INTERVAL_MS = 350L
-        const val GESTURE_TIMEOUT_MS = 2000L
         const val INPUT_TIMEOUT_MS = 600L
         const val INPUT_POLL_MS = 40L
         const val SUBMIT_DELAY_MS = 80L

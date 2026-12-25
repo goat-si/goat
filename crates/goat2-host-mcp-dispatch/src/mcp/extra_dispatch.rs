@@ -361,6 +361,9 @@ struct PersistedReviewLedger {
     applied_requests: BTreeMap<String, Vec<ReviewEntryInput>>,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     applied_request_order: VecDeque<String>,
+    /// Entry id -> what its command evidence proved when it was recorded. Host-private.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    proofs: BTreeMap<String, ReviewProof>,
 }
 
 mod review_findings;

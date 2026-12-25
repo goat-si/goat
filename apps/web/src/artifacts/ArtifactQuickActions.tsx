@@ -2,16 +2,19 @@ import { useRef, useState, type CSSProperties } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
-import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, setArtifactStarred } from "./api.ts";
+import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, setArtifactArchived, setArtifactPurpose, setArtifactStarred, useArtifactsFeed } from "./api.ts";
+import { servesArtifactLibrary } from "../host/artifacts.ts";
 import { artifactFilename } from "./artifactDownload.ts";
 import { openInArtifacts } from "./navigation.ts";
 import { ArtifactMoreIcon } from "./ArtifactIcons.tsx";
 import "./artifacts.css";
+import { ARTIFACT_PURPOSES, purposeName } from "./library/libraryNames.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 export function ArtifactQuickActions({ client, artifact, machine, confirmDelete }: { readonly client: HostClient; readonly artifact: ArtifactRecord; readonly machine: MachineRef | null; readonly confirmDelete: (message: string, options: { variant: "destructive"; initialFocus: "cancel" }) => Promise<boolean> }) {
   const imeForm = useImeSafeFormProps();
   const t = useWebT();
+  const canArchive = servesArtifactLibrary(useArtifactsFeed(client), machine);
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -47,7 +50,14 @@ export function ArtifactQuickActions({ client, artifact, machine, confirmDelete 
     const message = t("artifacts.actions.deleteConfirm", { title: artifact.title, count });
     if (await confirmDelete(message, { variant: "destructive", initialFocus: "cancel" })) await run("delete");
   };
-  const run = async (action: "rename" | "star" | "copy" | "download" | "delete") => {
+  const choosePurpose = async (purpose: string) => {
+    setBusy(true); setError(null);
+    const answer = await setArtifactPurpose(client, ref, purpose === "" ? null : purpose);
+    setBusy(false);
+    if (answer.ok) setOpenMenu(false);
+    else setError(answer.message);
+  };
+  const run = async (action: "rename" | "star" | "archive" | "copy" | "download" | "delete") => {
     if (busy) return;
     const title = draft?.trim() ?? "";
     if (action === "rename" && (!title || [...title].length > 200 || /\p{Cc}/u.test(title))) { setError(t("artifacts.actions.invalidTitle")); return; }
@@ -61,6 +71,7 @@ export function ArtifactQuickActions({ client, artifact, machine, confirmDelete 
       } else {
         const answer = action === "rename" ? await renameArtifact(client, ref, title)
           : action === "star" ? await setArtifactStarred(client, ref, !artifact.starred)
+          : action === "archive" ? await setArtifactArchived(client, ref, artifact.archivedAtMs === undefined)
             : await deleteArtifact(client, ref, artifact.latestVersion, "ui-artifact-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + Math.random()));
         if (!answer.ok) { setError(answer.message); setBusy(false); return; }
         setDraft(null);
@@ -78,9 +89,16 @@ export function ArtifactQuickActions({ client, artifact, machine, confirmDelete 
       <div className="artifact-actions-menu-items" role="group" aria-label={t("artifacts.actions.more")} data-artifact-quick-menu={artifact.artifactId} style={place ?? undefined}>
         <button className="artifact-action" type="button" onClick={() => setDraft(artifact.title)}>{t("artifacts.actions.rename")}</button>
         <button className="artifact-action" type="button" disabled={busy} onClick={() => void run("star")}>{t(artifact.starred ? "artifacts.actions.unstar" : "artifacts.actions.star")}</button>
+        {canArchive ? <button className="artifact-action" type="button" data-artifact-archive="" disabled={busy} onClick={() => void run("archive")}>{t(artifact.archivedAtMs === undefined ? "artifacts.actions.archive" : "artifacts.actions.unarchive")}</button> : null}
         <button className="artifact-action" type="button" disabled={busy} onClick={() => void run("copy")}>{t(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")}</button>
         <button className="artifact-action" type="button" disabled={busy} onClick={() => void run("download")}>{t("artifacts.actions.download")}</button>
         <button className="artifact-action" type="button" onClick={() => { setOpenMenu(false); openInArtifacts({ artifactId: artifact.artifactId, title: artifact.title, machine }); }}>{t("artifacts.actions.openStudio")}</button>
+        {canArchive ? <label className="artifact-menu-purpose"><span>{t("artifacts.library.section.purpose")}</span>
+          <select data-artifact-purpose="" disabled={busy} value={artifact.purposeSource === "rule" ? "" : artifact.purpose ?? ""} onChange={(event) => void choosePurpose(event.target.value)}>
+            <option value="">{t("artifacts.library.purpose.auto")}</option>
+            {ARTIFACT_PURPOSES.map((purpose) => <option key={purpose} value={purpose}>{purposeName(purpose, t)}</option>)}
+          </select>
+        </label> : null}
         <div className="artifact-menu-separator" role="separator" />
         <button className="artifact-action" type="button" disabled={busy} onClick={() => { setOpenMenu(false); void prepareDelete(); }}>{t("artifacts.actions.delete")}</button>
         {draft !== null ? <form {...imeForm} onSubmit={(event) => { event.preventDefault(); void run("rename"); }}>

@@ -119,6 +119,25 @@ fn a_hand_edited_file_reads_and_an_invalid_update_is_refused() {
     }
 }
 
+/// Nobody chose: threads move. A saved choice stays what it is, and an unset one is never written down.
+#[test]
+fn threads_move_until_a_person_chooses_otherwise() {
+    let policy = |s: HostSettings| s.effective_running_session_switch_policy();
+    assert_eq!(policy(file(json!({}))), RunningSessionSwitchPolicy::Restart);
+    let unset = serde_json::to_value(file(json!({}))).unwrap();
+    assert!(unset.get("runningSessionSwitchPolicy").is_none());
+    for (saved, means) in [
+        ("ask", RunningSessionSwitchPolicy::Ask),
+        ("keep", RunningSessionSwitchPolicy::Keep),
+        ("restart", RunningSessionSwitchPolicy::Restart),
+    ] {
+        let read = file(json!({ "runningSessionSwitchPolicy": saved }));
+        let sent = serde_json::to_value(&read).unwrap();
+        assert_eq!(sent["runningSessionSwitchPolicy"], saved);
+        assert_eq!(policy(read), means);
+    }
+}
+
 #[test]
 fn health_of_a_newer_build_still_reads() {
     let health: ProviderAccountHealth =
@@ -147,6 +166,8 @@ fn an_account_edit_is_a_closed_frame_that_names_one_change() {
         json!({"kind": "set_paused", "instanceId": "codex_work", "paused": false}),
         json!({"kind": "set_order", "instanceIds": []}),
         json!({"kind": "set_display_name", "instanceId": "codex_work", "displayName": ""}),
+        json!({"kind": "move_threads", "instanceId": "codex_work"}),
+        json!({"kind": "move_threads", "instanceId": "codex_work", "threadIds": ["thr_1"]}),
     ] {
         let read = frame(edit.clone()).unwrap();
         assert_eq!(read.client_request_id(), Some("c"));

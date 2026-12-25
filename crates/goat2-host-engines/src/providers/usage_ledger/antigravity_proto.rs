@@ -900,6 +900,8 @@ pub(crate) fn scan_antigravity_sqlite_db_with_cancel(
                         timestamp,
                         tokens,
                         reported_cost_usd: None,
+                        accepted: true,
+                        credential_header_id: None,
                     },
                     model_quality,
                     timestamp_quality,

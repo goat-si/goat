@@ -9,12 +9,17 @@ impl Goat2PhoneEngine {
         self.adapter.guard_toggles()
     }
 
-    /// Receives `(blockSensitiveApps, phoneSecureScreenCurtain)` from the device service.
+    /// Receives the person's choices from the device service.
     pub(super) fn guard_toggles_sink(&self) -> crate::screen::phone_port::PhoneGuardSink {
         let toggles = self.guard_toggles();
-        std::sync::Arc::new(move |block_sensitive_apps, secure_screen_curtain| {
-            toggles.set_block_sensitive_apps(block_sensitive_apps);
-            toggles.set_secure_screen_curtain(secure_screen_curtain);
+        std::sync::Arc::new(move |choice| {
+            toggles.set_block_sensitive_apps(choice.block_sensitive_apps);
+            toggles.set_secure_screen_curtain(choice.phone_secure_screen_curtain);
+            toggles.set_protected_apps(goat2_phone::ProtectedAppsConfig {
+                added: choice.protected_apps.added.clone(),
+                excluded: choice.protected_apps.excluded.clone(),
+                ..Default::default()
+            });
         })
     }
 }

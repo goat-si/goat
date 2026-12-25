@@ -12,7 +12,9 @@ import { useLatestRef } from "../lib/useLatest.ts";
 // host one entry at a time (patch_provider_accounts), so two windows changing different accounts both keep their change.
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import type { HostSettings, MachineRef, ProviderAccountEdit } from "@goat2/contracts-rs";
+import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import "../i18n/groups/providers.ts";
 import { webT } from "../i18n/index.ts";
 import { useSettingsMachineScope } from "../settings/settingsScopeContext.ts";
 import { saveScopedHostSettings } from "../settings/scopedHostSettings.ts";
@@ -154,10 +156,13 @@ export function useProviderOrder({ scoped, machine: other = null }: { scoped: bo
     sends.current.queue = next.catch(() => undefined);
     return next;
   };
-  const edit = canEdit
+  const policy = shown?.policy.runningSessionSwitchPolicy;
+  const edit: HostAccounts["edit"] = canEdit
     ? async (driver: string, edits: readonly ProviderAccountEdit[]): Promise<string | null> => {
         const id = ++sends.current.last;
         dispatchAccounts({ type: "sent", key, id, change: { kind: "accounts", driver, edits } });
+        // A host that names affected threads takes move_threads, so an older one never gets an edit it does not know.
+        const waiting: { to: string; count: number }[] = [];
         const refused = await inTurn(async () => {
           for (const one of edits) {
             // Each click is a new request. Every edit states the result it wants, so one that ran twice changes nothing,
@@ -167,12 +172,21 @@ export function useProviderOrder({ scoped, machine: other = null }: { scoped: bo
               if (r.error?.reason === "remote_outdated") dispatchAccounts({ type: "outdated", key });
               return r.error?.message ?? webT("providers.port.refused");
             }
-            if (r.value?.providerAccounts) dispatchAccounts({ type: "accounts", key, value: r.value.providerAccounts });
+            const answer = r.value?.providerAccounts;
+            if (!answer) continue;
+            dispatchAccounts({ type: "accounts", key, value: answer });
+            if (one.kind === "set_default" && answer.affectedThreads) waiting.push({ to: one.instanceId, count: answer.affectedThreads });
           }
           return null;
         }).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
         dispatchAccounts({ type: "settled", key, id, took: refused === null });
-        return refused;
+        const last = waiting.at(-1);
+        // With the policy "restart" the host moves them already.
+        if (refused !== null || !last || policy !== "ask") return refused;
+        const move = await confirmWithDialogFallback(webT("providers.policy.movePrompt", { count: last.count }), {
+          labels: { confirm: webT("providers.policy.runningRestart"), cancel: webT("providers.policy.runningKeep") },
+        });
+        return move && edit ? edit(driver, [{ kind: "move_threads", instanceId: last.to }]) : null;
       }
     : null;
   const savePolicy = canEdit && other === null
@@ -194,14 +208,16 @@ export function useProviderOrder({ scoped, machine: other = null }: { scoped: bo
 export function useAccountView({ elsewhere, machine }: { readonly elsewhere: boolean; readonly machine: MachineRef | null }): {
   readonly view: AccountView;
   readonly setDefault: ((entries: ReadonlyArray<ServerProviderEntry>, entry: ServerProviderEntry) => Promise<string | null>) | null;
+  readonly edit: HostAccounts["edit"];
 } {
   const state = useProviderOrder({ scoped: false, machine: elsewhere ? machine : null });
-  if (elsewhere && machine === null) return { view: NO_ACCOUNT_VIEW, setDefault: null };
+  if (elsewhere && machine === null) return { view: NO_ACCOUNT_VIEW, setDefault: null, edit: null };
   const accounts = state.accounts ?? null;
-  const edit = accounts?.edit;
+  const edit = accounts?.edit ?? null;
   const save = elsewhere || accounts ? null : state.save;
   return {
     view: state,
+    edit,
     setDefault: edit ? (_entries, entry) => edit(entry.driver, [{ kind: "set_default", instanceId: entry.instanceId }])
       : save ? (entries, entry) => save(orderWithDefault(entries, entry.instanceId, state.order)) : null,
   };

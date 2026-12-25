@@ -3,6 +3,9 @@ import type { ArtifactCapabilities } from "./ArtifactCapabilities.ts";
 import type { ArtifactId } from "./ArtifactId.ts";
 import type { ArtifactKind } from "./ArtifactKind.ts";
 import type { ArtifactOrigin } from "./ArtifactOrigin.ts";
+import type { ArtifactPurpose } from "./ArtifactPurpose.ts";
+import type { ArtifactPurposeSource } from "./ArtifactPurposeSource.ts";
+import type { ArtifactSourceKind } from "./ArtifactSourceKind.ts";
 import type { ArtifactStatus } from "./ArtifactStatus.ts";
 import type { ArtifactVersionId } from "./ArtifactVersionId.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -37,4 +40,24 @@ versionCount?: number,
  * How many of the kept versions are pinned, so a list shows pins without one `artifact_get`
  * per row. Omitted when none.
  */
-pinnedCount?: number, createdAtMs: number, updatedAtMs: number, };
+pinnedCount?: number,
+/**
+ * What it is for (`artifact_set_purpose`). A host before the library omits it.
+ */
+purpose?: ArtifactPurpose, purposeSource?: ArtifactPurposeSource,
+/**
+ * What made it; omitted when that is not known.
+ */
+sourceKind?: ArtifactSourceKind,
+/**
+ * The thread or bot id of `sourceKind`; cleared when that thread is deleted for good.
+ */
+sourceId?: string,
+/**
+ * When it was archived; omitted while it is not.
+ */
+archivedAtMs?: number,
+/**
+ * When a person last opened it (`artifact_mark_opened`).
+ */
+lastOpenedAtMs?: number, createdAtMs: number, updatedAtMs: number, };

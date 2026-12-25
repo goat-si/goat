@@ -46,6 +46,11 @@ pub enum StoreError {
 }
 
 impl StoreError {
+    /// Whether another process kept the store's lock for the whole wait: nothing was read or written.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Read(e) if e.kind() == io::ErrorKind::TimedOut)
+    }
+
     /// v1 `isSecretAlreadyExistsError` (:157-158).
     pub fn is_already_exists(&self) -> bool {
         matches!(self, Self::Persist(e) if e.kind() == io::ErrorKind::AlreadyExists)

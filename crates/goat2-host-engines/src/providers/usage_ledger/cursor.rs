@@ -88,6 +88,9 @@ pub struct FileCursor {
     pub parser: FileParserState,
     #[serde(default)]
     pub events: Vec<UsageEvent>,
+    /// The newest attempts the provider refused, kept with the cursor's metadata.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<UsageEvent>,
     /// Database bookkeeping (SQLite mode only); never serialized.
     #[serde(skip)]
     pub slot: CursorSlot,
@@ -129,6 +132,13 @@ impl FileCursor {
         event: UsageEvent,
         dedup_index: &mut HashMap<String, usize>,
     ) -> bool {
+        if !event.accepted {
+            let key = event.dedup_key.as_deref();
+            let accepted = key.is_some_and(|key| dedup_index.contains_key(key));
+            self.refuse(event, accepted);
+            return false;
+        }
+        self.accept(&event);
         if let Some(key) = event.dedup_key.as_deref() {
             if let Some(&idx) = dedup_index.get(key)
                 && let Some(existing) = self.events.get_mut(idx)
@@ -162,6 +172,14 @@ impl FileCursor {
     /// Returns `true` when a new logical event was added, or `false` when an existing
     /// event was updated in-place.
     pub fn upsert_event(&mut self, event: UsageEvent) -> bool {
+        if !event.accepted {
+            let key = event.dedup_key.as_deref();
+            let accepted =
+                key.is_some() && self.events.iter().any(|e| e.dedup_key.as_deref() == key);
+            self.refuse(event, accepted);
+            return false;
+        }
+        self.accept(&event);
         if let Some(key) = event.dedup_key.as_deref()
             && let Some(existing) = self
                 .events

@@ -29,7 +29,12 @@ pub fn enabled_from_env() -> bool {
 
 /// Opens the store when the switch is on. A store that cannot open (another process owns it, a
 /// newer schema, an I/O error) leaves the host running without it.
-pub(crate) fn open_store(enabled: bool, data_dir: &Path, host_id: &str) -> Option<ArtifactStore> {
+pub(crate) fn open_store(
+    enabled: bool,
+    data_dir: &Path,
+    host_id: &str,
+    limit_gib: u32,
+) -> Option<ArtifactStore> {
     if !enabled {
         return None;
     }
@@ -38,6 +43,7 @@ pub(crate) fn open_store(enabled: bool, data_dir: &Path, host_id: &str) -> Optio
             if report != Default::default() {
                 tracing::info!(?report, "artifact store recovered at open");
             }
+            store.set_byte_limit(goat2_contracts::artifact_limit_bytes(limit_gib));
             Some(store)
         }
         Err(error) => {
@@ -60,21 +66,28 @@ pub(crate) const UPDATES_CAPACITY: usize = 256;
 /// while nothing was written.
 pub const MAINTENANCE_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Starts the periodic maintenance pass when the store is open. Called from [Host::start].
+/// How often the whole store is checked again after the pass that follows a start.
+const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Starts the integrity sweep and the periodic maintenance pass when the store is open. Called
+/// from [Host::start].
 pub(crate) fn start_maintenance(host: &Host) {
     if host.artifact_store().is_none() {
         return;
     }
     let weak = std::sync::Arc::downgrade(&host.inner);
+    let store = move || weak.upgrade()?.files.artifacts().clone();
     let task = tokio::spawn(async move {
         loop {
-            tokio::time::sleep(MAINTENANCE_EVERY).await;
-            let Some(inner) = weak.upgrade() else { return };
-            let Some(store) = inner.files.artifacts().clone() else {
-                return;
-            };
-            drop(inner);
-            let _ = tokio::task::spawn_blocking(move || store.maintain()).await;
+            let Some(swept) = store() else { return };
+            // Its own small steps with pauses, so writers never wait for a whole pass.
+            let _ = tokio::task::spawn_blocking(move || swept.sweep_in_background()).await;
+            let next = tokio::time::Instant::now() + SWEEP_EVERY;
+            while tokio::time::Instant::now() < next {
+                tokio::time::sleep(MAINTENANCE_EVERY).await;
+                let Some(store) = store() else { return };
+                let _ = tokio::task::spawn_blocking(move || store.maintain()).await;
+            }
         }
     });
     host.track(&task);

@@ -4,7 +4,7 @@
 import { HostClient } from "./client.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { FakeHost } from "./fakeHost.ts";
-import { seedDemoArtifactFleet, seedDemoArtifactGallery, seedDemoArtifacts, seedDemoBotArtifact } from "./fakeArtifacts.ts";
+import { seedDemoArtifactFleet, seedDemoArtifactGallery, seedDemoArtifactLibrary, seedDemoArtifacts, seedDemoBotArtifact } from "./fakeArtifacts.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachineProviderEntries } from "./fakeProviders.ts";
 import { demoArtifactFleetSnapshot, demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
 import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage.ts";
@@ -100,6 +100,11 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
   // The Reviewer bot's study guide, opened from its chip in the bot chat (e2e/bot-panel-links.spec.ts).
   if (scene === "bot-file-links") seedDemoBotArtifact(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
   if (scene === "bot-file-links-remote") seedDemoBotArtifact(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()), REMOTE_SCRIPTS_MACHINE);
+  if (scene === "artifacts-library") {
+    // The artifact library at its full size (e2e/artifacts-library.spec.ts).
+    seedDemoArtifactLibrary(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
+    fake.showFleetSnapshot(demoFleetSnapshot());
+  }
   if (scene === "artifacts-gallery") {
     // Artifact viewer polish (e2e/artifacts-viewer-polish.spec.ts): every kind, each with an older version to compare.
     seedDemoArtifactGallery(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));

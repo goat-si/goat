@@ -565,6 +565,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
         supported: () => Notification.isSupported(),
         appUserModelId: b.appUserModelId,
         openExternal: (url) => shell.openExternal(url),
+        macAddon: { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath },
       }),
     );
     for (const channel of [IPC_CHANNELS.NOTIFICATION_SHOW, IPC_CHANNELS.NOTIFICATION_CLOSE, IPC_CHANNELS.NOTIFICATION_DISMISS, IPC_CHANNELS.NOTIFICATION_STATUS, IPC_CHANNELS.OPEN_NOTIFICATION_SETTINGS]) {
@@ -626,6 +627,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     isThreadPopout: (win: Electron.BrowserWindow) => threadPopouts?.isPopout(win) ?? false,
     threadPopoutWindows: (): Electron.BrowserWindow[] => threadPopouts?.windows() ?? [],
     closeThreadPopouts: () => threadPopouts?.closeAll(),
+    keepOnTop: { state: () => threadPopouts?.keepOnTop.state() ?? { checked: false, enabled: false }, toggle: () => threadPopouts?.keepOnTop.toggle() },
     threadPopoutsMainWindowChanged: () => threadPopouts?.mainWindowChanged(),
     /** The app window in front, a thread popout or else the main window: the View menu's reload, devtools and zoom act on it. */
     frontAppWindow: (): Electron.BrowserWindow | undefined => {
