@@ -3,7 +3,8 @@
 // machine) and is there again when the form comes back.
 //
 // - One store per account and host (keptOwner), so another account never reads it. A session with no verified owner
-//   keeps its own, for as long as its client lives.
+//   keeps its own, until its client goes: then the text goes to the window's next client if it is the same person's
+//   (onSameOwner), else it is gone.
 // - Memory only: nothing here is written to disk.
 // - Never put the value of a secret in here. Secret values live in their open form alone.
 // - Clear it after a successful save or send and when the person discards it. A failure keeps it.
@@ -11,21 +12,30 @@ import { useState, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { hostUiScopes } from "../host/hostIdentity.ts";
+import { onSameOwner, presentOwner } from "../host/ownerHandover.ts";
 import { baseClient } from "../host/scopedClients.ts";
+import { joinKept, type KeptFormName } from "./joinKept.ts";
 
 export interface KeptStore<T> {
   readonly get: (place: string) => T | undefined;
   /** `undefined` from the change forgets the place. */
   readonly update: (place: string, change: (current: T | undefined) => T | undefined) => void;
   readonly subscribe: (listener: () => void) => () => void;
+  /**
+   * Moves everything into `heir`, where `join` settles a place both hold. This store then stands for `heir`, so a save
+   * that began before still clears what it sent.
+   */
+  readonly moveTo: (heir: KeptStore<T>, join: (place: string, earlier: T, moved: T) => T) => void;
 }
 
 export function createKeptStore<T>(): KeptStore<T> {
+  let movedTo: KeptStore<T> | null = null;
   const entries = new Map<string, T>();
   const listeners = new Set<() => void>();
   return {
-    get: (place) => entries.get(place),
+    get: (place) => (movedTo ? movedTo.get(place) : entries.get(place)),
     update: (place, change) => {
+      if (movedTo) return movedTo.update(place, change);
       const current = entries.get(place);
       const next = change(current);
       if (next === current) return;
@@ -37,6 +47,13 @@ export function createKeptStore<T>(): KeptStore<T> {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
+    moveTo: (heir, join) => {
+      if (movedTo) return;
+      for (const [place, moved] of entries) heir.update(place, (earlier) => (earlier === undefined ? moved : join(place, earlier, moved)));
+      entries.clear();
+      movedTo = heir;
+      for (const listener of [...listeners]) listener();
+    },
   };
 }
 
@@ -46,11 +63,12 @@ let ownerStore: { readonly scope: string; readonly store: KeptStore<unknown> } |
 
 /**
  * Whose text this is: the verified account on its host, or null while nobody is confirmed. The only place that decides
- * it. Text goes on to the next client (a restarted host, a new credential) only under the same owner; without one it
- * ends with its client.
+ * it. A desktop window's owner is presentOwner, the same after a host restart. A ?host= page and the hosted browser have
+ * none, there it is the verified UI scope.
  */
 export function keptOwner(client: HostClient): string | null {
-  return hostUiScopes.get(baseClient(client)) ?? null;
+  const base = baseClient(client);
+  return presentOwner(base) ?? hostUiScopes.get(base) ?? null;
 }
 
 export function keptStoreOf(client: HostClient): KeptStore<unknown> {
@@ -65,8 +83,13 @@ export function keptStoreOf(client: HostClient): KeptStore<unknown> {
   return store;
 }
 
+// What was typed before the account was confirmed goes to its owner. A confirmed owner's text is in ownerStore already.
+onSameOwner((from, to) => {
+  if (keptOwner(from) === null) sessionStores.get(from)?.moveTo(keptStoreOf(to), joinKept);
+});
+
 /** Names one form of one thing. Pass the machine too when the thing can live on another one. */
-export function keptPlace(form: string, ...thing: ReadonlyArray<string | number | null | undefined>): string {
+export function keptPlace(form: KeptFormName, ...thing: ReadonlyArray<string | number | null | undefined>): string {
   return JSON.stringify([form, ...thing.map((part) => part ?? null)]);
 }
 

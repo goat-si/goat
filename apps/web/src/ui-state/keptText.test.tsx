@@ -48,20 +48,20 @@ const show = (client: HostClient | null, place: string | null) => act(() => {
 
 it("keeps text per form and thing while the form is away", () => {
   const client = newClient();
-  show(client, keptPlace("comment", 7));
+  show(client, keptPlace("issue-comment", 7));
   act(() => keep("half a sentence"));
   expect(container.textContent).toBe("half a sentence");
   show(client, null);
-  show(client, keptPlace("comment", 8));
+  show(client, keptPlace("issue-comment", 8));
   expect(container.textContent).toBe("(empty)");
-  show(client, keptPlace("comment", 7));
+  show(client, keptPlace("issue-comment", 7));
   expect(container.textContent).toBe("half a sentence");
   act(() => keep(undefined));
   expect(container.textContent).toBe("(empty)");
 });
 
 it("gives the same owner its text back after a host restart, and nobody else", () => {
-  const place = keptPlace("comment", 7);
+  const place = keptPlace("issue-comment", 7);
   show(newClient("owner-a"), place);
   act(() => keep("mine"));
   // The host issues a new credential when it restarts, so the window gets a new client for the same owner. Until the
@@ -86,7 +86,7 @@ it("treats a page scoped to another machine as the same session", () => {
 
 it("forgets sent text also when its form is gone, but not what was typed after the send", () => {
   const client = newClient();
-  const place = keptPlace("comment", 7);
+  const place = keptPlace("issue-comment", 7);
   show(client, place);
   const whileOpen = keep;
   act(() => whileOpen("sent"));

@@ -10,6 +10,7 @@ import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
+import { hostDraftScope, hostOwnerScopes } from "../host/hostIdentity.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
 import { clearComposerDraft, composerDraftKeyForThread, getComposerDraft, setComposerDraftText } from "../composer/composerDraftStore.ts";
@@ -128,7 +129,9 @@ describe("the open thread is deleted while the person writes in it", () => {
 
   it("says before the click how many attachments stay behind, and leaves pasted text out of the count", async () => {
     const { container, host, client } = await openThread("t-billing", loaded);
-    const key = composerAttachmentDraftKey(null, "t-billing", null, client.storageScope);
+    // A signed-in desktop window keeps files under the account, which outlives the host's credential.
+    hostOwnerScopes.set(client, "owner-a");
+    const key = composerAttachmentDraftKey(null, "t-billing", null, hostDraftScope(client));
     const file = (id: string, more: Partial<ComposerAttachmentDraftEntry> = {}) =>
       ({ attachment: { type: "file", id, name: id + ".pdf", mimeType: "application/pdf", sizeBytes: 3, file: new File(["abc"], id + ".pdf") }, ...more }) as unknown as ComposerAttachmentDraftEntry;
     const stage = (entries: ReadonlyArray<ComposerAttachmentDraftEntry>) => act(async () => writeComposerAttachmentDraft(client, key, entries));

@@ -12,6 +12,7 @@ import { composerAttachmentDraftKey, readComposerAttachmentDraft, subscribeCompo
 import { unwrapLargePasteIntoText } from "../../composer/largePaste.ts";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClient, useHostSelector } from "../../host/HostProvider.tsx";
+import { hostDraftScope } from "../../host/hostIdentity.ts";
 import { threadKey, threadKeyParts } from "../../host/threadIdentity.ts";
 import { useWebLocale, webT } from "../../i18n/index.ts";
 import { Button } from "../../providers/ui.tsx";
@@ -69,7 +70,7 @@ function useUnsentText(threadId: string): string {
 function useStagedFiles(threadId: string): number {
   const client = useClient();
   const remote = threadKeyParts(threadId);
-  const key = composerAttachmentDraftKey(null, remote?.threadId ?? threadId, remote?.nodeId ?? null, client.storageScope);
+  const key = composerAttachmentDraftKey(null, remote?.threadId ?? threadId, remote?.nodeId ?? null, hostDraftScope(client));
   const read = () => readComposerAttachmentDraft(client, key);
   return useSyncExternalStore(subscribeComposerAttachmentDrafts, read, read).filter((entry) => entry.pasteChipId === undefined).length;
 }
