@@ -208,11 +208,12 @@ final class Build33PadResizeTests: XCTestCase {
     func testAFileThatOpensWhileTheWindowWidensHasTheFilesBesideIt() async throws {
         let isInApp = !UIApplication.shared.connectedScenes.isEmpty
         for (size, hasList) in [(Self.wide, true), (CGSize(width: 834, height: 1194), false)] {
-            for waits in [true, false] {
-                let moment = "\(size.width) wide, waits \(waits)"
+            // The file is the first page of the list, or lies above another one, and the window widens at once or in the slide.
+            for (isFirst, waits) in [(true, true), (true, false), (false, true), (false, false)] {
+                let moment = "\(size.width) wide, first page \(isFirst), waits \(waits)"
                 let (navigator, probe) = try await openShell()
                 await narrow(navigator)
-                try await openPages(1, navigator, probe, moment)
+                if !isFirst { try await openPages(1, navigator, probe, moment) }
                 let context = GoatFilesContext(GoatThreadRef(environmentId: "mac-studio", threadId: "thr-keychain"))
                 XCTAssertTrue(navigator.navigate(.threadFile(context, path: "README.md")), moment)
                 if waits { await pause() }

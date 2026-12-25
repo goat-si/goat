@@ -22,9 +22,11 @@ struct WorkspacePadShell: View {
     let onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)?
     /// The split view is folded into one column. It follows `isNarrow` when no page is moving.
     @State private var collapsed: Bool
-    /// The files column stays closed one turn longer than `collapsed`: opened in the same turn as the unfolding, the window
-    /// is left with neither the list nor the files.
+    /// The files column stays closed until UIKit has unfolded the split view, which it does a moment after `collapsed` ends.
+    /// Opened before that, the column never shows, and the list can be missing too.
     @State private var holdsFilesColumn: Bool
+    /// Counts the changes of `collapsed`, so that each one waits for UIKit anew.
+    @State private var foldChanges = 0
     @State private var pageMotion = WorkspacePageMotion()
     @State private var columnVisibility: NavigationSplitViewVisibility = WorkspaceSidebarChoice.visible
     /// Bumped when the split view must be told the suppressed visibility again.
@@ -101,13 +103,17 @@ struct WorkspacePadShell: View {
         .navigationSplitViewStyle(.balanced)
         // The split view's own trailing column, as RN's UIKit inspector column is the split controller's
         // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
-        .workspaceFilesInspector(viewModel, isFolded: collapsed || holdsFilesColumn)
-        .onChange(of: collapsed) { _, folded in Task { holdsFilesColumn = folded } }
+        .workspaceFilesInspector(viewModel, isFolded: holdsFilesColumn)
+        .task(id: foldChanges) {
+            guard !collapsed else { return }
+            await pageMotion.untilUnfolded()
+            if !Task.isCancelled { holdsFilesColumn = false }
+        }
         // A window can be too narrow for two columns and still have a regular width.
         .environment(\.horizontalSizeClass, collapsed ? .compact : .regular)
         .background { WorkspacePageMotionReader(motion: pageMotion) }
         .onChange(of: isNarrow) { _, narrow in
-            pageMotion.whenStill { collapsed = narrow }
+            pageMotion.whenStill { fold(narrow) }
         }
         .onAppear {
             restorePadSceneIfNeeded()
@@ -133,6 +139,13 @@ struct WorkspacePadShell: View {
         .onChange(of: isWorkspaceUnobstructed) { _, unobstructed in
             if !unobstructed { closePalette() }
         }
+    }
+
+    private func fold(_ narrow: Bool) {
+        guard collapsed != narrow else { return }
+        collapsed = narrow
+        holdsFilesColumn = true
+        foldChanges += 1
     }
 
     private var commands: WorkspacePadCommands { WorkspacePadCommands(workspace: viewModel, collapsed: collapsed) }
@@ -408,6 +421,18 @@ private final class WorkspacePageMotion {
         if !isWaiting { check() }
     }
 
+    /// Returns when UIKit shows the columns again and nothing in the split view moves. UIKit tells this only to the delegate of the
+    /// split view, which belongs to SwiftUI, so it is asked here until it holds for two looks in a row.
+    func untilUnfolded() async {
+        #if canImport(UIKit)
+        var calmLooks = 0
+        while calmLooks < 2, !Task.isCancelled {
+            calmLooks = isUnfolded ? calmLooks + 1 : 0
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #endif
+    }
+
     private func check() {
         isWaiting = waitForPage()
         guard !isWaiting else { return }
@@ -428,6 +453,15 @@ private final class WorkspacePageMotion {
     }
 
     #if canImport(UIKit)
+    private var isUnfolded: Bool {
+        guard let split = view?.window?.rootViewController.flatMap(Self.splitView(in:)) else { return false }
+        return !split.isCollapsed && split.transitionCoordinator == nil
+    }
+
+    private static func splitView(in controller: UIViewController) -> UISplitViewController? {
+        controller as? UISplitViewController ?? controller.children.lazy.compactMap(splitView(in:)).first
+    }
+
     /// A window that turns or is resized has a transition too, without a page that leaves.
     private static func pageTransition(in controller: UIViewController) -> (any UIViewControllerTransitionCoordinator)? {
         if controller is UINavigationController, let move = controller.transitionCoordinator, move.viewController(forKey: .from) != nil {
