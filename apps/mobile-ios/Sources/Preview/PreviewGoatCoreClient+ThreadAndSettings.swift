@@ -413,6 +413,7 @@ extension PreviewGoatCoreClient {
     }
 
     func markInlineApprovalResolved(decisionID: String, label: String) {
+        updateDemoThreadStatus()
         for (threadID, list) in messagesByThreadID {
             messagesByThreadID[threadID] = list.map { msg in
                 guard let approval = msg.inlineApproval, approval.decisionID == decisionID else { return msg }
@@ -432,6 +433,7 @@ extension PreviewGoatCoreClient {
     }
 
     func markInlineAskAnswered(decisionID: String, answer: String) {
+        updateDemoThreadStatus()
         for (threadID, list) in messagesByThreadID {
             messagesByThreadID[threadID] = list.map { msg in
                 guard let ask = msg.askRequest, ask.decisionID == decisionID else { return msg }

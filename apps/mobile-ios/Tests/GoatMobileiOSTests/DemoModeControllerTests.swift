@@ -206,6 +206,39 @@ final class DemoModeControllerTests: XCTestCase {
         XCTAssertTrue(left.isEmpty)
     }
 
+    /// The thread list says "Approval" or "Input" only while the inbox still has something of that thread.
+    func testAThreadStopsWaitingWhenItsRequestsAreAnswered() async throws {
+        let client = DemoModeFixtures.makeClient()
+        func status(_ title: String) async throws -> ThreadListStatus? {
+            try await client.loadWorkspaceSnapshot().threads.first { $0.title == title }?.status
+        }
+        let before = try await status("Prepare release 2.4")
+        XCTAssertEqual(before, .approval)
+        try await client.resolveDecision(decisionID: "dec-demo-tests", action: .approve)
+        let withDecisionLeft = try await status("Prepare release 2.4")
+        XCTAssertEqual(withDecisionLeft, .input)
+        try await client.answerDecision(decisionID: "dec-demo-ship", answer: "ship")
+        try await client.answerDecision(decisionID: "dec-demo-search", answer: "Newest")
+        let released = try await status("Prepare release 2.4"), searched = try await status("Speed up help center search")
+        XCTAssertEqual(released, .ready)
+        XCTAssertEqual(searched, .ready)
+    }
+
+    func testAnEditedArtifactKeepsItsEarlierText() async throws {
+        let client = DemoModeFixtures.makeClient(), machine = "mac-studio"
+        let listed = try await client.listArtifacts(machineID: machine)
+        let artifact = try XCTUnwrap(listed.first), first = artifact.latestVersion
+        let original = try await client.readArtifactText(machineID: machine, artifactID: artifact.artifactId, version: first).text
+        _ = try await client.updateArtifact(machineID: machine, artifactID: artifact.artifactId, expectedVersion: first, text: "Shorter")
+        let edited = try await client.readArtifactText(machineID: machine, artifactID: artifact.artifactId, version: first + 1).text
+        let earlier = try await client.readArtifactText(machineID: machine, artifactID: artifact.artifactId, version: first).text
+        XCTAssertEqual(edited, "Shorter")
+        XCTAssertEqual(earlier, original)
+        _ = try await client.restoreArtifact(machineID: machine, artifactID: artifact.artifactId, version: first, expectedVersion: first + 1)
+        let restored = try await client.readArtifactText(machineID: machine, artifactID: artifact.artifactId, version: first + 2).text
+        XCTAssertEqual(restored, original)
+    }
+
     func testABotKeepsTheConversation() async throws {
         let client = DemoModeFixtures.makeClient(), service = GoatBotRouteScreen.service(for: client)
         let bots = try await service.listBots()

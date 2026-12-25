@@ -74,3 +74,24 @@ extension DemoModeFixtures {
         )
     }
 }
+
+extension PreviewGoatCoreClient {
+    /// In the demo a thread waits only for what is still in the inbox. A computer sends the new status in the real app.
+    /// The caller holds the lock.
+    func updateDemoThreadStatus() {
+        guard demoMode != nil else { return }
+        snapshot = copySnapshot(threads: snapshot.threads.map { thread in
+            guard thread.status == .approval || thread.status == .input else { return thread }
+            let open = snapshot.inboxItems.filter { $0.threadID == thread.id }
+            let status: ThreadListStatus = open.isEmpty ? .ready : open.contains { $0.kind == .approval } ? .approval : .input
+            guard status != thread.status else { return thread }
+            return ThreadSummary(
+                id: thread.id, title: thread.title, projectName: thread.projectName, machineName: thread.machineName,
+                previewText: thread.previewText, runState: status.runState, unreadCount: thread.unreadCount, isPinned: thread.isPinned,
+                isArchived: thread.isArchived, isOwnedAgent: thread.isOwnedAgent, machineID: thread.machineID, status: status,
+                projectID: thread.projectID, projectTitle: thread.projectTitle, projectWorkspaceRoot: thread.projectWorkspaceRoot,
+                updatedAt: thread.updatedAt, providerID: thread.providerID
+            )
+        })
+    }
+}

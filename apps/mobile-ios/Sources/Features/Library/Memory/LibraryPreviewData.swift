@@ -9,6 +9,8 @@ public final class PreviewLibraryClient: GoatLibraryClientProtocol, GoatArtifact
     private var memoryByMachine: [String: (status: HostMemoryStatusSnapshot, files: [HostMemoryFileEntry], contents: [String: String])]
     private var details: [String: ArtifactDetail]
     private var texts: [String: String]
+    /// The text of a version that is not the artifact's latest any more, by version id.
+    private var earlierTexts: [String: String] = [:]
     private var botNotesByMachine: [String: BotNotesSnapshot]
     private var botFilesByMachine: [String: [LibraryBotFileEntry]]
     private var archivedThreadsByMachine: [String: [ThreadSummary]]
@@ -218,7 +220,7 @@ public final class PreviewLibraryClient: GoatLibraryClientProtocol, GoatArtifact
             guard let entry = found.versions.first(where: { $0.version == version }) else {
                 throw ArtifactsClientError.notFound(message: nil)
             }
-            return ArtifactText(artifact: found.artifact, version: entry, text: texts[artifactID] ?? "")
+            return ArtifactText(artifact: found.artifact, version: entry, text: earlierTexts[entry.versionId] ?? texts[artifactID] ?? "")
         }
     }
 
@@ -266,6 +268,27 @@ public final class PreviewLibraryClient: GoatLibraryClientProtocol, GoatArtifact
             let entry = ArtifactVersionRecord(
                 artifactId: artifactID, version: next, versionId: "\(artifactID)_v\(next)", contentSha256: "sha256:\(next)",
                 rawBytes: 1_024, pinned: false, change: "Restored v\(version)", createdAt: found.artifact.updatedAt
+            )
+            let restored = found.versions.first { $0.version == version }.flatMap { earlierTexts[$0.versionId] }
+            for older in found.versions where earlierTexts[older.versionId] == nil { earlierTexts[older.versionId] = texts[artifactID] }
+            if let restored { texts[artifactID] = restored }
+            let updated = store(record(found.artifact, latest: next, versions: found.versions.count + 1), versions: [entry] + found.versions)
+            return ArtifactWrite(artifact: updated.artifact, version: entry)
+        }
+    }
+}
+
+extension PreviewLibraryClient {
+    public func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String) async throws -> ArtifactWrite {
+        try lock.withLock {
+            let found = try detail(artifactID)
+            guard found.artifact.latestVersion == expectedVersion else { throw ArtifactsClientError.versionConflict(message: nil) }
+            for version in found.versions where earlierTexts[version.versionId] == nil { earlierTexts[version.versionId] = texts[artifactID] }
+            texts[artifactID] = text
+            let next = expectedVersion + 1
+            let entry = ArtifactVersionRecord(
+                artifactId: artifactID, version: next, versionId: "\(artifactID)_v\(next)", contentSha256: "sha256:\(next)",
+                rawBytes: text.utf8.count, pinned: false, change: "Edited", createdAt: found.artifact.updatedAt
             )
             let updated = store(record(found.artifact, latest: next, versions: found.versions.count + 1), versions: [entry] + found.versions)
             return ArtifactWrite(artifact: updated.artifact, version: entry)
@@ -338,5 +361,9 @@ extension PreviewGoatCoreClient: GoatLibraryClientProtocol, GoatArtifactsClientP
 
     public func restoreArtifact(machineID: String, artifactID: String, version: Int, expectedVersion: Int) async throws -> ArtifactWrite {
         try await library.restoreArtifact(machineID: machineID, artifactID: artifactID, version: version, expectedVersion: expectedVersion)
+    }
+
+    public func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String) async throws -> ArtifactWrite {
+        try await library.updateArtifact(machineID: machineID, artifactID: artifactID, expectedVersion: expectedVersion, text: text)
     }
 }
