@@ -63,8 +63,8 @@ class PhoneAlertDeliveryTest {
         poster.onFrame("env", frame.replace("\"Aa\"", "\"ev2\"").replace("\"threadId\"", "\"botId\":\"bot-1\",\"threadId\""), NotificationPrivacyMode.SAFE_GENERIC)
         val botIntent = shadowOf(manager.activeNotifications.single { it.tag.endsWith("ev2") }.notification.contentIntent).savedIntent
         val botLink = GoatDeepLink.parse(botIntent.data.toString()) as GoatDeepLink.Detail
-        // A bot reply opens the bot chat (goat2-client-core push_normalizer.rs, kind bot_reply with a botId).
-        assertEquals(GoatRoute.GoatBot("bot-1", "env"), botLink.route)
+        // A bot has several chats. The thread names the one that answered, and the navigator opens it as that bot's chat.
+        assertEquals(GoatRoute.Thread(GoatThreadTarget.Existing(si.goat.mobile.navigation.GoatThreadRef("env", "t1"))), botLink.route)
         poster.onAttention("env", """{"kind":"failed","eventId":"ev3","botId":"bot-1","taskId":"task","generation":2}""", NotificationPrivacyMode.SAFE_GENERIC)
         val legacy = shadowOf(manager.activeNotifications.single { it.tag.endsWith("ev3") }.notification.contentIntent).savedIntent
         assertEquals(GoatRoute.GoatBot("bot-1", "env"), (GoatDeepLink.parse(legacy.data.toString()) as GoatDeepLink.Detail).route)

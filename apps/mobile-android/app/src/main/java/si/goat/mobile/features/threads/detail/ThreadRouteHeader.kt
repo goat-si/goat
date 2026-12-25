@@ -543,11 +543,13 @@ internal fun ThreadRouteHeader(
         }
     }
     val baseChrome = headerProjection(ref, state, workspace, loading, threadMetadata, boardSummary, projectScripts, liveTerminalCount)
+    val liveViewThread = LocalLiveViewThread.current ?: { ref }
     val routes = destinations ?: ThreadChromeDestinations.routed(
         navigator = navigator,
         ref = ref,
         cwd = workspace.summaryFor(ref)?.threadCwd,
         projectName = baseChrome.projectTitle,
+        liveViewThread = liveViewThread,
     )
     val runScript = routes.runProjectScript
     val scriptRoutes = if (runScript == null) routes else routes.copy(

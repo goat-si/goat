@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings.bot
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,7 +15,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -23,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -39,7 +43,9 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatDiscardDialog
 import si.goat.mobile.designsystem.components.GoatFaceChoice
+import si.goat.mobile.designsystem.components.rememberDiscardGuard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.BOT_NEUTRAL_COLOR
 import si.goat.mobile.features.bots.BotRosterEntry
@@ -187,17 +193,28 @@ internal fun BotProfileEditorSheet(
     val busy = saving || uploading
     val patch = botProfilePatch(saved, draft)
     val canSave = !busy && draft.name.isNotBlank() && patch.length() > 0 && draft.tools?.isValid != false
+    val discard = rememberDiscardGuard(isDirty = patch.length() > 0, onClose = onDismiss)
+    // The sheet keeps the first of these it is given, so it reads what is true when it is asked.
+    val mayHide by rememberUpdatedState({ !busy && !discard.holds() })
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = remember { { target: SheetValue -> target != SheetValue.Hidden || mayHide() } },
+    )
+    GoatDiscardDialog(discard)
     ModalBottomSheet(
-        onDismissRequest = { if (!busy) onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busy }),
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = colors.screen,
+        // Material hides the sheet on Back without asking, so Back is handled below.
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
+        BackHandler { if (mayHide()) scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() } }
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.b21_bot_cancel)) }
+                TextButton(onClick = discard::close, enabled = !busy) { Text(stringResource(R.string.b21_bot_cancel)) }
                 Text(stringResource(R.string.b21_bot_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 TextButton(
                     enabled = canSave,

@@ -36,6 +36,7 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.core.transport.SupervisorHostState
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.prs.PullRequestRoutingPermissions
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
@@ -73,6 +74,7 @@ internal class LiveGoatCoreClientRuntime(
     internal data class ResolvedRouteTarget(val transportEnvironmentId: String, val remoteMachine: Pair<String, String>? = null)
 
     val newTaskCatalogFlow = MutableStateFlow(NewTaskCatalog.NotAttached)
+    @Volatile internal var pullRequestRouting = PullRequestRoutingPermissions.NotAttached
     val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     private val drainRunning = AtomicBoolean(false)

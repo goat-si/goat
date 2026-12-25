@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -31,6 +32,7 @@ import kotlinx.coroutines.sync.withLock
 import si.goat.mobile.R
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.ScreenRunMeta
 import si.goat.mobile.core.rpc.ScreenStepActivity
 import si.goat.mobile.core.rpc.ScreenStepSurface
@@ -39,10 +41,13 @@ import si.goat.mobile.core.rpc.TurnItemDetailMeta
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.liveview.overlay.decodeWave11FRemoteTarget
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.media.decodeBoundedBitmap
+import si.goat.mobile.features.threads.board.encodeRemoteMachineThreadId
 import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 
@@ -159,6 +164,22 @@ internal fun screenStepLabel(run: ScreenRunMeta, hostLabel: String): String {
     }
 }
 
+/** Names the open thread for its live screens, asked when one opens. Null outside a thread page. */
+internal val LocalLiveViewThread = staticCompositionLocalOf<(() -> GoatThreadRef)?> { null }
+
+/**
+ * The thread with the computer that relays it. That computer streams the live screen, so for a thread behind a Hub the bare
+ * [ref] of the page reaches nothing. [opened] is the route as it was opened: it names the relay when a link or a push did. A
+ * thread list row does not, so the connection says it.
+ */
+internal fun liveViewThreadRef(opened: GoatThreadRef, ref: GoatThreadRef, runtime: LiveGoatCoreClientRuntime?): GoatThreadRef {
+    val named = decodeWave11FRemoteTarget(opened.threadId, opened.environmentId)
+    if (named.remoteNodeId != null && named.transportEnvironmentId != null && named.transportEnvironmentId != named.remoteNodeId) return opened
+    val (relay, machine) = runtime?.resolveTransportAndMachine(ref.environmentId) ?: return ref
+    val node = machine?.optString("nodeId").orEmpty()
+    return if (relay.isNullOrBlank() || node.isEmpty()) ref else GoatThreadRef(relay, encodeRemoteMachineThreadId(node, ref.threadId))
+}
+
 /**
  * Opens the live screen of a running step (RN `thread-work-log.tsx:1119-1146`): the browser for a site, the desktop for
  * everything else on the machine, and the device preview for a phone. Null when the step has ended or no such screen is
@@ -172,12 +193,15 @@ internal fun screenStepLiveView(run: ScreenRunMeta): (() -> Unit)? {
     if (scope == null || threadId.isNullOrBlank()) return null
     val navigator = LocalGoatNavigator.current
     val ref = GoatThreadRef(scope.environmentId, threadId)
-    val route = when (run.surface) {
+    val liveViewThread = LocalLiveViewThread.current ?: { ref }
+    fun route(): GoatRoute = when (run.surface) {
+        // A relay passes on no device previews, so this one stays with the thread's own computer.
         ScreenStepSurface.PHONE -> GoatRoute.ThreadDevicePreview(ref)
-        ScreenStepSurface.BROWSER -> GoatRoute.ThreadBrowserPreview(ref, surface = RemoteBrowserSurface.BROWSER)
-        else -> GoatRoute.ThreadBrowserPreview(ref, surface = RemoteBrowserSurface.DESKTOP)
+        ScreenStepSurface.BROWSER -> GoatRoute.ThreadBrowserPreview(liveViewThread(), surface = RemoteBrowserSurface.BROWSER)
+        else -> GoatRoute.ThreadBrowserPreview(liveViewThread(), surface = RemoteBrowserSurface.DESKTOP)
     }
-    return if (navigator.canOpen(route.name)) ({ navigator.navigate(route) }) else null
+    val name = if (run.surface == ScreenStepSurface.PHONE) GoatRouteName.ThreadDevicePreview else GoatRouteName.ThreadBrowserPreview
+    return if (navigator.canOpen(name)) ({ navigator.navigate(route()) }) else null
 }
 
 @get:StringRes
