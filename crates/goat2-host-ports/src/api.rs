@@ -1984,14 +1984,15 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
-    /// A person's `offload_thread` for a thread of this machine: answers with `threadOffload`.
-    async fn offload_thread(
+    /// A person's `offload_thread` or `delete_finished_threads` for a thread of this machine: answers
+    /// with `threadOffload` or `threadCleanup`.
+    async fn person_thread_command(
         &self,
         _frame: goat2_contracts::ClientFrame,
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
         Err(command_error(
             Reason::NotAvailable,
-            "this host cannot move threads",
+            "this host cannot do that",
         ))
     }
     /// Host start: continues or ends the thread moves the last process left open.

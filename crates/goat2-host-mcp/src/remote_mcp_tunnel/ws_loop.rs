@@ -35,6 +35,11 @@ const WS_MAX_FRAME_BYTES: usize = REMOTE_MCP_MAX_REQUEST_BYTES + 16 * 1024;
 const OUTBOUND_CONTROL_SEND_TIMEOUT: Duration = Duration::from_millis(200);
 const OUTBOUND_RESPONSE_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITER_FLUSH_TIMEOUT: Duration = Duration::from_millis(150);
+const RECONNECT_MIN: Duration = Duration::from_millis(250);
+const RECONNECT_MAX: Duration = Duration::from_secs(10);
+/// A connection that lasted this long worked, and the next wait starts over. A gateway that accepts
+/// and hangs up at once was reconnected to several times a second for as long as it did so.
+const RECONNECT_RESET_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy)]
 pub struct WsTimingConfig {
@@ -106,8 +111,7 @@ pub(super) async fn run_tunnel_loop(
     generation: u64,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    let mut backoff = Duration::from_millis(250);
-    let max_backoff = Duration::from_secs(10);
+    let mut backoff = RECONNECT_MIN;
 
     loop {
         if *shutdown_rx.borrow() {
@@ -186,7 +190,7 @@ pub(super) async fn run_tunnel_loop(
 
         match connect_result {
             Ok(Ok((ws_stream, _))) => {
-                backoff = Duration::from_millis(250);
+                let connected = tokio::time::Instant::now();
                 update_state(&runtime, generation, RemoteMcpTunnelState::Connected, None);
                 #[cfg(any(test, feature = "test-support"))]
                 let in_flight_hook = overrides
@@ -205,6 +209,9 @@ pub(super) async fn run_tunnel_loop(
                 .await;
                 if closed_by_shutdown {
                     return;
+                }
+                if connected.elapsed() >= RECONNECT_RESET_AFTER {
+                    backoff = RECONNECT_MIN;
                 }
                 update_state(
                     &runtime,
@@ -233,10 +240,12 @@ pub(super) async fn run_tunnel_loop(
             }
         }
 
-        if wait_or_shutdown(&mut shutdown_rx, backoff).await {
+        // Between half and all of the step, so hosts cut off together do not come back together.
+        let wait = backoff.mul_f64(rand::random_range(0.5..=1.0));
+        if wait_or_shutdown(&mut shutdown_rx, wait).await {
             return;
         }
-        backoff = (backoff * 2).min(max_backoff);
+        backoff = (backoff * 2).min(RECONNECT_MAX);
     }
 }
 

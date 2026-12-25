@@ -16,6 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+use goat2_engine_api::spawn_guard::ProcessTree;
 pub use goat2_host_kit::cancel::CancellationToken;
 
 mod cancel_push;
@@ -207,6 +208,8 @@ pub use goat2_engine_api::GroupGuard;
 /// [`GitOptions::hold_until_exit`] until git is gone.
 struct ExitGate {
     child: Option<tokio::process::Child>,
+    /// Windows: git and all it starts (git on PATH there is a wrapper around the real one).
+    tree: ProcessTree,
     hold: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
     exited: bool,
 }
@@ -219,8 +222,10 @@ impl Drop for ExitGate {
         let (Some(mut child), Some(hold)) = (self.child.take(), self.hold.take()) else {
             return;
         };
+        self.tree.terminate();
         let _ = child.start_kill();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let tree = self.tree.clone();
             handle.spawn(async move {
                 // No time cap: the hold goes only once git is confirmed gone (a git stuck in
                 // uninterruptible I/O keeps its repository's admin commands waiting, never
@@ -232,9 +237,18 @@ impl Drop for ExitGate {
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
+                tree_empty(&tree).await;
                 drop(hold);
             });
         }
+    }
+}
+
+/// Waits until no process of a terminated tree is left (Windows; returns at once elsewhere, and
+/// when Windows cannot tell).
+async fn tree_empty(tree: &ProcessTree) {
+    while tree.alive() == Some(true) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -405,12 +419,12 @@ impl Git {
                     None,
                 ));
             }
-            match cmd.spawn() {
-                Ok(child) => {
+            match ProcessTree::spawn(&mut cmd, |cmd| cmd.spawn()) {
+                Ok(spawned) => {
                     // Counts processes that started, not attempts (lane WC S2 review P2).
                     #[cfg(any(test, feature = "test-support"))]
                     spawn_log::record(operation, cwd, &args);
-                    break child;
+                    break spawned;
                 }
                 Err(e) if e.raw_os_error() == Some(ETXTBSY) && attempts < 10 => {
                     attempts += 1;
@@ -434,8 +448,10 @@ impl Git {
                 }
             }
         };
+        let (spawned, tree) = spawned;
         let mut gate = ExitGate {
             child: Some(spawned),
+            tree: tree.clone(),
             hold: opts.hold_until_exit.take(),
             exited: false,
         };
@@ -534,10 +550,15 @@ impl Git {
             tokio::select! {
                 () = cancelled, if exited.is_none() => {
                     guard.kill();
+                    tree.terminate();
                     let _ = child.start_kill();
-                    let reaped = tokio::time::timeout(Duration::from_secs(5), child.wait())
-                        .await
-                        .is_ok_and(|res| res.is_ok());
+                    let reaped = tokio::time::timeout(Duration::from_secs(5), async {
+                        let exited = child.wait().await.is_ok();
+                        tree_empty(&tree).await;
+                        exited
+                    })
+                    .await
+                    .unwrap_or(false);
                     guard.disarm();
                     if reaped {
                         gate.exited = true;
@@ -571,6 +592,7 @@ impl Git {
                     // Reaped: its process-group id may be reused from now on, so a later
                     // cancellation must not signal it (what git left running is not GOAT's to stop).
                     guard.disarm();
+                    tree.release();
                     drain_until = Some(Instant::now() + EXIT_DRAIN);
                 },
                 () = sleep => {
@@ -579,6 +601,7 @@ impl Git {
                         break;
                     }
                     guard.kill();
+                    tree.terminate();
                     let _ = child.start_kill();
                     let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
                     guard.disarm();
@@ -778,6 +801,8 @@ pub async fn pump(
 mod cancel_push_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, windows))]
+mod windows_tree_tests;
 
 /// Tests (`test-support`): every git this module starts, by working folder and subcommand, so a
 /// test can count the git processes a step spends under its own fixture folder (lane WC A2).

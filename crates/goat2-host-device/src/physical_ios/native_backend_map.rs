@@ -177,6 +177,7 @@ pub(crate) fn foreground_from_detail(detail: &Value) -> ForegroundState {
         locked,
         incoming_call_detected,
         top_banner_detected,
+        observed_bundle_ids: vec![],
     }
 }
 

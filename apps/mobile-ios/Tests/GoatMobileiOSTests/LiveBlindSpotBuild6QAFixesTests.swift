@@ -410,6 +410,10 @@ final class LiveBlindSpotBuild6QAFixesTests: XCTestCase {
         // Fire two concurrent `markThreadRead` calls for the same thread: must coalesce into 1 flight,
         // retry once on backpressure, and succeed cleanly!
         let threadID = "\(envID)::thr-dedup"
+        bridge.emitInboundFrame(environmentID: envID, socketID: "sock-b6-retry", rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+            "type": "card_changed", "card": ["id": "thr-dedup", "title": "GOAT", "status": "idle", "unread": true, "appliedSeq": 4],
+        ]))
+        await client.waitForDrainIdle()
         async let first: Void = client.markThreadRead(threadID: threadID, visitedAt: nil)
         async let second: Void = client.markThreadRead(threadID: threadID, visitedAt: nil)
         try await first

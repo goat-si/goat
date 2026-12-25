@@ -428,6 +428,7 @@ fn a_loss_that_cannot_be_written_down_is_found_at_the_next_start() {
     assert!(second.check_scope("project:q", real_now).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_ledger_that_is_lost_while_the_host_runs_blocks_everything() {
     let dir = tempfile::tempdir().unwrap();
@@ -440,7 +441,32 @@ fn a_ledger_that_is_lost_while_the_host_runs_blocks_everything() {
     std::fs::remove_file(&path).unwrap();
     assert!(blocked(&host));
     std::fs::write(&path, "").unwrap();
-    #[cfg(unix)]
+    assert!(blocked(&host));
+}
+
+/// Windows does not delete or move a file SQLite holds open, so the ledger cannot be lost that way while the host runs.
+#[cfg(windows)]
+#[test]
+fn a_ledger_in_use_cannot_be_deleted_or_moved_away() {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let dir = tempfile::tempdir().unwrap();
+    let path = BurnLedger::path(dir.path());
+    let host = host(dir.path());
+    host.compare_phones(Some(&listed(&["phone"])), NOW);
+    host.compare_nodes(&listed(&[]), NOW);
+    burn(&host, "req_1", "phone", None);
+    for refused in [
+        std::fs::remove_file(&path),
+        std::fs::rename(&path, path.with_extension("moved")),
+    ] {
+        assert_eq!(
+            refused.unwrap_err().raw_os_error(),
+            Some(ERROR_SHARING_VIOLATION)
+        );
+    }
+    // The record goes on: this phone's values are known, and its removal still blocks them.
+    assert!(!blocked(&host));
+    host.compare_phones(Some(&listed(&[])), NOW);
     assert!(blocked(&host));
 }
 

@@ -158,6 +158,12 @@ impl ThreadStore for LaneAStore {
         self.store.fold(id)
     }
 
+    fn resend_blocked(&self, id: &ThreadId) -> bool {
+        self.store
+            .with_fold(id, goat2_host_kit::stranded_queue::resend_blocked_in)
+            .is_ok_and(|blocked| blocked == Some(true))
+    }
+
     fn cards(&self) -> Vec<ThreadCard> {
         self.store.cards_after(None).cards
     }

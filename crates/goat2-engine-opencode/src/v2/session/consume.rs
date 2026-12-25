@@ -614,6 +614,9 @@ impl Inner {
             .iter()
             .find(|m| m.get("type").and_then(Value::as_str) == Some("idle"))
             .and_then(|m| m.get("outcome").and_then(Value::as_str).map(str::to_owned));
+        if let Some(turn) = st.active.as_mut().filter(|turn| turn.id == turn_id) {
+            turn.projection.recover_step(history);
+        }
         let mut compaction_ordinal = 0;
         for message in history.iter().rev() {
             let id = message

@@ -206,6 +206,10 @@ pub enum Msg {
         follow_up_mode: Option<goat2_contracts::FollowUpMode>,
         reply: Reply<()>,
     },
+    /// The host moves this thread to another account of its provider, where it goes on ([account_move]).
+    MoveAccount(goat2_contracts::ModelSelection, Reply<()>),
+    /// The thread that stopped at its limit does not go on by itself: whoever waits for it is told.
+    TellUntold,
     /// A bot provider reconciliation decided outside the command lock: switches (deferring while
     /// busy, as [Msg::SwitchProvider] with `defer_if_busy`) only if, when it reaches the mailbox,
     /// the host is not shutting down, the bot still owns this thread with `expected_profile` as
@@ -331,8 +335,8 @@ pub enum Msg {
     /// The thread is being deleted (v1 ThreadDeletion.ts:57-88): its run ends, its engine stops,
     /// and from here the actor refuses everything (the store delete follows, [Host::delete_thread]).
     Delete(Reply<()>),
-    /// Person or MCP deletion: refuse while work is live.
-    DeleteIdle(Reply<()>),
+    /// Person or MCP deletion: refuse while work is live, or once the thread changed.
+    DeleteIdle(crate::thread_actions::IdleDelete, Reply<()>),
     /// A confirmed connector disconnect rewrites this thread next: end its run and its engine
     /// session. With `clear` the thread no longer names that session.
     StopForPurge {
@@ -497,6 +501,8 @@ impl std::fmt::Debug for Msg {
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",
+            Msg::MoveAccount(..) => "move_account",
+            Msg::TellUntold => "tell_untold",
             Msg::ReconcileBotProvider { .. } => "reconcile_bot_provider",
             Msg::Stop { .. } | Msg::StopCascade { .. } | Msg::StopStalled { .. } => "stop",
             Msg::PersistenceControl { .. } => "persistence_control",
@@ -513,7 +519,7 @@ impl std::fmt::Debug for Msg {
             Msg::ChangeThread(..) => "change_thread",
             Msg::Detach(..) => "detach",
             Msg::ArmSettleAfter { .. } => "arm_settle_after",
-            Msg::Delete(_) | Msg::DeleteIdle(_) => "delete",
+            Msg::Delete(_) | Msg::DeleteIdle(..) => "delete",
             Msg::Forget => "forget",
             Msg::ChildResult { .. } => "child_result",
             Msg::Permit(_) => "permit",

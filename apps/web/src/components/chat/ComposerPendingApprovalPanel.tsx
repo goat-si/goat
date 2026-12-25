@@ -9,6 +9,7 @@ import { composerFloatingLayerProps } from "./composerEventScope";
 import { cn } from "~/lib/utils";
 import "../../i18n/groups/threadView.ts";
 import { useWebT } from "../../i18n/index.ts";
+import { McpApprovalSummaryLine } from "../../requests/McpApprovalSummaryLine.tsx";
 
 interface ComposerPendingApprovalPanelProps {
   approval: PendingApproval;
@@ -76,6 +77,8 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
           <span className="ml-auto shrink-0 tabular-nums">1/{pendingCount}</span>
         ) : null}
       </span>
+      <McpApprovalSummaryLine kind={approval.requestKind} detail={approval.detail} reason={approval.reason} appName={approval.appName} />
+      {approval.responseCapability === "not_resumable" ? <span className="text-xs text-muted-foreground">{t("threadView.approvalProcessGone")}</span> : null}
       <Detail
         aria-label={detailAriaLabel}
         className={cn(
@@ -87,9 +90,7 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
         data-approval-detail="complete"
         tabIndex={0}
       >
-        {approval.responseCapability === "not_resumable"
-          ? t("threadView.approvalProcessGone")
-          : approval.detail || fallbackLabel}
+        {approval.detail || fallbackLabel}
       </Detail>
       {approval.reason ? (
         <span className="w-full min-w-0 text-2xs text-muted-foreground wrap-break-word">

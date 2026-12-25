@@ -143,13 +143,12 @@ extension ThreadsViewModel {
             await run(GoatL10n.sourceText("Could not wake thread"), refresh) { try await list.unsnoozeThread(threadID: thread.id) }
         case .markRead:
             // RN `handleMarkRemoteRead`: at the wake while it is still ahead of now, else now (`thread-list-v2-items.tsx:570-581`).
-            guard let list else { return }
             let visitedAt = row.lifecycle.wokeAt.flatMap { $0 > now() ? $0 : nil }
-            await run(GoatL10n.sourceText("Mark thread as read"), refresh) { try await list.markThreadRead(threadID: thread.id, visitedAt: visitedAt) }
+            await markRead(thread, visitedAt: visitedAt, client: client, refresh: refresh)
         case .dismissWoke:
             // RN `handleAcknowledgeWoke` visits at the wake, so a later completion stays unread (`:562-569`).
-            guard let list, let wokeAt = row.lifecycle.wokeAt else { return }
-            await run(GoatL10n.sourceText("Mark thread as read"), refresh) { try await list.markThreadRead(threadID: thread.id, visitedAt: wokeAt) }
+            guard let wokeAt = row.lifecycle.wokeAt else { return }
+            await markRead(thread, visitedAt: wokeAt, client: client, refresh: refresh)
         case .markUnread:
             guard let list else { return }
             await run(GoatL10n.sourceText("Could not mark thread unread"), refresh) { try await list.markThreadUnread(threadID: thread.id) }

@@ -6,6 +6,8 @@
   "previewSessions.deviceSimulator": "シミュレーター",
   "previewSessions.deviceTarget": "デバイス",
   "previewSessions.expand": "展開",
+  "previewSessions.finalScreenshot": "エージェント画面、最後の表示",
+  "previewSessions.finalScreenshotAlt": "エージェントが終了したときのアプリのウィンドウ",
   "previewSessions.hide": "画面上のエージェントを非表示",
   "previewSessions.inControl": "一時停止中です。操作はあなたに戻っています",
   "previewSessions.liveView.giveBack": "操作を戻す",

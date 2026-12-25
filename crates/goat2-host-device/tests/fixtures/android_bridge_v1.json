@@ -121,6 +121,21 @@
       "params": {
         "action": "revoke_all"
       }
+    },
+    {
+      "id": "15",
+      "op": "resolve_url",
+      "params": {
+        "url": "https://example.com/page"
+      }
+    },
+    {
+      "id": "16",
+      "op": "open_app",
+      "params": {
+        "packageName": "com.example.browser",
+        "url": "https://example.com/page"
+      }
     }
   ],
   "responses": [
@@ -267,6 +282,16 @@
           "revoked": false
         }
       }
+    },
+    {
+      "op": "resolve_url",
+      "frame": {
+        "id": "15",
+        "ok": true,
+        "result": {
+          "packageName": "com.example.browser"
+        }
+      }
     }
   ],
   "refusals": [
@@ -303,6 +328,15 @@
       "error": {
         "code": "busy",
         "message": "too many requests",
+        "retryable": true
+      }
+    },
+    {
+      "id": "10",
+      "ok": false,
+      "error": {
+        "code": "notification_listener_unbound",
+        "message": "",
         "retryable": true
       }
     }

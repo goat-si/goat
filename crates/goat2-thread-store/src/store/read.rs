@@ -118,6 +118,12 @@ impl Store {
     /// The fold of one thread (queued / held inputs, active run, open requests), caught up like
     /// `card`.
     pub fn fold(&self, id: &ThreadId) -> Result<Option<Fold>> {
+        self.with_fold(id, Fold::clone)
+    }
+
+    /// What `read` finds in the thread's fold, without copying the fold. `read` runs under the
+    /// thread's slot lock: it must be short and must not call the store.
+    pub fn with_fold<T>(&self, id: &ThreadId, read: impl FnOnce(&Fold) -> T) -> Result<Option<T>> {
         let Some(slot) = self.slot(id) else {
             return Ok(None);
         };
@@ -126,7 +132,7 @@ impl Store {
             return Ok(None);
         }
         self.ensure_ready(&mut slot)?;
-        Ok(Some(slot.fold.clone()))
+        Ok(Some(read(&slot.fold)))
     }
 
     /// Both the card and fold of one thread read atomically under the same slot lock so

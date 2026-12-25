@@ -18,6 +18,7 @@ pub mod authenticator;
 /// AWS Secrets Manager `aws://` references through the local AWS CLI (P15-PR5).
 pub mod aws_secrets_manager;
 pub mod blocked_hosts;
+pub mod file_lock;
 /// The host's reader: `op://` to 1Password, `aws://` to AWS Secrets Manager.
 pub mod host_reader;
 /// Where the vault's master keys live: the system keyring or a configured backend.

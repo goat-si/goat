@@ -89,6 +89,7 @@ fn the_named_destructive_and_security_tools_stay_strict() {
         "handoff.create",
         "pull_request.action",
         "thread.delete",
+        "thread.delete_finished",
         "artifact.delete",
         "decision.request",
     ] {

@@ -27,15 +27,20 @@ pub use policy_url::{
 /// Shared Privacy Curtain Gate blocking outbound frames and mutations globally or per device.
 ///
 /// Every transition (global, observation or hold; raise or clear) runs under one transition
-/// lock and bumps `security_epoch` inside it, and [`PrivacyCurtainGate::snapshot`] reads state
-/// and epoch under the same lock. Two snapshots with the same epoch therefore prove that no
-/// transition happened in between, even one that raised and cleared again (ABA).
+/// lock and moves an epoch inside it: a global one the global epoch, one of a device that device's
+/// own. [`PrivacyCurtainGate::snapshot`] reads state and both epochs under the same lock. Two
+/// snapshots of a device with the same [CurtainEpoch] therefore prove that nothing concerning that
+/// device happened in between, even a curtain that was raised and cleared again (ABA), while a
+/// transition of another device does not show.
 #[derive(Debug, Default)]
 pub struct PrivacyCurtainGate {
     global: AtomicBool,
     observation_devices: Mutex<BTreeSet<String>>,
     manual_holds: Mutex<BTreeMap<String, usize>>,
-    security_epoch: AtomicU64,
+    global_epoch: AtomicU64,
+    /// Transitions of each device, by [curtain_key]. Entries stay: a removed one would start again
+    /// at 0 and could hide a raise and clear.
+    device_epochs: Mutex<BTreeMap<String, u64>>,
     transitions: Mutex<()>,
     /// How often everything, and each device (in lowercase), was paused or stopped.
     stops: Mutex<(u64, BTreeMap<String, u64>)>,
@@ -48,12 +53,20 @@ fn curtain_key(device_id: &str) -> String {
     device_id.trim().to_ascii_lowercase()
 }
 
+/// The transitions that concern one device so far. Both counters only grow. Compare whole values:
+/// the global counter alone misses a curtain of the device itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CurtainEpoch {
+    pub global_epoch: u64,
+    pub device_epoch: u64,
+}
+
 /// Curtain state and transition epoch for one device, read atomically with respect to every
 /// transition (see [`PrivacyCurtainGate::snapshot`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CurtainSnapshot {
     pub active: bool,
-    pub epoch: u64,
+    pub epoch: CurtainEpoch,
 }
 
 /// Ref-counted RAII hold keeping a device's privacy curtain active until dropped.
@@ -78,7 +91,8 @@ impl Drop for PrivacyCurtainHold {
                 *count -= 1;
             }
         }
-        self.gate.security_epoch.fetch_add(1, Ordering::SeqCst);
+        drop(holds);
+        self.gate.count_device_transition(&self.device_id);
     }
 }
 
@@ -95,16 +109,22 @@ impl PrivacyCurtainGate {
     pub fn set_global_curtain(&self, active: bool) {
         let _transition = self.lock_transitions();
         self.global.store(active, Ordering::SeqCst);
-        self.security_epoch.fetch_add(1, Ordering::SeqCst);
+        self.global_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Monotonic counter of curtain transitions. Compare epochs from [`Self::snapshot`]; a bare
-    /// read here is not atomic with the curtain state.
-    pub fn security_epoch(&self) -> u64 {
-        self.security_epoch.load(Ordering::SeqCst)
+    /// Counts a transition of one device. The caller holds the transition lock.
+    fn count_device_transition(&self, key: &str) {
+        let mut epochs = self.device_epochs.lock().unwrap_or_else(|e| e.into_inner());
+        *epochs.entry(key.to_owned()).or_default() += 1;
     }
 
-    /// Reads whether the curtain is active for `device_id` together with the transition epoch,
+    /// The device's own transitions so far. The caller holds the transition lock.
+    fn device_epoch(&self, device_id: &str) -> u64 {
+        let epochs = self.device_epochs.lock().unwrap_or_else(|e| e.into_inner());
+        epochs.get(&curtain_key(device_id)).copied().unwrap_or(0)
+    }
+
+    /// Reads whether the curtain is active for `device_id` together with its transition epoch,
     /// atomically with respect to every transition. A caller that releases pixels captured
     /// between two snapshots must require both to be inactive with equal epochs; the second
     /// snapshot is the linearization point of that release.
@@ -112,7 +132,10 @@ impl PrivacyCurtainGate {
         let _transition = self.lock_transitions();
         CurtainSnapshot {
             active: self.is_active(device_id),
-            epoch: self.security_epoch.load(Ordering::SeqCst),
+            epoch: CurtainEpoch {
+                global_epoch: self.global_epoch.load(Ordering::SeqCst),
+                device_epoch: self.device_epoch(device_id),
+            },
         }
     }
 
@@ -148,17 +171,18 @@ impl PrivacyCurtainGate {
 
     pub fn set_observation_curtain(&self, device_id: &str, active: bool) {
         let _transition = self.lock_transitions();
+        let key = curtain_key(device_id);
         let mut devices = self
             .observation_devices
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if active {
-            devices.insert(curtain_key(device_id));
+            devices.insert(key.clone());
         } else {
-            devices.remove(&curtain_key(device_id));
+            devices.remove(&key);
         }
         drop(devices);
-        self.security_epoch.fetch_add(1, Ordering::SeqCst);
+        self.count_device_transition(&key);
     }
 
     pub fn set_device_curtain(&self, device_id: &str, active: bool) {
@@ -168,13 +192,14 @@ impl PrivacyCurtainGate {
     pub fn acquire_device_hold(self: &Arc<Self>, device_id: &str) -> PrivacyCurtainHold {
         let _transition = self.lock_transitions();
         let mut holds = self.manual_holds.lock().unwrap_or_else(|e| e.into_inner());
-        let count = holds.entry(curtain_key(device_id)).or_insert(0);
+        let key = curtain_key(device_id);
+        let count = holds.entry(key.clone()).or_insert(0);
         *count = count.saturating_add(1);
         drop(holds);
-        self.security_epoch.fetch_add(1, Ordering::SeqCst);
+        self.count_device_transition(&key);
         PrivacyCurtainHold {
             gate: Arc::clone(self),
-            device_id: curtain_key(device_id),
+            device_id: key,
         }
     }
 
@@ -315,8 +340,9 @@ impl DenylistPolicyGuard {
 
     /// Follows the person's `blockSensitiveApps` choice: while it is off, only the immutable Tier-0
     /// floor (OS authentication, keychains, password managers, authenticators, OS wallets) and the
-    /// apps the person added to their own protected list are denied. A mutation still needs a
-    /// known foreground app either way.
+    /// apps the person added to their own protected list are denied. The live list in `toggles`
+    /// counts on top of the one given at construction. A mutation still needs a known foreground
+    /// app either way.
     pub fn gated_by(mut self, toggles: Arc<PhoneGuardToggles>) -> Self {
         self.toggles = Some(toggles);
         self
@@ -333,17 +359,22 @@ impl DenylistPolicyGuard {
         if norm.is_empty() {
             return false;
         }
-        is_immutable_protected(&norm)
-            || self.owner_config.added.contains(&norm)
-            || (self
-                .toggles
-                .as_ref()
-                .is_none_or(|t| t.block_sensitive_apps())
-                && (self.denied_bundles.contains(&norm)
-                    || self
-                        .denied_prefixes
-                        .iter()
-                        .any(|prefix| norm.starts_with(prefix))))
+        if is_immutable_protected(&norm) || self.owner_config.added.contains(&norm) {
+            return true;
+        }
+        let live = self.toggles.as_ref().map(|t| t.protected_apps());
+        if live.as_ref().is_some_and(|apps| apps.added.contains(&norm)) {
+            return true;
+        }
+        self.toggles
+            .as_ref()
+            .is_none_or(|t| t.block_sensitive_apps())
+            && !live.is_some_and(|apps| apps.excluded.contains(&norm))
+            && (self.denied_bundles.contains(&norm)
+                || self
+                    .denied_prefixes
+                    .iter()
+                    .any(|prefix| norm.starts_with(prefix)))
     }
 
     pub const fn blocks_reads_on_denied(&self) -> bool {

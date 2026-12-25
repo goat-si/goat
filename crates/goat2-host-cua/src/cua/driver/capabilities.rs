@@ -57,14 +57,14 @@ impl CuaDriver {
             return DriverCapabilities::default();
         };
         let mut caps = DriverCapabilities::negotiate(&self.version, map);
-        // These also need the daemon's own word in its handshake.
+        // The daemon names these two in its handshake.
         let reads = match &self.backend {
             DriverBackend::EmbeddedDaemon(daemon) => Some(&daemon.reads),
             DriverBackend::McpStdio(_) => None,
         };
         caps.two_lane_daemon = reads.is_some_and(|r| r.two_lane);
         caps.shm_frame_ring_8mib = reads.is_some_and(|r| r.shm());
-        caps.ax_dsl_diff &= reads.is_some_and(|r| r.dsl_diff);
+        caps.ax_dsl_diff &= tree_diff::switched_on();
         caps
     }
 

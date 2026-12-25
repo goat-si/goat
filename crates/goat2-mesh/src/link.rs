@@ -17,8 +17,8 @@ use goat2_contracts::{
 };
 use rand::Rng as _;
 
-use crate::cards::{CardChange, MachineCards};
-use crate::connect::{DialGate, DialRank, established_reconnect_delay, retry_delay};
+use crate::cards::{CardChange, MachineCards, ReplayReason};
+use crate::connect::{DialGate, DialRank, retry_delay, short_drop_delay};
 use crate::remote::Feed;
 
 /// Frames that arrive within this long of a window's first frame are applied as one batch (PRD perf.md #14
@@ -48,6 +48,15 @@ pub const UPGRADE_JITTER: Duration = Duration::from_secs(5);
 /// Each open of an upgrade attempt (the direct-only open, then the primary-relay open, each with its subscription) that
 /// has not answered after this long is given up; the relayed connection runs on meanwhile and afterwards.
 pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A link that stayed up this long worked: what went wrong before it no longer counts. A link that
+/// opens and drops at once is not a success, or a machine that takes every dial and serves none
+/// would be dialed forever at the pace of a first retry.
+const LINK_STABLE: Duration = Duration::from_secs(30);
+
+/// At least this long between two full replays that only fill freed places. On a machine over the
+/// card cap each removed or finished card can ask for one, and a bulk delete asked back to back.
+const REFILL_SPACING: Duration = Duration::from_secs(5);
 
 /// A card frame of the remote host's own cards (its `subscribe_cards` without `includeRemote`).
 #[derive(Debug, Clone, PartialEq)]
@@ -293,6 +302,13 @@ pub async fn run_link_with_retry<S: CardSource>(
     // An aborted link (the machine left) settles its last dial and its connected flag (review of de97d66fbab, P2 2).
     let _settle = Settle(stats.clone());
     let mut failures = 0u32;
+    // Links in a row that opened but did not last LINK_STABLE.
+    let mut short_drops = 0u32;
+    // The last link ended because its replay was refused, and none has been stable since.
+    let mut refused = false;
+    let mut last_refill: Option<tokio::time::Instant> = None;
+    // Since when the machine has been linked. A link replaced only to refill its cards goes on as the same one.
+    let mut up_since: Option<tokio::time::Instant> = None;
     let mut established = false;
     let mut first = true;
     let mut immediate = false;
@@ -307,8 +323,9 @@ pub async fn run_link_with_retry<S: CardSource>(
             FIRST_DIAL_JITTER.mul_f64(rand::rng().random::<f64>())
         } else if established && failures == 0 {
             // a link that was up and dropped: bounded jittered first retry (500-2500 ms)
-            // so a Hub restart does not trigger a synchronized 125-250 ms thundering herd
-            established_reconnect_delay(rand::rng().random())
+            // so a Hub restart does not trigger a synchronized 125-250 ms thundering herd; longer
+            // when links to this machine keep dropping soon after they open
+            short_drop_delay(short_drops, rand::rng().random())
         } else {
             retry_delay(
                 f64::from(failures.saturating_sub(1)),
@@ -329,8 +346,8 @@ pub async fn run_link_with_retry<S: CardSource>(
             }
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
-                _ = wake.notified() => { failures = 0; }
-                _ = requested => { failures = 0; }
+                _ = wake.notified() => { failures = 0; short_drops = 0; }
+                _ = requested => { failures = 0; short_drops = 0; }
             }
         }
         if !initial {
@@ -398,6 +415,7 @@ pub async fn run_link_with_retry<S: CardSource>(
                 }
                 failures = failures.saturating_add(1);
                 established = false;
+                up_since = None;
                 feed.set_reachable(false);
                 continue;
             }
@@ -420,7 +438,34 @@ pub async fn run_link_with_retry<S: CardSource>(
         });
         failures = 0;
         established = true;
-        immediate = pump(&mut feed, &mut conn, &source, &stats).await;
+        let up = *up_since.get_or_insert_with(tokio::time::Instant::now);
+        let next_refill = last_refill.map(|at| at + REFILL_SPACING);
+        let ended = pump(&mut feed, &mut conn, &source, &stats, next_refill).await;
+        let stable = up.elapsed() >= LINK_STABLE;
+        if stable {
+            short_drops = 0;
+            refused = false;
+        }
+        if !matches!(ended, Some(ReplayReason::Refill | ReplayReason::Opened)) {
+            up_since = None;
+        }
+        immediate = match ended {
+            Some(ReplayReason::Refill | ReplayReason::Opened) => {
+                last_refill = Some(tokio::time::Instant::now());
+                true
+            }
+            // The replay asked for after a refused one was refused too: wait like a dropped link.
+            Some(ReplayReason::Rejected) if !refused => {
+                refused = true;
+                true
+            }
+            Some(ReplayReason::Rejected) | None => {
+                if !stable {
+                    short_drops = short_drops.saturating_add(1);
+                }
+                false
+            }
+        };
         reason = Some(MachineLinkReason::Disconnected);
         feed.apply(|p| {
             p.disconnected();
@@ -457,8 +502,9 @@ type Attempt<'a, C> = (
     Epoch,
 );
 
-/// Applies the connection's frames in windows until it ends, or until the projection wants a full replay (the
-/// link then reconnects without a cursor).
+/// Applies the connection's frames in windows until it ends (None), or until the projection wants a full replay
+/// (the link then reconnects without a cursor). A replay that only fills freed places waits until `next_refill`,
+/// with the connection serving on.
 ///
 /// While the connection runs through a relay it also tries, every [DIRECT_UPGRADE_INTERVAL], to move onto a direct
 /// path (PERF-P1-08), or, when none answers and the connection runs on another relay than the dialing node's primary,
@@ -472,15 +518,32 @@ async fn pump<S: CardSource>(
     conn: &mut S::Conn,
     source: &S,
     stats: &Arc<Mutex<LinkStats>>,
-) -> bool {
+    next_refill: Option<tokio::time::Instant>,
+) -> Option<ReplayReason> {
     let wake = feed.replay_wake();
+    // The replay the projection wants now, unless it has to wait.
+    let due = |reason: Option<ReplayReason>| {
+        let early = next_refill.is_some_and(|at| tokio::time::Instant::now() < at);
+        reason.filter(|reason| *reason != ReplayReason::Refill || !early)
+    };
+    // A refill is waiting for `next_refill`.
+    let mut waiting = false;
     let mut try_at = tokio::time::Instant::now() + upgrade_wait();
     let mut attempt: Option<Attempt<'_, S::Conn>> = None;
     loop {
         let first = tokio::select! {
-            frame = conn.next() => match frame { Some(frame) => frame, None => return false },
+            frame = conn.next() => match frame { Some(frame) => frame, None => return None },
             _ = wake.notified() => {
-                if feed.apply(|p| (Vec::new(), p.needs_replay())) { return true; }
+                let wanted = feed.apply(|p| (Vec::new(), p.replay_reason()));
+                if let Some(reason) = due(wanted) { return Some(reason); }
+                waiting = wanted.is_some();
+                continue;
+            }
+            _ = tokio::time::sleep_until(next_refill.unwrap_or(try_at)), if waiting => {
+                waiting = false;
+                if let Some(reason) = feed.apply(|p| (Vec::new(), p.replay_reason())) {
+                    return Some(reason);
+                }
                 continue;
             }
             _ = tokio::time::sleep_until(try_at), if attempt.is_none() => {
@@ -553,7 +616,7 @@ async fn pump<S: CardSource>(
             feed.bots_changed();
         }
         let mut rollups = Vec::new();
-        let replay = feed.apply(|p| {
+        let wanted = feed.apply(|p| {
             let mut out = Vec::new();
             for frame in batch {
                 match frame {
@@ -561,14 +624,15 @@ async fn pump<S: CardSource>(
                     frame => out.extend(apply(p, frame)),
                 }
             }
-            (out, p.needs_replay())
+            (out, p.replay_reason())
         });
         feed.rollups(rollups);
-        if replay {
-            return true;
+        if let Some(reason) = due(wanted) {
+            return Some(reason);
         }
+        waiting = wanted.is_some();
         if ended {
-            return false;
+            return None;
         }
     }
 }

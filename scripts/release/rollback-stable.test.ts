@@ -1,4 +1,5 @@
 import * as NodeAssert from "node:assert/strict";
+import { sign } from "node:crypto";
 import * as NodeTest from "node:test";
 import {
   assertManifestChannelConsistency,
@@ -356,4 +357,17 @@ NodeTest.test("parseRollbackCliArgs defaults to dry-run and enforces mode constr
       ]),
     /target-tag/i,
   );
+});
+
+NodeTest.test("a rollback reaches every machine at once: no rollout window, not even a pre-signed one", async () => {
+  const fixture = makeRollbackFixture();
+  const plan = await planStableRollback(fixture.input, fixture.ports);
+  NodeAssert.ok(plan.signedDesktopFeedJson);
+  const { manifestSignature: _s, manifestSignatureAlgorithm: _a, ...fields } = JSON.parse(plan.signedDesktopFeedJson) as Record<string, unknown>;
+  NodeAssert.equal("rollout" in fields, false);
+  const ramped = { ...fields, rollout: { from: ROLLBACK_NOW, until: "2026-12-14T10:15:00.000Z" } };
+  const manifestSignature = sign(null, createCanonicalManifestPayload(ramped), KEYS.ed25519PrivatePem).toString("base64");
+  const { signingPrivateKeyPem: _none, ...input } = fixture.input;
+  const preSignedFeedJson = JSON.stringify({ ...ramped, manifestSignature, manifestSignatureAlgorithm: "ed25519" });
+  await NodeAssert.rejects(() => planStableRollback({ ...input, preSignedFeedJson }, makeRollbackFixture().ports), /rollout window/iu);
 });

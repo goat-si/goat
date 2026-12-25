@@ -21,6 +21,7 @@ export { MAX_UPDATE_MANIFEST_BYTES, validateFeedUrl, type ValidateFeedUrlOptions
 import { buildManifestUrl, isRecord, parseOfferFromManifest, type PendingOffer } from "./updateFeedOffer.ts";
 import { DeltaSecurityError, DesktopDeltas } from "./deltaOta.ts";
 import type { UpdateFetch } from "./updateFetch.ts";
+import { isRolloutOpen, rolloutBucket } from "./updateRollout.ts";
 import { RELEASE_MLDSA65_PUBLIC_KEY_PEM } from "./deltaManifest.ts";
 import type { DownloadedUpdateInfo, QuitAndInstallOutcome, QuitAndInstallRequest, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 
@@ -121,6 +122,8 @@ export interface ElectronUpdaterAdapterOptions {
   /** Atomic under-lock compare-and-advance admission for cross-process rollback protection. */
   readonly admitFeedSerial?: (params: AdmitFeedSerialParams) => Promise<number | null>;
   readonly requireFeedSerial?: boolean;
+  /** This machine's rollout seed (updateRollout.ts). Without one it takes a phased release at the end of its window. */
+  readonly rolloutSeed?: () => Promise<string>;
 }
 
 interface PartialMeta {
@@ -427,6 +430,16 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         this.pendingOffer = null;
         this.emit("update-not-available", offer.info);
         return { updateInfo: offer.info };
+      }
+
+      if (cmp > 0 && offer.rollout !== null) {
+        const seed = await this.options.rolloutSeed?.();
+        const bucket = seed === undefined ? 1 : rolloutBucket(seed, offer.version);
+        if (!isRolloutOpen(offer.rollout, bucket, this.options.now?.() ?? Date.now())) {
+          this.pendingOffer = null;
+          this.emit("update-not-available", offer.info);
+          return { updateInfo: offer.info };
+        }
       }
 
       this.pendingOffer = { ...offer, downgradeAuthorized: cmp < 0 && this.allowDowngrade };

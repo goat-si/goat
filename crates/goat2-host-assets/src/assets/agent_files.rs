@@ -18,7 +18,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix, PrefixComponent};
 
 use goat2_contracts::ChatAttachmentTypeKnown;
 use goat2_contracts::attachment_upload::{AttachmentImageMimeType, AttachmentUploadRequest};
@@ -86,7 +86,7 @@ pub struct RootCandidate {
     pub kind: RootKind,
 }
 
-/// What a workspace root may not be.
+/// What a workspace root may not be. Verbatim and plain Windows paths compare alike.
 pub struct BoundaryPolicy<'a> {
     /// The user's home folder.
     pub home: Option<&'a Path>,
@@ -94,8 +94,8 @@ pub struct BoundaryPolicy<'a> {
     pub data_dirs: &'a [PathBuf],
     /// Managed worktree folders inside those data folders, where a workspace may live.
     pub managed_worktrees: &'a [PathBuf],
-    /// A raw temp directory (`goat2-host-worktree` `is_raw_tmp_path`).
-    pub is_raw_tmp: &'a dyn Fn(&Path) -> bool,
+    /// Raw temp directories: too broad themselves, while a folder inside one may be a workspace.
+    pub temp_roots: &'a [PathBuf],
 }
 
 struct HeldRoot {
@@ -282,6 +282,21 @@ fn components_eq(a: &OsStr, b: &OsStr) -> bool {
     }
 }
 
+/// Whether two path prefixes name the same drive or share: `\\?\C:` is `C:`, and `\\?\UNC\srv\share` is
+/// `\\srv\share`. canonicalize answers the verbatim form.
+fn prefix_eq(a: PrefixComponent<'_>, b: PrefixComponent<'_>) -> bool {
+    match (a.kind(), b.kind()) {
+        (Prefix::Disk(a) | Prefix::VerbatimDisk(a), Prefix::Disk(b) | Prefix::VerbatimDisk(b)) => {
+            a.eq_ignore_ascii_case(&b)
+        }
+        (
+            Prefix::UNC(a, a_share) | Prefix::VerbatimUNC(a, a_share),
+            Prefix::UNC(b, b_share) | Prefix::VerbatimUNC(b, b_share),
+        ) => components_eq(a, b) && components_eq(a_share, b_share),
+        _ => components_eq(a.as_os_str(), b.as_os_str()),
+    }
+}
+
 /// `path` below `root` as its remaining normal components (same comparison as the file system).
 fn below(path: &Path, root: &Path) -> Option<Vec<std::ffi::OsString>> {
     let mut p = path.components();
@@ -293,7 +308,7 @@ fn below(path: &Path, root: &Path) -> Option<Vec<std::ffi::OsString>> {
                 }
             }
             (Component::Prefix(a), Component::Prefix(b)) => {
-                if !components_eq(a.as_os_str(), b.as_os_str()) {
+                if !prefix_eq(a, b) {
                     return None;
                 }
             }
@@ -317,7 +332,10 @@ fn inside(path: &Path, root: &Path) -> bool {
 fn too_broad(real: &Path, policy: &BoundaryPolicy<'_>) -> bool {
     real.parent().is_none()
         || policy.home.is_some_and(|home| inside(home, real))
-        || (policy.is_raw_tmp)(real)
+        || policy
+            .temp_roots
+            .iter()
+            .any(|temp| below(real, temp).is_some_and(|rest| rest.is_empty()))
 }
 
 fn in_goat_data(real: &Path, policy: &BoundaryPolicy<'_>) -> bool {

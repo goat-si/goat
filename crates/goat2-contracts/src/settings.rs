@@ -1,7 +1,7 @@
 //! Host settings a person changes from the UI (docs/structure/71 I-2), kept in
 //! `<dataDir>/settings.json` as [HostSettingsFile].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -252,11 +252,39 @@ impl HostSettings {
         self.direct_mode = Some(mode);
         self.lan_connections = Some(mode == DirectMode::Lan);
     }
+
+    /// What happens to running and limit-stopped threads when a driver's default account changes: the person's
+    /// choice, else they move to the new account (goat-si/goat#7245).
+    pub fn effective_running_session_switch_policy(&self) -> crate::RunningSessionSwitchPolicy {
+        self.running_session_switch_policy.unwrap_or_default()
+    }
+}
+
+/// The apps a person adds to, or takes out of, the list of apps agents may not see or use on phones.
+/// Bundle or package identifiers in lowercase. Only a person changes it (`SETTINGS_ACCESS`
+/// `protectedPhoneApps`); it is no part of any settings patch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhoneProtectedApps {
+    /// Always protected, also while `blockSensitiveApps` is off.
+    #[serde(default)]
+    pub added: BTreeSet<String>,
+    /// Built-in sensitive apps the person allows while `blockSensitiveApps` is on. Password
+    /// managers, authenticators, wallets and sign-in prompts of the system can not be allowed. A
+    /// device driven by the native iPhone helper keeps the helper's own whole list.
+    #[serde(default)]
+    pub excluded: BTreeSet<String>,
+}
+
+impl PhoneProtectedApps {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.excluded.is_empty()
+    }
 }
 
 /// Policy settings for mobile and physical device automation (`Settings -> Devices`). Every guard
 /// here is opt-in and defaults to `false`, so agent device control works hands-free by default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSettings {
     /// Opt-in guard that blocks sensitive banking, wallet, and password apps during device
@@ -266,6 +294,10 @@ pub struct DeviceSettings {
     /// Opt-in privacy curtain on Android `FLAG_SECURE` screens during Phone Use (default `false`).
     #[serde(default)]
     pub phone_secure_screen_curtain: bool,
+    /// The person's own changes to the list of protected apps. Absent while there are none.
+    #[serde(default, skip_serializing_if = "PhoneProtectedApps::is_empty")]
+    #[ts(as = "Option<PhoneProtectedApps>", optional)]
+    pub protected_apps: PhoneProtectedApps,
 }
 
 /// Settings the host applies. Each field has a default, so a file written by an older build reads.
@@ -451,6 +483,16 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub automatic_server_updates: bool,
+    /// The daily time at which automatic updates stop waiting for running threads and stop them
+    /// (#7237). None, the default, always waits. A person's setting.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::update_window::deserialize_file"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::AutomaticUpdateWindow")]
+    pub automatic_update_window: Option<crate::AutomaticUpdateWindow>,
     /// Whether computer use is enabled on this host (default true; persisted in settings.json).
     /// When false, computer use requests fail closed without launching or touching desktop apps.
     /// Optional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay
@@ -684,7 +726,8 @@ pub struct HostSettings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub codex_allow_extra_credits: bool,
-    /// What running sessions do when a person switches their driver's account; absent while not chosen.
+    /// What running sessions do when a person switches their driver's account; absent while not chosen, which
+    /// means restart ([Self::effective_running_session_switch_policy]).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -837,6 +880,7 @@ impl Default for HostSettings {
             pen_impl: crate::PenImplChoice::Rust,
             automatic_runtime_updates: true,
             automatic_server_updates: true,
+            automatic_update_window: None,
             computer_use_enabled: true,
             enable_computer_screen_capture: true,
             cua_strict_input_guards: false,
@@ -961,6 +1005,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         automatic_runtime_updates: bool,
         #[serde(default = "default_true")]
         automatic_server_updates: bool,
+        #[serde(default, deserialize_with = "crate::update_window::deserialize_file")]
+        automatic_update_window: Option<crate::AutomaticUpdateWindow>,
         #[serde(default = "default_true")]
         computer_use_enabled: bool,
         #[serde(default = "default_true")]
@@ -1095,6 +1141,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         pen_impl: f.pen_impl,
         automatic_runtime_updates: f.automatic_runtime_updates,
         automatic_server_updates: f.automatic_server_updates,
+        automatic_update_window: f.automatic_update_window,
         computer_use_enabled: f.computer_use_enabled,
         enable_computer_screen_capture: f.enable_computer_screen_capture,
         cua_strict_input_guards: f.cua_strict_input_guards,

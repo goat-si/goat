@@ -80,43 +80,16 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
 
     // MARK: Launched threads fold
 
-    /// RN draws text, then dots at the trailing edge. A fill, border or divider would put ink outside those.
-    func testTheFoldIsAFlatLineWithTrailingDots() throws {
-        let states: [LaunchChildState] = [.working, .working, .working, .finished, .finished, .finished, .finished, .finished]
+    /// The chevron and the words behind it. A fill, border or divider would put ink outside those.
+    func testTheCoordinatorLineIsFlatAndTallEnoughToTouch() throws {
         for scheme in [ColorScheme.light, .dark] {
-            let ink = try ink(ThreadLaunchGroupRowView(label: "23 threads · 3 running", states: states, depth: 0, expanded: false, onToggle: {}),
-                              scheme: scheme)
-            let columns = ink.columns
-            let left = try XCTUnwrap(columns.first), right = try XCTUnwrap(columns.last)
-            XCTAssertTrue((20...25).contains(left), "the chevron starts at RN's 20pt, got \(left)")
-            XCTAssertEqual(right, 369, accuracy: 1, "the last dot ends 20pt from the edge")
-            // Eight 6pt dots with 2pt gaps are 62pt wide.
-            XCTAssertEqual(try XCTUnwrap(columns.first { $0 > 250 }), 308, accuracy: 1)
-            XCTAssertTrue(columns.allSatisfy { $0 < 220 || $0 > 300 }, "nothing is drawn between the label and the dots")
-            XCTAssertLessThanOrEqual(try XCTUnwrap(ink.rows.last), 30, "no divider under RN's 30pt line")
+            let ink = try ink(LaunchedGroupLine(counts: LaunchedGroupCounts(total: 23, running: 3), onOpen: {}), scheme: scheme)
+            let left = try XCTUnwrap(ink.columns.first), right = try XCTUnwrap(ink.columns.last)
+            XCTAssertTrue((20...23).contains(left), "the chevron lines up with the row above, got \(left)")
+            XCTAssertLessThan(right, 200, "nothing stands at the right edge, got \(right)")
+            XCTAssertLessThanOrEqual(try XCTUnwrap(ink.rows.last), 30, "no divider under the line")
             XCTAssertGreaterThanOrEqual(ink.height, 44, "DESIGN.md's touch target")
         }
-    }
-
-    /// RN indents 16pt per level and draws no guide lines (`thread-list-v2-group-rows.tsx:29-43`).
-    func testNestedLinesIndentWithoutGuideLines() throws {
-        func left(_ view: some View) throws -> Int { try XCTUnwrap(ink(view, scheme: .light).columns.first) }
-        func fold(_ depth: Int) -> some View {
-            ThreadLaunchGroupRowView(label: "2 threads", states: [], depth: depth, expanded: true, onToggle: {})
-        }
-        let root = try left(fold(0))
-        XCTAssertEqual(try left(fold(1)), root + 16)
-        XCTAssertEqual(try left(fold(2)), root + 32)
-        let more = try left(ThreadLaunchMoreRowView(hidden: 30, depth: 0, onShowMore: {}))
-        XCTAssertTrue((34...36).contains(more), "RN: (depth + 1) * 16 + 18, got \(more)")
-        XCTAssertEqual(try left(ThreadLaunchMoreRowView(hidden: 30, depth: 1, onShowMore: {})), more + 16)
-        func row(_ depth: Int) -> some View {
-            ThreadRowView(row: ThreadListRowModel(thread: F.thread("a"), lifecycle: ThreadListLifecycle(), variant: .card, snoozed: false,
-                                                  pinned: false, canMoveUp: false, canMoveDown: false, depth: depth),
-                          swipe: ThreadRowSwipe(primary: nil, snooze: nil), menu: [], showsPreview: false, snoozeWakeLabel: nil,
-                          showsTrailingDivider: false, onOpen: {}, onAction: { _ in })
-        }
-        XCTAssertEqual(try left(row(1)), try left(row(0)) + 16)
     }
 
     #if !canImport(AppKit)
@@ -126,9 +99,8 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
             UIHostingController(rootView: view.dynamicTypeSize(size)).sizeThatFits(in: CGSize(width: 390, height: 1_000)).height
         }
         let lines: [AnyView] = [
-            AnyView(ThreadLaunchGroupRowView(label: "2 threads", states: [], depth: 0, expanded: false, onToggle: {})),
-            AnyView(ThreadLaunchMoreRowView(hidden: 30, depth: 0, onShowMore: {})),
-            AnyView(ThreadLaunchGroupStatusRowView(depth: 0, state: .failed, onRetry: {})),
+            AnyView(LaunchedGroupLine(counts: LaunchedGroupCounts(total: 2), onOpen: {})),
+            AnyView(LaunchedPageFooter(end: .failed, onReach: {}, onRetry: {})),
         ]
         for line in lines { XCTAssertGreaterThan(height(line, .accessibility5), height(line, .large)) }
     }
@@ -136,11 +108,6 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
 
     /// Korean copy is Web's (`ko/sidebar.json:49-61`); English is RN's and Web's.
     func testFoldCopyMatchesWeb() {
-        let summary = summarizeLaunchGroup([.working, .attention, .finished], totalCount: 627, runningCount: 7, attentionCount: 2)
-        XCTAssertEqual(summary.localizedDisplayText(locale: ko), "스레드 627개 · 실행 중 7개 · 확인 필요 2개")
-        XCTAssertEqual(summary.localizedDisplayText(locale: en), "627 threads · 7 running · 2 need you")
-        XCTAssertEqual(launchMoreLabel(hidden: 30, locale: ko).text, "25개 더 보기")
-        XCTAssertEqual(launchMoreLabel(hidden: 30, locale: en).text, "+25 more")
         XCTAssertEqual(ThreadListBotsFold.headerTitle(count: 3, locale: ko), "봇 · 실행 중 3개")
         XCTAssertEqual(ThreadListBotsFold.headerTitle(count: 3, locale: en), "Bots · 3 running")
         XCTAssertEqual(ThreadListPriorityMenu.entries(canMarkAllRead: true, canClearRead: true, locale: ko).map(\.title),
@@ -213,15 +180,12 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
         await viewModel.loadLifecycle(threads: workspace.threads, client: client)
         viewModel.syncThreadGroups(client: client, connectedMachineIDs: [Groups.envID])
         try await support.answerGroups(viewModel.threadGroups, fake, socketID)
-        for open in [false, true] {
-            if open { viewModel.revealLaunchGroups(workspace.threads.filter { $0.title == "Relay reconnect fix" }.map(\.id)) }
-            for (locale, scheme) in [(ko, ColorScheme.light), (en, .dark)] {
-                GoatL10n.setActiveLocale(locale)
-                let image = await windowImage(ThreadsTabView(workspace: workspace, viewModel: viewModel), size: CGSize(width: 390, height: 844),
-                                              scheme: scheme, locale: locale, scale: 2)
-                try XCTUnwrap(image.pngData()).write(to: directory.appendingPathComponent(
-                    "threads-tab-\(open ? "open" : "folded")-\(locale.identifier)-\(scheme == .dark ? "dark" : "light").png"))
-            }
+        for (locale, scheme) in [(ko, ColorScheme.light), (en, .dark)] {
+            GoatL10n.setActiveLocale(locale)
+            let image = await windowImage(ThreadsTabView(workspace: workspace, viewModel: viewModel), size: CGSize(width: 390, height: 844),
+                                          scheme: scheme, locale: locale, scale: 2)
+            try XCTUnwrap(image.pngData()).write(to: directory.appendingPathComponent(
+                "threads-tab-\(locale.identifier)-\(scheme == .dark ? "dark" : "light").png"))
         }
         GoatL10n.setActiveLocale(en)
         viewModel.threadGroups.stopAll()
@@ -235,8 +199,8 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
                                     pinned: false, canMoveUp: false, canMoveDown: false, depth: depth))
         }
         let items: [ThreadsListDisplayItem] = [
-            .priorityHeader(count: 2), row("a"), row("b"), .threadsDivider, row("c"), row("child", depth: 1),
-            .launchMore(parentID: "c", machineID: "m", depth: 0, hidden: 3, loadedCount: 1), row("last"),
+            .priorityHeader(count: 2), row("a"), row("b"), .threadsDivider, row("c"), row("child"),
+            .launchGroup(ThreadListLaunchGroupModel(thread: F.thread("child"), counts: LaunchedGroupCounts(total: 3))), row("last"),
         ]
         XCTAssertEqual(ThreadsListDisplayItems.dividedRowIDs(items), ["a", "c"])
     }
@@ -448,24 +412,15 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
             return ThreadRowView(row: model, swipe: ThreadRowSwipe(primary: nil, snooze: nil), menu: [], showsPreview: false,
                                  snoozeWakeLabel: nil, showsTrailingDivider: divider, onOpen: {}, onAction: { _ in })
         }
-        func fold(_ total: Int, _ running: Int, expanded: Bool) -> some View {
-            let states = Array(repeating: LaunchChildState.working, count: running)
-                + Array(repeating: LaunchChildState.finished, count: max(0, 8 - running))
-            let summary = summarizeLaunchGroup(states, totalCount: total)
-            return ThreadLaunchGroupRowView(label: summary.localizedDisplayText(locale: locale), states: summary.dots, depth: 0,
-                                            expanded: expanded, onToggle: {})
+        func fold(_ total: Int, _ running: Int) -> some View {
+            LaunchedGroupLine(counts: LaunchedGroupCounts(total: total, running: running), onOpen: {})
         }
         return VStack(spacing: 0) {
             ThreadListBotsFoldView(running: [F.thread("bot-1"), F.thread("bot-2")], allThreads: [], bots: [], showsMachineLabel: false,
                                    isExpanded: .constant(false), onSelectThread: { _ in })
             ThreadListPriorityHeader(count: 7, canMarkAllRead: true, canClearRead: true, onMarkAllRead: {}, onClearRead: {})
             row("launcher", launches: true)
-            fold(627, 6, expanded: false)
-            row("open launcher", launches: true)
-            fold(30, 3, expanded: true)
-            row("child one", launches: false, depth: 1, divider: true)
-            row("child two", launches: false, depth: 1)
-            ThreadLaunchMoreRowView(hidden: 28, depth: 0, onShowMore: {})
+            fold(627, 6)
             row("plain", launches: false)
             ThreadListShelfHeader(shelf: .snoozed, count: 4, expanded: false, onToggle: {})
         }

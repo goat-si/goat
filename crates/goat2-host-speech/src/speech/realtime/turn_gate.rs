@@ -29,6 +29,7 @@ pub struct BargeInTransition {
 pub struct MonotonicTurnGate {
     active_turn_id: AtomicU64,
     inner: Mutex<GateInner>,
+    /// Always replaced, never sent: a plain send keeps the old value while nobody listens.
     turn_tx: watch::Sender<u64>,
 }
 
@@ -80,7 +81,7 @@ impl MonotonicTurnGate {
             .fetch_add(1, Ordering::SeqCst)
             .saturating_add(1);
         inner.state = next_state;
-        let _ = self.turn_tx.send(next);
+        self.turn_tx.send_replace(next);
         next
     }
 
@@ -122,7 +123,7 @@ impl MonotonicTurnGate {
         let next = current.saturating_add(1);
         self.active_turn_id.store(next, Ordering::SeqCst);
         inner.state = LiveVoiceSessionState::Interrupted;
-        let _ = self.turn_tx.send(next);
+        self.turn_tx.send_replace(next);
         BargeInTransition {
             accepted: true,
             cancelled_turn_id: current,
@@ -157,7 +158,7 @@ impl MonotonicTurnGate {
         let next = current.saturating_add(1);
         self.active_turn_id.store(next, Ordering::SeqCst);
         inner.state = LiveVoiceSessionState::Interrupted;
-        let _ = self.turn_tx.send(next);
+        self.turn_tx.send_replace(next);
         Some(BargeInTransition {
             accepted: true,
             cancelled_turn_id: current,
@@ -195,6 +196,22 @@ mod tests {
         let stale = gate.trigger_barge_in(Some(1), "late_duplicate");
         assert!(!stale.accepted);
         assert_eq!(stale.active_turn_id, 2);
+    }
+
+    #[test]
+    fn a_late_subscriber_sees_the_turn_that_is_current() {
+        let gate = MonotonicTurnGate::new(LiveVoiceSessionState::Speaking);
+        // Nobody listens while the turn moves on, in each of the three ways it can.
+        assert_eq!(gate.begin_next_turn(LiveVoiceSessionState::Speaking), 2);
+        assert_eq!(*gate.subscribe_turn().borrow(), 2);
+        assert!(gate.trigger_barge_in(None, "user_interrupt").accepted);
+        assert_eq!(*gate.subscribe_turn().borrow(), 3);
+        assert!(gate.set_state_for_turn(3, LiveVoiceSessionState::Speaking));
+        assert!(
+            gate.evaluate_vad_barge_in(VadEventKind::SpeechStart)
+                .is_some()
+        );
+        assert_eq!(*gate.subscribe_turn().borrow(), 4);
     }
 
     #[test]

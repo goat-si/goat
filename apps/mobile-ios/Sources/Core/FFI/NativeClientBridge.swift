@@ -255,12 +255,12 @@ public struct NativeShellCardRecord: Sendable, Equatable {
     public let botSession: Bool?
     public let botID: String?
     public let botWorkKind: String?
-    public let launchedBy: String?
-    public let launchedByVia: String?
-    public let launchedByEnvironmentID: String?
+    public let launchedBy: String?, launchedByVia: String?, launchedByEnvironmentID: String?
     public let lineageParentThreadID: String?
     public let lineageRelationship: String?
     public let sideChatOfThreadID: String?
+    /// Who started the thread and what it started, with machines named as the host names them.
+    var fold: LiveThreadCardFoldMetadata?, externalJobID: String?
 
     public init(
         environmentID: String,

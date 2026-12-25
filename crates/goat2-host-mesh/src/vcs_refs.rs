@@ -30,6 +30,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use goat2_engine_api::spawn_guard::ProcessTree;
+
 use goat2_contracts::{
     ClientFrame, CommandError, CommandValue, GitRefName, HostFrame, ProjectText,
     VCS_LIST_REFS_DEFAULT_LIMIT, VcsListRefsResult, VcsRef, VcsRefKind,
@@ -171,15 +173,19 @@ fn git<S: AsRef<OsStr>>(
     }
     // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard): its stdio pipes are made
     // there, so no guarded spawn on another thread inherits them. The wait runs outside the lock.
-    let child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
-        .map_err(ListRefsError::Spawn)?;
-    wait_child_in_group(child, timeout, operation)
+    let (child, tree) = ProcessTree::spawn_std(&mut command, |command| {
+        goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+    })
+    .map_err(ListRefsError::Spawn)?;
+    wait_child_in_group(child, &tree, timeout, operation)
 }
 
-/// Waits for a child spawned in its own process group, bounded by `timeout`, killing the whole
-/// process group on timeout or early return.
+/// Waits for a child spawned in its own process group (Windows: its own tree), bounded by
+/// `timeout`, killing the whole group on timeout or early return. On Windows what git started ends
+/// with git after its own exit too: a process holding the output would hold the answer.
 fn wait_child_in_group(
     mut child: std::process::Child,
+    tree: &ProcessTree,
     timeout: Duration,
     operation: &'static str,
 ) -> Result<GitOutput, ListRefsError> {
@@ -197,10 +203,12 @@ fn wait_child_in_group(
         match child.try_wait().map_err(ListRefsError::Spawn)? {
             Some(status) => {
                 guard.disarm();
+                tree.close();
                 break status;
             }
             None if Instant::now() >= deadline => {
                 guard.kill();
+                tree.close();
                 let _ = child.kill();
                 let _ = child.wait();
                 guard.disarm();
@@ -761,6 +769,44 @@ pub fn list_refs(request: &ListRefsRequest) -> Result<VcsListRefsResult, ListRef
 #[path = "vcs_refs_tests.rs"]
 mod tests;
 
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use goat2_host_testkit::held_git::HeldGit;
+
+    fn start(held: &HeldGit) -> (std::process::Child, ProcessTree) {
+        let mut git = Command::new("git");
+        git.args(held.args())
+            .current_dir(held.dir())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        ProcessTree::spawn_std(&mut git, |git| git.spawn()).unwrap()
+    }
+    #[test]
+    fn a_timed_out_git_leaves_nothing_running() {
+        let held = HeldGit::waiting();
+        let (git, tree) = start(&held);
+        let pid = held.started();
+        let answer = wait_child_in_group(git, &tree, Duration::from_millis(200), "held");
+        assert!(matches!(answer, Err(ListRefsError::Timeout { .. })));
+        assert!(held.ends(pid), "git's process outlived its limit");
+    }
+
+    #[test]
+    fn a_process_holding_the_output_does_not_hold_the_answer() {
+        let held = HeldGit::leaving(true);
+        let (git, tree) = start(&held);
+        held.started();
+        let began = Instant::now();
+        assert!(wait_child_in_group(git, &tree, Duration::from_secs(30), "held").is_ok());
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "the answer waited for it"
+        );
+    }
+}
+
 /// Takes a `list_refs` frame apart; any other frame comes back untouched.
 #[allow(clippy::result_large_err)]
 pub fn take_frame(
@@ -890,8 +936,13 @@ mod process_group_tests {
         assert!(grandchild_pid > 0);
 
         pre_guard.disarm();
-        let err = wait_child_in_group(child, Duration::from_millis(50), "test-timeout")
-            .expect_err("must time out");
+        let err = wait_child_in_group(
+            child,
+            &ProcessTree::default(),
+            Duration::from_millis(50),
+            "test-timeout",
+        )
+        .expect_err("must time out");
         assert!(
             matches!(
                 err,

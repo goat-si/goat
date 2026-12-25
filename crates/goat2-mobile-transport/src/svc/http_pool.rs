@@ -38,11 +38,13 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::oneshot;
 
 mod conn;
+mod dial;
 mod http_tunnel;
 mod upload_progress;
 
 use conn::{Guard, Lease, PoolSweeper, Session, build_request, hand_locked, keep_after};
 pub use conn::{PooledBody, PooledResponse};
+pub use dial::{DialFence, PoolDialer, PoolIo, PoolTarget};
 pub use http_tunnel::{
     FetchResult, FetchToSink, Upload, UploadBody, UploadResult, encode_response_headers,
     etag_sidecar_path, normalize_timeout_ms, parse_headers_json, validate_http_path,
@@ -73,10 +75,6 @@ pub const MAX_UPLOAD_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 /// Bounds of a request's headers JSON (the app sends a handful; HeaderMap itself panics past 32768 entries).
 pub const MAX_HEADERS_JSON_BYTES: usize = 64 * 1024;
 pub const MAX_REQUEST_HEADERS: usize = 100;
-
-/// A byte stream the pool can run HTTP/1.1 on (a Pen service stream).
-pub trait PoolIo: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> PoolIo for T {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PoolError {
@@ -110,88 +108,6 @@ impl From<super::owner_gen::OwnerError> for PoolError {
             super::owner_gen::OwnerError::Busy => Self::OwnerBusy,
         }
     }
-}
-
-/// Where a request goes.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct PoolTarget {
-    /// The phone key's noise public key (base64url).
-    pub phone_key: String,
-    pub node_id: String,
-    /// The node's noise public key (base64url).
-    pub node_noise_pub: String,
-    pub service: String,
-}
-
-impl std::fmt::Debug for PoolTarget {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PoolTarget")
-            .field("node_id", &self.node_id)
-            .field("service", &self.service)
-            .finish_non_exhaustive()
-    }
-}
-
-impl PoolTarget {
-    fn key(&self) -> String {
-        format!(
-            "{}|{}|{}|{}",
-            self.phone_key, self.node_id, self.node_noise_pub, self.service
-        )
-    }
-
-    fn node_prefix(phone_key: &str, node_id: &str) -> String {
-        format!("{phone_key}|{node_id}|")
-    }
-}
-
-/// A dial's cancellation: the pool's (eviction, sweep, the waiting requests gave up) or its owner's retirement.
-#[derive(Clone, Debug)]
-pub struct DialFence {
-    cancel: Cancel,
-    owner: Option<OwnerFence>,
-}
-
-impl DialFence {
-    pub fn new(cancel: Cancel, owner: Option<OwnerFence>) -> Self {
-        Self { cancel, owner }
-    }
-
-    /// True once the dial must stop. One atomic load each; call it right before the network and right before the
-    /// handshake's confirmation.
-    pub fn is_canceled(&self) -> bool {
-        self.cancel.is_canceled() || self.is_retired()
-    }
-
-    /// True once the dial's owner generation was retired.
-    pub fn is_retired(&self) -> bool {
-        self.owner.as_ref().is_some_and(|o| !o.is_current())
-    }
-
-    /// Resolves on the pool's cancellation (a sweep cancels it too).
-    pub async fn canceled(&self) {
-        self.cancel.canceled().await
-    }
-
-    /// The pool's cancellation of this dial. A dialer that hands a flag to code it does not own makes a child of it
-    /// ([Cancel::child]), so the pool's cancel reaches that flag synchronously.
-    pub fn cancel(&self) -> &Cancel {
-        &self.cancel
-    }
-
-    /// The owner generation the dial is made for (none for untagged work).
-    pub fn owner(&self) -> Option<&OwnerFence> {
-        self.owner.as_ref()
-    }
-}
-
-/// Opens one Pen service stream for the pool. See the module docs for the fence contract.
-pub trait PoolDialer: Send + Sync + 'static {
-    fn dial(
-        &self,
-        target: PoolTarget,
-        fence: DialFence,
-    ) -> BoxFuture<'static, Result<Box<dyn PoolIo>, PoolError>>;
 }
 
 /// Pool bounds (defaults: Go parity).

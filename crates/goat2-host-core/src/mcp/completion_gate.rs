@@ -172,6 +172,7 @@ pub fn thread_busy(host: &Host, thread_id: &ThreadId) -> bool {
         || !fold.starting_input_ids.is_empty()
         || fold.queued_inputs.iter().any(runs)
         || !fold.running_child_ids.is_empty()
+        || host.inner.providers.is_failing_over(thread_id)
         || card.is_some_and(|card| {
             card.goal
                 .as_ref()
@@ -207,40 +208,6 @@ async fn busy_in_log(host: &Host, thread_id: &ThreadId, seq: u64) -> Option<bool
     Some(busy_in_lines(&lines, seq))
 }
 
-/// [busy_in_log] on the whole log already read (also the bot watchdog's, `run_end_held`).
-pub fn busy_in_lines(lines: &[goat2_contracts::LogLine], seq: u64) -> bool {
-    let mut children: HashSet<ThreadId> = HashSet::new();
-    let mut goal_active = false;
-    let mut accepted: HashSet<goat2_contracts::InputId> = HashSet::new();
-    for line in lines {
-        if line.seq < seq {
-            match &line.event {
-                LogEvent::ChildStarted(started) => {
-                    children.insert(started.child_thread_id.clone());
-                }
-                LogEvent::ChildReported(reported) => {
-                    children.remove(&reported.child_thread_id);
-                }
-                LogEvent::GoalUpdated(update) => {
-                    goal_active = update.goal.as_ref().is_some_and(|goal| {
-                        goal.status == goat2_contracts::ProviderGoalStatus::Active
-                    });
-                }
-                LogEvent::InputAccepted(input) => {
-                    accepted.insert(input.input_id.clone());
-                }
-                _ => {}
-            }
-        } else if line.seq > seq
-            && let LogEvent::RunStarted(next) = &line.event
-        {
-            let went_on = next.input_ids.iter().any(|id| accepted.contains(id));
-            return went_on || !children.is_empty() || goal_active;
-        }
-    }
-    !children.is_empty() || goal_active
-}
-
 /// Decides `finished` (at log position `seq`) for the watcher of `thread_id` and keeps the held
 /// run end in step.
 pub(super) async fn gate_run_end(
@@ -263,7 +230,11 @@ pub(super) async fn gate_run_end(
             }
             None => thread_busy(host, thread_id),
         };
-    let decision = decide_run_end(&finished.outcome, reported, busy);
+    let mut decision = decide_run_end(&finished.outcome, reported, busy);
+    // The thread goes on with another account, so this is not its last word.
+    if decision == RunEndDecision::Deliver && host.follow(thread_id).goes_on(finished).await {
+        decision = RunEndDecision::Hold;
+    }
     let held = (decision == RunEndDecision::Hold).then(|| finished.clone());
     if held.is_some() || gate.held.is_some() {
         host.inner

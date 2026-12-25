@@ -124,29 +124,6 @@ internal fun launchGroupLookupKeys(thread: ThreadSummary): List<String> {
     }
 }
 
-internal fun isLaunchGroupExpandedFor(
-    thread: ThreadSummary,
-    parentKey: String,
-    expandedMap: Map<String, Boolean>,
-): Boolean {
-    if (expandedMap.isEmpty()) return false
-    expandedMap[parentKey]?.let { return it }
-    for (key in launchGroupLookupKeys(thread)) {
-        if (key != parentKey) expandedMap[key]?.let { return it }
-    }
-    return false
-}
-
-internal fun launchGroupLimitFor(
-    thread: ThreadSummary,
-    parentKey: String,
-    limitsMap: Map<String, Int>,
-): Int {
-    if (limitsMap.isEmpty()) return THREAD_LIST_V2_LAUNCH_PAGE
-    val found = limitsMap[parentKey] ?: launchGroupLookupKeys(thread).firstNotNullOfOrNull { limitsMap[it] }
-    return (found ?: THREAD_LIST_V2_LAUNCH_PAGE).coerceAtLeast(THREAD_LIST_V2_LAUNCH_PAGE)
-}
-
 /**
  * Indexes `launch_pages/1` and `launch_pages/2` snapshots by scoped launcher row key
  * (`apps/mobile/src/features/threads/launchPages.ts:25-56`) plus normalized `(env, rawThreadId)`
@@ -248,13 +225,6 @@ fun resolveLauncherChildCounts(
 }
 
 /**
- * Opening an expanded launch group triggers a lazy host read while fewer than one 25-row page
- * are available locally (`apps/mobile/src/features/threads/launchPages.ts:65-70`).
- */
-fun opensWithLaunchRead(loaded: Int?, sqliteTotal: Int? = null): Boolean =
-    maxOf(loaded ?: 0, sqliteTotal ?: 0) < THREAD_LIST_V2_LAUNCH_PAGE
-
-/**
  * Projects a [LaunchPagesIndex] from live wire `card_page` launch sources plus workspace thread
  * summaries and metadata via [launchPagesByRowKey] so `launch_pages/1` and `launch_pages/2`
  * counts flow cleanly into `buildThreadListV2Partition` (`PR #6838`).
@@ -308,23 +278,3 @@ internal fun deriveLaunchPagesIndex(
     if (combined.isEmpty()) return LaunchPagesIndex()
     return launchPagesByRowKey(combined)
 }
-
-internal fun expandedLaunchGroupKeysNeedingRead(
-    entries: List<ThreadListV2Entry>,
-    seenKeys: MutableSet<String>,
-): List<String> = buildList {
-    for (entry in entries) {
-        if (entry is ThreadListV2Entry.LaunchGroupRow &&
-            entry.expanded &&
-            opensWithLaunchRead(entry.loaded) &&
-            seenKeys.add(entry.parentKey)
-        ) {
-            add(entry.parentKey)
-        }
-    }
-}
-
-internal fun hasSavedExpandedLaunchGroupNeedingRead(
-    entries: List<ThreadListV2Entry>,
-    seenKeys: MutableSet<String>,
-): Boolean = expandedLaunchGroupKeysNeedingRead(entries, seenKeys).isNotEmpty()

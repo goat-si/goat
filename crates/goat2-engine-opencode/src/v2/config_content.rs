@@ -7,6 +7,10 @@ use serde_json::Value;
 /// Port of `apps/engine-helper/src/engines/opencode2/configContent.ts:3-38`.
 /// Invalid or incompatible user configuration is preserved verbatim.
 pub(super) fn resolve(base: &str, skill_dirs: &[String]) -> String {
+    crate::common::thinking_titles::with_beta(with_skills(base, skill_dirs))
+}
+
+fn with_skills(base: &str, skill_dirs: &[String]) -> String {
     let extra: Vec<&str> = skill_dirs
         .iter()
         .map(|dir| dir.trim())

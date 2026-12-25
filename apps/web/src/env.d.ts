@@ -499,6 +499,12 @@ export interface Goat2DesktopBridge {
   } | null;
   onOpenFile?(listener: (filePath: string) => void): () => void;
   getUpdateState?(): Promise<DesktopUpdateState>;
+  /** GOAT beside the app an agent holds in front (macOS). */
+  getAutoStage?(): Promise<{ readonly supported: boolean; readonly enabled: boolean }>;
+  setAutoStage?(enabled: boolean): Promise<{ readonly supported: boolean; readonly enabled: boolean }>;
+  getUpdateReadySnooze?(): Promise<{ readonly version: string; readonly untilMs: number } | null>;
+  snoozeUpdateReady?(version: string): Promise<{ readonly version: string; readonly untilMs: number } | null>;
+  onUpdateReadySnooze?(listener: (state: { readonly version: string; readonly untilMs: number } | null) => void): () => void;
   setUpdateChannel?(channel: DesktopUpdateChannel): Promise<DesktopUpdateState>;
   setInstallPolicy?(policy: DesktopUpdateInstallPolicy): Promise<DesktopUpdateState>;
   checkForUpdate?(): Promise<{ readonly checked: boolean; readonly state: DesktopUpdateState }>;

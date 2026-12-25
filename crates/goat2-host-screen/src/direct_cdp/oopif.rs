@@ -96,7 +96,7 @@ pub(crate) fn is_fenced_frame_url(url: &str, blocked_hosts: &[String]) -> bool {
 }
 
 /// A frame without an address of its own; it runs with its parent's origin.
-fn inherits_parent(url: &str) -> bool {
+pub(crate) fn inherits_parent(url: &str) -> bool {
     url.is_empty() || url.starts_with("about:blank") || url.starts_with("about:srcdoc")
 }
 

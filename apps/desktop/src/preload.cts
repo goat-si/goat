@@ -995,6 +995,6 @@ contextBridge.exposeInMainWorld(
       return () => ipcRenderer.removeListener("goat2:notification-click", wrapped);
     },
     openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke("goat2:open-external", url),
-    ...(info.build === null ? {} : { ...trustedDesktopApi, docViewer: (require("./security/docViewerPreload.ts") as typeof import("./security/docViewerPreload.ts")).docViewerBridge(ipcRenderer) }),
+    ...(info.build === null ? {} : { ...trustedDesktopApi, ...(require("./updates/readySnoozePreload.ts") as typeof import("./updates/readySnoozePreload.ts")).readySnoozeBridge(ipcRenderer), ...(require("./cua/autoStagePreload.ts") as typeof import("./cua/autoStagePreload.ts")).autoStageBridge(ipcRenderer), docViewer: (require("./security/docViewerPreload.ts") as typeof import("./security/docViewerPreload.ts")).docViewerBridge(ipcRenderer) }),
   }),
 );

@@ -315,8 +315,7 @@ pub(super) async fn thread_peer_connection(
                 let Some(out) = out else { break };
                 let len = out.len();
                 if out.retired() {
-                    tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
-                    tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                    tx.release(len);
                     continue;
                 }
                 let text = out.into_text();
@@ -343,8 +342,7 @@ pub(super) async fn thread_peer_connection(
                         result = &mut write => break Some(result),
                     }
                 };
-                tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
-                tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                tx.release(len);
                 if !matches!(sent, Some(Ok(()))) { break; }
                 // A finished write proves the peer is still reading: under a steady stream the biased select
                 // can starve the ping timer, so a busy, healthy view must not time out for lack of pongs.
@@ -443,13 +441,11 @@ pub(super) async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<P
                 let len = out.len();
                 // An ended subscription's frame is not written.
                 if out.retired() {
-                    tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
-                    tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                    tx.release(len);
                     continue;
                 }
                 let sent = sink.send(Message::Text(out.into_text().into())).await;
-                tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
-                tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
+                tx.release(len);
                 if sent.is_err() {
                     break;
                 }

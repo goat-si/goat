@@ -579,7 +579,7 @@ impl Browser {
 }
 
 /// The calls that prepare a page's session, in order, and whether the tab needs each to succeed.
-fn page_setup() -> Vec<(&'static str, Value, bool)> {
+pub(crate) fn page_setup() -> Vec<(&'static str, Value, bool)> {
     vec![
         ("Page.enable", json!({}), true),
         (
@@ -592,7 +592,12 @@ fn page_setup() -> Vec<(&'static str, Value, bool)> {
             json!({"source": SENSITIVE_TRACKER_SCRIPT, "worldName": WORLD_NAME}),
             false,
         ),
-        ("Runtime.enable", json!({}), true),
+        // Runtime.enable is visible to page scripts: it goes out when logs() asks (ops_logs_console.rs).
+        (
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": super::ops_logs::HISTORY_SCRIPT.as_str(), "worldName": WORLD_NAME}),
+            false,
+        ),
         ("Network.enable", json!({}), true),
         (
             "Target.setAutoAttach",

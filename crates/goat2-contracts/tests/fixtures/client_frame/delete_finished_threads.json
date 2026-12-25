@@ -1,0 +1,13 @@
+{
+  "type": "delete_finished_threads",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "thr_parent",
+  "threads": [
+    {
+      "threadId": "thr_child",
+      "seq": 12
+    }
+  ],
+  "includeUnsaved": true
+}

@@ -106,6 +106,7 @@ export function createMockPlatformRunner(params: {
         }
         await mkdir(join(appRoot, "resources", "herdr-core"), { recursive: true });
         await writeFile(join(appRoot, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
+        await writeFile(join(appRoot, "resources", "THIRD-PARTY-NOTICES.txt"), "notices\n");
         await writeFile(join(appRoot, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
         await seedDesktopHelpers(join(appRoot, "resources"));
         if (params.pubKeyPem !== undefined) {
@@ -179,6 +180,7 @@ export async function seedWindowsStagedApp(
   await writeFile(join(stagedDir, "resources", "bin", "conpty", "x64", "OpenConsole.exe"), buildMinimalPeBuffer("x64"));
   await mkdir(join(stagedDir, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), { recursive: true });
   await writeFile(join(stagedDir, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
+  await writeFile(join(stagedDir, "resources", "THIRD-PARTY-NOTICES.txt"), "notices\n");
   await mkdir(join(stagedDir, "resources", "cli"), { recursive: true });
   for (const launcher of windowsCliLaunchers()) await writeFile(join(stagedDir, ...launcher.rel.split("\\")), launcher.text);
   await seedDesktopHelpers(join(stagedDir, "resources"));

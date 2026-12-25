@@ -988,6 +988,8 @@ pub(crate) struct ClosedNodeMeta {
     pub(crate) disabled: bool,
     pub(crate) readonly: bool,
     pub(crate) multiple: bool,
+    /// A file input that takes one directory and no files.
+    pub(crate) webkitdirectory: bool,
     pub(crate) contenteditable: bool,
 }
 
@@ -1008,6 +1010,7 @@ pub(crate) async fn describe_closed_shadow_node(
     let mut disabled = false;
     let mut readonly = false;
     let mut multiple = false;
+    let mut webkitdirectory = false;
     let mut contenteditable = false;
     if let Some(attrs) = node["attributes"].as_array() {
         for pair in attrs.chunks_exact(2) {
@@ -1027,6 +1030,8 @@ pub(crate) async fn describe_closed_shadow_node(
                 readonly = true;
             } else if k.eq_ignore_ascii_case("multiple") {
                 multiple = true;
+            } else if k.eq_ignore_ascii_case("webkitdirectory") {
+                webkitdirectory = true;
             } else if k.eq_ignore_ascii_case("contenteditable") && !v.eq_ignore_ascii_case("false")
             {
                 contenteditable = true;
@@ -1039,6 +1044,7 @@ pub(crate) async fn describe_closed_shadow_node(
         disabled,
         readonly,
         multiple,
+        webkitdirectory,
         contenteditable,
     })
 }

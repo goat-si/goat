@@ -137,6 +137,8 @@ pub const MESH_CAP_UI_REMOVE_WORKTREE: &str = "ui_thread_control.remove_worktree
 pub const MESH_CAP_UI_MERGE_RECEIPTS: &str = "ui_thread_control.merge_receipts/1";
 /// Peer moves its own thread to another machine for a person (`offload_thread`).
 pub const MESH_CAP_UI_OFFLOAD: &str = "ui_thread_control.offload/1";
+/// Peer lists and deletes the finished threads below one of its own (`delete_finished_threads`).
+pub const MESH_CAP_UI_DELETE_FINISHED: &str = "ui_thread_control.delete_finished/1";
 /// Peer accepts a person's `approve_worktree_script` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL] from a full (owner-trusted) peer ([PeerCapability::ManageThreads]):
 /// only the thread, the refusal's run and the shown digest travel, and this machine records the
@@ -488,6 +490,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_THREAD_WORKSPACE,
     MESH_CAP_UI_MERGE_RECEIPTS,
     MESH_CAP_UI_OFFLOAD,
+    MESH_CAP_UI_DELETE_FINISHED,
     MESH_CAP_UI_WORKTREE_SCRIPTS,
     MESH_CAP_UI_BRANCH,
     // The owner removes only a checkout whose managed-record folder identity it can verify:

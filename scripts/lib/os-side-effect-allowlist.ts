@@ -8,6 +8,7 @@
  */
 export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: number; readonly rules: string; readonly reason: string }>> = {
   "apps/desktop/native/computer-use-helper/main.swift": { maxMatches: 2, rules: "OS-TCC", reason: "AXIsProcessTrustedWithOptions / CGRequestScreenCaptureAccess run only for an explicit request with prompt=true (the person's Settings permission button); every probe passes prompt=false" },
+  "apps/desktop/native/notification-status/NotificationStatus.m": { maxMatches: 1, rules: "OS-NOTIFY", reason: "reads this app's notification settings for Settings › Notifications; it never requests authorization, posts a notification or asks for Focus access (macNotificationSettings.test.ts checks the source)" },
   "apps/desktop/native/passkey-helper/main.swift": { maxMatches: 1, rules: "OS-FOCUS", reason: "OPEN (docs/backlog/P2.md 'Passkey helper takes focus'): activates to show the system passkey sheet for a WebAuthn ceremony a page started; not yet tied to a person's gesture" },
   "apps/desktop/scripts/sign-macos-ad-hoc.ts": { maxMatches: 1, rules: "OS-KEYCHAIN", reason: "developer build script (security find-identity lists signing identities), never shipped or run by the app" },
   "apps/desktop/src/app/oauthReturn.ts": { maxMatches: 2, rules: "OS-FOCUS", reason: "Restore the existing window after a user opens the app, follows a return link or requests reveal through trusted desktop IPC during sign-in or a notification click" },
@@ -80,4 +81,6 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "pen/internal/mdns/wire.go": { maxMatches: 2, rules: "OS-LOCALNET", reason: "mDNS group address constants used by discovery.go" },
   "pen/internal/netsim/netsim.go": { maxMatches: 1, rules: "OS-LISTEN", reason: "network simulator for Pen tests, not linked into goat2-pen" },
   "pen/internal/phoneoracle/responder.go": { maxMatches: 1, rules: "OS-LISTEN", reason: "reference Go responder for Go/Rust interop tests (pen/internal/interoptest): 127.0.0.1 only, not linked into goat2-pen" },
+  "crates/goat2-sandbox/src/egress_proxy/dial.rs": { maxMatches: 1, rules: "OS-LISTEN", reason: "source address of a UDP socket that is only connected to learn the route and never sends or receives; the proxy itself listens on loopback" },
+  "crates/goat2-sandbox/src/shell_policy/eval.rs": { maxMatches: 3, rules: "OS-ELEVATE, OS-SLEEP", reason: "names in a word table the shell policy compares commands with, never run" },
 };
