@@ -59,6 +59,10 @@ class KoreanOneWordTest {
             "a chat that a person starts is 새 대화",
             none, texts.filter { (name, text) -> Regex("새 ?(스레드|채팅)") in text && name !in startedByTasks },
         )
+        assertEquals(
+            "a real phone is 실물 기기, the main machine of a bot 주 기기",
+            none, texts.filter { (_, text) -> Regex("실기기|실제 기기|주 컴퓨터") in text },
+        )
         assertEquals("the tabs of a bot are 대화", none, texts.filter { (_, text) -> Regex("채팅 (닫기|이름)|닫은 채팅") in text })
     }
 

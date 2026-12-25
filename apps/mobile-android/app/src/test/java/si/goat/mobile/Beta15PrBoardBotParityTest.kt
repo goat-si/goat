@@ -719,7 +719,7 @@ class Beta15PrBoardBotParityTest {
         assertEquals("확인되지 않음", koRes.getString(R.string.bot_routine_status_unconfirmed))
         assertEquals("최근 실행", koRes.getString(R.string.bot_routine_recent_runs))
         assertEquals("곧 실행 예정", koRes.getString(R.string.bot_routine_next_due_soon))
-        assertEquals("연결된 컴퓨터", koRes.getString(R.string.bot_home_connected_computers))
+        assertEquals("연결된 기기", koRes.getString(R.string.bot_home_connected_computers))
         assertEquals("작업 1개 실행 중 · 빌드", koRes.getString(R.string.bot_active_work_single, "빌드"))
     }
 

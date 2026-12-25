@@ -57,6 +57,7 @@ final class KoreanOneWordTests: XCTestCase {
             $0.range(of: "새 ?(스레드|채팅)", options: .regularExpression) != nil && !Self.newThreadTexts.contains($0)
         }, [], "a chat that a person starts is 새 대화")
         XCTAssertEqual(texts.filter { $0.range(of: "채팅 (닫기|이름)|닫은 채팅", options: .regularExpression) != nil }, [], "the tabs of a bot are 대화")
+        XCTAssertEqual(texts.filter { $0.range(of: "실기기|실제 기기|주 컴퓨터", options: .regularExpression) != nil }, [], "a real phone is 실물 기기, the main machine of a bot 주 기기")
     }
 
     func testBotTabsAreCalledConversations() {

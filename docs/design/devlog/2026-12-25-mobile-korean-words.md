@@ -7,6 +7,8 @@ The iOS and Android apps use the same Korean words as the web app. The owner cho
 |---|---|---|
 | a computer in the fleet | 기기 | 머신 |
 | a phone, simulator or emulator that an agent uses | 모바일 기기 | 기기 |
+| a real phone | 실물 기기 | (neither app had the former words) |
+| the main machine of a bot, and the machines in its list | 주 기기, 기기 | 주 컴퓨터, 컴퓨터 |
 | a chat a person starts, and the tabs of a bot | 새 대화, 대화 | 새 스레드, 새 채팅, 채팅 |
 | a thread that exists, or that a scheduled task starts | 스레드 | |
 
@@ -15,7 +17,8 @@ The iOS and Android apps use the same Korean words as the web app. The owner cho
 - Each text was read and changed by hand. A sentence about the phone on screen keeps 기기, as on the web.
 - 이 휴대폰 replaces 이 기기 where the same screen calls a computer 기기: removing a saved connection, and the missing permission for
   the live view on Android.
-- The branch and rewind messages on iOS say 이 스레드의 기기. "이 기기" there reads as the phone in the hand.
+- 이 컴퓨터 replaces 이 머신 where 이 기기 reads as the phone in the hand: the live view, the library and pairing on Android, and the
+  branch and rewind messages on iOS. 컴퓨터 stays in running text about one computer.
 - "Artifacts live on your machine" is 실행 기기 on Android, as in the text for memory beside it.
 - 새 스레드 그룹 stays: it is a new group for threads that exist.
 - The usage texts of the Rust client core changed too. The TypeScript counterpart holds no Korean text.

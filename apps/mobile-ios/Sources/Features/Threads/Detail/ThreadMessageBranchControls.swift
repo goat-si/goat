@@ -39,11 +39,11 @@ enum ThreadBranchL10n {
              "턴이 실행 중입니다. 멈추거나 끝난 뒤 다시 보내세요. 수정한 내용은 그대로 남습니다.", locale)
     }
     static func offline(_ locale: Locale) -> String {
-        pick("This machine is not connected. Your edit stays here.", "이 스레드의 기기에 연결되어 있지 않습니다. 수정한 내용은 그대로 남습니다.", locale)
+        pick("This machine is not connected. Your edit stays here.", "이 컴퓨터에 연결되어 있지 않습니다. 수정한 내용은 그대로 남습니다.", locale)
     }
     static func notServed(_ locale: Locale) -> String {
         pick("This machine does not allow editing here right now. Your edit stays here.",
-             "지금은 이 스레드의 기기에서 메시지를 수정할 수 없습니다. 수정한 내용은 그대로 남습니다.", locale)
+             "지금은 이 컴퓨터에서 메시지를 수정할 수 없습니다. 수정한 내용은 그대로 남습니다.", locale)
     }
     static func restoreFiles(_ locale: Locale) -> String {
         pick("Also restore changed files to this point", "변경된 파일도 이 시점으로 복원", locale)
@@ -58,7 +58,7 @@ enum ThreadBranchL10n {
         pick("Files cannot be restored in this folder.", "이 폴더에서는 파일을 복원할 수 없습니다.", locale)
     }
     static func planBlockedByHost(_ locale: Locale) -> String {
-        pick("This machine does not restore files right now.", "지금은 이 스레드의 기기에서 파일을 복원할 수 없습니다.", locale)
+        pick("This machine does not restore files right now.", "지금은 이 컴퓨터에서 파일을 복원할 수 없습니다.", locale)
     }
     static func sendWithoutFiles(_ locale: Locale) -> String {
         pick("Turn this off to resend without files.", "이 옵션을 끄면 파일 복원 없이 다시 보낼 수 있습니다.", locale)
