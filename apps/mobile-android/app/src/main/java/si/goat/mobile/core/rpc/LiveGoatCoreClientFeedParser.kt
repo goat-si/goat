@@ -255,9 +255,10 @@ internal object LiveGoatCoreClientFeedParser {
                 target[j] = existing.copy(approval = existing.approval.copy(decisionState = decision))
             }
             if (existing.ask?.askId == reqId) {
-                formatResolvedAnswer(obj, outcome, existing.ask)?.let { ans ->
-                    target[j] = existing.copy(ask = existing.ask.copy(selectedAnswer = ans, isWithdrawn = ans == DISMISSED && outcome in WITHDRAWN_OUTCOMES))
-                }
+                // A text that comes with such an outcome says why it was closed. Nobody answered it.
+                val isWithdrawn = outcome in WITHDRAWN_OUTCOMES
+                val answer = if (isWithdrawn) DISMISSED else formatResolvedAnswer(obj, outcome, existing.ask)
+                if (answer != null) target[j] = existing.copy(ask = existing.ask.copy(selectedAnswer = answer, isWithdrawn = isWithdrawn))
             }
         }
     }
@@ -278,10 +279,12 @@ internal object LiveGoatCoreClientFeedParser {
                 }
             }
             if (parts.isNotEmpty()) return parts.joinToString(", ")
+            if (ask?.questions.orEmpty().any { question -> question.options.any { it.value == "" } }) return ""
         }
         obj.optNonNullString("text").trim().takeIf(String::isNotEmpty)?.let { return it }
         obj.optNonNullString("optionId").trim().takeIf(String::isNotEmpty)?.let { optionId ->
             val mappedLabel = ask?.optionIdToLabel?.get(optionId)
+                ?.takeIf { label -> ask.optionIdToLabel.values.count { it == label } == 1 }
                 ?: ask?.questions?.asSequence()?.flatMap { it.options.asSequence() }
                     ?.firstOrNull { it.value == optionId || it.label == optionId }?.label
             return mappedLabel?.takeIf(String::isNotBlank) ?: optionId

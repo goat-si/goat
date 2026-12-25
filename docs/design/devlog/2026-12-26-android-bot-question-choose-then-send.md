@@ -19,31 +19,45 @@ still change the choice, and sends with a visible button.
   fresh load shows what the log has, so an answer that never reached the log opens the question again.
 - A withdrawn question says that it was withdrawn. It no longer shows "Dismissed" as the words of the person.
 
+- "Something else" is offered only when the question allows own words. When the engine that asked is gone, the card says so
+  and sends nothing.
+- A request that one tap cannot answer (several questions, several choices, no options) is shown on the card of a thread.
+
 ## What goes to the computer
 
-- An option is answered with its value, and with its label only when it has none. This is the rule of the Inbox
-  (`InboxQuestionOption.answerValue`). The label used to be sent. The Droid engine then took the choice for the person's
-  own words, and an MCP form got a word it does not offer.
+One function writes every answer (`LiveRequestWire.putAnswer`), for the thread card, the Inbox, the bot chat and a reply typed
+into a notification.
+
+- An option is answered with its value, and with its label only when it has none. The bot chat used to send the label. The
+  Droid engine then took the choice for the person's own words, and an MCP form got a word it does not offer. An empty text
+  is a value too.
+- Only a question that takes several choices (`multiSelect`) sends a list, also when one is chosen. Every other answer is a
+  text. The thread card used to send a list for every question. `typed_answer` in `crates/goat2-engine-acp/src/elicitation.rs`
+  and the form of OpenCode read a text there, so by the code the agent heard a refusal. Codex takes both.
+- A decision goes as `decided` with the id of its option, or as `answered` with words. The thread card, the bot chat and the
+  notification used to send `answers`, which `crates/goat2-host-core/src/core/actor/resolve.rs` refuses. Shown with a scratch host
+  on 243dad5481. The decision stayed open, nothing was logged and the person saw no message. The Inbox was right already.
+- `text` no longer comes along with `answers`. The host told the asking agent the same answer again as a note.
 - A question or an option that is not found sends nothing and shows an error. The row number used to be sent.
-- A request with several questions is shown on the card of a thread and answered as a whole. Only its first question used
-  to be shown and answered.
-- A decision goes as `decided` with the id of its option, or as `answered` with words. The host refuses a decision that
-  comes with `answers` (`crates/goat2-host-core/src/core/actor/resolve.rs`), and the card used to send those.
 
 ## The way back
 
-An answer in the log is matched with the values first, then with the labels. The card shows the label and the letter of
-that option, also when the answer came from the Inbox or another device. Only an answer that fits no option is shown as
-the person's own words.
+An answer in the log is matched with the values first, then with the labels. The chat shows the label and the letter of that
+option, also when the answer came from the Inbox or another device, and the thread's line "Answered questions" shows the label.
+Only an answer that fits no option is shown as the person's own words. The outcome is read before the text, so a request that
+the host closed with a reason ("the run ended") is shown as withdrawn.
+
+A refused answer was written below the card of the thread, out of sight. It now stays in view.
 
 ## Tests
 
-`BotQuestionChooseThenSendTest` covers the card. `BotQuestionAnswerTest` drives the bot chat with the real client and checks the
-parameters of `resolve_request`. The tests for the new behaviour failed before the change.
+`BotQuestionChooseThenSendTest` covers the card. `BotQuestionAnswerTest` (bot chat) and `ThreadAnswerWireTest` (thread and
+notification) use the real client and check the parameters of `resolve_request`. The tests for new behaviour failed before the
+change. `LiveRequestWireTest` used to expect a list for a single choice, which was part of the fault.
 
 ## Left out
 
 - Files cannot be added to an answer in the bot chat. The computer takes none with an answer today.
-- A single question that takes several choices is answered with one choice on this card.
-- The card of a thread sends a decision with `answers` as well (`LiveRequestWire.answers`). Not changed here.
-- NOT RUN: the check by hand on the emulator, which another lane is using.
+- The Inbox offers the options of a decision, and no field for own words.
+- Android does not check `decisionFreeText` of an older host.
+- NOT RUN: an answer from the thread card to a real OpenCode, Droid or other ACP engine.

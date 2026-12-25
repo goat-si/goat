@@ -1,5 +1,11 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.inbox.InboxQuestionAnswer
+import si.goat.mobile.features.threads.detail.REQUEST_NOT_FOUND_REASON
+import si.goat.mobile.features.threads.openQuestions
+import si.goat.mobile.features.threads.answeredWith
+import si.goat.mobile.features.threads.answeredInWords
+import si.goat.mobile.features.threads.RequestAnswer
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -92,23 +98,19 @@ internal class LiveGoatCoreClientActions(
             return CoreActionResult.Rejected("Select or type an answer first.")
         }
         val scoped = runtime.resolveScopedThreadId(threadId)
-        val questionId = threadFlows[scoped.compositeId]?.value?.items
-            ?.firstOrNull { it.ask?.askId == askId }?.ask?.questionId
-            ?.takeIf { it.isNotBlank() }
-            ?: runtime.frames.askQuestionId(askId)
-        val answerValue = trimmed
-        val params = JSONObject().apply {
-            put("threadId", scoped.threadId)
-            put("requestId", askId)
-            put("outcome", "answered")
-            put("text", answerValue)
+        val ask = threadFlows[scoped.compositeId]?.value?.items?.firstOrNull { it.ask?.askId == askId }?.ask
+        val questionId = ask?.questionId?.takeIf { it.isNotBlank() } ?: runtime.frames.askQuestionId(askId)
+        val answer = when {
+            ask?.isDecision == true -> ask.answeredInWords(trimmed)
             // Under a wrong id an answer counts as none given.
-            questionId?.let { put("answers", JSONObject().put(it, answerValue)) }
+            questionId == null || questionId == askId -> RequestAnswer.Words(trimmed)
+            else -> RequestAnswer.ByQuestion(mapOf(questionId to InboxQuestionAnswer.Single(trimmed)))
         }
+        val params = LiveRequestWire.answer(scoped.threadId, askId, answer)
         val result = resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params)
         if (result == CoreActionResult.Accepted) {
             updateThreadItems(scoped.compositeId) { item ->
-                if (item.ask?.askId == askId) item.copy(ask = item.ask.copy(selectedAnswer = answerValue)) else item
+                if (item.ask?.askId == askId) item.copy(ask = item.ask.copy(selectedAnswer = (answer as? RequestAnswer.Option)?.id ?: trimmed)) else item
             }
         }
         return result
@@ -562,9 +564,10 @@ internal class LiveGoatCoreClientActions(
                     "then send the file as a normal message in this thread.",
             )
         }
-        return resolveThreadRequest(
-            threadId, LiveRequestWire.answers(runtime.resolveScopedThreadId(threadId).threadId, requestId, answers),
-        )
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val request = threadFlows[scoped.compositeId]?.value?.openQuestions()?.firstOrNull { it.requestId == requestId }
+            ?: return CoreActionResult.Rejected("This question is no longer open.", reason = REQUEST_NOT_FOUND_REASON)
+        return resolveThreadRequest(threadId, LiveRequestWire.answer(scoped.threadId, requestId, request.answeredWith(answers)))
     }
 
     suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult =

@@ -131,7 +131,7 @@ sealed interface GoatBotEntry {
         val options: List<String> = emptyList(),
         /** What answers each of [options]. Null when the words themselves do. */
         val optionValues: List<String>? = null,
-        /** The whole request when it asks more than one question. It is answered as a whole. */
+        /** The whole request when one tap cannot answer it: several questions, several choices, or no options at all. */
         val form: PendingUserInput? = null,
         val answerIndex: Int? = null,
         val askId: String? = null,
@@ -139,6 +139,9 @@ sealed interface GoatBotEntry {
         val answeredText: String? = null,
         /** False when [answeredText] names offered options, as with several choices. */
         val isOwnAnswer: Boolean = true,
+        val allowsOwnAnswer: Boolean = true,
+        /** False when the engine that asked is gone. An answer would reach nobody. */
+        val isAwaited: Boolean = true,
         /** Closed without an answer. */
         val isWithdrawn: Boolean = false,
         val failure: GoatBotFailure? = null,

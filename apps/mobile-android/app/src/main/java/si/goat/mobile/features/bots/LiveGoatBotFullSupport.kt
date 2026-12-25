@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots
 
+import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.shownAnswer
 import si.goat.mobile.features.threads.optionAt
 import si.goat.mobile.features.threads.answerValue
@@ -305,7 +306,8 @@ internal object LiveGoatBotFullSupport {
                     val ask = item.ask
                     val text = ask?.question?.ifBlank { item.body } ?: item.body
                     val options = ask?.options.orEmpty()
-                    val form = ask?.asRequest()?.takeIf { it.questions.size > 1 }
+                    val request = ask?.asRequest()
+                    val form = request?.takeIf { it.questions.size > 1 || it.questions.first().run { options.isEmpty() || multiSelect } }
                     val answer = ask?.shownAnswer()
                     if (text.isNotBlank() || options.isNotEmpty()) {
                         projected.add(
@@ -323,6 +325,8 @@ internal object LiveGoatBotFullSupport {
                                 answeredText = answer?.text?.takeIf { answer.row == null },
                                 isOwnAnswer = answer?.isOwnWords != false,
                                 isWithdrawn = ask?.isWithdrawn == true,
+                                allowsOwnAnswer = request?.questions?.first()?.allowCustomAnswer != false,
+                                isAwaited = request?.responseCapability != RequestResponseCapability.NOT_RESUMABLE,
                             ),
                         )
                     }

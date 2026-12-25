@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads
 
+import si.goat.mobile.core.rpc.LiveRequestWire.putAnswer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -323,44 +324,20 @@ internal class LiveInboxAndThreadsActions(
         val option = meta?.options?.firstOrNull { (id, label) -> id.equals(text, ignoreCase = true) || label.equals(text, ignoreCase = true) }?.first
         if (meta?.source == "decision" && option != null) return answerInboxDecision(ref, option)
         return answer(ref, InboxAction.ANSWER, InboxKind.QUESTION, text) { way ->
-            resolve(way) {
-                put("text", text)
-                meta?.firstQuestionId?.let { put("answers", JSONObject().put(it, text)) }
-            }
+            val questionId = meta?.firstQuestionId?.takeIf { meta.source != "decision" }
+            resolve(way) { putAnswer(if (questionId == null) RequestAnswer.Words(text) else RequestAnswer.ByQuestion(mapOf(questionId to InboxQuestionAnswer.Single(text)))) }
         }
     }
 
     override suspend fun answerInboxQuestions(
         ref: InboxRequestRef,
         answers: Map<String, InboxQuestionAnswer>,
-    ): CoreActionResult {
-        val answersObj = JSONObject()
-        val flatText = buildList {
-            for ((qid, ans) in answers) {
-                when (ans) {
-                    is InboxQuestionAnswer.Single -> {
-                        answersObj.put(qid, ans.value)
-                        add(ans.value)
-                    }
-                    is InboxQuestionAnswer.Multiple -> {
-                        answersObj.put(qid, JSONArray(ans.values))
-                        add(ans.values.joinToString(", "))
-                    }
-                }
-            }
-        }.joinToString("\n")
-        return answer(ref, InboxAction.ANSWER, InboxKind.QUESTION, answers) { way ->
-            resolve(way) {
-                put("text", flatText)
-                put("answers", answersObj)
-            }
-        }
-    }
+    ): CoreActionResult = answer(ref, InboxAction.ANSWER, InboxKind.QUESTION, answers) { way -> resolve(way) { putAnswer(RequestAnswer.ByQuestion(answers)) } }
 
     override suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String): CoreActionResult = when (optionId) {
         "resend" -> answer(ref, InboxAction.RESEND, InboxKind.RESEND)
         "dropped" -> answer(ref, InboxAction.DROP, InboxKind.RESEND)
-        else -> answer(ref, InboxAction.DECIDE, InboxKind.DECISION, optionId) { way -> resolve(way) { put("optionId", optionId) } }
+        else -> answer(ref, InboxAction.DECIDE, InboxKind.DECISION, optionId) { way -> resolve(way) { putAnswer(RequestAnswer.Option(optionId)) } }
     }
 
     override suspend fun openInboxHandoff(ref: InboxRequestRef): CoreValueResult<InboxHandoffHuman> {

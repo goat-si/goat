@@ -1,5 +1,7 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.inbox.InboxQuestionAnswer
+import si.goat.mobile.features.threads.RequestAnswer
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectHostRpcUniFfi
@@ -699,10 +701,23 @@ internal object LiveRequestWire {
         },
     )
 
-    fun answers(threadId: String, requestId: String, answers: Map<String, List<String>>): JSONObject =
-        validated(threadId, requestId, "answered") {
-            put("answers", JSONObject().apply { answers.forEach { (q, v) -> put(q, JSONArray(v)) } })
+    fun answer(threadId: String, requestId: String, answer: RequestAnswer): JSONObject = validated(threadId, requestId, answer.outcome) { putAnswer(answer) }
+
+    /** The one place that writes an answer, for the thread, the Inbox, the bot chat and a notification. */
+    fun JSONObject.putAnswer(answer: RequestAnswer) {
+        when (answer) {
+            is RequestAnswer.Option -> put("optionId", answer.id)
+            is RequestAnswer.Words -> put("text", answer.text)
+            is RequestAnswer.ByQuestion -> put("answers", JSONObject().apply {
+                answer.answers.forEach { (id, value) ->
+                    when (value) {
+                        is InboxQuestionAnswer.Single -> put(id, value.value)
+                        is InboxQuestionAnswer.Multiple -> put(id, JSONArray(value.values))
+                    }
+                }
+            })
         }
+    }
 
     fun dismiss(threadId: String, requestId: String): JSONObject = validated(threadId, requestId, "cancel")
 

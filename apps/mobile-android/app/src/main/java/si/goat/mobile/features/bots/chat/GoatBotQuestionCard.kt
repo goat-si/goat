@@ -57,6 +57,8 @@ internal fun GoatBotQuestionCard(
     onSomethingElse: (() -> Unit)? = null,
     isSending: Boolean = false,
 ) {
+    @Suppress("NAME_SHADOWING")
+    val canAnswer = canAnswer && entry.isAwaited
     val answerIndex = entry.answerIndex
     val picked = answerIndex?.let { index -> entry.options.getOrNull(index) }
     val customAnswered = entry.answeredText?.takeIf { it.isNotBlank() }
@@ -86,6 +88,7 @@ internal fun GoatBotQuestionCard(
         } else if (customAnswered != null) {
             AnsweredRow(GoatBotQuestionCopy.choiceLetter(entry.options.size).takeIf { entry.form == null && entry.isOwnAnswer }, customAnswered, null)
         } else {
+            if (!entry.isAwaited) Text(stringResource(R.string.b23t_input_process_gone), style = MaterialTheme.typography.bodyMedium, color = GoatTheme.colors.foregroundMuted)
             Column(Modifier.fillMaxWidth().selectableGroup()) {
                 entry.options.forEachIndexed { index, option ->
                     ChoiceRow(
@@ -99,20 +102,22 @@ internal fun GoatBotQuestionCard(
                         freeformOpen = false
                     }
                 }
-                val other = stringResource(R.string.b34_question_other)
-                ChoiceRow(
-                    letter = GoatBotQuestionCopy.choiceLetter(entry.options.size),
-                    text = other,
-                    spoken = "$other. ${stringResource(R.string.b34_question_other_hint)}",
-                    selected = freeformOpen,
-                    enabled = canAnswer,
-                    muted = true,
-                ) {
-                    chosenKey = null
-                    if (onAnswerFreeform != null) freeformOpen = true else onSomethingElse?.invoke()
+                if (entry.allowsOwnAnswer) {
+                    val other = stringResource(R.string.b34_question_other)
+                    ChoiceRow(
+                        letter = GoatBotQuestionCopy.choiceLetter(entry.options.size),
+                        text = other,
+                        spoken = "$other. ${stringResource(R.string.b34_question_other_hint)}",
+                        selected = freeformOpen,
+                        enabled = canAnswer,
+                        muted = true,
+                    ) {
+                        chosenKey = null
+                        if (onAnswerFreeform != null) freeformOpen = true else onSomethingElse?.invoke()
+                    }
                 }
             }
-            val ownAnswer = onAnswerFreeform.takeIf { freeformOpen }
+            val ownAnswer = onAnswerFreeform.takeIf { freeformOpen && entry.allowsOwnAnswer }
             val ready = canAnswer && !isSending && if (ownAnswer != null) freeformText.isNotBlank() else chosen != null
             val send = { if (ready) ownAnswer?.invoke(freeformText.trim()) ?: chosen?.let(onAnswer) }
             if (ownAnswer != null) OwnAnswerField(freeformText, { freeformText = it }, enabled = canAnswer && !isSending, onSend = { send() })

@@ -425,6 +425,7 @@ internal object ThreadHeldInputsParser {
                             requestId = reqId,
                             questions = questions,
                             dismissible = req.optBoolean("dismissible", false),
+                            isDecision = kind == "decision",
                             responseCapability = if (req.has("responseCapability")) {
                                 req.responseCapability()
                             } else {

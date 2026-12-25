@@ -1,6 +1,17 @@
 package si.goat.mobile
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatDestinationRegistry
 import androidx.compose.foundation.layout.Column
+import si.goat.mobile.features.threads.UserInputQuestion
+import si.goat.mobile.features.threads.UserInputOption
+import si.goat.mobile.features.threads.PendingUserInput
+import si.goat.mobile.features.bots.chat.GoatBotQuestionForm
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -188,6 +199,32 @@ class BotQuestionChooseThenSendTest {
             } finally {
                 screen.close()
             }
+        }
+    }
+
+    /** In French the button of a form needs a second line on a small phone, and the button of one question on a very narrow card. */
+    @Test
+    fun aLongNameOfTheButtonTakesASecondLine() {
+        RuntimeEnvironment.setQualifiers("+fr-w320dp-h891dp")
+        RuntimeEnvironment.setFontScale(2f)
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
+        val submit = RuntimeEnvironment.getApplication().getString(R.string.b23t_input_submit)
+        val form = PendingUserInput("r", listOf(UserInputQuestion("a", "", "A", listOf(UserInputOption("1"))), UserInputQuestion("b", "", "B", listOf(UserInputOption("2")))))
+        val screen = Beta25TestScreen {
+            GoatNativeTheme {
+                CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                        GoatBotQuestionForm("f", form, canAnswer = true, isSending = false, onAnswer = {})
+                        Column(Modifier.width(260.dp)) { GoatBotQuestionCard(question, canAnswer = true, onAnswer = {}, onAnswerFreeform = {}) }
+                    }
+                }
+            }
+        }
+        try {
+            assertTrue("${screen.texts()}", screen.isWhole(submit))
+            assertTrue("${screen.texts()}", screen.isWhole(send))
+        } finally {
+            screen.close()
         }
     }
 }

@@ -17,11 +17,11 @@ internal fun ThreadDetailSnapshot.openApprovals(): List<PendingApproval> =
 internal fun InlineAskPayload.asRequest() = PendingUserInput(
     requestId = askId,
     questions = questions.ifEmpty {
-        listOf(UserInputQuestion(questionId, "", question, options.map { UserInputOption(it) },
-            allowCustomAnswer = allowCustomAnswer))
+        listOf(UserInputQuestion(questionId, "", question, options.indices.mapNotNull(::optionAt), allowCustomAnswer = allowCustomAnswer))
     },
     dismissible = dismissible,
     responseCapability = capability,
+    isDecision = isDecision,
 )
 
 /** What answers this option: its value, and its label only without one. As in the Inbox. */
@@ -37,18 +37,25 @@ internal fun InlineAskPayload.optionAt(index: Int): UserInputOption? {
 /** One answer to a request that asks a single question. */
 internal fun InlineAskPayload.answeredWith(answer: String) = mapOf(asRequest().questions.first().id to listOf(answer))
 
+/** Words typed where no option can be tapped, as in a notification. The id or the label of an option of a decision chooses it. */
+internal fun InlineAskPayload.answeredInWords(text: String): RequestAnswer {
+    val option = if (isDecision) asRequest().questions.first().options.firstOrNull { it.value.equals(text, ignoreCase = true) || it.label.trim().equals(text, ignoreCase = true) } else null
+    return if (option != null) asRequest().answeredWith(answeredWith(option.answerValue())) else asRequest().answeredWith(answeredWith(text), isOwnWords = true)
+}
+
 /** What the bot chat shows of an answer. [row] is its option, and [isOwnWords] is true only when no option fits. */
 internal data class ShownAnswer(val text: String, val row: Int?, val isOwnWords: Boolean)
 
 /** The log keeps the values. An answer is matched by value first, then by label, so the value decides between two equal labels. */
 internal fun InlineAskPayload.shownAnswer(): ShownAnswer? {
-    val answer = selectedAnswer?.trim()?.takeIf { it.isNotEmpty() && !isWithdrawn } ?: return null
+    val answer = selectedAnswer?.trim()?.takeIf { !isWithdrawn } ?: return null
     if (questions.size <= 1) {
         val rows = options.indices.map { optionAt(it) }
         val row = rows.indexOfFirst { it?.value?.trim() == answer }.takeIf { it >= 0 }
             ?: rows.indexOfFirst { it?.label?.trim().equals(answer, ignoreCase = true) }.takeIf { it >= 0 }
         if (row != null) return ShownAnswer(options[row], row, isOwnWords = false)
     }
+    if (answer.isEmpty()) return null
     val offered = asRequest().questions.flatMap { it.options }
     fun label(part: String) = (offered.firstOrNull { it.value == part } ?: offered.firstOrNull { it.label.trim() == part })?.label
     // The choices of a question that takes several, or the answers of a form.
@@ -85,7 +92,8 @@ internal fun JSONObject.questionDetails(): List<UserInputQuestion> {
             val choices = buildList {
                 if (options != null) for (j in 0 until options.length()) {
                     val entry = options.optJSONObject(j)
-                    val value = entry?.optNonNullString("value")?.takeIf(String::isNotBlank)
+                    // An empty text is a value too, as in "Submit empty value".
+                    val value = (entry?.opt("value") as? String)?.takeIf { it.isNotBlank() || it.isEmpty() }
                         ?: entry?.optNonNullString("id")?.takeIf(String::isNotBlank)
                     val label = entry?.optNonNullString("label")?.ifBlank { value.orEmpty() }
                         ?: options.optString(j, "")

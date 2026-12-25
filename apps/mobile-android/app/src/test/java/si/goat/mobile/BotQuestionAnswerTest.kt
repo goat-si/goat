@@ -200,6 +200,79 @@ class BotQuestionAnswerTest {
         }
     }
 
+    @Test
+    fun aQuestionClosedByTheComputerWithATextIsNoAnswer() {
+        asks("ended", question("track", "Which track?", option("Beta")))
+        chat {
+            assertTrue(settleUntil { has("Beta") })
+            resolved("ended") { put("outcome", "cancel").put("text", "the run ended") }
+            assertTrue("${texts()}", settleUntil { has("Withdrawn") })
+            assertFalse(has("the run ended"))
+            assertFalse(has("You answered: the run ended"))
+        }
+    }
+
+    @Test
+    fun ownWordsAreOfferedOnlyWhenTheyAreAllowed() {
+        asks("closed-list", question("track", "Which track?", option("Beta")).put("allowCustomAnswer", false))
+        chat {
+            assertTrue(settleUntil { has("Beta") })
+            assertFalse("${texts()}", has("Something else"))
+        }
+    }
+
+    @Test
+    fun aQuestionNobodyWaitsForAnymoreCannotBeAnswered() {
+        page.put(
+            line(3, "request.opened").put("requestId", "stopped").put("kind", "question").put("summary", "Which track?").put("responseCapability", "not_resumable")
+                .put("questions", JSONArray().put(question("track", "Which track?", option("Beta")))),
+        )
+        chat {
+            assertTrue(settleUntil { has("Beta") })
+            assertFalse(isEnabled("Beta"))
+            assertFalse(isEnabled(send))
+            assertTrue("${texts()}", has(RuntimeEnvironment.getApplication().getString(R.string.b23t_input_process_gone)))
+        }
+    }
+
+    @Test
+    fun anEmptyValueStaysAValue() {
+        asks("empty", question("note", "Which note?", option("Submit empty value", ""), option("Beta", "b")))
+        chat {
+            assertTrue(settleUntil { has("Submit empty value") })
+            click("Submit empty value")
+            click(send)
+            assertEquals("", answers().single().getJSONObject("answers").get("note"))
+            assertAnswer("A", "Submit empty value")
+            resolved("empty") { put("outcome", "answered").put("answers", JSONObject().put("note", "")) }
+            settle()
+            assertAnswer("A", "Submit empty value")
+        }
+    }
+
+    @Test
+    fun aQuestionWithoutOptionsTakesWords() {
+        asks("open", question("name", "What is its name?"))
+        chat {
+            assertTrue("${texts()}", settleUntil { has(submitForm) })
+            type("Canary", RuntimeEnvironment.getApplication().getString(R.string.b23t_input_custom))
+            click(submitForm)
+            assertEquals("Canary", answers().single().getJSONObject("answers").get("name"))
+            assertAnswer(null, "Canary")
+        }
+    }
+
+    @Test
+    fun aQuestionThatTakesSeveralIsAnsweredWithAList() {
+        asks("many", question("tracks", "Which tracks?", option("Beta", "b"), option("Production", "prod")).put("multiSelect", true))
+        chat {
+            assertTrue(settleUntil { has("Production") })
+            click("Production")
+            click(if (has(submitForm)) submitForm else send)
+            assertEquals("[\"prod\"]", answers().single().getJSONObject("answers").get("tracks").toString())
+        }
+    }
+
     private fun Beta25TestScreen.assertAnswer(letter: String?, text: String) {
         val shown = texts()
         assertEquals("$shown", listOfNotNull(letter), shown.filter { it.length == 1 && it[0] in 'A'..'E' })

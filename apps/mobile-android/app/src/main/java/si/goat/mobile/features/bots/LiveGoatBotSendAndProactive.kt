@@ -1,5 +1,7 @@
 package si.goat.mobile.features.bots
 
+import si.goat.mobile.features.threads.answeredWith
+import si.goat.mobile.core.rpc.LiveRequestWire
 import si.goat.mobile.features.threads.asRequest
 import si.goat.mobile.features.threads.InlineAskPayload
 import kotlinx.coroutines.CancellationException
@@ -273,34 +275,15 @@ internal object LiveGoatBotSendAndProactive {
         val flow = runtime.threadFlows[HostScopedThreadId.format(route.effectiveEnvId, rawTid)]
         val ask = flow?.value?.items?.firstOrNull { it.id == messageId || it.ask?.askId == messageId }?.ask
         val answers = ask?.let(answersTo) ?: return M4CResult.Failure(M4CServiceError.NotFound("Question"))
-        val params = buildQuestionAnswerParams(route, rawTid, ask, answers, isOwnWords, runtime)
+        val answer = ask.asRequest().answeredWith(answers, isOwnWords)
+        val params = LiveRequestWire.answer(rawTid, ask.askId, answer).withRoute(route, runtime, includeExpectedPoolOwner = false)
         val sent = runtime.performCanonicalRpc(route.transportEnvId, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, params, cid)
         if (sent is CoreValueResult.Failure) return sent.toM4c()
         // The card stays closed until the log brings the answer. A fresh load replaces this row with what the log has.
-        val answer = answers.values.flatten().joinToString(", ")
+        val shownAnswer = answers.values.flatten().joinToString(", ")
         flow.update { shown ->
-            shown?.copy(items = shown.items.map { if (it.ask?.askId == ask.askId && it.ask.selectedAnswer == null) it.copy(ask = it.ask.copy(selectedAnswer = answer)) else it })
+            shown?.copy(items = shown.items.map { if (it.ask?.askId == ask.askId && it.ask.selectedAnswer == null) it.copy(ask = it.ask.copy(selectedAnswer = shownAnswer)) else it })
         }
         return null
-    }
-
-    /**
-     * [answers] by question. One answer is a text and several choices of one question are a list, as the Inbox sends them.
-     * A decision goes with the id of its option, or as words when [isOwnWords].
-     */
-    fun buildQuestionAnswerParams(
-        route: BotTargetRoute, rawTid: String, ask: InlineAskPayload, answers: Map<String, List<String>>, isOwnWords: Boolean, runtime: LiveGoatCoreClientRuntime,
-    ): JSONObject {
-        val params = JSONObject().put("threadId", rawTid).put("requestId", ask.askId)
-        val text = answers.values.joinToString("\n") { it.joinToString(", ") }
-        if (ask.isDecision) {
-            if (isOwnWords) params.put("outcome", "answered").put("text", text) else params.put("outcome", "decided").put("optionId", text)
-        } else {
-            val choosesMany = ask.asRequest().questions.filter { it.multiSelect }.mapTo(HashSet()) { it.id }
-            val byQuestion = JSONObject()
-            answers.forEach { (id, values) -> byQuestion.put(id, if (id in choosesMany) JSONArray(values) else values.joinToString(", ")) }
-            params.put("outcome", "answered").put("text", text).put("answers", byQuestion)
-        }
-        return params.withRoute(route, runtime, includeExpectedPoolOwner = false)
     }
 }
