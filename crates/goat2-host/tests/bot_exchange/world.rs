@@ -1,0 +1,262 @@
+//! A host on the fake engine with a main bot and two member bots, for the bot-to-bot conversation tests.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{
+    BotRole, ClientFrame, InputId, InputMode, LogEvent, NotifyKind, RunId, ThreadId,
+};
+use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadSendArgs, WsHost};
+use goat2_host::bot::guards::GuardOptions;
+use goat2_host::bot::registry;
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::LaneAStore;
+use goat2_host_mcp_dispatch::HostMcp as _;
+
+pub struct World {
+    pub host: Host,
+    pub fake: FakeEngine,
+    dir: tempfile::TempDir,
+    generation: u64,
+}
+
+fn options(path: std::path::PathBuf, generation: u64) -> HostOptions {
+    HostOptions {
+        bot_runtime: Some(goat2_host::bot::runtime::BotService::FACTORY),
+        idle_stop: Duration::from_secs(30),
+        // Far beyond a test: no acknowledgment or fallback line lands on a loaded machine.
+        bot_guards: GuardOptions {
+            ack_after: Duration::from_secs(300),
+            fixed_after: Duration::from_secs(600),
+            check_every: Duration::from_millis(50),
+            expiry_tick: Duration::from_millis(100),
+            ..Default::default()
+        },
+        ..HostOptions::new(path, generation, "ui-token".into(), "/tmp".into())
+    }
+}
+
+pub async fn eventually(what: &str, f: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "timed out waiting for: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep bounded poll of a condition, never a fixed wait
+    }
+}
+
+impl World {
+    pub async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        Self::open(dir, fake, 1).await
+    }
+
+    async fn open(dir: tempfile::TempDir, fake: FakeEngine, generation: u64) -> Self {
+        let path = dir.path().to_path_buf();
+        let (store, report) = LaneAStore::open(&path).unwrap();
+        let settled: Vec<ThreadId> = report
+            .settled
+            .iter()
+            .map(|s| ThreadId::new(s.thread_id.clone()))
+            .collect();
+        let stall = StallRecorder::open(&path).unwrap();
+        let host = Host::open(
+            options(path, generation),
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            stall,
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&settled).await.unwrap();
+        Self {
+            host,
+            fake,
+            dir,
+            generation,
+        }
+    }
+
+    /// The same data folder on a new host, as after an app restart.
+    pub async fn restart(self) -> Self {
+        let Self {
+            host,
+            fake,
+            dir,
+            generation,
+        } = self;
+        host.shutdown().await;
+        drop(host);
+        Self::open(dir, fake, generation + 1).await
+    }
+
+    /// The chats of the main bot and of two member bots.
+    pub fn bots(&self) -> (ThreadId, ThreadId, ThreadId) {
+        let main = (self.host.bots_snapshot().into_iter())
+            .find(|b| b.role == BotRole::Main)
+            .unwrap();
+        let member = |name: &str| {
+            registry::create_bot(
+                &self.host,
+                name.into(),
+                "help".into(),
+                main.face.clone(),
+                main.default_model_selection.clone(),
+                BotRole::Member,
+            )
+            .unwrap()
+            .session_thread_id
+        };
+        let (scout, critic) = (member("Scout"), member("Critic"));
+        (main.session_thread_id, scout, critic)
+    }
+
+    /// The person writes `text` in `thread`.
+    pub async fn person(&self, thread: &ThreadId, text: &str) {
+        self.host
+            .command(ClientFrame::SendInput {
+                machine: None,
+                context_records: None,
+                req_id: format!("req {text}").replace(' ', "-"),
+                client_request_id: format!("person {text}").replace(' ', "-"),
+                thread_id: thread.clone(),
+                text: text.into(),
+                mode: InputMode::Followup,
+                attachments: None,
+                workspace_strategy: None,
+                expected_pool_owner: None,
+                model_override: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    pub fn active_run(&self, thread: &ThreadId) -> Option<RunId> {
+        self.host.runtime_of(thread).and_then(|rt| rt.active_run)
+    }
+
+    /// The tool caller of the run `thread` is in now.
+    pub async fn caller(&self, thread: &ThreadId) -> Caller {
+        eventually("a run", || {
+            self.active_run(thread).is_some() && self.fake.active_turn(thread).is_some()
+        })
+        .await;
+        let token = || {
+            self.fake.calls().into_iter().rev().find_map(|c| match c {
+                FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if &thread_id == thread => Some(mcp_token),
+                _ => None,
+            })
+        };
+        eventually("the engine session", || token().is_some()).await;
+        let grant = self.host.mcp().grant(&token().unwrap()).unwrap();
+        let start = Instant::now();
+        loop {
+            if let Ok(c) = self.host.mcp().caller(&grant).await
+                && Some(&c.run_id) == self.active_run(thread).as_ref()
+            {
+                return c;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "no caller");
+            tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep bounded poll of a condition, never a fixed wait
+        }
+    }
+
+    /// `from` sends `to` a message with the text `text`, as a bot does with `thread.send`.
+    pub async fn send(&self, from: &Caller, to: &ThreadId, text: &str) -> SurfaceResult {
+        self.send_with(from, to, text, false).await
+    }
+
+    pub async fn send_with(
+        &self,
+        from: &Caller,
+        to: &ThreadId,
+        text: &str,
+        wait: bool,
+    ) -> SurfaceResult {
+        self.host
+            .mcp()
+            .thread_send(
+                from,
+                ThreadSendArgs {
+                    thread_id: to.clone(),
+                    host: None,
+                    text: text.into(),
+                    mode: None,
+                    client_request_id: Some(text.replace(' ', "-")),
+                    wait_for_reply: wait.then_some(true),
+                    wait_timeout_ms: wait.then_some(15_000),
+                    reply_to: None,
+                    attachments: None,
+                },
+            )
+            .await
+    }
+
+    /// Waits until a run of `thread` has `text`, started with it or steered.
+    pub async fn read(&self, thread: &ThreadId, text: &str) {
+        eventually(&format!("{thread} reads: {text}"), || {
+            let steered = self.fake.calls().into_iter().any(|c| {
+                matches!(c, FakeCall::Steer { thread_id, texts, .. }
+                    if &thread_id == thread && texts.iter().any(|x| x.contains(text)))
+            });
+            steered || (self.fake.turn_texts(thread).iter()).any(|x| x.contains(text))
+        })
+        .await;
+    }
+
+    /// The active turn of `thread` ends with `answer`.
+    pub async fn finish(&self, thread: &ThreadId, answer: &str) {
+        eventually("a turn to finish", || {
+            self.fake.active_turn(thread).is_some()
+        })
+        .await;
+        let run = self.active_run(thread);
+        assert!(self.fake.finish_turn(thread, answer));
+        eventually("the run ended", || self.active_run(thread) != run).await;
+    }
+
+    /// The accepted inputs of `thread` that contain `text`.
+    pub fn inputs(&self, thread: &ThreadId, text: &str) -> Vec<InputId> {
+        (self.host.store().read_after(thread, 0).unwrap().into_iter())
+            .filter_map(|l| match l.event {
+                LogEvent::InputAccepted(i) if i.text.contains(text) => Some(i.input_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The results a person reads in `thread`.
+    pub fn person_reads(&self, thread: &ThreadId) -> Vec<String> {
+        (self.host.store().read_after(thread, 0).unwrap().into_iter())
+            .filter_map(|l| match l.event {
+                LogEvent::UserNotified(n) if n.kind == NotifyKind::Result => Some(n.text),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+pub fn ok(result: &SurfaceResult) {
+    assert!(matches!(result, SurfaceResult::Ok { .. }), "{result:?}");
+}
+
+/// The reason a send was refused with, or "sent" when it was not refused.
+pub fn outcome(result: &SurfaceResult) -> String {
+    match result {
+        SurfaceResult::Error { error } => error.reason.clone(),
+        SurfaceResult::Ok { .. } => "sent".to_owned(),
+        other => format!("{other:?}"),
+    }
+}
