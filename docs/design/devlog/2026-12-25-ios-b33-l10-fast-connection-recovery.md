@@ -6,8 +6,7 @@ With the app open on a phone network, a thread or bot chat that lost its connect
 reported a thread that said "Slow connection, showing saved messages" for more than 20 minutes on full 5G, with two pictures that kept spinning.
 In the background the app does no work for this.
 
-Status: the code is written and pushed. The build and tests of the final head, the full suite, the iOS type-check and the check of the answers to
-review round 2 are open.
+Status: done on b36b75bd95 and pushed. Build, full suite, iOS type-check and review passed. No pull request and no TestFlight build, as the brief asks.
 
 ## Baseline & Audit Evidence
 
@@ -29,7 +28,7 @@ Baseline 009d00126f. Found by reading the code:
 - **A slow link is not a dead one (review round 1, P1).** Only whole frames are heard, so an answer can wait behind a large page. After a probe closed a
   socket, the next one waits twice as long, up to 30 s, until 120 s passed without another closure or the app was in the background. At first an arriving
   page reset this. Review round 2 (P1) showed that the short newest page then brought back the short wait for the 500 lines behind it, without end. For
-  the same 120 s, older lines are asked for 100 at a time. A large page on a slow link can still cost a few connections before it arrives.
+  the same 120 s, older lines are asked for 100 at a time, and as many lines are read as before. A large page on a slow link can still cost a few connections before it arrives.
 - **Dial limit.** The brief asks for 8 s, and Pen itself allows up to 15 s. A dial after a cancelled one gets 16 s.
 - **Threads.** Every state that is behind reads again on a new socket. Reads that wait on the old socket are given up. A slow answer is tried again after
   1, 2, 4 and 8 s while the thread is on screen, and its row offers Retry.
@@ -51,7 +50,7 @@ Baseline 009d00126f. Found by reading the code:
 
 | Branch | Scope | Commits |
 |---|---|---|
-| `goat2_ios_b33_l10_fast_5g_recovery_threads_bots` | this lane | a5a4f92196 failing tests, 6bd742f5e4 fix, 470e2de465 slow links, 054d98cf4c tests, f842bda1c8 overtaken answers, 89ccca01c0 test helper, then the answers to review round 2 |
+| `goat2_ios_b33_l10_fast_5g_recovery_threads_bots` | this lane | a5a4f92196 failing tests, 6bd742f5e4 fix, 470e2de465 slow links, 054d98cf4c tests, f842bda1c8 overtaken answers, 89ccca01c0 test helper, 6d45ff33be and 107a3ca731 answers to the review, b36b75bd95 file length |
 
 ## Verification Proofs
 
@@ -68,11 +67,29 @@ Baseline 009d00126f. Found by reading the code:
   test that waited for a read nobody asked for, are answered in the commit after it.
 - Reported by the build lane, macOS, 054d98cf4c: warnings-as-errors build exit 0. Focused suite 525 tests, 1 skipped, 0 failed.
 
-NOT RUN: build and tests of the newest commit, the full suite, the iOS type-check, a failing run without the fix for the pictures, the overtaken answer
-and the answers to review round 2, a simulator, a physical phone, a throttled network and real 5G.
+- Reported by the build lane, macOS, 054d98cf4c: full suite 7,109 XCTest, 94 skipped, 1 failed, and 904 Swift Testing passed.
+  `Build26TerminalLiveViewArtifactsTests.testAPageAskedForWhileOfflineOpensOnceConnected` failed once. It passed 3 of 3 alone there and on the baseline, and in
+  both later full suites. This lane does not change the remote browser. The cause is not known.
+- Reported by the build lane, macOS, 107a3ca731: `Build33FastRecoveryTests` and `Build31BotHistoryTests` 10 of 10 runs each. The full suite had one failure,
+  `testGoatBotFullSourcesPassNativeDesignGate`: `GoatBotFullModels.swift` had 602 lines of 600. b36b75bd95 moves one computed property.
+- Reported by the build lane, macOS, 107a3ca731 with eight fixes switched off: all eight tests failed on an assertion. They cover small pages after a closure, the
+  longer second dial, the overtaken answer (two tests), the background (two tests), and pictures on a new connection and after a timeout.
+- Reported by the build lane, macOS, **b36b75bd95**: `swift build --build-tests -Xswiftc -warnings-as-errors` exit 0 without warnings. `swift test` without the
+  three link tests of `Build26NewTaskListInboxTests`: 7,116 XCTest, 94 skipped, 0 failures, and 904 Swift Testing passed. Generic iOS Debug build with
+  warnings as errors exit 0 without warnings, without the Rust core.
+- Last review on b36b75bd95, from the source: 0 P0, 0 P1.
+- Observed on b36b75bd95: native ratchets and discipline 0 findings.
+
+NOT RUN: the three link tests above, a build with the Rust core, a simulator, a physical phone, VoiceOver, a throttled network, real 5G and the opt-in CI
+jobs.
 
 ## Open Gaps
 
 - The transport could say when it last received bytes. A probe would then never close a connection that a large page is still using.
 - After several closures within 120 s a dead connection can stay unnoticed for about 46 s, in a rare order of events about 68 s.
 - Bot chats number their pages under one lock for the whole app, which also covers saving a page.
+- When a log was rewritten, or a page is empty, the same older page can be asked for up to 20 times (gap) or 40 times (dropped window). It ends by itself. Stopping when a
+  page does not move the start would avoid it.
+- A network change with the app open keeps the longer probe wait. Clearing it could bring the endless reconnect back on a connection that changes often.
+- `testTheLinesBetweenComeInSmallPiecesAfterTheirSocketWasClosed` could fail in an unlikely order of events. Releasing older pages before the probe would
+  rule that out.
