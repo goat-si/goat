@@ -13,8 +13,8 @@ import { preloadWorkspaceRoute } from "../app/workspaceRoutes.tsx";
 import { __resetCloudAccountStoreForTests, refreshCloudAccountStatus } from "../auth/cloudAccountClient.ts";
 import { flushDraftPersistence } from "../composerDraftIdb.ts";
 import { __releaseComposerAttachmentDraftsForTests } from "../composerAttachmentDrafts.ts";
-import { __resetComposerDraftStoreForTests, composerDraftKeyForThread, composerDraftLoading, getComposerDraft, setComposerDraftText, useComposerDraft } from "../composer/composerDraftStore.ts";
-import { keepDock, keptDock, resetKeptRequestDocksForTests } from "../dock/keptDocks.ts";
+import { __resetComposerDraftStoreForTests, composerDraftKeyForThread, composerDraftLoading, getComposerDraft, setComposerDraft, setComposerDraftText, useComposerDraft } from "../composer/composerDraftStore.ts";
+import { dockKeys, keepDock, keptDock, resetKeptRequestDocksForTests } from "../dock/keptDocks.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { UiStore, type UiState } from "../ui-state/uiState.ts";
 import { useComposerAttachmentUploads, type ComposerUploads } from "../useComposerAttachmentUploads.ts";
@@ -276,6 +276,44 @@ it("puts back a long message set aside for a question answered elsewhere, never 
   expect(await send()).toBe(false);
   await expect.poll(() => shown.text, { timeout: 5_000 }).toBe(message);
   expect(shown).toMatchObject({ asking: false, disabled: false });
+});
+
+it.each<[string, Partial<UiState>, string, string, string, { botId: string; name: string } | null]>([
+  ["a thread", { mode: "threads", threadId: "t-copy" }, "t-copy", "t-copy", "the staging cache", null],
+  ["a thread, as a command", { mode: "threads", threadId: "t-copy" }, "t-copy", "t-copy", "/clear", null],
+  ["a bot chat", { mode: "bots", botId: "scout" }, "bot:scout", "t-scout", "the staging cache", null],
+  ["a bot chat, addressed to another bot", { mode: "bots", botId: "scout" }, "bot:scout", "t-scout", "the staging cache", { botId: "reviewer", name: "Reviewer" }],
+])("sends nothing from %s while the record of its question loads", async (_name, ui, draft, threadId, text, botTarget) => {
+  await page.viewport(1280, 800);
+  __resetComposerDraftStoreForTests({ clearStorage: true });
+  resetKeptRequestDocksForTests();
+  host.start();
+  await preloadWorkspaceRoute(ui as UiState);
+  let app = mount(<App ui={new UiStore(ui, null)} scene={null} />);
+  await expect.poll(() => app.client().getSnapshot().state.cardsCaughtUp, { timeout: 15_000 }).toBe(true);
+  // The app quit while a question held the composer: the draft is its answer, the message waits in the long record.
+  const { key, draftKey } = dockKeys(app.client(), [undefined, threadId]);
+  const composer = composerDraftKeyForThread(draft);
+  await close();
+  resetKeptRequestDocksForTests();
+  setComposerDraft(composer, { text, botTarget });
+  keepDock(key, { drafts: {}, indexes: {}, message: long("set aside"), shownMode: "q" }, draftKey, null);
+  await expect.poll(spilled, { timeout: 10_000 }).toBe(1);
+  await expect.poll(() => localStorage.getItem(STORED)).toContain(text);
+  const read = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(() => ({}) as IDBRequest);
+  __resetComposerDraftStoreForTests();
+  resetKeptRequestDocksForTests();
+  app = mount(<App ui={new UiStore(ui, null)} scene={null} />);
+  await expect.poll(() => app.client().getSnapshot().state.cardsCaughtUp, { timeout: 15_000 }).toBe(true);
+  const send = () => [...app.div.querySelectorAll("button")].find((button) => /^send/i.test(button.getAttribute("aria-label") ?? "") && !button.disabled);
+  await expect.poll(() => send() !== undefined, { timeout: 10_000 }).toBe(true);
+  const asked = vi.spyOn(app.client(), "sendMessage");
+  send()!.click();
+  await expect.poll(() => read.mock.calls.length).toBeGreaterThan(0);
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  expect(asked).not.toHaveBeenCalled();
+  expect(getComposerDraft(composer).text).toBe(text);
+  read.mockRestore();
 });
 
 it("leaves a set-aside message the disk did not give back for a later start, also when this one sets another aside", async () => {

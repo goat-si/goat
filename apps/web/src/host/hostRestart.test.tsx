@@ -741,6 +741,30 @@ describe("a host service that starts again on its own port, before the app knows
     expect(host.accepted(THREAD)).toEqual(sent);
   });
 
+  it("drops them also when the app keeps losing the endpoint and finds the same refused token again", async () => {
+    host.start();
+    const m = await renderer();
+    const app = await editor(m);
+    app.type("the earlier draft");
+    host.refuseToken();
+    await app.send("waited for the host");
+    for (let i = 0; i < 4; i += 1) {
+      await app.pass(8_000);
+      const found = host.blink();
+      // No time counts while the app has no endpoint: the new token may still come.
+      await app.pass(i === 0 ? 60_000 : 1_000);
+      if (i === 0) expect(m.identity.hostAccountSuspected()).toBe(true);
+      found();
+    }
+    await app.pass(9_000);
+    expect(m.identity.hostAccountSuspected()).toBe(false);
+    expect(app.client().getSnapshot().accessRefused).toBe("authentication");
+    host.acceptAgain();
+    await app.pass(15_000);
+    expect(app.field()?.value).toBe("");
+    expect(host.accepted(THREAD)).not.toContain("waited for the host");
+  });
+
   it("comes back under the same token when that is accepted after all", async () => {
     host.start();
     const app = await editor(await renderer());

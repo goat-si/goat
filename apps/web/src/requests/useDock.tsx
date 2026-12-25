@@ -21,6 +21,8 @@ export interface ComposerDock {
   readonly primary: ReactNode;
   readonly placeholder: string | null;
   readonly inputDisabled: boolean;
+  /** The kept dock is still being read back: the field may hold an answer, so nothing of it may be sent or run. */
+  readonly loading: boolean;
   readonly error: string | null;
   /** An open request's waiting item is in an older page: its card can only be dismissed until that page is here. */
   readonly missingItems: boolean;
@@ -136,12 +138,12 @@ export function useComposerDock(input: {
     primary: wrap(dock.primary),
     placeholder: dock.placeholder,
     inputDisabled: dock.inputDisabled,
+    loading,
     error: dock.error,
     missingItems: dock.missingItems,
     cuaState: dock.cuaState,
     ...(dock.resumeComputerUsePause ? { resumeComputerUsePause: dock.resumeComputerUsePause } : {}),
     onInput: dock.onInput,
-    // While the kept dock is still being read back the field may hold an answer: nothing goes out as a message.
     beforeSend: (text?: string) => (loading ? Promise.resolve(false) : dock.active ? dock.submit(text) : Promise.resolve(true)),
   };
 }

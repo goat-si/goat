@@ -56,7 +56,7 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 | `fix/keep-text-over-host-restart` | drafts and queue over a host restart | apps/web | see the lane report (2026-12-25) |
 
 ## Verification Proofs
-- `vitest run --project unit src/host/hostRestart.test.tsx`: 56 pass. Of the first 39, 21 failed with the baseline's
+- `vitest run --project unit src/host/hostRestart.test.tsx`: 57 pass. Of the first 39, 21 failed with the baseline's
   sources. The later ones failed before their fix or with their rule removed.
   The isolation tests also pass on the baseline. Each was shown to fail with its rule removed (owner comparison, the
   authoritative answer, the sign-in in between, the `?host=` limit).
@@ -65,6 +65,9 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 - Independent review of 1cf77f8dad (Codex): one P1 and three P2, each reproduced by a failing test, then fixed.
 - Second and last round, on 7348e3ca47: two P1 (Send worked while the kept question record loaded, a record the disk did
   not give back was written over), each reproduced and fixed. One P2 stays open, see below.
+- Review by a new reviewer on 8f52cc5d69 (those fixes and the refused old token): two P1 (a message for another bot and a
+  typed command skipped the loading guard, a refused token could be waited for again after each short endpoint loss), each
+  reproduced and fixed. One P2 stays open, see below.
 - No test of #6023 or #6223 was changed.
 - NOT RUN: the packaged desktop app with a real host and Pen.
 
@@ -72,4 +75,6 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 - Queue over an app quit: ask before quitting while messages wait, then a sealed queue with Electron `safeStorage`.
 - An earlier draft over 16 KiB is replaced by newer typing when a key is pressed during the few milliseconds of its read
   back, or when the disk does not give it back. That is the present rule of the draft store (its spill browser test).
+- A question record the disk did not give back is left alone for that page's life, also if storage recovers meanwhile. What
+  that page sets aside for that thread then stays in memory only.
 - An image still being compressed at the moment of the switch is not carried over.

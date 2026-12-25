@@ -150,6 +150,13 @@ export class RestartableHost {
 
   acceptAgain() { this.accepts = null; }
 
+  /** The app loses sight of the process for a moment and finds the same one again. */
+  blink() {
+    const endpoint = this.endpoint;
+    this.publish(DOWN);
+    return () => this.publish(endpoint);
+  }
+
   private dropSockets() {
     for (const socket of [...this.sockets]) { this.sockets.delete(socket); socket.readyState = 3; socket.onclose?.(); }
   }
