@@ -2081,6 +2081,7 @@
   "src/sidebar/SidebarLiveHeadRow.tsx",
   "src/sidebar/SidebarOpenSubagent.browser.test.tsx",
   "src/sidebar/SidebarOpenSubagent.test.tsx",
+  "src/sidebar/SidebarOrganizePanel.tsx",
   "src/sidebar/SidebarOrganizePopover.test.tsx",
   "src/sidebar/SidebarOrganizePopover.tsx",
   "src/sidebar/SidebarProjectArtifacts.limit.test.tsx",
