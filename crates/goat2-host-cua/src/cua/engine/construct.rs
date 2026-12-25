@@ -185,6 +185,7 @@ impl CuaAppEngine {
             escape_tap_available: Arc::new(std::sync::atomic::AtomicBool::new(initial_escape_tap)),
             helper_escape_tap: Arc::new(helper_escape_tap),
             pasteboard: Arc::new(crate::cua::desktop::clipboard_owner::SystemPasteboard),
+            person_idle: crate::cua::human_input::seconds_since_a_press,
             closed_menu: Arc::new(super::closed_menu::HelperClosedMenu),
             stage_rpc: Arc::new(stage_placement::HelperStage),
             stage: stage_placement::StageState::default(),

@@ -77,6 +77,8 @@ pub struct BoundWindow {
     /// places then prove nothing about which control a token means.
     pub rows_carried: bool,
     pub points_stale: Option<PointsStale>,
+    /// When the last read of the whole window began. None after a read of a part of it.
+    pub tree_read_at: Option<std::time::Instant>,
     pub needs_settle_before_capture: bool,
     pub input_driven_at: Option<i64>,
     /// Wall-clock timestamp (ms) of the last completed input on this window, preserved across
@@ -164,6 +166,7 @@ impl BoundWindow {
             last_read_cut: false,
             rows_carried: false,
             points_stale: None,
+            tree_read_at: None,
             needs_settle_before_capture: false,
             input_driven_at: None,
             last_input_at: None,

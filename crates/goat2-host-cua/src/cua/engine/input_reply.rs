@@ -493,6 +493,7 @@ pub(super) fn retire_driver_reads(bound: &mut BoundWindow) {
     bound.full_observation_id = None;
     bound.structural_diff = false;
     bound.last_read_cut = false;
+    bound.tree_read_at = None;
     bound.pages = None;
     bound.within_pages = None;
     bound.rows = None;

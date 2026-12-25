@@ -773,6 +773,8 @@ pub struct CuaAppEngine {
     helper_escape_tap: Arc<callbacks::HelperEscapeTap>,
     /// The system clipboard's change counter (same-cell paste ownership).
     pasteboard: Arc<dyn crate::cua::desktop::clipboard_owner::PasteboardChangeCount>,
+    /// Seconds since the last hardware key press, click or scroll, or None where it is not known.
+    person_idle: fn() -> Option<f64>,
     /// Presses closed menu items through the macOS helper.
     closed_menu: Arc<dyn closed_menu::ClosedMenuRpc>,
     /// Moves the held window through the macOS helper, and what it moved.

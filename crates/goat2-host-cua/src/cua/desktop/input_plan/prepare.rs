@@ -61,6 +61,21 @@ pub fn prepare_desktop_input(
     tracker: Option<&mut CellWindowTracker>,
     driver: DriverVersions<'_>,
 ) -> Result<PreparedInput, Box<ScreenRunError>> {
+    prepare_with_path_return(method, args, bound, resolve_token, tracker, driver, None)
+}
+
+/// [prepare_desktop_input] for an input that may be a Return in Go to Folder. `path_return` is the
+/// path field it was proven to belong to (`panels::go_to_folder_return`): the key is addressed to
+/// it, and the chat guard, which would ask for `send: true`, lets it through.
+pub fn prepare_with_path_return(
+    method: &str,
+    args: &Map<String, Value>,
+    bound: &mut BoundWindow,
+    resolve_token: &ResolveToken<'_>,
+    tracker: Option<&mut CellWindowTracker>,
+    driver: DriverVersions<'_>,
+    path_return: Option<&str>,
+) -> Result<PreparedInput, Box<ScreenRunError>> {
     let clipboard_owned_by_cell = tracker.as_ref().is_some_and(|t| t.clipboard.grants_paste());
     if !INPUT_METHODS.contains(&method) {
         return Err(Box::new(fail("unsupported", OBSERVE_AND_RETRY)));
@@ -138,6 +153,11 @@ pub fn prepare_desktop_input(
             return Err(Box::new(fail("stale_reference", OBSERVE_AND_RETRY)));
         }
     }
+    let mut guard_args = std::borrow::Cow::Borrowed(args);
+    if let Some(field) = path_return {
+        element_token = Some(field.to_owned());
+        guard_args.to_mut().insert("send".into(), Value::Bool(true));
+    }
     let acted_row = element_token.as_deref().and_then(|token| {
         bound
             .rows
@@ -156,7 +176,7 @@ pub fn prepare_desktop_input(
             clipboard_owned_by_cell,
             ..guard_bound(bound)
         };
-        let input = build_guard_input(method, args, &view, element_token.as_deref(), |el| {
+        let input = build_guard_input(method, &guard_args, &view, element_token.as_deref(), |el| {
             resolve_token(el, bound)
         })
         .map_err(guard_error)?;

@@ -52,13 +52,14 @@ impl CuaAppEngine {
         let args_map = mapped.as_ref().unwrap_or(given);
         let verify = args_map.get("verify") == Some(&Value::Bool(true));
         let wants_foreground = tool == "bring_to_front" || requests_foreground_delivery(args_map);
-        let active_foreground_lease = target_window_id > 0
+        let mut resend_allowed = true;
+        let mut active_foreground_lease = target_window_id > 0
             && inner.foreground_window_leases.contains(&(
                 ctx.thread.clone(),
                 ctx.run_id.clone(),
                 target_window_id,
             ));
-        let foreground_granted = if wants_foreground || active_foreground_lease {
+        let mut foreground_granted = if wants_foreground || active_foreground_lease {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
             // Explicit (non-full-access) foreground approval is relinquished for the rest of the
             // run when `end_foreground` is called. In a person-started FullAccess turn,
@@ -172,13 +173,37 @@ impl CuaAppEngine {
                     window_id: bound_window_id,
                     connection_generation: generation.to_string(),
                 });
-            let prepared = prepare_desktop_input(
+            let path_return = if grouped || requests_foreground_delivery(args_map) {
+                None
+            } else {
+                let target = args_map
+                    .get("elementRef")
+                    .and_then(Value::as_object)
+                    .and_then(|element| resolve(element, bound));
+                crate::cua::desktop::panels::go_to_folder_return(
+                    tool,
+                    &normalized_args,
+                    bound,
+                    target.as_deref(),
+                    *generation,
+                    (self.person_idle)(),
+                )
+            };
+            if path_return.is_some() {
+                // This Return went past the chat guard for one proven field, so it is sent once, in
+                // the background, and never again to an element found by a later read.
+                foreground_granted = false;
+                active_foreground_lease = false;
+                resend_allowed = false;
+            }
+            let prepared = crate::cua::desktop::input_plan::prepare_with_path_return(
                 tool,
                 &normalized_args,
                 bound,
                 &resolve,
                 Some(tracker),
                 driver_versions_for_input(&driver_version),
+                path_return.as_deref(),
             )
             .map_err(|e| app_error(&e))?;
             let mut forwarded = if cfg!(target_os = "macos") {
@@ -345,7 +370,7 @@ impl CuaAppEngine {
                 forwarded,
                 &app,
                 window_point,
-                stale_fingerprint.as_ref(),
+                stale_fingerprint.as_ref().filter(|_| resend_allowed),
                 &normalized_args,
                 args_map,
                 &forwarding_opts,
