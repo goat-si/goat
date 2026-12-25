@@ -113,30 +113,47 @@ Found where the two sides met, and fixed:
 - Every app that needs an own client opened Google's setup page, Outlook included.
 - The sign-in card in a chat (#7356) and the catalog in Settings started a Google app without the question. Both open App Connections now.
 
+An app that works with a saved key or its own Authorization header is switched off, because a sign-out leaves it working. When the host reports no live sign-in, Disconnect switches the app off before it signs out.
+
+Later merges the same day: #7377 without conflicts, then #7378 (texts in nine languages) with one conflict in a German file, where both sides' texts stay.
+
 Open: the web client has no disconnect preview (#7219). Disconnecting a Google app here is an ordinary sign-out. The host records that the data stayed, and nothing on screen says that it was deleted.
 
 ## Independent review
-Opus 5.6, high effort, read only. Round 1 blocked on six P1, round 2 on one (a Google server saved under another name). Both were fixed and confirmed. The final pass read `2fd42bc6f8` with no P0, P1 or new P2. Two later edits have no second reader: the merge of `goat2` at `f3d262c8ad`, which had no conflicts, and two effects joined in `apps/web/src/app/Workspace.tsx`.
+Opus 5.6, high effort, read only.
+- Before the merge of 2026-12-25: round 1 blocked on six P1, round 2 on one. Both were fixed. The final pass read `2fd42bc6f8` with no P0 or P1.
+- The merge, round 1, read `7d94e00e26`: one P1. Disconnect left an app with a saved key or its own header working. Fixed in `909f4de384`.
+- The merge, round 2, read `d13d246c15`: no P0, no P1, four P2 and three P3 (Open Gaps).
+- No second reader: the typed list of topic chips (`a1ee92303b`), the merge of #7378 (`c0ac1d78db`) and this entry.
 
 ## Active Branches/SHAs
 | Branch | Scope | Base |
 |---|---|---|
-| `feat/bot-home-connectors-ux` | this entry | `goat2` at `f3d262c8ad` |
+| `feat/bot-home-connectors-ux` | this entry | `goat2` at `950e5fb494` |
 
 ## Verification Proofs
-Linux, on the merge with `goat2` at `f3d262c8ad` unless a line says otherwise.
-- `cargo test -p goat2-contracts`: exit 0.
-- `cargo clippy ... --all-targets -- -D warnings` for goat2-host-core, host-ws, host-mcp, host-connectors, host-secrets and client-core: exit 0.
-- `tsc -p apps/web`: exit 0. `check-ratchets`: exit 0. Focused web tests: 672 passed, 2 skipped.
-- One merge earlier (`goat2` at `519c601d89`): host-ws 671 passed, host-mcp 392, host-secrets 290, host-connectors 41, web i18n and client parity clean, wider web run 1208 passed. One web test timed out there under load and passed three times alone.
-- Earlier on the branch: host-channels 38, host-mcp-dispatch 28 and client-core contract tests passed.
+Linux. Full set on the merge `657eaaec2f` (`goat2` at `b43a5e8874`):
+- Exit 0: `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `check-layers.py`, `pnpm -r typecheck`, oxlint on the changed files, `check:i18n`, `check:ratchets`, `check:parity`, `check:frontend`, `check:regex-linear`, `check-discipline`, `check-perf-guards`, web build and `check:entry-bundle` (`live-voice-session` 18,620 of 21,000 bytes).
+- Contracts regenerated without a change. `goat2-contracts`: 1087 passed.
+- client-core, host-connectors, host-mcp, host-core, host-ports, host-ws (with the wire budget) and host-bot: 4461 passed, 3 failed. The same 3 fail on `goat2` at `950e5fb494`: `perf_r5_stdio_server_reaches_the_engine_through_the_lazy_proxy_by_default`, `tier1_describe_output_schema_opt_in_and_screen_topics_work`, `goat_screen_run_metadata_and_screen_target_api_parity`.
+- `goat2-host`: 2246 passed, 4 failed. Three need `cargo build -p goat2-sandbox` first and pass after it. `a_purge_of_a_folder_with_a_persons_files_is_refused_before_anything_stops` also names the `artifact-shares` folder of #7352. This branch does not touch that code. NOT RUN on `goat2` alone.
+- Web: 12,581 unit tests passed, 116 browser tests passed (Bot Home, App Connections, Pulls, Settings).
 
 NOT RUN:
 - A real sign-in at any service. No account was used. Connected, expired and refused states in the captures come from prepared answers in front of a real host.
-- The host's own Google data policy, consent route and paid-key route. They land in another change.
 - Desktop package, macOS and Windows.
 
 ## Open Gaps
+From round 2 of the merge review, none blocking:
+- P2: an app with its own header and an older account shows Connect after it was disconnected and switched on again, although bots can use it. The sign-out should not mark such an app as waiting for a sign-in.
+- P2: after Disconnect, an app with only named accounts reads "connected but turned off".
+- P2: Disconnect decides from the sign-in status this window read last. A header added from another window since then keeps working.
+- P2: after a host restart, the review of an app without a sign-in points to Settings, which cannot read the tool list again.
+- P3: a call that already passed the check is still sent when the app is switched off meanwhile.
+- P3: the review page says "You're signed in" for an app without a sign-in.
+- P3: a sign-out that failed can be repeated only after the app is on again.
+
+Others:
 - 17 web end-to-end tests fail here and fail the same way on `goat2` without this change.
 - A host leaves a `dbus-daemon` and keyring pair behind over time on this Linux machine. About 200 pairs used up the folder-watch limit and made 12 host tests fail until they were stopped. The cause was not looked into. This change does not touch that code.
 - `list_bot_rooms` reads every board on each call. Clients ask every two minutes.
