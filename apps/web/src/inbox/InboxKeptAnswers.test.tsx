@@ -11,6 +11,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import { OfflineTransport } from "../host/transport.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { loadDeferredSurfaces } from "../surfaces.ts";
+import { inboxAnswerPlace } from "./answerPlace.ts";
 import { InboxScreen } from "./InboxScreen.tsx";
 import { installGoat2InboxPort, setGoat2InboxSource, type Goat2InboxResolve } from "./source.ts";
 
@@ -145,4 +146,6 @@ it("keeps the answers of two machines apart that ask in the same thread under th
   expect(inbox.field()!.value).toBe("");
   inbox.open("Asked on studio");
   expect(inbox.field()!.value).toBe("For the studio");
+  // The thread id of the list names the machine already. The place does so by itself for a card that has the plain id.
+  expect(inboxAnswerPlace("t-one", { nodeId: "studio", name: "studio" }, "req")).not.toBe(inboxAnswerPlace("t-one", { nodeId: "laptop", name: "laptop" }, "req"));
 });

@@ -267,3 +267,37 @@ it("drops the text of a created issue also when the form was closed and opened a
   await expect.element(title).toHaveValue("");
   client.close();
 });
+
+it("asks for the account once more when the repository is back after a failed check, and not again and again", async () => {
+  let asked = 0, works = false;
+  const form = mount((target, input) => {
+    if (target.repository !== "acme/private" || input.kind !== "capabilities") return undefined;
+    asked += 1;
+    return works ? undefined : Promise.reject(new Error("offline"));
+  });
+  form.show([OPEN, PRIVATE]);
+  await openForm();
+  await select.selectOptions("private · acme/private");
+  await title.fill("Secret plan");
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  expect(asked).toBe(1);
+  await page.getByRole("button", { name: "Cancel" }).click();
+  form.show([OPEN, THIRD]);
+  await openForm();
+  await expect.element(page.getByRole("status")).toBeVisible();
+  form.show([OPEN, PRIVATE]);
+  await expect.poll(() => asked).toBe(2);
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  // Still failing: a list that is drawn again asks nothing.
+  form.show([PRIVATE, OPEN]);
+  form.show([PRIVATE, OPEN, THIRD]);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(asked).toBe(2);
+  works = true;
+  form.show([OPEN]);
+  await expect.element(page.getByRole("status")).toBeVisible();
+  form.show([OPEN, PRIVATE]);
+  await expect.element(create).toBeEnabled();
+  await create.click();
+  await expect.poll(form.created).toEqual([expect.objectContaining(forPrivate)]);
+});

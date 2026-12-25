@@ -98,7 +98,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const [editedPath, keepEditedPath] = useKeptText<string>(keptPlace("memory-edited-file", node));
   const [selectedPath, setSelectedPath] = useState<string | null>(editedPath ?? null);
 
-  const [readFile, setActiveFile] = useState<MemoryFileDocument | null>(null);
+  const [activeFile, setActiveFile] = useState<MemoryFileDocument | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -115,9 +115,6 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
     setEditBaseRevision(keptEdit.baseRevision);
     setEditBaseContent(keptEdit.baseContent);
   }
-  // While the chosen file is still being read, the one before it is no longer the file that is edited: its editor would
-  // take text for the chosen file, and a save would go to the one before.
-  const activeFile = editing && readFile?.path !== selectedPath ? null : readFile;
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [editConflict, setEditConflict] = useState<MemoryEditConflict | null>(null);
@@ -203,7 +200,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const historyReqSeq = useRef(0);
   const promptReqSeq = useRef(0);
   const selectedPathRef = useLatestRef(selectedPath);
-  const activeFileRef = useLatestRef(readFile);
+  const activeFileRef = useLatestRef(activeFile);
   const keptEditRef = useLatestRef(keptEdit);
   const filesRef = useLatestRef(files);
 
