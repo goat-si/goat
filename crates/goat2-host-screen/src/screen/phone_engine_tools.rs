@@ -59,12 +59,21 @@ struct LeaseFence {
     target: CommandTarget,
 }
 
-/// An assertion that says nothing about the screen but whether it may be read: no screen shows
-/// this text.
-fn any_screen() -> Result<ScreenAssertion, PhoneError> {
-    let absent = json!({ "gone": uuid::Uuid::new_v4().to_string() });
-    ScreenAssertion::parse(&absent).map_err(invalid_arg)
-}
+/// What must not be on a recording: the refusals a screenshot gives for the same screen.
+const KEPT_BACK: [&str; 12] = [
+    "secure_element_blocked",
+    "secure_screen_detected",
+    "secure_screen_active",
+    "secure_overlay_detected",
+    "sensitive_notification_shade",
+    "sensitive_window_visible",
+    "recents_sensitive_preview",
+    "protected_surface",
+    "hard_denied_app",
+    "blocked_bundle",
+    "device_locked",
+    "privacy_curtain_active",
+];
 
 #[async_trait]
 impl ToolFence for LeaseFence {
@@ -86,24 +95,15 @@ impl ToolFence for LeaseFence {
     }
 
     async fn screen(&self) -> ScreenCheck {
-        let Ok(assertion) = any_screen() else {
-            return ScreenCheck::Unreadable;
-        };
         match self
             .adapter
-            .assert_screen(self.target.clone(), &assertion)
+            .assert_screen(self.target.clone(), &ScreenAssertion::may_be_kept())
             .await
         {
-            AssertVerdict::Refused(code) => match code.as_str() {
-                "secure_element_blocked" => ScreenCheck::Refused("secure_element_blocked"),
-                "secure_screen_detected" | "secure_screen_active" => {
-                    ScreenCheck::Refused("secure_screen_detected")
-                }
-                "device_locked" => ScreenCheck::Refused("device_locked"),
-                "hard_denied_app" => ScreenCheck::Refused("hard_denied_app"),
-                "privacy_curtain_active" => ScreenCheck::Refused("privacy_curtain_active"),
-                _ => ScreenCheck::Unreadable,
-            },
+            AssertVerdict::Refused(code) => KEPT_BACK
+                .into_iter()
+                .find(|kept_back| *kept_back == code)
+                .map_or(ScreenCheck::Unreadable, ScreenCheck::Refused),
             _ => ScreenCheck::Clear,
         }
     }
@@ -221,7 +221,7 @@ impl Goat2PhoneEngine {
         ctx: &PhoneCallCtx,
         binding: &PhoneBinding,
     ) -> Result<(), PhoneError> {
-        let assertion = any_screen()?;
+        let assertion = ScreenAssertion::may_be_kept();
         let judged = self
             .adapter
             .assert_screen(Self::command_target(binding), &assertion);

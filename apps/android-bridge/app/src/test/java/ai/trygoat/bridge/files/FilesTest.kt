@@ -153,6 +153,15 @@ class FilesTest {
     }
 
     @Test
+    fun aShareThatWasCutOffLeavesNothingAfterARestart() {
+        val whole = inbox.add("a", byteArrayOf(1).inputStream())
+        File(folder, "f".repeat(32)).writeBytes(byteArrayOf(1, 2))
+        val restarted = ShareInbox(folder) { nowMs }
+        assertEquals(listOf(whole.id), restarted.list().map { it.id })
+        assertEquals("the file and its description", 2, folder.listFiles().orEmpty().size)
+    }
+
+    @Test
     fun aPauseDoesNotWaitForTheDownloads() {
         val bytes = byteArrayOf(1, 2)
         duringSave = { endsMeanwhile { incoming.drop() } }

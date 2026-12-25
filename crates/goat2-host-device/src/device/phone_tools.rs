@@ -39,6 +39,35 @@ pub struct HostPhoneTools {
     recordings: record::Recordings,
     /// Files that came from a phone.
     files: PathBuf,
+    changes: Changes,
+}
+
+/// One change of a setting at a time for each phone. A change can outlive its call, and the next one
+/// must not read the state in the middle of it.
+#[derive(Default)]
+struct Changes(std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+
+impl Changes {
+    fn of(&self, device_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut turns = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        turns.entry(device_id.to_owned()).or_default().clone()
+    }
+
+    /// Runs a change to its end, also when the call that asked for it is dropped: a setting cut off
+    /// halfway would never be read back or restored.
+    async fn run(
+        &self,
+        device_id: &str,
+        change: impl Future<Output = Result<Value, PhoneToolError>> + Send + 'static,
+    ) -> Result<Value, PhoneToolError> {
+        let turn = self.of(device_id);
+        tokio::spawn(async move {
+            let _turn = turn.lock().await;
+            change.await
+        })
+        .await
+        .unwrap_or(Err(PhoneToolError::unknown("setting_state_unknown")))
+    }
 }
 
 /// A read that got no answer changed nothing, whether or not it was sent.
@@ -77,6 +106,7 @@ impl HostPhoneTools {
             recordings: record::Recordings::new(service.data_dir.join("device/phone-recordings")),
             files: service.data_dir.join("device/phone-files"),
             runner,
+            changes: Changes::default(),
         }
     }
 
@@ -183,6 +213,9 @@ fn save_private(root: &Path, id: &str, name: &str, bytes: &[u8]) -> std::io::Res
     Ok(path)
 }
 
+/// Twice what the inbox of a phone holds, so nobody loses a file of the share they work on.
+const KEEP_FILES: usize = 100;
+
 /// Files of phones are copies, so old ones make room.
 fn prune_files(root: &Path) {
     let Ok(folders) = std::fs::read_dir(root) else {
@@ -194,17 +227,7 @@ fn prune_files(root: &Path) {
         let size = inside.filter_map(|f| f.metadata().ok()).map(|m| m.len());
         Some((at, size.sum(), folder.path()))
     });
-    run::keep_newest(held.collect());
-}
-
-/// Runs a change to its end, also when the call that asked for it is dropped: a setting cut off
-/// halfway would never be read back or restored.
-async fn to_its_end(
-    change: impl Future<Output = Result<Value, PhoneToolError>> + Send + 'static,
-) -> Result<Value, PhoneToolError> {
-    tokio::spawn(change)
-        .await
-        .unwrap_or(Err(PhoneToolError::unknown("setting_state_unknown")))
+    run::keep_newest(held.collect(), KEEP_FILES);
 }
 
 #[async_trait::async_trait]
@@ -258,11 +281,11 @@ impl PhoneDeviceTools for HostPhoneTools {
                 settings::read_android(runner, &serial, setting).await
             }
             (Target::Android(serial), PhoneToolRequest::WriteSetting(setting, on)) => {
-                let runner = self.runner.clone();
-                to_its_end(
-                    async move { settings::write_android(&*runner, &serial, setting, on).await },
-                )
-                .await
+                let (runner, fence) = (self.runner.clone(), call.fence.clone());
+                let change = async move {
+                    settings::write_android(&*runner, &serial, setting, on, &*fence).await
+                };
+                self.changes.run(&call.device_id, change).await
             }
             (
                 Target::Simulator(udid),
@@ -272,8 +295,10 @@ impl PhoneDeviceTools for HostPhoneTools {
                 Target::Simulator(udid),
                 PhoneToolRequest::WriteSetting(PhoneSetting::ScreenReader, on),
             ) => {
-                to_its_end(async move { settings::write_simulator(&service, &udid, on).await })
-                    .await
+                let fence = call.fence.clone();
+                let change =
+                    async move { settings::write_simulator(&service, &udid, on, &*fence).await };
+                self.changes.run(&call.device_id, change).await
             }
             _ => Err(PhoneToolError::UNSUPPORTED),
         }

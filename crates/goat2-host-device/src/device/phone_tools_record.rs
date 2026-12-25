@@ -25,13 +25,14 @@ use super::{Denies, refused};
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// Android names no app for a moment while apps change.
 const MAX_BLIND_LOOKS: u32 = 3;
-/// The screen itself is unreadable for longer, while it moves or another call reads it.
-const MAX_UNREADABLE_LOOKS: u32 = 10;
+/// A screen that moves, or that another call reads, gives no answer for a moment.
+const MAX_UNREADABLE_LOOKS: u32 = 4;
 const START_DEADLINE: Duration = Duration::from_secs(10);
 const END_DEADLINE: Duration = Duration::from_secs(8);
 const PULL_DEADLINE: Duration = Duration::from_secs(90);
 /// The recorder ends by itself this long after the time the caller asked for, should this host be gone.
 const BACKSTOP_SECS: u64 = 5;
+const KEEP_RECORDINGS: usize = 10;
 const REMOTE_PREFIX: &str = "/data/local/tmp/goat-rec-";
 /// Entries of the event log that name the app that came to the front.
 const FRONT_TAGS: [&str; 5] = [
@@ -202,7 +203,7 @@ fn prune(folder: &Path) {
             _ => {}
         }
     }
-    keep_newest(kept);
+    keep_newest(kept, KEEP_RECORDINGS);
 }
 
 struct Job {
@@ -316,6 +317,8 @@ impl Job {
         let (mut blind, mut unreadable) = (0, 0);
         let mut ended = loop {
             tokio::select! {
+                // A look can take longer than the recorder waits after the limit, so the order counts.
+                biased;
                 // Also when the one who could stop it is gone.
                 _ = &mut stop => break Ok("stopped"),
                 () = &mut limit => break Ok("time_limit"),
@@ -334,7 +337,7 @@ impl Job {
         let length = begun.elapsed();
         // What opened since the last look is on the recording too.
         if ended.is_ok()
-            && let Look::Refused(code) = self.look().await
+            && let Err(code) = self.last_look().await
         {
             ended = Err(code);
         }
@@ -363,6 +366,21 @@ impl Job {
             "endedBy": ended,
             "appsChecked": matches!(self.source, Source::Android { .. }),
         }))
+    }
+
+    /// The end of a recording has to be clear. A moment without an answer is asked again.
+    async fn last_look(&self) -> Result<(), &'static str> {
+        let mut code = "recording_unverified";
+        for _ in 0..MAX_BLIND_LOOKS {
+            match self.look().await {
+                Look::Clear => return Ok(()),
+                Look::Refused(code) => return Err(code),
+                Look::Blind => code = "foreground_app_unknown",
+                Look::Unreadable => code = "recording_unverified",
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+        Err(code)
     }
 
     async fn phone_clock(&self, serial: &str) -> Option<u64> {

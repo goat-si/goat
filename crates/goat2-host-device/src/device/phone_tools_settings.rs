@@ -1,6 +1,6 @@
 //! Do not disturb and the screen reader. A change counts only once the phone reads it back.
 
-use goat2_phone::{PhoneSetting, PhoneToolError};
+use goat2_phone::{PhoneSetting, PhoneToolError, ToolFence};
 use serde_json::{Value, json};
 
 use super::super::{DeviceActionInput, DeviceService, DeviceToggleSetting};
@@ -100,10 +100,21 @@ pub(super) async fn write_android(
     serial: &str,
     setting: PhoneSetting,
     on: bool,
+    fence: &dyn ToolFence,
 ) -> Result<Value, PhoneToolError> {
     match setting {
-        PhoneSetting::DoNotDisturb => write_zen(runner, serial, on).await,
-        PhoneSetting::ScreenReader => write_reader(runner, serial, on).await,
+        PhoneSetting::DoNotDisturb => write_zen(runner, serial, on, fence).await,
+        PhoneSetting::ScreenReader => write_reader(runner, serial, on, fence).await,
+    }
+}
+
+/// Asked right before the first write. The reads before it take time, and the person may have
+/// stopped the computer meanwhile. What follows a write runs to its end.
+async fn still_allowed(fence: &dyn ToolFence) -> Result<(), PhoneToolError> {
+    if fence.holds().await {
+        Ok(())
+    } else {
+        Err(refused("control_locked"))
     }
 }
 
@@ -111,6 +122,7 @@ async fn write_zen(
     runner: &dyn ToolRunner,
     serial: &str,
     on: bool,
+    fence: &dyn ToolFence,
 ) -> Result<Value, PhoneToolError> {
     let before = zen_mode(runner, serial)
         .await
@@ -118,6 +130,7 @@ async fn write_zen(
     if (before != 0) == on {
         return Ok(json!({ "enabled": on, "changed": false }));
     }
+    still_allowed(fence).await?;
     // Alarms and the calls the person chose still come through.
     let mode = if on { "priority" } else { "off" };
     // Old versions ignore the command and still say it worked, so only the state counts.
@@ -133,6 +146,7 @@ async fn write_reader(
     runner: &dyn ToolRunner,
     serial: &str,
     on: bool,
+    fence: &dyn ToolFence,
 ) -> Result<Value, PhoneToolError> {
     let reader = installed_reader(runner, serial).await?;
     // Read right before the write: another app may have changed the list since anybody looked.
@@ -148,6 +162,7 @@ async fn write_reader(
     } else {
         wanted.retain(|s| full_name(s) != reader);
     }
+    still_allowed(fence).await?;
     let _ = put_services(runner, serial, &wanted).await;
     if on {
         let on = ["settings", "put", "secure", "accessibility_enabled", "1"];
@@ -197,11 +212,13 @@ pub(super) async fn write_simulator(
     service: &DeviceService,
     udid: &str,
     on: bool,
+    fence: &dyn ToolFence,
 ) -> Result<Value, PhoneToolError> {
     let before = read_simulator(service, udid).await?;
     if before["enabled"] == on {
         return Ok(before);
     }
+    still_allowed(fence).await?;
     let written = service
         .run_action(DeviceActionInput::SetToggle {
             host_id: None,

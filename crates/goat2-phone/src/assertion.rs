@@ -22,6 +22,8 @@ pub struct ScreenAssertion {
     pub value: Option<String>,
     pub enabled: Option<bool>,
     pub foreground_bundle: Option<String>,
+    /// Only whether the screen may be kept as a picture. See [Self::may_be_kept].
+    kept: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +84,7 @@ impl ScreenAssertion {
             value: text("value", true)?,
             enabled,
             foreground_bundle: text("foregroundBundle", false)?,
+            kept: false,
         };
         if parsed.label.is_none()
             && (parsed.role.is_some() || parsed.value.is_some() || parsed.enabled.is_some())
@@ -94,8 +97,17 @@ impl ScreenAssertion {
         Ok(parsed)
     }
 
+    /// Passes on every screen a screenshot is allowed of: unlocked, and without a password field. A
+    /// game or a video has no elements at all, which is no reason to refuse. A read that failed is.
+    pub fn may_be_kept() -> Self {
+        Self {
+            kept: true,
+            ..Self::default()
+        }
+    }
+
     fn reads_elements(&self) -> bool {
-        self.text.is_some() || self.gone.is_some() || self.label.is_some()
+        self.kept || self.text.is_some() || self.gone.is_some() || self.label.is_some()
     }
 
     /// Judges one observation payload.
@@ -130,6 +142,9 @@ impl ScreenAssertion {
         }
         if is_password_screen(detail, elements) {
             return refused("secure_element_blocked");
+        }
+        if self.kept && tree_failed(detail) {
+            return refused("screen_not_readable");
         }
         let shown: Vec<&Value> = elements.iter().filter(|el| is_shown(el)).collect();
         if let Some(wanted) = &self.text
@@ -214,8 +229,12 @@ fn is_password_screen(detail: &Value, elements: &[Value]) -> bool {
 }
 
 fn is_truncated(detail: &Value) -> bool {
-    raised(detail.get("elementsTruncated"))
-        || raised(detail.get("axTreeFailure"))
+    raised(detail.get("elementsTruncated")) || tree_failed(detail)
+}
+
+/// The phone could not list its elements, or not all of them in time.
+fn tree_failed(detail: &Value) -> bool {
+    raised(detail.get("axTreeFailure"))
         || match detail.get("banners") {
             None | Some(Value::Null) => false,
             Some(Value::Array(banners)) => banners.iter().any(|banner| {

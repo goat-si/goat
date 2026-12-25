@@ -119,7 +119,7 @@ If an element-resolution failure happens after the input already started, the br
   - `phone_tool_unsupported`: this phone cannot do that call; section 1 of `references/phone.md` says which phones can.
   - `log_unavailable`, `log_app_unsupported`: the phone gave no log, or the app shares its identity with the system.
   - `recording_active`, `recording_not_found`: stop the running recording first, or start one in this thread.
-  - `recording_failed`, `recording_unverified`: nothing was kept; the second means the phone could not say which apps were shown meanwhile.
+  - `recording_failed`, `recording_unverified`: nothing was kept; the second means the phone could not say what it showed meanwhile.
   - `setting_unavailable`, `setting_not_applied`, `setting_state_unknown`, `screen_reader_not_installed`: the phone kept or hides the setting; ask the person.
   - `file_not_found`, `file_rejected`, `file_too_large`, `file_save_failed`, `phone_files_unavailable`, `companion_app_outdated`: list again, resend once, or ask the person to open or update GOAT Bridge.
   - `file_path_refused`: only regular files of the workspace go to a phone, never credentials.

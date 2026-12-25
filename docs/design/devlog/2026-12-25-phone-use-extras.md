@@ -112,7 +112,7 @@ Not consulted: a separate architect. The lane asks for an independent plan audit
 ## Deviations from the plan
 - **A16.** The picture of the secure check is not reused and a partial picture carries no mark. A picture under the cover then costs one more capture (410 ms in all on the emulator). What Android does not give stays black, and `references/phone.md` says so.
 - **A21.** The benchmark opens no connection. It prints a cell that GOAT runs with `goat_screen_run`, so every guard applies and the script needs no token. The same cell text runs against a fake phone in the Node test and in the real cell engine in a Rust test. The path from the adapter to the phone driver is not part of these tests.
-- **Phone files on the host** are kept like recordings: at most 10, and 500 MB.
+- **Limits on the host.** The last 100 pulled files and the last 10 recordings are kept, each up to 500 MB.
 - **Developer tools.** Two entries in `scripts/lib/os-side-effect-allowlist.ts` cover the new `xcrun simctl` calls for a log and a recording. No ratchet ceiling changed.
 
 ## Code review
@@ -130,6 +130,12 @@ Independent review (Opus 5.6, high) of `91fea4d196`: GO-WITH-FIXES, 0 P0, 2 P1, 
 | P2 revoke waits for a slow share | Copying and saving happen without the lock |
 | P3 | Abandoned transfer deletes itself, limits work beside a finished recording, old files make room, apps of several users, own code for a removal, tests for lease loss, remote rights and cancelled transfers |
 
+Second round of the same reviewer on `8d3bb87a5e`: 0 P0, 0 P1, 5 P2, 4 P3. Both P1 were confirmed as fixed. All nine points are fixed in the commit after it:
+- A recording is judged by the refusals a screenshot gives, the notification shade and the app overview included. A screen without elements, such as a game, is no reason to delete it, and one that ends on an unreadable screen is deleted.
+- A setting asks for the lease right before its first write, and changes of one phone run one after another.
+- More pulled files are kept, a slow look no longer turns a good recording into a failed one, and a share cut off by the end of the app is removed at the next start.
+- Left open: up to three looks in a row may go unanswered during a recording, because a moving screen gives no answer. What shows only in that time is not noticed on a simulator. On Android the list of app switches still covers apps.
+
 Found while building: a stop that returned late could remove the entry of the next recording. A test failed before the fix.
 
 ## Seen on a device
@@ -140,4 +146,3 @@ Emulator, Android 14, app built from this branch, 1080 x 2400:
 - When Android stops the companion app by force, its windows go too, and the screen shows until the service is back. An app cannot prevent that.
 
 GOAT Phone Use refused to read this emulator with `surface_metadata_invalid`, also in Android Settings with the companion service off. These steps used `adb` and a temporary debug receiver that is not part of the change.
-

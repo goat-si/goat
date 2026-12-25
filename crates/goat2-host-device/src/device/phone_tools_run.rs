@@ -92,17 +92,17 @@ pub(super) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     options.open(path)?.write_all(bytes)
 }
 
-/// How many files from phones this host keeps, and how large they are together.
-const KEEP_ENTRIES: usize = 10;
+/// How large the files of one kind from phones may be together.
 const KEEP_BYTES: u64 = 500 * 1024 * 1024;
 
-/// Removes the oldest entries above the limits. One place stays free for the one that comes now.
-pub(super) fn keep_newest(mut entries: Vec<(SystemTime, u64, PathBuf)>) {
+/// Removes the oldest entries above `count` and the size. One place stays free for the one that
+/// comes now.
+pub(super) fn keep_newest(mut entries: Vec<(SystemTime, u64, PathBuf)>, count: usize) {
     entries.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
     let mut bytes = 0;
     for (index, (_, len, path)) in entries.into_iter().enumerate() {
         bytes += len;
-        if index + 1 >= KEEP_ENTRIES || bytes > KEEP_BYTES {
+        if index + 1 >= count || bytes > KEEP_BYTES {
             let _ = if path.is_dir() {
                 std::fs::remove_dir_all(path)
             } else {

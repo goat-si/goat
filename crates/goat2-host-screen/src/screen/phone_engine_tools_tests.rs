@@ -309,8 +309,28 @@ async fn a_password_field_is_told_to_a_running_recording() {
     rig.cell("c1", start).await;
     let fence = rig.tools.fence.lock().unwrap().clone().unwrap();
     assert_eq!(fence.screen().await, ScreenCheck::Clear);
-    rig.driver.set_locked(true);
-    assert!(matches!(fence.screen().await, ScreenCheck::Refused(_)));
+    let password: goat2_phone::ObservedElement = serde_json::from_value(json!({
+        "elementRef": { "snapshotId": "s", "refId": "@e1" }, "role": "secure_text_field",
+        "label": "Password", "value": null, "enabled": true, "isSecure": true,
+        "bounds": { "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0 },
+    }))
+    .unwrap();
+    rig.driver.set_custom_elements(Some(vec![password]));
+    assert_eq!(
+        fence.screen().await,
+        ScreenCheck::Refused("secure_element_blocked")
+    );
+    rig.driver.set_custom_elements(Some(Vec::new()));
+    assert_eq!(
+        fence.screen().await,
+        ScreenCheck::Clear,
+        "a game or a video"
+    );
+    rig.driver.set_secure_screen_detected(true);
+    assert_eq!(
+        fence.screen().await,
+        ScreenCheck::Refused("secure_screen_detected")
+    );
 }
 
 #[tokio::test]

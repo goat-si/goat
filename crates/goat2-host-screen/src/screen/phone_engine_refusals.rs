@@ -75,8 +75,8 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         ),
         "recording_unverified" => (
             "recording_unverified",
-            "The recording was deleted, because the phone could not say which apps were on the screen meanwhile.",
-            "Record a shorter time.",
+            "The recording was deleted, because the phone could not say what was on the screen meanwhile.",
+            "Observe the phone, then record a shorter time.",
         ),
         "recording_state_unknown" => (
             "recording_state_unknown",

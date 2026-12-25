@@ -75,6 +75,20 @@ impl ToolRunner for Fake {
     }
 }
 
+/// A lease that never changes.
+struct Held(bool);
+
+#[async_trait::async_trait]
+impl ToolFence for Held {
+    async fn holds(&self) -> bool {
+        self.0
+    }
+
+    async fn screen(&self) -> ScreenCheck {
+        ScreenCheck::Clear
+    }
+}
+
 /// Whether the lease holds, and what the screen shows.
 struct Lease(AtomicBool, StdMutex<ScreenCheck>);
 
@@ -389,29 +403,67 @@ async fn a_finished_recording_nobody_takes_does_not_stop_the_limits() {
 }
 
 #[tokio::test]
-async fn a_change_runs_to_its_end_after_its_call_was_dropped() {
+async fn a_change_runs_to_its_end_and_the_next_one_waits_for_it() {
+    let changes = Changes::default();
     let (go, wait) = tokio::sync::oneshot::channel::<()>();
-    let (done, ended) = tokio::sync::oneshot::channel::<()>();
-    let mut call = Box::pin(to_its_end(async move {
+    let order = Arc::new(StdMutex::new(Vec::new()));
+    let (first, second) = (order.clone(), order.clone());
+    let mut call = Box::pin(changes.run("phone", async move {
         let _ = wait.await;
-        let _ = done.send(());
+        first.lock().unwrap().push(1);
         Ok(Value::Null)
     }));
     assert!(futures_util::poll!(call.as_mut()).is_pending());
+    tokio::task::yield_now().await;
     drop(call);
+    let mut next = Box::pin(changes.run("phone", async move {
+        second.lock().unwrap().push(2);
+        Ok(Value::Null)
+    }));
+    assert!(futures_util::poll!(next.as_mut()).is_pending());
+    // Another phone does not wait.
+    changes
+        .run("other", async { Ok(Value::Null) })
+        .await
+        .unwrap();
+    assert!(order.lock().unwrap().is_empty());
     go.send(()).unwrap();
-    ended.await.unwrap();
+    next.await.unwrap();
+    assert_eq!(*order.lock().unwrap(), [1, 2]);
+}
+
+#[tokio::test]
+async fn a_person_who_stops_the_computer_before_the_write_keeps_the_setting() {
+    let (phone, state) = settings_phone("a.b/.C", true, "");
+    let before = state.lock().unwrap().clone();
+    for setting in [PhoneSetting::DoNotDisturb, PhoneSetting::ScreenReader] {
+        let late = settings::write_android(&*phone, "s", setting, true, &Held(false)).await;
+        assert_eq!(late.unwrap_err().code, "control_locked");
+    }
+    assert_eq!(*state.lock().unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_recording_that_ends_on_an_unreadable_screen_is_deleted() {
+    let studio = Studio::new(events(&[]));
+    studio.start().await.unwrap();
+    *studio.lease.1.lock().unwrap() = ScreenCheck::Unreadable;
+    assert_eq!(
+        studio.stop().await.unwrap_err().code,
+        "recording_unverified"
+    );
+    assert_eq!(studio.files(), 0);
 }
 
 #[test]
 fn old_files_of_phones_make_room() {
     let root = tempfile::tempdir().unwrap();
-    for n in 0..14 {
+    for n in 0..104 {
         save_private(root.path(), &format!("{n:032}"), "a.txt", b"x").unwrap();
     }
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 10);
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 100);
     assert!(
-        root.path().join(format!("{:032}", 13)).exists(),
+        root.path().join(format!("{:032}", 103)).exists(),
         "the new one"
     );
 }
@@ -564,11 +616,11 @@ fn settings_phone(
 async fn do_not_disturb_counts_only_once_the_phone_reads_it_back() {
     use PhoneSetting::DoNotDisturb;
     let (phone, _) = settings_phone("", true, "");
-    let on = settings::write_android(&*phone, "s", DoNotDisturb, true)
+    let on = settings::write_android(&*phone, "s", DoNotDisturb, true, &Held(true))
         .await
         .unwrap();
     assert_eq!(on, json!({ "enabled": true, "changed": true }));
-    let again = settings::write_android(&*phone, "s", DoNotDisturb, true)
+    let again = settings::write_android(&*phone, "s", DoNotDisturb, true, &Held(true))
         .await
         .unwrap();
     assert_eq!(again["changed"], false);
@@ -579,7 +631,7 @@ async fn do_not_disturb_counts_only_once_the_phone_reads_it_back() {
         true
     );
     let (deaf, _) = settings_phone("", false, "");
-    let ignored = settings::write_android(&*deaf, "s", DoNotDisturb, true)
+    let ignored = settings::write_android(&*deaf, "s", DoNotDisturb, true, &Held(true))
         .await
         .unwrap_err();
     assert_eq!(ignored, PhoneToolError::refused("setting_not_applied"));
@@ -590,11 +642,11 @@ async fn the_screen_reader_never_costs_another_service() {
     use PhoneSetting::ScreenReader;
     let ours = "ai.trygoat.bridge/.access.DeviceControlAccessibilityService";
     let (phone, state) = settings_phone(ours, true, "");
-    settings::write_android(&*phone, "s", ScreenReader, true)
+    settings::write_android(&*phone, "s", ScreenReader, true, &Held(true))
         .await
         .unwrap();
     assert_eq!(state.lock().unwrap().0, format!("{ours}:{TALKBACK}"));
-    settings::write_android(&*phone, "s", ScreenReader, false)
+    settings::write_android(&*phone, "s", ScreenReader, false, &Held(true))
         .await
         .unwrap();
     assert_eq!(state.lock().unwrap().0, ours);
@@ -607,7 +659,7 @@ async fn the_screen_reader_never_costs_another_service() {
             .unwrap()["enabled"],
         true
     );
-    settings::write_android(&*phone, "s", ScreenReader, false)
+    settings::write_android(&*phone, "s", ScreenReader, false, &Held(true))
         .await
         .unwrap();
     assert_eq!(state.lock().unwrap().0, "null");
@@ -616,7 +668,7 @@ async fn the_screen_reader_never_costs_another_service() {
         true,
         "ai.trygoat.bridge/.access.DeviceControlAccessibilityService:",
     );
-    let err = settings::write_android(&*losing, "s", ScreenReader, true)
+    let err = settings::write_android(&*losing, "s", ScreenReader, true, &Held(true))
         .await
         .unwrap_err();
     assert_eq!(err.code, "setting_not_applied");

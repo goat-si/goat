@@ -25,6 +25,11 @@ class ShareInbox(private val folder: File, private val now: () -> Long = System:
     var pairing = 0
         private set
 
+    init {
+        // Copies without a description come from an app that ended in the middle of a share.
+        folder.listFiles().orEmpty().filter { !it.name.endsWith(DESCRIPTION) && !describe(it.name).exists() }.forEach { it.delete() }
+    }
+
     /** Reads [source] without the lock: it belongs to another app and can take long, and a revoke must not wait for it. */
     fun add(rawName: String?, source: InputStream, confirmedFor: Int = pairing): SharedFile {
         val room = synchronized(this) { roomFor(0, confirmedFor).also { folder.mkdirs() } }
