@@ -314,3 +314,31 @@ NOT RUN:
 - The remaining `goat2-host` integration suites.
 - Clients. No screen shows the preview, the tombstone in Korean or the pending state yet.
 
+## 2026-12-25: Windows
+
+Observed on Windows 11 at `9232afecb7`: a confirmed disconnect stopped with `os error 5` before it replaced `goat.jsonl`.
+`Store::purge_connector_data` lent its read handle on the old log to `segment::replace_hot`, so the handle was still open at the
+rename, and Windows does not replace a file that is open.
+
+- **Fix.** The closure that writes the new log now owns the handle, so it closes when the copy ends, before the last identity check
+  and the rename. The order of sync, check and rename is unchanged. `segment::rewrite_hot` (compaction) already did this. The
+  identity check does not need the open handle. On Windows it compares the volume and the file id. On Unix it compares device and
+  inode, plus the birth time and (Linux) the inode generation where the file system reports them, as compaction does.
+- **Other renames in the crate, read in code.** Compaction, segment rewrite, blob pack and thread delete close their handles first.
+- **Tests that could not pass on Windows, all of them so before this change.** Two canary scans read `store.lock`, which the open store
+  locks (`os error 33`). They now check that it is empty. Two `read_after` tests ran a compaction or a delete on the thread of the
+  read it has to wait for, and hung. The writer now has its own thread, and on Windows the tests check that it waits.
+
+| Check on Windows 11 | Before | After |
+|---|---|---|
+| `cargo test --locked -p goat2-thread-store --test connector_purge` | 2 passed, 6 failed | 8 passed |
+| `cargo test --locked -p goat2-host-core google_disconnect` | 3 passed, 9 failed, 1 ignored | 12 passed, 1 ignored |
+| `cargo test --locked -p goat2-thread-store` | did not end (two tests hung) | 535 passed, 2 ignored |
+
+NOT RUN: macOS and Linux for this change, and a disconnect in the packaged Windows app.
+
+Independent review (Opus 5.6, high): passed with no P0 or P1. Its two P3 are fixed above and in the `read_after` tests. Open, from
+that review and read in code only: `held_for_purge` releases the thread lock after it waited for a compaction, and the purge does not
+look at `slot.compacting` again when it takes the lock. A cold compaction planned in between can make the purge fail on Windows, or
+leave a segment with the old text. This was so before this change, on every system.
+
