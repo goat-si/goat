@@ -14,7 +14,7 @@
   "search.history.empty": "Нет подходящих сообщений.",
   "search.history.failed": "Не удалось выполнить поиск по истории чата.",
   "search.history.hint": "Введите не менее двух символов.",
-  "search.history.localOnly": "Поиск выполнен только на этом компьютере.",
+  "search.history.localOnly": "Поиск выполнен только на этой машине.",
   "search.history.noProject": "У этого треда нет проекта.",
   "search.history.noThread": "Откройте тред, чтобы искать в нём и его субагентах.",
   "search.history.paletteAction": "Поиск по истории чата…",

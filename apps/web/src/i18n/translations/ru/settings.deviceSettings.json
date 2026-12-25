@@ -44,7 +44,7 @@
   "settings.deviceSettings.physicalDevicesHeading": "Подключённые физические устройства ({count})",
   "settings.deviceSettings.physicalReady": "USB / Wi-Fi готово",
   "settings.deviceSettings.physicalRecoveryRetry": "Нажмите «Обновить», чтобы повторить попытку. Если ошибка повторяется, откройте «Расширенная диагностика» ниже, чтобы увидеть подробности.",
-  "settings.deviceSettings.physicalRecoveryUsbmuxd": "Этот компьютер не может подключиться к usbmuxd — службе Linux, которая находит iPhone и iPad, подключённые по USB. Установите usbmuxd, убедитесь, что служба запущена и GOAT может её использовать, подключите iPhone или iPad по USB, затем нажмите «Обновить».",
+  "settings.deviceSettings.physicalRecoveryUsbmuxd": "Эта машина не может подключиться к usbmuxd — службе Linux, которая находит iPhone и iPad, подключённые по USB. Установите usbmuxd, убедитесь, что служба запущена и GOAT может её использовать, подключите iPhone или iPad по USB, затем нажмите «Обновить».",
   "settings.deviceSettings.physicalRecoveryUsbmuxdRemote": "{machine} не может подключиться к usbmuxd — службе Linux, которая находит iPhone и iPad, подключённые по USB. Установите usbmuxd на {machine}, убедитесь, что служба запущена и GOAT может её использовать, подключите iPhone или iPad к {machine} по USB, затем нажмите «Обновить».",
   "settings.deviceSettings.physicalScanUnavailable": "Не удалось проверить физические iPhone и iPad сейчас.",
   "settings.deviceSettings.platformTitle": "Платформы и устройства",

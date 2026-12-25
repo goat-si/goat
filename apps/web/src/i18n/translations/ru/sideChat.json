@@ -16,7 +16,7 @@
   "sideChat.parentNeedsApproval": "Нужно одобрение",
   "sideChat.parentNeedsInput": "Требуется ввод данных",
   "sideChat.parentStarting": "Запускается",
-  "sideChat.remoteUpdateNeeded": "Обновите GOAT 2 на этом компьютере, чтобы открывать боковые чаты на {machine}.",
+  "sideChat.remoteUpdateNeeded": "Обновите GOAT 2 на этой машине, чтобы открывать боковые чаты на {machine}.",
   "sideChat.restoreFailed": "Не удалось восстановить боковой чат.",
   "sideChat.startFailed": "Не удалось начать боковой чат.",
   "sideChat.toast.archivedMany": "Боковых чатов в архиве: {count}",

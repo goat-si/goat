@@ -129,7 +129,7 @@
   "browser.remote.takeControl": "Взять управление",
   "browser.remote.takeControlFailed": "Не удалось взять управление на {machine}",
   "browser.remote.title": "Прямой просмотр на {machine}",
-  "browser.remote.unsupported": "{machine} не передаёт прямой просмотр браузера. Возможно, прямой предпросмотр браузера там выключен, установлена старая версия GOAT 2 или устройство сейчас недоступно.",
+  "browser.remote.unsupported": "{machine} не передаёт прямой просмотр браузера. Возможно, прямой предпросмотр браузера там выключен, установлена старая версия GOAT 2 или машина сейчас недоступно.",
   "browser.remote.waiting": "Ожидание вкладки агента на {machine}",
   "browser.removeAnnotation": "Удалить аннотацию предпросмотра {label}",
   "browser.screenshotSaved": "Снимок экрана сохранён",

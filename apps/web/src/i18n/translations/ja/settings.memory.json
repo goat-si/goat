@@ -429,10 +429,10 @@
   "settings.memory.v3.skipped": "スキップ: {count}",
   "settings.memory.v3.state.error": "エラー",
   "settings.memory.v3.state.indexing": "インデックス作成",
-  "settings.memory.v3.state.missing": "ない",
-  "settings.memory.v3.state.ready": "準備ができて",
+  "settings.memory.v3.state.missing": "見つかりません",
+  "settings.memory.v3.state.ready": "準備完了",
   "settings.memory.v3.tasks": "タスク",
-  "settings.memory.v3.truncated": "インデックスの制限に達しました",
+  "settings.memory.v3.truncated": "インデックスの上限に達しました",
   "settings.memory.v3.unsupported": "このマシンでは外部フォルダーは使用できません。",
   "settings.memory.v3.work": "仕事",
   "settings.memory.v3.workProjects": "仕事とプロジェクト"

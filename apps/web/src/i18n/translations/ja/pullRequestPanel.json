@@ -62,7 +62,7 @@
   "pullRequestPanel.convertDraft": "下書きに変更",
   "pullRequestPanel.currentMilestone": "現在のマイルストーン",
   "pullRequestPanel.deleteComment": "コメントを削除",
-  "pullRequestPanel.deleteExplanation": "リモートブランチを削除します。ローカルブランチと作業ツリーは変更されません。",
+  "pullRequestPanel.deleteExplanation": "リモートブランチを削除します。ローカルブランチとワークツリーは変更されません。",
   "pullRequestPanel.deleteQuestion": "ブランチ {branch} を削除しますか？",
   "pullRequestPanel.deploymentsApprove": "承認",
   "pullRequestPanel.deploymentsComment": "コメント（任意）",

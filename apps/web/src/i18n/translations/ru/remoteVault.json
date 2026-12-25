@@ -9,7 +9,7 @@
   "remoteVault.saved": "Сохранено на {host}. Эта задача выполняется на {machine}.",
   "remoteVault.sendOnce": "Отправить один раз с {host}",
   "remoteVault.sentOnce": "Отправлено один раз с {host}. На {machine} это не сохраняется.",
-  "remoteVault.title": "Сохранено на другом устройстве",
+  "remoteVault.title": "Сохранено на другой машине",
   "remoteVault.typeHere": "Ввести здесь",
   "remoteVault.unknown": "Возможно, уже отправлено. Проверьте задачу, прежде чем повторять."
 }

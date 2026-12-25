@@ -195,7 +195,7 @@
   "usage.tokens.topThreadsAria": "Основные треды по токенам",
   "usage.tokens.totalColumn": "Итого",
   "usage.tokens.totals": "Итоги токенов и расходов",
-  "usage.tokens.unavailable": "Этот компьютер не смог сообщить об использовании.",
+  "usage.tokens.unavailable": "Эта машина не смогла сообщить об использовании.",
   "usage.tokens.uncachedInput": "Вход без кэша",
   "usage.tokens.unpriced": "Цена не задана",
   "usage.tokens.unpricedShare": "Без цены: {percent}"

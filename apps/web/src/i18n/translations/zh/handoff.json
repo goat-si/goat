@@ -10,7 +10,7 @@
   "handoff.action.takeOver": "接管",
   "handoff.action.takingOver": "正在接管…",
   "handoff.create": "创建工作树",
-  "handoff.createForThread": "为此会话创建工作树",
+  "handoff.createForThread": "为此线程创建工作树",
   "handoff.creating": "正在创建…",
   "handoff.desktopAccess": "桌面访问：{purpose}",
   "handoff.error.takeOver": "无法接管交接目标。",

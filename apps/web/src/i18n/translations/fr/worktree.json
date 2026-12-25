@@ -1,8 +1,8 @@
 {
   "worktree.continueOnMachine.cancel": "Annuler",
   "worktree.continueOnMachine.description": "Transférez vos commits non poussés et modifications locales via un pack git vérifié SHA-256 sur Pen 2.",
-  "worktree.continueOnMachine.done": "Worktree restauré sur {machine}.",
-  "worktree.continueOnMachine.failed": "Impossible de transférer le pack du worktree.",
+  "worktree.continueOnMachine.done": "Arbre de travail restauré sur {machine}.",
+  "worktree.continueOnMachine.failed": "Impossible de transférer le pack de l'arbre de travail.",
   "worktree.continueOnMachine.machineLabel": "Machine cible",
   "worktree.continueOnMachine.noMachines": "Aucune machine paire en ligne.",
   "worktree.continueOnMachine.startCta": "Transférer et continuer",
