@@ -229,6 +229,8 @@ describe("text of someone who uses the desktop app without signing in", () => {
     const session = app.client().rendererSession;
     host.login = { deviceCode: "d", userCode: "U", verificationUri: "https://example.test", provider: "google", intervalSec: 5, expiresAtMs: Date.now() + 600_000 };
     await act(async () => { await m.account.beginCloudSignIn("google"); });
+    // The host still says that nobody is signed in, while the person is at the provider's page.
+    await act(async () => { await m.account.refreshCloudAccountStatus({ silent: true, immediate: true }); });
     await app.pass(1_000);
     expect(app.client().rendererSession).toBe(session);
     expect(app.field()?.value).toBe("signed-out text");
@@ -237,12 +239,17 @@ describe("text of someone who uses the desktop app without signing in", () => {
   });
 
   it("is not there for a ?host= page", async () => {
-    localStorage.setItem(CHOICE, "1");
     host.start();
     delete window.goat2Host;
     const path = "/?host=ws://127.0.0.1:5100/ws&token=page-a";
-    const page = await editor(await renderer(), { path });
+    const m = await renderer();
+    const page = await editor(m, { path });
     page.type("typed on a page");
+    const session = page.client().rendererSession;
+    await choose(m, page);
+    // The choice changes nothing there: the same workspace goes on with what was typed.
+    expect(page.client().rendererSession).toBe(session);
+    expect(page.field()?.value).toBe("typed on a page");
     expect(page.field()?.getAttribute("data-scope")).toMatch(/^volatile:/);
     page.close();
     expect((await editor(await renderer(), { path })).field()?.value).toBe("");
