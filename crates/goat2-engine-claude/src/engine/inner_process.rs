@@ -815,6 +815,9 @@ impl Inner {
         }
         self.flush_text(&mut state, AssistantMessagePhase::Commentary);
         let stopping = state.stopping || state.shutting_down;
+        if !stopping {
+            self.end_unstarted_follow_up(&mut state);
+        }
         if let Some(mut turn) = state.turn.take() {
             let tools_status = if turn.interrupted || stopping {
                 TurnItemStatus::Interrupted

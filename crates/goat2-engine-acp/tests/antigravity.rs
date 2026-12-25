@@ -4885,7 +4885,10 @@ async fn leading_untrusted_slash_keeps_preamble_while_trusted_slash_skips_it() {
     let untrusted_prompts = logged(&read_log(&untrusted_run.log), "session/prompt");
     let blocks = untrusted_prompts[0]["prompt"].as_array().unwrap();
     assert_eq!(blocks.len(), 2, "preamble must stay: {blocks:?}");
-    assert_eq!(blocks[0]["text"], "Session preamble");
+    assert_eq!(
+        blocks[0]["text"],
+        "<goat_session_instructions>\nSession preamble\n</goat_session_instructions>"
+    );
     assert_eq!(blocks[1]["text"], "\u{2215}goal status");
     untrusted_run.handle.session.shutdown().await;
 

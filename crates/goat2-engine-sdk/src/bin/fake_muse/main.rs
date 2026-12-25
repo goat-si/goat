@@ -91,6 +91,15 @@ fn main() {
                 );
                 continue;
             }
+            if method == "turn/start"
+                && let Some(max) = scenario["maxBytes"].as_u64()
+                && params.to_string().len() as u64 > max
+            {
+                emit(
+                    &json!({"jsonrpc":"2.0","id":id,"error":{"code":413,"message":format!("The request exceeds the maximum of {max} bytes"),"data":{"kind":"inputTooLarge"}}}),
+                );
+                continue;
+            }
             let overloaded = scenario
                 .get("overloaded")
                 .and_then(|v| v.get(method))

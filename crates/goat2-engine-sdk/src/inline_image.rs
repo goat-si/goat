@@ -1,8 +1,36 @@
 //! Recovery is local to a rejected wire request. Never reread attachments or change history.
+//!
+//! A refused request is sent again with smaller pictures. The pictures share a byte budget the way
+//! water fills a vessel: every picture under one common level keeps its bytes and only the larger
+//! ones are lowered to it. Each resend is a new form (an epoch) made from the original pictures, so
+//! it never repeats refused bytes and never compresses an already compressed picture again.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, codecs::jpeg::JpegEncoder};
+use image::{
+    DynamicImage, GenericImageView, ImageDecoder, ImageReader, Limits, codecs::jpeg::JpegEncoder,
+};
 use serde_json::Value;
 use std::{cmp::Reverse, io::Cursor};
+
+/// Resends of one request, even if the provider keeps rejecting it.
+const MAX_EPOCHS: u32 = 2;
+/// Long side and JPEG quality, best first.
+const LADDER: [(u32, u8); 7] = [
+    (2048, 82),
+    (1600, 78),
+    (1280, 72),
+    (960, 58),
+    (640, 56),
+    (448, 50),
+    (320, 45),
+];
+/// Pixels decoded for one form, largest pictures first; a picture past it keeps its bytes.
+const MAX_EPOCH_PIXELS: u64 = 128_000_000;
+const MAX_PICTURE_PIXELS: u64 = 24_000_000;
+const MAX_ENCODED_BYTES: usize = 32 * 1024 * 1024;
+/// A smaller stated size is not a limit for a request with pictures.
+const MIN_STATED_LIMIT: usize = 64 * 1024;
+/// The last form lowers every picture above this size, whatever the level says.
+const LAST_FORM_KEEPS: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum SizeError {
@@ -44,72 +72,299 @@ pub(crate) fn too_large(message: &str) -> bool {
         })
 }
 
+/// The size limit a refusal states: the smallest size with a unit in it, because a refusal may name
+/// both the limit and the size of the request. MB and KB are read as decimal, the smaller reading.
+pub(crate) fn stated_limit(message: &str) -> Option<usize> {
+    let text: String = message
+        .chars()
+        .take(512)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let mut rest = text.as_str();
+    let mut limit: Option<usize> = None;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let glued = rest[..start].ends_with(|c: char| c.is_alphanumeric());
+        rest = &rest[start..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',' | '_')))
+            .unwrap_or(rest.len());
+        let number = rest[..end].replace([',', '_'], "");
+        rest = &rest[end..];
+        let after = rest.strip_prefix([' ', '-']).unwrap_or(rest);
+        let unit = &after[..after
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(after.len())];
+        let scale = match unit {
+            "b" | "byte" | "bytes" => 1.0,
+            "kb" => 1e3,
+            "kib" => 1024.0,
+            "mb" => 1e6,
+            "mib" => 1024.0 * 1024.0,
+            _ => continue,
+        };
+        let Ok(number) = number.trim_end_matches('.').parse::<f64>() else {
+            continue;
+        };
+        let bytes = (number * scale) as usize;
+        if !glued && bytes >= MIN_STATED_LIMIT {
+            limit = Some(limit.map_or(bytes, |known| known.min(bytes)));
+        }
+    }
+    limit
+}
+
+/// The level that brings `sizes` under `budget` when everything above it is lowered to it;
+/// `usize::MAX` when they fit as they are.
+fn water_level(sizes: &[usize], budget: usize) -> usize {
+    let mut sorted = sizes.to_vec();
+    sorted.sort_unstable();
+    let mut left = budget;
+    for (index, size) in sorted.iter().enumerate() {
+        let share = left / (sorted.len() - index);
+        if *size > share {
+            return share;
+        }
+        left -= size;
+    }
+    usize::MAX
+}
+
+/// The wire names of the two dialects: Pi's `images` and Muse's `input`.
+#[derive(Clone, Copy)]
+struct Names {
+    parts: &'static str,
+    data: &'static str,
+    mime: &'static str,
+}
+
+impl Names {
+    fn of(request: &Value) -> Self {
+        if request.get("images").is_some() {
+            Self {
+                parts: "images",
+                data: "data",
+                mime: "mimeType",
+            }
+        } else {
+            Self {
+                parts: "input",
+                data: "base64Data",
+                mime: "mediaType",
+            }
+        }
+    }
+}
+
+/// One picture as the caller sent it.
+struct Original {
+    /// Its place in the request's parts.
+    index: usize,
+    data: String,
+    mime: Option<Value>,
+    /// It can be decoded within the limits.
+    movable: bool,
+}
+
+/// How far one form may go.
+#[derive(Clone, Copy)]
+struct Bounds {
+    edge: u32,
+    /// Longest side as a fraction of the original's.
+    side: (u32, u32),
+}
+
 #[derive(Default)]
 pub(crate) struct Recovery {
-    pass: usize,
+    /// Which form of the request was sent last; 0 is the request as the caller made it.
+    epoch: u32,
+    originals: Vec<Original>,
+    /// The budget of the last form.
+    budget: usize,
 }
 
 impl Recovery {
-    /// Each pass can produce at most one resend, even if the provider keeps rejecting it.
-    pub(crate) async fn shrink(&mut self, mut request: Value) -> Result<Value, SizeError> {
-        const PASSES: [(u32, u8); 2] = [(1600, 78), (960, 58)];
-        let start = self.pass;
-        if start >= PASSES.len() {
+    /// The next, smaller form of a refused `request`. `refusal` is the provider's message, read only
+    /// for the limit it may state.
+    pub(crate) async fn shrink(
+        &mut self,
+        request: Value,
+        refusal: &str,
+    ) -> Result<Value, SizeError> {
+        if self.epoch >= MAX_EPOCHS {
             return Err(SizeError::Exhausted);
         }
-        let (key, data, mime) = if request.get("images").is_some() {
-            ("images", "data", "mimeType")
-        } else {
-            ("input", "base64Data", "mediaType")
-        };
-        if !request[key]
-            .as_array()
-            .is_some_and(|parts| parts.iter().any(|part| part["type"] == "image"))
-        {
-            return Err(SizeError::Payload);
-        }
+        let limit = stated_limit(refusal);
+        let mut last = std::mem::take(self);
+        // An attempt that fails is the last one.
+        self.epoch = MAX_EPOCHS;
         let (next, request) = tokio::task::spawn_blocking(move || {
-            let parts = request
-                .get_mut(key)
-                .and_then(Value::as_array_mut)
-                .ok_or(SizeError::Payload)?;
-            let mut candidates: Vec<_> = parts
-                .iter_mut()
-                .filter(|part| {
-                    part["type"] == "image" && part[data].as_str().is_some_and(|s| !s.is_empty())
-                })
-                .collect();
-            if candidates.is_empty() {
-                return Err(SizeError::Payload);
-            }
-            candidates.sort_by_key(|part| Reverse(part[data].as_str().map_or(0, str::len)));
-            for (index, &(edge, quality)) in PASSES.iter().enumerate().skip(start) {
-                let mut changed = false;
-                for part in candidates.iter_mut().take(4) {
-                    if let Some(encoded) = part[data]
-                        .as_str()
-                        .and_then(|s| smaller_jpeg(s, edge, quality))
-                    {
-                        part[data] = Value::String(encoded);
-                        part[mime] = Value::String("image/jpeg".into());
-                        changed = true;
-                    }
-                }
-                if changed {
-                    return Ok((index + 1, request));
-                }
-            }
-            Err(SizeError::Exhausted)
+            let request = last.next_form(request, limit)?;
+            Ok((last, request))
         })
         .await
         .map_err(|_| SizeError::Processing)??;
-        self.pass = next;
+        *self = next;
+        Ok(request)
+    }
+
+    fn next_form(&mut self, mut request: Value, limit: Option<usize>) -> Result<Value, SizeError> {
+        let names = Names::of(&request);
+        let mut refused = take_pictures(&mut request, names);
+        if refused.is_empty() {
+            return Err(SizeError::Payload);
+        }
+        // What is left is everything but the picture data.
+        let text_bytes = request.to_string().len();
+        let refused_total: usize = refused.iter().map(|p| p.data.len()).sum();
+        if self.epoch == 0 {
+            mark_movable(&mut refused);
+            self.originals = std::mem::take(&mut refused);
+        } else {
+            for picture in &mut refused {
+                picture.movable = self
+                    .originals
+                    .iter()
+                    .any(|o| o.index == picture.index && o.movable);
+            }
+        }
+        let refused_movable: usize = if self.epoch == 0 {
+            movable_bytes(&self.originals)
+        } else {
+            movable_bytes(&refused)
+        };
+        let fixed = refused_total - refused_movable;
+        if refused_movable == 0 {
+            return Err(SizeError::Exhausted);
+        }
+        // A limit the pictures cannot be lowered to (long text, unreadable pictures) says nothing
+        // about them.
+        let stated = limit
+            .filter(|limit| *limit < text_bytes + refused_total)
+            .and_then(|limit| (limit / 100 * 95).checked_sub(text_bytes + fixed))
+            .filter(|budget| *budget > 0);
+        let last_form = self.epoch + 1 == MAX_EPOCHS;
+        let mut budget = stated.unwrap_or(refused_movable / 4);
+        if last_form {
+            budget = budget.min(self.budget.min(refused_movable) / 2);
+        }
+        let bounds = match (last_form, stated) {
+            (true, _) => Bounds {
+                edge: 960,
+                side: (9, 16),
+            },
+            (false, None) => Bounds {
+                edge: 1600,
+                side: (3, 4),
+            },
+            (false, Some(_)) => Bounds {
+                edge: LADDER[0].0,
+                side: (1, 1),
+            },
+        };
+        let sizes: Vec<usize> = self
+            .originals
+            .iter()
+            .filter(|p| p.movable)
+            .map(|p| p.data.len())
+            .collect();
+        let level = water_level(&sizes, budget);
+        let mut sent = 0;
+        let mut forms = Vec::with_capacity(self.originals.len());
+        for picture in &self.originals {
+            let size = picture.data.len();
+            let lower = picture.movable && (size > level || last_form && size > LAST_FORM_KEEPS);
+            let form = lower
+                .then(|| rendition(&picture.data, level, bounds))
+                .flatten()
+                .filter(|jpeg| jpeg.len() * 100 <= size * 95);
+            if picture.movable {
+                sent += form.as_ref().map_or(size, String::len);
+            }
+            forms.push(form);
+        }
+        if sent * 100 > refused_movable * 95 {
+            return Err(SizeError::Exhausted);
+        }
+        for (picture, form) in self.originals.iter_mut().zip(forms) {
+            let (data, mime) = match form {
+                Some(jpeg) => (jpeg, Some(Value::String("image/jpeg".into()))),
+                // The last form needs no original after it.
+                None if last_form => (std::mem::take(&mut picture.data), picture.mime.clone()),
+                None => (picture.data.clone(), picture.mime.clone()),
+            };
+            let part = &mut request[names.parts][picture.index];
+            part[names.data] = Value::String(data);
+            match (mime, part.as_object_mut()) {
+                (Some(mime), _) => part[names.mime] = mime,
+                (None, Some(part)) => {
+                    part.remove(names.mime);
+                }
+                (None, None) => {}
+            }
+        }
+        self.epoch += 1;
+        self.budget = budget;
+        if last_form {
+            self.originals.clear();
+        }
         Ok(request)
     }
 }
 
-fn smaller_jpeg(encoded: &str, edge: u32, quality: u8) -> Option<String> {
-    if encoded.len() > 32 * 1024 * 1024 {
+/// Moves the data of every picture out of the request.
+fn take_pictures(request: &mut Value, names: Names) -> Vec<Original> {
+    let Some(parts) = request.get_mut(names.parts).and_then(Value::as_array_mut) else {
+        return Vec::new();
+    };
+    parts
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, part)| part["type"] == "image")
+        .filter_map(|(index, part)| {
+            let data = match part.get_mut(names.data)? {
+                Value::String(data) if !data.is_empty() => std::mem::take(data),
+                _ => return None,
+            };
+            Some(Original {
+                index,
+                data,
+                mime: part.get(names.mime).cloned(),
+                movable: false,
+            })
+        })
+        .collect()
+}
+
+fn movable_bytes(pictures: &[Original]) -> usize {
+    pictures
+        .iter()
+        .filter(|p| p.movable)
+        .map(|p| p.data.len())
+        .sum()
+}
+
+/// Decides, largest first, which pictures can be lowered within the pixel budget.
+fn mark_movable(pictures: &mut [Original]) {
+    let mut order: Vec<usize> = (0..pictures.len()).collect();
+    order.sort_by_key(|&at| Reverse(pictures[at].data.len()));
+    let mut left = MAX_EPOCH_PIXELS;
+    for at in order {
+        let Some(pixels) = decoder(&pictures[at].data).map(|decoder| {
+            let (width, height) = decoder.dimensions();
+            u64::from(width) * u64::from(height)
+        }) else {
+            continue;
+        };
+        if pixels <= left {
+            left -= pixels;
+            pictures[at].movable = true;
+        }
+    }
+}
+
+/// A decoder for a picture whose header is within the limits.
+fn decoder(encoded: &str) -> Option<impl ImageDecoder> {
+    if encoded.len() > MAX_ENCODED_BYTES {
         return None;
     }
     let bytes = STANDARD.decode(encoded).ok()?;
@@ -121,15 +376,22 @@ fn smaller_jpeg(encoded: &str, edge: u32, quality: u8) -> Option<String> {
     limits.max_image_height = Some(16_384);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().ok()?;
+    let decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
-    if width.saturating_mul(height) > 24_000_000 || decoder.total_bytes() > 96 * 1024 * 1024 {
-        return None;
-    }
+    let fits = u64::from(width) * u64::from(height) <= MAX_PICTURE_PIXELS
+        && decoder.total_bytes() <= 96 * 1024 * 1024;
+    fits.then_some(decoder)
+}
+
+/// The best JPEG of a picture that fits `level` within `bounds`, else the smallest one.
+fn rendition(encoded: &str, level: usize, bounds: Bounds) -> Option<String> {
+    let mut decoder = decoder(encoded)?;
     let orientation = decoder.orientation().ok()?;
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(orientation);
-    let side = edge.min(width.max(height) * 3 / 4).max(1);
+    let (width, height) = image.dimensions();
+    let (part, whole) = bounds.side;
+    let longest = (width.max(height) * part / whole).max(1);
     let mut rgb = image.into_rgba8();
     // JPEG has no alpha. Composite on white instead of exposing hidden RGB values.
     for pixel in rgb.pixels_mut() {
@@ -138,15 +400,29 @@ fn smaller_jpeg(encoded: &str, edge: u32, quality: u8) -> Option<String> {
             *channel = (255 - (255 - u16::from(*channel)) * a / 255) as u8;
         }
     }
-    let resized = DynamicImage::ImageRgba8(rgb)
-        .thumbnail(side, side)
-        .into_rgb8();
-    let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, quality)
-        .encode_image(&resized)
-        .ok()?;
-    let result = STANDARD.encode(jpeg);
-    (result.len() * 100 <= encoded.len() * 95).then_some(result)
+    let image = DynamicImage::ImageRgba8(rgb);
+    let mut best: Option<String> = None;
+    for (edge, quality) in LADDER.into_iter().filter(|(edge, _)| *edge <= bounds.edge) {
+        let side = edge.min(longest);
+        let resized = if side < width.max(height) {
+            image.thumbnail(side, side).into_rgb8()
+        } else {
+            image.to_rgb8()
+        };
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, quality)
+            .encode_image(&resized)
+            .ok()?;
+        let jpeg = STANDARD.encode(jpeg);
+        let fits = jpeg.len() <= level;
+        if best.as_ref().is_none_or(|known| jpeg.len() < known.len()) {
+            best = Some(jpeg);
+        }
+        if fits {
+            break;
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -178,7 +454,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn largest_four_are_resized_without_reordering_parts() {
+    async fn larger_pictures_are_lowered_without_reordering_parts() {
         let mut images = Vec::new();
         for edge in [64, 128, 160, 192, 224] {
             let image = image::RgbImage::from_fn(edge, edge, |x, y| {
@@ -189,7 +465,10 @@ mod tests {
             images.push(json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(png.into_inner()),"edge":edge}));
         }
         let mut recovery = Recovery::default();
-        let resized = recovery.shrink(json!({"images":images})).await.unwrap();
+        let resized = recovery
+            .shrink(json!({"images":images}), "HTTP 413")
+            .await
+            .unwrap();
         assert_eq!(resized["images"][0], images[0]);
         for (index, original) in images.iter().enumerate().skip(1) {
             assert_eq!(resized["images"][index]["edge"], original["edge"]);
@@ -201,14 +480,150 @@ mod tests {
     async fn unusable_images_never_retry_or_disappear() {
         let mut recovery = Recovery::default();
         assert_eq!(
-            recovery.shrink(json!({"images":[]})).await,
+            recovery.shrink(json!({"images":[]}), "HTTP 413").await,
             Err(SizeError::Payload)
         );
+        let empty = json!({"type":"image","mimeType":"image/png","data":""});
+        let untyped = json!({"type":"image","data":"AAAA"});
+        let sent = Recovery::default()
+            .shrink(
+                json!({"images":[empty, picture(200, 200), untyped]}),
+                "HTTP 413",
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent["images"][0], empty);
+        assert_eq!(sent["images"][2], untyped);
         assert_eq!(
             recovery
-                .shrink(json!({"images":[{"type":"image","data":"invalid"}]}))
+                .shrink(
+                    json!({"images":[{"type":"image","data":"invalid"}]}),
+                    "HTTP 413"
+                )
                 .await,
             Err(SizeError::Exhausted)
         );
+    }
+
+    /// A picture with noise, so its size follows its pixel count.
+    fn picture(width: u32, height: u32) -> Value {
+        let mut seed = 7_u32;
+        let image = image::RgbImage::from_fn(width, height, |x, y| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let n = (seed >> 27) as u8;
+            image::Rgb([
+                (x / 4) as u8 ^ n,
+                (y / 4) as u8 ^ n,
+                ((x + y) / 8) as u8 ^ n,
+            ])
+        });
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(png.into_inner())})
+    }
+
+    fn size(part: &Value) -> usize {
+        part["data"].as_str().unwrap().len()
+    }
+
+    fn dimensions(part: &Value) -> (u32, u32) {
+        let bytes = STANDARD.decode(part["data"].as_str().unwrap()).unwrap();
+        image::load_from_memory(&bytes).unwrap().dimensions()
+    }
+
+    #[test]
+    fn reads_the_limit_a_refusal_states() {
+        for (message, limit) in [
+            (
+                "request exceeds the maximum of 20971520 bytes",
+                Some(20_971_520),
+            ),
+            ("413: 31.5 MB is over the 20 MB limit", Some(20_000_000)),
+            ("maximum allowed size is 8 MiB", Some(8 * 1024 * 1024)),
+            ("body limit 10,485,760 bytes", Some(10_485_760)),
+            ("limit 512kb", Some(512_000)),
+            ("HTTP 413 Request Entity Too Large", None),
+            ("request too large, retry in 30 seconds", None),
+            ("too large: 12 bytes", None),
+            ("413 model b2 mbps 5 mbit", None),
+        ] {
+            assert_eq!(stated_limit(message), limit, "{message}");
+        }
+    }
+
+    #[test]
+    fn water_level_lowers_only_the_largest() {
+        assert_eq!(water_level(&[100, 900, 300], 1300), usize::MAX);
+        assert_eq!(water_level(&[100, 900, 300], 1000), 600);
+        assert_eq!(water_level(&[900, 300, 100], 1000), 600);
+        assert_eq!(water_level(&[100, 900, 800], 700), 300);
+        assert_eq!(water_level(&[10, 10], 0), 0);
+    }
+
+    #[tokio::test]
+    async fn every_large_picture_is_lowered_to_fit_the_stated_limit() {
+        let mut parts: Vec<Value> = (0..7).map(|_| picture(640, 480)).collect();
+        parts.insert(3, picture(48, 32));
+        let request = json!({"message":"compare","images":parts});
+        let whole = request.to_string().len();
+        let limit = whole / 3;
+        let refusal = format!("HTTP 413: the maximum is {limit} bytes");
+        let sent = Recovery::default()
+            .shrink(request.clone(), &refusal)
+            .await
+            .unwrap();
+        assert!(
+            sent.to_string().len() <= limit,
+            "{}",
+            sent.to_string().len()
+        );
+        assert_eq!(sent["message"], "compare");
+        assert_eq!(
+            sent["images"][3], request["images"][3],
+            "a small picture keeps its bytes"
+        );
+        for index in [0, 1, 2, 4, 5, 6, 7] {
+            let (width, height) = dimensions(&sent["images"][index]);
+            assert_eq!(width * 3, height * 4, "aspect ratio of picture {index}");
+            assert!(width >= 320, "no smaller than needed: {width}");
+        }
+        let again = Recovery::default().shrink(request, &refusal).await.unwrap();
+        assert_eq!(sent, again, "the same request gives the same bytes");
+    }
+
+    #[tokio::test]
+    async fn a_second_form_is_made_from_the_original_pictures() {
+        let request = json!({"images":[picture(900, 600), picture(40, 40)]});
+        let mut recovery = Recovery::default();
+        let first = recovery.shrink(request.clone(), "HTTP 413").await.unwrap();
+        assert_eq!(recovery.epoch, 1);
+        // Whatever the caller hands back, the next form does not build on the refused one.
+        let mut stale = first.clone();
+        stale["images"][0]["data"] = Value::String("A".repeat(size(&first["images"][0])));
+        let second = recovery.shrink(stale, "HTTP 413").await.unwrap();
+        assert_eq!(recovery.epoch, 2);
+        assert!(size(&second["images"][0]) * 100 <= size(&first["images"][0]) * 95);
+        let (width, height) = dimensions(&second["images"][0]);
+        assert!(width <= 900 * 9 / 16, "{width}x{height}");
+        assert!((width * 2).abs_diff(height * 3) <= 3, "{width}x{height}");
+        assert_eq!(second["images"][1], request["images"][1]);
+        assert_eq!(
+            recovery.shrink(second, "HTTP 413").await,
+            Err(SizeError::Exhausted),
+            "two resends at most"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_picture_that_cannot_be_read_does_not_ruin_the_others() {
+        let unreadable = json!({"type":"image","mimeType":"image/webp","data":"A".repeat(400_000)});
+        let request = json!({"images":[unreadable, picture(800, 600)]});
+        let sent = Recovery::default()
+            .shrink(request.clone(), "maximum is 300000 bytes")
+            .await
+            .unwrap();
+        assert_eq!(sent["images"][0], request["images"][0]);
+        assert!(size(&sent["images"][1]) < size(&request["images"][1]));
+        assert!(dimensions(&sent["images"][1]).0 >= 448);
     }
 }
