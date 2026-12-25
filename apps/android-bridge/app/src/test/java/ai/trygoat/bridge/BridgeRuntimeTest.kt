@@ -94,6 +94,7 @@ class BridgeRuntimeTest {
             connect()
             runtime.control.resume(Origin.PERSON)
             listener!!.onText(begin)
+            // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
             for (attempt in 1..500) if (!staged.exists()) Thread.sleep(10)
             assertTrue(name + ": " + sent.lastOrNull(), staged.exists())
             end()

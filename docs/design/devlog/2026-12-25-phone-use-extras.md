@@ -108,3 +108,36 @@ Independent audit (Opus 5.6, high) of the plan above at `e6651fe359`: GO-WITH-FI
 - **A22 to A24.** The port holds the device service weakly, is attached before the runtime check and follows the `native-rust-ios` feature. The text for an older machine names the new methods. A Rust test reads the bridge fixtures.
 
 Not consulted: a separate architect. The lane asks for an independent plan audit, and that was done.
+
+## Deviations from the plan
+- **A16.** The picture of the secure check is not reused and a partial picture carries no mark. A picture under the cover then costs one more capture (410 ms in all on the emulator). What Android does not give stays black, and `references/phone.md` says so.
+- **A21.** The benchmark opens no connection. It prints a cell that GOAT runs with `goat_screen_run`, so every guard applies and the script needs no token. The same cell text runs against a fake phone in the Node test and in the real cell engine in a Rust test. The path from the adapter to the phone driver is not part of these tests.
+- **Phone files on the host** are kept like recordings: at most 10, and 500 MB.
+- **Developer tools.** Two entries in `scripts/lib/os-side-effect-allowlist.ts` cover the new `xcrun simctl` calls for a log and a recording. No ratchet ceiling changed.
+
+## Code review
+Independent review (Opus 5.6, high) of `91fea4d196`: GO-WITH-FIXES, 0 P0, 2 P1, 6 P2, 7 P3. Pause semantics of #7326 were found intact. All findings are fixed in `8d3bb87a5e`, except the A16 point, which is recorded above.
+
+| Finding | Fix |
+|---|---|
+| P1 log lines of other processes, because Android writes short user names in place of the number | Only a line whose writer can be read and matches is returned. Seen on Android 14 (`shell`) |
+| P1 method count in an existing test | Updated, with one test over `PhoneMethod::ALL` for the lists. It also found five older methods without a label in the work log |
+| P2 password field that opens during a recording | The screen is judged at every look and once more at the end |
+| P2 log or setting of another machine delivered after access ended | Checked again before the answer leaves |
+| P2 setting cut off halfway | Runs to its end in its own task, and needs the input budget first |
+| P2 "nothing was sent" after a change that may have landed | Own codes for recording, setting, sent and removed file |
+| P2 reasons for a missing picture undocumented | `errors.md`, `phone.md` |
+| P2 revoke waits for a slow share | Copying and saving happen without the lock |
+| P3 | Abandoned transfer deletes itself, limits work beside a finished recording, old files make room, apps of several users, own code for a removal, tests for lease loss, remote rights and cancelled transfers |
+
+Found while building: a stop that returned late could remove the entry of the next recording. A test failed before the fix.
+
+## Seen on a device
+Emulator, Android 14, app built from this branch, 1080 x 2400:
+- With the cover on, the display is black except for the bar, upright, sideways, with the companion app in front and after a restart of the service.
+- A tap reaches the app below. The picture for the computer shows that app without the cover.
+- "Show screen" lifts the cover.
+- When Android stops the companion app by force, its windows go too, and the screen shows until the service is back. An app cannot prevent that.
+
+GOAT Phone Use refused to read this emulator with `surface_metadata_invalid`, also in Android Settings with the companion service off. These steps used `adb` and a temporary debug receiver that is not part of the change.
+
