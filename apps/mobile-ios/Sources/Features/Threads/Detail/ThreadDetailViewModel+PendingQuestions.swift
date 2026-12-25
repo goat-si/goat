@@ -64,6 +64,7 @@ extension ThreadDetailViewModel {
         guard !isDecisionBusy(decisionID), let ask = openQuestion(decisionID), ask.canRespond else { return false }
         // Every required question needs its answer; an optional one may be left out (RN `buildPendingUserInputAnswers`).
         guard ask.questions.allSatisfy({ !$0.required || answers[$0.id] != nil }) else { return false }
+        guard await agreesToAIData(in: SecretAnswerText.scope(decisionID, in: "thread")) else { return false }
         requestKeyboardDismissal()
         let wireAnswers = Self.normalizedQuestionAnswers(answers, for: ask)
         return await runDecision(decisionID) {

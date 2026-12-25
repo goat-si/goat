@@ -864,7 +864,7 @@ final class Build20BotsCrossProviderTests: XCTestCase {
         // Resolver matrix: bot settled vs streaming
         XCTAssertEqual(
             GoatBotMessageActionsResolver.actionsForBotMessage(text: "Hello", isStreaming: false, canQuote: true),
-            [.copy, .selectText, .share, .quoteReply]
+            [.copy, .selectText, .share, .quoteReply, .report]
         )
         XCTAssertEqual(
             GoatBotMessageActionsResolver.actionsForBotMessage(text: "Hello", isStreaming: true, canQuote: true),

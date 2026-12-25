@@ -21,7 +21,7 @@ extension GoatAppDestinations {
 
         let connectHub: @MainActor () -> Void = { [weak workspace] in
             guard let workspace else { return }
-            workspace.navigator.navigate(.connectionsNew(.none))
+            openPairingSheet(for: workspace)
         }
 
         let openDraft: @MainActor (NewTaskDraftHandoff) -> Void = { [weak workspace] handoff in

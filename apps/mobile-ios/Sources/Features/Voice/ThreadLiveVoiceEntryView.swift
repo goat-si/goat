@@ -229,7 +229,7 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
     private var overlayContent: some View {
         if let target = store.activeTarget, store.awaitsStart {
             LiveVoiceNoticeView(
-                target: target, computerName: store.computerName,
+                target: target, computerName: store.computerName, provider: store.noticeProvider,
                 onStart: { store.startAfterNotice() },
                 onCancel: { Task { await store.endAndDismiss() } }
             )

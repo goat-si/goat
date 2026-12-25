@@ -226,7 +226,8 @@ extension GoatBotFullViewModel {
             Task { await resetSession() }
             return
         }
-        guard canSubmit, ComposerSecretState.shared.allowsText(text, in: secretScope) else { return }
+        guard canSubmit, ComposerSecretState.shared.allowsText(text, in: secretScope),
+              allowsAIData(resume: { $0.send(followUp: followUp) }) else { return }
         guard enqueueMessage(text, attachments: attachments, followUp: followUp) else { return }
         composerText = ""
         attachments = []

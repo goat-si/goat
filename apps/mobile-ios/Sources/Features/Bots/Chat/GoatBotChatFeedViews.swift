@@ -420,7 +420,7 @@ struct GoatBotUserBubbleView: View {
             case .edit: Task { await viewModel.editMessageAction(rowID: row.id) }
             case .cancelQueued: Task { await viewModel.cancelQueued(rowID: row.id) }
             case .delete: viewModel.discardTriggerAware(rowID: row.id)
-            case .copy, .selectText, .share, .quoteReply: break
+            case .copy, .selectText, .share, .quoteReply, .report: break
             }
         } caption: {
             caption

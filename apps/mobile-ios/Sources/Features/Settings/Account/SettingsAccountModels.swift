@@ -141,7 +141,7 @@ public enum SettingsAccountLabels {
 
 public enum SettingsAccountCopy {
     public static var emptyTitle: String { GoatL10n.sourceText("No paired machine connected") }
-    public static var emptyDetail: String { GoatL10n.sourceText("Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account.") }
+    public static var emptyDetail: String { AppStoreComplianceL10n.unpairedAccount(GoatL10n.activeLocale) }
     public static var emptyAction: String { GoatL10n.sourceText("Pair a computer") }
     public static var checking: String { GoatL10n.sourceText("Checking account status…") }
     public static var loadError: String { GoatL10n.sourceText("Could not load account status.") }

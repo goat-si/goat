@@ -350,7 +350,11 @@ public final class InboxViewModel {
             return false
         }
         guard let answerUserInput = routes.answerUserInput,
-              SecretAnswerText.allows(answers, in: SecretAnswerText.scope(item.id, in: "inbox")) else { return false }
+              SecretAnswerText.allows(answers, in: SecretAnswerText.scope(item.id, in: "inbox")),
+              await AIDataConsentGate.shared.confirm(
+                  AIDataRecipient(computerID: item.machineID, computerName: GoatMachineNameDirectory.shared.name(for: item.machineID), drivers: []),
+                  in: SecretAnswerText.scope(item.id, in: "inbox")
+              ) else { return false }
         let sent = await perform(item, shown: shown) { id in
             try await answerUserInput(id, answers)
         }

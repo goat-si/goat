@@ -306,11 +306,6 @@ private struct UsageRoutePage: View {
             canOpenUsageAccount: { canOpen(.settingsUsageAccount) },
             onSelectMachine: { machine in
                 model.selectPeer(UsagePeer(id: machine.id, name: machine.name, viaEnvironmentID: "", online: machine.status == .reporting))
-            },
-            onManageChatGPTUsage: {
-                if let url = URL(string: "https://chatgpt.com/codex/settings/usage") {
-                    Task { _ = await SettingsSystemLinks.open(url) }
-                }
             }
         )
         .followingFleetLimits(state.fleetLimits)

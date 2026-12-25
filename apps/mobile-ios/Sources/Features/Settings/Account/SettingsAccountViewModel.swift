@@ -111,6 +111,7 @@ public final class SettingsAccountViewModel {
     /// Whether a route's page exists; a row whose page cannot open is not drawn (Delete account).
     @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
     @ObservationIgnored private let notificationCenter: NotificationCenter
+    @ObservationIgnored private let openURL: @MainActor (URL) async -> Bool
     @ObservationIgnored nonisolated(unsafe) private var tempWebAlertObserver: (any NSObjectProtocol)?
 
     private var status: SettingsAccountStatus?
@@ -139,8 +140,10 @@ public final class SettingsAccountViewModel {
         now: @escaping @MainActor () -> Date = { Date() },
         canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
         notificationCenter: NotificationCenter = .default,
-        deletionStore: SettingsAccountDeletionStore? = nil
+        deletionStore: SettingsAccountDeletionStore? = nil,
+        openURL: @escaping @MainActor (URL) async -> Bool = SettingsExternalURL.open
     ) {
+        self.openURL = openURL
         self.deletionStore = deletionStore ?? SettingsAccountDeletionStore()
         self.canOpen = canOpen
         self.machine = machine
@@ -270,7 +273,7 @@ public final class SettingsAccountViewModel {
     public var pendingDeletionError: String? {
         recordedDeletionError ?? status?.pendingDeletionError
     }
-    public var showsSubscriptionCard: Bool {
+    public var showsRelayCard: Bool {
         showsProfile && (tierLabel != nil || status?.billingPlanName != nil || status?.billingStatus != nil)
     }
     public var subscriptionPlanLabel: String {
@@ -284,9 +287,6 @@ public final class SettingsAccountViewModel {
         }
         if let tier = tierLabel { return tier }
         return GoatL10n.sourceText("Free")
-    }
-    public var subscriptionBillingStatus: String? {
-        status?.billingStatus
     }
     public var activeRunsCount: Int {
         max(0, status?.activeRunsCount ?? 0)
@@ -302,6 +302,11 @@ public final class SettingsAccountViewModel {
     public var showsUnbind: Bool { showsDanger && status?.meshBound == true }
     public var canOpenDelete: Bool { canOpen(.settingsAccountDelete) }
     public var showsDelete: Bool { showsDanger && !afterDeletionUnbindOnly && canOpenDelete }
+    /// The way to delete an account while this page cannot do it through a computer: none is paired or reachable, or the computer is
+    /// not signed in. The phone can hold an account of its own then.
+    public var showsWebDelete: Bool {
+        phase != .checking && !showsDelete && !showsPendingDeletion && deletedNotice == nil
+    }
     public var unbindLabel: String {
         if busy == .unbind { return GoatL10n.sourceText("Unbinding mesh…") }
         return afterDeletionUnbindOnly ? GoatL10n.sourceText("Finish unbinding mesh") : GoatL10n.sourceText("Unbind mesh from account")
@@ -314,6 +319,10 @@ public final class SettingsAccountViewModel {
 
     public func openPairing() { onOpen(SettingsRouteRequest(.settingsEnvironments)) }
     public func openDelete() { onOpen(SettingsRouteRequest(.settingsAccountDelete)) }
+    public func openWebDeletion() async {
+        let url = CloudAccountCopy.deleteAccountURL
+        actionError = await openURL(url) ? nil : AppStoreComplianceL10n.couldNotOpen(url.absoluteString, GoatL10n.activeLocale)
+    }
     public func toggleAccountID() { revealedAccountID.toggle() }
     public func copyAccountID() {
         guard let id = status?.account?.accountID, !id.isEmpty else { return }

@@ -165,6 +165,7 @@ extension GoatBotFullViewModel {
         case .failed(rejection: nil, _), .waitingForConnection: break
         default: return
         }
+        guard allowsAIData(resume: { $0.retry(rowID: rowID) }) else { return }
         let row = rows[index]
         do {
             if try !outbox.retry(clientKey: rowID, environmentID: outboxEnvironmentID) {

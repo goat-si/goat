@@ -49,6 +49,8 @@ public final class ThreadLiveVoiceSessionStore {
     public var isExpanded: Bool = false
     /// The notice about the voice provider is showing, or a call moved to a computer where it needs its own start. No microphone is open.
     public private(set) var awaitsStart = false
+    /// Who the notice names. Start waits while the computer is asked.
+    private(set) var noticeProvider = LiveVoiceNoticeProvider.unknown
     /// The call that just ended, readable until it is closed.
     public private(set) var endedCall: EndedLiveCall?
     /// What presents the call and draws its pill: a window's root overlay, or the composer that owns a private store.
@@ -170,7 +172,23 @@ public final class ThreadLiveVoiceSessionStore {
         byokViewModel = nil
         deinitCleanup.update(controller: nil, byokViewModel: nil)
         awaitsStart = true
+        nameProvider()
         if let previousController { Task { await previousController.endSession(reason: "replaced_by_new_session") } }
+    }
+
+    private func nameProvider() {
+        guard let client, let target = activeTarget else { noticeProvider = .unknown; return }
+        noticeProvider = .loading
+        Task {
+            let capabilities = try? await client.fetchLiveVoiceV2Capabilities(environmentID: target.environmentID)
+            guard awaitsStart, activeTarget?.environmentID == target.environmentID else { return }
+            #if os(iOS)
+            let hasWebRTC = true
+            #else
+            let hasWebRTC = false
+            #endif
+            noticeProvider = LiveVoiceNoticeProvider(capabilities, hasWebRTC: hasWebRTC, chosen: LiveVoiceCallParts().chosenTransport())
+        }
     }
 
     private func start(_ target: LiveVoiceV2Target) {

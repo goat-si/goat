@@ -12,7 +12,6 @@ public struct UsageScreenView: View {
     private let onOpenUsageAccount: (SettingsRouteRequest) -> Void
     private let canOpenUsageAccount: () -> Bool
     private let onSelectMachine: (UsageMachineLedgerRow) -> Void
-    private let onManageChatGPTUsage: () -> Void
 
     public init(
         viewModel: UsageViewModel,
@@ -20,8 +19,7 @@ public struct UsageScreenView: View {
         onStartThread: @escaping () -> Void = {},
         onOpenUsageAccount: @escaping (SettingsRouteRequest) -> Void = { _ in },
         canOpenUsageAccount: @escaping () -> Bool = { false },
-        onSelectMachine: @escaping (UsageMachineLedgerRow) -> Void,
-        onManageChatGPTUsage: @escaping () -> Void
+        onSelectMachine: @escaping (UsageMachineLedgerRow) -> Void
     ) {
         self.viewModel = viewModel
         self.onOpenConnections = onOpenConnections
@@ -29,7 +27,6 @@ public struct UsageScreenView: View {
         self.onOpenUsageAccount = onOpenUsageAccount
         self.canOpenUsageAccount = canOpenUsageAccount
         self.onSelectMachine = onSelectMachine
-        self.onManageChatGPTUsage = onManageChatGPTUsage
     }
 
     /// Limits shows what the fleet reports through this feed.
@@ -52,7 +49,7 @@ public struct UsageScreenView: View {
             case .limits:
                 UsageLimitsPane(viewModel: viewModel, fleetLimits: fleetLimits, onOpenUsageAccount: onOpenUsageAccount, canOpenUsageAccount: canOpenUsageAccount)
             case .usage:
-                UsageTokensPane(viewModel: viewModel, onSelectMachine: onSelectMachine, onManageChatGPTUsage: onManageChatGPTUsage)
+                UsageTokensPane(viewModel: viewModel, onSelectMachine: onSelectMachine)
             }
         }
         .background(palette.screen.color)
@@ -170,7 +167,7 @@ struct UsageEnvironmentMenu: View {
 #if DEBUG
 #Preview {
     NavigationStack {
-        UsageScreenView(viewModel: UsageViewModel(service: PreviewUsageService()), onSelectMachine: { _ in }, onManageChatGPTUsage: {})
+        UsageScreenView(viewModel: UsageViewModel(service: PreviewUsageService()), onSelectMachine: { _ in })
     }
 }
 #endif

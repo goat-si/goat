@@ -107,6 +107,7 @@ extension ThreadDetailViewModel {
             sendErrorMessage = SecretVaultL10n.cardHoldsKey()
             return false
         }
+        guard await agreesToAIData() else { return false }
         let sends = Self.cardSends.state(for: self)
         // A second tap on the same button while its message is on the way.
         guard sends.waiting.insert(text).inserted else { return false }

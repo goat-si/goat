@@ -41,7 +41,8 @@ extension GoatBotFullViewModel {
             banner = BotL10n.queuedEditConflict(GoatL10n.activeLocale)
             return
         }
-        guard ComposerSecretState.shared.allowsText(text, in: secretScope) else { return }
+        guard ComposerSecretState.shared.allowsText(text, in: secretScope),
+              allowsAIData(resume: { model in Task { await model.submitQueuedEdit() } }) else { return }
         guard modelSwitchState.queuedActionsInFlight.insert(edit.rowID).inserted else { return }
         defer { modelSwitchState.queuedActionsInFlight.remove(edit.rowID) }
         let captured = generation, typed = composerText

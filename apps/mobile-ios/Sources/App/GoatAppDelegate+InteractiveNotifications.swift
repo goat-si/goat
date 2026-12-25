@@ -316,6 +316,8 @@ final class NotificationKeyRefusals: @unchecked Sendable {
 public enum InteractiveNotificationActionCoordinator {
     /// Replies that were refused because they held a key. The follow-up notification says so, since the text is gone.
     static let keyRefusals = NotificationKeyRefusals()
+    /// Replies that were refused because the person has not agreed to the computer's AI provider yet.
+    static let consentRefusals = NotificationKeyRefusals()
 
     static func recoveryID(_ payload: InteractiveNotificationPayload) -> String { payload.requestID ?? payload.threadID ?? "" }
 
@@ -425,7 +427,8 @@ public enum InteractiveNotificationActionCoordinator {
         let copy = GoatNotificationActionCopy.resolved(for: locale)
         let content = UNMutableNotificationContent()
         content.title = copy.failureTitle
-        content.body = keyRefusals.remove(recoveryID(payload)) ? keyRefusalBody(locale) : copy.failureBody
+        content.body = keyRefusals.remove(recoveryID(payload)) ? keyRefusalBody(locale)
+            : consentRefusals.remove(recoveryID(payload)) ? AppStoreComplianceL10n.replyNeedsConsent(locale) : copy.failureBody
         content.sound = .default
         var info: [String: Any] = ["kind": payload.alertKind.isEmpty ? "needs_you" : payload.alertKind]
         if let envID = payload.environmentID { info["environmentId"] = envID }
@@ -578,6 +581,13 @@ public enum InteractiveNotificationActionCoordinator {
         guard !ComposerSecretScanner.containsSecret(cleanReply) else {
             keyRefusals.insert(recoveryID(payload))
             return .rejected("The reply contains a key. Open the thread to send it.")
+        }
+        // Nor can it ask about the AI provider that would get the words.
+        let thread = payload.threadID.map(ComposerRemoteThreadIDParser.parse)
+        let computerIDs = [payload.environmentID, thread?.remoteNodeID, thread?.scopedEnvironmentID].compactMap(\.self)
+        guard await AIDataConsentGate.shared.allowsWithoutAsking(computerIDs: computerIDs) else {
+            consentRefusals.insert(recoveryID(payload))
+            return .rejected("Open the thread to agree to the AI provider first.")
         }
         return await runWithTimeout(seconds: clampedTimeout) { [payload] in
             do {

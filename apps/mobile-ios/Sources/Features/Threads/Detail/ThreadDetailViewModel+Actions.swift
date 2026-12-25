@@ -165,6 +165,7 @@ extension ThreadDetailViewModel {
     /// send itself and never on whatever the draft holds after it (RN ThreadDetailScreen.tsx:1295-1333).
     @discardableResult
     public func sendDraft(action: ComposerSendAction = .primary) async -> Bool {
+        guard await agreesToAIData() else { return false }
         if editingQueuedEntry != nil {
             return await saveEditedQueuedMessage()
         }
@@ -304,6 +305,7 @@ extension ThreadDetailViewModel {
     }
 
     public func queueCurrentDraftToOutbox() async {
+        guard await agreesToAIData() else { return }
         guard !isSending, !isStagingAttachments else { return }
         if sendsBeforeLoading {
             _ = await sendBeforeLoading()
@@ -366,6 +368,7 @@ extension ThreadDetailViewModel {
     }
 
     public func retryOutboxEntry(id: String) async {
+        guard await agreesToAIData() else { return }
         guard !inFlightOutboxIDs.contains(id) else { return }
         inFlightOutboxIDs.insert(id)
         sendErrorMessage = nil

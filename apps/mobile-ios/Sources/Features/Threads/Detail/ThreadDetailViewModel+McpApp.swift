@@ -5,6 +5,9 @@ extension ThreadDetailViewModel {
     /// the composer's queued send uses (RN `enqueueThreadOutboxMessage` with `dispatchMode: "queue"`, `McpAppWebView.tsx:542-565`).
     /// The conversation must still be the one the app was shown in.
     func queueMcpAppMessage(_ text: String) async throws {
+        guard await agreesToAIData() else {
+            throw ThreadMcpAppHostRefusal(message: "The message was not sent. The person did not agree to the AI provider.")
+        }
         guard case .loaded(let detail) = loadState,
               machineID == nil || detail.summary.machineID == machineID else {
             throw ThreadMcpAppHostRefusal(message: "The conversation changed. Try again.")

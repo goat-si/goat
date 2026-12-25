@@ -176,19 +176,16 @@ public struct SettingsAccountPage: View {
                     .padding(.vertical, 4)
                     .listRowBackground(palette.card.color)
                 }
-                if model.showsSubscriptionCard {
+                if model.showsRelayCard {
                     Section {
-                        SettingsAccountSubscriptionCard(
+                        SettingsAccountRelayCard(
                             planLabel: model.subscriptionPlanLabel,
-                            billingStatus: model.subscriptionBillingStatus,
                             meshBound: model.isMeshBound,
                             activeRunsCount: model.activeRunsCount
                         )
                         .listRowBackground(palette.card.color)
                     } header: {
-                        sectionHeader(
-                            GoatL10n.sourceText("Subscription & billing", ko: "구독 및 결제", locale: effectiveLocale)
-                        )
+                        sectionHeader(AppStoreComplianceL10n.relay(effectiveLocale))
                     }
                 }
                 Section {
@@ -393,6 +390,12 @@ public struct SettingsAccountPage: View {
                     sectionHeader(GoatL10n.sourceText("Danger zone"))
                 }
             }
+            if model.showsWebDelete {
+                Section {
+                    SettingsAccountWebDeleteRow { Task { await model.openWebDeletion() } }
+                        .listRowBackground(palette.card.color)
+                }
+            }
         }
         #if os(iOS)
         .listStyle(.insetGrouped)
@@ -542,6 +545,44 @@ struct SettingsAccountEmptyRow: View {
         .padding(.vertical, 4)
         // Text shares the row with the button: only the button acts (pass-12, RN runs only the pressed control).
         .buttonStyle(.settingsRowAction)
+    }
+}
+
+/// Delete account without a paired computer: the web page takes the account the person signed in with on this phone (App Review 5.1.1(v)).
+struct SettingsAccountWebDeleteRow: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    let open: () -> Void
+
+    var body: some View {
+        let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        Button(action: open) {
+            HStack(spacing: 12) {
+                Image(systemName: "trash")
+                    .font(.body)
+                    .foregroundStyle(palette.danger.color)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(GoatL10n.sourceText("Delete account", locale: language))
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(palette.danger.color)
+                    Text(AppStoreComplianceL10n.deleteOnWeb(language))
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isLink)
+        .accessibilityIdentifier("settings-account-delete-web")
     }
 }
 

@@ -236,24 +236,17 @@ public struct SettingsAccountPendingDeletionCard: View {
     }
 }
 
-/// Account plan, relay entitlement, and billing summary card (`U-P2-4`, EN/KO, Dynamic Type).
-public struct SettingsAccountSubscriptionCard: View {
+/// The account's plan, relay and running agents. It names no price and no place to buy or change a plan (App Review 3.1.1, 3.1.3).
+public struct SettingsAccountRelayCard: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
 
     public let planLabel: String
-    public let billingStatus: String?
     public let meshBound: Bool
     public let activeRunsCount: Int
 
-    public init(
-        planLabel: String,
-        billingStatus: String? = nil,
-        meshBound: Bool,
-        activeRunsCount: Int = 0
-    ) {
+    public init(planLabel: String, meshBound: Bool, activeRunsCount: Int = 0) {
         self.planLabel = planLabel
-        self.billingStatus = billingStatus
         self.meshBound = meshBound
         self.activeRunsCount = activeRunsCount
     }
@@ -262,12 +255,8 @@ public struct SettingsAccountSubscriptionCard: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private var isKorean: Bool {
-        GoatL10n.isKoreanLocale(effectiveLocale)
-    }
-
     private var localizedPlanLabel: String {
-        guard isKorean else { return planLabel }
+        guard GoatL10n.isKoreanLocale(effectiveLocale) else { return planLabel }
         switch planLabel.lowercased() {
         case "free": return "무료"
         case "waitlist": return "대기자 명단"
@@ -275,42 +264,8 @@ public struct SettingsAccountSubscriptionCard: View {
         }
     }
 
-    private func localizedBillingStatus(_ raw: String) -> String {
-        guard isKorean else { return raw }
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "active": return "활성"
-        case "trialing": return "체험 중"
-        case "past_due", "past due": return "결제 지연"
-        case "canceled", "cancelled": return "취소됨"
-        default: return raw
-        }
-    }
-
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                Text(GoatL10n.sourceText("Plan & relay", ko: "구독 및 릴레이", locale: effectiveLocale))
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(palette.foreground.color)
-                Spacer(minLength: 4)
-                Text(localizedPlanLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.foreground.color)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(palette.screen.color, in: Capsule())
-                    .overlay(
-                        Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
-                    )
-            }
-
-            if let billingStatus, !billingStatus.isEmpty {
-                summaryRow(
-                    title: GoatL10n.sourceText("Subscription status", ko: "구독 상태", locale: effectiveLocale),
-                    value: localizedBillingStatus(billingStatus)
-                )
-            }
-
             summaryRow(
                 title: GoatL10n.sourceText("Managed E2EE relay", ko: "E2EE 릴레이", locale: effectiveLocale),
                 value: meshBound
@@ -318,19 +273,14 @@ public struct SettingsAccountSubscriptionCard: View {
                     : (GoatL10n.sourceText("Not bound", ko: "바인딩 필요", locale: effectiveLocale))
             )
 
+            summaryRow(title: AppStoreComplianceL10n.plan(effectiveLocale), value: localizedPlanLabel)
+
             if activeRunsCount > 0 {
                 summaryRow(
                     title: GoatL10n.sourceText("Active agent runs", ko: "실행 중인 에이전트", locale: effectiveLocale),
                     value: GoatL10n.sourceText("\(activeRunsCount) running", ko: "\(activeRunsCount)개 실행 중", locale: effectiveLocale)
                 )
             }
-
-            Text(
-                GoatL10n.sourceText("Manage billing details and plan upgrades from GOAT on desktop or web Account settings.", ko: "결제 수단과 구독 플랜 변경은 GOAT 데스크톱 앱 또는 웹 계정 설정에서 관리할 수 있습니다.", locale: effectiveLocale)
-            )
-            .font(.caption)
-            .foregroundStyle(palette.foregroundMuted.color)
-            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 4)
     }
