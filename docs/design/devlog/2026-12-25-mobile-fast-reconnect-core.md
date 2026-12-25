@@ -235,3 +235,17 @@ NOT RUN: everything else (plan stage).
 - Native wiring (Track B): `on_keepalive_pong` for every answer, `on_inbound_progress` before `tick`, `dial_blocked_until_ms` before each iOS dial, switch on, wake and path calls, timer at `next_deadline_ms`, iOS observations, `client-ping/1` in the first offer,
   parallel replacement once two sockets per host are tracked, and the 4 s thread-open notice must ask
   `show_slow_notice`. Until the last item lands, the false "연결 느림" stays.
+
+## Build log (2026-12-25)
+Found while building, each with a test that failed first:
+
+- **A check could start without its ping.** The writer and the reader of a link wake on the same signal. When the writer came first, its ping was not
+  recorded as the ping of the check, and a dead link ended after 13.5 s where 3.5 s was meant. Both now begin the check, whoever comes first.
+- **An older pong ended a check.** A pong that waited in the socket during a suspend answers a ping from before it. When a ping still waited at the start of a check, the first pong
+  ends nothing: the link sends one more ping. It does not count pongs, because the relay may answer two pings with one. Such a pong is not measured either.
+- **Links that died together lengthened each other's wait.** The doubling after a silent link is now fixed when a check starts.
+- **`client-ping/1` could not be reached on managed sockets**, which both apps open: the native client sends its own offer first and a host takes only one. That offer now carries
+  `client-ping/1` too. No exported signature changed. `offer_transport_capabilities_with_ping` is for sockets an app opens without the native client.
+- **For the apps:** call `on_keepalive_pong` only for a `client_pong` whose id `send_client_ping` returned at or after the last `ProbeSocket`. The answer to an older ping proves nothing.
+- The fake relay of `r18a_gsb1_tests.rs` closed on a text `ping`. The relay (`relayserver.go` `onText`) and the direct node (`direct.go` `readLoop`) answer one at any time, also before
+  the handshake is complete, so the fake does now too.

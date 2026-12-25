@@ -40,6 +40,22 @@ struct LoopbackPenWsServer {
     _rt: tokio::runtime::Runtime,
 }
 
+/// The next binary message. As a relay does, it answers the ping of a link, which can come at any time once an app is in
+/// front.
+async fn next_binary(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+) -> Option<Vec<u8>> {
+    loop {
+        match ws.next().await? {
+            Ok(WsMessage::Binary(b)) => return Some(b.to_vec()),
+            Ok(WsMessage::Text(t)) if t.as_str() == "ping" => {
+                ws.send(WsMessage::Text("pong".into())).await.ok()?;
+            }
+            _ => return None,
+        }
+    }
+}
+
 impl LoopbackPenWsServer {
     fn start(grant_schema_binary: bool, send_ping_after_grant: bool) -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -64,7 +80,7 @@ impl LoopbackPenWsServer {
             let Ok(mut outer_ws) = tokio_tungstenite::accept_async(tcp).await else {
                 return;
             };
-            let Some(Ok(WsMessage::Binary(msg1))) = outer_ws.next().await else {
+            let Some(msg1) = next_binary(&mut outer_ws).await else {
                 return;
             };
             let Ok(hs) = ResponderHandshake::read_message1(
@@ -84,7 +100,7 @@ impl LoopbackPenWsServer {
             if outer_ws.send(WsMessage::Binary(msg2.into())).await.is_err() {
                 return;
             }
-            let Some(Ok(WsMessage::Binary(confirm))) = outer_ws.next().await else {
+            let Some(confirm) = next_binary(&mut outer_ws).await else {
                 return;
             };
             let Ok(session) = pending.confirm(&[&confirm]) else {
@@ -102,8 +118,16 @@ impl LoopbackPenWsServer {
                 loop {
                     tokio::select! {
                         incoming = outer_stream.next() => {
-                            let Some(Ok(WsMessage::Binary(ct))) = incoming else {
-                                break;
+                            let ct = match incoming {
+                                Some(Ok(WsMessage::Binary(ct))) => ct,
+                                // A relay answers the ping of a link, which comes at once when the app is in front.
+                                Some(Ok(WsMessage::Text(t))) if t.as_str() == "ping" => {
+                                    if outer_sink.send(WsMessage::Text("pong".into())).await.is_err() {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                _ => break,
                             };
                             let Ok(pt) = recv_cipher.decrypt_record(&ct) else {
                                 break;
