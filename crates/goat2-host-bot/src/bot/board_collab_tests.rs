@@ -380,6 +380,21 @@ async fn hand_offs_fence_the_boundary_unknown_flows_and_own_conversations() {
             .flat_map(|f| f.hops.iter())
             .all(|h| h.delivery != "k-out")
     );
+    // A run the host cannot trace hands nothing on.
+    let untraced = RunId::new("run-untraced");
+    let owner_to_member = |run: &RunId| {
+        let (from, to) = (&owner.session_thread_id, &member.session_thread_id);
+        prepare(&host, from, run, to, "k-untraced", false)
+    };
+    assert_eq!(
+        owner_to_member(&untraced).unwrap_err().code(),
+        "unknown_origin"
+    );
+    for run in ["run-person", "run-person-ext"] {
+        let input = InputId::new(format!("in_{run}"));
+        origin::place(&host, &input, None);
+        bound(&host, &RunId::new(run), &[input]);
+    }
     // A person's run that is not board work starts a conversation: counted from hop 1 and never marked internal.
     let hop = prepare(
         &host,
@@ -572,7 +587,7 @@ fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
             flow("board", Visibility::Internal, 1),
             flow("chat", Visibility::Conversation, 3),
         ],
-        workers: Vec::new(),
+        ..Ledger::default()
     };
     let (_, at) = ledger.take(&[InputId::new("in_board"), InputId::new("in_chat")]);
     let at = at.unwrap();

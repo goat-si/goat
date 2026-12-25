@@ -870,7 +870,7 @@ fn board_hop_refusal(refusal: &goat2_host_bot::bot::board_collab::Refusal) -> Su
         Refusal::RingDetected { .. } => (ErrorCode::FailedPrecondition, false),
         Refusal::Crossed { .. } => (ErrorCode::Conflict, false),
         Refusal::ExternalBoundary => (ErrorCode::PermissionDenied, false),
-        Refusal::FlowUnknown => (ErrorCode::FailedPrecondition, false),
+        Refusal::FlowUnknown | Refusal::UnknownOrigin => (ErrorCode::FailedPrecondition, false),
         Refusal::OwnConversation => (ErrorCode::PermissionDenied, false),
         Refusal::Unavailable(_) => (ErrorCode::Unavailable, true),
         Refusal::InConversation(_) => (ErrorCode::FailedPrecondition, false),

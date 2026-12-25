@@ -140,6 +140,20 @@ pub struct InternalWorker {
     pub at_ms: i64,
 }
 
+/// The place an input or a run has in an exchange.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Placed<Id> {
+    pub id: Id,
+    /// None: it leads back to a person, and nothing of an exchange is in between.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Cursor>,
+    pub at_ms: i64,
+}
+
+/// Places kept at most, for inputs and for runs (the oldest go first). What lost its place hands nothing on.
+pub const PLACES_MAX: usize = 4096;
+
 /// Internal workers kept at most (the oldest go first).
 pub const WORKERS_MAX: usize = 1024;
 
@@ -165,7 +179,8 @@ impl Flow {
 
 /// Where a run stands in a flow: the delivery it carries (none: it is the flow's root) and that
 /// delivery's hop (0 for the root).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Cursor {
     pub flow: String,
     pub hop: u32,
@@ -185,6 +200,8 @@ pub enum Refusal {
     ExternalBoundary,
     /// The sending run is internal but carries no flow the host knows: nothing is handed on.
     FlowUnknown,
+    /// The host does not know what caused the sending run: it hands nothing on until a person writes.
+    UnknownOrigin,
     /// An internal run messaged another conversation of its own bot.
     OwnConversation,
     /// The flow or the internal mark could not be stored: nothing was sent.
@@ -202,6 +219,7 @@ impl Refusal {
             Self::Crossed { .. } => "board_crossed_message",
             Self::ExternalBoundary => "board_external_boundary",
             Self::FlowUnknown => "board_flow_unknown",
+            Self::UnknownOrigin => "unknown_origin",
             Self::OwnConversation => "board_own_conversation",
             Self::Unavailable(_) => "board_state_unavailable",
             Self::InConversation(refusal) => match refusal.as_ref() {
@@ -210,6 +228,7 @@ impl Refusal {
                 Self::Crossed { .. } => "crossed",
                 Self::ExternalBoundary => "external_boundary",
                 Self::FlowUnknown => "exchange_unknown",
+                Self::UnknownOrigin => "unknown_origin",
                 Self::OwnConversation => "own_conversation",
                 Self::Unavailable(_) => "exchange_unavailable",
                 Self::InConversation(inner) => inner.code(),
@@ -234,6 +253,7 @@ impl Refusal {
             }
             Self::Unavailable(why) => format!("Nothing was sent: {why}"),
             Self::InConversation(refusal) => refusal.message(),
+            Self::UnknownOrigin => "GOAT cannot tell what started this run, so it cannot hand work to another bot. Answer in this conversation. It is possible again once a person writes here.".to_owned(),
             Self::FlowUnknown => "This internal run belongs to no bot-to-bot exchange GOAT still knows, so it cannot hand work on; finish it and answer on the board.".to_owned(),
             Self::OwnConversation => "Internal board work cannot message another conversation of this bot; answer on the board.".to_owned(),
         }
@@ -273,6 +293,12 @@ pub struct Ledger {
     pub flows: Vec<Flow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<InternalWorker>,
+    /// Inputs whose place no hand-off or worker says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<Placed<InputId>>,
+    /// Where runs in an exchange stood, for work that goes on after they ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stood: Vec<Placed<RunId>>,
 }
 
 impl Ledger {
@@ -372,6 +398,65 @@ impl Ledger {
             .map(|h| h.hop)
             .max()
             .unwrap_or(0)
+    }
+
+    pub fn place(&mut self, input: &InputId, at: Option<Cursor>, now_ms: i64) -> bool {
+        if self.inputs.iter().any(|p| &p.id == input) {
+            return false;
+        }
+        self.inputs.push(Placed {
+            id: input.clone(),
+            at,
+            at_ms: now_ms,
+        });
+        if self.inputs.len() > PLACES_MAX {
+            self.inputs.remove(0);
+        }
+        true
+    }
+
+    /// `run` stands at `at`.
+    pub fn stand(&mut self, run: &RunId, at: &Cursor, now_ms: i64) -> bool {
+        if let Some(known) = self.stood.iter_mut().find(|p| &p.id == run) {
+            let changed = known.at.as_ref() != Some(at);
+            known.at = Some(at.clone());
+            return changed;
+        }
+        self.stood.push(Placed {
+            id: run.clone(),
+            at: Some(at.clone()),
+            at_ms: now_ms,
+        });
+        if self.stood.len() > PLACES_MAX {
+            self.stood.remove(0);
+        }
+        true
+    }
+
+    /// Where `run` stood, also after it ended.
+    pub fn stood(&self, run: &RunId) -> Option<Cursor> {
+        self.stood.iter().find(|p| &p.id == run)?.at.clone()
+    }
+
+    /// The input `again` carries on what `original` was for.
+    pub fn renew(&mut self, original: &InputId, again: &InputId) -> bool {
+        let mut changed = false;
+        for hop in self.flows.iter_mut().flat_map(|f| f.hops.iter_mut()) {
+            if hop.input.as_ref() == Some(original) {
+                (hop.input, hop.taken, hop.taken_by) = (Some(again.clone()), false, None);
+                changed = true;
+            }
+        }
+        if let Some(known) = self.inputs.iter().find(|p| &p.id == original).cloned() {
+            changed |= self.place(again, known.at, known.at_ms);
+        }
+        changed
+    }
+
+    /// Whether `thread` was sent a hand-off or a result under `delivery`.
+    pub fn has_delivery(&self, thread: &ThreadId, delivery: &str) -> bool {
+        (self.flows.iter().flat_map(|f| &f.hops))
+            .any(|h| h.delivery == delivery && &h.to_thread == thread)
     }
 
     /// The request `delivery` of a conversation.
@@ -775,6 +860,10 @@ impl Ledger {
         }
         self.workers
             .retain(|w| now_ms.saturating_sub(w.at_ms) < FLOW_TTL_MS);
+        self.inputs
+            .retain(|p| now_ms.saturating_sub(p.at_ms) < FLOW_TTL_MS);
+        self.stood
+            .retain(|p| now_ms.saturating_sub(p.at_ms) < FLOW_TTL_MS);
     }
 
     /// Read them; a missing file is none.

@@ -38,6 +38,7 @@ use super::guards::reply_sink::{self, ExecutionOrigin, ReplySink};
 use crate::core::Host;
 
 mod ledger;
+mod origin;
 mod returns;
 pub use ledger::*;
 pub(crate) use returns::recheck;
@@ -54,6 +55,8 @@ pub struct Flows {
     dirty: bool,
     ledger: Ledger,
     runs: HashMap<RunId, Cursor>,
+    /// Runs that lead back to a person through an agent's message ([origin]).
+    from_person: std::collections::HashSet<RunId>,
     /// Reports of internal workers not yet taken by a run ([bound] marks that run internal).
     reports: std::collections::HashSet<InputId>,
     /// The run that wrote each recent bot post and where it stood then ([note_post]).
@@ -382,17 +385,21 @@ fn prepare_from(
         false => refusal,
     };
     // What the run learned from its own answered hand-offs counts, however it read the answer.
-    let answered = with_flows(host, |f| {
-        (
-            false,
-            f.ledger.reached_by(from_run, |hop| is_answered(host, hop)),
-        )
-    })
-    .0;
-    let cursor = cursor.map(|at| Cursor {
-        hop: at.hop.max(answered),
-        ..at
-    });
+    let cursor = match cursor {
+        Some(at) => {
+            let reached = origin::reached(host, from_run).map_or(0, |now| now.hop);
+            Some(Cursor {
+                hop: at.hop.max(reached),
+                ..at
+            })
+        }
+        None if in_conversation => match origin::of_run(host, from_thread, from_run) {
+            origin::Origin::Unknown => return Err(refuse(Refusal::UnknownOrigin)),
+            origin::Origin::Work(at) => Some(at),
+            origin::Origin::Person => None,
+        },
+        None => None,
+    };
     let request = HopRequest {
         cursor: cursor.as_ref(),
         from: &from.bot_id,
@@ -593,9 +600,15 @@ pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
     for line in lines {
         match &line.event {
             LogEvent::ChildStarted(started) => {
-                worker_started(host, &started.child_thread_id, started.by_item_id.as_str());
+                worker_started(
+                    host,
+                    thread,
+                    &started.child_thread_id,
+                    started.by_item_id.as_str(),
+                );
             }
             LogEvent::InputAccepted(i) => {
+                origin::accepted(host, thread, i);
                 if let goat2_contracts::InputSource::Child { thread_id } = &i.from {
                     worker_reported(host, thread, thread_id, &i.input_id);
                 }
@@ -629,7 +642,7 @@ pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
 
 /// `worker` was started by the tool call `by_item` (`mcp:<run>:...`): when that run is internal
 /// work, the worker is recorded with the run's place in its flow.
-fn worker_started(host: &Host, worker: &ThreadId, by_item: &str) {
+fn worker_started(host: &Host, thread: &ThreadId, worker: &ThreadId, by_item: &str) {
     let Some(run) = by_item
         .strip_prefix("mcp:")
         .and_then(|rest| rest.split(':').next())
@@ -637,9 +650,14 @@ fn worker_started(host: &Host, worker: &ThreadId, by_item: &str) {
     else {
         return;
     };
-    let cursor = run_cursor(host, &run);
+    let cursor = origin::reached(host, &run);
     let hidden = reply_sink::run_sink(host, &run) == ReplySink::InternalBoard;
-    if cursor.is_none() && !hidden {
+    // A worker of a bot's run that leads back to a person is on record too, so its report does.
+    if cursor.is_none()
+        && !hidden
+        && (owning_bot(host, thread).is_none()
+            || !matches!(origin::of_run(host, thread, &run), origin::Origin::Person))
+    {
         return;
     }
     let visibility = match hidden || cursor.as_ref().is_some_and(|c| flow_is_internal(host, c)) {
@@ -668,6 +686,9 @@ fn worker_reported(host: &Host, thread: &ThreadId, worker: &ThreadId, input: &In
             tracing::error!(target: "goat2_host_core::bot::board_collab", %thread, %err, "internal worker report not marked on disk");
         }
         with_flows(host, |f| (false, f.reports.insert(input.clone())));
+    }
+    if found.flow.is_none() && !found.visibility.is_internal() {
+        return origin::place(host, input, None);
     }
     let Some(bot) = conversation_bot(host, thread) else {
         return;
@@ -707,6 +728,21 @@ pub(crate) fn bound(host: &Host, run: &RunId, inputs: &[InputId]) {
             report |= f.reports.remove(input);
         }
         let hidden = |f: &Flows, at: &Cursor| f.ledger.is_internal(&at.flow);
+        let mut cursor = cursor;
+        for placed in f.ledger.inputs.iter().filter(|p| inputs.contains(&p.id)) {
+            let Some(at) = placed.at.clone() else {
+                f.from_person.insert(run.clone());
+                continue;
+            };
+            let hop = cursor.as_ref().map_or(at.hop, |c| c.hop.max(at.hop));
+            let first = cursor
+                .as_ref()
+                .is_none_or(|c| (hidden(f, &at), at.hop) > (hidden(f, c), c.hop));
+            cursor = match cursor {
+                Some(known) if !first => Some(Cursor { hop, ..known }),
+                _ => Some(Cursor { hop, ..at }),
+            };
+        }
         let internal = report || cursor.as_ref().is_some_and(|c| hidden(f, c));
         if let Some(mut cursor) = cursor {
             match f.runs.get(run).cloned() {
@@ -723,6 +759,10 @@ pub(crate) fn bound(host: &Host, run: &RunId, inputs: &[InputId]) {
                     f.runs.insert(run.clone(), cursor);
                 }
             }
+        }
+        if let Some(at) = f.runs.get(run).cloned() {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            changed |= f.ledger.stand(run, &at, now_ms);
         }
         (changed, internal)
     })
@@ -742,6 +782,7 @@ pub(crate) fn unbound(host: &Host, run: &RunId, inputs: &[InputId]) {
 pub(crate) fn run_ended(host: &Host, run: &RunId) {
     with_flows(host, |f| {
         f.runs.remove(run);
+        f.from_person.remove(run);
         (f.ledger.read_for_good(run), ())
     });
 }
