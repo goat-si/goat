@@ -443,6 +443,9 @@ public struct ThreadComposerBarView: View {
         // Picked references stand in the text itself. Only what the text leaves out is a chip.
         let contextChips = ComposerReviewComments.chips(in: viewModel.draftText)
         return VStack(alignment: .leading, spacing: 0) {
+            if let quote = viewModel.shownComposerQuote {
+                GoatComposerQuoteView(quote: quote, onClose: viewModel.canQuoteReply ? { viewModel.removeComposerQuote() } : nil)
+            }
             if !contextChips.isEmpty {
                 ComposerContextChipsStripView(chips: contextChips) { chip in
                     draftOriginTracker.resetPending()

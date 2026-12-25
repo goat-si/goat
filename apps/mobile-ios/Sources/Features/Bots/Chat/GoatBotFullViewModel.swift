@@ -53,6 +53,11 @@ public final class GoatBotFullViewModel {
             if composerText != oldValue { saveDraft() }
         }
     }
+    /// The message the next one quotes. It is part of the draft.
+    public internal(set) var composerQuote: GoatQuotedMessage? {
+        didSet { if composerQuote != oldValue { saveDraft() } }
+    }
+    let quoteReveal = GoatQuoteReveal()
     @ObservationIgnored let draftState = GoatBotDraftState()
     public internal(set) var presentedArtifact: GoatBotArtifactRef?
     public internal(set) var pendingCloseChatID: String?
@@ -523,6 +528,7 @@ public final class GoatBotFullViewModel {
         pendingCloseChatID = nil
         // Every chat has its own draft. Staged copies go with the chat (RN useGoatBotDraftOwner.ts:40-66).
         showStoredDraft()
+        quoteReveal.reset()
         takeDictatedDraft()
         discardStagedAttachments()
         attachmentsBeingFitted = 0

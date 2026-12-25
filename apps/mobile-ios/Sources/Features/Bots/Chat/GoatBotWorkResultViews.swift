@@ -63,7 +63,7 @@ struct GoatBotWorkResultsView: View {
         if let work = row.workResult {
             let key = Self.disclosureKey(row.id), isOpen = viewModel.isActivityLineOpen(key)
             let actions = GoatBotMessageActionsResolver.actionsForBotMessage(
-                text: work.plainText, isStreaming: false, canQuote: viewModel.chatCanSend
+                text: work.plainText, isStreaming: false, canQuote: viewModel.canQuoteReply
             )
             VStack(alignment: .leading, spacing: 0) {
                 line(
@@ -72,7 +72,7 @@ struct GoatBotWorkResultsView: View {
                     isOpen: isOpen, toggle: { viewModel.toggleActivityLine(key) }
                 )
                 .goatBotMessageActions(work.plainText, actions: actions) { action in
-                    if action == .quoteReply { viewModel.quoteReply(text: work.plainText) }
+                    if action == .quoteReply { viewModel.quoteReply(to: row) }
                 }
                 if isOpen { report(work, row: row) }
             }

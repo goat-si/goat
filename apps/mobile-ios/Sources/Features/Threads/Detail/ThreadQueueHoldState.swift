@@ -95,7 +95,7 @@ extension ThreadDetailViewModel {
             known[input.inputID]?.replacing(text: input.text, mode: input.mode)
                 ?? ThreadQueuedInputSummary(
                     inputID: input.inputID, text: input.text, mode: input.mode, isFromPerson: input.isFromPerson,
-                    hasModelOverride: true, attachments: input.attachments
+                    hasModelOverride: true, attachments: input.attachments, quote: input.quote
                 )
         }
     }

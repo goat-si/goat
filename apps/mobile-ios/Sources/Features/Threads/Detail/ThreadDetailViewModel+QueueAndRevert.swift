@@ -83,7 +83,7 @@ extension ThreadDetailViewModel {
             stashedDraftBeforeQueuedEdit = draftText
         }
         editingQueuedEntry = entry
-        draftText = queuedEditText(entry.text)
+        draftText = queuedEditText(entry.quotedText.body)
         requestComposerFocus()
     }
 
@@ -92,7 +92,7 @@ extension ThreadDetailViewModel {
         editingQueuedEntry = nil
         let stashed = stashedDraftBeforeQueuedEdit
         stashedDraftBeforeQueuedEdit = nil
-        if draftText == queuedEditText(entry.text) {
+        if draftText == queuedEditText(entry.quotedText.body) {
             draftText = stashed ?? ""
         } else {
             addReviewComments(from: stashed ?? "")
@@ -304,7 +304,8 @@ extension ThreadDetailViewModel {
             text: input.text,
             attachments: [],
             createdAt: Date(),
-            status: .queued
+            status: .queued,
+            quote: input.quote
         )
         beginEditingQueuedMessage(entry)
     }
@@ -414,7 +415,13 @@ extension ThreadDetailViewModel {
         }
         guard editingQueuedEntry == nil, outboxEntries.contains(where: { $0.id == id }) else { return false }
         let isKo = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
-        let mergedText = Self.mergedPendingEditDraftText(currentDraft: draftText, pendingText: ThreadUserMessageText.draft(entry.text))
+        let previousQuote = composerQuote, returnedQuote = entry.quotedText.composerQuote
+        // The message box holds one quote.
+        guard previousQuote == nil || returnedQuote == nil || previousQuote == returnedQuote else {
+            sendErrorMessage = GoatQuoteL10n.composerHasQuote(GoatL10n.activeLocale)
+            return false
+        }
+        let mergedText = Self.mergedPendingEditDraftText(currentDraft: draftText, pendingText: ThreadUserMessageText.draft(entry.quotedText.body))
         let uniqueIncoming = entry.attachments.filter { incoming in
             !stagedAttachments.contains(where: { $0.id == incoming.id })
         }
@@ -438,6 +445,7 @@ extension ThreadDetailViewModel {
 
         isRestoringDraft = true
         draftText = mergedText
+        composerQuote = returnedQuote ?? previousQuote
         stagedAttachments = combinedAttachments
         isRestoringDraft = false
         persistDraft()
@@ -459,6 +467,7 @@ extension ThreadDetailViewModel {
             if draftText == mergedText && stagedAttachments == combinedAttachments {
                 isRestoringDraft = true
                 draftText = previousDraft
+                composerQuote = previousQuote
                 stagedAttachments = previousAttachments
                 isRestoringDraft = false
                 persistDraft()

@@ -6,6 +6,7 @@ public struct GoatBotChatView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Bindable var viewModel: GoatBotFullViewModel
     /// Non-scrolling, non-interactive composition for headless renders.
     let staticLayout: Bool
@@ -60,6 +61,7 @@ public struct GoatBotChatView: View {
             await viewModel.followParity()
         }
         .modifier(GoatBotDraftReplyPresentation(viewModel: viewModel))
+        .modifier(GoatQuoteSheetModifier(reveal: viewModel.quoteReveal))
         .modifier(GoatBotRequestedChatModifier(viewModel: viewModel, isOnScreen: isViewAppeared))
         .onAppear {
             guard !staticLayout else { return }
@@ -559,6 +561,11 @@ public struct GoatBotChatView: View {
                     isAtBottom: scrollTracker.anchor.isFollowingBottom,
                     contentFits: scrollTracker.contentFits
                 )
+            }
+            .onChange(of: viewModel.quoteReveal.target) { _, target in
+                guard let target else { return }
+                findRevealTargetID = target.rowID
+                findRevealRevision &+= 1
             }
             .onChange(of: findRevealRevision) { _, _ in
                 revealFindTarget(proxy: proxy)

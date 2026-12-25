@@ -59,7 +59,7 @@ struct GoatBotChatFeedRows: View {
                 : position.rowGap
             VStack(alignment: .leading, spacing: 4) {
                 if row.kind == .bot { stepsMark(before: row.id) }
-                rowView(row, position)
+                rowView(row, position).modifier(GoatQuoteTintModifier(reveal: viewModel.quoteReveal, rowID: row.id))
             }
             .padding(.top, gap)
             .id(item.id)
@@ -224,7 +224,7 @@ struct GoatBotBotReplyView: View {
             let botActions = GoatBotMessageActionsResolver.actionsForBotMessage(
                 text: actionText,
                 isStreaming: row.isStreaming,
-                canQuote: viewModel.chatCanSend
+                canQuote: viewModel.canQuoteReply
             )
             GoatBotAssistantBubbleCard(position: position, isFailure: row.isFailure, isWide: true, containerWidth: maxWidth) {
                 GoatBotCardReply(
@@ -237,14 +237,14 @@ struct GoatBotBotReplyView: View {
                 .id(viewModel.generation)
             }
             .goatBotMessageActions(actionText, actions: botActions) { action in
-                if action == .quoteReply { viewModel.quoteReply(text: actionText) }
+                if action == .quoteReply { viewModel.quoteReply(to: row) }
             }
         } else {
             let colors = GoatBotAssistantMessageColors(palette: palette, isFailure: row.isFailure)
             let botActions = GoatBotMessageActionsResolver.actionsForBotMessage(
                 text: row.text,
                 isStreaming: row.isStreaming,
-                canQuote: viewModel.chatCanSend
+                canQuote: viewModel.canQuoteReply
             )
             GoatBotAssistantBubbleCard(
                 position: position,
@@ -283,7 +283,7 @@ struct GoatBotBotReplyView: View {
                 }
             }
             .goatBotMessageActions(row.text, actions: botActions) { action in
-                if action == .quoteReply { viewModel.quoteReply(text: row.text) }
+                if action == .quoteReply { viewModel.quoteReply(to: row) }
             }
         }
     }
@@ -468,7 +468,7 @@ struct GoatBotUserBubbleView: View {
             row: row,
             canRetry: viewModel.chatCanSend,
             canEdit: row.attachments.isEmpty && viewModel.canEditMessageAction(rowID: row.id),
-            canQuote: viewModel.chatCanSend,
+            canQuote: viewModel.canQuoteReply,
             canCancelQueued: viewModel.chatCanSend || row.id.hasPrefix("local-"),
             canDelete: true
         )
@@ -482,6 +482,7 @@ struct GoatBotUserBubbleView: View {
                 if !row.attachments.isEmpty { sentAttachments }
                 withActions(bubble(colors), userActions)
             } else {
+                if row.quotedText.quote != nil { bubble(colors) }
                 withActions(sentAttachments, userActions)
             }
             caption
@@ -495,22 +496,29 @@ struct GoatBotUserBubbleView: View {
     }
 
     private func bubble(_ colors: GoatBotPersonMessageColors) -> some View {
-        Text(GoatBotUserText.attributed(row.displayText))
-            .font(.callout)
-            .lineSpacing(5)
-            .foregroundStyle(colors.ink)
+        VStack(alignment: .leading, spacing: 8) {
+            if let quote = row.quotedText.quote {
+                GoatSentQuoteView(quote: quote, ink: colors.inkHex, fill: colors.fillHex) { viewModel.openQuote(quote) }
+            }
+            if row.showsText {
+                Text(GoatBotUserText.attributed(row.displayText))
+                    .font(.callout)
+                    .lineSpacing(5)
+                    .foregroundStyle(colors.ink)
+                    .accessibilityLabel(BotL10n.youSaid(row.plainText, at: viewModel.clock.time(row.createdAt), effectiveLocale))
+            }
+        }
             .padding(GoatBotFullMetrics.userBubblePadding)
             .background(colors.fill, in: RoundedRectangle(cornerRadius: GoatBotFullMetrics.userBubbleRadius, style: .continuous))
             .opacity(row.delivery.isPending ? GoatBotFullMetrics.pendingOpacity : 1)
             .frame(maxWidth: max(maxWidth, 80), alignment: .trailing)
             .tint(colors.ink)
-            .accessibilityLabel(BotL10n.youSaid(row.plainText, at: viewModel.clock.time(row.createdAt), effectiveLocale))
     }
 
     private func withActions(_ message: some View, _ userActions: [GoatBotBubbleAction]) -> some View {
         message.goatBotMessageActions(row.plainText, actions: userActions) { action in
             switch action {
-            case .quoteReply: viewModel.quoteReply(text: row.plainText)
+            case .quoteReply: viewModel.quoteReply(to: row)
             case .retry: viewModel.retryTriggerAware(rowID: row.id)
             case .edit: Task { await viewModel.editMessageAction(rowID: row.id) }
             case .cancelQueued: Task { await viewModel.cancelQueued(rowID: row.id) }

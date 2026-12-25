@@ -106,16 +106,18 @@ extension ThreadDetailViewModel {
             let updated: OutboxMessageEntry
             if let actions = ThreadSessionActionsClientResolver.resolve(client) {
                 let scopedTID = Self.scopedThreadIDForSessionAction(threadID: threadID, machineID: machineID)
-                updated = try await actions.editQueuedMessage(threadID: scopedTID, entryID: entry.id, newText: trimmed)
+                // A quote written in the text by an earlier build stays above the changed words.
+                updated = try await actions.editQueuedMessage(threadID: scopedTID, entryID: entry.id, newText: entry.quotedText.replacingBody(trimmed))
             } else {
                 updated = OutboxMessageEntry(
                     id: entry.id,
                     threadID: entry.threadID,
-                    text: trimmed,
+                    text: entry.quotedText.replacingBody(trimmed),
                     attachments: entry.attachments,
                     createdAt: entry.createdAt,
                     waitReason: entry.waitReason,
-                    status: entry.status
+                    status: entry.status,
+                    quote: entry.quote
                 )
             }
             let mergedEntry = OutboxMessageEntry(
@@ -125,7 +127,8 @@ extension ThreadDetailViewModel {
                 attachments: updated.attachments.isEmpty ? entry.attachments : updated.attachments,
                 createdAt: entry.createdAt,
                 waitReason: updated.waitReason,
-                status: updated.status
+                status: updated.status,
+                quote: updated.quote ?? entry.quote
             )
             // Never re-insert a zombie entry if the queued message already drained or was cancelled while awaiting.
             silentRefreshGeneration &+= 1
@@ -226,13 +229,14 @@ extension ThreadDetailViewModel {
         isSending = true
         sendErrorMessage = nil
         // While small copies of the photos are made nothing else holds the message yet, so its saved draft stays that long.
+        let quote = outgoingQuote(with: trimmed)
         let makesPictures = PhonePhotoThumbnails.shared.isMissing(anyOf: attachmentsSnapshot)
         clearDraft(keepingSavedCopy: compactsFirst || makesPictures)
         defer { isSending = false }
 
         // Optimistic user message ensures the utterance never vanishes during network latency (Audit-N2 P1-4).
         let requestID = UUID().uuidString
-        let optimistic = await showSentMessage(trimmed, files: attachmentsSnapshot, requestID: requestID)
+        let optimistic = await showSentMessage(trimmed, files: attachmentsSnapshot, requestID: requestID, quote: quote)
         if makesPictures, !compactsFirst { releaseHeldDraft() }
         let requestsBefore = openSecretRequestIDs
 
@@ -253,7 +257,8 @@ extension ThreadDetailViewModel {
                 attachments: attachmentsSnapshot,
                 configuration: composerConfig,
                 dispatchMode: compactsFirst ? .queue : dispatchMode,
-                clientRequestID: requestID
+                clientRequestID: requestID,
+                quote: quote
             )
             if case .queued(let kept) = result.message.localTime {
                 // The host may have the message although its answer never came. Its keys went out with it then.
@@ -277,14 +282,15 @@ extension ThreadDetailViewModel {
         } catch GoatCoreError.environmentOffline {
             withdrawSentMessage(optimistic)
             if keepsSecretsOutOfOutbox(secretIDs) {
-                restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: GoatCoreError.environmentOffline(environmentID: machineID ?? ""))
+                restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, quote: quote, error: GoatCoreError.environmentOffline(environmentID: machineID ?? ""))
                 return false
             }
             do {
                 let queued = try await client.queueOutboxMessage(
                     threadID: actionThreadID,
                     text: trimmed,
-                    attachments: attachmentsSnapshot
+                    attachments: attachmentsSnapshot,
+                    quote: quote
                 )
                 locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: queued, queuedAfter: snapshotRequestCounter))
                 outboxEntries.append(queued)
@@ -292,12 +298,12 @@ extension ThreadDetailViewModel {
                 sendErrorMessage = ThreadDetailCopy.queuedOffline(openMachineName)
                 return true
             } catch {
-                restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)
+                restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, quote: quote, error: error)
                 return false
             }
         } catch {
             withdrawSentMessage(optimistic)
-            restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)
+            restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, quote: quote, error: error)
             return false
         }
     }
@@ -337,13 +343,14 @@ extension ThreadDetailViewModel {
         trimmed: String,
         attachments: [ComposerAttachmentItem]
     ) async -> Bool {
-        let secretIDs = outgoingSecretIDs
+        let secretIDs = outgoingSecretIDs, quote = outgoingQuote(with: trimmed)
         isSending = true
         sendErrorMessage = nil
         pinDraftAttachments(attachments)
         defer { unpinDraftAttachments(attachments) }
         // Clear draft & attachments BEFORE suspending so newer edits typed mid-flight are never wiped.
         draftText = ""
+        composerQuote = nil
         stagedAttachments = []
         defer { isSending = false }
 
@@ -351,7 +358,8 @@ extension ThreadDetailViewModel {
             let entry = try await client.queueOutboxMessage(
                 threadID: actionThreadID,
                 text: trimmed,
-                attachments: attachments
+                attachments: attachments,
+                quote: quote
             )
             // The outbox entry keeps the files pinned from here (outboxEntries didSet).
             locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: entry, queuedAfter: snapshotRequestCounter))
@@ -359,7 +367,7 @@ extension ThreadDetailViewModel {
             secretsHeldBack(secretIDs)
             return true
         } catch {
-            restoreFailedDraft(rawDraft: rawDraft, attachments: attachments, error: error)
+            restoreFailedDraft(rawDraft: rawDraft, attachments: attachments, quote: quote, error: error)
             return false
         }
     }

@@ -148,6 +148,10 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     /// The host wrote this line for work whose report is not known yet.
     let isHostLine: Bool
     var origin = GoatBotRowOrigin()
+    /// The host's own ID of this message, read from its log line. A quote names the message by it.
+    var hostMessageID: String?
+    /// The message the person quoted with this one.
+    var quote: GoatQuotedMessage?
 
     public init(
         id: String,
@@ -190,19 +194,6 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     }
 
     var isPersonSide: Bool { kind == .user }
-}
-
-public enum GoatBotGroupPosition: Sendable, Equatable, Hashable {
-    case single
-    case first
-    case middle
-    case last
-
-    /// RN goatBotRowGap (GoatBotMessageParts.tsx:32-33).
-    public var rowGap: CGFloat { self == .single || self == .first ? 16 : 4 }
-
-    /// Time captions sit under the last or single message of a group (GoatBotMessageParts.tsx:214-216).
-    public var showsTime: Bool { self == .single || self == .last }
 }
 
 public enum GoatBotFeedItem: Identifiable, Sendable, Equatable {

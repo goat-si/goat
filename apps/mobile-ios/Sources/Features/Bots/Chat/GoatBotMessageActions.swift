@@ -95,11 +95,9 @@ public enum GoatBotBubbleAction: String, CaseIterable, Sendable, Equatable {
     }
 }
 
-/// Pure resolver and Markdown blockquote helpers matching Android `GoatBotMessageActionsResolver`
+/// Pure resolver matching Android `GoatBotMessageActionsResolver`
 /// (`GoatBotMessageActions.kt:79-151`, `S2-P1-1`).
 public enum GoatBotMessageActionsResolver {
-    public static let maxQuoteChars = 400
-
     public static func actionsForBotMessage(
         text: String,
         isStreaming: Bool,
@@ -152,55 +150,9 @@ public enum GoatBotMessageActionsResolver {
         }
         return actions
     }
-
-    /// Formats a message excerpt as a clean Markdown blockquote prefix for the composer.
-    public static func formatQuotedReply(_ text: String) -> String {
-        let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else { return "" }
-        let excerpt: String
-        if normalized.count > maxQuoteChars {
-            let prefix = String(normalized.prefix(maxQuoteChars))
-                .replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
-            excerpt = prefix + "…"
-        } else {
-            excerpt = normalized
-        }
-        let quoted = excerpt
-            .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            .map { line -> String in
-                line.trimmingCharacters(in: .whitespaces).isEmpty ? ">" : "> \(line)"
-            }
-            .joined(separator: "\n")
-        return quoted + "\n\n"
-    }
-
-    /// Prepends a formatted quote into the composer without clobbering existing typed text.
-    public static func mergeQuotedReplyIntoDraft(existingDraft: String, messageText: String) -> String {
-        let quote = formatQuotedReply(messageText)
-        guard !quote.isEmpty else { return existingDraft }
-        if existingDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return quote
-        }
-        if existingDraft.hasPrefix(quote) {
-            return existingDraft
-        }
-        return quote + existingDraft
-    }
 }
 
 extension GoatBotFullViewModel {
-    /// Inserts a Markdown blockquote excerpt of `text` at the top of the composer and requests focus.
-    public func quoteReply(text: String) {
-        guard chatCanSend else { return }
-        let merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(
-            existingDraft: composerText,
-            messageText: InlineMarkScanner.strip(text)
-        )
-        guard merged != composerText else { return }
-        composerText = merged
-        requestComposerFocusForCustomAnswer()
-    }
-
     /// Whether a user row can be edited via bubble actions (failed/waiting local rows or queued rows with text).
     public func canEditMessageAction(rowID: String) -> Bool {
         guard let row = rows.first(where: { $0.id == rowID }),
@@ -241,7 +193,7 @@ extension GoatBotFullViewModel {
     /// until the change is sent.
     public func editMessageAction(rowID: String) async {
         guard let row = rows.first(where: { $0.id == rowID }), canEditMessageAction(rowID: rowID) else { return }
-        if hasDraft {
+        if hasDraft || composerQuote != nil {
             let locale = GoatL10n.activeLocale
             alert = GoatBotAlertMessage(
                 title: BotL10n.text(locale,

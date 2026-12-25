@@ -101,7 +101,7 @@ extension GoatBotChatView {
         let jumpGen = scrollTracker.anchor.beginProgrammaticJump()
         if isFollowingBottom { isFollowingBottom = false }
         viewModel.handleFeedScrollPosition(atEnd: false)
-        withAnimation(.easeOut(duration: 0.22)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
             proxy.scrollTo(rowID, anchor: anchor)
         }
         scrollTracker.disclosureSettleTask = Task { @MainActor in

@@ -441,7 +441,7 @@ extension ThreadDetailViewModel {
                 editingQueuedEntry = nil
                 let stashed = stashedDraftBeforeQueuedEdit
                 stashedDraftBeforeQueuedEdit = nil
-                if draftText == queuedEditText(editing.text) {
+                if draftText == queuedEditText(editing.quotedText.body) {
                     draftText = stashed ?? ""
                 }
             }
@@ -629,6 +629,7 @@ extension ThreadDetailViewModel {
     func restoreFailedDraft(
         rawDraft: String,
         attachments: [ComposerAttachmentItem],
+        quote: GoatQuotedMessage?,
         error: any Error
     ) {
         sendErrorMessage = error.localizedDescription
@@ -644,6 +645,7 @@ extension ThreadDetailViewModel {
         } else {
             draftText = "\(rawDraft)\n\(draftText)"
         }
+        if composerQuote == nil { composerQuote = quote }
         if stagedAttachments.isEmpty {
             stagedAttachments = attachments
         } else {
