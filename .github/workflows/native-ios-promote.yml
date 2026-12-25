@@ -1,0 +1,120 @@
+name: Native iOS promotion
+
+# Adds one already uploaded TestFlight build to one tester group. Nothing is built, uploaded or submitted for review
+# (docs/operations/native-ios-promotion.md).
+#
+# - Dispatch it on a goat2-ios-v<version>-b<build> tag. dry_run is on by default.
+# - The first job has no secrets. It checks the tag, the commit, the full native iOS job and the rules below.
+# - The App Store Connect key lives only in the goat2-ios-promote environment, which admits only goat2-ios-v* tags and
+#   needs a second person's approval; a tag ruleset lets only maintainers make those tags. The first job checks these
+#   rules before this run names the environment, because GitHub creates a missing environment without any.
+# - A real promotion also needs the repository variable GOAT2_IOS_PROMOTE set to 'true'.
+on:
+  workflow_dispatch:
+    inputs:
+      beta_group:
+        description: Exact name of the TestFlight group that gets the build
+        required: true
+        type: string
+      dry_run:
+        description: Check everything and print the plan without changing App Store Connect
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-ios-promote
+  cancel-in-progress: false
+
+jobs:
+  verify_source:
+    name: Verify tag, commit and environment
+    if: github.repository == 'goat-si/goat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # the environment, its deployment rules and the native iOS run on this commit
+    outputs:
+      environment_ready: ${{ steps.verify.outputs.environment_ready }}
+    steps:
+      - name: Checkout the dispatched tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            apps/mobile-ios/Configs
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Verify the source
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          RELEASE_SHA: ${{ github.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GOAT2_IOS_PROMOTE: ${{ vars.GOAT2_IOS_PROMOTE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_TAG" ]; then
+            echo "::error::Run this workflow on a goat2-ios-v<version>-b<build> tag."
+            exit 1
+          fi
+          args=(scripts/release/native-ios-promote.ts verify-source)
+          if [ "$DRY_RUN" = "false" ]; then
+            args+=(--execute)
+          fi
+          node "${args[@]}"
+
+  testflight:
+    name: Check or promote in TestFlight
+    needs: [verify_source]
+    if: needs.verify_source.outputs.environment_ready == 'true'
+    environment: goat2-ios-promote
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the dispatched tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            apps/mobile-ios/Configs
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Check or promote the build
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_SHA: ${{ github.sha }}
+          BETA_GROUP: ${{ inputs.beta_group }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GOAT2_IOS_PROMOTE: ${{ vars.GOAT2_IOS_PROMOTE }}
+        run: |
+          set -euo pipefail
+          args=(scripts/release/native-ios-promote.ts testflight)
+          if [ "$DRY_RUN" = "false" ] && [ "$GOAT2_IOS_PROMOTE" = "true" ]; then
+            args+=(--execute)
+          fi
+          node "${args[@]}"

@@ -1,6 +1,6 @@
-import { Menu as MenuPrimitive } from "~/popup/base-ui/menu.ts";
-import { ContextMenu as ContextMenuPrimitive } from "~/popup/base-ui/context-menu.ts";
-import { CheckIcon, ChevronRightIcon, SearchIcon } from "~/components/solar";
+import { Menu as MenuPrimitive } from "~/lib/base-ui/menu.ts";
+import { ContextMenu as ContextMenuPrimitive } from "~/lib/base-ui/context-menu.ts";
+import { CheckIcon, ChevronRightIcon, SearchIcon } from "~/lib/solar";
 import type * as React from "react";
 
 import { cn } from "~/lib/utils";

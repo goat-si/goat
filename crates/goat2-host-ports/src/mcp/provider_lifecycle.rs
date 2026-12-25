@@ -424,6 +424,14 @@ fn hash_secret_ref_for_keying(thread_id: &str, raw_ref: &str) -> String {
 /// domain-separated SHA-256 digest BEFORE `call_pipeline.rs` stores/hashes arguments in the
 /// reservation map or durable `mcp-keys.sqlite` store.
 pub fn sanitize_args_for_keying(path: &str, thread_id: &str, args: &Value) -> Value {
+    if matches!(path, "thread.launch" | "job.create") {
+        // An outside client's name for its agent is shown and nothing else: a retry may leave it out.
+        let mut cloned = args.clone();
+        if let Some(obj) = cloned.as_object_mut() {
+            obj.remove("agent");
+        }
+        return cloned;
+    }
     if path != "provider.auth_respond" {
         return args.clone();
     }

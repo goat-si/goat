@@ -7,6 +7,7 @@ pub mod control_extended;
 pub mod device_dispatch;
 pub(crate) mod docs;
 pub(crate) mod environment;
+pub(crate) mod external_jobs;
 pub mod extra_dispatch;
 pub mod host_status;
 pub(crate) mod host_status_labels;

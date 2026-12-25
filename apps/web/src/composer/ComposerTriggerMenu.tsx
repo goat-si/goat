@@ -46,7 +46,7 @@ import {
   SKILL_SOURCE_LABELS,
   type SkillSourceKind,
 } from "./composerCatalogTypes.ts";
-import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import { useWebT } from "../i18n/index.ts";
 import { buildNativeAppIconRef, NativeAppLogo } from "../assets/NativeAppLogo.tsx";
 import type { ComposerTriggerKind } from "./composerTriggerEngine.ts";

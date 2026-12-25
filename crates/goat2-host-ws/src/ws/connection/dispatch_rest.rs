@@ -210,7 +210,7 @@ pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
             subs.remove(&sub_id);
             let rx = app.host.watch_host_status();
             let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-            let policy=push_policy.clone(); let scope = super::super::feeds_status::StatusScope { push: app.options.push, local: phone.is_none(), thread_groups: app.options.orchestration.is_some() }; let handle=tokio::spawn(async move { host_status(host,rx,tx,id,scope,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+            let policy=push_policy.clone(); let scope = super::super::feeds_status::StatusScope { push: app.options.push, local: phone.is_none(), thread_groups: app.options.orchestration.is_some(), external_jobs: super::super::external_jobs::store(app.options.orchestration.as_deref()).is_ok() }; let handle=tokio::spawn(async move { host_status(host,rx,tx,id,scope,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
         }
         ClientFrame::SubscribeArtifacts { sub_id, machine } => {
             subs.remove(&sub_id);
@@ -278,7 +278,7 @@ pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
                     let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
                     let handle=tokio::spawn(async move { phones_feed(phones,tx,id,local_window).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                 }
-                None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
+                None => error(&tx,Some(sub_id),None,"not_available","this host does not serve phones"),
             }
         }
         ClientFrame::SubscribePullRequestRefreshes { sub_id } => {

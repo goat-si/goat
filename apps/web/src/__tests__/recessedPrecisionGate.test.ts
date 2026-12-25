@@ -129,8 +129,8 @@ describe("GOAT 2 Recessed Precision — Phase 18 Permanent Regression Gate", () 
   });
 
   it("INV-09: forbids Sparkles/Ghost/Command-for-terminal regressions in solar icons and guarded core chrome", () => {
-    const solarIndex = stripTsComments(readRepo("apps/web/src/components/solar/index.tsx"));
-    const solarNodes = stripTsComments(readRepo("apps/web/src/components/solar/nodes.ts"));
+    const solarIndex = stripTsComments(readRepo("apps/web/src/lib/solar/index.tsx"));
+    const solarNodes = stripTsComments(readRepo("apps/web/src/lib/solar/nodes.ts"));
 
     expect(solarIndex).toContain("TERMINAL_PROMPT_NODE");
     expect(solarIndex).toContain("BOT_GEOMETRIC_NODE");

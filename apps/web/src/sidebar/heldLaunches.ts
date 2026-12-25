@@ -84,9 +84,12 @@ const NO_PAGES: readonly ProjectPageState[] = [];
 const noPages = () => NO_PAGES;
 const noSubscribe = () => () => {};
 
+/** The launch pages the host holds back; the same array while none changed. */
+export const useLaunchPages = (pager: ProjectCardPager | undefined): readonly ProjectPageState[] =>
+  useSyncExternalStore(pager?.subscribe ?? noSubscribe, pager?.getLaunchSnapshot ?? noPages, noPages);
+
 /** How many quiet launched threads of this thread the host holds back, and the read of the next ones. */
 export function useHeldLaunches(pager: ProjectCardPager | undefined, launcher: { readonly id: string; readonly machine?: { readonly nodeId: string } | null | undefined }) {
-  const pages = useSyncExternalStore(pager?.subscribe ?? noSubscribe, pager?.getLaunchSnapshot ?? noPages, noPages);
-  const page = pages.find((p) => p.parentThreadId === launcher.id && p.nodeId === launcher.machine?.nodeId);
+  const page = useLaunchPages(pager).find((p) => p.parentThreadId === launcher.id && p.nodeId === launcher.machine?.nodeId);
   return { count: page?.remaining ?? 0, load: () => void pager?.nextChildren(launcher.id, launcher.machine?.nodeId) };
 }

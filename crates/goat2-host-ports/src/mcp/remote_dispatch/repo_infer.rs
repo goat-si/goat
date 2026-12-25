@@ -173,6 +173,30 @@ pub async fn infer_caller_remote_repo(data_dir: &Path, cwd: &Path) -> Option<Inf
     })
 }
 
+/// The repository of the checkout at `cwd` and its current branch, for grouping and display: the `origin` URL when it is a
+/// public HTTPS or SSH one, and the branch whether or not it was pushed. None when `cwd` is in no Git checkout.
+pub async fn checkout_identity(
+    data_dir: &Path,
+    cwd: &Path,
+) -> Option<(Option<HttpsRepoUrl>, Option<String>)> {
+    let git = Git::new("git");
+    let head = git
+        .run(
+            "external_jobs.branch",
+            cwd,
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+            isolated_git_options(),
+        )
+        .await
+        .ok()?;
+    let branch = (head.success() && !head.stdout_truncated && !head.stdout_unfinished)
+        .then(|| head.stdout.trim().to_owned())
+        .filter(|branch| !branch.is_empty());
+    let inferred = infer_caller_remote_repo(data_dir, cwd).await;
+    // A detached HEAD of a checkout without a public origin tells nothing to group by.
+    (branch.is_some() || inferred.is_some()).then(|| (inferred.map(|repo| repo.repo_url), branch))
+}
+
 /// Returns true when a remote `thread.launch` should attempt caller-repo inference before
 /// checking `require_remote_launch_folder`.
 pub fn should_infer_remote_launch_repo(

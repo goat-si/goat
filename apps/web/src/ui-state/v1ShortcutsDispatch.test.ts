@@ -292,3 +292,16 @@ describe("dispatchDailyShortcut -> composer controls and queue steer (GOAT 1 com
   });
 });
 
+describe("dispatchForwardedCommand with an external job open", () => {
+  it("acts on the job's own panel, never on New chat's, and leaves the thread-only tabs alone", () => {
+    const deps = {
+      ...makeDeps("threads"), toggleRightPanel: vi.fn(), toggleDiffPanel: vi.fn(), toggleBrowser: vi.fn(() => true), closeRightPanelTab: vi.fn(() => true),
+    };
+    deps.state.ui = { ...deps.state.ui, threadId: null, externalJobId: "j1" };
+    for (const command of ["rightPanel.toggle", "diff.toggle", "preview.toggle", "rightPanel.close"]) dispatchForwardedCommand(command, deps);
+    expect(deps.toggleRightPanel).toHaveBeenCalledWith("external-job:j1");
+    expect(deps.closeRightPanelTab).toHaveBeenCalledWith("external-job:j1");
+    expect(deps.toggleDiffPanel).not.toHaveBeenCalled();
+    expect(deps.toggleBrowser).not.toHaveBeenCalled();
+  });
+});

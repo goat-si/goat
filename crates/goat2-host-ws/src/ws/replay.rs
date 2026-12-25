@@ -230,6 +230,19 @@ pub(super) struct NativeAgents {
     pub(super) agents: Vec<goat2_contracts::NativeAgentSummary>,
     pub(super) truncated: u32,
     pub(super) from: Option<u64>,
+    /// The same fold's newest finished turn.
+    pub(super) last_settled: Option<goat2_contracts::RunId>,
+}
+
+impl NativeAgents {
+    pub(super) fn of(fold: &goat2_contracts::Fold) -> Self {
+        Self {
+            agents: fold.native_agents.clone(),
+            truncated: fold.native_agents_truncated,
+            from: fold.native_agents_from,
+            last_settled: fold.last_settled_turn_id.clone(),
+        }
+    }
 }
 
 /// The native agents of the fold the snapshot stands for: the fold of the thread's latest
@@ -259,11 +272,7 @@ pub(super) fn native_agents_at(
     for line in lines {
         goat2_thread_store::fold::apply(&mut card, &mut fold, line);
     }
-    NativeAgents {
-        agents: fold.native_agents,
-        truncated: fold.native_agents_truncated,
-        from: fold.native_agents_from,
-    }
+    NativeAgents::of(&fold)
 }
 
 /// Fold native agent history directly from an already-loaded replayed tail, starting at its newest
@@ -306,11 +315,7 @@ pub(super) fn native_agents_from_tail(
     for line in iter {
         goat2_thread_store::fold::apply(&mut card, &mut fold, line);
     }
-    Some(NativeAgents {
-        agents: fold.native_agents,
-        truncated: fold.native_agents_truncated,
-        from: fold.native_agents_from,
-    })
+    Some(NativeAgents::of(&fold))
 }
 
 /// Find the latest `Checkpoint` at or before `upto` (or the start of the log) in one backward scan
@@ -737,28 +742,25 @@ pub(super) fn replay_once(
             goat2_contracts::LogEvent::Checkpoint(_) | goat2_contracts::LogEvent::ThreadCreated(_)
         )
     });
+    // A sparse branched tail leaves lines out, runs included: folding it would name an older state.
+    let native_at_cursor = || {
+        let tail = if sparse_branch {
+            None
+        } else {
+            native_agents_from_tail(id, &epoch, &lines, upto)
+        };
+        tail.map_or_else(|| native_agents_at_seq(store, id, &epoch, upto), Ok)
+    };
     let (snapshot_card, snapshot_fold, native) =
         if (budget.compact || replay_gap.is_some()) && !has_base_line {
             if let Some((card, fold)) = card_fold {
-                let native = NativeAgents {
-                    agents: fold.native_agents.clone(),
-                    truncated: fold.native_agents_truncated,
-                    from: fold.native_agents_from,
-                };
+                let native = NativeAgents::of(&fold);
                 (Some(Box::new(card)), Some(Box::new(fold)), native)
             } else {
-                let native = match native_agents_from_tail(id, &epoch, &lines, upto) {
-                    Some(native) => native,
-                    None => native_agents_at_seq(store, id, &epoch, upto)?,
-                };
-                (None, None, native)
+                (None, None, native_at_cursor()?)
             }
         } else {
-            let native = match native_agents_from_tail(id, &epoch, &lines, upto) {
-                Some(native) => native,
-                None => native_agents_at_seq(store, id, &epoch, upto)?,
-            };
-            (None, None, native)
+            (None, None, native_at_cursor()?)
         };
     // Folding runs after the native agents and the base line were read from the whole tail.
     // Disabled on branched threads so active-branch ancestors and branch points stay intact.
@@ -929,6 +931,7 @@ pub(super) async fn do_replay(
             native_agents: replay.native.agents,
             native_agents_truncated: replay.native.truncated,
             native_agents_from: replay.native.from,
+            last_settled_turn_id: replay.native.last_settled,
             replay_rule: REPLAY_RULE,
             card,
             fold: replay.snapshot_fold,

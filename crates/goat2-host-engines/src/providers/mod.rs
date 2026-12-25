@@ -175,6 +175,7 @@ mod refresh;
 mod registry_agents;
 pub mod routes;
 mod secrets_wal;
+mod session_catalogs;
 pub mod settings;
 mod sign_in_check;
 use secrets_wal::{SECRETS_WAL_FILE, SecretsWal, recover_secrets_wal, sha256_hex};
@@ -460,6 +461,7 @@ pub struct State {
     secrets_recovery_blocked: bool,
     /// Durable per-instance model catalog cache on disk (`provider-catalog-cache.json`).
     catalog_cache: catalog_cache::ProviderCatalogCache,
+    session_catalogs: session_catalogs::SessionCatalogs,
 }
 
 #[derive(Clone)]
@@ -652,6 +654,7 @@ impl Providers {
             factories,
             registry: OnceLock::new(),
             state: Mutex::new(State {
+                session_catalogs: session_catalogs::SessionCatalogs::open(data_dir, &instances),
                 instances,
                 probes: HashMap::new(),
                 workspaces: HashMap::new(),
