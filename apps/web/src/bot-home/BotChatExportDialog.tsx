@@ -12,7 +12,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { downloadPlanAsTextFile } from "../proposedPlan.ts";
-import { botChatExport, botChatFilename, type BotChatExport } from "./botChatExport.ts";
+import type { BotChatExport } from "./botChatExport.ts";
 import { ChatHistoryError, readWholeChat, type ChatHistoryFailure } from "./botChatHistory.ts";
 import { useCopyFeedback, writeClipboardText } from "./useCopyFeedback.ts";
 
@@ -70,7 +70,9 @@ function ExportBody({ target }: { readonly target: BotChatExportTarget }) {
       signal: abort.signal,
       ...(machine ? { owner: machine } : {}),
       onProgress: (lines) => { if (!abort.signal.aborted) setProgress({ kind: "reading", lines }); },
-    }).then((lines) => {
+    }).then(async (lines) => {
+      // From the bot chat's own chunk, on screen already: see app/BotChat.tsx.
+      const { botChatExport, botChatFilename } = await import("../app/BotChat.tsx");
       const { state } = client.getSnapshot();
       const card = state.cards[chatKey];
       const title = card?.title?.trim() || botName;

@@ -1,3 +1,5 @@
+// The export dialog registers these strings in the app.
+import "../i18n/groups/botChatTools.ts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { item, line } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
