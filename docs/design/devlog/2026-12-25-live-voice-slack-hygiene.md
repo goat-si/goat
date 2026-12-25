@@ -3,13 +3,12 @@
 ## Goal
 
 A Live Voice model never hears a bot's or thread's working notes or raw engine directives. A live Slack answer never
-shows a raw directive line. A voice call never carries words of a chat that another linked machine holds, because this
-page cannot know whether that chat holds Google Workspace data.
+shows a raw directive line. A voice call carries words of a chat that another linked machine holds only when the person
+allowed every Google Workspace app for that voice vendor, because nobody here knows what such a chat holds.
 
 ## Baseline & Audit Evidence
 
-Baseline `1636d966ec` (2026-12-25), read in the code. Neighbours read with `git show`: #7360 at `dc2ebc9793`, #7355 at
-`69925b64c7`.
+Baseline `1636d966ec` (2026-12-25), read in the code. #7355, #7360 and #7359 landed during the work and are merged in.
 
 - `apps/web/src/voice/liveVoiceContext.ts` `extractRecentTurns` and
   `crates/goat2-host-mcp-dispatch/src/live_actions/context.rs` `recent` take every assistant message, whatever its phase.
@@ -25,8 +24,7 @@ Baseline `1636d966ec` (2026-12-25), read in the code. Neighbours read with `git 
 
 ## Decisions
 
-- The directive rule is the one of #7360. Its files are taken byte for byte (`leaf_directives.rs`, its vectors,
-  `leafDirectives.ts`, the parity pair and the shared client core that reads them), so either order of landing merges clean.
+- The directive rule is the one of #7360 (`leaf_directives.rs`, `leafDirectives.ts` and their shared vectors).
 - Voice context leaves out messages with the phase `commentary` and strips directives per message, before the history limit.
   A message without a phase stays. The same rule is in the page and in the host's `context.rs`.
 - Voice never quotes a card's excerpt. It does not say whether it is an answer, and a completed run can end with a working
@@ -36,12 +34,18 @@ Baseline `1636d966ec` (2026-12-25), read in the code. Neighbours read with `git 
   through, gets the same rule. A line that has no words for a person after that is not posted, and the cursor still moves on.
 - `collect_slack_scan_items` keeps every line as it is: a Hub matches its replies by position and exact text (plan audit,
   round 1). Hub replies for Slack pass `unshown` on the machine that posts them.
-- Text of a linked machine's chat is withheld from every voice route of the page: title, branch, folder and messages. The
-  chat counts as linked by its card or by its key when the card is gone. Id, kind, status and machine name stay, so the
-  person can still ask for its status and approve a message to it. The screen still shows the title.
-- Chats of this host stay with the host's check in #7355. The page has no marks for them.
-- There is no "allowed" branch yet. Neither `goat2` nor #7355 tells a page whether consent for `live-voice:openai` was given
-  (the policy state has no such field), and a guess would leak. One function, `mayQuoteChat`, holds the decision.
+- Text of a linked machine's chat is withheld by default: title, branch, folder and messages. The chat counts as linked by its
+  card, or by its key when the card is gone. Id, kind, status and machine name stay, so the person can still ask for its status
+  and approve a message to it. The screen still shows the title.
+- The host says in the start reply whether the page may quote such chats (`linkedChatsAllowed`, only sent when true). True
+  needs consent for every Workspace app, also while no machine is linked, because one can be linked during the call. The
+  plan first left this out, since the page had no answer to read. Round 2 of the plan audit asked for it once #7355 was in.
+- The page takes a missing answer as no and asks anew for every session. The first items are built when the channel opens, so
+  they follow the answer. What goes to the host in the start request is built before it and stays without such chats.
+- The host watches the consent it told the page about and ends the OpenAI call when it is withdrawn. Text for Codex goes
+  through the host, which checks each one.
+- Phones do not get the field: they refuse a v2 start reply with a field they do not know, and they quote no chats.
+- Chats of this host stay with the host's check from #7355: the call does not start, or ends, when one may not be quoted.
 - `live_actions/reads.rs` is unchanged: its summaries go to the page's cards and to no voice model.
 
 ## Active Branches/SHAs
@@ -56,10 +60,10 @@ In progress.
 
 ## Open Gaps
 
-- Until #7355 lands, a chat of this host that holds Google Workspace data can still be quoted to a voice model. After it, the
-  host looks for new data once a second, and the page can push an update about 450 ms after a turn.
-- A voice call says nothing about the content of linked chats, also for people who never used Google and also after consent.
-  Follow-up once #7355 is in: the host answers `may_send_page_text("live-voice:openai", true)` in both start replies (not in
-  `acceptedFeatures`), the page keeps it per session and builds its first items when the channel opens, and the host's call
-  watch checks with linked chats included, so that a withdrawn consent ends the call.
-- Commentary itself can still stream to Slack. #7360 mutes the notes that Codex names when they start.
+- After new Google data arrives in a chat of this host, or consent is withdrawn, the host notices within about a second. The
+  page can push an update about 450 ms after a turn.
+- Without consent for every Workspace app, a call about a linked chat knows only its state, also for people who never used
+  Google.
+- A browser tab still open from before the update refuses a v2 OpenAI start reply that carries `linkedChatsAllowed`, until it is
+  reloaded.
+- Commentary itself can still stream to Slack from coding threads. #7360 mutes the notes of bots.
