@@ -348,7 +348,7 @@ impl ProjectThreads for StoreThreads {
         Ok(cards.into_iter().map(|c| c.id).collect())
     }
 
-    fn delete_thread(&self, _thread_id: &ThreadId) -> Result<(), String> {
+    fn delete_thread(&self, _: &ProjectId, _: &ThreadId) -> Result<(), String> {
         Err("StoreThreads does not delete threads; use HostThreads.".to_owned())
     }
 }

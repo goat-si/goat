@@ -484,6 +484,7 @@ pub(super) fn is_reserved_read_command(frame: &Command) -> bool {
         frame,
         Command::ListWorktrees { .. }
             | Command::ListDeleteReceipts { .. }
+            | Command::ListCodexThreads { .. }
             | Command::GetMachineNewThreadOptions { .. }
             | Command::ListComputerUseApps { .. }
             | Command::ListDesktopApps { .. }
@@ -691,6 +692,16 @@ pub(super) async fn handle_read_command(host: &Host, key: String, frame: Command
             )),
             ..CommandValue::default()
         });
+    }
+    if let Command::ListCodexThreads {
+        archived, before, ..
+    } = &frame
+    {
+        use goat2_host_ports::core::codex_import::Step;
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        let (archived, before) = (*archived, before.clone());
+        let listed = super::execute_11_13::codex_import(host, Step::List { archived, before });
+        return Box::pin(listed).await.map_err(|refused| refused.error);
     }
     if matches!(frame, Command::ListBots { .. }) {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;

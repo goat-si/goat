@@ -5,6 +5,8 @@
 //!
 //! The module keeps its folder (`src/projects/`) so every moved file is a git rename.
 
+/// Lists and imports the conversations of the Codex apps (#7315).
+pub mod codex_import;
 mod projects;
 
 pub use projects::task_folder::check_secrets;

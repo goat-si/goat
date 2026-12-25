@@ -38,7 +38,9 @@ import type { CloudAgentResult } from "./CloudAgentResult.ts";
 import type { CodeJoinAnswer } from "./CodeJoinAnswer.ts";
 import type { CodeJoinResult } from "./CodeJoinResult.ts";
 import type { CodeJoinStarted } from "./CodeJoinStarted.ts";
+import type { CodexCatalog } from "./CodexCatalog.ts";
 import type { CodexHooksResult } from "./CodexHooksResult.ts";
+import type { CodexImportReport } from "./CodexImportReport.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUseControlState } from "./ComputerUseControlState.ts";
 import type { ComputerUseDriverInstall } from "./ComputerUseDriverInstall.ts";
@@ -772,7 +774,15 @@ devImport?: DevImportReport,
 /**
  * Result of `import_goat1_threads` (local UI only). Absent-only.
  */
-goat1Import?: Goat1ImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestBaseCandidates?: Array<string>, pullRequestAssigneeCandidates?: PullRequestAssigneeCandidateList, pullRequestMilestoneCandidates?: PullRequestMilestoneCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
+goat1Import?: Goat1ImportReport,
+/**
+ * Result of `list_codex_threads`. Absent-only.
+ */
+codexCatalog?: CodexCatalog,
+/**
+ * Result of `import_codex_threads`. Absent-only.
+ */
+codexImport?: CodexImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestBaseCandidates?: Array<string>, pullRequestAssigneeCandidates?: PullRequestAssigneeCandidateList, pullRequestMilestoneCandidates?: PullRequestMilestoneCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
 /**
  * Result of `live_view_take_control` and `live_view_release_control`.
  */

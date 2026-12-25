@@ -5887,6 +5887,15 @@
             "null"
           ]
         },
+        "projectId": {
+          "description": "The project the thread moved to, null for no project (#7315). A changed working folder is\nin workspace, on the same line.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "providerInstanceId": {
           "anyOf": [
             {

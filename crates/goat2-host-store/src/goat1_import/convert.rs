@@ -16,7 +16,6 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_contracts::{
     ChatAttachment, EngineConfig, FollowUpMode, InputAccepted, InputId, InputMode, InputSource,
     ModelSelection, ParentRef, ProjectId, ProviderInstanceId, RunId, RunOutcome, RuntimeMode,
@@ -26,11 +25,8 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::source::{V1Item, V1Run, V1Thread};
+use crate::history_import::{Clock, INPUT_TEXT_MAX_BYTES, RunPlan, clamp_bytes, item_attachments};
 
-/// Bytes of a message kept on `input.accepted` (a non-item line must stay under the store's
-/// blob threshold). A longer message keeps its whole text on its `user_message` item, which the
-/// store moves to a blob.
-const INPUT_TEXT_MAX_BYTES: usize = 48 * 1024;
 /// Optional detail fields dropped when an item does not convert with them.
 const OPTIONAL_DETAIL: [&str; 12] = [
     "commandActions",
@@ -71,35 +67,6 @@ pub(super) fn goat2_thread_id(v1: &str) -> ThreadId {
     ThreadId::new(format!("goat1-{hex}"))
 }
 
-fn parse_time(text: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|t| t.with_timezone(&Utc))
-}
-
-/// Line times of one thread: GOAT 1's own times, never before the previous line.
-pub(super) struct Clock {
-    last: DateTime<Utc>,
-}
-
-impl Clock {
-    pub(super) fn new() -> Self {
-        Self {
-            last: DateTime::UNIX_EPOCH,
-        }
-    }
-
-    /// The first of `candidates` that is a time, moved up to the previous line's time.
-    pub(super) fn at(&mut self, candidates: &[Option<&str>]) -> String {
-        if let Some(t) = candidates.iter().flatten().find_map(|c| parse_time(c))
-            && t > self.last
-        {
-            self.last = t;
-        }
-        self.last.to_rfc3339_opts(SecondsFormat::Millis, true)
-    }
-}
-
 /// What the converter needs from the rest of the import.
 pub(super) struct Context<'a> {
     /// GOAT 1 thread id -> GOAT 2 thread id, for every thread in the source.
@@ -117,16 +84,6 @@ pub(super) struct Placement {
     pub project_id: Option<ProjectId>,
     pub project_root: Option<String>,
     pub parent: Option<ParentRef>,
-}
-
-pub(super) struct RunPlan {
-    pub run_id: RunId,
-    pub start_at: String,
-    pub input: Option<InputAccepted>,
-    pub items: Vec<(String, TurnItem)>,
-    pub finish_at: String,
-    pub outcome: RunOutcome,
-    pub reason: Option<String>,
 }
 
 pub(super) struct ThreadPlan {
@@ -160,23 +117,6 @@ impl ThreadPlan {
             }
         }
         ids
-    }
-}
-
-/// The attachments an item carries.
-pub(super) fn item_attachments(body: &TurnItemBody) -> Option<&Vec<ChatAttachment>> {
-    match body {
-        TurnItemBody::UserMessage { attachments, .. } => Some(attachments),
-        TurnItemBody::AssistantMessage { attachments, .. } => attachments.as_ref(),
-        _ => None,
-    }
-}
-
-pub(super) fn item_attachments_mut(body: &mut TurnItemBody) -> Option<&mut Vec<ChatAttachment>> {
-    match body {
-        TurnItemBody::UserMessage { attachments, .. } => Some(attachments),
-        TurnItemBody::AssistantMessage { attachments, .. } => attachments.as_mut(),
-        _ => None,
     }
 }
 
@@ -230,7 +170,7 @@ pub(super) fn thread(
         engine: engine(&source.payload, placement.project_root.as_deref(), ctx),
         follow_up_mode: FollowUpMode::Steer,
     };
-    let mut clock = Clock::new();
+    let mut clock = Clock::default();
     let created_at = clock.at(&[
         Some(&source.created_at),
         str_of(&source.payload, "createdAt"),
@@ -524,17 +464,6 @@ fn input_from_message(
         model_override: None,
     };
     (Some(input), clamped)
-}
-
-fn clamp_bytes(text: &str, max: usize) -> (String, bool) {
-    if text.len() <= max {
-        return (text.to_owned(), false);
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (format!("{}\u{2026}", &text[..end]), true)
 }
 
 /// GOAT 1 image and file attachments without their bytes (the stager copies those). Other kinds

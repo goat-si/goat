@@ -6,6 +6,7 @@ pub use cleanup::IdleDelete;
 pub mod detach;
 pub mod direct_organize;
 pub mod display_parent;
+pub mod move_project;
 pub mod promote;
 pub mod receipts_ops;
 pub mod timers_state;

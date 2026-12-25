@@ -38,6 +38,7 @@ pub mod cloud_agent;
 pub mod code_join;
 pub mod codegen;
 pub mod codex_hooks;
+pub mod codex_import;
 pub mod computer_use_permissions;
 pub mod connect;
 pub mod connection_caps;
@@ -202,6 +203,7 @@ pub use client_ws_dict::{
 pub use cloud_agent::*;
 pub use code_join::*;
 pub use codex_hooks::*;
+pub use codex_import::*;
 pub use computer_use_permissions::{
     ComputerUseApp, ComputerUseApps, ComputerUseControlState, ComputerUseDisplayServer,
     ComputerUseDisplayServerKnown, ComputerUseDriverInstall, ComputerUseDriverSource,

@@ -185,6 +185,16 @@ pub struct ThreadChanged {
     #[ts(optional)]
     #[schemars(with = "Option<crate::ProjectText>")]
     pub organized_parent_thread_id: Option<Option<ThreadId>>,
+    /// The project the thread moved to, null for no project (#7315). A changed working folder is
+    /// in workspace, on the same line.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable_project_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<crate::ProjectText>")]
+    pub project_id: Option<Option<ProjectId>>,
     /// Per-round child registration metadata accompanying child.started on the parent log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

@@ -43,8 +43,9 @@ impl ProjectThreads for HostThreads {
         Ok(cards.into_iter().map(|c| c.id).collect())
     }
 
-    fn delete_thread(&self, thread_id: &ThreadId) -> Result<(), String> {
-        match self.handle.block_on(self.host.delete_thread(thread_id)) {
+    fn delete_thread(&self, project_id: &ProjectId, thread_id: &ThreadId) -> Result<(), String> {
+        let deleted = self.host.delete_project_thread(project_id, thread_id);
+        match self.handle.block_on(deleted) {
             Ok(()) => Ok(()),
             // Already deleted concurrently (v1 ProjectService.ts:552).
             Err(refusal) if refusal.code == crate::api::Reason::ThreadNotFound => Ok(()),

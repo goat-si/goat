@@ -239,7 +239,7 @@ impl Projects {
             // `project.update` or `start_thread` (`while_live`) never deadlock on `ops`.
             for id in &ids_to_delete {
                 threads
-                    .delete_thread(id)
+                    .delete_thread(project_id, id)
                     .map_err(operation("delete-thread"))?;
             }
         }

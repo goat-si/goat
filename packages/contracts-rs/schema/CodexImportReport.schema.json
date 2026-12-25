@@ -1,0 +1,107 @@
+{
+  "$defs": {
+    "CodexImportProblem": {
+      "additionalProperties": false,
+      "description": "One conversation the import did not bring over. No path and no message text.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/CodexImportProblemReason"
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "CodexImportProblemReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "in_use",
+            "not_found",
+            "too_large",
+            "unreadable",
+            "recently_deleted",
+            "not_written"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Answer of `import_codex_threads` (`command_result.value.codexImport`).",
+  "properties": {
+    "alreadyPresent": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "imported": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "itemsImported": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "itemsSkipped": {
+      "description": "Lines and items that could not be read or have no GOAT 2 item.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "notReached": {
+      "description": "Ids the batch stopped before; send them again. The first id is always handled.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "problems": {
+      "description": "At most one for each requested id.",
+      "items": {
+        "$ref": "#/$defs/CodexImportProblem"
+      },
+      "type": "array"
+    },
+    "projectsCreated": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "runsImported": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "imported",
+    "alreadyPresent",
+    "projectsCreated",
+    "runsImported",
+    "itemsImported",
+    "itemsSkipped",
+    "problems",
+    "notReached"
+  ],
+  "title": "CodexImportReport",
+  "type": "object"
+}

@@ -243,6 +243,24 @@ impl McpSurface {
                     }
                 };
             }
+            Ok(organize::OrganizeTarget::Project {
+                id,
+                project,
+                ceiling,
+            }) => {
+                if self.is_caller_in_plan_mode(caller) {
+                    return crate::core::plan_mode_read_only_error("thread.organize");
+                }
+                // The move takes each thread's fence itself and waits for its actor.
+                drop(fenced);
+                return match Box::pin(self.set_thread_project(&id, project, Some(ceiling))).await {
+                    Ok(card) => SurfaceResult::ok(json!({ "sequence": card.applied_seq })),
+                    Err(r) => {
+                        let e = crate::api::command_error(r.code, r.message);
+                        SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+                    }
+                };
+            }
             Ok(organize::OrganizeTarget::Thread { id, own }) => (id, own),
             Err(error) => return *error,
         };

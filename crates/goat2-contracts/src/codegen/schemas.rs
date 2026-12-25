@@ -451,6 +451,14 @@ pub fn render_json_schemas() -> Files {
     schema_file::<DevImportReport>(&mut files, "DevImportReport");
     schema_file::<Goat1ImportProblem>(&mut files, "Goat1ImportProblem");
     schema_file::<Goat1ImportReport>(&mut files, "Goat1ImportReport");
+    schema_file::<CodexCatalogCursor>(&mut files, "CodexCatalogCursor");
+    schema_file::<CodexCatalogProject>(&mut files, "CodexCatalogProject");
+    schema_file::<CodexCatalogThread>(&mut files, "CodexCatalogThread");
+    schema_file::<CodexCatalogLeftOut>(&mut files, "CodexCatalogLeftOut");
+    schema_file::<CodexCatalog>(&mut files, "CodexCatalog");
+    schema_file::<CodexImportProblemReason>(&mut files, "CodexImportProblemReason");
+    schema_file::<CodexImportProblem>(&mut files, "CodexImportProblem");
+    schema_file::<CodexImportReport>(&mut files, "CodexImportReport");
     schema_file::<GitPullRequest>(&mut files, "GitPullRequest");
     schema_file::<GitPullResult>(&mut files, "GitPullResult");
     schema_file::<ThreadCardPullRequest>(&mut files, "ThreadCardPullRequest");

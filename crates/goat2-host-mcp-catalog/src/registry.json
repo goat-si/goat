@@ -566,7 +566,7 @@
     "hostRoutable": true,
     "name": "goat_thread_organize",
     "summary": "Organize a thread",
-    "description": "Pin, snooze, settle, archive or move a sidebar subtree on this machine or another host. Use reparent with parentThreadId or unparent for the top level; detach cuts its parent/launcher link. Marking unread is unavailable. Settling your own active thread waits for successful turn completion; a failed or interrupted turn, or a queued message, leaves it active. Retry with the same clientRequestId.",
+    "description": "Pin, snooze, settle, archive or move a sidebar subtree on this machine or another host. Use reparent with parentThreadId or unparent for the top level; detach cuts its parent/launcher link; set_project files it under projectId (null for none). Marking unread is unavailable. Settling your own active thread waits for successful turn completion; a failed or interrupted turn, or a queued message, leaves it active. Retry with the same clientRequestId.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "either",
@@ -587,7 +587,8 @@
             "mark_unread",
             "reparent",
             "unparent",
-            "detach"
+            "detach",
+            "set_project"
           ]
         },
         "clientRequestId": {
@@ -615,6 +616,18 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -664,6 +677,27 @@
               ]
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "set_project"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "projectId"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "projectId"
+              ]
+            }
+          }
         }
       ]
     },
@@ -709,12 +743,21 @@
           "threadId": "child",
           "clientRequestId": "detach-1"
         }
+      },
+      {
+        "title": "File a thread under a project",
+        "args": {
+          "action": "set_project",
+          "threadId": "child",
+          "projectId": "<projectId>",
+          "clientRequestId": "project-1"
+        }
       }
     ],
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "thread.read",
-    "guide": "Omit threadId to use this thread. Outside clients must supply threadId. On this machine a thread may organize itself, its children and the threads it launched. snooze requires snoozedUntil. Existing thread lifecycle rules still apply.\n\nreparent moves a sidebar subtree under a readable parentThreadId on the same machine. unparent moves it to the top level and takes no parentThreadId. Both require clientRequestId. Both threads must be within your runtime mode. A mesh worker must have launched both. Moving a subtree preserves launch history, ownership and notifications. Check thread.read with view=summary for card.organizedParentThreadId. A thread ID selects that parent, null means top level, and an absent field keeps the original launch grouping.\n\ndetach makes the thread independent: it clears its parent and launcher, ends the completion wakes and origin.report to them, and no longer keeps them from being deleted. It works on this thread, its children and the threads it launched, archived ones too. A child task must have stopped first. A thread started by a bot or by a thread with limited access, or from another machine, stays linked (not_allowed), and a scheduled run cannot detach.\n\nWith host, threadId names a thread on that machine (the id it returned). Any thread there whose runtime mode is not above yours can be organized (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched. Archiving a thread drops its open Retry or drop (goat_thread_resend answers one without archiving).\n\nSettling this thread during its active turn returns settlesWhenTurnEnds:true and takes effect when the turn completes successfully. A failure, interruption, or queued message leaves it active.\n\nIf the outcome was lost, read the thread with goat_thread_read: pinned, snoozedAt, settled, archived and unread show which action landed. To re-arm an end-of-turn settle, call settle with a new clientRequestId: it settles that run once however often it is armed.",
+    "guide": "Omit threadId to use this thread. Outside clients must supply threadId. On this machine a thread may organize itself, its children and the threads it launched. snooze requires snoozedUntil. Existing thread lifecycle rules still apply.\n\nreparent moves a sidebar subtree under a readable parentThreadId on the same machine. unparent moves it to the top level and takes no parentThreadId. Both require clientRequestId. Both threads must be within your runtime mode. A mesh worker must have launched both. Moving a subtree preserves launch history, ownership and notifications. Check thread.read with view=summary for card.organizedParentThreadId. A thread ID selects that parent, null means top level, and an absent field keeps the original launch grouping.\n\ndetach makes the thread independent: it clears its parent and launcher, ends the completion wakes and origin.report to them, and no longer keeps them from being deleted. It works on this thread, its children and the threads it launched, archived ones too. A child task must have stopped first. A thread started by a bot or by a thread with limited access, or from another machine, stays linked (not_allowed), and a scheduled run cannot detach.\n\nset_project moves an idle thread and its side chats to a project of the same machine, and projectId null takes it out of its project. The working folder follows and the conversation stays. A running thread answers thread_running, so a thread cannot move itself during its own turn; a worktree, archived or subagent thread answers not_allowed. partly_moved means some side chats are left: send the same call again.\n\nWith host, threadId names a thread on that machine (the id it returned). Any thread there whose runtime mode is not above yours can be organized (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched. Archiving a thread drops its open Retry or drop (goat_thread_resend answers one without archiving).\n\nSettling this thread during its active turn returns settlesWhenTurnEnds:true and takes effect when the turn completes successfully. A failure, interruption, or queued message leaves it active.\n\nIf the outcome was lost, read the thread with goat_thread_read: pinned, snoozedAt, settled, archived and unread show which action landed. To re-arm an end-of-turn settle, call settle with a new clientRequestId: it settles that run once however often it is armed.",
     "annotations": {
       "title": "Organize a thread",
       "idempotentHint": false,
@@ -722,7 +765,8 @@
     },
     "parameters": {
       "host": "The machine that owns the thread (device id, Pen node id or unique name, as for goat_thread_send); omit for this machine.",
-      "parentThreadId": "Required only for reparent. The destination thread on the same host as threadId."
+      "parentThreadId": "Required only for reparent. The destination thread on the same host as threadId.",
+      "projectId": "Required only for set_project. A project on the same host as threadId (project.list), or null."
     }
   },
   {

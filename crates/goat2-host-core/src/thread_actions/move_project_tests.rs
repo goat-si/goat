@@ -1,0 +1,276 @@
+//! #7315: [Host::set_thread_project] on a running host.
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use goat2_contracts::{
+    EngineConfig, EngineDriver, EngineRef, FollowUpMode, LogEvent, ModelSelection, ProjectId,
+    RuntimeMode, ThreadCard, ThreadChanged, ThreadCreated, ThreadId, ThreadKind,
+};
+
+use crate::api::Reason;
+use crate::core::{Host, HostOptions};
+use crate::projects::{HostThreads, ProjectThreads};
+use crate::worktree::wiring::WorkspaceChangeGuard;
+
+struct Env {
+    host: Host,
+    data: PathBuf,
+    tmp: tempfile::TempDir,
+}
+
+fn open(data: &Path, default_cwd: &Path) -> Host {
+    let (store, _) = crate::store::LaneAStore::open(data).unwrap();
+    let fake = Arc::new(crate::engine::fake::FakeEngine::new(
+        crate::engine::fake::FakeScript::default(),
+    ));
+    let opts = HostOptions::new(
+        data.into(),
+        1,
+        "t".into(),
+        default_cwd.display().to_string(),
+    );
+    let stalls = crate::stall::StallRecorder::open(data).unwrap();
+    Host::open(opts, Arc::new(store), fake, stalls).unwrap()
+}
+
+impl Env {
+    async fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        for name in ["none", "a", "b"] {
+            std::fs::create_dir_all(tmp.path().join(name)).unwrap();
+        }
+        let host = open(&data, &tmp.path().join("none"));
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        Self { host, data, tmp }
+    }
+
+    fn dir(&self, name: &str) -> String {
+        self.tmp.path().join(name).display().to_string()
+    }
+
+    fn project(&self, name: &str) -> ProjectId {
+        let projects = self.host.projects().as_ref().unwrap();
+        let id = ProjectId::new(format!("p-{name}"));
+        projects
+            .open_folder(&self.dir(name), id, None)
+            .unwrap()
+            .0
+            .id
+    }
+
+    fn thread(&self, id: &str, cwd: &str, edit: impl FnOnce(&mut ThreadCreated)) -> ThreadId {
+        let id = ThreadId::new(id);
+        let mut created = ThreadCreated {
+            capability_ceiling: None,
+            kind: ThreadKind::User,
+            title: id.to_string(),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
+            engine: EngineConfig {
+                additional_workspace_roots: None,
+                interaction_mode: None,
+                provider_instance_id: "codex".into(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "m".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: self.dir(cwd),
+            },
+            follow_up_mode: FollowUpMode::Steer,
+            bot_work_kind: None,
+        };
+        edit(&mut created);
+        self.host.create(&id, created).unwrap();
+        id
+    }
+
+    fn card(&self, id: &ThreadId) -> ThreadCard {
+        self.host.store().card(id).unwrap()
+    }
+
+    fn change(&self, id: &ThreadId, change: ThreadChanged) {
+        let line = LogEvent::ThreadChanged(Box::new(change));
+        self.host.append(id, vec![line]).unwrap();
+    }
+}
+
+fn session(driver: EngineDriver) -> Option<EngineRef> {
+    Some(EngineRef {
+        driver,
+        id: "01a00000-0000-7000-8000-000000000001".into(),
+    })
+}
+
+#[tokio::test]
+async fn a_thread_goes_into_a_project_to_another_and_out_again_and_a_restart_keeps_it() {
+    let env = Env::new().await;
+    let (a, b) = (env.project("a"), env.project("b"));
+    let id = env.thread("t", "none", |t| t.engine_ref = session(EngineDriver::Codex));
+    for (project, dir) in [(Some(&a), "a"), (Some(&b), "b"), (None, "none")] {
+        let card = env
+            .host
+            .set_thread_project(&id, project, None)
+            .await
+            .unwrap();
+        assert_eq!(card.project_id.as_ref(), project);
+        let real = |p: &str| std::fs::canonicalize(p).unwrap();
+        assert_eq!(real(card.resolved_cwd()), real(&env.dir(dir)));
+        assert_eq!(
+            card.engine_ref,
+            session(EngineDriver::Codex),
+            "Codex keeps its session"
+        );
+    }
+    // The same move again writes nothing.
+    let before = env.card(&id).applied_seq;
+    env.host.set_thread_project(&id, None, None).await.unwrap();
+    assert_eq!(env.card(&id).applied_seq, before);
+    env.host
+        .set_thread_project(&id, Some(&b), None)
+        .await
+        .unwrap();
+    env.host.shutdown().await;
+    let (store, _) = crate::store::LaneAStore::open(&env.data).unwrap();
+    let kept = crate::store::ThreadStore::card(&store, &id).unwrap();
+    assert_eq!(kept.project_id, Some(b));
+}
+
+#[tokio::test]
+async fn a_refused_move_leaves_every_thread_as_it_was() {
+    let env = Env::new().await;
+    let a = env.project("a");
+    let main = env.thread("main", "none", |_| {});
+    let side = env.thread("side", "none", |t| {
+        t.side_chat_of = Some(ThreadId::new("main"))
+    });
+    let worker = env.thread("worker", "none", |t| t.kind = ThreadKind::Worker);
+    let archived = env.thread("archived", "none", |_| {});
+    let stamp = Some(Some("2026-12-01T00:00:00Z".into()));
+    env.change(
+        &archived,
+        ThreadChanged {
+            archived_at: stamp,
+            ..Default::default()
+        },
+    );
+    let unsent = env.thread("unsent", "none", |t| {
+        t.engine_ref = session(EngineDriver::Claude)
+    });
+    let all = [&main, &side, &worker, &archived, &unsent];
+    let before = all.map(|id| env.card(id));
+    let refused = async |id: &ThreadId, project: &ProjectId, ceiling| {
+        let moved = env
+            .host
+            .set_thread_project(id, Some(project), ceiling)
+            .await;
+        moved.unwrap_err().code
+    };
+    assert_eq!(refused(&side, &a, None).await, Reason::NotAllowed);
+    assert_eq!(refused(&worker, &a, None).await, Reason::NotAllowed);
+    assert_eq!(refused(&archived, &a, None).await, Reason::NotAllowed);
+    assert_eq!(refused(&unsent, &a, None).await, Reason::NotAllowed);
+    let gone = ProjectId::new("gone");
+    assert_eq!(refused(&main, &gone, None).await, Reason::ProjectNotFound);
+    let low = Some(RuntimeMode::ApprovalRequired);
+    assert_eq!(
+        refused(&main, &a, low).await,
+        Reason::RuntimeModeEscalationDenied
+    );
+    // Its side chat is in another workspace change.
+    let held = WorkspaceChangeGuard::acquire(&env.host, &side).unwrap();
+    assert_eq!(refused(&main, &a, None).await, Reason::ThreadRunning);
+    drop(held);
+    assert_eq!(all.map(|id| env.card(id)), before);
+    std::fs::remove_dir(env.tmp.path().join("a")).unwrap();
+    assert_eq!(refused(&main, &a, None).await, Reason::NotAvailable);
+    env.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn side_chats_go_along_and_a_repeated_move_takes_the_ones_left_behind() {
+    let env = Env::new().await;
+    let a = env.project("a");
+    let main = env.thread("main", "none", |_| {});
+    let of_main = |t: &mut ThreadCreated| t.side_chat_of = Some(ThreadId::new("main"));
+    let open = env.thread("open", "none", of_main);
+    let closed = env.thread("closed", "none", of_main);
+    let stamp = Some(Some("2026-12-01T00:00:00Z".into()));
+    env.change(
+        &closed,
+        ThreadChanged {
+            archived_at: stamp,
+            ..Default::default()
+        },
+    );
+    env.host
+        .set_thread_project(&main, Some(&a), None)
+        .await
+        .unwrap();
+    for id in [&main, &open, &closed] {
+        assert_eq!(env.card(id).project_id.as_ref(), Some(&a), "{id}");
+    }
+    assert!(
+        env.card(&closed).archived_at.is_some(),
+        "a closed side chat stays closed"
+    );
+    // As after a move that stopped halfway: the main thread is there, a side chat is not.
+    env.change(
+        &open,
+        ThreadChanged {
+            project_id: Some(None),
+            ..Default::default()
+        },
+    );
+    env.host
+        .set_thread_project(&main, Some(&a), None)
+        .await
+        .unwrap();
+    assert_eq!(env.card(&open).project_id, Some(a));
+    env.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_session_kept_by_folder_stays_when_the_folder_does() {
+    let env = Env::new().await;
+    let a = env.project("a");
+    let id = env.thread("t", "a", |t| t.engine_ref = session(EngineDriver::Claude));
+    let card = env
+        .host
+        .set_thread_project(&id, Some(&a), None)
+        .await
+        .unwrap();
+    assert_eq!(card.project_id, Some(a));
+    assert_eq!(card.engine_ref, session(EngineDriver::Claude));
+    env.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_delete_leaves_a_thread_that_moved_out_meanwhile() {
+    let env = Env::new().await;
+    let (a, b) = (env.project("a"), env.project("b"));
+    let id = env.thread("t", "a", |t| t.project_id = Some(a.clone()));
+    let threads = HostThreads::new(env.host.clone());
+    let listed = threads.thread_ids(&a).unwrap();
+    assert_eq!(listed, [id.clone()]);
+    env.host
+        .set_thread_project(&id, Some(&b), None)
+        .await
+        .unwrap();
+    let project = a.clone();
+    let deleted = tokio::task::spawn_blocking(move || threads.delete_thread(&project, &listed[0]));
+    deleted.await.unwrap().unwrap();
+    assert_eq!(env.card(&id).project_id, Some(b));
+    env.host.shutdown().await;
+}

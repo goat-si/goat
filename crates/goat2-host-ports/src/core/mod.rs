@@ -14,6 +14,7 @@ pub mod card_forward;
 pub mod chat_approval;
 pub mod child_preparation;
 /// The host command lock (moved from goat2-host-core, a pure type).
+pub mod codex_import;
 pub mod command_lock;
 pub mod command_receipts;
 pub mod commands;

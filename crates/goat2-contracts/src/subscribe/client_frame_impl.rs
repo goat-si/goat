@@ -300,6 +300,9 @@ impl ClientFrame {
             | Self::SetThreadParent {
                 client_request_id, ..
             }
+            | Self::SetThreadProject {
+                client_request_id, ..
+            }
             | Self::RenameThread {
                 client_request_id, ..
             }
@@ -889,6 +892,12 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ImportGoat1Threads {
+                client_request_id, ..
+            }
+            | Self::ListCodexThreads {
+                client_request_id, ..
+            }
+            | Self::ImportCodexThreads {
                 client_request_id, ..
             }
             | Self::OrchestrationChange {

@@ -48,6 +48,21 @@ pub enum ThreadOrganizeInput {
         #[schemars(with = "McpHost")]
         host: Option<McpHost>,
     },
+    /// Move the thread and its side chats to a project of its machine; null takes it out of its
+    /// project. The working folder follows.
+    SetProject {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ProjectText")]
+        thread_id: Option<ThreadId>,
+        #[schemars(with = "crate::serde_util::Nullable<ProjectText>")]
+        project_id: Option<crate::ProjectId>,
+        client_request_id: KeyedClientRequestId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "McpHost")]
+        host: Option<McpHost>,
+    },
     Pin {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -188,6 +203,8 @@ struct ThreadOrganizeInputRaw {
     thread_id: Option<ProjectText>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
     parent_thread_id: Option<ProjectText>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nullable")]
+    project_id: Option<Option<ProjectText>>,
     action: ThreadOrganizeAction,
     #[serde(
         default,
@@ -218,6 +235,7 @@ impl<'de> Deserialize<'de> for ThreadOrganizeInput {
         let host = raw.host;
         if (raw.action != ThreadOrganizeAction::Snooze && snoozed_until.is_some())
             || (raw.action != ThreadOrganizeAction::Reparent && raw.parent_thread_id.is_some())
+            || (raw.action != ThreadOrganizeAction::SetProject && raw.project_id.is_some())
         {
             return Err(de::Error::custom("invalid input"));
         }
@@ -240,6 +258,16 @@ impl<'de> Deserialize<'de> for ThreadOrganizeInput {
             },
             ThreadOrganizeAction::Detach => Self::Detach {
                 thread_id,
+                client_request_id: client_request_id
+                    .ok_or_else(|| de::Error::custom("invalid input"))?,
+                host,
+            },
+            ThreadOrganizeAction::SetProject => Self::SetProject {
+                thread_id,
+                project_id: raw
+                    .project_id
+                    .ok_or_else(|| de::Error::custom("invalid input"))?
+                    .map(|id| crate::ProjectId::new(id.as_str())),
                 client_request_id: client_request_id
                     .ok_or_else(|| de::Error::custom("invalid input"))?,
                 host,
@@ -301,6 +329,7 @@ impl ThreadOrganizeInput {
             Self::Reparent { thread_id, .. }
             | Self::Unparent { thread_id, .. }
             | Self::Detach { thread_id, .. }
+            | Self::SetProject { thread_id, .. }
             | Self::Pin { thread_id, .. }
             | Self::Unpin { thread_id, .. }
             | Self::Snooze { thread_id, .. }
@@ -323,6 +352,9 @@ impl ThreadOrganizeInput {
                 client_request_id, ..
             }
             | Self::Detach {
+                client_request_id, ..
+            }
+            | Self::SetProject {
                 client_request_id, ..
             } => Some(client_request_id),
             Self::Pin {
@@ -361,6 +393,7 @@ impl ThreadOrganizeInput {
             Self::Reparent { host, .. }
             | Self::Unparent { host, .. }
             | Self::Detach { host, .. }
+            | Self::SetProject { host, .. }
             | Self::Pin { host, .. }
             | Self::Unpin { host, .. }
             | Self::Snooze { host, .. }
@@ -379,6 +412,7 @@ impl ThreadOrganizeInput {
             Self::Reparent { host, .. }
             | Self::Unparent { host, .. }
             | Self::Detach { host, .. }
+            | Self::SetProject { host, .. }
             | Self::Pin { host, .. }
             | Self::Unpin { host, .. }
             | Self::Snooze { host, .. }
@@ -399,6 +433,7 @@ pub enum ThreadOrganizeAction {
     Reparent,
     Unparent,
     Detach,
+    SetProject,
     Pin,
     Unpin,
     Snooze,

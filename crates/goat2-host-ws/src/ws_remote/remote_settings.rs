@@ -695,6 +695,12 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::CodexHooks {
         client_request_id, ..
     }
+    | ClientFrame::ListCodexThreads {
+        client_request_id, ..
+    }
+    | ClientFrame::ImportCodexThreads {
+        client_request_id, ..
+    }
     | ClientFrame::SecretProviders {
         client_request_id, ..
     }
@@ -870,6 +876,9 @@ pub(crate) async fn execute_peer_settings_frame(
                 };
                 run_filtered_codex_hooks(host, own_request).await
             }
+            // Import from Codex (MESH_CAP_UI_REMOTE_CODEX_IMPORT): this machine reads its own Codex home.
+            own @ (ClientFrame::ListCodexThreads { .. }
+            | ClientFrame::ImportCodexThreads { .. }) => run_filtered(host, &filter, own).await,
             // On/off, dropped keys and removal of an MCP server: no command, argument, URL or secret
             // text in either direction (the answer is empty; the settings feed shows the result,
             // sanitized). Deduped by request key like any command here.

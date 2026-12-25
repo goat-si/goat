@@ -106,6 +106,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             if let Some(parent) = &e.organized_parent_thread_id {
                 card.organized_parent_thread_id = Some(parent.clone());
             }
+            if let Some(project) = &e.project_id {
+                card.project_id = project.clone();
+            }
             if let Some(registration) = &e.child_registration {
                 fold.running_child_registrations
                     .retain(|r| r.child_thread_id != registration.child_thread_id);

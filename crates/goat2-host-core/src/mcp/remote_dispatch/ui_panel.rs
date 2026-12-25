@@ -467,6 +467,8 @@ pub async fn ui_remote_settings(
         RemoteMachineSurface::ComputerUse
     } else if goat2_host_peer::remote_settings::is_codex_hooks_frame(&frame) {
         RemoteMachineSurface::CodexHooks
+    } else if goat2_host_peer::remote_settings::is_codex_import_frame(&frame) {
+        RemoteMachineSurface::CodexImport
     } else if goat2_host_peer::remote_settings::is_mcp_edit_frame(&frame) {
         RemoteMachineSurface::McpEdit
     } else if goat2_host_peer::remote_settings::is_skills_mcp_frame(&frame) {
@@ -749,6 +751,8 @@ pub(super) enum RemoteMachineSurface {
     McpEdit,
     /// Settings > Providers > Codex hooks (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS]).
     CodexHooks,
+    /// Import from Codex (UiSettings, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_CODEX_IMPORT]).
+    CodexImport,
     WatchPolicy,
     /// Remote live access in Settings (`update_settings.remoteLiveAccess`, [goat2_contracts::LIVE_ACCESS_CAPABILITY]).
     LiveAccess,
@@ -824,6 +828,9 @@ impl RemoteMachineSurface {
             Self::CodexHooks => format!(
                 "{label} runs an older GOAT 2; update it to manage its Codex hooks from this machine"
             ),
+            Self::CodexImport => {
+                format!("{label} runs an older GOAT 2; update it to import its Codex conversations")
+            }
             Self::ProviderAccounts => format!(
                 "{label} runs an older GOAT 2; update it to change its provider accounts from this machine"
             ),
@@ -862,6 +869,7 @@ impl RemoteMachineSurface {
                 client.supports_ui_remote_skills_mcp && client.supports_ui_remote_mcp_edit
             }
             Self::CodexHooks => client.supports_ui_remote_codex_hooks,
+            Self::CodexImport => client.supports_ui_remote_codex_import,
             Self::WatchPolicy => client.supports_ui_watch_policy,
             Self::LiveAccess => client.supports_live_access,
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
@@ -932,6 +940,12 @@ pub(super) async fn ui_remote_machine_rpc(
     let actual_machine = client.peer_machine.clone();
     if let Some(ended) = caller_authority_ended() {
         return Err(ended);
+    }
+    if surface == RemoteMachineSurface::CodexImport {
+        // Reading a large Codex home takes longer than a settings step. A little below the
+        // client's own limits (60 s for the list, 180 s for a batch).
+        client.deadline =
+            tokio::time::Instant::now() + Duration::from_secs(if mutating { 170 } else { 55 });
     }
     let answer_by = client.deadline;
     let (response, _, _) = Box::pin(send_peer_rpc(client, body))

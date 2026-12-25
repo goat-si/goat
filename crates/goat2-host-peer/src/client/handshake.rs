@@ -257,6 +257,7 @@ pub async fn open_peer_rpc(
         supports_ui_remote_skills_mcp: has(crate::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP),
         supports_ui_remote_mcp_edit: has(crate::peer::MESH_CAP_UI_REMOTE_MCP_EDIT),
         supports_ui_remote_codex_hooks: has(crate::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS),
+        supports_ui_remote_codex_import: has(crate::peer::MESH_CAP_UI_REMOTE_CODEX_IMPORT),
         supports_ui_watch_policy: has(crate::peer::MESH_CAP_UI_WATCH_POLICY),
         supports_live_access: has(goat2_contracts::LIVE_ACCESS_CAPABILITY),
         supports_ui_remote_source_control: has(crate::peer::MESH_CAP_UI_REMOTE_SOURCE_CONTROL),

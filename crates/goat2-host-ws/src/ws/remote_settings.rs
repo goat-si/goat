@@ -258,6 +258,8 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ResetBotMemory { .. }
             | ClientFrame::SlackChannel { .. }
             | ClientFrame::BotChannel { .. }
+            | ClientFrame::ListCodexThreads { .. }
+            | ClientFrame::ImportCodexThreads { .. }
             | ClientFrame::CodexHooks {
                 request: goat2_contracts::CodexHooksRequest::List {
                     thread_id: None,
@@ -636,6 +638,8 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::RevokeSecret { req_id, .. }
                 | ClientFrame::SecretProviders { req_id, .. }
                 | ClientFrame::RemoveMcpServer { req_id, .. }
+                | ClientFrame::ListCodexThreads { req_id, .. }
+                | ClientFrame::ImportCodexThreads { req_id, .. }
                 | ClientFrame::CodexHooks { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };
