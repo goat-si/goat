@@ -24,6 +24,7 @@ import {
   ReferenceSlots,
   SizeOptions,
 } from "./MediaStudioOptions.tsx";
+import { onDemand } from "./onDemand.ts";
 import { loadMediaStudioParts, OptionsSheet } from "./deferredMediaStudioParts.tsx";
 import { mediaStudioStore, takePendingMediaView, useMediaStudioState } from "../../media-gen/studio.ts";
 import { useMediaStudioController } from "./useMediaStudioController.ts";
@@ -39,38 +40,15 @@ const MediaProvidersPanel = lazy(() => import("./MediaProvidersPanel.tsx").then(
 
 // The lightbox and its details panel are not needed when the page opens: they load on the first tile hover or focus (or
 // an open), so the first open does not wait, and stay out of the studio's first chunk (manifest chunkGzipMax).
-type LightboxComponent = typeof import("../../media-gen/MediaLightbox.tsx").MediaLightbox;
-let loadedLightbox: LightboxComponent | null = null;
-let lightboxLoad: Promise<LightboxComponent> | null = null;
-const lightboxListeners = new Set<() => void>();
-function loadLightbox(): Promise<LightboxComponent> {
-  lightboxLoad ??= import("../../media-gen/MediaLightbox.tsx").then(
-    (m) => {
-      loadedLightbox = m.MediaLightbox;
-      for (const listener of [...lightboxListeners]) listener();
-      return m.MediaLightbox;
-    },
-    (error: unknown) => {
-      // A failed chunk load can be tried again on the next open.
-      lightboxLoad = null;
-      throw error;
-    },
-  );
-  return lightboxLoad;
-}
-function subscribeLightbox(listener: () => void): () => void {
-  lightboxListeners.add(listener);
-  return () => {
-    lightboxListeners.delete(listener);
-  };
-}
+const lightbox = onDemand(() => import("../../media-gen/MediaLightbox.tsx").then((m) => m.MediaLightbox));
 const preloadLightbox = () => {
-  if (loadedLightbox === null) void loadLightbox().catch(() => undefined);
+  lightbox.load().catch(() => undefined);
 };
-/** A pointer or focus on the stage (a tile, the prompt): fetch the lightbox and the running-job cards before they are needed. */
+/** A pointer or focus on the stage (a tile, the prompt): fetch the lightbox, the running-job cards and the on-demand parts before they are needed. */
 const preloadStage = () => {
   preloadLightbox();
   preloadMediaPendingTile();
+  void loadMediaStudioParts();
 };
 
 const FILTER_LABEL = {
@@ -98,7 +76,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
     if (pending !== null) preloadLightbox();
     return pending;
   });
-  const Lightbox = useSyncExternalStore(subscribeLightbox, () => loadedLightbox, () => null);
+  const Lightbox = useSyncExternalStore(lightbox.subscribe, lightbox.read, lightbox.read).value;
   const [picking, setPicking] = useState(false);
   const [mask, setMask] = useState<{ src: string; Painter: Awaited<ReturnType<typeof loadPainter>> } | null>(null);
   const [providersOpen, setProvidersOpen] = useState(false);
@@ -173,8 +151,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
   const readyProviderCount = studio.providers.filter((p) => p.ready).length;
   const openItem = (item: MediaLibraryItem) => {
     setViewId(item.id);
-    if (loadedLightbox !== null) return;
-    void loadLightbox().catch(() => {
+    lightbox.load().catch(() => {
       setViewId((current) => (current === item.id ? null : current));
       toastManager.add({ type: "error", title: t("app.chunkLoadFailed") });
     });

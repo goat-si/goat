@@ -2,38 +2,20 @@
 // and a part that is drawn earlier loads them itself. When they did not load, a menu says so with a retry.
 import { createElement, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
 import { useWebT } from "../../i18n/index.ts";
+import { onDemand } from "./onDemand.ts";
 
 type Parts = typeof import("./MediaStudioOnDemand.tsx");
-interface Loaded { readonly parts: Parts | null; readonly failed: boolean }
-
-let loaded: Loaded = { parts: null, failed: false };
-let pending: Promise<void> | null = null;
-const listeners = new Set<() => void>();
-function settle(next: Loaded): void {
-  loaded = next;
-  for (const listener of [...listeners]) listener();
-}
+const parts = onDemand(() => import("./MediaStudioOnDemand.tsx"));
 
 /** Loads the parts once; after a failure the next call fetches them again. */
 export function loadMediaStudioParts(): Promise<void> {
-  pending ??= import("./MediaStudioOnDemand.tsx").then(
-    (parts) => settle({ parts, failed: false }),
-    () => {
-      pending = null;
-      settle({ parts: null, failed: true });
-    },
-  );
-  return pending;
+  return parts.load().then(() => undefined, () => undefined);
 }
 
 function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
   void loadMediaStudioParts();
-  return () => {
-    listeners.delete(listener);
-  };
+  return parts.subscribe(listener);
 }
-const read = () => loaded;
 
 function LoadFailed() {
   const t = useWebT();
@@ -49,8 +31,8 @@ function LoadFailed() {
 
 function part<Name extends keyof Parts>(name: Name, Failed: ComponentType | null = LoadFailed) {
   return function MediaStudioPart(props: ComponentProps<Parts[Name]>) {
-    const { parts, failed } = useSyncExternalStore(subscribe, read, read);
-    if (parts) return createElement(parts[name] as unknown as ComponentType<object>, props);
+    const { value, failed } = useSyncExternalStore(subscribe, parts.read, parts.read);
+    if (value) return createElement(value[name] as unknown as ComponentType<object>, props);
     return failed && Failed ? <Failed /> : null;
   };
 }
@@ -61,3 +43,6 @@ export const FormatOptions = part("FormatOptions");
 export const OptionsSheet = part("OptionsSheet");
 /** Only names what a switch already did: without its chunk the options themselves still show the new values. */
 export const SwitchNotice = part("SwitchNotice", null);
+/** Pointing at the gallery or the prompt loads the chunk again when it did not load; a tile's actions show on hover or focus. */
+export const TileActions = part("TileActions", null);
+export const MaskButton = part("MaskButton", null);

@@ -13,19 +13,14 @@ import { toastManager } from "../../components/ui/toast";
 import { useWebT, webT } from "../../i18n/index.ts";
 import {
   AlertSmallIcon,
-  DownloadIcon,
-  EditPencilIcon,
   GalleryIcon,
   PlayIcon,
-  ReferenceIcon,
   RerollIcon,
   StarIcon,
-  TrashIcon,
 } from "../../media-gen/icons.tsx";
-import { HintButton, MediaButton, MediaRevealFrame } from "../../media-gen/HintButton.tsx";
+import { MediaButton, MediaRevealFrame } from "../../media-gen/HintButton.tsx";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
-  downloadMediaItemFile,
   exceedsHostedMediaLimit,
   formatMediaLengthLabel,
   isHostedMediaWeb,
@@ -33,6 +28,8 @@ import {
 } from "../../media-gen/useMediaFileSrc.ts";
 import { formatBytes } from "../../lib/formatBytes.ts";
 import { EmptyState } from "../../components/ui/empty.tsx";
+import { onDemand } from "./onDemand.ts";
+import { TileActions } from "./deferredMediaStudioParts.tsx";
 
 export interface MediaGalleryActions {
   readonly onOpen: (item: MediaLibraryItem) => void;
@@ -65,33 +62,17 @@ const seenTileIds = new Set<string>();
 const decodedMediaSrcs = new Set<string>();
 
 // Running and failed cards load apart from the gallery (MediaPendingTile.tsx): they appear only after Generate.
-type PendingTileComponent = typeof import("./MediaPendingTile.tsx").MediaPendingTile;
-let loadedPendingTile: PendingTileComponent | null = null;
-let pendingTileLoad: Promise<PendingTileComponent> | null = null;
-const pendingTileListeners = new Set<() => void>();
-function subscribePendingTile(listener: () => void): () => void {
-  pendingTileListeners.add(listener);
-  return () => {
-    pendingTileListeners.delete(listener);
-  };
-}
-/** Starts loading the running and failed cards (prompt focus, a listed job); a failed chunk load says so once. */
-export function preloadMediaPendingTile(): void {
-  if (loadedPendingTile !== null || pendingTileLoad !== null) return;
-  pendingTileLoad = import("./MediaPendingTile.tsx").then(
-    (m) => {
-      loadedPendingTile = m.MediaPendingTile;
-      for (const listener of [...pendingTileListeners]) listener();
-      return m.MediaPendingTile;
-    },
+const pendingTile = onDemand(() =>
+  import("./MediaPendingTile.tsx").then(
+    (m) => m.MediaPendingTile,
     (error: unknown) => {
-      // The next preload tries again.
-      pendingTileLoad = null;
       toastManager.add({ type: "error", title: webT("app.chunkLoadFailed") });
       throw error;
     },
-  );
-  pendingTileLoad.catch(() => undefined);
+  ));
+/** Starts loading the running and failed cards (prompt focus, a listed job); a failed chunk load says so once. */
+export function preloadMediaPendingTile(): void {
+  pendingTile.load().catch(() => undefined);
 }
 
 function rememberBounded(set: Set<string>, value: string): void {
@@ -172,7 +153,7 @@ export function MediaGallery({
   ];
   const laid = balanceMasonryColumns(cells, columns, cellAspect);
   const running = pending.filter((job) => job.status === "running").length;
-  const PendingTile = useSyncExternalStore(subscribePendingTile, () => loadedPendingTile, () => null);
+  const PendingTile = useSyncExternalStore(pendingTile.subscribe, pendingTile.read, pendingTile.read).value;
   // Like lazy(): a listed job starts loading its card (usually already here, preloaded on prompt focus).
   if (pending.length > 0 && PendingTile === null) preloadMediaPendingTile();
   const rootStyle = {
@@ -236,7 +217,6 @@ function MediaTile({
   readonly isNew: boolean;
 }) {
   const t = useWebT();
-  const [confirm, setConfirm] = useState(false);
   const [shouldEnter] = useState(() => !seenTileIds.has(item.id));
   const isVideo = item.kind === "video";
   // A grid tile never reads a video file: videos show a still card and load only when the person opens them.
@@ -271,7 +251,6 @@ function MediaTile({
     if (failedSrc !== resolvedSrc) setFailedSrc(resolvedSrc);
   }
 
-  const saveLabel = item.saved ? t("mediaGen.action.unsave") : t("mediaGen.action.save");
   const tileStyle = {
     aspectRatio: String(aspect),
     "--ms-stagger-delay": `${Math.min(order, MAX_STAGGER_INDEX) * STAGGER_STEP_MS}ms`,
@@ -364,57 +343,7 @@ function MediaTile({
           <StarIcon className="size-3" filled />
         </span>
       ) : null}
-      {picking ? null : (
-        <div className="ms-tile-veil">
-          <div className="ms-tile-actions" data-corner="top" onClick={(e) => e.stopPropagation()}>
-            <HintButton
-              type="button"
-              className="ms-chip-btn"
-              aria-pressed={item.saved}
-              aria-label={saveLabel}
-              hint={saveLabel}
-              data-media-action="save"
-              onClick={() => actions.onToggleSaved(item)}
-            >
-              <StarIcon className="size-3.5" filled={item.saved} />
-            </HintButton>
-            {hostedTooLarge ? null : (
-              <HintButton
-                type="button"
-                className="ms-chip-btn"
-                aria-label={t("mediaGen.action.download")}
-                hint={t("mediaGen.action.download")}
-                data-media-action="download"
-                onClick={() => void downloadMediaItemFile(item).catch(() => undefined)}
-              >
-                <DownloadIcon className="size-3.5" />
-              </HintButton>
-            )}
-          </div>
-          <div className="ms-tile-actions" data-corner="bottom" onClick={(e) => e.stopPropagation()}>
-            {isVideo ? null : (
-              <>
-                <HintButton type="button" className="ms-chip-btn" aria-label={t("mediaGen.action.reference")} hint={t("mediaGen.action.reference")} data-media-action="reference" onClick={() => actions.onReference(item)}>
-                  <ReferenceIcon className="size-3.5" />
-                </HintButton>
-                <HintButton type="button" className="ms-chip-btn" aria-label={t("mediaGen.action.edit")} hint={t("mediaGen.action.edit")} data-media-action="edit" onClick={() => actions.onEdit(item)}>
-                  <EditPencilIcon className="size-3.5" />
-                </HintButton>
-              </>
-            )}
-            {confirm ? (
-              <button type="button" className="ms-chip-btn" data-media-action="delete-confirm" onClick={() => actions.onDelete(item)} onBlur={() => setConfirm(false)} autoFocus>
-                <TrashIcon className="size-3.5" />
-                <span className="ms-chip-label">{t("mediaGen.action.deleteConfirm")}</span>
-              </button>
-            ) : (
-              <HintButton type="button" className="ms-chip-btn" aria-label={t("mediaGen.action.delete")} hint={t("mediaGen.action.delete")} data-media-action="delete" onClick={() => setConfirm(true)}>
-                <TrashIcon className="size-3.5" />
-              </HintButton>
-            )}
-          </div>
-        </div>
-      )}
+      {picking ? null : <TileActions item={item} actions={actions} hostedTooLarge={hostedTooLarge} />}
     </div>
   );
 }

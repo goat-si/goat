@@ -18,12 +18,12 @@ import {
   type MediaStudioReference,
 } from "@goat2/client";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
-import { ChevronDownIcon, CloseSmallIcon, GeminiBrandIcon, MaskBrushIcon, MediaImageIcon, MediaVideoIcon, EditPencilIcon, PlusIcon, RatioGlyph } from "../../media-gen/icons.tsx";
+import { ChevronDownIcon, CloseSmallIcon, GeminiBrandIcon, MediaImageIcon, MediaVideoIcon, EditPencilIcon, PlusIcon, RatioGlyph } from "../../media-gen/icons.tsx";
 import { HintButton } from "../../media-gen/HintButton.tsx";
 import { formatMediaRatioLabel, formatMediaSizeLabel, mediaFormatLabel, mediaQualityLabel } from "../../media-gen/studio.ts";
 import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
 import { observeResize } from "../../uiHelpersEntry.ts";
-import { FormatOptions, ModelOptions } from "./deferredMediaStudioParts.tsx";
+import { FormatOptions, MaskButton, ModelOptions } from "./deferredMediaStudioParts.tsx";
 import type { MediaStudioController } from "./useMediaStudioController.ts";
 
 type T = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
@@ -535,19 +535,7 @@ export function ReferenceSlots({
           <PlusIcon className="size-4" />
         </HintButton>
       ) : null}
-      {onMask ? (
-        <HintButton
-          type="button"
-          className="ms-ref-add"
-          aria-pressed={hasMask === true}
-          aria-label={t("mediaGen.studio.mask")}
-          hint={t("mediaGen.studio.mask")}
-          onClick={onMask}
-          data-media-mask=""
-        >
-          <MaskBrushIcon className="size-4" />
-        </HintButton>
-      ) : null}
+      {onMask ? <MaskButton pressed={hasMask === true} onClick={onMask} /> : null}
     </div>
   );
 }

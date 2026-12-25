@@ -1,13 +1,15 @@
-// What Media Studio draws only after a click: the model list, the Add menu, the body of More, the options sheet of a
-// narrow window, and the line that says what a model switch changed. One chunk (deferredMediaStudioParts.tsx), so the
+// What Media Studio draws only after a click or on hover: the model list, the Add menu, the body of More, the options
+// sheet of a narrow window, a tile's actions, the mask button of an edit, and the line that says what a model switch changed. One chunk (deferredMediaStudioParts.tsx), so the
 // page's first chunk does not carry them (#7115).
 import { useState, type ReactNode } from "react";
-import { groupMediaModelsByRoute, mediaModelKey, mediaModelRouteKind, type MediaModelCapability, type MediaRouteKind, type MediaStudioOptionChange } from "@goat2/client";
+import { groupMediaModelsByRoute, mediaModelKey, mediaModelRouteKind, type MediaLibraryItem, type MediaModelCapability, type MediaRouteKind, type MediaStudioOptionChange } from "@goat2/client";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
 import { HintButton } from "../../media-gen/HintButton.tsx";
-import { CloseSmallIcon } from "../../media-gen/icons.tsx";
+import { CloseSmallIcon, DownloadIcon, EditPencilIcon, MaskBrushIcon, ReferenceIcon, StarIcon, TrashIcon } from "../../media-gen/icons.tsx";
 import { mediaFormatLabel, mediaQualityLabel } from "../../media-gen/studio.ts";
 import { ChoiceChips, focusPopover, MediaProviderMark, radioGroupKeys, routeShortLabelKey, tabStop, usePopoverDismiss, type OptionPick } from "./MediaStudioOptions.tsx";
+import { downloadMediaItemFile } from "../../media-gen/useMediaFileSrc.ts";
+import type { MediaGalleryActions } from "./MediaGallery.tsx";
 import type { MediaStudioController, MediaStudioSwitchNotice } from "./useMediaStudioController.ts";
 
 type T = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
@@ -205,4 +207,72 @@ function describeSwitchNotice(notice: MediaStudioSwitchNotice, t: T): string {
 export function SwitchNotice({ notice }: { readonly notice: MediaStudioSwitchNotice }) {
   const t = useWebT();
   return <div className="ms-hint" role="status" data-media-switch-notice="" data-goat-view-enter="">{describeSwitchNotice(notice, t)}</div>;
+}
+
+/** What a gallery tile offers on hover or focus: save and download on top, reference, edit and delete at the bottom. */
+export function TileActions({ item, actions, hostedTooLarge }: { readonly item: MediaLibraryItem; readonly actions: MediaGalleryActions; readonly hostedTooLarge: boolean }) {
+  const t = useWebT();
+  const [confirm, setConfirm] = useState(false);
+  const saveLabel = item.saved ? t("mediaGen.action.unsave") : t("mediaGen.action.save");
+  return (
+    <div className="ms-tile-veil">
+      <div className="ms-tile-actions" data-corner="top" onClick={(e) => e.stopPropagation()}>
+        <HintButton
+          type="button"
+          className="ms-chip-btn"
+          aria-pressed={item.saved}
+          aria-label={saveLabel}
+          hint={saveLabel}
+          data-media-action="save"
+          onClick={() => actions.onToggleSaved(item)}
+        >
+          <StarIcon className="size-3.5" filled={item.saved} />
+        </HintButton>
+        {hostedTooLarge ? null : (
+          <HintButton
+            type="button"
+            className="ms-chip-btn"
+            aria-label={t("mediaGen.action.download")}
+            hint={t("mediaGen.action.download")}
+            data-media-action="download"
+            onClick={() => void downloadMediaItemFile(item).catch(() => undefined)}
+          >
+            <DownloadIcon className="size-3.5" />
+          </HintButton>
+        )}
+      </div>
+      <div className="ms-tile-actions" data-corner="bottom" onClick={(e) => e.stopPropagation()}>
+        {item.kind === "video" ? null : (
+          <>
+            <HintButton type="button" className="ms-chip-btn" aria-label={t("mediaGen.action.reference")} hint={t("mediaGen.action.reference")} data-media-action="reference" onClick={() => actions.onReference(item)}>
+              <ReferenceIcon className="size-3.5" />
+            </HintButton>
+            <HintButton type="button" className="ms-chip-btn" aria-label={t("mediaGen.action.edit")} hint={t("mediaGen.action.edit")} data-media-action="edit" onClick={() => actions.onEdit(item)}>
+              <EditPencilIcon className="size-3.5" />
+            </HintButton>
+          </>
+        )}
+        {confirm ? (
+          <button type="button" className="ms-chip-btn" data-media-action="delete-confirm" onClick={() => actions.onDelete(item)} onBlur={() => setConfirm(false)} autoFocus>
+            <TrashIcon className="size-3.5" />
+            <span className="ms-chip-label">{t("mediaGen.action.deleteConfirm")}</span>
+          </button>
+        ) : (
+          <HintButton type="button" className="ms-chip-btn" aria-label={t("mediaGen.action.delete")} hint={t("mediaGen.action.delete")} data-media-action="delete" onClick={() => setConfirm(true)}>
+            <TrashIcon className="size-3.5" />
+          </HintButton>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Opens the mask painter for the image being edited. */
+export function MaskButton({ pressed, onClick }: { readonly pressed: boolean; readonly onClick: () => void }) {
+  const t = useWebT();
+  return (
+    <HintButton type="button" className="ms-ref-add" aria-pressed={pressed} aria-label={t("mediaGen.studio.mask")} hint={t("mediaGen.studio.mask")} onClick={onClick} data-media-mask="">
+      <MaskBrushIcon className="size-4" />
+    </HintButton>
+  );
 }
