@@ -91,13 +91,17 @@ final class Build34ReplacementHelloTests: XCTestCase {
         let owners = LiveConnectionOwners(), order = Order()
         owners.claim(environmentID: "a", socketID: "s1")
         let claimed = expectation(description: "The next socket has the state")
+        let started = DispatchSemaphore(value: 0), hasState = DispatchSemaphore(value: 0)
         XCTAssertTrue(owners.release(environmentID: "a", socketID: "s1") {
             DispatchQueue.global().async {
+                started.signal()
                 owners.claim(environmentID: "a", socketID: "s2")
                 order.add("claimed")
+                hasState.signal()
                 claimed.fulfill()
             }
-            Thread.sleep(forTimeInterval: 0.1)
+            XCTAssertEqual(started.wait(timeout: .now() + 10), .success)
+            XCTAssertEqual(hasState.wait(timeout: .now() + 0.1), .timedOut, "It waits for the cleanup")
             order.add("cleaned")
         })
         await fulfillment(of: [claimed], timeout: 5)
