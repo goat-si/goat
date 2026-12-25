@@ -113,7 +113,11 @@ async fn read_around_frame(frame: &str, set_up: &str) -> Option<Value> {
         setTimeout(end, 900)</script>"# // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
     );
     let server = Server::start(std::sync::Arc::new(move |path: &str| {
-        let body = if path == "/frame" { CLEARS } else { &body };
+        let body = match path {
+            "/frame" => CLEARS,
+            "/plain" => "<p>plain</p>",
+            _ => &body,
+        };
         ("text/html".to_owned(), Vec::new(), body.to_owned())
     }))
     .await;
@@ -160,6 +164,18 @@ async fn the_first_document_of_a_frame_is_watched_from_its_start() {
             assert_eq!(shown.len() as u64 + withheld, 3, "{frame}: {read}");
         }
     }
+}
+
+/// Pages with frames log while those load. A new document that is noticed before it has anything in it costs
+/// no line, not even one from the moment of the switch.
+#[tokio::test]
+async fn what_the_page_logs_while_a_frame_changes_its_document_is_shown() {
+    let during = r#"f.contentWindow.addEventListener("pagehide", () => console.log("during"));"#;
+    let Some(read) = read_around_frame("f.src = '/plain'", during).await else {
+        return;
+    };
+    assert_eq!(texts(&read), ["before", "during", "after"], "{read}");
+    assert_eq!(read["dropped"], 0, "{read}");
 }
 
 /// Editable elements and shadow roots are only seen by the full read, so the last one is when the frame goes.

@@ -58,14 +58,18 @@
   // the same origin. The script does not start again there, so it moves on to the new document itself.
   function follow() {
     if (document !== watched) {
+      // A document without any element yet has not held a value: nobody missed anything.
+      var begun = Boolean(document.documentElement);
       watch();
       countedAt = performance.now();
       readAll();
-      // A line from the millisecond of this read may be older than the read, so the gap ends with the
-      // next one. Waiting for it (bounded) keeps what the page logs right after this out of the gap.
-      var now = Date.now();
-      for (var i = 0; i < 100000 && Date.now() === now; i += 1);
-      skip(watchedAt, now + 1);
+      if (begun) {
+        // A line from the millisecond of this read may be older than the read, so the gap ends with the
+        // next one. Waiting for it (bounded) keeps what the page logs right after this out of the gap.
+        var now = Date.now();
+        for (var i = 0; i < 100000 && Date.now() === now; i += 1);
+        skip(watchedAt, now + 1);
+      }
     }
     watchedAt = Date.now();
   }

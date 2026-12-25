@@ -41,6 +41,9 @@ Not a Windows rule: nothing in the cause depends on the system. Which browsers b
    it as a gap and hands it to the readable page around it, as it does with values, since a removed frame takes its
    history along. The gap ends on the next millisecond of the clock, so a line of the same millisecond falls inside.
    At most 64 gaps are kept. One more turns them all into "nothing before now is covered".
+   A new document that has no element yet when it is noticed leaves no gap, as it has held nothing. That was so in 36 of
+   36 probed switches. Without this rule a page lost lines it logged itself while its frames loaded:
+   `cross_origin_frames_in_the_pages_process_work_the_same` failed in 2 of 51 single runs of the draft.
 3. `js/sensitive_history_read.js` answers the gaps of every document it visited. `ops_logs_console.rs` withholds a
    replayed line inside a gap. An answer without a readable list of gaps covers nothing.
 
