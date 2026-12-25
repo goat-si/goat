@@ -965,3 +965,31 @@ fn a_sealed_frame_names_its_device_and_no_other_frame_does() {
         );
     }
 }
+
+/// Which requests are held back when the sending chat holds Google Workspace data. A person's own
+/// request and one that only names things are not.
+#[test]
+fn only_requests_with_an_agents_words_name_the_chat_they_come_from() {
+    let body = |value: Value| serde_json::from_value::<PeerRpcBody>(value).unwrap();
+    let me = ThreadId::new("thr_a");
+    let send = body(json!({
+        "op": "send_thread", "callerThreadId": "thr_a", "threadId": "thr_b", "text": "words"
+    }));
+    assert_eq!(send.sends_text_of(), Some(&me));
+    let stop = json!({"op": "stop_thread", "callerThreadId": "thr_a", "threadId": "thr_b"});
+    assert_eq!(body(stop).sends_text_of(), None);
+    let read = json!({"op": "read_thread", "callerThreadId": "thr_a", "threadId": "thr_b"});
+    assert!(body(read).reads_thread_text());
+
+    let mut report = body(json!({
+        "op": "deliver_origin_report", "correlationId": "c", "remoteThreadId": "thr_a",
+        "status": "completed", "summary": "words of a mail", "source": "agent", "grant": "g"
+    }));
+    assert_eq!(report.sends_text_of(), Some(&me));
+    // A report still arrives, without its words and files. Nothing else can go without them.
+    assert!(report.withhold_report_text(WITHHELD));
+    let left = serde_json::to_string(&report).unwrap();
+    assert!(!left.contains("words of a mail") && !left.contains("grant"));
+    let mut send = send;
+    assert!(!send.withhold_report_text(WITHHELD));
+}

@@ -218,6 +218,11 @@ extension GoatBotPageProjection {
         #endif
     }
 
+    /// Whether a message is a bot's note to itself between its work. An engine that names no phase writes answers.
+    static func isWorkingNote(_ item: [String: Any]) -> Bool {
+        ["commentary", "partial_answer"].contains(((item["phase"] as? String) ?? "").lowercased())
+    }
+
     static func sanitizeBotReplyText(_ text: String) -> String {
         guard !text.isEmpty else { return "" }
         #if canImport(GoatClientCore)
@@ -233,7 +238,7 @@ extension GoatBotPageProjection {
         #if canImport(GoatClientCore)
         return GoatClientCore.isSuppressedAssistantMessage(text: trimmed, streaming: true) || isPlaceholder(trimmed)
         #else
-        if isPlaceholder(trimmed) { return true }
+        if isPlaceholder(trimmed) || ThreadLeafDirectives.strip(trimmed, streaming: true).isEmpty { return true }
         if isStreamingNonPlaintextCodeFence(trimmed) { return false }
         if MobileWireFeedBridge.couldBeNoReplySuppressedPrefix(trimmed) { return true }
         let normalized = trimmed.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")

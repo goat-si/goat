@@ -56,6 +56,23 @@ final class S8cNewTaskDraftScreenTests: XCTestCase {
         XCTAssertEqual(scratchHero.compactProjectAccessibilityLabel, "Project: No project")
     }
 
+    func testTheDraftWithoutAProjectIsTranslated() {
+        let korean = Locale(identifier: "ko")
+        let hero = NewTaskDraftPresentation.hero(isScratch: true, projectTitle: nil, locale: korean)
+        XCTAssertEqual(hero.headline, "무엇을 작업할까요?")
+        XCTAssertEqual(hero.projectButtonLabel, "프로젝트 없음")
+        for language in ["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"] {
+            let locale = Locale(identifier: language)
+            let hero = NewTaskDraftPresentation.hero(isScratch: true, projectTitle: nil, locale: locale)
+            let machine = NewTaskDraftPresentation.environmentControl(label: "Studio Mac", kind: .desktop, isConnected: true, locale: locale)
+            XCTAssertNotEqual(hero.headline, "What should we work on?", language)
+            XCTAssertNotEqual(hero.projectButtonLabel, "No project", language)
+            XCTAssertNotEqual(machine.displayLabel, "on Studio Mac", language)
+            XCTAssertTrue(machine.displayLabel.contains("Studio Mac"), language)
+            XCTAssertNotEqual(TerminalL10n.string(.searchMachines, locale: locale), "Search machines", language)
+        }
+    }
+
     func testEnvironmentControlPresentationAndAccessibility() {
         let connected = NewTaskDraftPresentation.environmentControl(
             label: "mac-studio",

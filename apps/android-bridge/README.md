@@ -25,6 +25,22 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
 - Every dial has a new nonce. Phone and host prove that they know the token, which is never sent.
 - An answer of 401 ends dialing until the person pairs again.
 - The app has no Pen library yet. `BridgeTransport` is the interface a Pen 2 adapter implements, with the service `goat2`.
+- `health` says whether the phone can take screenshots (`screenshotSupported`) and whether the person covered the screen
+  (`screenCovered`).
+
+## Files
+
+- Phone to computer: the person shares files with GOAT Bridge and agrees on its screen. They wait in the private folder of the app,
+  16 MB a file, 50 files and 200 MB at most. The computer lists, reads and removes them by id. A revoke or another pairing deletes
+  them.
+- Computer to phone: the file arrives in parts and waits in the private folder until its size and SHA-256 are right. Then it is
+  saved to `Download/GOAT`. A pause, a revoke or a lost connection drops an unfinished file.
+
+## What the person can turn on
+
+- Black screen (Android 13 and later): the display is black for people nearby, and the computer goes on below it. Only the person
+  ends it, with Show screen on the bar or with a pause. The connection, a revoke or this app in front do not end it.
+- Pause with volume down: while the computer is connected, one press pauses it. The key never resumes.
 
 ## What a host cannot do
 
@@ -39,7 +55,11 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
 
 - Before Android 14 an app cannot ask whether a window is protected against capture. There the list of protected apps and a check
   for black pictures decide, and text of a protected window of an unlisted app stays readable.
-- Android 10 has no screenshots for accessibility services.
+- Android 10 has no screenshots for accessibility services. The answer is `screenshot_unsupported`, and reading the elements works.
+- Below the black screen Android 13 allows no picture (`screen_covered`). Android 14 and later put it together from the windows of
+  the apps and the keyboard, so bars of the system are black in it. An app whose picture does not have the size of its window
+  refuses the whole picture.
+- The black screen takes no touches, so that the computer can work. A touch by the person reaches the app below it.
 - Pictures of other apps in the list of recent apps are not covered, unless those apps protect themselves.
 - A host can paste the clipboard into a field, through the menu that Android shows there. That can include a password field.
 - A pause takes a touch back that is under way. This relies on how Android 10 to 15 treat a gesture that continues an unknown

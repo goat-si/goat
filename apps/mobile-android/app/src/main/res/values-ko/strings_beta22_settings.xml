@@ -34,11 +34,11 @@
     <string name="b22_direct_mode_unknown">직접 연결 모드를 보려면 %1$s에 연결하세요.</string>
     <string name="b22_direct_mode_not_reported">%1$s은(는) 직접 연결 모드를 알려주지 않습니다.</string>
     <string name="b22_direct_note_relay_only">Windows는 릴레이만 사용합니다.</string>
-    <string name="b22_direct_note_relayless">이 컴퓨터에 닿는 릴레이가 없어서 다른 머신과 휴대폰이 직접 연결합니다.</string>
-    <string name="b22_direct_note_leased">%1$s에서 머신 추가가 열려 있는 동안 열려 있습니다.</string>
+    <string name="b22_direct_note_relayless">이 컴퓨터에 닿는 릴레이가 없어서 다른 기기와 휴대폰이 직접 연결합니다.</string>
+    <string name="b22_direct_note_leased">%1$s에서 기기 추가가 열려 있는 동안 열려 있습니다.</string>
     <string name="b22_direct_note_failed">직접 연결 수신에 실패했습니다: %1$s</string>
     <string name="b22_direct_note_listening">%1$s에서 수신 중</string>
-    <string name="b22_direct_mode_change">%1$s에서 변경하세요: 설정 › 머신 › 직접 연결.</string>
+    <string name="b22_direct_mode_change">%1$s에서 변경하세요: 설정 › 기기 › 직접 연결.</string>
     <!-- Machine detail, provider state and update checks -->
     <string name="b22_provider_sign_in_needed">로그인 필요</string>
     <string name="b22_provider_open_sign_in">%1$s 계정 로그인 열기</string>

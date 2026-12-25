@@ -153,6 +153,7 @@ async fn stop_promptly(host: &Host, tid: &ThreadId) -> CommandValue {
             client_request_id: "checkpoint-stop-stop".into(),
             thread_id: tid.clone(),
             machine: None,
+            expected_run_id: None,
         }),
     )
     .await

@@ -121,6 +121,9 @@ describe("cross-language seam contracts", () => {
     for (const frame of ["list_webhook_deliveries", "test_webhook_task", "replay_webhook_delivery", "rotate_webhook_token"]) {
       expect(variants.has(frame), frame).toBe(true);
     }
+    // A phone starts no script of its own on the host. Pausing is as harmless as running a routine.
+    expect(variants.has("test_gate_script")).toBe(true);
+    expect(variants.has("pause_thread_automations")).toBe(false);
     expect(variants.has("subscribe_storage_cleanup")).toBe(true);
     expect(variants.has("not_a_frame")).toBe(false);
   });

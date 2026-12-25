@@ -34,7 +34,7 @@
     <string name="b22_bot_status_down">작동하지 않음</string>
     <string name="b22_bot_status_attention">확인 필요</string>
     <string name="b22_bot_home_offline">홈 기기가 오프라인이에요 (%1$s)</string>
-    <string name="b22_bot_manage_computers">컴퓨터 관리</string>
+    <string name="b22_bot_manage_computers">기기 관리</string>
     <string name="b22_bot_move_home">%1$s(으)로 옮기기</string>
     <string name="b22_bot_moving_home">옮기는 중…</string>
     <string name="b22_bot_moved_home">이제 %1$s이(가) 봇의 답을 맡아요.</string>

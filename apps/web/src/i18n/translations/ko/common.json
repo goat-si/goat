@@ -21,6 +21,8 @@
   "common.channelsHostUnexpectedReply": "호스트가 예상치 못한 채널 응답을 반환했어요.",
   "common.channelsHubConnectedMany": "채널 {count}개 연결됨",
   "common.channelsHubConnectedOne": "{platform} 연결됨",
+  "common.channelsHubConnectedShortMany": "{count}개 연결됨",
+  "common.channelsHubConnectedShortOne": "1개 연결됨",
   "common.channelsHubConnecting": "연결 중",
   "common.channelsHubError": "채널 오류",
   "common.channelsHubNotSetUp": "설정 필요",

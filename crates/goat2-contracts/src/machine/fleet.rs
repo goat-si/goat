@@ -472,6 +472,15 @@ pub struct FleetAlert {
     #[ts(optional)]
     #[schemars(with = "MachineRef")]
     pub holder: Option<MachineRef>,
+    /// The settings page of the app where a person deals with it (`/settings/machines`). Absent-only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub settings_deep_link: Option<String>,
 }
 impl<'de> Deserialize<'de> for FleetAlert {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -490,6 +499,8 @@ impl<'de> Deserialize<'de> for FleetAlert {
             lines: Option<Vec<String>>,
             #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
             holder: Option<MachineRef>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            settings_deep_link: Option<String>,
         }
         let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid FleetAlert"))?;
         Ok(Self {
@@ -502,6 +513,7 @@ impl<'de> Deserialize<'de> for FleetAlert {
             action: r.action,
             lines: r.lines,
             holder: r.holder,
+            settings_deep_link: r.settings_deep_link,
         })
     }
 }

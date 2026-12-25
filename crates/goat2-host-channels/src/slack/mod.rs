@@ -29,6 +29,7 @@ mod tools_exec;
 #[cfg(test)]
 mod tools_tests;
 
+use goat2_host_kit::sqlite_journal::Journal;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -98,12 +99,12 @@ pub(super) fn configure_sqlite_connection(
 ) -> rusqlite::Result<()> {
     conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
     // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+    let journal = wal.then(|| Journal::prepare(conn, "slack")).transpose()?;
     configure_auto_vacuum(conn)?;
-    if wal {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+    if let Some(journal) = journal {
+        journal.apply(conn, "NORMAL")?;
         conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
         conn.pragma_update(None, "journal_size_limit", SQLITE_JOURNAL_SIZE_LIMIT_BYTES)?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
     }
     Ok(())
 }

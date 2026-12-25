@@ -371,6 +371,7 @@ pub(super) fn created(title: &str, project: Option<&str>) -> ThreadCreated {
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 
@@ -3632,4 +3633,16 @@ fn the_search_index_bounds_its_wal_with_journal_size_limit() {
             .unwrap();
         assert_eq!(limit, 64 * 1024 * 1024);
     }
+}
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(
+        dir.path(),
+        "search.sqlite",
+        |dir| {
+            SearchIndex::open(dir).unwrap();
+        },
+    );
 }

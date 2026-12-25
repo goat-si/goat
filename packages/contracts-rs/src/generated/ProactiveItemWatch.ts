@@ -5,4 +5,8 @@ import type { ProactiveWatchKind } from "./ProactiveWatchKind.ts";
  * The rule that found an item. A web item has the source kind `threads`, which every older reader knows, so
  * that a phone or a second machine without this field still reads the whole message.
  */
-export type ProactiveItemWatch = { ruleId: string, kind: ProactiveWatchKind, };
+export type ProactiveItemWatch = { ruleId: string, kind: ProactiveWatchKind,
+/**
+ * The settings page of the app where a person changes the rule (`/settings/bots-channels#proactive-briefings`).
+ */
+settingsDeepLink?: string, };

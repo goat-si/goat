@@ -128,7 +128,6 @@ impl From<FfiToolVisibilityItem> for ToolVisibilityItem {
 }
 
 /// Reads the saved toolCallVisibility setting. An unknown value reads as Show all.
-#[uniffi::export]
 pub fn tool_call_visibility_from_setting(
     raw: String,
 ) -> Result<FfiToolCallVisibility, FfiThreadControlError> {
@@ -136,7 +135,6 @@ pub fn tool_call_visibility_from_setting(
 }
 
 /// The value to save for a choice, such as hideSuccessful.
-#[uniffi::export]
 pub fn tool_call_visibility_setting(
     visibility: FfiToolCallVisibility,
 ) -> Result<String, FfiThreadControlError> {
@@ -144,7 +142,6 @@ pub fn tool_call_visibility_setting(
 }
 
 /// Whether a row shows. Assistant replies in Zen are chosen by the feed, not by this rule.
-#[uniffi::export]
 pub fn tool_visibility(
     item: FfiToolVisibilityItem,
     visibility: FfiToolCallVisibility,
@@ -153,7 +150,6 @@ pub fn tool_visibility(
 }
 
 /// tool_visibility for a turn item as the host sent it.
-#[uniffi::export]
 pub fn tool_visibility_json(
     item_json: String,
     visibility: FfiToolCallVisibility,
@@ -166,7 +162,6 @@ pub fn tool_visibility_json(
 }
 
 /// tool_visibility_json for a JSON array of items, one decision per entry in the same order.
-#[uniffi::export]
 pub fn tool_visibilities_json(
     items_json: String,
     visibility: FfiToolCallVisibility,

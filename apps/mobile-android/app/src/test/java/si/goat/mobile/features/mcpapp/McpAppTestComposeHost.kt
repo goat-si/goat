@@ -1,5 +1,6 @@
 package si.goat.mobile.features.mcpapp
 
+import si.goat.mobile.testsupport.findComposeRoots
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -113,11 +114,6 @@ internal class McpAppTestComposeHost {
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
     }
 
-    private fun findComposeRoots(view: View): List<ViewRootForTest> = when (view) {
-        is ViewRootForTest -> listOf(view)
-        is ViewGroup -> (0 until view.childCount).flatMap { findComposeRoots(view.getChildAt(it)) }
-        else -> emptyList()
-    }
 
     private fun findWebViewsIn(view: View): List<WebView> = when (view) {
         is WebView -> listOf(view)

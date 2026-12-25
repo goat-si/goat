@@ -638,6 +638,7 @@ async fn public_delete_refuses_local_launch_even_without_parent_link() {
                 engine: source.engine,
                 follow_up_mode: source.follow_up_mode,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -1276,6 +1277,7 @@ async fn writes_landing_between_a_decision_and_its_commit() {
         client_request_id: None,
         request_hash: None,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     let remade = store.create(&id, created).unwrap().card;
     assert_eq!(remade.applied_seq, old.applied_seq);

@@ -20800,12 +20800,15 @@
       "type": "object"
     },
     {
-      "description": "Stop the thread's current run (the explicit Stop button).",
+      "description": "Stop the thread's current run (the explicit Stop button). With `expectedRunId` never another\nrun than that one: while another one is active the Stop changes nothing and answers\n`conflict` / `stale_run`. An older host ignores the field.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "expectedRunId": {
+          "$ref": "#/$defs/RunId"
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
@@ -24553,6 +24556,85 @@
         "reqId",
         "clientRequestId",
         "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Run a routine's gate script once, in the folder and mode of a real run, without running the\nroutine: no record, no thread, no model. `gateScript` and `gateTimeoutMs` replace the stored ones.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "gateScript": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateTimeoutMs": {
+          "format": "uint32",
+          "maximum": 120000,
+          "minimum": 100,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "test_gate_script",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Pause every enabled routine bound to one thread at once.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pause_thread_automations",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
       ],
       "type": "object"
     },

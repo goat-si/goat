@@ -327,6 +327,8 @@ fn a_purge_of_a_folder_with_a_persons_files_is_refused_before_anything_stops() {
         "--data-dir",
         data.to_str().unwrap(),
     ];
+    // Written once a person allows or refuses Google Workspace data for an AI account.
+    std::fs::write(data.join("connector-google-ai-transfer.json"), "{}").unwrap();
     let (code, refused) = uninstall(&m, &args);
     let still = running();
     // A folder that holds only what a host writes is purged: the list of its names is complete.

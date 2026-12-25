@@ -240,6 +240,7 @@ impl Rig {
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();

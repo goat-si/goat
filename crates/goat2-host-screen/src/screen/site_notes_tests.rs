@@ -354,3 +354,11 @@ fn reserve_and_release_delivery_track_touch_gate_write_agent_and_enforce_lru_evi
         "concurrent reserve_delivery must deliver exactly once"
     );
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(dir.path(), "notes.sqlite", |dir| {
+        SiteNotesStore::open(&dir.join("notes.sqlite")).unwrap();
+    });
+}

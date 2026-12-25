@@ -48,7 +48,7 @@ import { Group, GroupSeparator } from "../components/ui/group";
 import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { ScrollArea } from "../components/ui/scroll-area";
-import { Spinner } from "../components/ui/spinner";
+import { GitStatusLoadingRow } from "./GitStatusLoadingRow.tsx";
 import { Textarea } from "../components/ui/textarea";
 import { toastManager } from "../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
@@ -382,10 +382,7 @@ function LocalGitActionsControl({
   if (isPanel && statusError) return <div role="alert" className="my-2 flex min-w-0 w-full items-center gap-2 px-2 text-xs text-muted-foreground">
     <span className="min-w-0 flex-1 break-words">{localizeHostError(statusError, undefined, remoteTimeoutContext)}</span><ThreadDetailsControl part="meta" className="w-auto shrink-0" size="xs" variant="ghost" onClick={() => { setStatusEntry({ scope: currentScope, status: null, error: null }); setReloadTick((tick) => tick + 1); }}>{t("status.action.retry")}</ThreadDetailsControl>
   </div>;
-  if (isPanel && !compact && gitStatus === null) return <div role="status" data-git-status-loading="" className="mx-2 my-2 flex items-center gap-2 text-xs text-muted-foreground">
-    <Spinner aria-hidden className="size-3.5 shrink-0" />
-    <span>{t("forge.statusLoading")}</span>
-  </div>;
+  if (isPanel && !compact && gitStatus === null) return <GitStatusLoadingRow />;
   if (gitStatus !== null && !gitStatus.isRepo) return isPanel ? <InitializeGitRow disabled={draftWriteBlocked || (!resolvedThreadId && !draftId)} run={async () => { await port.initGit({ cwd: gitCwd, ...(resolvedThreadId ? { threadId: resolvedThreadId } : { cwdOnlyIntent: "local_draft" as const }) }); notifyWorkspaceMutation(gitCwd, resolvedThreadId && client ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine?.nodeId : undefined); setReloadTick((tick) => tick + 1); }} /> : null;
   const activeActionProgress = actionProgress?.scope === currentScope ? actionProgress : null;
   const gitActionProgress = resolveGitActionProgressPresentation({

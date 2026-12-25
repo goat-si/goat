@@ -51,4 +51,5 @@ uuid.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

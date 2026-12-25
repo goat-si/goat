@@ -214,6 +214,7 @@ fn test_created(title: &str) -> ThreadCreated {
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 

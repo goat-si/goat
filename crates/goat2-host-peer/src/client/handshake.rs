@@ -158,6 +158,7 @@ pub async fn open_peer_rpc(
     let supports_ui_secret_envelopes = has(crate::peer::MESH_CAP_UI_SECRET_ENVELOPES);
 
     Ok(PeerRpcClient {
+        workspace_data: None,
         socket,
         peer_node_id,
         peer_device_id: hello.machine.node_id.clone(),

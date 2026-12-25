@@ -1,5 +1,6 @@
 {
   "automations.action.enableAria": "启用 {title}",
+  "automations.action.pauseAll": "全部暂停",
   "automations.action.pauseAria": "暂停 {title}",
   "automations.action.runNowAria": "立即运行 {title}",
   "automations.cadence.everyDay": "每天",

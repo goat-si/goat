@@ -468,6 +468,9 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "connector_default_write_tier_request" => {
             roundtrip::<ConnectorDefaultWriteTierRequest>(value)
         }
+        "google_ai_transfer_policy_state" => roundtrip::<GoogleAiTransferPolicyState>(value),
+        "google_ai_transfer_consent_request" => roundtrip::<GoogleAiTransferConsentRequest>(value),
+        "google_ai_transfer_paid_key_request" => roundtrip::<GoogleAiTransferPaidKeyRequest>(value),
         "bot_read_only_allow_record" => roundtrip::<BotReadOnlyAllowRecord>(value),
         "approval_origin" => roundtrip::<ApprovalOrigin>(value),
         "board_event" => roundtrip::<BoardEvent>(value),
@@ -943,6 +946,9 @@ fn schema(root: &str) -> Value {
         "connector_approval_decision_request" => s!(ConnectorApprovalDecisionRequest),
         "connector_tool_tier_update_request" => s!(ConnectorToolTierUpdateRequest),
         "connector_default_write_tier_request" => s!(ConnectorDefaultWriteTierRequest),
+        "google_ai_transfer_policy_state" => s!(GoogleAiTransferPolicyState),
+        "google_ai_transfer_consent_request" => s!(GoogleAiTransferConsentRequest),
+        "google_ai_transfer_paid_key_request" => s!(GoogleAiTransferPaidKeyRequest),
         "bot_read_only_allow_record" => s!(BotReadOnlyAllowRecord),
         "approval_origin" => s!(ApprovalOrigin),
         "board_event" => s!(BoardEvent),

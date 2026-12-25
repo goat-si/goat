@@ -204,7 +204,6 @@ impl From<CompactBeforeSendDecision> for FfiCompactBeforeSendDecision {
 }
 
 /// State and label of a compaction item from its status and token counts.
-#[uniffi::export]
 pub fn compaction_state(
     status: String,
     before_tokens: Option<u64>,
@@ -214,13 +213,11 @@ pub fn compaction_state(
 }
 
 /// 293611 reads 294K.
-#[uniffi::export]
 pub fn format_token_count(value: u64) -> Result<String, FfiThreadControlError> {
     run_contained(|| Ok(core_tc::format_token_count(value)))
 }
 
 /// Whether the host runs this text as a compaction on this driver.
-#[uniffi::export]
 pub fn is_compact_command(
     text: String,
     driver: Option<String>,
@@ -229,7 +226,6 @@ pub fn is_compact_command(
 }
 
 /// The idle compaction mode of a provider instance, from the server settings object.
-#[uniffi::export]
 pub fn resolve_idle_compaction(
     server_settings_json: String,
     provider_instance_id: String,
@@ -243,13 +239,11 @@ pub fn resolve_idle_compaction(
 
 /// Whether an answered question told Claude to stop asking about compaction. answers_json is the
 /// answers object of one resolved question request.
-#[uniffi::export]
 pub fn resume_compaction_dismissed(answers_json: String) -> Result<bool, FfiThreadControlError> {
     run_contained(|| core_tc::resume_compaction_dismissed(&answers_json).map_err(Into::into))
 }
 
 /// Whether the next plain send into an idle thread sends /compact first.
-#[uniffi::export]
 pub fn compact_before_send(
     input: FfiCompactBeforeSendInput,
 ) -> Result<FfiCompactBeforeSendDecision, FfiThreadControlError> {

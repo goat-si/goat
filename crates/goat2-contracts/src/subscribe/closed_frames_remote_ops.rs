@@ -127,6 +127,18 @@ closed_frame!(closed_test_webhook_task, (String, String, String, Option<String>)
     scheduled_task_id: String,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] body: Option<String>
 }, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.body));
+closed_frame!(closed_test_gate_script, (String, String, String, Option<String>, Option<u32>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    scheduled_task_id: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] gate_script: Option<String>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] gate_timeout_ms: Option<u32>
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.gate_script, r.gate_timeout_ms));
+closed_frame!(closed_pause_thread_automations, (String, String, ThreadId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "client_frame_id")] thread_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, ThreadId(r.thread_id)));
 closed_frame!(closed_replay_webhook_delivery, (String, String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

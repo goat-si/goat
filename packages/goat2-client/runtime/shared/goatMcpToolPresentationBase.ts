@@ -6,7 +6,7 @@
 import { pullRequestToolDefinitions } from "./goatMcpPullRequestToolPresentation.ts";
 import { lifecycleToolDefinitions } from "./goatMcpLifecycleToolPresentation.ts";
 import { goatCallTarget } from "@goat2/contracts/agentSurface/callArguments";
-import { resolveAgentSurfaceEntry } from "@goat2/contracts/agentSurface/resolve";
+import { resolveAgentSurfaceName } from "@goat2/contracts/agentSurface/names";
 
 import { type GoatMcpToolDefinition, tool } from "@goat2/client/goat-mcp-tool-definition";
 import { normalizeGoatMcpToolLabel } from "@goat2/client/goat-mcp-tool-label";
@@ -886,7 +886,7 @@ export function resolveGoatMcpItemCall(item: {
   const target =
     resolveGoatMcpShippedToolId(item.toolName) === "goat_call" ? goatCallTarget(input) : {};
   const path = target.path;
-  const entry = typeof path === "string" ? resolveAgentSurfaceEntry(path) : undefined;
+  const entry = typeof path === "string" ? resolveAgentSurfaceName(path) : undefined;
   const args = isRecord(target.args) ? target.args : {};
   const call =
     entry === undefined || entry.resource === "surface"

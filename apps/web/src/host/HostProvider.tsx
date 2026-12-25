@@ -17,8 +17,10 @@ import { memoryStorage, localStorageOutbox } from "./outbox.ts";
 import { SwitchableTransport } from "./switchableTransport.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
+import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
-import { createHostedSessionController, type HostedSessionController } from "../hosted/hostedSessionClient.ts";
+import { loadHostedSessionClient } from "../hosted/hostedChunks.ts";
+import type { HostedSessionController } from "../hosted/hostedSessionClient.ts";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { keyMachine } from "./threadIdentity.ts";
 import { threadPopoutOutboxKey } from "../desktop/threadPopoutOutbox.ts";
@@ -124,8 +126,9 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
   } };
 }
 
-/** The host this location names (desktop preload, `?host=`, the hosted origin, or none: offline), or null when it asks
- * for the fake host (`?fake=<scene>`, or the browser prototype's demo), which loadHostFromLocation loads on demand. */
+/** The host this location names (desktop preload, `?host=`, or none: offline), or null when it is one whose code
+ * loadHostFromLocation loads on demand: the hosted origin's session, or the fake host (`?fake=<scene>`, or the browser
+ * prototype's demo). */
 export function createHostFromLocation(loc: Location = window.location): HostContextValue | null {
   const params = new URLSearchParams(loc.search);
   const injected = window.goat2Host;
@@ -134,16 +137,7 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   if (injected || hostParam) {
     return createLocalSession(injected, hostParam, urlToken, loc);
   }
-  const hostedOrigin = isHostedBrowserOrigin(loc);
-  if (hostedOrigin && !injected && !hostParam) {
-    // Hosted browser workspace (`nightly.app.trygoat.ai` / `app.trygoat.ai`): scrub `#web_auth=`
-    // immediately and bridge authenticated sessions over Noise_IK E2EE Pen Relay without touching localStorage.
-    // A per-host controller isolates each host's HostClient, memory outbox, and asset blobs across host switches.
-    void bootstrapHostedAuthIfNeeded({ hostedOrigin: true, loc });
-    const hostedSession = createHostedSessionController();
-    const initial = hostedSession.getSnapshot();
-    return { ...initial, hostedSession };
-  }
+  if (isHostedBrowserOrigin(loc)) return null;
   const fakeScene = params.get("fake");
   if (fakeScene === null && import.meta.env.VITE_GOAT2_MODE !== "prototype") {
     // No host configured (e.g. a desktop build whose preload failed): show the real disconnected
@@ -159,10 +153,25 @@ function fakeSceneFromLocation(loc: Location): string | null {
   return new URLSearchParams(loc.search).get("fake");
 }
 
-/** createHostFromLocation, else the fake host from ./demoHost.ts, imported only now. */
+/**
+ * Hosted browser workspace (`nightly.app.trygoat.ai` / `app.trygoat.ai`): scrub `#web_auth=` immediately (before the
+ * first await) and bridge authenticated sessions over Noise_IK E2EE Pen Relay without touching localStorage. A per-host
+ * controller isolates each host's HostClient, memory outbox, and asset blobs across host switches.
+ */
+async function loadHostedHost(loc: Location): Promise<HostContextValue> {
+  // Hosted from the first task on, with no connection yet: whatever asks meanwhile gets nothing, never this origin.
+  setHostedHttpSource(() => null);
+  void bootstrapHostedAuthIfNeeded({ hostedOrigin: true, loc });
+  const { createHostedSessionController } = await loadHostedSessionClient();
+  const hostedSession = createHostedSessionController();
+  return { ...hostedSession.getSnapshot(), hostedSession };
+}
+
+/** createHostFromLocation, else the hosted session, else the fake host from ./demoHost.ts, each imported only now. */
 export async function loadHostFromLocation(loc: Location = window.location): Promise<HostContextValue> {
   const configured = createHostFromLocation(loc);
   if (configured) return configured;
+  if (isHostedBrowserOrigin(loc)) return loadHostedHost(loc);
   const { createDemoHost } = await import("./demoHost.ts");
   return createDemoHost(new URLSearchParams(loc.search), fakeSceneFromLocation(loc));
 }
@@ -499,10 +508,37 @@ export function withThreadMeta(derived: DerivedThread, caughtUp: boolean, hasOld
   return hit;
 }
 
+const watchedSubscribersByClient = new WeakMap<HostClient, Map<string, (listener: () => void) => () => void>>();
+/** threadSubscriberFor that also watches the thread on its host for as long as it is subscribed. */
+function watchedThreadSubscriberFor(client: HostClient, threadId: string | null, owner: MachineRef | undefined): (listener: () => void) => () => void {
+  if (!threadId) return NOOP_SUBSCRIBE;
+  const byThread = watchedSubscribersByClient.get(client) ?? new Map<string, (listener: () => void) => () => void>();
+  watchedSubscribersByClient.set(client, byThread);
+  const key = threadId + "\0" + (owner?.nodeId ?? "");
+  const existing = byThread.get(key);
+  if (existing) return existing;
+  let active = 0;
+  const subscribe = (listener: () => void) => {
+    active += 1;
+    byThread.set(key, subscribe);
+    // The listener first, so it hears what the watch brings at once.
+    const unsubscribe = threadSubscriberFor(client, threadId)(listener);
+    const unwatch = client.watchThread(threadId, owner);
+    return () => {
+      unwatch();
+      unsubscribe();
+      active -= 1;
+      if (active === 0 && byThread.get(key) === subscribe) byThread.delete(key);
+    };
+  };
+  byThread.set(key, subscribe);
+  return subscribe;
+}
+
 /** Subscribe to a thread while mounted; returns its derived view. */
 export function useThread(threadId: string | null, owner?: MachineRef): ThreadResult {
   const { client } = useHostContext();
-  useEffect(() => (threadId ? client.watchThread(threadId, owner) : undefined), [client, threadId, owner]);
+  const view = useThreadViewFrom(client, threadId, watchedThreadSubscriberFor(client, threadId, owner));
   // A machine-scoped key whose card has not arrived (a child or link of a thread on another machine) still names its
   // machine: hold interest in it so the host links that machine and the card can arrive (owner bug 2026-12-04).
   const remoteMachine = useCardsSelector(
@@ -510,7 +546,6 @@ export function useThread(threadId: string | null, owner?: MachineRef): ThreadRe
     (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name,
   );
   useMachineInterest(remoteMachine, "focus", { open: true });
-  const view = useThreadView(threadId);
   // Lane C C5-3: a fenced thread's transcript stops where its log stops (no live run, queue, starting rows or asks).
   const fencedAt = useCardsSelector((s) => (threadId ? s.state.cards[threadId]?.fenced?.at ?? null : null), Object.is);
   const derived = withFence(deriveThreadCached(view), fencedAt);
@@ -537,8 +572,12 @@ function displayView(view: ThreadView | undefined, open: boolean) {
 export function useThreadView(threadId: string | null): ThreadView | undefined {
   // Slice-scoped subscription: streaming deltas on other threads or card updates never wake this hook.
   const { client } = useHostContext();
+  return useThreadViewFrom(client, threadId, threadSubscriberFor(client, threadId));
+}
+
+function useThreadViewFrom(client: HostClient, threadId: string | null, subscribe: (listener: () => void) => () => void): ThreadView | undefined {
   return useSyncExternalStore(
-    threadSubscriberFor(client, threadId),
+    subscribe,
     () => {
       const snapshot = client.getSnapshot();
       return threadId ? displayView(snapshot.state.threads[threadId], snapshot.connection === "open") : undefined;

@@ -528,7 +528,6 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
       }
     }
   }
-  useEffect(() => controller?.retain(), [controller]);
   // Per-thread watches: only a thread that gains or loses its place is watched or released. Releasing them all on every change
   // evicted most of their transcripts (closed threads are kept for a few only), and the host sent them again in full.
   useEffect(() => {

@@ -136,6 +136,47 @@
         "packageName": "com.example.browser",
         "url": "https://example.com/page"
       }
+    },
+    {
+      "id": "13",
+      "op": "file_list",
+      "params": {}
+    },
+    {
+      "id": "14",
+      "op": "file_read",
+      "params": {
+        "id": "00000000000000000000000000000001",
+        "offset": 0
+      }
+    },
+    {
+      "id": "15",
+      "op": "file_remove",
+      "params": {
+        "id": "00000000000000000000000000000001"
+      }
+    },
+    {
+      "id": "16",
+      "op": "file_put",
+      "params": {
+        "transferId": "00000000000000000000000000000001",
+        "offset": 0,
+        "name": "note.txt",
+        "size": 2,
+        "sha256": "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+        "dataBase64": "aGk="
+      }
+    },
+    {
+      "id": "17",
+      "op": "file_put",
+      "params": {
+        "transferId": "00000000000000000000000000000001",
+        "offset": 2,
+        "dataBase64": ""
+      }
     }
   ],
   "responses": [

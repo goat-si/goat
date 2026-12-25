@@ -591,6 +591,36 @@ impl PenHttpMedia {
         .unwrap_or(0)
     }
 
+    /// Cancels every request, stops the proxy and empties the pool; later requests fail `canceled`. Idempotent.
+    pub fn shutdown(&self) {
+        // Also tears down the Tokio runtime safely (offloading off Tokio worker threads if called reentrantly).
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            if self.inner.shut.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let running: Vec<Cancel> = {
+                let mut ops = lock(&self.inner.ops);
+                ops.early.clear();
+                ops.running.values().cloned().collect()
+            };
+            for c in running {
+                c.cancel();
+            }
+            if let Some(proxy) = self.inner.proxy.get() {
+                proxy.shutdown();
+            }
+            self.inner.pool.evict();
+            self.inner.dialer.clear();
+            let runtime = lock(&self.inner.runtime).take();
+            if let Some(rt) = runtime {
+                shutdown_runtime_safely(rt);
+            }
+        }));
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl PenHttpMedia {
     /// Before a dial that needs a phone slot of its own on another transport (a Go socket or pairing): closes the idle
     /// sessions that the request's phone key holds at its node in every Rust pool of the process, and completes with
     /// `{"closed":true}` once they closed or the close-idle wait passed. Request JSON: `{noiseKey, nodeId}`.
@@ -644,33 +674,6 @@ impl PenHttpMedia {
             u32::try_from(self.inner.owners.sweep(&owner, below)).unwrap_or(u32::MAX)
         }))
         .unwrap_or(0)
-    }
-
-    /// Cancels every request, stops the proxy and empties the pool; later requests fail `canceled`. Idempotent.
-    pub fn shutdown(&self) {
-        // Also tears down the Tokio runtime safely (offloading off Tokio worker threads if called reentrantly).
-        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            if self.inner.shut.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            let running: Vec<Cancel> = {
-                let mut ops = lock(&self.inner.ops);
-                ops.early.clear();
-                ops.running.values().cloned().collect()
-            };
-            for c in running {
-                c.cancel();
-            }
-            if let Some(proxy) = self.inner.proxy.get() {
-                proxy.shutdown();
-            }
-            self.inner.pool.evict();
-            self.inner.dialer.clear();
-            let runtime = lock(&self.inner.runtime).take();
-            if let Some(rt) = runtime {
-                shutdown_runtime_safely(rt);
-            }
-        }));
     }
 
     /// Panics caught at the boundary or in tasks, and completions whose foreign call failed.

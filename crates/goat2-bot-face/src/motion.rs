@@ -13,7 +13,7 @@ use crate::moves::{NO_OFFSETS, Offsets, Running, offsets};
 use crate::plans::{Plan, Planned, Plans};
 use crate::pose::{FacePose, rest_pose};
 use crate::rig::{
-    BagEntry, Cue, Cues, GESTURES, Gesture, Move, MoveName, Order, Range, Rig, SizeRule,
+    BagEntry, ByState, Cue, Cues, GESTURES, Gesture, Move, MoveName, Order, Range, Rig, SizeRule,
     StateMotion, TAPS,
 };
 use crate::size::size_rule;
@@ -30,6 +30,7 @@ const MAX_DRAG_PX: f64 = 1e6;
 pub(crate) struct FaceMotion {
     rig: &'static Rig,
     has_ears: bool,
+    rises: ByState<f64>,
     random: Random,
     step_ms: f64,
     step_seconds: f64,
@@ -99,11 +100,13 @@ impl FaceMotion {
         seed: &str,
         size_px: f64,
         state: FaceState,
+        rises: ByState<f64>,
     ) -> Self {
         let step_ms = 1000.0 / rig.steps_per_second;
         let mut motion = Self {
             rig,
             has_ears,
+            rises,
             random: Random::new(hash_seed(seed)),
             step_ms,
             step_seconds: 1.0 / rig.steps_per_second,
@@ -340,7 +343,7 @@ impl FaceMotion {
     }
 
     pub(crate) fn rest_pose(&self) -> FacePose {
-        rest_pose(self.rig, self.state)
+        rest_pose(self.rig, self.state, &self.rises)
     }
 
     pub(crate) fn read(&self) -> FacePose {
@@ -368,6 +371,7 @@ impl FaceMotion {
             mouth: self.mouth,
             flap_left: clamp(springs.ear_left.at, low, high),
             flap_right: clamp(springs.ear_right.at, low, high),
+            rise: springs.rise.at,
         }
     }
 
@@ -837,6 +841,8 @@ impl FaceMotion {
             ty += breath.ty * lungs;
             sq += breath.sq * lungs;
         }
+        let [new, old] = [self.state, self.shown].map(|state| self.rises[state as usize]);
+        let rise = new.max(old);
         let mut round = if *aware && (self.round_eyes || self.hover) {
             1.0
         } else {
@@ -859,6 +865,8 @@ impl FaceMotion {
         springs.ty.target = ty;
         springs.sq.target = sq;
         springs.round.target = round;
+        // The eyes of the last state keep their height until the lids have closed over them.
+        springs.rise.target = rise;
         if self.has_ears {
             let lift_speed = (self.moves.ty - before.ty) / self.step_seconds;
             let flap = pose.flap
@@ -956,6 +964,7 @@ impl FaceMotion {
         springs.ty.place(pose.ty);
         springs.sq.place(pose.sq);
         springs.zoom.place(pose.zoom);
+        springs.rise.place(pose.rise);
         if self.has_ears {
             springs.ear_left.place(pose.flap_left);
             springs.ear_right.place(pose.flap_right);

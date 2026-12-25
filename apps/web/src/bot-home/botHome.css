@@ -664,28 +664,6 @@ button.bh-group-row:hover { background: var(--goat2-surface-muted, #F3F3F4); }
   min-height: 42px;
   padding: 10px 12px;
 }
-.bh-inline-link {
-  align-items: center;
-  appearance: none;
-  background: transparent;
-  border: none;
-  border-radius: var(--radius-mark);
-  color: var(--fg-link);
-  cursor: pointer;
-  display: inline-flex;
-  flex-shrink: 0;
-  font: inherit;
-  font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 500;
-  gap: 3px;
-  line-height: 16px;
-  min-height: 24px;
-  padding: 2px 6px;
-  transition: background-color 120ms ease;
-  white-space: nowrap;
-}
-.bh-inline-link:hover { background: var(--goat2-surface-muted, #F3F3F4); }
 .bh-row-chevron {
   color: var(--goat2-disabled-icon, #B8BCC4);
   display: inline-flex;
@@ -790,7 +768,6 @@ button.bh-group-row:focus-visible,
 }
 .bh-section-action:focus-visible,
 .bh-section-icon-btn:focus-visible,
-.bh-inline-link:focus-visible,
 .bh-icon-dismiss:focus-visible {
   outline: 2px solid var(--goat2-focus-ring, #0169CC);
   outline-offset: 2px;
@@ -1239,7 +1216,7 @@ button.bh-group-row:focus-visible,
 
 @media (prefers-reduced-motion: reduce) {
   .bh-button, .bh-pin-action, .bh-tile-main, .bh-row, .bh-hub-row, .bh-list-row, .bh-file-row,
-  .bh-section-action, .bh-section-icon-btn, .bh-group-row, .bh-group-footer, .bh-inline-link, .bh-row-chevron, .bh-icon-dismiss,
+  .bh-section-action, .bh-section-icon-btn, .bh-group-row, .bh-group-footer, .bh-row-chevron, .bh-icon-dismiss,
   .bh-worker-open, .bh-worker-fold-btn, .bh-worker-fold-chevron { transition: none; }
 }
 /* Activity at a glance (BotActivityBuckets): quiet counts above the bot's lists, none for zero. */

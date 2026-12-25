@@ -60,16 +60,10 @@ class UsageHeadlessRenderTest {
     private val ui = ComposeWindowDriver()
     private val outputDir = File("build/outputs/usage-renders")
 
-    private fun removeWindowsExcept(keep: View?) {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().filter { it !== keep }.forEach { remove.invoke(global, it, true) }
-    }
 
     @After
     fun tearDown() {
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     @Test
@@ -180,7 +174,7 @@ class UsageHeadlessRenderTest {
         shot("usage-tokens-1d")
 
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
         return files
     }
 
@@ -192,7 +186,7 @@ class UsageHeadlessRenderTest {
         val file = File(outputDir, "usage-not-attached-$suffix.png")
         ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels), file)
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
         return file
     }
 
@@ -211,7 +205,7 @@ class UsageHeadlessRenderTest {
         val file = File(outputDir, "usage-account-not-attached-$suffix.png")
         ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels), file)
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
         return file
     }
 

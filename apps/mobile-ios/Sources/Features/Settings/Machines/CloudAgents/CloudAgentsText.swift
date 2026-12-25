@@ -38,7 +38,7 @@ enum CloudAgentsText {
     static func badge(_ key: String) -> String {
         switch key {
         case "submitting": pair("Starting", "시작하는 중")
-        case "booting": pair("Machine starting", "머신 시작 중")
+        case "booting": pair("Machine starting", "기기 시작 중")
         case "running": pair("Working", "작업 중")
         case "waiting_input": pair("Waiting for you", "답변 필요")
         case "budget_paused": pair("Stopped at its cost limit", "비용 한도에서 멈춤")
@@ -79,7 +79,7 @@ enum CloudAgentsText {
     static func confirm(_ key: String?) -> String {
         key == "ends_session"
             ? pair("Its work ends at the provider and cannot be continued.", "프로바이더에서 작업이 끝나고 다시 이어 갈 수 없어요.")
-            : pair("The session's machine runs at the provider and can cost money.", "세션의 머신이 프로바이더에서 실행되며 비용이 들 수 있어요.")
+            : pair("The session's machine runs at the provider and can cost money.", "세션의 기기가 프로바이더에서 실행되며 비용이 들 수 있어요.")
     }
 
     static func cost(spent: Int?, limit: Int?) -> String? {
