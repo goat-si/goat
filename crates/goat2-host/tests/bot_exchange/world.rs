@@ -9,8 +9,10 @@ use goat2_contracts::{
 use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadSendArgs, WsHost};
 use goat2_host::bot::guards::GuardOptions;
 use goat2_host::bot::registry;
+use goat2_host::core::actor::{Msg, NewInput};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
+use goat2_host::engine::{EngineEvent, SteerStatus};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host_mcp_dispatch::HostMcp as _;
@@ -139,6 +141,14 @@ impl World {
             .unwrap();
     }
 
+    /// The host wakes `thread` with `text` and says nothing about where the wake comes from.
+    pub async fn wake(&self, thread: &ThreadId, text: &str) {
+        let wake = NewInput::system(text.into(), format!("wake {text}").replace(' ', "-"));
+        goat2_host::core::commands::ask(&self.host, thread, |tx| Msg::Wake(wake, tx))
+            .await
+            .unwrap();
+    }
+
     pub fn active_run(&self, thread: &ThreadId) -> Option<RunId> {
         self.host.runtime_of(thread).and_then(|rt| rt.active_run)
     }
@@ -204,16 +214,41 @@ impl World {
             .await
     }
 
-    /// Waits until a run of `thread` has `text`, started with it or steered.
+    /// Waits until a run of `thread` has `text`, started with it or steered. The engine confirms a steer it read, as a
+    /// real one does. The host holds one that is never confirmed for the person.
     pub async fn read(&self, thread: &ThreadId, text: &str) {
+        let steer = || {
+            self.fake.calls().into_iter().find_map(|c| match c {
+                FakeCall::Steer {
+                    thread_id,
+                    turn_id,
+                    input_ids,
+                    texts,
+                } if &thread_id == thread && texts.iter().any(|x| x.contains(text)) => {
+                    Some((turn_id, input_ids))
+                }
+                _ => None,
+            })
+        };
         eventually(&format!("{thread} reads: {text}"), || {
-            let steered = self.fake.calls().into_iter().any(|c| {
-                matches!(c, FakeCall::Steer { thread_id, texts, .. }
-                    if &thread_id == thread && texts.iter().any(|x| x.contains(text)))
-            });
-            steered || (self.fake.turn_texts(thread).iter()).any(|x| x.contains(text))
+            steer().is_some() || (self.fake.turn_texts(thread).iter()).any(|x| x.contains(text))
         })
         .await;
+        if let Some((turn_id, input_ids)) = steer() {
+            let read = EngineEvent::SteerUpdated {
+                turn_id,
+                input_ids: input_ids.into_iter().map(Into::into).collect(),
+                status: SteerStatus::Completed,
+            };
+            self.fake.emit(thread, read);
+            eventually(&format!("the host knows it was read: {text}"), || {
+                (self.host.store().read_after(thread, 0).unwrap().iter()).any(|l| {
+                    matches!(&l.event, LogEvent::InputSteerRead(r)
+                        if self.inputs(thread, text).contains(&r.input_id))
+                })
+            })
+            .await;
+        }
     }
 
     /// The active turn of `thread` ends with `answer`.

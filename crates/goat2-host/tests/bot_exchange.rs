@@ -208,3 +208,84 @@ async fn workers_of_two_bots_are_counted() {
     assert_eq!(outcome(&w.send(&ca, &wb, "hop five").await), "hop_limit");
     w.host.shutdown().await;
 }
+
+/// The host does not know what caused this run. It may work and answer, and it hands nothing to another bot until a
+/// person writes.
+#[tokio::test]
+async fn a_run_of_unknown_origin_hands_nothing_on() {
+    let w = World::new().await;
+    let (_, b, c) = w.bots();
+    w.wake(&b, "something finished").await;
+    let cb = w.caller(&b).await;
+    assert_eq!(
+        outcome(&w.send(&cb, &c, "please check it").await),
+        "unknown_origin"
+    );
+    assert!(w.inputs(&c, "please check it").is_empty());
+    w.finish(&b, "It finished.").await;
+    eventually("its answer in the chat", || {
+        w.person_reads(&b) == ["It finished."]
+    })
+    .await;
+    w.person(&b, "ask Critic").await;
+    w.read(&b, "ask Critic").await;
+    let cb = w.caller(&b).await;
+    ok(&w.send(&cb, &c, "please check it again").await);
+    w.host.shutdown().await;
+}
+
+/// A worker carries on what its bot was asked. Its bot's request is where its own messages count from.
+#[tokio::test]
+async fn a_worker_goes_on_with_the_count_of_the_run_that_started_it() {
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    w.person(&a, "compare the prices").await;
+    let ca = w.caller(&a).await;
+    ok(&w.send(&ca, &b, "hop one").await);
+    w.read(&b, "hop one").await;
+    let worker = worker_of(&w, &w.caller(&b).await, "ask around").await;
+    let cw = w.caller(&worker).await;
+    ok(&w.send(&cw, &c, "hop two").await);
+    w.read(&c, "hop two").await;
+    let cc = w.caller(&c).await;
+    ok(&w.send(&cc, &worker, "hop three").await);
+    w.read(&worker, "hop three").await;
+    ok(&w.send(&cw, &c, "hop four").await);
+    w.read(&c, "hop four").await;
+    assert_eq!(
+        outcome(&w.send(&cc, &worker, "hop five").await),
+        "hop_limit"
+    );
+    w.host.shutdown().await;
+}
+
+/// Runs live in memory and the count does not: a wake after a restart cannot start again at the first hop.
+#[tokio::test]
+async fn a_restart_does_not_reset_the_count() {
+    let w = World::new().await;
+    let (a, b, _) = w.bots();
+    w.person(&a, "compare the prices").await;
+    let ca = w.caller(&a).await;
+    ok(&w.send(&ca, &b, "hop one").await);
+    w.read(&b, "hop one").await;
+    let cb = w.caller(&b).await;
+    ok(&w.send(&cb, &a, "hop two").await);
+    w.read(&a, "hop two").await;
+    ok(&w.send(&ca, &b, "hop three").await);
+    w.read(&b, "hop three").await;
+    ok(&w.send(&cb, &a, "hop four").await);
+    w.read(&a, "hop four").await;
+    // Both runs end first. A run the restart cuts off would hold the queue for the person instead.
+    w.finish(&b, "Done here.").await;
+    w.finish(&a, "Done too.").await;
+    let w = w.restart().await;
+    w.wake(&a, "go on").await;
+    w.read(&a, "go on").await;
+    let ca = w.caller(&a).await;
+    let sent = outcome(&w.send(&ca, &b, "hop five").await);
+    assert!(
+        ["hop_limit", "unknown_origin"].contains(&sent.as_str()),
+        "{sent}"
+    );
+    w.host.shutdown().await;
+}
