@@ -54,13 +54,16 @@ final class ThreadFeedRowActionsStore {
         let opens: [Bool]
     }
 
-    private var held: (source: Source, actions: ThreadFeedRowActions)?
+    private var source: Source?
+    /// The actions hold the feed, and the feed holds this store. The rows on screen are what keeps the actions.
+    private weak var actions: ThreadFeedRowActions?
 
     func actions(for source: Source, _ make: () -> ThreadFeedRowActions) -> ThreadFeedRowActions {
-        if let held, held.source == source { return held.actions }
-        let actions = make()
-        held = (source, actions)
-        return actions
+        if let actions, self.source == source { return actions }
+        let new = make()
+        self.source = source
+        actions = new
+        return new
     }
 }
 

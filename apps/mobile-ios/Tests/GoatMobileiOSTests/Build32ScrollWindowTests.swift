@@ -138,17 +138,19 @@ final class Build32ScrollWindowTests: XCTestCase {
     /// A reader who never stops does not lay out the whole thread.
     func testAnEndlessFlingKeepsALimit() {
         for height: CGFloat in [28, 100, 900] {
-            var feed = Feed(rows(1...2_000), height: height)
-            var top = 2_000 * height - 700, most = 0
-            while top > 2_000 {
-                top -= 120
-                guard feed.frame(top: top, speed: -120) else { continue }
-                most = max(most, feed.range.count)
-                XCTAssertLessThanOrEqual(feed.removed, Window.trimmedPerFrame)
-                XCTAssertTrue(feed.covers(top))
+            for speed: CGFloat in [120, 240, 400, 600] {
+                var feed = Feed(rows(1...2_000), height: height)
+                var top = 2_000 * height - 700, most = 0
+                while top > 2_000 {
+                    top -= speed
+                    guard feed.frame(top: top, speed: -speed) else { continue }
+                    most = max(most, feed.range.count)
+                    XCTAssertLessThanOrEqual(feed.removed, max(Window.trimmedPerFrame, feed.added))
+                    XCTAssertTrue(feed.covers(top))
+                }
+                XCTAssertLessThan(most, 220, "\(height) high, \(speed) a frame")
+                print("B32 endless fling, rows of \(height), \(speed) a frame: at most \(most) laid out")
             }
-            XCTAssertLessThan(most, 220, "\(height)")
-            print("B32 endless fling, rows of \(height): at most \(most) laid out")
         }
     }
 

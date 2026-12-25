@@ -35,7 +35,7 @@ final class ThreadFeedOffsetKeeper {
     /// Rows changed, also when none of them is laid out.
     @ObservationIgnored var onRows: (@MainActor () -> Void)?
     /// Gets the rows ready that come next.
-    @ObservationIgnored let preparer = ThreadFeedPreparer()
+    @ObservationIgnored private(set) lazy var preparer = ThreadFeedPreparer()
 
     /// The rows to lay out, and the height of what is above and below them.
     func layout(_ rows: [ThreadFeedRow], all: Bool) -> (range: Range<Int>, above: CGFloat, below: CGFloat) {
@@ -70,6 +70,11 @@ final class ThreadFeedOffsetKeeper {
                 // The feed has no such row. Waiting for it would hold back the rows the reader gets to.
                 target = nil
             }
+        }
+        // A reply that left the feed is not waited for.
+        if !areSame, !builds.isEmpty {
+            let shown = Set(window.ids)
+            builds = builds.filter { shown.contains($0.key) }
         }
         preparer.prepare(rows, around: range, screen: viewport, goesDown: speed > 0, height: window.height(of:))
         return (range, window.height(of: rows[..<range.lowerBound]), window.height(of: rows[range.upperBound...]))

@@ -78,7 +78,7 @@ public enum ThreadRNFeedStyle {
     @MainActor private(set) static var textCacheClears = 0
 
     /// Held while a reply is parsed ahead of the screen. The parser reads Render math several times, so what it stores can be of the
-    /// old choice. A change waits for it (about a millisecond) and drops that together with everything else.
+    /// old choice. A change waits for that one reply (a millisecond or less for 8,000 letters) and drops that together with everything else.
     static let parsingAhead = OSAllocatedUnfairLock()
 
     /// Drops parsed and styled text, which keeps the text size and the Render math choice it was built with.

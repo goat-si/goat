@@ -131,6 +131,7 @@ final class Build32ScrollPrepareTests: XCTestCase {
 
     private func finish(_ preparer: ThreadFeedPreparer) async {
         let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        // discipline-allow: test-fixed-sleep polls for the end of the work, with a deadline
         while preparer.isWorking, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
         XCTAssertFalse(preparer.isWorking)
     }
@@ -243,13 +244,16 @@ final class Build32ScrollPrepareTests: XCTestCase {
         guard case .message(let model) = row else { return XCTFail("a reply") }
         let text = model.message.item.body
         let isParsing = OSAllocatedUnfairLock(initialState: false)
+        // discipline-allow: test-fixed-sleep keeps the parser busy after it proved it runs
         ThreadFeedPreparer.whileParsingForTesting.withLock { $0 = { isParsing.withLock { $0 = true }; Thread.sleep(forTimeInterval: 0.2) } }
         defer { ThreadFeedPreparer.whileParsingForTesting.withLock { $0 = nil } }
         preparer.prepare([row], around: 0..<0, screen: 700, goesDown: true) { _ in 1 }
         while !isParsing.withLock({ $0 }) { await Task.yield() }
-        // Off and on again.
-        ThreadRNFeedStyle.trimTextCaches()
-        ThreadRNFeedStyle.trimTextCaches()
+        // There and back again, the way a setting changes.
+        let clears = ThreadRNFeedStyle.textCacheClears
+        GoatReadingPreferences.shared.setSystemTextSize(.xxLarge)
+        GoatReadingPreferences.shared.setSystemTextSize(.large)
+        XCTAssertGreaterThan(ThreadRNFeedStyle.textCacheClears, clears)
         XCTAssertNil(RustRichMarkdownBridge.cachedDocumentForTesting(text))
         await finish(preparer)
         XCTAssertNil(RustRichMarkdownBridge.cachedDocumentForTesting(text), "stored after the change")
@@ -264,6 +268,7 @@ final class Build32ScrollPrepareTests: XCTestCase {
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         XCTAssertFalse(ticker.isRunning)
         ticker.start()
+        // discipline-allow: test-fixed-sleep real display frames; no child process or deadline
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(ticks, 0)
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)

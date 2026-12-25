@@ -127,7 +127,8 @@ extension ThreadFeedWindow {
         if spareBelow == 0 { work.trimsBelow = false }
         let isFarTooMuch = spareAbove + spareBelow > 3 * Self.mostSpare || above + below > 3 * look.screen * Self.mostSpareHeight
         guard isFarTooMuch || (added == 0 && (isTooMuch || !look.isMoving)) else { return range }
-        let most = Self.trimmedPerFrame
+        // As many go as came, or a fling that brings more than that in each frame would never get rid of them.
+        let most = isFarTooMuch ? max(Self.trimmedPerFrame, added) : Self.trimmedPerFrame
         let fromAbove = work.trimsAbove ? min(spareAbove, most) : 0
         let fromBelow = work.trimsBelow ? min(spareBelow, most - fromAbove) : 0
         if fromAbove == spareAbove { work.trimsAbove = false }
