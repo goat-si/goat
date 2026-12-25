@@ -27,11 +27,15 @@ export interface ImportState {
   readonly projects: ReadonlyMap<string, CodexCatalogProject>;
   readonly catalog: CodexCatalog | null;
   readonly loadingOlder: boolean;
+  /** The last "older" page could not be read; the list that is there stays. */
+  readonly olderFailed: boolean;
   readonly picked: ReadonlySet<string>;
   readonly showArchived: boolean;
   /** Conversations handled so far and asked for, while importing and after. */
   readonly progress: { readonly done: number; readonly total: number };
   readonly totals: ImportTotals;
+  /** Stop was asked for and the running batch has not ended yet. */
+  readonly stopping: boolean;
   readonly stopped: boolean;
   /** The host's own words, or null for a failure without any. */
   readonly error: string | null;
@@ -81,10 +85,9 @@ export interface CodexImport {
 export function createCodexImport(client: ImportClient, machine: MachineRef | null, newId: () => string = () => crypto.randomUUID()): CodexImport {
   const listeners = new Set<() => void>();
   const target = machine ? { machine } : {};
-  let stopping = false;
   let state: ImportState = {
-    phase: "loading", threads: [], projects: new Map(), catalog: null, loadingOlder: false, picked: new Set(),
-    showArchived: false, progress: { done: 0, total: 0 }, totals: NO_TOTALS, stopped: false, error: null,
+    phase: "loading", threads: [], projects: new Map(), catalog: null, loadingOlder: false, olderFailed: false, picked: new Set(),
+    showArchived: false, progress: { done: 0, total: 0 }, totals: NO_TOTALS, stopping: false, stopped: false, error: null,
   };
   const set = (patch: Partial<ImportState>) => {
     state = { ...state, ...patch };
@@ -106,7 +109,7 @@ export function createCodexImport(client: ImportClient, machine: MachineRef | nu
   };
 
   const load = async () => {
-    set({ phase: "loading", error: null, stopped: false });
+    set({ phase: "loading", error: null, olderFailed: false, stopping: false, stopped: false, progress: { done: 0, total: 0 }, totals: NO_TOTALS });
     const catalog = await page(null);
     if (!catalog) return set({ phase: "failed" });
     set({
@@ -119,9 +122,9 @@ export function createCodexImport(client: ImportClient, machine: MachineRef | nu
   const loadOlder = async () => {
     const before = state.catalog?.next;
     if (!before || state.loadingOlder) return;
-    set({ loadingOlder: true, error: null });
+    set({ loadingOlder: true, olderFailed: false, error: null });
     const catalog = await page(before);
-    if (!catalog) return set({ loadingOlder: false });
+    if (!catalog) return set({ loadingOlder: false, olderFailed: true });
     const known = new Set(state.threads.map((t) => t.id));
     set({
       loadingOlder: false, catalog,
@@ -133,12 +136,11 @@ export function createCodexImport(client: ImportClient, machine: MachineRef | nu
   const run = async () => {
     let queue = pickedIds(state);
     if (state.phase !== "choose" || queue.length === 0) return;
-    stopping = false;
     const total = queue.length;
     const problems = new Map<CodexImportProblemReason, number>();
     let totals: ImportTotals = { ...NO_TOTALS, problems };
-    set({ phase: "importing", progress: { done: 0, total }, totals, error: null });
-    while (queue.length > 0 && !stopping) {
+    set({ phase: "importing", progress: { done: 0, total }, totals, stopping: false, olderFailed: false, error: null });
+    while (queue.length > 0 && !state.stopping) {
       const batch = queue.slice(0, IMPORT_BATCH);
       const body = { type: "import_codex_threads" as const, threadIds: batch, ...target };
       const key = newId();
@@ -147,7 +149,7 @@ export function createCodexImport(client: ImportClient, machine: MachineRef | nu
       if (!answer || (!answer.ok && answer.error?.retryable)) answer = await send(body, key, IMPORT_TIMEOUT_MS);
       const report = answer?.ok ? answer.value?.codexImport : undefined;
       if (!report || report.notReached.length >= batch.length) {
-        return set({ phase: "failed", error: answer && !answer.ok ? (answer.error?.message ?? null) : null });
+        return set({ phase: "failed", stopping: false, error: answer && !answer.ok ? (answer.error?.message ?? null) : null });
       }
       for (const { reason } of report.problems) problems.set(reason, (problems.get(reason) ?? 0) + 1);
       totals = {
@@ -159,7 +161,7 @@ export function createCodexImport(client: ImportClient, machine: MachineRef | nu
       queue = [...report.notReached, ...queue.slice(batch.length)];
       set({ totals, progress: { done: total - queue.length, total } });
     }
-    set({ phase: "done", stopped: queue.length > 0 });
+    set({ phase: "done", stopping: false, stopped: queue.length > 0 });
   };
 
   return {
@@ -172,6 +174,6 @@ export function createCodexImport(client: ImportClient, machine: MachineRef | nu
       set({ picked });
     },
     setShowArchived: (showArchived) => set({ showArchived }),
-    stop: () => { stopping = true; },
+    stop: () => { if (state.phase === "importing") set({ stopping: true }); },
   };
 }

@@ -95,6 +95,26 @@ describe("createCodexImport", () => {
     expect(job.getState().threads.map((t) => t.id)).toEqual(["s1", "s2"]);
   });
 
+  it("keeps the list and says so when older conversations cannot be read", async () => {
+    const next = { updatedAt: "2026-01-01T00:00:00Z", id: "s1" };
+    const { job } = setup([ok({ codexCatalog: catalog([thread(1)], next) }), new Error("lost"), ok({ codexCatalog: catalog([thread(2)]) })]);
+    await job.load();
+    await job.loadOlder();
+    expect(job.getState()).toMatchObject({ phase: "choose", olderFailed: true, loadingOlder: false });
+    await job.loadOlder();
+    expect(job.getState()).toMatchObject({ olderFailed: false });
+    expect(job.getState().threads.map((t) => t.id)).toEqual(["s1", "s2"]);
+  });
+
+  it("forgets a failed import when the list is read again", async () => {
+    const { job } = setup([ok({ codexCatalog: catalog([thread(1)]) }), refused("not_allowed"), refused("remote_outdated")]);
+    await job.load();
+    await job.run();
+    expect(job.getState()).toMatchObject({ phase: "failed", progress: { done: 0, total: 1 } });
+    await job.load();
+    expect(job.getState()).toMatchObject({ phase: "failed", error: "remote_outdated", progress: { done: 0, total: 0 } });
+  });
+
   it("keeps the host's reason when the list is refused", async () => {
     const { job } = setup([refused("remote_outdated")]);
     await job.load();

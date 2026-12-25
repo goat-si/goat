@@ -2,10 +2,11 @@
 // Tracked Projects (1-col list + `>` drill-down to ProjectDetails) and Source Control / Worktrees
 // (canonical `newWorktreesStartFromOrigin` + forge providers).
 import { useState } from "react";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { useClient } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import "../i18n/groups/codexImport.ts";
-import { useWebT } from "../i18n/index.ts";
+import { t, useWebT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { ProjectDetails } from "./ProjectsSettingsPage.tsx";
 import { projectSettingsToast } from "../surfaces.ts";
@@ -20,6 +21,14 @@ import { CARD_STYLE, CardHeader, PRIMARY_BUTTON, SECONDARY_BUTTON, StatusPill } 
 export interface ProjectsGitSettingsMainProps {
   readonly projectId: string | null;
   readonly onSelectProject: (projectId: string | null) => void;
+}
+
+/** #7315: the Codex folder of the machine this page shows; the dialog and the import are their own chunk. */
+function importFromCodex(client: ReturnType<typeof useClient>, machine: MachineRef | null): void {
+  void import("../codex-import/CodexImportDialog.tsx").then(
+    (chunk) => chunk.openCodexImport(client, machine),
+    () => projectSettingsToast("error", t("codexImport.title"), t("app.chunkLoadFailed")),
+  );
 }
 
 export function ProjectsGitSettingsMain({ projectId, onSelectProject }: ProjectsGitSettingsMainProps) {
@@ -60,11 +69,6 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
     setAdding(false);
     if (canDrillDown) onSelectProject(createdId);
   };
-  // #7315: the chosen machine's own Codex folder; the dialog and the import are their own chunk.
-  const importFromCodex = () => void import("../codex-import/CodexImportDialog.tsx").then(
-    (chunk) => chunk.openCodexImport(client, remoteMachine),
-    () => projectSettingsToast("error", webT("codexImport.title"), webT("app.chunkLoadFailed")),
-  );
 
   // Drill-down: Single Project Details in 720px single column (local host only; update/delete are not relayed yet)
   if (selectedProject) {
@@ -117,7 +121,7 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
           </div>
           {!unavailable && projectsEnabled ? (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              <button type="button" data-projects-import-codex="" onClick={importFromCodex} style={SECONDARY_BUTTON}>
+              <button type="button" data-projects-import-codex="" onClick={() => importFromCodex(client, remoteMachine)} style={SECONDARY_BUTTON}>
                 {webT("codexImport.title")}
               </button>
               <button
