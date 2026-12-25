@@ -156,7 +156,7 @@ extension LiveGoatCoreClient {
         .init(transport: target.transportEnvironmentID, node: target.remoteMachineNodeID, threadID: target.wireThreadID)
     }
 
-    private static func activeRunID(in lines: [[String: Any]]) -> String? {
+    static func activeRunID(in lines: [[String: Any]]) -> String? {
         for line in lines.reversed() {
             switch line["type"] as? String {
             case "run.started": return ThreadTurnControlState.text(line["runId"])

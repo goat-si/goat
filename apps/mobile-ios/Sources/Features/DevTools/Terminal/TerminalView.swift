@@ -26,6 +26,8 @@ public struct TerminalView: View {
     @State private var capturedSelection: TerminalContextSelection?
     @State private var showNoVisibleOutput = false
     @State private var openedIssue: TerminalOpenedIssue?
+    /// The text size a pinch would lead to, while the fingers are down.
+    @State private var pinchedSize: Double?
     @Environment(\.openURL) private var openURL
 
     @Environment(\.colorScheme) private var colorScheme
@@ -343,7 +345,9 @@ public struct TerminalView: View {
                     onCapture: receiveCapture,
                     onInput: { text in viewModel.enqueueInput { await viewModel.writeTerminal(text) } },
                     onQueryReply: { viewModel.sendQueryReply($0, forSessionID: session.sessionID) },
-                    onResize: { viewModel.measuredGrid($0, forSessionID: session.sessionID) }, onError: { viewModel.showOutputError($0) },
+                    onResize: { viewModel.measuredGrid($0, forSessionID: session.sessionID) },
+                    onFontSizeChange: { viewModel.setTextSize($0) }, onPinchPreview: { pinchedSize = $0 },
+                    onError: { viewModel.showOutputError($0) },
                     linkActions: { await linkActions(for: $0) },
                     onLifecycleEvent: { viewModel.applyLiveLifecycleEvent($0, forSessionID: session.sessionID) },
                     onCompositionHandler: { viewModel.flushComposition = $0 })
@@ -373,6 +377,7 @@ public struct TerminalView: View {
                     .padding(.leading, 12)
                 }
             }
+            .overlay { if let pinchedSize { TerminalPinchSizeLabel(size: pinchedSize, theme: theme) } }
             .overlay(alignment: .topTrailing) {
                 if viewModel.showsFitButton, let grid = viewModel.localGrid {
                     Button {
