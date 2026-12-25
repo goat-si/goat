@@ -76,9 +76,12 @@ final class Build33PictureRecoveryTests: XCTestCase {
 
     /// A connection that comes and goes says nothing about the file.
     func testAPictureLostToTheConnectionKeepsTrying() async {
-        let loader = Loader(Array(repeating: Self.gone, count: 8) + [.success(Self.bytes)]), model = SentAttachmentImageModel()
-        for connection in 0..<9 { await follow(model, loader, on: "\(connection)") }
-        XCTAssertEqual(model.state, .loaded(Self.bytes))
+        let late: Result<Data, any Error> = .failure(GoatCoreError.rpcFailure(message: "RPC 'create_asset_url' timed out after 30000ms"))
+        for failure in [Self.gone, late] {
+            let loader = Loader(Array(repeating: failure, count: 8) + [.success(Self.bytes)]), model = SentAttachmentImageModel()
+            for connection in 0..<9 { await follow(model, loader, on: "\(connection)") }
+            XCTAssertEqual(model.state, .loaded(Self.bytes))
+        }
     }
 
     /// The screen names the connection it reads pictures on, and keeps the name while the machine is away.

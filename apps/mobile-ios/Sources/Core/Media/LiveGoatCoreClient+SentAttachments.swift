@@ -145,7 +145,15 @@ extension LiveGoatCoreClient: SentAttachmentLoading {
             direct: machine.direct,
             path: path
         )
-        let response = try await bridge.penHttpFetchData(request: req, maxBytes: Self.maxSentAttachmentBytes)
+        let response: PenHttpBinaryResponse
+        do {
+            response = try await bridge.penHttpFetchData(request: req, maxBytes: Self.maxSentAttachmentBytes)
+        } catch {
+            // A download that ended with its connection is reported as that, and is tried again on the next one.
+            try Task.checkCancellation()
+            try verifyPinnedSession()
+            throw error
+        }
         try Task.checkCancellation()
         try verifyPinnedSession()
         guard (200..<300).contains(response.status),

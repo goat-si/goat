@@ -3,6 +3,11 @@ import Foundation
 /// Takes a page of the chat into the state on screen.
 extension GoatBotFullViewModel {
     func apply(snapshot: GoatBotChatSnapshot, startedModelSwitchSeq: UInt64? = nil) {
+        if let order = snapshot.readOrder {
+            // A later read was faster. This one would take its messages off the screen.
+            guard order >= shownReadOrder else { return }
+            shownReadOrder = order
+        }
         let mergedRows = snapshot.isWindow ? windowRows(after: snapshot, isOlder: false) : Self.reconcileSnapshotRows(
             existing: rows,
             incoming: snapshot.rows,

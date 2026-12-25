@@ -25,6 +25,8 @@ struct WorkItemImageThumbnail: View {
     @State private var failedID: String?
     @State private var retryNonce = 0
     @State private var reloads = SentAttachmentReloads()
+    /// The last load of a workspace file failed because of the connection.
+    @State private var lostConnection = false
 
     /// What starts a load. The loaders come and go with the connection: a thumbnail drawn without one loads once it is there.
     private struct LoadKey: Hashable {
@@ -97,10 +99,11 @@ struct WorkItemImageThumbnail: View {
             result = await ThreadWorkItemImageDecoder.decode(data, key: cacheKey)
         case .workspace(let path):
             guard let workspaceLoader else { return }
-            guard reloads.admits(connection: connection, retry: retryNonce, hasFailed: hasFailed) else {
+            guard reloads.admits(connection: connection, retry: retryNonce, hasFailed: hasFailed && !lostConnection) else {
                 failedID = image.id
                 return
             }
+            lostConnection = false
             do {
                 let url = try await workspaceLoader(path)
                 if isSVG {
@@ -111,7 +114,10 @@ struct WorkItemImageThumbnail: View {
                     url: url, key: cacheKey, maxPixelDimension: ThreadWorkItemImageDecoder.maxPixelDimension
                 )
             } catch {
-                if !Task.isCancelled { failedID = image.id }
+                if !Task.isCancelled {
+                    lostConnection = SentAttachmentReloads.isAboutTheConnection(error)
+                    failedID = image.id
+                }
                 return
             }
         }

@@ -67,7 +67,7 @@ extension LiveGoatCoreClient {
     /// has all lines this phone holds up to it, those the reader scrolled up to included.
     func loadBotPage(
         _ target: ConfirmedBotTarget, chatID: String, feed: LiveBotChatFeed
-    ) async throws -> (window: ThreadParsedPage, pageJSON: String?, isGapClosing: Bool) {
+    ) async throws -> (window: ThreadParsedPage, pageJSON: String?, isGapClosing: Bool, order: UInt64) {
         let environmentID = target.transportEnvironmentID
         let chats = frames.botSettings.botChats
         feed.pageAsked(sharesEarlierRead: chats.beginPageRead(chatID: chatID, environmentID: environmentID))
@@ -90,21 +90,27 @@ extension LiveGoatCoreClient {
         }
         subscribe(target)
         let read = readPageTarget(target, chatID: chatID), scoped = read.cacheScopedID
-        var page = mergeLatestPageParsedWithHistoryCache(scoped: scoped, pageJSON: raw, requestedLimit: limit)
+        var (page, order) = GoatBotReadOrder.numbered { mergeLatestPageParsedWithHistoryCache(scoped: scoped, pageJSON: raw, requestedLimit: limit) }
         if page.isUndecodable {
             raw = try await readPastUndecodableLines(read, before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger), limit: limit)
-            page = mergeLatestPageParsedWithHistoryCache(scoped: scoped, pageJSON: raw, requestedLimit: limit)
+            (page, order) = GoatBotReadOrder.numbered {
+                mergeLatestPageParsedWithHistoryCache(scoped: scoped, pageJSON: raw, requestedLimit: limit)
+            }
         }
         var isGapClosing = false
         if historyPages.hasGap(scopedThreadID: scoped), let socketID = lock.withLock({ socketIDByEnv[environmentID] }) {
             let botID = HostScopedThreadID.format(environmentID: target.botEnvironmentID, threadID: target.rawBotID)
             // Many lines are not all read at once. Those the reader had come back when they scroll up.
-            let closed = await closingBotGap(page, botID: botID, chatID: chatID, scoped: scoped, socketID: socketID)
-            (page, isGapClosing) = (closed ?? page, closed == nil)
+            if await closesBotGap(botID: botID, chatID: chatID, socketID: socketID) {
+                let newest = page
+                (page, order) = GoatBotReadOrder.numbered { historyPages.cachedParsedPage(scopedThreadID: scoped) ?? newest }
+            } else {
+                isGapClosing = true
+            }
         }
         // The short page says too little about the turn that runs. The saved lines that reach it say the rest.
         let json = isFirst && page.lines.count > limit ? Self.pageJSON(page, chatID: chatID) ?? raw : raw
-        return (ownWindow(page, scoped: scoped), json, isGapClosing)
+        return (ownWindow(page, scoped: scoped), json, isGapClosing, order)
     }
 
     /// Lines between the newest page and those the reader had are missing.
@@ -112,20 +118,17 @@ extension LiveGoatCoreClient {
         historyPages.hasGap(scopedThreadID: savedPageScope(botEnvironmentID: target.botEnvironmentID, chatID: chatID))
     }
 
-    /// Reads the lines between this page and those the reader had. Nil while they are on their way. On a slow link they follow as an update.
-    private func closingBotGap(
-        _ page: ThreadParsedPage, botID: String, chatID: String, scoped: String, socketID: String
-    ) async -> ThreadParsedPage? {
+    /// Reads the lines between the newest page and those the reader had. False while they are on their way. On a slow link they follow
+    /// as an update.
+    private func closesBotGap(botID: String, chatID: String, socketID: String) async -> Bool {
         let closing = Task {
             guard let target = try? self.confirmedBotTarget(botID, thread: chatID) else { return false }
             return await self.closeGap(self.readPageTarget(target, chatID: chatID), socketID: socketID)
         }
-        if await ThreadRefreshRace.finishes(within: threadOpens.timing.gapWait, { _ = await closing.value }) {
-            return historyPages.cachedParsedPage(scopedThreadID: scoped) ?? page
-        }
+        if await ThreadRefreshRace.finishes(within: threadOpens.timing.gapWait, { _ = await closing.value }) { return true }
         let owner = HostScopedThreadID.environmentID(from: botID) ?? ""
         Task { if await closing.value { self.notifyThreadChanged(environmentID: owner, rawThreadID: chatID) } }
-        return nil
+        return false
     }
 
     /// Reads the lines before "before" and gives back all the phone holds then.
@@ -198,9 +201,7 @@ extension LiveGoatCoreClient {
                 }
                 throw ThreadOpenError.timedOut(seconds: Int((ContinuousClock.now - started).components.seconds))
             }
-            let page = try await group.next() ?? nil
-            recovery.notePageArrived(environmentID: environmentID)
-            return page
+            return try await group.next() ?? nil
         }
     }
 }

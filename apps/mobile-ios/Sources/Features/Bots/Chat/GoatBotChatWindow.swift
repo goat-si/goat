@@ -12,6 +12,24 @@ struct GoatBotRowOrigin: Sendable, Equatable, Hashable {
     func hash(into _: inout Hasher) {}
 }
 
+/// The order in which newest pages were taken from the store. Loads and the live stream read side by side and finish in any order.
+enum GoatBotReadOrder {
+    private final class Counter: @unchecked Sendable {
+        let lock = NSLock()
+        var last: UInt64 = 0
+    }
+
+    private static let counter = Counter()
+
+    /// Takes a page and numbers it in one step, so a higher number never has older lines.
+    static func numbered(_ take: () -> ThreadParsedPage) -> (page: ThreadParsedPage, order: UInt64) {
+        counter.lock.withLock {
+            counter.last += 1
+            return (take(), counter.last)
+        }
+    }
+}
+
 extension GoatBotPageProjection {
     /// Notes the line behind the rows it brought.
     static func note(_ entry: [String: Any], run: String?, in rows: inout [GoatBotChatRow], from first: Int) {

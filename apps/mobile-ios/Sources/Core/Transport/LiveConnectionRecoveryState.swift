@@ -89,23 +89,31 @@ final class LiveConnectionRecoveryState: @unchecked Sendable {
     var hasHeartbeat: Bool { lock.withLock { heartbeatItem != nil } }
 
     /// How long a probe waits. An answer queues behind a page that is still arriving, and only whole frames are heard, so on a slow
-    /// link a working socket can look dead. After a closure the next probe waits twice as long, until a page arrives.
-    func probeTimeout(_ base: TimeInterval, environmentID: String) -> TimeInterval {
-        let now = DispatchTime.now().uptimeNanoseconds
-        return lock.withLock {
-            guard let last = probeClosuresByEnv[environmentID],
-                  now &- last.atNs < UInt64(LiveFastRecovery.probeClosureMemory * 1_000_000_000) else { return base }
-            return min(max(base, LiveFastRecovery.longestProbe), base * pow(2, Double(min(last.count, 10))))
-        }
+    /// link a working socket can look dead. After a closure the next probe waits twice as long. A page that arrives does not change
+    /// that: a small one gets through where the large one behind it does not.
+    func probeTimeout(_ base: TimeInterval, environmentID: String, nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> TimeInterval {
+        let closures = probeClosures(environmentID: environmentID, nowNs: nowNs)
+        guard closures > 0 else { return base }
+        return min(max(base, LiveFastRecovery.longestProbe), base * pow(2, Double(min(closures, 10))))
     }
 
-    func noteProbeClosure(environmentID: String) {
-        let now = DispatchTime.now().uptimeNanoseconds
-        lock.withLock { probeClosuresByEnv[environmentID] = ((probeClosuresByEnv[environmentID]?.count ?? 0) + 1, now) }
+    /// The sockets of this machine that probes closed in a row, each within the memory of the one before.
+    func probeClosures(environmentID: String, nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Int {
+        lock.withLock { probeClosuresLocked(environmentID, nowNs) }
     }
 
-    /// The link carries whole pages, so the next silence counts as usual.
-    func notePageArrived(environmentID: String) { lock.withLock { _ = probeClosuresByEnv.removeValue(forKey: environmentID) } }
+    private func probeClosuresLocked(_ environmentID: String, _ nowNs: UInt64) -> Int {
+        guard let last = probeClosuresByEnv[environmentID],
+              nowNs &- last.atNs < UInt64(LiveFastRecovery.probeClosureMemory * 1_000_000_000) else { return 0 }
+        return last.count
+    }
+
+    func noteProbeClosure(environmentID: String, nowNs: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        lock.withLock { probeClosuresByEnv[environmentID] = (probeClosuresLocked(environmentID, nowNs) + 1, nowNs) }
+    }
+
+    /// The app comes back to another connection, maybe on another network.
+    func forgetProbeClosures() { lock.withLock { probeClosuresByEnv = [:] } }
 
     /// True when no slow read had this machine's socket asked within the spacing.
     func claimSlowProbe(environmentID: String) -> Bool {

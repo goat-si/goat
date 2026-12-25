@@ -24,6 +24,8 @@ extension LiveGoatCoreClient {
             let feed = opened ?? botChatFeed(target, botID: botID, chatID: chatID)
             let reloads = GoatBotChatReloads(connection: { [weak self] in
                 self?.goatBotConnectionID(botID: botID, chatID: chatID)
+            }, isPaused: { [weak self] in
+                self?.isEffectivelyBackgrounded() ?? false
             }) { [weak self, weak feed] in
                 guard let self, let feed else { return true }
                 do {

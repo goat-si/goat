@@ -18,9 +18,17 @@ enum LiveFastRecovery {
     /// A probe that follows closed ones waits up to this long. Closures older than the memory do not count.
     static let longestProbe: TimeInterval = 30
     static let probeClosureMemory: TimeInterval = 120
+    /// Lines in one request for older messages.
+    static let largestPage = 500
 }
 
 extension LiveGoatCoreClient {
+    /// The most lines to ask this machine for at once. After a probe closed a socket the page may have been too large for the link, so
+    /// for a while it is asked for in small pieces that leave room for other answers.
+    func largestPage(environmentID: String) -> Int {
+        connectionRecovery.probeClosures(environmentID: environmentID) > 0 ? ThreadHistoryPageMerger.defaultPageLimit : LiveFastRecovery.largestPage
+    }
+
     /// Something on screen waits longer than a working connection needs. Asks that machine's socket for a sign of life. A socket
     /// that stays silent is replaced, which also fails the requests that hang on it, so their callers can ask again.
     func probeIfSlow(environmentID: String) {

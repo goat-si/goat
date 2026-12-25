@@ -118,6 +118,8 @@ extension GoatBotFullViewModel {
     /// started on. A client without bot calls can never load the chat.
     func recoverChat(after error: any Error, generation captured: Int, startedOn connection: String?) {
         if case GoatCoreError.coreBindingNotAttached = error { return }
+        // The return to the app reads the chat again. Until then nothing is tried.
+        guard !wasInBackground else { return }
         recovery.schedule(isBack: isBackCheck(startedOn: connection)) { [weak self] in
             guard let self, captured == self.generation, self.bot != nil, self.chatID != nil else { return }
             self.streamTask?.cancel()

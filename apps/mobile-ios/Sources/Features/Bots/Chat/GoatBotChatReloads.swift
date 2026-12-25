@@ -9,20 +9,24 @@ final class GoatBotChatReloads: @unchecked Sendable {
     private let lock = NSLock()
     private let retryAfter: @Sendable (_ failures: Int) -> Duration
     private let connection: @Sendable () -> String?
+    private let isPaused: @Sendable () -> Bool
     private let read: @Sendable () async -> Bool
     private var task: Task<Void, Never>?
     private var pause: Task<Bool, Never>?
     private var isWanted = false
     private var isEnded = false
 
-    /// "read" returns false when the page could not be read. "connection" names the one it is read on, nil without one.
+    /// "read" returns false when the page could not be read. "connection" names the one it is read on, nil without one. While
+    /// "isPaused" says that the app is in the background, a failed read is not tried again.
     init(
         retryAfter: @escaping @Sendable (_ failures: Int) -> Duration = { GoatBotChatRecovery.delay(afterFailures: $0) },
         connection: @escaping @Sendable () -> String? = { nil },
+        isPaused: @escaping @Sendable () -> Bool = { false },
         read: @escaping @Sendable () async -> Bool
     ) {
         self.retryAfter = retryAfter
         self.connection = connection
+        self.isPaused = isPaused
         self.read = read
     }
 
@@ -65,6 +69,10 @@ final class GoatBotChatReloads: @unchecked Sendable {
                 // what subscribes to the chat.
                 failures += 1
                 if await rest(retryAfter(failures), changes, startedOn: startedOn) { failures = 0 }
+                // The return to the app connects again, and that is a change of the workspace.
+                let returns = GoatBotWorkspaceChanges()
+                if isPaused() { for await _ in returns.stream where !isPaused() { break } }
+                withExtendedLifetime(returns) {}
             }
         }
     }

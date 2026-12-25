@@ -324,9 +324,7 @@ extension LiveGoatCoreClient: ThreadOpenClient {
                 }
                 throw ThreadOpenError.timedOut(seconds: Int((ContinuousClock.now - started).components.seconds))
             }
-            let page = try await group.next() ?? nil
-            recovery.notePageArrived(environmentID: environmentID)
-            return page
+            return try await group.next() ?? nil
         }
     }
 

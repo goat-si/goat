@@ -38,6 +38,14 @@ struct SentAttachmentReloads {
     private var retry = 0
     private var used = 0
 
+    /// The connection took the load down or was too slow for it, which says nothing about the file.
+    static func isAboutTheConnection(_ error: any Error) -> Bool {
+        switch ThreadOpenFailure(error).kind {
+        case .offline, .slow, .unreachable: true
+        case .signInRequired, .deleted, .outdated, .hostError: false
+        }
+    }
+
     /// False when only another connection asks for this load and the limit is reached. `retry` counts the taps on Retry.
     /// `hasFailed` is false for a load that the connection took down: that says nothing about the file, so it does not count.
     mutating func admits(connection next: String?, retry nextRetry: Int, hasFailed: Bool) -> Bool {
@@ -289,7 +297,7 @@ final class SentAttachmentImageModel {
     private var generation = 0
     private var reloads = SentAttachmentReloads()
     private var lastRetry = 0
-    /// The last load failed because the computer was away.
+    /// The last load failed because of the connection.
     private var lostConnection = false
     private let cache: SentAttachmentByteCache?
     private let retryDelaysNanoseconds: [UInt64]
@@ -367,7 +375,7 @@ final class SentAttachmentImageModel {
                     continue
                 }
                 GoatCoreLog.warning("SentAttachmentImageModel load failed attachment=\(attachment.id) errorType=\(type(of: error))")
-                lostConnection = if case GoatCoreError.environmentOffline = error { true } else { false }
+                lostConnection = SentAttachmentReloads.isAboutTheConnection(error)
                 state = .failed
                 return
             }

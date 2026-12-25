@@ -18,7 +18,6 @@ enum ThreadOlderPageError: Error, LocalizedError, Equatable {
 
 /// Reads the lines before the ones a thread holds.
 extension LiveGoatCoreClient {
-    private static let maxPageLines = 500
     /// Lines in a row that may be larger than one frame before the reader is asked to retry.
     private static let maxOversizedLines = 8
     /// Pages of 500 lines that rebuild a dropped window.
@@ -56,7 +55,7 @@ extension LiveGoatCoreClient {
     /// True when it read anything. Without that a refresh would only ask for the same lines again.
     func closeGap(_ target: ReadPageTarget, socketID: String) async -> Bool {
         let scoped = target.cacheScopedID, start = historyPages.readingPosition(scopedThreadID: scoped)?.oldestSeq
-        var limit = Self.maxPageLines
+        var limit = largestPage(environmentID: target.transportEnvironmentID)
         func didRead() -> Bool {
             !historyPages.hasGap(scopedThreadID: scoped) || historyPages.readingPosition(scopedThreadID: scoped)?.oldestSeq != start
         }
@@ -83,14 +82,15 @@ extension LiveGoatCoreClient {
         var didRead = false
         if historyPages.readingPosition(scopedThreadID: scoped) == nil {
             let newest = try await readPagePatiently(environmentID: target.transportEnvironmentID, socketID: socketID, paramsJSON: buildReadPageParamsJSON(
-                target: target, before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger), limit: Self.maxPageLines, includeInherited: true
+                target: target, before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger),
+                limit: largestPage(environmentID: target.transportEnvironmentID), includeInherited: true
             ))
             _ = historyPages.mergeLatestPageParsed(scopedThreadID: scoped, pageJSON: newest, isReadingBack: true)
             didRead = true
         }
         for _ in 0..<Self.maxRestorePages {
             guard let place = historyPages.readingPosition(scopedThreadID: scoped), let oldest = place.oldestSeq, oldest > seq, place.hasOwnMore else { break }
-            _ = try await readPage(target, socketID: socketID, before: oldest, limit: Self.maxPageLines)
+            _ = try await readPage(target, socketID: socketID, before: oldest, limit: LiveFastRecovery.largestPage)
             didRead = true
         }
         return didRead
@@ -103,7 +103,8 @@ extension LiveGoatCoreClient {
     ) async throws -> (page: ThreadParsedPage, loadedLineCount: Int) {
         let scoped = target.cacheScopedID
         let inherited = historyPages.inheritedPaginationState(scopedThreadID: scoped, beforeSeq: before)
-        let json = try await readAcceptablePage(target, socketID: socketID, before: before, limit: max(1, min(limit, Self.maxPageLines)), inherited: inherited)
+        let size = max(1, min(limit, largestPage(environmentID: target.transportEnvironmentID)))
+        let json = try await readAcceptablePage(target, socketID: socketID, before: before, limit: size, inherited: inherited)
         var merged = historyPages.prependOlderPageParsed(
             scopedThreadID: scoped, requestedBeforeSeq: before, olderPageJSON: json, includedInherited: inherited.includeInherited
         )
@@ -122,7 +123,7 @@ extension LiveGoatCoreClient {
     /// `history_backfill` skips lines the host cannot decode, where `read_page` answers with an empty page.
     func readPastUndecodableLines(_ target: ReadPageTarget, before: UInt64, limit: Int) async throws -> String? {
         var params: [String: Any] = [
-            "threadId": target.wireThreadID, "fromSeq": 1, "beforeSeq": before, "limit": max(1, min(limit, Self.maxPageLines)),
+            "threadId": target.wireThreadID, "fromSeq": 1, "beforeSeq": before, "limit": max(1, min(limit, LiveFastRecovery.largestPage)),
         ]
         if let machine = target.remoteMachineWire { params["machine"] = machine }
         return try await performCanonicalRPC(

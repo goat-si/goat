@@ -184,6 +184,7 @@ private final class LiveReconnectRoamingState: @unchecked Sendable {
     func markEnteredBackground(now: Date = Date()) -> (probes: [ActiveProbe], watchdog: DispatchWorkItem?, failover: DispatchWorkItem?) {
         lock.withLock {
             isBackgrounded = true; ignoreStaleHiddenPresence = false
+            slowDialEnvs = []
             if backgroundEnteredAt == nil { backgroundEnteredAt = now }
             let probes = Array(activeProbesByEnv.values); activeProbesByEnv.removeAll()
             let wd = watchdogWorkItem; watchdogWorkItem = nil; watchdogGeneration &+= 1
@@ -347,9 +348,9 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     }
 
     /// Cancels every dial wedged past `pendingDialTimeout` (half-open QUIC dial after host restart).
-    func evictStalledPendingDials(nowMs: UInt64) -> [(environmentID: String, wasGoverned: Bool)] {
+    func evictStalledPendingDials(nowMs: UInt64, now: Date = Date()) -> [(environmentID: String, wasGoverned: Bool)] {
         var evicted: [(environmentID: String, wasGoverned: Bool)] = []
-        for entry in roamingState.stalePendingDials() {
+        for entry in roamingState.stalePendingDials(now: now) {
             let gen: UInt64? = lock.withLock {
                 guard pendingSocketIDByEnv[entry.environmentID] == entry.socketID else { return nil }
                 pendingSocketIDByEnv.removeValue(forKey: entry.environmentID)
@@ -430,6 +431,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         cancelled.watchdog?.cancel()
         cancelled.failover?.cancel()
         connectionRecovery.disarmHeartbeat()
+        connectionRecovery.forgetProbeClosures()
         cancelProbeEntries(cancelled.probes)
         pendingTimers.forEach { $0.cancel() }
         if let sup = bridge as? any NativeSupervisorBridgeProtocol {
