@@ -44,6 +44,22 @@ provider of a model called "default", note text of an interrupted demo, and a qu
   113,213,248 bytes (Build 32: 111,075,344).
 - Known in this build: on an iPad, a file that opens while a narrow window gets wider can leave the files column or the thread list missing (found by L3).
 
+## App Store Connect
+
+- si.goat.goat2.mobile 1.0.0 (29968293), build f3890fbd-5c03-49a9-81d6-411eeb55a37b, archived from bafb9663bd, which adds L3's last iPad fix (db550503bd) to
+  the code of TestFlight 33. VALID and in testing for the internal group, seen at 04:55 KST on 2026-12-26. Not submitted for review.
+- `check-archive-symbols.sh`: ok, no `Frameworks` folder. The upload log has no dSYM warning.
+- The review notes name the way to the demo, and say that the app asks before a person's words go to an AI provider and that the demo does not ask.
+- Known in this build, on an iPad with iOS 27.0:
+  - A Back at the moment the window gets narrower can be lost. The page then closes with the next Back.
+  - After a switch from Light to Dark some lines between the rows of the Settings list stay bright.
+
+## Merge with goat2
+
+- goat2 15b46e72cf, without #7388. The core was built from the merged files.
+- **Alert texts (#7382).** goat2 took them out of the code and translated all of them, so its version stays. The settings label is "Safe generic", as in goat2.
+- **Texts that both sides added.** One entry for each, with goat2's translation. Korean texts of Build 33 use the words of #7364.
+
 ## Verification Proofs
 
 On c1c3917e15 unless a line says otherwise.
@@ -59,6 +75,27 @@ On c1c3917e15 unless a line says otherwise.
   once, and passed 3 of 3 inside the app. There `testBackWhileTheWindowNarrowsShowsThePageBelow` failed in 2 of 3 runs, the lost Back that L3 lists as open.
 - By hand in the Release app, iPhone, Light, English: the demo from the pairing page, an answer in its inbox without an AI question, the way out by the pill, and an
   app that was ended during the demo. Its storage was put back at the next start.
+
+On the merged files (goat2 15b46e72cf), 2026-12-26:
+
+- macOS: build with warnings as errors, 0 warnings. `swift test` without the three link tests: 7,426 XCTest, 98 skipped, 2 failed, and 917 Swift Testing passed.
+- The two failures, both also seen by another lane on plain goat2 daf46af20b:
+  - `LiveBlindSpotBuild6QAFixesTests.testBug2_BotsBodyStateExitsPendingOnceCardsCaughtUpClearsIsBotsSyncing`. Cause unconfirmed. It failed in all three
+    full runs of 2026-12-26 (two of them with #7388), and passed alone 3 of 3 and with its class 12 of 12. By reading, that lane suspects a race between
+    the connection and the first request for cards.
+  - `SavedThreadsTests.testThreadsThatTheFirstAnswerLeftOutLeaveTheSavedList`. #7388 has a fix for the test.
+
+On bafb9663bd, inside the app, iPad simulator with iOS 27.0:
+
+- `Build33PadResizeTests`, five runs: 12, 12, 13, 13 and 12 of 13 passed. Always `testBackWhileTheWindowNarrowsShowsThePageBelow` failed. That test alone: 17
+  of 25 failed. On L3's own db550503bd 16 of 25 failed, so the merge of the lanes is not the cause. In 10 tries the first Back was lost 5 times, and the
+  second one closed the page each time.
+- `Build33PadAppearanceTests`: 4 of 7 passed. Settings pages that were switched to Dark differ by 4 to 13 percent from pages opened in Dark. The pictures
+  that were opened show no bright cards and no text that cannot be read.
+- One picture of that test shows the Machines page partly under the list, in landscape. In the Release app, without a paired computer, the page was in its
+  place in four tries. The cause of the picture is not known.
+- `Build33StartFolderTests.testADraftInAHomeFolderStartsInItsFullPath` hung inside the app and was stopped. The classes after it did not run there.
+- Release app of the App Store build: alive after 30 seconds in Light and in Dark on the iPhone. The demo opens on the iPad in landscape.
 
 ## Open
 
