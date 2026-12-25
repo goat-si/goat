@@ -746,6 +746,14 @@ impl_fake_host! {
             .push("attachment.prepare_upload");
         SurfaceResult::ok(json!({}))
     }
+    async fn attachment_deliver(
+        &self,
+        _: &api::Caller,
+        _: api::AttachmentDeliverArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("attachment.deliver");
+        SurfaceResult::ok(json!({}))
+    }
     async fn attachment_pending_list(
         &self,
         _: &api::Caller,

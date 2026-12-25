@@ -786,12 +786,13 @@ export function projectGoat2Lines(
         }
         if (isKnownTurnItem(item) && item.type === "assistant_message" && botThread) {
           // After the run's delivered result: the model closing its turn, never a bubble (botNotifyDedup.ts).
-          if (resultWatermarks.hides(line.runId) || isBotWorkingNote(item)) break;
           // A whole-reply placeholder ("NO_REPLY", "No response.", or NO_REPLY + leaked prompt XML) says nothing for the person: no bubble.
-          if (!item.streaming && isSuppressedBotAssistantReply(item.text)) break;
           const sanitizedText = sanitizeBotAssistantText(item.text, item.streaming);
-          if (!item.streaming && !notifyDeduper.acceptAssistantMessage(line.runId, sanitizedText)) break;
-          const sanitizedItem = sanitizedText === item.text ? item : { ...item, text: sanitizedText };
+          const hidden = resultWatermarks.hides(line.runId) || isBotWorkingNote(item) || (!item.streaming
+            && (isSuppressedBotAssistantReply(item.text) || !notifyDeduper.acceptAssistantMessage(line.runId, sanitizedText)));
+          // The files a run delivered are for the person, also when its closing words are not.
+          if (hidden && !item.attachments?.length) break;
+          const sanitizedItem = hidden ? { ...item, text: "" } : sanitizedText === item.text ? item : { ...item, text: sanitizedText };
           place(keyed(fromTurnItem(sanitizedItem), owners, line.runId, owners.claim(item.id, line.runId)));
           break;
         }

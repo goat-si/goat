@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
+import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
@@ -76,6 +77,16 @@ class AttachmentFileViewerTest {
         assertTrue("Fresh share folder should remain readable", fresh.exists())
 
         cacheRoot.deleteRecursively()
+    }
+
+    /** Word and Hancom Office take their own types only, so a generic type found no app for a docx. */
+    @Test
+    fun aGenericTypeIsReadFromTheFileName() {
+        shadowOf(MimeTypeMap.getSingleton()).addExtensionMimeTypeMapping("docx", "application/x-test-docx")
+        val generic = "application/octet-stream"
+        assertEquals("application/x-test-docx", AttachmentFileViewer.viewerMimeType("3. 팀 서약서.DOCX", generic))
+        assertEquals("application/x-hwp", AttachmentFileViewer.viewerMimeType("a.docx", "application/x-hwp"))
+        assertEquals(generic, AttachmentFileViewer.viewerMimeType("LICENSE", null))
     }
 
     @Test

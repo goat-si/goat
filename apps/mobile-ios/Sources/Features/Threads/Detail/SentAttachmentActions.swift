@@ -42,12 +42,58 @@ final class SentAttachmentFile: Identifiable, Sendable {
     deinit { try? FileManager.default.removeItem(at: folder) }
 }
 
+/// What a file card says instead of its type and size.
+enum SentFileStatus: Equatable {
+    case loading, failed
+    /// The computer no longer has the file, so trying again cannot help.
+    case gone
+
+    init(_ error: any Error) {
+        let words = (error as? GoatCoreError)?.englishDescription ?? error.localizedDescription
+        self = words.localizedCaseInsensitiveContains("not found") ? .gone : .failed
+    }
+
+    var label: String {
+        switch self {
+        case .loading: AttachmentViewerL10n.pick("Downloading…", "내려받는 중…")
+        case .failed: AttachmentViewerL10n.pick("Could not download. Try again.", "내려받지 못했어요. 다시 시도하세요.")
+        case .gone: AttachmentViewerL10n.pick("This file is no longer on the computer.", "이 파일은 컴퓨터에 더 이상 없어요.")
+        }
+    }
+}
+
+/// Opens the system sheet with Save to Files and the apps that take the file.
+struct SentAttachmentSaveButton: View {
+    static let size: CGFloat = GoatTokens.Layout.minTouchTarget
+    @Environment(\.goatPalette) private var palette
+    let name: String
+    let status: SentFileStatus?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if status == .loading { ProgressView() } else {
+                    Image(systemName: status == .failed ? "arrow.clockwise" : "square.and.arrow.up")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+            }
+            .frame(width: Self.size, height: Self.size)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(AttachmentViewerL10n.pick("Save or share", "저장 또는 공유")), \(name)")
+    }
+}
+
 struct SentAttachmentActions<Label: View>: View {
     let thread: GoatThreadRef
     let item: ThreadMessageAttachment
     let loader: any SentAttachmentLoading
     let open: () -> Void
-    @ViewBuilder let label: () -> Label
+    @ViewBuilder let label: (SentFileStatus?) -> Label
+    @State private var status: SentFileStatus?
     @State private var operation: Operation?
     @State private var player: AVPlayer?
     @State private var playingFile: SentAttachmentFile?
@@ -107,7 +153,7 @@ struct SentAttachmentActions<Label: View>: View {
                     if isAudio {
                         LabelView(name: item.name, video: false)
                     } else {
-                        label()
+                        label(status)
                     }
                 }
                 .buttonStyle(.plain)
@@ -115,8 +161,13 @@ struct SentAttachmentActions<Label: View>: View {
             }
         }
         .overlay {
-            if operation != nil && !isVideo {
+            if operation != nil && isAudio {
                 ProgressView("Opening attachment")
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if !isVideo, player == nil, status != .gone {
+                SentAttachmentSaveButton(name: item.name, status: status) { operation = .share }
             }
         }
         .contextMenu {
@@ -136,6 +187,7 @@ struct SentAttachmentActions<Label: View>: View {
         .task(id: operation) {
             guard let operation else { return }
             defer { if !Task.isCancelled { self.operation = nil } }
+            if operation == .share { status = .loading }
             do {
                 let file: SentAttachmentFile
                 if let existing = playingFile, operation != .share {
@@ -151,6 +203,7 @@ struct SentAttachmentActions<Label: View>: View {
                 try Task.checkCancellation()
                 switch operation {
                 case .share:
+                    status = nil
                     shareFile = file
                 case .fullscreen:
                     let asset = AVURLAsset(url: file.url)
@@ -175,7 +228,8 @@ struct SentAttachmentActions<Label: View>: View {
                     newPlayer.play()
                 }
             } catch {
-                if !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled { failed = true }
+                guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
+                if operation == .share, !isVideo { status = SentFileStatus(error) } else { failed = true }
             }
         }
         .onAppear {
@@ -184,6 +238,7 @@ struct SentAttachmentActions<Label: View>: View {
         .onDisappear {
             isRowVisible = false
             operation = nil
+            if status == .loading { status = nil }
             player?.pause()
             player = nil
             if !isFullscreenPresented {
@@ -319,10 +374,10 @@ struct SentAttachmentActions<Label: View>: View {
 
         var body: some View {
             HStack {
-                Image(systemName: video ? "play.rectangle" : "waveform")
+                Image(systemName: video ? "play.rectangle" : "play.circle")
                 Text(name).font(.subheadline).lineLimit(2)
-                Spacer(minLength: 0)
-                Image(systemName: "play.circle")
+                // Room for the save button.
+                Spacer(minLength: SentAttachmentSaveButton.size - 12)
             }
             .padding(12)
             .frame(maxWidth: 280, minHeight: 48)

@@ -342,6 +342,10 @@ async fn run_handler(
             )
             .await
         }
+        "attachment.deliver" => {
+            host.attachment_deliver(caller, decode!(args, e, api::AttachmentDeliverArgs))
+                .await
+        }
         "attachment.pending_list" => {
             host.attachment_pending_list(caller, decode!(args, e, api::AttachmentPendingListArgs))
                 .await

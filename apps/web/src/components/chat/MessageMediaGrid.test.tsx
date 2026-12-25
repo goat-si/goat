@@ -364,7 +364,6 @@ describe("S2 Web inline media, video, collages, composer tiles & assistant/gener
       skills: [],
       onImageExpand,
       onFileOpen: vi.fn(),
-      onFileDownload: vi.fn(),
     } as unknown as TimelineRowSharedState;
 
     const host = mount(

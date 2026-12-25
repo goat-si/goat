@@ -139,6 +139,7 @@ internal fun GoatBotProseRow(
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     failureDetail: String? = null,
+    attachments: List<GoatBotUserAttachment> = emptyList(),
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
@@ -214,68 +215,73 @@ internal fun GoatBotProseRow(
                 )
             }
         }
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (cardTag != null) Modifier.testTag(cardTag) else Modifier)
-                .then(
-                    if (messageActions.isNotEmpty()) {
-                        Modifier.semantics(mergeDescendants = false) {
-                            customActions = spokenActions.map { (act, name) ->
-                                CustomAccessibilityAction(name) {
-                                    performAction(act)
-                                    true
-                                }
-                            }
-                        }
-                    } else {
-                        Modifier
-                    },
-                ),
-            shape = goatBotReplyCardShape(position),
-            color = if (isFailure) colors.dangerSurface else colors.card,
-            border = BorderStroke(
-                GoatTokens.BorderWidth,
-                if (isFailure) colors.dangerBorder else colors.border,
-            ),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-        ) {
-            Column(
+        if (text.isNotBlank()) {
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .then(if (cardTag != null) Modifier.testTag(cardTag) else Modifier)
+                    .then(
+                        if (messageActions.isNotEmpty()) {
+                            Modifier.semantics(mergeDescendants = false) {
+                                customActions = spokenActions.map { (act, name) ->
+                                    CustomAccessibilityAction(name) {
+                                        performAction(act)
+                                        true
+                                    }
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+                shape = goatBotReplyCardShape(position),
+                color = if (isFailure) colors.dangerSurface else colors.card,
+                border = BorderStroke(
+                    GoatTokens.BorderWidth,
+                    if (isFailure) colors.dangerBorder else colors.border,
+                ),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
             ) {
-                if (isFailure) {
-                    CompositionLocalProvider(LocalMessageQuote provides quote) {
-                        MessageSelectionContainer {
-                            Text(
-                                text = InlineMarkScanner.strip(text),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.danger,
-                                textAlign = TextAlign.Start,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .semantics { contentDescription = "$botName: ${InlineMarkScanner.strip(text)}" },
-                            )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    if (isFailure) {
+                        CompositionLocalProvider(LocalMessageQuote provides quote) {
+                            MessageSelectionContainer {
+                                Text(
+                                    text = InlineMarkScanner.strip(text),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.danger,
+                                    textAlign = TextAlign.Start,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics { contentDescription = "$botName: ${InlineMarkScanner.strip(text)}" },
+                                )
+                            }
                         }
-                    }
-                    if (failureDetail != null) GoatBotFailureDetails(entryId, failureDetail)
-                } else {
-                    CompositionLocalProvider(LocalMessageQuote provides quote) {
-                        GoatBotFoldableReply(text = text, isStreaming = isStreaming, surface = colors.card, fold = fold) {
-                            RichMarkdownDocument(
-                                markdown = text,
-                                streaming = isStreaming,
-                                visualScopeId = visualScopeId,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .semantics { contentDescription = "$botName: ${InlineMarkScanner.strip(text)}" },
-                            )
+                        if (failureDetail != null) GoatBotFailureDetails(entryId, failureDetail)
+                    } else {
+                        CompositionLocalProvider(LocalMessageQuote provides quote) {
+                            GoatBotFoldableReply(text = text, isStreaming = isStreaming, surface = colors.card, fold = fold) {
+                                RichMarkdownDocument(
+                                    markdown = text,
+                                    streaming = isStreaming,
+                                    visualScopeId = visualScopeId,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics { contentDescription = "$botName: ${InlineMarkScanner.strip(text)}" },
+                                )
+                            }
                         }
                     }
                 }
             }
+        }
+        if (attachments.isNotEmpty()) {
+            GoatBotUserAttachments(attachments, Modifier.padding(top = if (text.isNotBlank()) 6.dp else 0.dp))
         }
         GoatBotMessageFooter(
             actions = messageActions,

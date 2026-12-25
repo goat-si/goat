@@ -29,6 +29,11 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- Apps that open a document (Word, Hancom Office): without this Android hides them and no file opens. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" android:scheme="content" />
+        </intent>
     </queries>
 
     <application

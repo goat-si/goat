@@ -1220,6 +1220,15 @@ pub struct AttachmentDiscardArgs {
     pub attachment_id: String,
 }
 
+/// `attachment.deliver`: files on this machine that go with the calling run's reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttachmentDeliverArgs {
+    /// Absolute paths, 1 to 8.
+    pub paths: Vec<String>,
+    pub client_request_id: String,
+}
+
 /// One attachment of `thread.send_attachments` (v1 `McpAttachmentInput`, toolkits/attachment/
 /// input.ts: a chat image or file attachment without screenshot provenance). `blob` may be left
 /// out, as in send_input; the host sends its own record of the upload.

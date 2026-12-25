@@ -3,6 +3,17 @@
 use super::*;
 
 impl Actor {
+    /// The engine went on after the held message, so it was not the answer: stored as it is.
+    fn release_held_reply(&mut self, turn_id: &str) {
+        if let Phase::Running(run) = &mut self.phase
+            && run.turn_id == turn_id
+            && let Some(line) = run.held_reply.take()
+        {
+            self.host.stream_done(&self.id, &line.item.id);
+            self.append(vec![LogEvent::ItemCompleted(line)]);
+        }
+    }
+
     #[inline(never)]
     pub(super) fn on_engine(&mut self, event: EngineEvent) -> BoxFuture<'_, ()> {
         // A finished item or usage report of a running turn retries the board wakes it queued.
@@ -21,6 +32,14 @@ impl Actor {
     pub(super) async fn on_engine_inner(&mut self, event: EngineEvent) {
         self.watch_engine_event(&event);
         self.note_account_event(&event);
+        if let EngineEvent::TextDelta { turn_id, .. }
+        | EngineEvent::ContentDelta { turn_id, .. }
+        | EngineEvent::ItemStarted { turn_id, .. }
+        | EngineEvent::ItemCompleted { turn_id, .. }
+        | EngineEvent::RequestOpened { turn_id, .. } = &event
+        {
+            self.release_held_reply(turn_id);
+        }
         match event {
             // Recorded by [Self::note_account_event].
             EngineEvent::AccountSignal { .. } => {}
@@ -279,12 +298,25 @@ impl Actor {
                     }
                     push_path(file_name);
                 }
+                let files_wait = active
+                    && goat2_host_kit::reply_files::may_carry_files(&item)
+                    && self
+                        .host
+                        .runtime_of(&self.id)
+                        .is_some_and(|rt| !rt.reply_files.is_empty());
+                let line = Box::new(ItemCompleted::new(run_id, item, locator));
+                if files_wait && let Phase::Running(run) = &mut self.phase {
+                    // Its text stays live until the line is stored.
+                    run.held_reply = Some(line);
+                    if !pre_events.is_empty() {
+                        self.append(pre_events);
+                    }
+                    return;
+                }
                 // The stream leaves the live set before its item.completed is appended: a
                 // subscriber never sends its text after that line (core/mod.rs StreamingText).
                 self.host.stream_done(&self.id, &item_id);
-                pre_events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
-                    run_id, item, locator,
-                ))));
+                pre_events.push(LogEvent::ItemCompleted(line));
                 self.append(pre_events);
             }
             EngineEvent::RequestOpened {

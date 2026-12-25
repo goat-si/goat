@@ -574,6 +574,9 @@ pub fn extract_reasoning_effort(options: Option<&[ProviderOptionSelection]>) -> 
     None
 }
 
+/// A path in the text is nothing a phone can open.
+const RULE_DELIVER_FILES: &str = "\n\nFiles for the person: `attachment.deliver`.";
+
 fn append_guide(out: &mut String, paths: &std::collections::HashMap<String, String>, key: &str) {
     if let Some(p) = paths.get(key).filter(|p| !p.is_empty()) {
         out.push_str(&format!(" Guide: {p} (when needed)."));
@@ -614,14 +617,18 @@ pub fn runtime_info_text_with_paths(
         "<runtime_info>You run in GOAT through the {harness} harness{model_info}{effort_info}; say so only if asked. Markdown can embed images and videos by absolute file path.</runtime_info>"
     );
 
+    if ctx.has_goat_tools && listed("attachment.deliver") {
+        out.push_str(RULE_DELIVER_FILES);
+    }
+
     if is_antigravity(&harness) {
         out.push_str(
-            "\n\nNever use Antigravity's native `schedule` tool or leave native background tasks running at turn end: they hold the ACP turn open, blocking GOAT's queue and wakes; ",
+            "\n\nNever use Antigravity's native `schedule` tool or leave native background tasks running at turn end: they hold the ACP turn open; ",
         );
         out.push_str(if ctx.has_goat_tools && listed("schedule.create") {
-            "use GOAT's `schedule.create` instead."
+            "use GOAT's `schedule.create`."
         } else {
-            "finish or stop them before ending your turn."
+            "end them first."
         });
     }
 

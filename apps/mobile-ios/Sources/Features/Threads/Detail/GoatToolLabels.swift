@@ -101,6 +101,7 @@ enum GoatToolLabels {
     Ask a person to finish a step|goat_preview_request_handoff,preview.request_handoff
     Ask for a secret|goat_handoff_create,handoff.create,request_secret
     Attach a disposable machine|goat_hub_machine_attach,hub.machine_attach
+    Attach files to the reply|attachment.deliver,goat_attachment_deliver
     Browse folders over SSH|goat_ssh_browse,ssh.browse,t3_ssh_browse
     Call a GOAT capability|goat_call
     Cancel a delegated task|goat_task_cancel,task.cancel,task_cancel

@@ -51,11 +51,12 @@ internal fun GoatBotEntryBody(
             onActionError = onActionError,
         )
         is GoatBotEntry.Bot -> {
-            if (entry.text.isNotBlank()) {
+            if (entry.text.isNotBlank() || entry.attachments.isNotEmpty()) {
                 val snap = state.snapshot
                 GoatBotProseRow(
                     text = entry.failure?.sentence() ?: entry.text,
                     failureDetail = entry.failure?.detail,
+                    attachments = entry.attachments,
                     botName = botName,
                     tone = entry.tone,
                     proactive = entry.proactive,

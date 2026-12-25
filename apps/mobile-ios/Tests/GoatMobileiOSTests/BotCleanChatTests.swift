@@ -26,11 +26,41 @@ final class BotCleanChatTests: XCTestCase {
         line(seq, "user.notified", ["runId": "r", "kind": kind, "source": "session", "text": text])
     }
 
-    private func shown(_ lines: [[String: Any]], streaming: String? = nil) -> [String] {
+    private func said(_ seq: Int, _ id: String, _ text: String, files: [String], _ phase: String? = nil) -> [String: Any] {
+        var line = said(seq, id, text, phase)
+        var item = line["item"] as? [String: Any] ?? [:]
+        item["attachments"] = files.map {
+            ["type": "file", "id": "att-\($0)", "name": $0, "mimeType": "application/octet-stream", "sizeBytes": 112_640] as [String: Any]
+        }
+        line["item"] = item
+        return line
+    }
+
+    private func shown(_ lines: [[String: Any]], streaming: String? = nil) -> [String] { rows(lines, streaming: streaming).map(\.text) }
+
+    private func rows(_ lines: [[String: Any]], streaming: String? = nil) -> [GoatBotChatRow] {
         GoatBotPageProjection.project(
             pageJSON: nil, window: ThreadParsedPage(lines: lines, hasMore: false, oldestSeq: nil, newestSeq: nil, foldedTurns: nil),
             activeMarkdownOverride: streaming, botID: "env::goat", chatID: "c", canOperate: true
-        ).rows.filter { $0.kind == .bot }.map(\.text)
+        ).rows.filter { $0.kind == .bot }
+    }
+
+    /// Owner report 2026-12-26: files such as docx and hwp did not show under the bot's message.
+    func testFilesOfAReplyComeWithItAlsoWhenItsWordsAreHidden() throws {
+        let hwp = "3. 팀 서약서_작성본.hwp"
+        let reply = try XCTUnwrap(rows([asked(1, "a"), started(2, ["a"]), said(3, "e", "Here it is.", files: [hwp, "data.zzz"])]).first)
+        XCTAssertEqual(reply.text, "Here it is.")
+        XCTAssertTrue(reply.showsText)
+        XCTAssertEqual(reply.attachments.map(\.name), [hwp, "data.zzz"])
+        XCTAssertEqual(reply.attachments.first?.sizeBytes, 112_640)
+
+        let told = rows([asked(1, "a"), started(2, ["a"]), told(3, "Here it is."), said(4, "e", "Sent.", files: [hwp])])
+        XCTAssertEqual(told.map(\.showsText), [true, false])
+        XCTAssertEqual(told.last?.attachments.map(\.name), [hwp])
+
+        let silent = rows([started(1, []), said(2, "e", "NO_REPLY", files: [hwp], "final_answer")])
+        XCTAssertEqual(silent.map(\.showsText), [false])
+        XCTAssertEqual(silent.first?.attachments.map(\.name), [hwp])
     }
 
     func testNotesAndDirectivesNeverShow() {

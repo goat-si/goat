@@ -58,8 +58,12 @@ struct SentAttachmentScreen: View {
         }
     }
 
+    /// The file whose card was tapped. An older message may not be among those the thread has loaded.
+    static var opened: ThreadMessageAttachment?
+
     static func find(_ id: String, in messages: [ThreadMessageItem]) -> ThreadMessageAttachment? {
-        messages.lazy.flatMap(\.attachments).first { $0.id == id }
+        if let opened, opened.id == id { return opened }
+        return messages.lazy.flatMap(\.attachments).first { $0.id == id }
     }
 }
 

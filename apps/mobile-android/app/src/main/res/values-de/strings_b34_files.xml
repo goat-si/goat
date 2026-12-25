@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_file_loading">Wird heruntergeladen…</string>
+    <string name="b34_file_failed">Download fehlgeschlagen. Versuche es erneut.</string>
+    <string name="b34_file_gone">Diese Datei ist nicht mehr auf dem Computer.</string>
+    <string name="b34_file_save">Auf dem Telefon speichern</string>
+    <string name="b34_file_save_named">%1$s speichern oder teilen</string>
+    <string name="b34_file_retry_named">%1$s erneut versuchen</string>
+</resources>

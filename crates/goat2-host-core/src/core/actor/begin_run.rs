@@ -757,6 +757,7 @@ impl Actor {
                     digest_capture: Box::new(digest_capture),
                     usage_limited: false,
                     retry_recovery: Box::default(),
+                    held_reply: None,
                 });
                 if let Some(stop) = &start_stop {
                     if stop.holds_once_accepted() {
@@ -898,6 +899,7 @@ impl Actor {
                     digest_capture: Box::default(),
                     usage_limited: false,
                     retry_recovery: Box::default(),
+                    held_reply: None,
                 });
                 // Keep finish_run's large state out of the reused-session start future: this
                 // path is nested inside the actor handler on the worker's stack.

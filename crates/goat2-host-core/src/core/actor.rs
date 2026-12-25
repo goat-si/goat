@@ -256,6 +256,9 @@ struct ActiveRun {
     usage_limited: bool,
     /// In-turn assistant stream reconciliation across provider retries.
     retry_recovery: Box<goat2_host_kit::stream_retry_recovery::StreamRetryRecovery>,
+    /// The latest message that may be the answer, held back while files wait for it
+    /// ([goat2_host_kit::reply_files]).
+    held_reply: Option<Box<ItemCompleted>>,
 }
 
 /// Captured structured digest fields for an active run (zero raw tool dumps).

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_file_loading">Скачивание…</string>
+    <string name="b34_file_failed">Не удалось скачать. Повторите попытку.</string>
+    <string name="b34_file_gone">Этого файла больше нет на компьютере.</string>
+    <string name="b34_file_save">Сохранить на телефон</string>
+    <string name="b34_file_save_named">Сохранить %1$s или поделиться</string>
+    <string name="b34_file_retry_named">Повторить для %1$s</string>
+</resources>

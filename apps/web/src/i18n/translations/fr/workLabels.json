@@ -79,6 +79,7 @@
   "workLabels.goat.device_open": "Ouverture d’un appareil dans le panneau des appareils",
   "workLabels.goat.device_screenshot": "Capture d’écran de l’appareil",
   "workLabels.goat.goat_acp_session_list": "Liste des sessions ACP",
+  "workLabels.goat.goat_attachment_deliver": "Ajout de fichiers à la réponse",
   "workLabels.goat.goat_attachment_discard": "Abandon d’une pièce jointe en attente",
   "workLabels.goat.goat_attachment_pending_list": "Liste des envois de pièces jointes en attente",
   "workLabels.goat.goat_attachment_prepare_upload": "Préparation de l’envoi d’une pièce jointe",

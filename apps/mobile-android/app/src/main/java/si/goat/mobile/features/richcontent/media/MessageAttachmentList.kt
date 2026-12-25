@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
@@ -26,26 +25,22 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.VideoFile
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -53,17 +48,12 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.core.media.DirectDiskRichMediaHost
-import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.MessageAttachmentRef
 import si.goat.mobile.features.media.studio.attachmentMediaCacheKey
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
-import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
@@ -71,7 +61,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
-private val FILE_CARD_MAX_WIDTH = 280.dp
+private val FILE_CARD_MAX_WIDTH = 320.dp
 
 /**
  * Renders a message's attachments under a chat bubble:
@@ -79,7 +69,7 @@ private val FILE_CARD_MAX_WIDTH = 280.dp
  * - Audio attachments as inline preview/playback cards ([ThreadInlineFilePreviewCard], RN `ThreadInlineFilePreview`)
  * - Video attachments as inline video poster/player cards ([ThreadInlineVideoCard], RN `ThreadMarkdownVideo`)
  * - Other files as [MessageAttachmentFileRow]: press opens PDF preview or `GoatRoute.ThreadAttachment`,
- *   long-press downloads and shares
+ *   its button saves or shares it ([AttachmentTransferButton]), and so does a long press
  * - Unknown attachments (no openable payload) as [MessageAttachmentUnknownRow]
  *
  * Parity references:
@@ -222,7 +212,6 @@ private fun MessageAttachmentFileRow(
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val navigator = LocalGoatNavigator.current
-    val coroutineScope = rememberCoroutineScope()
 
     val isPdf = remember(attachment.name, attachment.mimeType) {
         isPdfFile(attachment.name, attachment.mimeType)
@@ -234,15 +223,14 @@ private fun MessageAttachmentFileRow(
         formatAttachmentSize(attachment.sizeBytes)
     }
 
-    var opening by remember(attachment.attachmentId) { mutableStateOf(false) }
-    var alertMessage by remember { mutableStateOf<String?>(null) }
+    val transfer = rememberAttachmentTransfer(attachment, scope)
 
     // The page of an attachment asks the computer, which does not have a waiting file yet.
     val canNavigateThreadAttachment = scope != null && attachment.localUri == null &&
         !scope.threadId.isNullOrBlank() &&
         navigator.canOpen(GoatRouteName.ThreadAttachment)
     val canOpen = scope != null && (isPdf || canNavigateThreadAttachment)
-    val canLongPress = !opening && scope != null
+    val canTransfer = scope != null && transfer.status != AttachmentTransferStatus.GONE
 
     val handlePress: () -> Unit = {
         if (isPdf) {
@@ -260,42 +248,6 @@ private fun MessageAttachmentFileRow(
         }
     }
 
-    val handleLongPress: () -> Unit = {
-        val activeScope = scope
-        if (activeScope != null && !opening) {
-            opening = true
-            coroutineScope.launch {
-                try {
-                    val result = withContext(Dispatchers.IO) {
-                        activeScope.loadAttachment(context, attachment)
-                    }
-                    when (result) {
-                        is HostCallResult.Failure -> {
-                            alertMessage = result.error.displayMessage
-                                ?: context.getString(R.string.media_attachment_unavailable)
-                        }
-                        is HostCallResult.Success -> {
-                            val payload = result.value
-                            val shared = withContext(Dispatchers.IO) {
-                                RichContentSharing.shareBytes(
-                                    context = context,
-                                    fileName = payload.name.ifBlank { attachment.name },
-                                    mimeType = payload.mimeType.ifBlank { attachment.mimeType },
-                                    bytes = payload.bytes,
-                                )
-                            }
-                            if (!shared) {
-                                alertMessage = context.getString(R.string.media_attachment_open_failed)
-                            }
-                        }
-                    }
-                } finally {
-                    opening = false
-                }
-            }
-        }
-    }
-
     val cardShape = RoundedCornerShape(12.dp)
     val rowA11y = if (canOpen) stringResource(R.string.action_open_named, attachment.name) else attachment.name
     val fileStateA11y = stringResource(R.string.media_file_state_a11y, fileTypeLabel, sizeLabel)
@@ -310,10 +262,10 @@ private fun MessageAttachmentFileRow(
             .clip(cardShape)
             .attachmentRowInteraction(
                 canOpen = canOpen,
-                tapEnabled = !opening,
-                canLongPress = canLongPress,
+                tapEnabled = transfer.status != AttachmentTransferStatus.LOADING,
+                canLongPress = canTransfer,
                 onOpen = handlePress,
-                onLongPress = handleLongPress,
+                onLongPress = transfer::share,
             )
             .semantics {
                 contentDescription = rowA11y
@@ -324,7 +276,7 @@ private fun MessageAttachmentFileRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = GoatTokens.MinTouchTarget)
-                .padding(12.dp),
+                .padding(start = 12.dp, top = 12.dp, end = 4.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -336,7 +288,7 @@ private fun MessageAttachmentFileRow(
                     .background(colors.groupedCard),
                 contentAlignment = Alignment.Center,
             ) {
-                if (opening) {
+                if (transfer.status == AttachmentTransferStatus.LOADING) {
                     CircularProgressIndicator(
                         color = colors.foregroundMuted,
                         strokeWidth = 2.dp,
@@ -364,7 +316,8 @@ private fun MessageAttachmentFileRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = stringResource(R.string.files_subtitle_with_size, fileTypeLabel, sizeLabel),
+                    text = transfer.status?.let { stringResource(it.label) }
+                        ?: stringResource(R.string.files_subtitle_with_size, fileTypeLabel, sizeLabel),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                     maxLines = 1,
@@ -372,28 +325,8 @@ private fun MessageAttachmentFileRow(
                 )
             }
 
-            if (canOpen) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = colors.foregroundMuted,
-                    modifier = Modifier.size(18.dp).testTag(ATTACHMENT_OPEN_CHEVRON_TAG),
-                )
-            }
+            if (canTransfer) AttachmentTransferButton(attachment.name, transfer)
         }
-    }
-
-    alertMessage?.let { message ->
-        AlertDialog(
-            onDismissRequest = { alertMessage = null },
-            title = { Text(stringResource(R.string.media_attachment_open_failed_title)) },
-            text = { Text(message) },
-            confirmButton = {
-                TextButton(onClick = { alertMessage = null }) {
-                    Text(stringResource(R.string.action_ok))
-                }
-            },
-        )
     }
 }
 

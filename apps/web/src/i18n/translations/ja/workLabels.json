@@ -79,6 +79,7 @@
   "workLabels.goat.device_open": "デバイスパネルでのデバイス表示",
   "workLabels.goat.device_screenshot": "デバイスのスクリーンショット撮影",
   "workLabels.goat.goat_acp_session_list": "ACP セッション一覧の確認",
+  "workLabels.goat.goat_attachment_deliver": "返信へのファイル添付",
   "workLabels.goat.goat_attachment_discard": "保留中の添付ファイルの破棄",
   "workLabels.goat.goat_attachment_pending_list": "保留中の添付アップロード一覧の確認",
   "workLabels.goat.goat_attachment_prepare_upload": "添付ファイルのアップロード準備",

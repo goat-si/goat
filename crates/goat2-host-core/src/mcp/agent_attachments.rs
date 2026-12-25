@@ -47,6 +47,14 @@ pub async fn admit_for_caller(
     staging::admit_for_caller(host, caller, paths).await
 }
 
+pub async fn admit_for_reply(
+    host: &Host,
+    caller: &Caller,
+    paths: &[String],
+) -> Result<Vec<AdmittedFile>, SurfaceResult> {
+    staging::admit_for_reply(host, caller, paths).await
+}
+
 #[allow(clippy::result_large_err)] // reason: the existing unboxed MCP refusal type
 pub fn guard(host: &Host, key: &str) -> Result<KeyGuard, SurfaceResult> {
     staging::guard(host, key)

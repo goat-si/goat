@@ -17,8 +17,8 @@ import {
 import { MessageMediaGrid } from "./MessageMediaGrid";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import ChatMarkdown from "../ChatMarkdown";
-import { DownloadIcon, EyeIcon, GitForkIcon, ReplyIcon } from "~/components/solar";
-import { PierreEntryIcon } from "./PierreEntryIcon";
+import { GitForkIcon, ReplyIcon } from "~/components/solar";
+import { MessageFileCard } from "./MessageFileCard";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { readResponseSubagents } from "~/state/responseSubagents";
@@ -202,30 +202,14 @@ function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           </div>
         ) : null}
         {otherAssistantFiles.length > 0 ? (
-          <div className="mt-2 flex flex-col gap-1">
+          <div className={cn("flex flex-col gap-1.5", messageText && "mt-2")}>
             {otherAssistantFiles.map((file) => (
-              <div key={file.id} className="flex min-w-0 items-center gap-1">
-                <button
-                  type="button"
-                  aria-label={t("composer.preview", { label: file.name })}
-                  onClick={() => ctx.onFileOpen(file)}
-                  className="focus-visible:ring-ring/70 flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 text-left text-sm hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none"
-                >
-                  <PierreEntryIcon pathValue={file.name} kind="file" theme={ctx.resolvedTheme} />
-                  <span className="min-w-0 flex-1 truncate">{file.name}</span>
-                  <EyeIcon className="size-4 shrink-0" />
-                </button>
-                {file.downloadable !== false ? (
-                  <Button
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    aria-label={t("threadView.downloadNamed", { name: file.name })}
-                    onClick={() => ctx.onFileDownload(file)}
-                  >
-                    <DownloadIcon className="size-3.5" />
-                  </Button>
-                ) : null}
-              </div>
+              <MessageFileCard
+                key={file.id}
+                file={file}
+                theme={ctx.resolvedTheme}
+                onOpen={() => ctx.onFileOpen(file)}
+              />
             ))}
           </div>
         ) : null}

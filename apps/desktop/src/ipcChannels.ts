@@ -15,6 +15,7 @@ export const IPC_CHANNELS = Object.freeze({
   HOST_INFO: "goat2:host-info",
   AUTO_STAGE_GET: "goat2:auto-stage-get",
   AUTO_STAGE_SET: "goat2:auto-stage-set",
+  DOWNLOAD_SAVED: "goat2:download-saved",
   LOGIN_ITEM_GET_STATE: "goat2:login-item-get-state",
   LOGIN_ITEM_SET_ENABLED: "goat2:login-item-set-enabled",
   MAC_PERMISSION_HELPER: "goat2:mac-permission-helper",

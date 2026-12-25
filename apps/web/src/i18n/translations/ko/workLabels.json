@@ -79,6 +79,7 @@
   "workLabels.goat.device_open": "모바일 기기 패널에서 기기 열기",
   "workLabels.goat.device_screenshot": "기기 스크린샷 찍기",
   "workLabels.goat.goat_acp_session_list": "ACP 세션 목록 확인",
+  "workLabels.goat.goat_attachment_deliver": "답장에 파일 첨부",
   "workLabels.goat.goat_attachment_discard": "대기 중인 첨부 파일 삭제",
   "workLabels.goat.goat_attachment_pending_list": "대기 중인 첨부 파일 업로드 목록 확인",
   "workLabels.goat.goat_attachment_prepare_upload": "첨부 파일 업로드 준비",

@@ -2019,6 +2019,13 @@ pub trait McpHost: Send + Sync + 'static {
         caller: &Caller,
         args: AttachmentPrepareUploadArgs,
     ) -> SurfaceResult;
+    /// `attachment.deliver`: copy files of this machine into the calling thread and attach them to
+    /// the running turn's reply.
+    async fn attachment_deliver(
+        &self,
+        caller: &Caller,
+        args: AttachmentDeliverArgs,
+    ) -> SurfaceResult;
     /// `attachment.pending_list`: the caller's unsent uploads, without URLs.
     async fn attachment_pending_list(
         &self,
