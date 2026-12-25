@@ -76,8 +76,8 @@ struct CachedRoot {
 
 type Listener = Arc<dyn Fn() + Send + Sync>;
 
-/// The kept roots and their watcher. The watcher's thread holds only [Kept], so the last handle on a
-/// catalog is never the thread's own, and dropping it ends the thread before it returns.
+/// The kept roots and their watcher. The watcher's thread holds only [Kept], never the catalog, so
+/// dropping the last handle ends the thread before it returns (see [Watch::stop] for a listener's).
 #[derive(Default)]
 pub(super) struct Catalog {
     pub(super) kept: Arc<Kept>,
