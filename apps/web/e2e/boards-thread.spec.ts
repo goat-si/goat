@@ -59,8 +59,11 @@ test("thread view: questions page one at a time in the dock (n/N, Next question,
   await expect(choice(page, "report.csv")).toHaveAttribute("aria-pressed", "true");
   await primary(page, "Next question").click();
   await expect(drawer(page)).toContainText("3/3");
-  // The last question's choice submits the request.
+  // The last question's choice waits for the button.
   await choice(page, "Comma").click();
+  await page.waitForTimeout(1000);
+  await expect(drawer(page)).toContainText("3/3");
+  await primary(page, "Submit answers").click();
   await expect(drawer(page)).toHaveCount(0);
   const answers = await page.evaluate(() => (window as unknown as { __goat2FakeAnswers?: unknown }).__goat2FakeAnswers);
   expect(answers).toEqual({ columns: ["Date", "Amount"], name: "report.csv", format: "Comma" });
@@ -83,6 +86,7 @@ test("question answers survive resolution exactly (typed text overrides the opti
   await expect(choice(page, "report.csv")).toHaveAttribute("aria-pressed", "false");
   await primary(page, "Next question").click();
   await choice(page, "Semicolon").click();
+  await primary(page, "Submit answers").click();
   await expect(drawer(page)).toHaveCount(0);
   await expect(box).toHaveText("");
   const answers = await page.evaluate(() => (window as unknown as { __goat2FakeAnswers?: unknown }).__goat2FakeAnswers);

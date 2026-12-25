@@ -12,7 +12,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import * as P from "../paper/parts.tsx";
 import type { DesktopUpdateState, Goat2DesktopBridge } from "../env.d.ts";
 import { createDesktopUpdatesStore, type DesktopUpdatesStore } from "../desktop/desktopUpdates.ts";
-import { WorkspaceBannerRows } from "./workspaceParts.tsx";
+import { WorkspaceBannerRows } from "./WorkspaceBannerRows.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

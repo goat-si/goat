@@ -3,7 +3,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Button, INK, MUTED, text } from "../../providers/ui.tsx";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { modalDialogRef } from "../../ui-state/modalDialogRef.ts";
 import { fieldStyle, InlineError } from "./ui.tsx";
 
@@ -24,6 +24,7 @@ export function DeleteBotDialog({ botName, archived, busy, disabled, error, onTy
   readonly onDelete: () => void;
 }): ReactNode {
   const tr = useWebT();
+  const locale = useWebLocale();
   const titleId = useId();
   const inputId = useId();
   const [typed, setTyped] = useState("");
@@ -31,8 +32,8 @@ export function DeleteBotDialog({ botName, archived, busy, disabled, error, onTy
   const modal = (
     <div data-delete-bot-backdrop="" onClick={(event) => { if (event.target === event.currentTarget) cancel(); }}
       style={{ alignItems: "center", backgroundColor: "var(--goat2-backdrop-scrim)", display: "flex", inset: 0, justifyContent: "center", padding: 16, position: "fixed", zIndex: 80 }}>
-      <div ref={modalDialogRef} role="alertdialog" aria-modal="true" aria-labelledby={titleId} data-delete-bot-dialog="" tabIndex={-1} className="[&:lang(ko)]:break-keep"
-        style={{ backgroundColor: "var(--surface-popover)", border: "1px solid var(--border-bevel-inner)", borderRadius: "var(--radius-card)", boxShadow: "var(--goat2-shadow-dialog)", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 14, maxHeight: "calc(100dvh - 32px)", maxWidth: 440, outline: "none", overflowY: "auto", padding: 20, width: "100%" }}>
+      <div ref={modalDialogRef} role="alertdialog" aria-modal="true" aria-labelledby={titleId} data-delete-bot-dialog="" tabIndex={-1}
+        style={{ backgroundColor: "var(--surface-popover)", border: "1px solid var(--border-bevel-inner)", borderRadius: "var(--radius-card)", boxShadow: "var(--goat2-shadow-dialog)", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 14, maxHeight: "calc(100dvh - 32px)", maxWidth: 440, outline: "none", overflowY: "auto", padding: 20, width: "100%", wordBreak: locale === "ko" ? "keep-all" : undefined }}>
         <div id={titleId} style={text(13, INK)}>{tr(archived ? "settings.bot.lifecycle.deleteConfirm" : "settings.bot.lifecycle.deleteConfirmActive", { name: botName })}</div>
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <label htmlFor={inputId} style={text(12, MUTED, 500)}>{withNode(tr("settings.bot.lifecycle.typeToConfirm"), <strong style={{ color: INK, fontWeight: 600 }}>{botName}</strong>)}</label>
