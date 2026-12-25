@@ -513,6 +513,10 @@ A fifth review found no way past `HeldTree` and one P1 from part 1 beside it. Wh
 empty and the tools went on. An agent can cause that, for example with the permissions of a folder above GOAT's installation. The list now says that it is incomplete, and then every such
 file is refused.
 
+A sixth review found two more P1 and two P2 of that kind in part 1, where a failed look counted as "nothing to protect". An agent can make a look fail with `chmod` on a folder of
+the person. Now a link to GOAT's launcher, a service file or the launcher itself that cannot be looked at stops every fenced start with a reason. A fence that fails for now
+holds agents back as before, and only a machine that cannot fence starts programs as without the setting. `$XDG_CONFIG_HOME/systemd/user` is protected as a whole.
+
 The list of helper folders belongs to the whole process, so tests that ran side by side saw each other's folders and failed now and then. The
 fence now asks for that list through `HostEnv`, and only tests about these folders set it. Without it `vault_fence_host_folders` fails.
 

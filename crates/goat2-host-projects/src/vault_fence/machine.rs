@@ -22,7 +22,7 @@ pub(super) enum MachineFence {
 }
 
 pub(super) struct Machine {
-    launcher: Option<PathBuf>,
+    host_program: Option<PathBuf>,
     probe: Probe,
     answer: Mutex<Option<MachineFence>>,
     /// How often the launcher was asked.
@@ -30,10 +30,10 @@ pub(super) struct Machine {
 }
 
 impl Machine {
-    /// `launcher` is the one beside this host, None when it is missing. No other one is ever asked.
-    pub(super) fn new(launcher: Option<PathBuf>, probe: Probe) -> Self {
+    /// Only the launcher beside `host_program` is ever asked.
+    pub(super) fn new(host_program: Option<PathBuf>, probe: Probe) -> Self {
         Self {
-            launcher,
+            host_program,
             probe,
             answer: Mutex::default(),
             asked: AtomicU64::new(0),
@@ -79,7 +79,16 @@ impl Machine {
         if !cfg!(unix) {
             return MachineFence::Cannot(FenceUnavailable::SystemUnsupported);
         }
-        let Some(launcher) = self.launcher.clone() else {
+        let beside = (self.host_program.as_deref()).map(crate::sandbox::look_beside_host);
+        let launcher = match beside.transpose() {
+            Ok(found) => found.flatten(),
+            // An agent can cause this, and must not get a machine without a fence that way.
+            Err(error) => {
+                let refused = FenceStartError::refused("installation_unusable", error.to_string());
+                return MachineFence::Unknown(refused);
+            }
+        };
+        let Some(launcher) = launcher else {
             return MachineFence::Cannot(FenceUnavailable::LauncherMissing);
         };
         let Err(error) = (self.probe)(&launcher) else {

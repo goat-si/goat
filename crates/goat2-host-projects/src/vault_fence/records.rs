@@ -73,6 +73,11 @@ impl HostEnv {
         self.host_folders.map(|ask| ask()).unwrap_or_default()
     }
 
+    /// Where a person's own services lie when `XDG_CONFIG_HOME` is set. They start at sign-in without the fence.
+    pub(super) fn units_folder(&self) -> Option<PathBuf> {
+        Some(self.config_home.as_ref()?.join("systemd/user"))
+    }
+
     /// Where a program that GOAT starts without the fence looks for its settings.
     pub(super) fn settings_of(&self, tool: Tool) -> Vec<PathBuf> {
         let env = goat2_sandbox::ToolEnv {
@@ -203,14 +208,16 @@ impl Records {
     pub(super) fn install_paths(&self) -> Result<Vec<PathBuf>, FenceStartError> {
         #[cfg(unix)]
         {
+            let unusable = |err: std::io::Error| {
+                FenceStartError::refused("installation_unusable", err.to_string())
+            };
             let inputs = goat2_sandbox::InstallInputs {
                 host_program: &self.host_program,
                 launcher: &self.launcher,
                 links: &self.launcher_links(),
-                files: &self.service_files(),
+                files: &self.service_files().map_err(unusable)?,
             };
-            goat2_sandbox::install_paths(&inputs, self.env.home.as_deref())
-                .map_err(|err| FenceStartError::refused("installation_unusable", err.to_string()))
+            goat2_sandbox::install_paths(&inputs, self.env.home.as_deref()).map_err(unusable)
         }
         #[cfg(not(unix))]
         Err(FenceStartError::refused(
@@ -230,20 +237,20 @@ impl Records {
     }
 
     /// Service definitions of GOAT outside the folders the fence protects anyway, and the AppImage.
-    fn service_files(&self) -> Vec<PathBuf> {
-        let units = self
-            .env
-            .config_home
-            .iter()
-            .map(|dir| dir.join("systemd/user"));
-        let entries = units
-            .filter_map(|dir| std::fs::read_dir(dir).ok())
-            .flatten();
-        let ours = |name: &std::ffi::OsStr| name.to_string_lossy().contains("goat2");
-        (entries.flatten().map(|entry| entry.path()))
-            .filter(|path| path.file_name().is_some_and(ours))
-            .chain(self.env.app_image.clone())
-            .collect()
+    fn service_files(&self) -> std::io::Result<Vec<PathBuf>> {
+        let mut files = Vec::from_iter(self.env.app_image.clone());
+        let units = (self.env.units_folder()).map(std::fs::read_dir);
+        let entries = match units.transpose() {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+            entries => entries?.into_iter().flatten(),
+        };
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().contains("goat2") {
+                files.push(entry.path());
+            }
+        }
+        Ok(files)
     }
 
     /// The installation as it is now. Every link that leads into it counts, so a new one is a change too.

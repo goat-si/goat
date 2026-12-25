@@ -472,3 +472,54 @@ fn files_are_refused_while_the_fence_cannot_say_what_it_protects() {
     std::fs::rename(host.home.join("elsewhere"), &apps).unwrap();
     assert!(FencedFiles::new(fence.folders()).is_ok());
 }
+
+/// Before the host started again, agents may have changed programs and then made the fence fail.
+#[test]
+fn a_fence_that_fails_now_still_looks_at_programs_that_run_without_it() {
+    let host = Host::new();
+    host.answers(Err("unsupported"));
+    let fence = host.fence();
+    let planted = host.home.join("bin/op");
+    file(&planted, "planted");
+    assert!(matches!(
+        fence.decide(FenceScope::Startup),
+        FenceDecision::Refuse(_)
+    ));
+    assert!(fence.holds_back());
+    let home = host.home.join("open-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let start = fence.unfenced_start(&planted, &[], None);
+    assert!(!matches!(start, Ok(None)), "{start:?}");
+}
+
+#[test]
+fn an_installation_that_cannot_be_looked_at_is_no_missing_launcher() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let host = Host::new();
+    let fence = host.fence();
+    let apps = host.home.join("apps");
+    let open = |mode| std::fs::set_permissions(&apps, std::fs::Permissions::from_mode(mode));
+    open(0o000).unwrap();
+    let can_look = host.install.metadata().is_ok();
+    let start = fence.decide(FenceScope::Startup);
+    open(0o755).unwrap();
+    if !can_look {
+        assert!(matches!(start, FenceDecision::Refuse(_)), "{start:?}");
+    }
+    assert!(matches!(
+        fence.decide(FenceScope::Startup),
+        FenceDecision::Fenced(_)
+    ));
+}
+
+/// A person's own services start at sign-in without the fence.
+#[test]
+fn the_folder_of_services_is_protected_where_the_person_put_it() {
+    let mut host = Host::new();
+    let config = host.home.join("my-config");
+    host.env.config_home = Some(config.clone());
+    let units = config.join("systemd/user");
+    std::fs::create_dir_all(&units).unwrap();
+    assert!(host.fence().folders().read_only.contains(&units));
+}
