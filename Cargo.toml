@@ -128,7 +128,7 @@ rand = "0.9"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 ring = "0.17"
-rmcp = { version = "3.12", features = ["server", "transport-streamable-http-server", "client", "transport-child-process"] }
+rmcp = { version = "3.16", features = ["server", "transport-streamable-http-server", "client", "transport-child-process"] }
 # Thread search index (search.sqlite, lane P5-S): the same SQLite build as goat2-thread-store
 # (FTS5 trigram), and the Unicode tables v1's matcher relies on (NFKD folding, \p{L}/\p{N}/\p{So}).
 rusqlite = { version = "0.40", features = ["bundled"] }

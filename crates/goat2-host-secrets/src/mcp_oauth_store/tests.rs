@@ -447,3 +447,46 @@ fn the_written_record_reads_back_whole() {
         assert!(read == original);
     }
 }
+
+/// Two host processes on one data folder sign in named accounts at the same time. Neither may drop the other's index
+/// entry: the sweep of the next reconcile deletes every record the index does not name.
+#[test]
+fn two_stores_saving_at_once_keep_every_account_through_the_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    McpOAuthTokenStore::open(dir.path())
+        .unwrap()
+        .save(&record("gmail"))
+        .unwrap();
+    const ACCOUNTS: usize = 12;
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for process in 0..2 {
+            let (start, dir) = (&start, dir.path());
+            scope.spawn(move || {
+                let store = McpOAuthTokenStore::open(dir).unwrap();
+                store.indexed_servers().unwrap();
+                start.wait();
+                for n in 0..ACCOUNTS {
+                    let mut rec = record("gmail");
+                    rec.account_id = Some(format!("p{process}-{n}"));
+                    store.save(&rec).unwrap();
+                }
+            });
+        }
+    });
+    let store = McpOAuthTokenStore::open(dir.path()).unwrap();
+    let configured = BTreeSet::from(["gmail".to_owned()]);
+    assert_eq!(store.remove_unindexed_records(&configured).unwrap(), 0);
+    for process in 0..2 {
+        for n in 0..ACCOUNTS {
+            let account = format!("p{process}-{n}");
+            assert!(
+                store
+                    .load_account("gmail", Some(&account))
+                    .unwrap()
+                    .is_some(),
+                "{account} was lost"
+            );
+        }
+    }
+}

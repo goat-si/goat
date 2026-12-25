@@ -2,12 +2,13 @@
 //!
 //! A sign-in for an HTTP MCP server of another machine (the owner, [crate::mcp_oauth_relay]) runs
 //! in the browser of this machine, so its answer has to come back here. The home host opens a
-//! listener for that sign-in alone, on `127.0.0.1` and a port it prefers for the (machine, server)
-//! pair or else one the system picks, and names it as the sign-in's redirect: the port is open from
+//! listener for that sign-in alone, on `127.0.0.1` and `[::1]` ([crate::mcp_oauth_loopback_socket]) and a port it
+//! prefers for the (machine, server) pair or else one the system picks, and names it as the sign-in's redirect: the port is open from
 //! the moment the sign-in starts until its answer is in (RFC 8252 sections 7.3 and 8.3). The
 //! listener:
 //!
-//! - answers only `GET` [MCP_OAUTH_CALLBACK_PATH] for `Host: 127.0.0.1:<its port>`, sent as a
+//! - answers only `GET` [MCP_OAUTH_CALLBACK_PATH] for `Host: <address>:<its port>` with the address
+//!   the connection came in on (`127.0.0.1` or `[::1]`), sent as a
 //!   top-level navigation (no `Origin`; `Sec-Fetch-Mode` / `Sec-Fetch-Dest`, when the browser sends
 //!   them, `navigate` / `document`); a request head is read within a size and a time limit;
 //! - compares the answer's `state` with its sign-in's in constant time: a missing, repeated or
@@ -31,7 +32,6 @@
 //! closed. The page is the home host's callback page (fixed words, escaped names, a strict CSP).
 
 use std::collections::{HashMap, VecDeque};
-use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -43,11 +43,13 @@ use goat2_contracts::{
     McpOAuthPeerCompleteRequest, McpOAuthPeerCompleteResponse,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use crate::mcp_oauth_http::{callback_copy, callback_page};
+use crate::mcp_oauth_loopback_socket::{
+    LoopbackHost, LoopbackSockets, bind_loopback, bind_preferred_or_ephemeral,
+};
 use crate::mcp_oauth_relay::McpOAuthRelay;
 
 /// Listeners waiting for one machine's sign-ins.
@@ -86,7 +88,7 @@ pub(crate) enum ListenerRefusal {
 /// What a slot holds: the socket of a sign-in its owner is still starting (closed with the slot),
 /// or the task of an armed listener (aborted with it).
 enum Held {
-    Reserved(Option<TcpListener>),
+    Reserved(Option<LoopbackSockets>),
     Armed(JoinHandle<()>),
 }
 
@@ -237,6 +239,7 @@ impl LoopbackListeners {
                 id,
                 machine: machine.to_owned(),
                 server: server.to_owned(),
+                host: LoopbackHost::V4,
                 port: 0,
                 armed: false,
             };
@@ -261,6 +264,7 @@ impl LoopbackListeners {
                 return Err(ListenerRefusal::Bind);
             }
         };
+        let host = listener.redirect_host();
         let stored = match self.shared.lock().slots.get_mut(&reservation.id) {
             Some(slot) => {
                 slot.port = port;
@@ -273,6 +277,7 @@ impl LoopbackListeners {
         if !stored {
             return Err(ListenerRefusal::Replaced);
         }
+        reservation.host = host;
         reservation.port = port;
         Ok(reservation)
     }
@@ -319,6 +324,7 @@ pub(crate) struct Reservation {
     id: u64,
     machine: String,
     server: String,
+    host: LoopbackHost,
     port: u16,
     armed: bool,
 }
@@ -326,7 +332,11 @@ pub(crate) struct Reservation {
 impl Reservation {
     /// The redirect the owner names for this sign-in.
     pub(crate) fn redirect_uri(&self) -> String {
-        format!("http://127.0.0.1:{}{MCP_OAUTH_CALLBACK_PATH}", self.port)
+        format!(
+            "http://{}:{}{MCP_OAUTH_CALLBACK_PATH}",
+            self.host.literal(),
+            self.port
+        )
     }
 
     /// Waits for the answer carrying `state` (the sign-in the owner started) for at most `ttl`.
@@ -406,48 +416,6 @@ fn preferred_port(machine: &str, server: &str) -> u16 {
     49152 + u16::from_be_bytes([digest[0], digest[1]]) % 16384
 }
 
-/// Bounded backoff (ms) when reclaiming a preferred port that our own replaced listener just
-/// closed: another thread in this process may have forked a child that holds a `SOCK_CLOEXEC` copy
-/// of the closed listener descriptor until `execve()` runs, keeping the port briefly in
-/// `AddrInUse`. Total wait is at most 100 ms before falling back to an ephemeral port.
-const PREFERRED_PORT_RECLAIM_BACKOFF_MS: &[u64] = &[0, 1, 2, 5, 10, 20, 30, 32];
-
-async fn bind_preferred_or_ephemeral<T, F>(
-    preferred: u16,
-    retry_on_addr_in_use: bool,
-    mut bind: F,
-) -> std::io::Result<(u16, T)>
-where
-    F: FnMut(u16) -> std::io::Result<(u16, T)>,
-{
-    match bind(preferred) {
-        Ok(bound) => return Ok(bound),
-        Err(err) if retry_on_addr_in_use && err.kind() == std::io::ErrorKind::AddrInUse => {}
-        Err(_) => return bind(0),
-    }
-    for &delay_ms in PREFERRED_PORT_RECLAIM_BACKOFF_MS {
-        if delay_ms == 0 {
-            tokio::task::yield_now().await;
-        } else {
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-        }
-        match bind(preferred) {
-            Ok(bound) => return Ok(bound),
-            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => continue,
-            Err(_) => break,
-        }
-    }
-    bind(0)
-}
-
-/// A listener on `127.0.0.1:<port>` (0: the system picks) and the port it got.
-fn bind_loopback(port: u16) -> std::io::Result<(u16, TcpListener)> {
-    let listener = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
-    listener.set_nonblocking(true)?;
-    let listener = TcpListener::from_std(listener)?;
-    Ok((listener.local_addr()?.port(), listener))
-}
-
 /// Frees the listener's slot when its task ends (answered, expired or past its deadline).
 struct SlotGuard {
     shared: Weak<Shared>,
@@ -462,16 +430,17 @@ impl Drop for SlotGuard {
     }
 }
 
-/// The listening socket and its count in [Live] (the socket closes first).
+/// The listening sockets and their count in [Live] (the sockets close first).
 struct Bound {
-    listener: TcpListener,
+    listener: LoopbackSockets,
     _live: LiveGuard,
 }
 
-/// One accepted connection: its stream, a flag it sets once its request head is in, and its count
+/// One accepted connection: its stream, the address it came in on, a flag it sets once its request head is in, and its count
 /// in [Live] (the stream closes first).
 pub(crate) struct Conn<S> {
     pub(crate) stream: S,
+    pub(crate) host: LoopbackHost,
     pub(crate) head_in: Arc<AtomicBool>,
     pub(crate) _live: Option<LiveGuard>,
 }
@@ -555,7 +524,7 @@ async fn run(bound: Bound, flow: Arc<Flow>, ttl: Duration, slot: SlotGuard, live
             }
             () = &mut deadline => break "deadline",
             accepted = bound.listener.accept() => match accepted {
-                Ok((stream, _)) => {
+                Ok((stream, host)) => {
                     open.retain(|(task, _)| !task.is_finished());
                     if open.len() >= MAX_CONNECTIONS {
                         // Full: the oldest connection that has not sent a whole head makes room.
@@ -569,7 +538,7 @@ async fn run(bound: Bound, flow: Arc<Flow>, ttl: Duration, slot: SlotGuard, live
                         }
                     }
                     let head_in = Arc::new(AtomicBool::new(false));
-                    let conn = Conn { stream, head_in: head_in.clone(), _live: Some(LiveGuard::new(&live)) };
+                    let conn = Conn { stream, host, head_in: head_in.clone(), _live: Some(LiveGuard::new(&live)) };
                     open.push_back((connections.spawn(serve(conn, flow.clone())), head_in));
                 }
                 Err(_) => tokio::time::sleep(ACCEPT_BACKOFF).await,
@@ -602,7 +571,7 @@ pub(crate) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     conn.head_in.store(true, Ordering::Release);
     let (outcome, page) = match head {
         Ok(Head::Complete(head)) => match parse_head(&head) {
-            Some(request) => answer(request, &flow).await,
+            Some(request) => answer(request, conn.host, &flow).await,
             None => refusal(
                 &HeaderMap::new(),
                 StatusCode::BAD_REQUEST,
@@ -750,7 +719,7 @@ fn refusal(
     (Outcome::Refused, page)
 }
 
-async fn answer(request: Request, flow: &Flow) -> (Outcome, Response) {
+async fn answer(request: Request, host: LoopbackHost, flow: &Flow) -> (Outcome, Response) {
     let headers = &request.headers;
     if request.method != "GET" {
         return refusal(
@@ -759,7 +728,7 @@ async fn answer(request: Request, flow: &Flow) -> (Outcome, Response) {
             McpOAuthErrorCode::InvalidRequest,
         );
     }
-    let own_host = format!("127.0.0.1:{}", flow.port);
+    let own_host = format!("{}:{}", host.literal(), flow.port);
     if !single(headers, "host")
         .is_ok_and(|host| host.is_some_and(|h| h.eq_ignore_ascii_case(&own_host)))
     {
