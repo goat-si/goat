@@ -218,7 +218,7 @@ do-not-touch list. No time or cost limit was given.
 
 | Branch | Scope | Tip |
 |---|---|---|
-| `goat/d6380e7f` | this entry | see the pull request |
+| `goat/d6380e7f` | this entry | code at 337f1699c3ea |
 
 ## Audit and review record
 
@@ -226,11 +226,68 @@ do-not-touch list. No time or cost limit was given.
 |---|---|---|---|
 | Plan 1 | independent, Opus 5.6 high | FAIL, nine P1 | all nine accepted, see section 6 of the plan |
 | Plan 2 | same reviewer | PASS WITH FIXES | the open P1 (peer path) and all P2 adopted, listed at the end of section 6 |
+| Code 1 | independent, Opus 5.6 high, at 470994494744 | FAIL, three P1 | all three and every P2 and P3 fixed, see below |
+| Code 2 | same reviewer, at efb8aebef356 | FAIL, one P1. Secret reader approved | the P1 and every P2 and P3 fixed in c732ab52e22e. No third round: AGENTS.md allows two, and the reviewer named the tests that settle it |
+
+### What the code review changed
+
+- **A GET could become a DELETE.** Headers, query parameters and body fields such as `X-HTTP-Method-Override` and `_method` are refused in a
+  definition, and in the query parameters an agent passes to the REST template.
+- **The preview left out parts of a request.** It now holds the whole definition.
+- **A draft could be edited between its last check and its send.** Graph's `changeKey` is part of what is approved, and one lock per
+  connector covers the check, the send and every other change through this host.
+- **HTML mail on the approval card.** Raw HTML let markup fill the card. The first converter could be made to show a false link address.
+  `card_text.rs` now shows comments, hidden text and every link and image address, and says when something is left out.
+- **Secrets after an uninstall.** They are deleted by the connector's ID, so a damaged package cannot leave one behind.
+- **New reader of sealed secrets** (`scripts/secret-access.tsv`, `oauth/declarative.rs`). That list asks for a security review of each new
+  row. Code round 2 was that review and approved it. The row was added after the approval, with the reviewer's wording.
 
 ## Verification Proofs
 
-Pending.
+Run on 2026-12-25 on Linux at 0087d1bc4bbf, which is the reviewed code merged with `goat2` 96b9f6ce2ad3. The full
+`goat2-host-mcp` tests, Clippy and the host check ran again after 337f1699c3ea, which only passes two arguments as one value. The merge had conflicts with #7333 in five files: declarative connectors now take their token from its
+`credential.rs`, and the `resource` parameter is dropped in its `refresh.rs`. The reviewer did not see the merge.
+
+| Command | Result |
+|---|---|
+| `cargo test -p goat2-host-connectors -j 2` | 135 passed (62 on the base) |
+| `cargo test -p goat2-host-secrets -j 2` | 318 and 1 passed |
+| `cargo test -p goat2-host-mcp --lib -j 2` | 449 passed, 1 ignored (the child process of another test) |
+| `cargo test -p goat2-host-ws --lib -j 2` | 748 passed, 1 ignored |
+| `cargo test -p goat2-host-ws --test route_wire_classification -j 2` | 5 passed |
+| `cargo test -p goat2-host-ports --lib -j 2 docs` | 10 passed |
+| `cargo test -p goat2-host-mcp-dispatch --lib -j 2 connector` | 1 passed |
+| `cargo check -p goat2-host -j 2` | exit 0 |
+| `cargo clippy --all-targets -- -D warnings` on the six changed crates | exit 0 |
+| `cargo fmt --all -- --check` | exit 0 |
+| `python3 scripts/check-layers.py --manifests` | 78 crates, 0 violations |
+| `node scripts/check-ratchets.ts` | exit 0 |
+
+- Before the merge `tier1_describe_full_fits_under_antigravity_8kib_cap_for_all_entries` failed here and on the base alike. #7328 fixed it.
+- With the two locks taken out, `an_edit_cannot_slip_between_the_check_and_the_send` and
+  `a_change_whose_caller_left_still_keeps_the_next_one_waiting` fail. In the first, the edit arrives between the check and the send.
+- Files over 1000 lines: 104 of 118. Production `unwrap` and `expect`: 1442 of 1610. Before the merge none of them was in a file this lane changed.
+  `scripts/ratchets.json` is unchanged.
+- The ratchet script needs Node packages this worktree does not have. It read them from another worktree on the same machine through a
+  module hook outside of the repository. Nothing was installed.
+- `scripts/disk-preflight.sh` passes for disk space (155 GB free) but refuses the build machine: no kache and no OpenSSL headers. The builds ran
+  anyway, because the lane brief names this machine for them.
+
+NOT RUN: a signed-in Microsoft 365 or Miro account. Every Microsoft test uses a local server that answers like Graph.
+NOT RUN: Entra's answer to the `http://127.0.0.1` redirect address, and whether expanded attachments always have `contentBytes`. A draft whose
+attachment has none is refused.
+NOT RUN: how mail programs show the HTML cases of the card test. The expected text follows from the markup.
+NOT RUN: `cargo test --workspace`, macOS and Windows builds, and the opt-in CI jobs.
 
 ## Open Gaps
 
-Pending.
+- **Address dialog.** The app cannot ask for a template's address or import a package yet. Both work over the local API. This waits for #7183.
+- **Home Assistant at home.** Private and local addresses are refused, so only an instance with a public https address works.
+- **Inbound webhooks.** The webhook template only sends.
+- **A change outside of this host.** A draft edited in Outlook, or through GOAT on another computer, in the moment between the last check and
+  the send can still go out. Graph documents no condition for sending one version. The user guide says so.
+- **GET that changes data.** A service that changes something on a plain GET cannot be recognised. The guide tells authors to declare
+  `read` only for requests that change nothing.
+- **Short secrets.** The redaction crate never registers values under 8 bytes, for these connectors as for all others.
+- **A server named `microsoft-outlook` by its owner** before this change follows Outlook's draft rules if it is a connector of GOAT.
+- **Managed sidecar process.** Lane W3-L1b.
