@@ -83,6 +83,14 @@ pub fn read_token(secret: &[u8; 32], raw: &str) -> Result<TerminalToken, Surface
     serde_json::from_slice(&json_bytes).map_err(|_| bad())
 }
 
+/// The terminal a handle was just issued for, with its generation. Only for this host's own answer: the signature is
+/// not checked, so a handle from a caller goes through [read_token].
+pub fn issued_terminal(handle: &str) -> Option<(String, u64)> {
+    let body = URL_SAFE_NO_PAD.decode(handle.split('.').next()?).ok()?;
+    let token: TerminalToken = serde_json::from_slice(&body).ok()?;
+    Some((token.terminal_id, token.generation))
+}
+
 fn paths_match(a: &str, b: &str) -> bool {
     if a == b {
         return true;
