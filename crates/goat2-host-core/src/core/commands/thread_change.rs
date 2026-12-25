@@ -93,7 +93,7 @@ pub(crate) async fn change_maybe_serialized(
 /// "Started" is the store's rule for both `thread.changed` and `provider.switched` (lane A,
 /// 0c0e297e55a): an input, a run or an engine ref, so a native fork moves before its first input.
 #[allow(clippy::result_large_err)] // reason: large error type kept as is, moved unchanged from core/commands.rs
-pub(crate) fn provider_switch(
+pub fn provider_switch(
     host: &Host,
     thread_id: &ThreadId,
     selection: &goat2_contracts::ModelSelection,

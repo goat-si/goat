@@ -36,11 +36,10 @@ fn workspace_save_rejects_escape_links_git_and_unapproved_overwrite() {
         ".git/config",
         ".GIT/config",
     ] {
-        assert!(
-            roots.save_workspace_text(path, "x", false).is_err(),
-            "{path}"
-        );
+        let refused = roots.save_workspace_text(path, "x", false).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{path}");
     }
+    // Windows refuses every save (workspace_save_is_refused_where_no_anchored_write_exists).
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(temp.path(), workspace.join("link")).unwrap();
@@ -49,26 +48,26 @@ fn workspace_save_rejects_escape_links_git_and_unapproved_overwrite() {
                 .save_workspace_text("link/escape", "x", false)
                 .is_err()
         );
+        assert!(
+            !roots
+                .save_workspace_text("nested/file", "one", false)
+                .unwrap()
+        );
+        assert!(
+            roots
+                .save_workspace_text("nested/file", "two", false)
+                .is_err()
+        );
+        assert!(
+            roots
+                .save_workspace_text("nested/file", "two", true)
+                .unwrap()
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.join("nested/file")).unwrap(),
+            "two"
+        );
     }
-    assert!(
-        !roots
-            .save_workspace_text("nested/file", "one", false)
-            .unwrap()
-    );
-    assert!(
-        roots
-            .save_workspace_text("nested/file", "two", false)
-            .is_err()
-    );
-    assert!(
-        roots
-            .save_workspace_text("nested/file", "two", true)
-            .unwrap()
-    );
-    assert_eq!(
-        fs::read_to_string(workspace.join("nested/file")).unwrap(),
-        "two"
-    );
 }
 
 #[test]
@@ -88,16 +87,20 @@ fn workspace_save_refuses_names_another_system_reads_as_git_or_a_stream() {
         "plan.md ",
         "plan.md:stream",
     ] {
-        assert!(
-            roots.save_workspace_text(path, "x", false).is_err(),
-            "{path}"
-        );
+        let refused = roots.save_workspace_text(path, "x", false).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{path}");
         assert!(!workspace.join(path).exists(), "{path}");
     }
-    // Ordinary names with dots, spaces and tildes inside them still save.
+    // Ordinary names with dots, spaces and tildes inside them are no bad names: they save, or on Windows are refused
+    // only because nothing saves there.
     for path in ["v1.2/notes.md", "my notes/plan v2.md", "~drafts/a~1b.md"] {
-        assert!(
-            !roots.save_workspace_text(path, "x", false).unwrap(),
+        let saved = roots.save_workspace_text(path, "x", false);
+        #[cfg(unix)]
+        assert!(!saved.unwrap(), "{path}");
+        #[cfg(not(unix))]
+        assert_eq!(
+            saved.unwrap_err().kind(),
+            std::io::ErrorKind::Unsupported,
             "{path}"
         );
     }

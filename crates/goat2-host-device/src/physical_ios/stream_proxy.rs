@@ -380,6 +380,12 @@ struct PairWifiInput {
     wifi_host: Option<String>,
     #[serde(default)]
     enabled: Option<bool>,
+    /// The person allows an address of the tailnet.
+    #[serde(default)]
+    allow_tailnet: bool,
+    /// The person wants a new trust in place of one the phone did not confirm.
+    #[serde(default)]
+    renew_trust: bool,
 }
 struct WaitAuthGuard<'a> {
     service: &'a DeviceService,
@@ -769,6 +775,9 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
     }
     let result: Result<Value, PhysicalIosError> = match action {
         "observe" => match parse(&bytes) {
+            Ok(v) if source == super::InputSource::Agent => {
+                service.observe_for_agent(&id, v).await.map(|x| json!(x))
+            }
             Ok(v) => service.observe(&id, v).await.map(|x| json!(x)),
             Err(e) => Err(e),
         },
@@ -845,20 +854,34 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                 }
             };
             if input.enabled == Some(false) {
-                if service.device_policy(&id).paused {
-                    Err(PhysicalIosError::DevicePaused)
-                } else {
-                    Ok(json!({"udid": id, "paired": false, "address": null, "enabled": false}))
+                // A person can always take the address back, on a paused phone too.
+                let forgotten = match source {
+                    super::InputSource::Operator => service.forget_tailnet_host(&id).await,
+                    super::InputSource::Agent => Ok(()),
+                };
+                match forgotten {
+                    Ok(()) if service.device_policy(&id).paused => {
+                        Err(PhysicalIosError::DevicePaused)
+                    }
+                    done => done.map(|()| {
+                        json!({"udid": id, "paired": false, "address": null, "enabled": false})
+                    }),
                 }
             } else if source != super::InputSource::Operator
-                && service.backend.pair_wifi_requests_usb_trust()
+                && (input.allow_tailnet
+                    || input.renew_trust
+                    || service.backend.pair_wifi_requests_usb_trust())
             {
                 Err(PhysicalIosError::OperatorOnly)
             } else {
-                service
-                    .pair_wifi_with_host(&id, input.wifi_host.as_deref())
-                    .await
-                    .map(|x| json!({"udid":x.udid,"paired":x.paired,"address":x.address,"enabled":true}))
+                let request = super::PairWifiRequest {
+                    wifi_host: input.wifi_host,
+                    allow_tailnet: input.allow_tailnet,
+                    renew_trust: input.renew_trust,
+                };
+                service.pair_wifi_as_asked(&id, &request).await.map(
+                    |x| json!({"udid":x.udid,"paired":x.paired,"address":x.address,"enabled":true}),
+                )
             }
         }
         "pause" => {
@@ -1130,6 +1153,9 @@ fn build_upstream_request(
         && let Ok(val) = host.parse()
     {
         req.headers_mut().insert("x-goat-wifi-host", val);
+        if let Some(port) = endpoint.tailnet_port {
+            req.headers_mut().insert("x-goat-tailnet-port", port.into());
+        }
     }
     Some(req)
 }
@@ -1617,6 +1643,7 @@ mod stream_proxy_p0_tests {
                             url: format!("ws://{upstream_addr}/stream.hevc"),
                             bearer_token: "tok".into(),
                             wifi_host: None,
+                            tailnet_port: None,
                         },
                         None,
                         &mut revocations,
@@ -1767,6 +1794,7 @@ mod stream_proxy_p0_tests {
                             url: format!("ws://{upstream_addr}/stream.hevc"),
                             bearer_token: "tok".into(),
                             wifi_host: None,
+                            tailnet_port: None,
                         },
                         None,
                         &mut revocations,
@@ -1919,6 +1947,7 @@ mod stream_proxy_p0_tests {
                             url: format!("ws://{pfws_addr}/stream"),
                             bearer_token: "tok".into(),
                             wifi_host: None,
+                            tailnet_port: None,
                         },
                         None,
                         &mut revocations,
@@ -1978,6 +2007,7 @@ mod stream_proxy_p0_tests {
                             url: format!("ws://{silent_addr}/stream"),
                             bearer_token: "tok".into(),
                             wifi_host: None,
+                            tailnet_port: None,
                         },
                         None,
                         &mut revocations,

@@ -104,6 +104,8 @@ pub const MESH_CAP_UI_THREAD_CONTROL: &str = "ui_thread_control/1";
 pub const MESH_CAP_UI_REMOTE_BOARD: &str = "ui_thread_board/1";
 /// UI artifact commands and artifact change feed.
 pub const MESH_CAP_UI_THREAD_ARTIFACTS: &str = "ui_thread_control.artifacts/1";
+/// The artifact library commands (`artifact_query` and its companions).
+pub const MESH_CAP_UI_ARTIFACT_LIBRARY: &str = "ui_thread_control.artifact_library/1";
 /// Peer accepts `mark_read`, thread commands, and Plan changes through [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_MARK_READ: &str = "ui_thread_control.mark_read/1";
 /// Peer accepts mark_read_many through [MESH_CAP_UI_THREAD_CONTROL].
@@ -477,6 +479,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_THREAD_CONTROL,
     MESH_CAP_UI_REMOTE_BOARD,
     MESH_CAP_UI_THREAD_ARTIFACTS,
+    MESH_CAP_UI_ARTIFACT_LIBRARY,
     MESH_CAP_UI_MARK_READ,
     MESH_CAP_UI_MARK_READ_MANY,
     MESH_CAP_UI_THREAD_COMMANDS,

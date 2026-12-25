@@ -337,7 +337,7 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
             l.note_card(thread, card.card_seq);
             structural |= l.set_waiting_usage_limit(thread, true, now_ms);
         });
-    } else if tracked == Some((WorkState::Running, true)) {
+    } else if tracked == Some((WorkState::Running, true)) && !goes_on(host, thread) {
         structural = true;
         work_ledger::with(host, |l| {
             let run = l.entry_for_thread(thread).and_then(|e| e.run.clone());
@@ -395,6 +395,14 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
         persist(host, false);
     }
     queued
+}
+
+/// Whether the worker's turn ended only because it moved to another account, where its work goes on.
+fn goes_on(host: &Host, thread: &ThreadId) -> bool {
+    use goat2_contracts::account_move::{is_continue_input, waits_to_continue};
+    host.store().fold(thread).is_some_and(|fold| {
+        waits_to_continue(&fold) || fold.active_run_input_ids.iter().any(is_continue_input)
+    })
 }
 
 /// Write the ledger after a decision; a progress-only change waits for the next tick.

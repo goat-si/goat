@@ -263,6 +263,7 @@ fn a_schema_1_database_migrates_with_every_artifact_local() {
         .artifact
         .artifact_id;
     // Back to the P1-A schema, as a P1-A build left it (also without the P1-C column).
+    schema_v5::undo(&store.writer());
     exec(
         &store,
         "ALTER TABLE artifacts DROP COLUMN starred; ALTER TABLE artifacts DROP COLUMN origin; ALTER TABLE blobs DROP COLUMN unreferenced_at_ms; PRAGMA user_version = 1;",

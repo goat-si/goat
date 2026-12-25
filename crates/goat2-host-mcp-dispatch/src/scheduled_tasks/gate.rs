@@ -29,6 +29,7 @@ use tokio::sync::OwnedMutexGuard;
 use crate::api::{Caller, ErrorCode, Handoff, NextCall, SurfaceResult};
 use crate::core::Host;
 use crate::core::mcp_ops::event_routines;
+use crate::core::scope_ceiling::{self, TaskReach};
 
 const PREFIX: &str = "grant_";
 const SCHEDULE_WRITE_SCOPE: &str = "schedule.write";
@@ -474,6 +475,28 @@ pub async fn fence_and_authorize_schedule_write(
             }
             Ok(false) => {}
             Err(()) => return Err(unavailable()),
+        }
+    }
+
+    // A task of another machine, or a run of one that would leave this bot's limits, is refused before any card too.
+    if path != "schedule.delete" {
+        let named = goat2_host_ports::remote_symmetry::schedule_machine();
+        if let Some(name) = named.as_deref()
+            && !matches!(
+                crate::mcp::remote_dispatch::resolve_target_host(host, Some(name)),
+                Ok(None)
+            )
+        {
+            scope_ceiling::refuse_other_machine(host, caller)?;
+        }
+        if let Some(id) = target_task_id {
+            match host.scheduled_tasks().get_task(id) {
+                Ok(Some(task)) => {
+                    scope_ceiling::refuse_wider_task(host, caller, TaskReach::stored(&task))?;
+                }
+                Ok(None) => {}
+                Err(_) => scope_ceiling::refuse_unread_task(host, caller)?,
+            }
         }
     }
 

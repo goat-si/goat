@@ -20,6 +20,7 @@ impl super::DeviceConfigureInput {
             block_sensitive_apps,
             phone_secure_screen_curtain,
             project_agent_access,
+            protected_apps,
         } = request
         else {
             return None;
@@ -31,6 +32,7 @@ impl super::DeviceConfigureInput {
             block_sensitive_apps: *block_sensitive_apps,
             phone_secure_screen_curtain: *phone_secure_screen_curtain,
             project_agent_access: project_agent_access.clone(),
+            protected_apps: protected_apps.clone(),
         })
     }
 }

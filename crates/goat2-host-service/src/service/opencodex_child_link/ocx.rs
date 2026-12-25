@@ -2,16 +2,20 @@
 //! `detach --json --expect-link` (OpenCodex `native/ocx-child/src/cli.rs`). None of their output is passed on or
 //! logged: only exit codes and the parsed connect state.
 //!
-//! They run through the spawn lock with a hidden console and a scrubbed environment, but outside any job object:
-//! `ocx-child attach` starts its own daemon, which on Windows breaks away from the parent's job on purpose.
+//! They run through the spawn lock with a hidden console and a scrubbed environment. On Windows a stopped status or
+//! detach ends with everything it started ([ProcessTree]), since the `ocx-child` on PATH may be a launcher whose real
+//! program would go on. `attach` runs outside any job of GOAT's: it starts the daemon, which asks to break away and does
+//! not start where a job refuses that. A job that allows it is no way out either: under a host in a job of its own that
+//! refuses it (Task Scheduler) the daemon would start, stay in that job and end with it.
 
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
 use goat2_contracts::opencodex_child_link::OpenCodexLinkKey;
-use goat2_engine_api::spawn_guard::NoConsoleWindow;
+use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree, spawn_locked};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, Command};
 
 /// The most `connect status` output read.
 const MAX_STATUS_BYTES: u64 = 64 * 1024;
@@ -39,20 +43,28 @@ pub(super) enum Connect {
     Unknown,
 }
 
-fn command(ocx: &Path) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(ocx);
+fn command(ocx: &Path) -> Command {
+    let mut cmd = Command::new(ocx);
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.no_console_window();
     cmd.kill_on_drop(true);
     cmd
 }
 
-async fn settle(mut child: tokio::process::Child, timeout: Duration) -> End {
+/// Starts a command that starts nothing which has to outlive it when it is stopped.
+fn spawn_owned(cmd: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
+    ProcessTree::spawn(cmd, |cmd| spawn_locked(|| cmd.spawn()))
+}
+
+async fn settle(mut child: Child, tree: ProcessTree, timeout: Duration) -> End {
     match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => End::Exited(status.code()),
+        Ok(Ok(status)) => {
+            tree.release();
+            End::Exited(status.code())
+        }
         Ok(Err(_)) => End::Exited(None),
         Err(_) => {
-            let _ = child.start_kill();
+            tree.kill(&mut child);
             let _ = child.wait().await;
             End::TimedOut
         }
@@ -66,7 +78,7 @@ pub(super) async fn connect_status(ocx: &Path, timeout: Duration) -> Connect {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()) else {
+    let Ok((mut child, tree)) = spawn_owned(&mut cmd) else {
         return Connect::Unknown;
     };
     let Some(stdout) = child.stdout.take() else {
@@ -78,11 +90,11 @@ pub(super) async fn connect_status(ocx: &Path, timeout: Duration) -> Connect {
         out
     };
     let Ok(out) = tokio::time::timeout(timeout, read).await else {
-        let _ = child.start_kill();
+        tree.kill(&mut child);
         let _ = child.wait().await;
         return Connect::Unknown;
     };
-    if settle(child, timeout).await != End::Exited(Some(0)) {
+    if settle(child, tree, timeout).await != End::Exited(Some(0)) {
         return Connect::Unknown;
     }
     parse_connect(&out)
@@ -132,7 +144,8 @@ pub(super) async fn attach(
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()) else {
+    // Not spawn_owned: the daemon has to start and stay (see the module's notes).
+    let Ok(mut child) = spawn_locked(|| cmd.spawn()) else {
         return End::NotStarted;
     };
     if let Some(mut stdin) = child.stdin.take() {
@@ -147,7 +160,7 @@ pub(super) async fn attach(
         let _ = tokio::time::timeout(timeout, stdin.write_all(payload.as_bytes())).await;
         drop(stdin);
     }
-    settle(child, timeout).await
+    settle(child, ProcessTree::default(), timeout).await
 }
 
 /// `ocx-child detach --json --expect-link <id>`: exit 0 also when nothing is attached; 5 another link; 6 residue.
@@ -157,8 +170,12 @@ pub(super) async fn detach(ocx: &Path, link_id: &str, timeout: Duration) -> End 
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let Ok(child) = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()) else {
+    let Ok((child, tree)) = spawn_owned(&mut cmd) else {
         return End::NotStarted;
     };
-    settle(child, timeout).await
+    settle(child, tree, timeout).await
 }
+
+#[cfg(all(test, windows))]
+#[path = "ocx_windows_tests.rs"]
+mod windows_tests;

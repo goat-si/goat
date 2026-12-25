@@ -12,6 +12,8 @@ pub enum ThreadCommandKind {
     Control,
     /// Artifact commands: `ui_thread_control.artifacts/1`.
     Artifacts,
+    /// Artifact library commands: `ui_thread_control.artifact_library/1`.
+    ArtifactLibrary,
     /// mark_read: `ui_thread_control.mark_read/1`.
     MarkRead,
     /// mark_read_many: ui_thread_control.mark_read_many/1.
@@ -109,6 +111,14 @@ macro_rules! forwarded {
             | ClientFrame::ArtifactSetStarred { machine: $bind, .. }
             | ClientFrame::ArtifactSaveToWorkspace { machine: $bind, .. } => {
                 $body(ThreadCommandKind::Artifacts)
+            }
+            ClientFrame::ArtifactQuery { machine: $bind, .. }
+            | ClientFrame::ArtifactFacets { machine: $bind, .. }
+            | ClientFrame::ArtifactPreviews { machine: $bind, .. }
+            | ClientFrame::ArtifactSetArchived { machine: $bind, .. }
+            | ClientFrame::ArtifactSetPurpose { machine: $bind, .. }
+            | ClientFrame::ArtifactMarkOpened { machine: $bind, .. } => {
+                $body(ThreadCommandKind::ArtifactLibrary)
             }
             ClientFrame::MarkRead { machine: $bind, .. } => $body(ThreadCommandKind::MarkRead),
             ClientFrame::MarkReadMany { machine: $bind, .. } => {

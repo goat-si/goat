@@ -1,4 +1,5 @@
 {
+  "providers.limit.moveAll": "Usar {account} en los {count} hilos detenidos",
   "providers.limit.noAccount": "No hay otra cuenta disponible",
   "providers.limit.noAccountHint": "Tus otras cuentas llegaron al límite, están en pausa, sin sesión o no ofrecen este modelo.",
   "providers.limit.otherProvider": "Elegir otro modelo",

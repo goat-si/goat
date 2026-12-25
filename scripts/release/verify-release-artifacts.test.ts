@@ -740,10 +740,11 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
       await assert.rejects(() =>
         verifyPlatformArtifacts(
           { platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "missing.json") },
-          createMockPlatformRunner({ ...base, omitServerPieces: ["forge-helper/dist/main.js", "speech-engine/libtranscribe.so", "node/bin/node", "hc", "engine-helper/node_modules/"] }),
+          createMockPlatformRunner({ ...base, omitServerPieces: ["THIRD-PARTY-NOTICES.txt", "forge-helper/dist/main.js", "speech-engine/libtranscribe.so", "node/bin/node", "hc", "engine-helper/node_modules/"] }),
         ),
       );
       const missing = (JSON.parse(await readFile(join(work, "missing.json"), "utf8")) as PlatformVerifyReport).problems.join("\n");
+      assert.match(missing, /missing server piece THIRD-PARTY-NOTICES\.txt/u);
       assert.match(missing, /missing server piece forge-helper\/dist\/main\.js/u);
       assert.match(missing, /missing server piece speech-engine\/libtranscribe\.so/u);
       assert.match(missing, /missing server piece node\/bin\/node/u);

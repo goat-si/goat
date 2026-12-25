@@ -1,14 +1,15 @@
 {
   "providers.policy.autoSwitch": "Switch to the next account at a limit",
-  "providers.policy.autoSwitchTerms": "For work that names no account, such as tasks agents start. Your threads stay on the account you picked. On by default. A provider's terms may not allow using several accounts to get past its limits. Check them, and turn this off if they don't.",
+  "providers.policy.autoSwitchTerms": "At a limit, tasks agents start use the next ready account. Your threads also go on there when \"Threads already running\" is set to move them. On by default. A provider's terms may not allow using several accounts to get past its limits. Check them, and turn this off if they don't.",
   "providers.policy.excludeApiKeys": "Leave out API key accounts",
   "providers.policy.excludeApiKeysNote": "GOAT never switches to an account that is billed per use.",
   "providers.policy.extraCredits": "Allow Codex extra credits",
   "providers.policy.extraCreditsNote": "When this is off, GOAT doesn't choose an account that is past its plan limit. A thread already on that account can still spend credits.",
+  "providers.policy.movePrompt": "Move threads to the new account?\nRunning or stopped at a limit: {count}. They go on there where they left off.",
   "providers.policy.running": "Threads already running",
   "providers.policy.runningAsk": "Ask me",
   "providers.policy.runningKeep": "Stay on their account",
-  "providers.policy.runningNote": "What happens to them when the default account changes. GOAT saves your choice, but in this version threads stay on their account.",
+  "providers.policy.runningNote": "For threads that are running or stopped at a limit, when you change the default account or their account reaches its limit. By default they move and go on there.",
   "providers.policy.runningRestart": "Move to the new account",
   "providers.policy.title": "Account rules"
 }

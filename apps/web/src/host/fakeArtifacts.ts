@@ -3,6 +3,7 @@
 // artifact_updated to subscribers, and opens renders at the dev server's demo render route (vite.config.ts), which sends
 // the real route's frame headers. Not a store: nothing is persisted, there is no storage bridge.
 import type { ArtifactRecord, ArtifactVersionRecord, HostFrame, MachineRef } from "@goat2/contracts-rs";
+import { fakeLibraryChange, fakeLibraryRead } from "./fakeArtifactLibrary.ts";
 
 export type FakeArtifactAnswer =
   | { readonly ok: true; readonly value: Record<string, unknown> }
@@ -43,6 +44,7 @@ export interface FakeArtifactSeed {
   readonly kind: string;
   readonly projectId?: string;
   readonly threadId?: string;
+  readonly purpose?: string;
   /** Oldest first; one version per entry. */
   readonly texts: readonly string[];
   readonly createdAtMs: number;
@@ -61,6 +63,7 @@ export class FakeArtifacts {
   private readonly scopes = new Map<string, Scope>();
   private seq = 0;
   private renders = 0;
+  private revision = 1;
   private readonly emit: (frame: HostFrame) => void;
   private readonly now: () => number;
   constructor(emit: (frame: HostFrame) => void, now: () => number) {
@@ -96,7 +99,8 @@ export class FakeArtifacts {
     stored.record = {
       artifactId, title: seed.title, kind: seed.kind, status: "active",
       ...(seed.projectId ? { projectId: seed.projectId } : {}),
-      ...(seed.threadId ? { threadId: seed.threadId } : {}),
+      ...(seed.threadId ? { threadId: seed.threadId, sourceKind: "thread", sourceId: seed.threadId } : {}),
+      purpose: seed.purpose ?? "other", purposeSource: "rule",
       latestVersion: latest.record.version, latestVersionId: latest.record.versionId,
       capabilities: { ai: false, storage: false, offlineSnapshot: false, share: false },
       origin: "local", createdAtMs: seed.createdAtMs, updatedAtMs: latest.record.createdAtMs, versionCount: stored.versions.length, pinnedCount: 0,
@@ -119,6 +123,7 @@ export class FakeArtifacts {
   }
 
   private publish(scope: Scope, artifact: ArtifactRecord, deleted = false) {
+    this.revision += 1;
     for (const subId of scope.subs) this.emit({ type: "artifact_updated", subId, artifact, ...(deleted ? { deleted: true } : {}) });
   }
 
@@ -129,7 +134,7 @@ export class FakeArtifacts {
     this.answers.set(nodeId, { delayMs: answer.delayMs ?? 0, unreachable: answer.unreachable === true });
   }
 
-  /** One of the six artifact command frames; null when the frame is not one of them. */
+  /** One of the artifact command frames; null when the frame is not one of them. */
   command(frame: { readonly type: string; readonly clientRequestId?: string; readonly machine?: MachineRef } & Record<string, unknown>, shellOrigin: string): FakeArtifactAnswer | Promise<FakeArtifactAnswer> | null {
     const behaviour = frame.machine ? this.answers.get(frame.machine.nodeId) : undefined;
     if (!behaviour || !frame.type.startsWith("artifact_")) return this.commandNow(frame, shellOrigin);
@@ -149,7 +154,25 @@ export class FakeArtifacts {
     const scope = this.scope(frame.machine);
     const find = (id: unknown) => (typeof id === "string" ? scope.artifacts.get(id) : undefined);
     const missing: FakeArtifactAnswer = { ok: false, code: "not_found", reason: "not_found", message: "No such artifact." };
+    const read = fakeLibraryRead(frame, [...scope.artifacts.values()].map((a) => a.record), this.revision, (versionId, artifactId) => {
+      const known = find(artifactId);
+      for (const a of known ? [known] : scope.artifacts.values()) {
+        const version = a.versions.find((v) => v.record.versionId === versionId);
+        if (version) return { record: a.record, text: version.text };
+      }
+      return null;
+    });
+    if (read) return read;
     switch (frame.type) {
+      case "artifact_set_archived":
+      case "artifact_set_purpose":
+      case "artifact_mark_opened": {
+        const a = find(frame.artifactId);
+        if (!a) return missing;
+        a.record = fakeLibraryChange(frame, a.record, this.now()) ?? a.record;
+        this.publish(scope, a.record);
+        return { ok: true, value: { artifactDetail: { artifact: a.record, versions: [...a.versions].reverse().map((v) => v.record) } } };
+      }
       case "artifact_list": {
         const limit = typeof frame.limit === "number" ? Math.min(Math.max(frame.limit, 1), 100) : 50;
         const all = [...scope.artifacts.values()].map((a) => a.record)
@@ -429,4 +452,39 @@ export function seedDemoArtifactFleet(store: FakeArtifacts, nowMs: number) {
       });
     }
   }
+}
+
+/** Artifacts of scene "artifacts-library": 100,000 here and a few on another machine. */
+export const DEMO_LIBRARY_SIZE = 100_000;
+
+const LIBRARY_WORDS: readonly (readonly [purpose: string, kinds: readonly string[], titles: readonly string[]])[] = [
+  ["report", ["html", "markdown"], ["Weekly status", "Latency report", "Release results", "Usage summary", "Incident review"]],
+  ["plan", ["markdown", "html"], ["Migration plan", "API design", "Rollout steps", "Quarter plan"]],
+  ["design", ["html"], ["Settings mockup", "Card layout", "Empty state options"]],
+  ["guide", ["markdown"], ["Release checklist", "Setup guide", "Runbook"]],
+  ["visual", ["mermaid", "chart_json", "svg"], ["Request flow", "Signups by month", "Service map"]],
+  ["code", ["code"], ["retry.ts", "parse_log.py", "schema.sql"]],
+  ["app", ["html"], ["Price calculator", "Schedule helper"]],
+  ["other", ["markdown", "html"], ["Notes", "Draft", "Scratch"]],
+];
+
+function libraryText(kind: string, title: string, n: number): string {
+  if (kind === "chart_json") return JSON.stringify({ type: "bar", title, labels: Array.from({ length: 8 }, (_, i) => "W" + String(i + 1)), values: Array.from({ length: 8 }, (_, i) => 20 + ((n * 7 + i * 31) % 80)) });
+  if (kind === "mermaid") return "flowchart LR\n  A[Client] --> B[Host] --> C[Store]\n";
+  if (kind === "svg") return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><circle cx="30" cy="30" r="18"/></svg>';
+  if (kind === "code") return "export async function run(limit = " + String(n % 90) + ") {\n  const rows = await load(limit);\n  return rows.map((row) => row.id);\n}\n";
+  const body = "Finished work and open questions for this round. The slow part was the first request, the rest stayed inside the budget.";
+  return kind === "html" ? "<!doctype html><html><head><title>" + title + "</title></head><body><h1>" + title + "</h1><p>" + body + "</p></body></html>" : "# " + title + "\n\n" + body + "\n";
+}
+
+export function seedDemoArtifactLibrary(store: FakeArtifacts, nowMs: number) {
+  const projects = ["api-server", "web-dashboard", "goat", "opencodex"];
+  const add = (machine: MachineRef | null, n: number, createdAtMs: number) => {
+    const [purpose, kinds, titles] = LIBRARY_WORDS[(n * 7 + (n >> 3)) % LIBRARY_WORDS.length] ?? ["other", ["markdown"], ["Notes"]];
+    const kind = kinds[n % kinds.length] ?? "markdown";
+    const title = (titles[(n >> 2) % titles.length] ?? "Notes") + " " + String(n + 1);
+    store.seed({ machine, title, kind, purpose, projectId: projects[(n * n) % projects.length] ?? "goat", texts: [libraryText(kind, title, n)], createdAtMs });
+  };
+  for (let n = 0; n < DEMO_LIBRARY_SIZE; n += 1) add(null, n, nowMs - (n + 1) * 11 * 60_000);
+  for (let n = 0; n < 5; n += 1) add({ nodeId: "studio-node", name: "Mac Studio" }, n * 9 + 200_000, nowMs - (n + 1) * 47 * 60_000);
 }

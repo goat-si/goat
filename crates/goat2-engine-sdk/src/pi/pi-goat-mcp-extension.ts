@@ -11,6 +11,7 @@ const RUNTIME_MODE_ENV = "GOAT_PI_RUNTIME_MODE";
 const INTERACTION_MODE_ENV = "GOAT_PI_INTERACTION_MODE";
 const SERVICE_TIER_COMMAND = "goat-service-tier";
 const PROFILE_ENV = "GOAT_PI_PROFILE";
+const THINKING_TITLES_BETA = "thinking-display-titles-2026-12-01";
 const EXTENSION_PATH_ENV = "GOAT_PI_MCP_EXTENSION_PATH";
 const CUA_ENV = "GOAT_CUA_MCP";
 const CUA_GATE_ENV = "GOAT_CUA_GATE";
@@ -204,6 +205,9 @@ function isMcpToolError(result: unknown): boolean {
   );
 }
 
+/** The server answered with a redirect, which is never followed: it would move the request's credentials. */
+class McpRedirectError extends Error {}
+
 function createHttpMcpClient(endpoint: string, extraHeaders: Record<string, string> = {}) {
   let nextId = 1;
   let sessionId: string | undefined;
@@ -236,6 +240,8 @@ function createHttpMcpClient(endpoint: string, extraHeaders: Record<string, stri
     const id = nextId++;
     const response = await fetch(endpoint, {
       method: "POST",
+      // Bearer and key headers go to this endpoint only: a 3xx fails below as a not-ok answer.
+      redirect: "manual",
       headers: headers(),
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
       signal,
@@ -243,6 +249,9 @@ function createHttpMcpClient(endpoint: string, extraHeaders: Record<string, stri
     const nextSession = response.headers.get("mcp-session-id");
     if (nextSession) sessionId = nextSession;
     const body = await response.text();
+    if (response.status >= 300 && response.status < 400) {
+      throw new McpRedirectError(`MCP ${method} failed (${response.status}): the server redirects requests.`);
+    }
     if (!response.ok) {
       throw new Error(`MCP ${method} failed (${response.status}): ${body.slice(0, 400)}`);
     }
@@ -257,6 +266,7 @@ function createHttpMcpClient(endpoint: string, extraHeaders: Record<string, stri
   const notify = async (method: string, params?: unknown, signal?: AbortSignal) => {
     await fetch(endpoint, {
       method: "POST",
+      redirect: "manual",
       headers: headers(),
       body: JSON.stringify({ jsonrpc: "2.0", method, params }),
       signal,
@@ -673,10 +683,12 @@ async function registerExternalMcpServers(pi: ExtensionAPI): Promise<void> {
           },
         });
       }
-    } catch {
+    } catch (error) {
       extClient.close();
+      const reason =
+        error instanceof McpRedirectError ? " It redirects requests: set its final URL in the server's settings." : "";
       pi.on("session_start", async (_event, ctx) => {
-        ctx.ui.notify(`External MCP server "${server.providerName}" unavailable.`, "warning");
+        ctx.ui.notify(`External MCP server "${server.providerName}" unavailable.${reason}`, "warning");
       });
     }
   }
@@ -855,6 +867,14 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
     if (serviceTier !== undefined && Array.isArray(tiers) && tiers.some((tier) => tier?.id === serviceTier)) {
       replacement.service_tier = serviceTier;
       changed = true;
+    }
+    // Claude refuses `display: "titles"` without its beta. Pi sends `betas` as the header.
+    if ((replacement.thinking as { readonly display?: unknown } | null | undefined)?.display === "titles") {
+      const betas = Array.isArray(replacement.betas) ? replacement.betas : [];
+      if (!betas.includes(THINKING_TITLES_BETA)) {
+        replacement.betas = [...betas, THINKING_TITLES_BETA];
+        changed = true;
+      }
     }
     if (changed) return replacement;
   });

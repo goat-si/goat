@@ -140,6 +140,7 @@ function verifyPreSignedRollbackFeed(input: {
   if (candidate.version !== input.expectedUnsigned.version || candidate.channel !== "latest") {
     throw new RollbackError("Pre-signed rollback desktop feed version/channel mismatch.");
   }
+  if ("rollout" in candidate) throw new RollbackError("Pre-signed rollback desktop feed carries a rollout window: a rollback reaches every machine at once.");
   const candExpires = candidate.expiresAt ? Date.parse(candidate.expiresAt) : Number.NaN;
   if (!Number.isFinite(candExpires) || candExpires <= input.nowMs || candExpires > input.nowMs + MAX_DESKTOP_FEED_LIFETIME_MS) {
     throw new RollbackError("Pre-signed rollback desktop feed has missing, expired, or excessive expiresAt.");

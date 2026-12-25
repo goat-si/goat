@@ -94,6 +94,10 @@ pub struct ThreadStartParams {
     pub ephemeral: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_name: Option<String>,
+    /// Codex 0.181: refuse the start instead of marking the folder trusted in the person's
+    /// config. Older versions ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable_implicit_project_trust: Option<bool>,
 }
 
 /// `thread/resume` params.
@@ -662,18 +666,25 @@ impl ThreadOptions {
         (!config.is_empty()).then_some(config)
     }
 
+    /// A session GOAT runs for itself never makes Codex trust the folder. A person's own thread
+    /// keeps Codex's rule: refusing it would stop a writable start in every new folder.
     pub fn start_params(&self) -> ThreadStartParams {
+        let restricted = self.bot_api_confined || self.strict_mcp_only_tools.is_some();
+        // A writable sandbox in the person's config would make Codex refuse a restricted start.
+        // Its turns are read-only anyway (runtime_defaults).
+        let sandbox = (self.sandbox.clone()).or_else(|| restricted.then(|| "read-only".into()));
         ThreadStartParams {
             model: self.model.clone(),
             cwd: Some(self.cwd.clone()),
             runtime_workspace_roots: self.runtime_workspace_roots.clone(),
             approval_policy: self.approval_policy.clone().map(Value::String),
-            sandbox: self.sandbox.clone(),
+            sandbox,
             config: self.config(),
             developer_instructions: self.developer_instructions.clone(),
             ephemeral: (self.strict_mcp_only_tools.is_some() && !self.bot_api_confined)
                 .then_some(true),
             service_name: None,
+            disable_implicit_project_trust: restricted.then_some(true),
         }
     }
 

@@ -28,19 +28,11 @@ pub(crate) async fn ui_thread_control(
         &machine.name
     };
     let artifact_command = matches!(
-        frame,
-        goat2_contracts::ClientFrame::ArtifactList { .. }
-            | goat2_contracts::ClientFrame::ArtifactGet { .. }
-            | goat2_contracts::ClientFrame::ArtifactReadText { .. }
-            | goat2_contracts::ClientFrame::ArtifactCreate { .. }
-            | goat2_contracts::ClientFrame::ArtifactPromote { .. }
-            | goat2_contracts::ClientFrame::ArtifactRestore { .. }
-            | goat2_contracts::ClientFrame::ArtifactDelete { .. }
-            | goat2_contracts::ClientFrame::ArtifactRename { .. }
-            | goat2_contracts::ClientFrame::ArtifactUpdate { .. }
-            | goat2_contracts::ClientFrame::ArtifactSetStarred { .. }
-            | goat2_contracts::ClientFrame::ArtifactSaveToWorkspace { .. }
-            | goat2_contracts::ClientFrame::ArtifactSetPinned { .. }
+        goat2_host_peer::thread_commands::forwarded_kind(&frame),
+        Some(
+            goat2_host_peer::thread_commands::ThreadCommandKind::Artifacts
+                | goat2_host_peer::thread_commands::ThreadCommandKind::ArtifactLibrary
+        )
     );
     let mut client =
         open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), &machine.node_id)
@@ -83,6 +75,14 @@ pub(crate) async fn ui_thread_control(
     match goat2_host_peer::thread_commands::thread_command_machine(&frame).map(|(_, kind)| kind) {
         Some(ThreadCommandKind::Artifacts) if !client.supports_ui_thread_artifacts => {
             return Err(outdated("Update the remote machine to use its artifacts"));
+        }
+        Some(ThreadCommandKind::ArtifactLibrary)
+            if !client.supports(goat2_host_peer::peer::MESH_CAP_UI_ARTIFACT_LIBRARY) =>
+        {
+            return Err(outdated(&format!(
+                "Update GOAT 2 on {} to browse its artifact library",
+                client.peer_name
+            )));
         }
         Some(ThreadCommandKind::MergeReceipts) if !client.supports_ui_merge_receipts => {
             return Err(outdated(&format!("Update GOAT 2 on {label}")));

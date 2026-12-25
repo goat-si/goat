@@ -8,6 +8,7 @@ mod background;
 mod lifecycle;
 mod mock;
 mod resume;
+mod schema_failures;
 mod steering;
 mod turns;
 
@@ -82,6 +83,10 @@ enum Ev {
         turn: Option<String>,
         message: String,
         reset_at: Option<String>,
+    },
+    Retry {
+        turn: String,
+        code: Option<String>,
     },
     Usage {
         turn: Option<String>,
@@ -292,6 +297,17 @@ impl Sink for RecordingSink {
             turn: turn_id.map(str::to_owned),
             message: message.into(),
             reset_at: reset_at.map(str::to_owned),
+        });
+    }
+    fn provider_retry(
+        &self,
+        turn_id: &str,
+        failure: goat2_contracts::ProviderFailure,
+        _retry: goat2_contracts::ProviderRetry,
+    ) {
+        self.record(Ev::Retry {
+            turn: turn_id.to_owned(),
+            code: failure.code,
         });
     }
     fn account_signal(&self, signal: goat2_engine_api::AccountSignal) {

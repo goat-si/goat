@@ -192,6 +192,34 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+for (const [scheme, lang] of [["light", "en"], ["dark", "en"], ["light", "ko"]] as const) {
+  test("a new default asks about running threads when the person wants that (" + scheme + ", " + lang + ")", async ({ page }) => {
+    await open(page, "1PBB-2", scheme);
+    await page.evaluate((l) => {
+      document.documentElement.lang = l;
+      // A thread that works on the account which stops being the default.
+      const { world } = (window as unknown as { __goat2Fake: { world: { threads: Record<string, unknown> } } }).__goat2Fake;
+      world.threads["runs-on-codex"] = { card: { id: "runs-on-codex", activeRunId: "run", engine: { providerInstanceId: "codex" } }, lines: [] };
+    }, lang);
+    const main = page.locator("[data-providers-main]");
+    const policy = main.locator("[data-account-policy] select");
+    // Nobody chose: threads move, and nothing is asked.
+    await expect(policy).toHaveValue("restart");
+    await policy.scrollIntoViewIfNeeded();
+    await page.mouse.move(5, 5);
+    await main.screenshot({ path: SHOTS + "/running-rule-" + scheme + "-" + lang + ".png" });
+    await policy.selectOption("ask");
+    await main.locator('[data-account-card="codex-2"] [data-account-set-default]').click();
+    const ask = page.getByRole("alertdialog");
+    await expect(ask.getByRole("button")).toHaveText(lang === "ko" ? ["쓰던 계정 유지", "새 계정으로 이동"] : ["Stay on their account", "Move to the new account"]);
+    await page.screenshot({ path: SHOTS + "/running-ask-" + scheme + "-" + lang + ".png" });
+    await ask.getByRole("button").nth(1).click();
+    await expect(ask).toHaveCount(0);
+    const edits = (await sent(page, "patch_provider_accounts")).map((f) => f.edit);
+    expect(edits).toEqual([{ kind: "set_default", instanceId: "codex-2" }, { kind: "move_threads", instanceId: "codex-2" }]);
+  });
+}
+
 test("the account cards and dialogs hold Korean text in a narrow window", async ({ page }) => {
   await open(page, "1PBB-2", "light");
   await page.evaluate(() => { document.documentElement.lang = "ko"; });

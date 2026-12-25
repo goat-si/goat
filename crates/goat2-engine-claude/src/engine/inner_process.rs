@@ -130,13 +130,7 @@ impl Inner {
     pub(super) fn write(&self, frame: &Value) -> bool {
         let writer = self.writer.lock().map(|w| w.clone()).ok().flatten();
         match writer {
-            Some(tx) => tx
-                .send(Outgoing {
-                    line: frame.to_string(),
-                    ack: None,
-                    gate: None,
-                })
-                .is_ok(),
+            Some(tx) => tx.send(Outgoing::new(frame, None, None)).is_ok(),
             None => false,
         }
     }
@@ -158,12 +152,7 @@ impl Inner {
             return Delivery::NotRunning;
         };
         let (ack, written) = oneshot::channel();
-        let line = Outgoing {
-            line: frame.to_string(),
-            ack: Some(ack),
-            gate,
-        };
-        let queued = tx.send(line).is_ok();
+        let queued = tx.send(Outgoing::new(frame, Some(ack), gate)).is_ok();
         // Only the session holds the writer from here: a stop or a reopen that takes it ends the
         // writer task even while this line waits for its permit (it is then never written and
         // answers Closed), instead of keeping the old CLI's input open until the permit comes.
@@ -275,16 +264,15 @@ impl Inner {
         // Only the read-only version check may try another executable. Once
         // selected, this process owns initialize and its frozen instructions.
         let mut selected = self.launch.clone();
-        let checked_version = crate::probe::preflight(&mut selected).await?;
+        let mut version = crate::probe::preflight(&mut selected).await?;
         // v1 reads the CLI version as each capped process opens (the binary can change); an older
         // or unreadable one ignores the cap, so the process opens without Agent instead
         // (ClaudeAdapterV2.ts:2213-2223, 8970-8974).
         let mut subagents = SubagentPolicy::for_limit(self.subagent_limit);
         if let SubagentPolicy::Cap(_) = subagents {
-            let version = match checked_version {
-                Some(version) => Some(version),
-                None => crate::probe::session_version(&selected).await,
-            };
+            if version.is_none() {
+                version = crate::probe::session_version(&selected).await;
+            }
             if crate::launch::ignores_subagent_cap(version.as_deref()) {
                 subagents = SubagentPolicy::Off;
             }
@@ -303,6 +291,7 @@ impl Inner {
                     model,
                     permission_mode,
                     subagents,
+                    version.as_deref(),
                     allow_pre_compaction,
                 )
                 .await
@@ -335,6 +324,7 @@ impl Inner {
         model: &CompiledModel,
         permission_mode: PermissionMode,
         subagents: SubagentPolicy,
+        version: Option<&str>,
         allow_pre_compaction: bool,
     ) -> Result<(), SpawnAttemptError> {
         // Project-relative launch files (`--settings ../settings.json`, MCP trust and tool-search
@@ -379,6 +369,7 @@ impl Inner {
                 &self.pre_compaction_latch,
                 &|n| self.launch_env(n),
             );
+        let initialize_first = crate::launch::await_initialize(&mut launch, version);
         crate::windows_cwd::use_process_cwd(&mut launch, prepared_cwd);
         if let Some(record) = &record {
             crate::launch::route_tool_commands(
@@ -434,7 +425,7 @@ impl Inner {
         let owner: Weak<Self> = Arc::downgrade(self);
         let hook = self.options.write_hook.clone();
         tokio::spawn(async move {
-            if let Some(reason) = write_lines(stdin, rx, hook).await
+            if let Some(reason) = write_lines(stdin, rx, hook, initialize_first).await
                 && let Some(inner) = owner.upgrade()
             {
                 inner.close_process(generation, reason).await;

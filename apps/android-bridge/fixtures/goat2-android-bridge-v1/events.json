@@ -56,6 +56,18 @@
         "accessibilityEnabled": true,
         "notificationAccessEnabled": true
       }
+    },
+    {
+      "event": "service_state",
+      "tsMs": 1766500000000,
+      "payload": {
+        "paused": false,
+        "revoked": false,
+        "accessibilityEnabled": false,
+        "notificationAccessEnabled": false,
+        "accessibilityDisconnectReason": "service_unbound",
+        "notificationDisconnectReason": "notification_listener_unbound"
+      }
     }
   ]
 }

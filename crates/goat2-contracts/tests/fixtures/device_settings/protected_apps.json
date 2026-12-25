@@ -1,0 +1,12 @@
+{
+  "blockSensitiveApps": true,
+  "phoneSecureScreenCurtain": false,
+  "protectedApps": {
+    "added": [
+      "com.example.diary"
+    ],
+    "excluded": [
+      "com.kakaobank.channel"
+    ]
+  }
+}
