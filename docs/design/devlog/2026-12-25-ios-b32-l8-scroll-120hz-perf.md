@@ -101,7 +101,7 @@ Not in Build 32. For Build 33.
 
 The runs above had twice evaluated mounted rows again, both times in the first launch after a build. On the joined Build 32 code (`3ebdadcc79`, debug
 build) it could be reproduced with the mixed thread as the first test of its process. SwiftUI reported `ThreadFeedRowHost` as changed at nearly every
-step of the window, although it was equal. It happens only early in a process, so runs with other tests before it do not show it.
+step of the window, although it was equal. It was seen only early in a process. Runs with other tests before it did not show it.
 
 | `ThreadFeedRowHost` holds | First launches with repeated evaluations |
 |---|---|
@@ -109,13 +109,19 @@ step of the window, although it was equal. It happens only early in a process, s
 | one object, a new one each time, compared by its content | 5 of 10 |
 | one object, the same one while nothing changes | 0 of 13 |
 
-So the actions of the feed now remember, weakly, what each mounted row is made from. The likely reason is that SwiftUI compares bytes until it knows the
-layout of a type. That is a conclusion from these numbers and not from its source. The palette had a similar fault (`009d00126f`).
+So the actions of the feed now remember, weakly, what each mounted row is made from. The numbers show that the same object
+matters. Why is a guess: SwiftUI may compare bytes until it knows the layout of a type. The palette had a similar fault (`009d00126f`).
 
-`testAFastScrollThroughAMixedThread` checks the first pass again. It only proves this when it is the first test of its process.
+`testAFastScrollThroughAMixedThread` checks the first pass again. It only proves this as the first test of its process, so run it alone and
+several times before a release: `xcodebuild test-without-building ... -only-testing:GoatMobileiOSTests/Build32ScrollFrameTests/testAFastScrollThroughAMixedThread`.
 
-Verification: `swift build --build-tests` with 0 warnings and 47 focused macOS tests with 0 failures on this branch. On the joined code with this change,
-476 simulator tests of 59 feed and Build 32 files, 3 skipped, 0 failures. NOT RUN: the full `swift test` with this change, and a new benchmark.
+Verification: `swift build --build-tests` with 0 warnings and 47 focused macOS tests with 0 failures on this branch. On `3ebdadcc79` with this change,
+476 simulator tests of 59 feed and Build 32 files, 3 skipped, 0 failures.
+
+Review by Claude Opus 5.6 at high effort on `07329435e3`: PASS, no P0 or P1. One P2 (the test of the weak reference proved nothing) and the wording here
+were corrected after it.
+
+NOT RUN: the full `swift test` with this change, a new benchmark, a Release build, and a real iPhone.
 
 ## Known limits
 

@@ -260,10 +260,10 @@ final class Build32ScrollWindowTests: XCTestCase {
         weak var gone: ThreadFeedRowInput?
         do {
             let first = host("Thinking")
-            gone = first.input
             XCTAssertTrue(host("Thinking").input === first.input)
             let next = host("Reading")
             XCTAssertFalse(next.input === first.input)
+            gone = next.input
             XCTAssertEqual(next.input.row, .thinking(id: "a", label: "Reading"))
             XCTAssertTrue(host("Reading").input === next.input)
         }
