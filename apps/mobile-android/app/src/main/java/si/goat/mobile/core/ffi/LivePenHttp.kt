@@ -357,7 +357,7 @@ internal class LivePenHttp private constructor(
             put("relays", JSONArray(effectiveRelays))
             put("direct", JSONArray(host.direct))
             put("service", LiveGoatCoreClientPairing.PEN_SERVICE_NAME)
-            put("timeoutMs", 120_000)
+            put("timeoutMs", requestTimeoutMs(path))
             put("path", path)
             configure()
         }
@@ -376,7 +376,7 @@ internal class LivePenHttp private constructor(
                 val request = buildNodeRequestJson(host, path, configure)
                 check(socket == socketFor(id) && host == hostFor(id))
                 val result = checkNotNull(
-                    withTimeoutOrNull(125_000) {
+                    withTimeoutOrNull(requestTimeoutMs(path) + TIMEOUT_MARGIN_MS) {
                         execute?.invoke(request, body) ?: defaultService.execute(request, body)
                     },
                 )
@@ -393,6 +393,16 @@ internal class LivePenHttp private constructor(
         }
 
     companion object {
+        private const val REQUEST_TIMEOUT_MS = 120_000L
+        /** The longest the native transport takes (http_pool.rs MAX_HTTP_TIMEOUT_MS). It refuses a request that asks for more. */
+        private const val GENERATION_TIMEOUT_MS = 300_000L
+        private const val TIMEOUT_MARGIN_MS = 5_000L
+        private val GENERATION_PATHS = setOf("/api/media-gen/generate-image", "/api/media-gen/edit-image", "/api/media-gen/generate-video")
+
+        /** A computer answers a Media Studio job only once the picture or video is made. */
+        internal fun requestTimeoutMs(path: String): Long =
+            if (path.substringBefore('?') in GENERATION_PATHS) GENERATION_TIMEOUT_MS else REQUEST_TIMEOUT_MS
+
         const val MAX_AVATAR_BYTES = 5 * 1024 * 1024
         const val MAX_JSON_BYTES = 16L * 1024L * 1024L
         const val MAX_VIDEO_BYTES = 100L * 1024L * 1024L

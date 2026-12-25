@@ -559,6 +559,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override suspend fun fetchMediaBytes(environmentId: String, urlPath: String) = gatedValue { it.fetchMediaBytes(environmentId, urlPath) }
     override suspend fun openMediaStream(environmentId: String, urlPath: String) = gatedValue { it.openMediaStream(environmentId, urlPath) }
 
+    override fun mayMovePullRequest(fromEnvironmentId: String, toEnvironmentId: String) = currentClient()?.mayMovePullRequest(fromEnvironmentId, toEnvironmentId) == true
     override suspend fun loadPullRequestEnvironments() = gatedValue { it.loadPullRequestEnvironments() }
     override suspend fun listPullRequests(environmentId: String, input: PullRequestListInput) = gatedValue { it.listPullRequests(environmentId, input) }
     override suspend fun loadPullRequestListStats(environmentId: String, refs: List<PullRequestRef>) = gatedValue { it.loadPullRequestListStats(environmentId, refs) }

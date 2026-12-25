@@ -47,6 +47,8 @@ class PreviewPullRequestCalls(private val hosts: PreviewPullRequestHosts = Previ
     private fun reviewersOf(ref: PullRequestRef): List<PullRequestActor> =
         requestedReviewers[key(ref)] ?: listOf(Fx.actors.first { it.login == "leo" })
 
+    override fun mayMovePullRequest(fromEnvironmentId: String, toEnvironmentId: String): Boolean = true
+
     override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> = ok(environments())
 
     override suspend fun listPullRequests(environmentId: String, input: PullRequestListInput): CoreValueResult<PullRequestListResult> =

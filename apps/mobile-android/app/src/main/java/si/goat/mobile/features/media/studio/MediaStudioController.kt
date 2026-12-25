@@ -6,7 +6,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -102,13 +104,49 @@ object MediaStudioDraftRegistry {
     }
 }
 
+/**
+ * The Media Studio of each computer, kept after its screen closes: a picture or video that is being made still arrives, and a
+ * failed one can still be retried (iOS MediaStudioSessionCache). Main thread only, like the screens that open it.
+ */
+internal object MediaStudioSessions {
+    /** [isKept]: the screen was open before, so what it shows can be out of date. */
+    data class Opened(val controller: MediaStudioController, val isKept: Boolean)
+
+    private data class Session(val client: String, val controller: MediaStudioController)
+    private val sessions = HashMap<String, Session>()
+
+    /** [client] names where the calls go. A demo client never sees what a real computer made, and the other way round. */
+    fun open(
+        client: String,
+        environmentId: String,
+        hostCalls: MediaHostCalls,
+        newScope: () -> CoroutineScope = { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) },
+    ): Opened {
+        sessions[environmentId]?.let { kept ->
+            if (kept.client == client) {
+                kept.controller.attach(hostCalls)
+                return Opened(kept.controller, isKept = true)
+            }
+            kept.controller.dispose()
+        }
+        val controller = MediaStudioController(environmentId, hostCalls, newScope())
+        sessions[environmentId] = Session(client, controller)
+        return Opened(controller, isKept = false)
+    }
+
+    internal fun clearForTest() {
+        sessions.values.forEach { it.controller.dispose() }
+        sessions.clear()
+    }
+}
+
 private val ALLOWED_REFERENCE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 private const val MAX_PARALLEL_JOBS = 4
 private val fallbackRequestSeq = AtomicLong(1L)
 
 class MediaStudioController(
     val environmentId: String,
-    private val hostCalls: MediaHostCalls,
+    private var hostCalls: MediaHostCalls,
     private val scope: CoroutineScope,
     private val now: () -> Long = { System.currentTimeMillis() },
     private val pageSize: Int = 60,
@@ -130,6 +168,17 @@ class MediaStudioController(
     private var disposed: Boolean = false
     private val pendingJobs = ConcurrentHashMap<String, Job>()
     private val rustJobIdByUiId = ConcurrentHashMap<String, String>()
+
+    /** Sends what comes next through [calls]. A job that already runs ends on the calls it started with. */
+    internal fun attach(calls: MediaHostCalls) {
+        hostCalls = calls
+    }
+
+    /** Loads again what the screen showed when it was last open. The items stay until the new ones are there. */
+    internal fun reopen() {
+        loadCapabilities(force = true)
+        refresh()
+    }
 
     fun setDraft(update: (MediaStudioDraft) -> MediaStudioDraft) {
         draftFlow.update(update)

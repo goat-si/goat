@@ -93,10 +93,12 @@ import si.goat.mobile.features.notes.LiveNotesHostCalls
 import si.goat.mobile.features.notes.NotesHostCalls
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.prs.LivePullRequestCoreCalls
+import si.goat.mobile.features.prs.PullRequestRoutingPermissions
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.earlierPullRequestRoutingImpl
 import si.goat.mobile.features.settings.provideraccounts.ProviderAccentPreferences
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -329,6 +331,11 @@ class LiveGoatCoreClient private constructor(
             onOpenManagedSocket = { host, identity -> runtime.openManagedSocket(host, identity) },
             ioDispatcher = ioDispatcher, clockMs = clockMs,
             approvalSigner = { applicationContext?.let(::AndroidBiometricApprovalSigner) },
+        )
+        pairingController.earlierRouting = liveSettingsSuite.earlierPullRequestRoutingImpl()
+        runtime.pullRequestRouting = PullRequestRoutingPermissions(
+            read = pairingController::getPullRequestRouting,
+            write = { id, routing -> pairingHost.setPullRequestRouting(id, routing) },
         )
         hostDelegates.roster = roster; hostDelegates.actions = actions
         hostDelegates.push = pushController; hostDelegates.liveView = LiveGoatCoreClientLiveViewRpc(runtime, penHttp)

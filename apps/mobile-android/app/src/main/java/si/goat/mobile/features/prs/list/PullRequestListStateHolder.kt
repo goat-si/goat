@@ -177,6 +177,7 @@ class PullRequestListStateHolder(
         PullRequestEnvironmentFallbackResolver.resolveFallbackTarget(
             target = target,
             catalog = coreClient.newTaskCatalog.value,
+            mayAnswer = { coreClient.mayMovePullRequest(target.environmentId, it) },
             prEnvironments = environments,
             extraProjects = knownProjects.values.toList(),
         ) ?: target
