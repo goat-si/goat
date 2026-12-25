@@ -26,7 +26,7 @@ const AGAIN: [Duration; 4] = [
 ];
 
 /// Who a thread of another machine is in an exchange. Machines number their bots on their own, so the thread stands for it.
-fn peer_id(node: &str, thread: &ThreadId) -> BotId {
+pub(super) fn peer_id(node: &str, thread: &ThreadId) -> BotId {
     BotId::new(format!("peer:{node}:{thread}"))
 }
 
@@ -208,6 +208,53 @@ fn launched_there(host: &Host, from: &ThreadId, to: &RemoteTarget<'_>) -> bool {
     })
 }
 
+/// The place that travels with a thread `run` of `from_thread` is about to launch on the machine `node`. None: no bot and no
+/// exchange is behind it.
+pub fn launch_place(
+    host: &Host,
+    from_thread: &ThreadId,
+    run: &RunId,
+    node: &str,
+    correlation: &str,
+) -> Option<PeerExchange> {
+    if !super::super::runtime::installed(host) {
+        return None;
+    }
+    let from = participant(host, from_thread)?;
+    let at = origin::of_run(host, from_thread, run);
+    if !from.bot && at.as_ref().is_none_or(|at| at.is_root() && at.hop == 0) {
+        return None;
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let private = host.holds_private_output(from_thread);
+    let external = crate::bot::capabilities::is_external_boundary(host, from_thread);
+    let place = with_flows(host, |f| {
+        let changed =
+            (at.as_ref()).is_some_and(|at| f.ledger.launch_on(at, &from.id, node, now_ms));
+        let flow = (at.as_ref()).and_then(|at| f.ledger.flows.iter().find(|f| f.id == at.flow));
+        let max_hops = flow.map_or(MAX_AUTO_HOPS, Flow::max_hops);
+        let place = PeerExchange {
+            exchange_id: flow
+                .map_or_else(|| format!("launch_{correlation}"), |f| f.name().to_owned()),
+            request_id: format!("launch:{correlation}"),
+            serves: None,
+            // Work whose cause is not known hands nothing on there either.
+            hop: match (&at, flow) {
+                (Some(at), Some(_)) => at.hop,
+                _ => max_hops,
+            },
+            max_hops,
+            purpose: None,
+            from_name: String::new(),
+            internal: flow.is_some_and(|f| f.visibility.is_internal()),
+            external: external || flow.is_some_and(|f| f.external),
+            private,
+        };
+        (changed, place)
+    });
+    Some(place.0)
+}
+
 fn place_for(
     host: &Host,
     admitted: &Admitted,
@@ -294,7 +341,7 @@ impl Prepared {
 }
 
 /// Reports the send of a message from another machine.
-struct Arrived(Prepared);
+pub(super) struct Arrived(pub(super) Prepared);
 
 impl BoardWakeTicket for Arrived {
     fn sent(self: Box<Self>, input: &InputId) {
@@ -475,6 +522,7 @@ fn admit_from_peer(
         about: cards::about(message.text, purpose, None),
         answered: None,
         settled_at_ms: None,
+        result: None,
         machine: None,
         asker: Some(PeerAsker {
             node: message.node.to_owned(),
@@ -592,8 +640,11 @@ pub(crate) async fn take_result(
             false,
         ));
     };
-    if request.ret != Return::Open {
-        return taken;
+    match request.ret {
+        Return::Open => {}
+        // A run has read it and has not ended. Should a restart cut that run off, the answer is needed once more.
+        Return::Read { .. } => return Ok(PeerExchangeResultAck { taken: false }),
+        _ => return taken,
     }
     if result.private
         && let Some(asker) = &request.from_thread
@@ -602,7 +653,10 @@ pub(crate) async fn take_result(
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
     let waited_for = with_flows(host, |f| {
-        let mut changed = f.ledger.settle(&request.delivery, result.answered, now_ms);
+        let line = (result.text.as_deref())
+            .filter(|_| !result.private)
+            .and_then(|text| cards::result_line(text, result.message_id.clone()));
+        let mut changed = (f.ledger).settle(&request.delivery, result.answered, line, now_ms);
         if result.limit_reached
             && let Some(flow) = f.ledger.flows.iter_mut().find(|f| f.id == flow)
         {
@@ -626,7 +680,9 @@ pub(crate) async fn take_result(
         // [returns::Awaited] hands the reply over, and the next report finds it done.
         return Ok(PeerExchangeResultAck { taken: false });
     }
-    match returns::hand_back(host, &flow, &request, &result).await {
+    let handed = returns::hand_back(host, &flow, &request, &result).await;
+    returns::look_again(host, &request.delivery);
+    match handed {
         true => taken,
         false => Ok(PeerExchangeResultAck { taken: false }),
     }

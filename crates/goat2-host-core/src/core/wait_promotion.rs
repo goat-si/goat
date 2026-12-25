@@ -61,6 +61,27 @@ impl InflightWaitGuard {
     }
 }
 
+/// A wait that goes on after its run stopped waiting. Dropped: it wakes nobody any more.
+pub struct BackgroundWait {
+    host: Host,
+    caller: ThreadId,
+    id: String,
+}
+
+impl BackgroundWait {
+    pub async fn wake(self, target: &ThreadId, result: serde_json::Value) {
+        (self.host)
+            .wake_waited(&self.caller, target, result, &self.id)
+            .await
+    }
+}
+
+impl Drop for BackgroundWait {
+    fn drop(&mut self) {
+        self.host.bot_runtime().work_ended(&self.host, &self.id);
+    }
+}
+
 impl Drop for InflightWaitGuard {
     fn drop(&mut self) {
         let mut hub = self
@@ -136,11 +157,33 @@ impl Host {
                 .completion_wake_covered(caller, target, peer)
     }
 
+    /// A wait of `run` goes on in the background. Its wake goes on from where that run stood.
+    pub fn background_wait(&self, caller: &ThreadId, run: &RunId) -> BackgroundWait {
+        let id = crate::util::new_id("bgwait");
+        (self.bot_runtime()).work_started(self, caller, Some(run), &id);
+        BackgroundWait {
+            host: self.clone(),
+            caller: caller.clone(),
+            id,
+        }
+    }
+
     pub async fn wake_wait_completion(
         &self,
         caller: &ThreadId,
         target: &ThreadId,
         result: serde_json::Value,
+    ) {
+        let id = crate::util::new_id("wake");
+        self.wake_waited(caller, target, result, &id).await
+    }
+
+    async fn wake_waited(
+        &self,
+        caller: &ThreadId,
+        target: &ThreadId,
+        result: serde_json::Value,
+        id: &str,
     ) {
         self.carry_private_output(target, caller);
         // This input names no source, and no tool result screens it, so the check is here.
@@ -152,7 +195,7 @@ impl Host {
             mode: Some(goat2_contracts::InputMode::Followup),
             ..super::actor::NewInput::system(
                 format!("Background wait for thread {target} completed:\n{result}"),
-                format!("background-wait:{}", crate::util::new_id("wake")),
+                format!("background-wait:{id}"),
             )
         };
         // This is a host-observed result, not a write by the waiting agent. Do not attach the

@@ -575,6 +575,7 @@ async fn only_an_internal_flow_hides_the_run_that_takes_its_work() {
 #[test]
 fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
     let hop = |id: &str, hop: u32| Hop {
+        result: None,
         delivery: id.into(),
         from: bot("a"),
         to: bot("b"),
@@ -598,6 +599,7 @@ fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
         asker: None,
     };
     let flow = |id: &str, visibility: Visibility, at: u32| Flow {
+        launched_on: Vec::new(),
         id: format!("flow_{id}"),
         origin: bot("a"),
         visibility,

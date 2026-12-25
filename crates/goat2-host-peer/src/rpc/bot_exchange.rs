@@ -52,6 +52,9 @@ pub struct PeerExchangeResult {
     pub not_started: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// The message or item the text is from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
     #[serde(default)]
     pub truncated: bool,
     /// Why there is no answer.

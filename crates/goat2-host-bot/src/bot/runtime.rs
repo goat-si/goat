@@ -317,6 +317,76 @@ impl BotRuntime for BotService {
         super::board_collab::receive(host, message)
     }
 
+    fn thread_gone(&self, host: &Host, thread: &ThreadId) {
+        super::board_collab::thread_gone(host, thread)
+    }
+
+    fn work_ended(&self, host: &Host, work: &str) {
+        super::board_collab::work_ended(host, work)
+    }
+
+    fn routine_fires(&self, host: &Host, task: &str, firing: &str) {
+        super::board_collab::routine_fires(host, task, firing)
+    }
+
+    fn place_elsewhere(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        run: &RunId,
+        node: &str,
+        correlation: &str,
+    ) -> Option<goat2_host_peer::rpc::PeerExchange> {
+        super::board_collab::launch_place(host, thread, run, node, correlation)
+    }
+
+    fn routine_arrives(
+        &self,
+        host: &Host,
+        node: &str,
+        caller: &ThreadId,
+        task: &str,
+        now: bool,
+        place: &goat2_host_peer::rpc::PeerExchange,
+    ) {
+        super::board_collab::routine_arrives(host, node, caller, task, now, place)
+    }
+
+    fn launch_arrives(
+        &self,
+        host: &Host,
+        node: &str,
+        caller: &ThreadId,
+        correlation: &str,
+        place: &goat2_host_peer::rpc::PeerExchange,
+    ) -> Result<(), crate::api::SurfaceResult> {
+        super::board_collab::launch_arrives(host, node, caller, correlation, place)
+            .map_err(|refusal| super::board_collab::surface(&refusal))
+    }
+
+    fn approved_hand_off(
+        &self,
+        host: &Host,
+        pending: &goat2_host_core::bot::escalation::Pending,
+    ) -> Result<
+        Option<Box<dyn goat2_host_core::bot::runtime::BoardWakeTicket>>,
+        crate::api::SurfaceResult,
+    > {
+        super::board_collab::approved_hand_off(
+            host,
+            (&pending.sender, &pending.run),
+            &pending.recipient,
+            &pending.digest,
+            &pending.text,
+            pending.purpose,
+            pending.subject.as_deref(),
+        )
+    }
+
+    fn approval_refused(&self, host: &Host, digest: &str) {
+        super::board_collab::approval_refused(host, digest)
+    }
+
     async fn exchange_result(
         &self,
         host: &Host,

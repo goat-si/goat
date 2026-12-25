@@ -278,6 +278,13 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "inputIds": {
+          "description": "Messages of this conversation the card stands for, the newest [BOT_EXCHANGE_INPUTS_MAX].",
+          "items": {
+            "$ref": "#/$defs/InputId"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -335,6 +342,17 @@
               "type": "null"
             }
           ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotExchangeResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The answer, once there is one. Left out when the target holds private connector output."
         },
         "state": {
           "$ref": "#/$defs/BotExchangeLegState"
@@ -456,6 +474,37 @@
           "type": "string"
         }
       ]
+    },
+    "BotExchangeResult": {
+      "description": "How a request was answered, in one line, and where the whole answer is.",
+      "properties": {
+        "messageId": {
+          "description": "The message or item with the whole answer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "description": "At most [BOT_EXCHANGE_PREVIEW_MAX_CHARS]. Secrets are hidden before it is cut.",
+          "type": "string"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The conversation that message is in. None: the one the request went to."
+        }
+      },
+      "required": [
+        "preview"
+      ],
+      "type": "object"
     },
     "BotExchangeState": {
       "anyOf": [

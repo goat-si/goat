@@ -111,6 +111,9 @@ impl McpSurface {
         let id = card.id.clone();
         let page = tokio::task::spawn_blocking(move || {
             let (mut lines, mut store_has_more) = store.read_page(&id, before, limit)?;
+            let first_read = lines.first().map(|l| l.seq);
+            // The card of a bot-to-bot exchange is for the person: it quotes messages to bots this reader never saw.
+            lines.retain(|l| !matches!(l.event, LogEvent::BotExchangeChanged(_)));
             if let Some(after) = after_position {
                 if lines.first().is_some_and(|l| l.seq <= after) {
                     store_has_more = false;
@@ -143,11 +146,16 @@ impl McpSurface {
             if view != ThreadReadView::Activity {
                 enrich_video_attachment_metadata(&assets, &id, &mut lines);
             }
-            Ok::<_, goat2_thread_store::StoreError>((lines, store_has_more, trimmed_by_runs))
+            Ok::<_, goat2_thread_store::StoreError>((
+                lines,
+                store_has_more,
+                trimmed_by_runs,
+                first_read,
+            ))
         })
         .await;
         match page {
-            Ok(Ok((mut lines, store_has_more, trimmed_by_runs))) => {
+            Ok(Ok((mut lines, store_has_more, trimmed_by_runs, first_read))) => {
                 if let Some(max_chars) = max_chars_per_item {
                     for line in &mut lines {
                         truncate_log_line_text(line, max_chars);
@@ -156,7 +164,7 @@ impl McpSurface {
                 let (lines, trimmed_by_bytes) =
                     cap_thread_read_lines(lines, THREAD_READ_PAGE_MAX_BYTES);
                 let has_more = store_has_more || trimmed_by_bytes || trimmed_by_runs;
-                let next_before = lines.first().map(|l| l.seq);
+                let next_before = lines.first().map(|l| l.seq).or(first_read);
                 let card_val = card_json(&self.with_fence(card));
                 let mut response = json!({
                     "card": card_val,

@@ -354,6 +354,7 @@ impl McpSurface {
         }
         match self.schedule_create_as(args, target_project_id, bound_thread_id, creator) {
             Ok(view) => {
+                self.routine_set_up(caller, &view.scheduled_task_id);
                 if caller.kind == ThreadKind::Bot {
                     crate::bot::guards::schedule_created(self, &caller.run_id);
                 }
@@ -444,13 +445,25 @@ impl McpSurface {
         if let Err(refused) = within_limits() {
             return refused.into();
         }
-        self.schedule_update_as(
+        let changed = self.schedule_update_as(
             args,
             Some(caller_project_id),
             caller_mode,
             Some(&caller.thread_id),
             asked,
-        )
+        );
+        if mutates_execution && matches!(changed, SurfaceResult::Ok { .. }) {
+            self.routine_set_up(caller, &task_id);
+        }
+        changed
+    }
+
+    /// What a routine sends other bots counts with the run that set it up.
+    fn routine_set_up(&self, caller: &Caller, task: &str) {
+        if outside_client_for_caller(caller).is_none() {
+            let (thread, run) = (&caller.thread_id, &caller.run_id);
+            goat2_host_bot::bot::board_collab::routine_set_up(self, thread, run, task);
+        }
     }
 
     /// The [McpHost::schedule_delete] effect.
@@ -541,6 +554,10 @@ impl McpSurface {
             .as_ref()
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
+        if outside_client_for_caller(caller).is_none() {
+            let (thread, run) = (&caller.thread_id, &caller.run_id);
+            goat2_host_bot::bot::board_collab::routine_runs_now(self, thread, run, &args.task_id);
+        }
         drop(fenced);
 
         match self
@@ -548,7 +565,10 @@ impl McpSurface {
             .await
         {
             Ok(outcome) => SurfaceResult::ok(outcome.to_mcp_json()),
-            Err(e) => schedule_error_to_surface(e),
+            Err(e) => {
+                goat2_host_bot::bot::board_collab::routine_did_not_run(self, &args.task_id);
+                schedule_error_to_surface(e)
+            }
         }
     }
 }

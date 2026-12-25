@@ -791,6 +791,7 @@ mod tests {
             ),
             (
                 PeerRpcBody::SurfaceWrite {
+                    exchange: None,
                     caller_thread_id: c(),
                     caller_runtime_mode: RuntimeMode::AutoAcceptEdits,
                     path: "schedule.delete".into(),

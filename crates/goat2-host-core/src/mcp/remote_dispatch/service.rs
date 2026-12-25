@@ -210,6 +210,12 @@ impl RemoteDispatchService {
             .is_none_or(|b| completed && !b.notify_on_completion)
     }
 
+    /// Who launched `thread_id` from another machine.
+    pub fn origin_binding(&self, thread_id: &ThreadId) -> Option<RemoteOriginBinding> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (guard.persisted.origin_bindings.get(thread_id.as_str())).cloned()
+    }
+
     /// The launch of `thread_id` by a thread on this machine, while they are linked.
     pub fn local_launch(&self, thread_id: &ThreadId) -> Option<LocalLaunchBinding> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());

@@ -38,6 +38,7 @@ use super::guards::reply_sink::{self, ExecutionOrigin, ReplySink};
 use crate::core::Host;
 
 mod actions;
+mod approvals;
 mod cards;
 mod ledger;
 mod origin;
@@ -46,15 +47,22 @@ mod remote;
 mod resend;
 mod returns;
 pub use actions::{act, list, read};
+pub use approvals::before_approval;
+pub(crate) use approvals::{approval_refused, approved_hand_off};
 pub use cards::about;
 pub use ledger::*;
-pub use origin::{thread_launched, work_ended, work_started};
+pub(crate) use origin::{launch_arrives, routine_arrives, routine_fires};
+pub use origin::{
+    routine_did_not_run, routine_runs_now, routine_set_up, thread_launched, work_ended,
+    work_started,
+};
 pub(crate) use post_wakes::admit_board_wake;
-pub use remote::{RemoteTarget, prepare_remote, surface};
+pub use remote::{RemoteTarget, launch_place, prepare_remote, surface};
 pub(crate) use remote::{receive, take_result, take_stop};
 pub use resend::{keep_text, unsent_reason};
 pub(crate) use returns::recheck;
-pub use returns::{Awaited, expect_reply};
+pub(crate) use returns::thread_gone;
+pub use returns::{Awaited, expect_reply, expect_result_of, returns_by_itself};
 
 /// The host's flows and where its runs stand in them. Runs live in memory: a run does not
 /// outlive its process.
@@ -684,10 +692,13 @@ pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
             LogEvent::InputChanged(change) if change.cancelled == Some(true) => {
                 recheck(host, thread);
             }
-            LogEvent::RequestOpened(_)
-            | LogEvent::RequestResolved(_)
-            | LogEvent::RunStarted(_)
-            | LogEvent::RunFinished(_) => cards::changed(host),
+            LogEvent::RequestResolved(_) => {
+                recheck(host, thread);
+                cards::changed(host);
+            }
+            LogEvent::RequestOpened(_) | LogEvent::RunStarted(_) | LogEvent::RunFinished(_) => {
+                cards::changed(host)
+            }
             _ => {}
         }
     }
@@ -744,10 +755,14 @@ fn worker_started(host: &Host, thread: &ThreadId, worker: &ThreadId, by_item: &s
         false => Visibility::Conversation,
     };
     let now_ms = chrono::Utc::now().timestamp_millis();
+    let person = match cursor.as_ref().is_some_and(|c| !c.is_root()) {
+        true => origin::persons_work(host, thread, &run),
+        false => None,
+    };
     with_flows(host, |f| {
         (
             f.ledger
-                .add_worker(worker, cursor.as_ref(), visibility, now_ms),
+                .add_worker(worker, cursor.as_ref(), visibility, person, now_ms),
             (),
         )
     });
@@ -771,6 +786,12 @@ fn worker_reported(host: &Host, thread: &ThreadId, worker: &ThreadId, input: &In
         hop: found.hop,
         parent: found.parent.clone(),
     });
+    // The exchange was stopped, and the worker was the person's too: they still get its report.
+    let stopped =
+        (at.as_ref()).is_some_and(|at| with_flows(host, |f| (false, f.ledger.is_withdrawn(at))).0);
+    if stopped && let Some(person) = &found.person {
+        return origin::place(host, thread, input, Some(person.clone()));
+    }
     // The exchange of a person's work may not have opened yet, so the report has nothing to be recorded in.
     if at.as_ref().is_some_and(Cursor::is_root) {
         return origin::place(host, thread, input, at);

@@ -406,6 +406,9 @@ pub async fn thread_wait_remote(
         .timeout_ms
         .map_or(max, |ms| Duration::from_millis(ms).min(max));
     let target = args.thread_id.clone();
+    // The result of a request to another bot comes by itself.
+    let returns = args.reply_mode()
+        && board_collab::returns_by_itself(host, &caller.thread_id, args.input_id.as_ref());
     args.host = None;
     args.timeout_ms = Some(wait.as_millis() as u64);
     let body = PeerRpcBody::WaitThread {
@@ -421,8 +424,8 @@ pub async fn thread_wait_remote(
     );
     // Give up the run slot while the peer waits, as a local wait does.
     let parked = host.park_caller(caller);
-    let covered =
-        host.completion_wake_covered(&caller.thread_id, &target, Some(&client.peer_node_id));
+    let covered = returns
+        || host.completion_wake_covered(&caller.thread_id, &target, Some(&client.peer_node_id));
     let req_id = new_id("rpc");
     let (answer, promoted) = {
         let rpc = rpc_round_trip_with_id(
@@ -480,7 +483,8 @@ pub async fn thread_wait_remote(
                 if let Some(obj) = result.as_object_mut() {
                     obj.insert("host".into(), json!(client.peer_name));
                 }
-                host.wake_wait_completion(&caller.thread_id, &target, result)
+                host.background_wait(&caller.thread_id, &caller.run_id)
+                    .wake(&target, result)
                     .await;
             }
         }

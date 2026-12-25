@@ -549,3 +549,161 @@ async fn the_end_of_a_thread_launched_on_another_machine_goes_on_with_the_count(
     p.a.host.shutdown().await;
     p.b.host.shutdown().await;
 }
+
+/// The waiting run read the answer of the other machine, and its own machine restarts before that run ends.
+#[tokio::test]
+async fn a_result_read_by_a_cut_off_run_comes_again() {
+    let p = pair().await;
+    person(&p.a, &p.bot_a, "what does it cost").await;
+    let ca = reads(&p.a, &p.bot_a, "what does it cost").await;
+    let args = serde_json::json!({"threadId": p.bot_b, "host": "peer-b", "text": "look up the price", "clientRequestId": "w", "waitForReply": true, "waitTimeoutMs": 20000});
+    let mcp = p.a.host.mcp();
+    let (answer, ()) = tokio::join!(
+        mcp.thread_send(&ca, serde_json::from_value(args).unwrap()),
+        async {
+            reads(&p.b, &p.bot_b, "look up the price").await;
+            assert!(p.b.fake.finish_turn(&p.bot_b, "It costs 42."));
+        }
+    );
+    unwrap_ok(answer);
+    let Pair { a, b, bot_a, .. } = p;
+    a.host.shutdown().await;
+    a.server.abort();
+    let dir = a._dir;
+    drop(a.host);
+    let (a, settled) =
+        delegation_delivery::make_bot_peer_at("peer-a", &["peer-a", "peer-b"], dir.path(), 2).await;
+    delegation_delivery::connect(&a, &b);
+    a.host.start(&settled).await.unwrap();
+    let start = Instant::now();
+    while inputs_with(&a, &bot_a, "It costs 42.") == 0 && start.elapsed() < Duration::from_secs(12)
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(
+        inputs_with(&a, &bot_a, "It costs 42."),
+        1,
+        "the result is lost"
+    );
+}
+
+/// B passes part of the work to a machine whose receipt is lost, and answers without it.
+#[tokio::test]
+async fn a_lost_receipt_further_on_does_not_hold_the_answer_for_ever() {
+    let nodes = ["peer-a", "peer-b", "peer-c"];
+    let mut peers = Vec::new();
+    for node in nodes {
+        peers.push(make_peer_with(node, &nodes, manual_script(), |_| {}).await);
+    }
+    delegation_delivery::connect(&peers[0], &peers[1]);
+    let bots: Vec<ThreadId> = peers.iter().map(|p| main_bot(&p.host)).collect();
+    person(&peers[0], &bots[0], "compare the prices").await;
+    let ca = reads(&peers[0], &bots[0], "compare the prices").await;
+    unwrap_ok(send(&peers[0], &ca, ("peer-b", &bots[1]), "leg one").await);
+    assert!(peers[0].fake.finish_turn(&bots[0], "I asked."));
+    let cb = reads(&peers[1], &bots[1], "leg one").await;
+    peers[1].host.set_peer_dialer(Arc::new(Between {
+        link: Link::LostReceipt,
+        from: "peer-b",
+        to: peers[2].host.clone(),
+        access: peers[2].access.clone(),
+    }));
+    send(&peers[1], &cb, ("peer-c", &bots[2]), "leg two").await;
+
+    delegation_delivery::connect(&peers[0], &peers[1]);
+    assert!(peers[1].fake.finish_turn(&bots[1], "It costs 42."));
+    let start = Instant::now();
+    while inputs_with(&peers[0], &bots[0], "It costs 42.") == 0
+        && start.elapsed() < Duration::from_secs(10)
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(inputs_with(&peers[0], &bots[0], "It costs 42."), 1);
+}
+
+/// Two bots go on through threads each launches on the machine of the other.
+#[tokio::test]
+async fn threads_launched_on_another_machine_keep_the_count() {
+    let p = pair().await;
+    person(&p.a, &p.bot_a, "compare the prices").await;
+    reads(&p.a, &p.bot_a, "compare the prices").await;
+    let mut sent_all = Vec::new();
+    for n in 0..8 {
+        let (here, bot, there, name, target) = if n % 2 == 0 {
+            (&p.a, &p.bot_a, &p.b, "peer-b", &p.bot_b)
+        } else {
+            (&p.b, &p.bot_b, &p.a, "peer-a", &p.bot_a)
+        };
+        let caller = wait_for_active_caller(&here.host, &here.fake, bot).await;
+        let args = serde_json::json!({"title": format!("Lane {n}"), "message": format!("task {n}"), "scratch": true, "host": name, "clientRequestId": format!("l{n}"), "notifyOnCompletion": false});
+        let launched = here
+            .host
+            .mcp()
+            .thread_launch(&caller, serde_json::from_value(args).unwrap())
+            .await;
+        let SurfaceResult::Ok { value, .. } = launched else {
+            break;
+        };
+        let lane = ThreadId::new(value["threadId"].as_str().unwrap());
+        let cl = reads(there, &lane, &format!("task {n}")).await;
+        let args = serde_json::json!({"threadId": target, "text": format!("message {n}"), "clientRequestId": format!("m{n}")});
+        let sent = there
+            .host
+            .mcp()
+            .thread_send(&cl, serde_json::from_value(args).unwrap())
+            .await;
+
+        sent_all.push(reason(&sent));
+        if reason(&sent) != "sent" {
+            break;
+        }
+        reads(there, target, &format!("message {n}")).await;
+        assert!(here.fake.finish_turn(bot, "Launched."));
+    }
+    assert!(
+        sent_all.len() < 8 || sent_all.iter().any(|s| s != "sent"),
+        "eight hand-offs in a row and no limit"
+    );
+}
+
+/// A bot sets up a routine on the other machine. What the bot there hands on when it fires goes on with the count.
+#[tokio::test]
+async fn a_routine_set_up_on_another_machine_goes_on_with_the_count() {
+    let p = pair().await;
+    person(&p.a, &p.bot_a, "compare the prices").await;
+    let ca = reads(&p.a, &p.bot_a, "compare the prices").await;
+    unwrap_ok(send(&p.a, &ca, ("peer-b", &p.bot_b), "hop one").await);
+    let cb = reads(&p.b, &p.bot_b, "hop one").await;
+    let folder = p.a._dir.path().join("notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    let project = serde_json::json!({
+        "type": "create_project", "reqId": "p", "clientRequestId": "p", "title": "Notes", "workspaceRoot": folder
+    });
+    let project: ClientFrame = serde_json::from_value(project).unwrap();
+    let made = p.a.host.command(project).await.unwrap();
+    let project = made.project_created.unwrap().project.id;
+    let args = serde_json::json!({
+        "host": "peer-a", "projectId": project, "prompt": "look again", "title": "Look again", "clientRequestId": "k",
+        "schedule": {"type": "interval", "everyMs": 86400000}
+    });
+    let made = (p.b.host.mcp())
+        .surface_remote(&cb, "schedule.create", &args)
+        .await
+        .expect("a call for another machine");
+    let SurfaceResult::Ok { value, .. } = made else {
+        panic!("{made:?}")
+    };
+    let task = value["scheduledTaskId"].as_str().unwrap();
+    let place = || {
+        let text = std::fs::read_to_string(p.a._dir.path().join("bot-exchanges.json")).unwrap();
+        let ledger: serde_json::Value = serde_json::from_str(&text).unwrap();
+        (ledger["work"].as_array().unwrap().iter())
+            .find(|w| w["id"] == format!("routine:{task}"))
+            .map(|w| (w["at"]["hop"].clone(), w["at"]["flow"].clone()))
+    };
+    let (hop, flow) = place().expect("the routine has a place");
+    assert_eq!(hop, 1);
+    assert!(flow.as_str().unwrap().starts_with("peer_peer-b_"), "{flow}");
+}

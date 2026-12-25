@@ -162,6 +162,9 @@ pub struct Hop {
     /// When it settled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at_ms: Option<i64>,
+    /// The answer in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<goat2_contracts::BotExchangeResult>,
     /// The machine `to_thread` is on, when it is another one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<Remote>,
@@ -269,6 +272,9 @@ pub struct Flow {
     /// Machines that have not said yet that their part has stopped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unconfirmed: Vec<String>,
+    /// Machines a thread of this exchange was launched on. What it hands on there counts here, and stops with this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launched_on: Vec<String>,
     /// Past its age: its card offers nothing any more, and then the flow goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub over_at_ms: Option<i64>,
@@ -290,6 +296,9 @@ pub struct InternalWorker {
     /// Kept here because the worker can outlive its flow.
     #[serde(default, skip_serializing_if = "Visibility::is_internal")]
     pub visibility: Visibility,
+    /// The person's own work that the starting run carried too. The worker is theirs when the exchange is stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<Cursor>,
     pub at_ms: i64,
 }
 
@@ -322,6 +331,9 @@ fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 
+/// How the id of the visible part of another machine's exchange begins.
+const PEER_PREFIX: &str = "peer_";
+
 /// How the id of an exchange a person started begins. The rest is the id of the person's message.
 const ROOT_PREFIX: &str = "root_";
 
@@ -334,6 +346,9 @@ const CARD_CLOSES_MS: i64 = 60 * 60 * 1000;
 /// Waits, processes and watches whose place is kept, at most, and for how long. A wait or a watch can take weeks.
 pub const WORK_MAX: usize = 1024;
 pub const WORK_TTL_MS: i64 = 90 * FLOW_TTL_MS;
+
+/// How the id of the place of a routine begins.
+pub const ROUTINE: &str = "routine";
 
 /// Internal workers kept at most (the oldest go first).
 pub const WORKERS_MAX: usize = 1024;
@@ -749,6 +764,7 @@ impl Ledger {
                     peer: None,
                     unconfirmed: Vec::new(),
                     over_at_ms: None,
+                    launched_on: Vec::new(),
                     hops: Vec::new(),
                     updated_at_ms: r.now_ms,
                 });
@@ -822,6 +838,7 @@ impl Ledger {
             peer: None,
             unconfirmed: Vec::new(),
             over_at_ms: None,
+            launched_on: Vec::new(),
             hops: Vec::new(),
             updated_at_ms: r.now_ms,
         };
@@ -852,6 +869,7 @@ impl Ledger {
         if self.inputs.iter().any(|p| &p.id == input) {
             return false;
         }
+        let person = self.worker(thread).and_then(|w| w.person.clone());
         self.inputs.push(Placed {
             id: input.clone(),
             at,
@@ -859,7 +877,7 @@ impl Ledger {
             ordinary,
             thread: Some(thread.clone()),
             taken_by: None,
-            person: None,
+            person,
         });
         if self.inputs.len() > PLACES_MAX {
             self.inputs.remove(0);
@@ -962,6 +980,32 @@ impl Ledger {
         true
     }
 
+    /// `work` goes on from `at`, or from where it already stands when that is further on.
+    pub fn raise_work(&mut self, work: &str, at: Cursor, thread: &ThreadId, now_ms: i64) -> bool {
+        match self.work.iter_mut().find(|p| p.id == work) {
+            Some(known) => {
+                known.at_ms = now_ms;
+                if at.hop > known.at.hop {
+                    known.at = at;
+                }
+                true
+            }
+            None => self.start_work(work, at, thread, None, now_ms),
+        }
+    }
+
+    /// A thread of the exchange `at` stands in is about to be launched on the machine `node`.
+    pub fn launch_on(&mut self, at: &Cursor, origin: &BotId, node: &str, now_ms: i64) -> bool {
+        let mut changed = at.is_root() && self.open_exchange(&at.flow, origin, now_ms);
+        if let Some(flow) = self.flows.iter_mut().find(|f| f.id == at.flow)
+            && !flow.launched_on.iter().any(|n| n == node)
+        {
+            flow.launched_on.push(node.to_owned());
+            changed = true;
+        }
+        changed
+    }
+
     /// Where `work` goes on. In a stopped exchange that is the person's own work, if its run carried any.
     pub fn work_at(&self, work: &str) -> Option<Cursor> {
         let known = self.work.iter().find(|p| p.id == work)?;
@@ -1058,7 +1102,13 @@ impl Ledger {
     }
 
     /// `delivery` is settled, with or without an answer. The first word stands.
-    pub fn settle(&mut self, delivery: &str, answered: bool, now_ms: i64) -> bool {
+    pub fn settle(
+        &mut self,
+        delivery: &str,
+        answered: bool,
+        result: Option<goat2_contracts::BotExchangeResult>,
+        now_ms: i64,
+    ) -> bool {
         for flow in &mut self.flows {
             let hop = flow
                 .hops
@@ -1068,12 +1118,33 @@ impl Ledger {
             if hop.answered.is_some() {
                 return false;
             }
-            (hop.answered, hop.settled_at_ms) = (Some(answered), Some(now_ms));
+            (hop.answered, hop.settled_at_ms, hop.result) = (Some(answered), Some(now_ms), result);
             // The asker goes on with the result, however long it took.
             flow.updated_at_ms = flow.updated_at_ms.max(now_ms);
             return true;
         }
         false
+    }
+
+    /// The message with which the result of `delivery` came back, as a line of the card.
+    pub fn sent_back(&self, delivery: &str) -> Option<goat2_contracts::BotExchangeResult> {
+        let answers = |h: &&Hop| h.answers && h.parent.as_deref() == Some(delivery);
+        let back = self.flows.iter().flat_map(|f| &f.hops).filter(answers);
+        let back = back.max_by_key(|h| h.sent_at_ms)?;
+        let about = &back.about;
+        Some(goat2_contracts::BotExchangeResult {
+            preview: about
+                .preview
+                .clone()
+                .unwrap_or_else(|| about.subject.clone()),
+            message_id: back.input.as_ref().map(ToString::to_string),
+            thread_id: Some(back.to_thread.clone()),
+        })
+    }
+
+    /// The request a further request `delivery` was made for.
+    pub fn made_for(&self, delivery: &str) -> Option<String> {
+        self.request(delivery)?.1.parent.clone()
     }
 
     /// Whether a person stopped the exchange `flow` belongs to.
@@ -1097,7 +1168,8 @@ impl Ledger {
                 .any(|h| h.input.as_ref() == Some(input) && !(h.carried && h.parent.is_none()))
                 && self.is_stopped(&f.id)
         });
-        hop || (self.inputs.iter()).any(|p| &p.id == input && self.is_withdrawn(&p.at))
+        hop || (self.inputs.iter())
+            .any(|p| &p.id == input && p.person.is_none() && self.is_withdrawn(&p.at))
     }
 
     /// The machines that got work of the exchange `id`.
@@ -1107,6 +1179,7 @@ impl Ledger {
             .flat_map(|f| &f.hops)
             .filter_map(|h| h.machine.as_ref())
             .map(|m| m.node.clone())
+            .chain((self.flows.iter().filter(|f| f.id == id)).flat_map(|f| f.launched_on.clone()))
             .collect();
         nodes.sort();
         nodes.dedup();
@@ -1134,7 +1207,11 @@ impl Ledger {
         if let Some(known) = self.flows.iter().find(|f| f.peer.as_ref() == Some(peer)) {
             return Ok(known.id.clone());
         }
-        let id = format!("peer_{}_{}", peer.node, peer.exchange);
+        let kind = match visibility.is_internal() {
+            true => "hidden-peer_",
+            false => PEER_PREFIX,
+        };
+        let id = format!("{kind}{}_{}", peer.node, peer.exchange);
         self.open_exchange(&id, origin, now_ms);
         if let Some(flow) = self.flows.iter_mut().find(|f| f.id == id) {
             (flow.visibility, flow.peer) = (visibility, Some(peer.clone()));
@@ -1152,15 +1229,20 @@ impl Ledger {
             .flat_map(|f| &f.hops)
             .map(|h| h.to_thread.clone());
         let workers = (self.workers.iter())
-            .filter(|w| w.flow.as_deref().is_some_and(ours))
+            .filter(|w| w.person.is_none() && w.flow.as_deref().is_some_and(ours))
             .map(|w| w.thread.clone());
-        hops.chain(workers).collect()
+        let placed = (self.inputs.iter())
+            .filter(|p| p.person.is_none() && !p.at.is_root() && ours(&p.at.flow))
+            .filter_map(|p| p.thread.clone());
+        hops.chain(workers).chain(placed).collect()
     }
 
     /// Waits, processes and watches stopped exchanges set up, with the thread each would wake. What a run set up that also
     /// carried a person's message stays theirs.
     pub fn withdrawn_work(&self) -> Vec<(String, ThreadId)> {
         (self.work.iter())
+            // A routine is the person's to delete. What it starts from then on hands nothing on.
+            .filter(|p| !p.id.starts_with(ROUTINE))
             .filter(|p| p.person.is_none() && self.is_withdrawn(&p.at))
             .filter_map(|p| Some((p.id.clone(), p.thread.clone()?)))
             .collect()
@@ -1326,6 +1408,7 @@ impl Ledger {
             peer: None,
             unconfirmed: Vec::new(),
             over_at_ms: None,
+            launched_on: Vec::new(),
             hops: vec![Hop {
                 delivery: delivery.to_owned(),
                 from: to.clone(),
@@ -1347,6 +1430,7 @@ impl Ledger {
                 about: About::default(),
                 answered: None,
                 settled_at_ms: None,
+                result: None,
                 machine: None,
                 asker: None,
             }],
@@ -1401,6 +1485,7 @@ impl Ledger {
             peer: None,
             unconfirmed: Vec::new(),
             over_at_ms: None,
+            launched_on: Vec::new(),
             hops: Vec::new(),
             updated_at_ms: now_ms,
         });
@@ -1476,6 +1561,7 @@ impl Ledger {
             about: r.about.clone(),
             answered: None,
             settled_at_ms: None,
+            result: None,
             machine: r.machine.cloned(),
             asker: None,
         });
@@ -1568,12 +1654,11 @@ impl Ledger {
         changed
     }
 
-    /// Whether the work of `flow` is hidden from the person. A flow the host no longer has counts as hidden, except one
-    /// a person's message starts, which may not have opened yet.
+    /// Whether the work of `flow` is hidden from the person. A flow the host no longer has counts as hidden, unless its
+    /// id says that a person could see it.
     pub fn is_internal(&self, flow: &str) -> bool {
-        (self.flows.iter().find(|f| f.id == flow)).map_or(!flow.starts_with(ROOT_PREFIX), |f| {
-            f.visibility.is_internal()
-        })
+        let visible = flow.starts_with(ROOT_PREFIX) || flow.starts_with(PEER_PREFIX);
+        (self.flows.iter().find(|f| f.id == flow)).map_or(!visible, |f| f.visibility.is_internal())
     }
 
     /// A run took `inputs`: the hops they carry are no longer on their way. Returns whether anything changed and where
@@ -1616,6 +1701,7 @@ impl Ledger {
         thread: &ThreadId,
         at: Option<&Cursor>,
         visibility: Visibility,
+        person: Option<Cursor>,
         now_ms: i64,
     ) -> bool {
         if self.workers.iter().any(|w| &w.thread == thread) {
@@ -1627,6 +1713,7 @@ impl Ledger {
             hop: at.map_or(0, |c| c.hop),
             parent: at.and_then(|c| c.parent.clone()),
             visibility,
+            person,
             at_ms: now_ms,
         });
         if self.workers.len() > WORKERS_MAX {
@@ -1682,6 +1769,7 @@ impl Ledger {
             about: About::default(),
             answered: None,
             settled_at_ms: None,
+            result: None,
             machine: None,
             asker: None,
         });

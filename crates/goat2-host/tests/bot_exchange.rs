@@ -4,10 +4,18 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
+#[path = "bot_exchange/approvals.rs"]
+mod approvals;
 #[path = "bot_exchange/boards.rs"]
 mod boards;
 #[path = "bot_exchange/cards.rs"]
 mod cards;
+#[path = "bot_exchange/common.rs"]
+mod common;
+#[path = "bot_exchange/endings.rs"]
+mod endings;
+#[path = "bot_exchange/origins.rs"]
+mod origins;
 #[path = "bot_exchange/prs.rs"]
 mod prs;
 #[path = "bot_exchange/results.rs"]

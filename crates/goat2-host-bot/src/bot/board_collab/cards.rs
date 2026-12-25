@@ -4,10 +4,11 @@
 use std::time::Duration;
 
 use goat2_contracts::{
-    BOT_EXCHANGE_PARTICIPANTS_MAX, BOT_EXCHANGE_PREVIEW_MAX_CHARS, BOT_EXCHANGE_SUBJECT_MAX_CHARS,
-    BotExchangeAction, BotExchangeChanged, BotExchangeLeg, BotExchangeLegState, BotExchangeParty,
-    BotExchangeReason, BotExchangeReasonKnown, BotExchangeState, BotExchangeSummary, BotId,
-    BotMessagePurpose, BotMessagePurposeKnown, InputId, LogEvent, RunId, ThreadId,
+    BOT_EXCHANGE_INPUTS_MAX, BOT_EXCHANGE_PARTICIPANTS_MAX, BOT_EXCHANGE_PREVIEW_MAX_CHARS,
+    BOT_EXCHANGE_SUBJECT_MAX_CHARS, BotExchangeAction, BotExchangeChanged, BotExchangeLeg,
+    BotExchangeLegState, BotExchangeParty, BotExchangeReason, BotExchangeReasonKnown,
+    BotExchangeResult, BotExchangeState, BotExchangeSummary, BotId, BotMessagePurpose,
+    BotMessagePurposeKnown, InputId, LogEvent, RunId, ThreadId,
 };
 
 use super::*;
@@ -20,16 +21,8 @@ const LOOK_AGAIN: Duration = Duration::from_secs(20);
 
 /// What a message to another bot is about. Secrets are hidden before anything is cut.
 pub fn about(text: &str, purpose: Option<BotMessagePurposeKnown>, subject: Option<&str>) -> About {
-    let clean = |text: &str| goat2_secret_redaction::redact_text(text);
-    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cut = |text: &str, max: usize| match text.chars().count() > max {
-        true => text.chars().take(max - 1).chain(['…']).collect(),
-        false => text.to_owned(),
-    };
-    let text = one_line(&clean(text));
-    let given = subject
-        .map(|s| one_line(&clean(s)))
-        .filter(|s| !s.is_empty());
+    let text = one_line(text);
+    let given = subject.map(one_line).filter(|s| !s.is_empty());
     let preview = (given.is_some() || text.chars().count() > BOT_EXCHANGE_SUBJECT_MAX_CHARS)
         .then(|| cut(&text, BOT_EXCHANGE_PREVIEW_MAX_CHARS));
     About {
@@ -40,6 +33,29 @@ pub fn about(text: &str, purpose: Option<BotMessagePurposeKnown>, subject: Optio
         ),
         preview,
     }
+}
+
+/// `text` on one line, without what looks like a secret.
+fn one_line(text: &str) -> String {
+    let clean = goat2_secret_redaction::redact_text(text);
+    clean.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn cut(text: &str, max: usize) -> String {
+    match text.chars().count() > max {
+        true => text.chars().take(max - 1).chain(['…']).collect(),
+        false => text.to_owned(),
+    }
+}
+
+/// The line of the card for an answer.
+pub(super) fn result_line(text: &str, message_id: Option<String>) -> Option<BotExchangeResult> {
+    let preview = cut(&one_line(text), BOT_EXCHANGE_PREVIEW_MAX_CHARS);
+    (!preview.is_empty()).then_some(BotExchangeResult {
+        preview,
+        message_id,
+        thread_id: None,
+    })
 }
 
 /// The runs that worked on a request and whether anything of it is still going on.
@@ -62,7 +78,11 @@ fn work_on(host: &Host, flow: &Flow, hop: &Hop) -> Work {
         .is_some_and(|run| runs.contains(&run));
     let asks = (fold.iter().flat_map(|f| &f.open_requests))
         .any(|r| r.run_id.as_ref().is_some_and(|run| runs.contains(&run)));
-    Work { running, asks }
+    let limited = !running && fold.as_ref().is_some_and(returns::is_limited);
+    Work {
+        running,
+        asks: asks || limited,
+    }
 }
 
 fn queued(host: &Host, thread: &ThreadId, input: &InputId) -> bool {
@@ -128,8 +148,23 @@ fn reachable(host: &Host, at: &Remote, thread: &ThreadId) -> bool {
 
 /// Whether anything on this machine still works for a request of the stopped exchange `flow`.
 pub(super) fn still_works(host: &Host, flow: &Flow) -> bool {
-    (flow.hops.iter().filter(|h| h.machine.is_none()))
-        .any(|h| leg_state(host, flow, h) == BotExchangeLegState::Stopping)
+    let hops = (flow.hops.iter().filter(|h| h.machine.is_none()))
+        .any(|h| leg_state(host, flow, h) == BotExchangeLegState::Stopping);
+    hops || {
+        let threads = with_flows(host, |f| (false, f.ledger.threads_of(&flow.id))).0;
+        threads.iter().any(|thread| {
+            let queued = host.store().fold(thread).map(|f| f.queued_inputs.clone());
+            queued.is_some_and(|queued| {
+                with_flows(host, |f| {
+                    (
+                        false,
+                        queued.iter().any(|q| f.ledger.withdrawn(&q.input_id)),
+                    )
+                })
+                .0
+            })
+        })
+    }
 }
 
 fn leg_state(host: &Host, flow: &Flow, hop: &Hop) -> BotExchangeLegState {
@@ -242,6 +277,7 @@ pub(super) fn legs(host: &Host, flow: &Flow) -> Vec<BotExchangeLeg> {
             preview: h.about.preview.clone(),
             state,
             reason: reason.map(Into::into),
+            result: h.result.clone(),
             target_input_id: h.input.clone(),
             can_resend: open
                 && h.input.is_none()
@@ -261,6 +297,7 @@ pub(super) fn legs(host: &Host, flow: &Flow) -> Vec<BotExchangeLeg> {
         preview: r.about.preview.clone(),
         state: BotExchangeLegState::NotSent,
         reason: Some(r.reason.into()),
+        result: None,
         target_input_id: None,
         can_resend: open && r.machine.is_some() && resend::can_resend(host, &r.delivery, r.reason),
         created_at_ms: ms(r.at_ms),
@@ -388,7 +425,13 @@ pub(super) fn start(host: &Host) {
     let changed = host.bot_services().exchanges_changed.clone();
     let on = host.clone();
     let task = tokio::spawn(async move {
+        let mut look = true;
         loop {
+            if look {
+                // A stop that a restart or a busy thread cut short is finished.
+                actions::finish_stops(&on).await;
+                returns::gone(&on);
+            }
             let now_ms = chrono::Utc::now().timestamp_millis();
             with_flows(&on, |f| {
                 let sizes = |f: &Flows| {
@@ -403,7 +446,7 @@ pub(super) fn start(host: &Host) {
             resend::sweep(&on);
             // Another machine that goes away or comes back changes nothing here, so cards that wait for one are looked
             // at now and then.
-            let _ = tokio::time::timeout(LOOK_AGAIN, changed.notified()).await;
+            look = (tokio::time::timeout(LOOK_AGAIN, changed.notified()).await).is_err();
             tokio::time::sleep(GATHER).await;
         }
     });
@@ -415,15 +458,28 @@ pub(super) fn changed(host: &Host) {
     host.bot_services().exchanges_changed.notify_one();
 }
 
-fn digest(summary: &BotExchangeSummary) -> Option<String> {
+/// The messages of the card's own conversation that belong to it.
+fn inputs_here(flow: &Flow, thread: &ThreadId) -> Vec<InputId> {
+    let here = flow
+        .hops
+        .iter()
+        .filter(|h| &h.to_thread == thread && h.machine.is_none());
+    let mut inputs: Vec<InputId> = here.filter_map(|h| h.input.clone()).collect();
+    let over = inputs.len().saturating_sub(BOT_EXCHANGE_INPUTS_MAX);
+    inputs.drain(..over);
+    inputs
+}
+
+fn digest(summary: &BotExchangeSummary, inputs: &[InputId]) -> Option<String> {
     let plain = BotExchangeSummary {
         revision: 0,
         updated_at_ms: 0,
         ..summary.clone()
     };
-    Some(crate::util::stable_id(&[
-        &serde_json::to_string(&plain).ok()?
-    ]))
+    Some(crate::util::stable_id(&[&serde_json::to_string(&(
+        plain, inputs,
+    ))
+    .ok()?]))
 }
 
 fn publish(host: &Host) {
@@ -437,7 +493,8 @@ fn publish(host: &Host) {
         let (Some(mut summary), Some(thread)) = (summary(host, &flow), &flow.shown_in) else {
             continue;
         };
-        let Some(digest) = digest(&summary).filter(|d| *d != flow.shown.digest) else {
+        let input_ids = inputs_here(&flow, thread);
+        let Some(digest) = digest(&summary, &input_ids).filter(|d| *d != flow.shown.digest) else {
             continue;
         };
         if host.store().card(thread).is_none() {
@@ -456,6 +513,7 @@ fn publish(host: &Host) {
         let line = LogEvent::BotExchangeChanged(Box::new(BotExchangeChanged {
             exchange: summary,
             first_seq: flow.shown.first_seq,
+            input_ids,
         }));
         match host.append(thread, vec![line]) {
             Ok(done) => {

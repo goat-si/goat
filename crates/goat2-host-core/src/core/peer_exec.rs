@@ -98,14 +98,14 @@ impl Host {
                                 Ok(outcome) => Some(Ok(Ok(outcome))),
                                 Err(_) => {
                                     let host = self.clone();
-                                    let caller_id = caller.thread_id.clone();
+                                    let waits = self.background_wait(&caller.thread_id, &caller.run_id);
                                     let target_id = child.clone();
                                     self.spawn_background_wait(async move {
                                         if let Ok(Ok(outcome)) = tokio::time::timeout_at(deadline, rx).await
                                             && matches!(outcome.status, goat2_contracts::ChildResultStatus::Completed | goat2_contracts::ChildResultStatus::Failed)
                                         {
                                             let result = json!({"released":"completed", "result":outcome_json(&outcome)});
-                                            host.wake_wait_completion(&caller_id, &target_id, result).await;
+                                            waits.wake(&target_id, result).await;
                                         }
                                         host.prune_waiters(&target_id);
                                     });
@@ -444,8 +444,7 @@ impl Host {
             },
         };
         if promoted.is_some() && !covered {
-            let host = self.clone();
-            let caller_id = caller.thread_id.clone();
+            let waits = self.background_wait(&caller.thread_id, &caller.run_id);
             let target_id = target.clone();
             self.spawn_background_wait(async move {
                 if let Ok(Some(finished)) = wait.await
@@ -457,8 +456,7 @@ impl Host {
                 {
                     let result =
                         crate::api::run_watch_reply(&target_id, Some(Some(finished)), None);
-                    host.wake_wait_completion(&caller_id, &target_id, result)
-                        .await;
+                    waits.wake(&target_id, result).await;
                 }
             });
         }

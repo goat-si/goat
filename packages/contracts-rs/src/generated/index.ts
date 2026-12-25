@@ -196,6 +196,7 @@ export type * from "./BotExchangeList.ts";
 export type * from "./BotExchangePage.ts";
 export type * from "./BotExchangeParty.ts";
 export type * from "./BotExchangeReason.ts";
+export type * from "./BotExchangeResult.ts";
 export type * from "./BotExchangeState.ts";
 export type * from "./BotExchangeSummary.ts";
 export type * from "./BotFace.ts";

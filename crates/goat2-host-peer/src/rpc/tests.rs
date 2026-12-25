@@ -993,3 +993,32 @@ fn only_requests_with_an_agents_words_name_the_chat_they_come_from() {
     let mut send = send;
     assert!(!send.withhold_report_text(WITHHELD));
 }
+
+/// A person's client on another machine reads and stops the bot-to-bot exchanges of a thread here.
+#[test]
+fn the_exchange_commands_of_a_person_pass_between_machines() {
+    let frame = |kind: &str, extra: Value| {
+        let mut frame =
+            json!({"type": kind, "reqId": "r", "clientRequestId": "c", "threadId": "t"});
+        for (key, value) in extra.as_object().unwrap() {
+            frame[key] = value.clone();
+        }
+        json!({"op": "ui_thread_control", "frame": frame})
+    };
+    for (kind, extra) in [
+        ("bot_exchange_list", json!({})),
+        (
+            "bot_exchange_read",
+            json!({"exchangeId": "e", "after": "l"}),
+        ),
+        (
+            "bot_exchange_action",
+            json!({"exchangeId": "e", "action": "stop", "revision": 3, "legId": "l"}),
+        ),
+    ] {
+        serde_json::from_value::<PeerRpcBody>(frame(kind, extra))
+            .unwrap_or_else(|error| panic!("{kind}: {error}"));
+        let on = json!({"exchangeId": "e", "machine": {"id": "m"}});
+        assert!(serde_json::from_value::<PeerRpcBody>(frame(kind, on)).is_err());
+    }
+}

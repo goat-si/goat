@@ -2,6 +2,7 @@
 import type { BotExchangeLegState } from "./BotExchangeLegState.ts";
 import type { BotExchangeParty } from "./BotExchangeParty.ts";
 import type { BotExchangeReason } from "./BotExchangeReason.ts";
+import type { BotExchangeResult } from "./BotExchangeResult.ts";
 import type { BotMessagePurpose } from "./BotMessagePurpose.ts";
 import type { InputId } from "./InputId.ts";
 
@@ -17,6 +18,10 @@ parentLegId?: string, hop: number, from: BotExchangeParty, to: BotExchangeParty,
  * One line. Secrets are hidden before it is cut.
  */
 subject: string, preview?: string, state: BotExchangeLegState, reason?: BotExchangeReason,
+/**
+ * The answer, once there is one. Left out when the target holds private connector output.
+ */
+result?: BotExchangeResult,
 /**
  * The input it became in the target's conversation.
  */

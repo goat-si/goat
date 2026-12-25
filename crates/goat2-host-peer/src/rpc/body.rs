@@ -364,6 +364,9 @@ pub enum PeerRpcBody {
         /// The owner's staged uploads for the first input (MESH_CAP_REMOTE_ATTACHMENTS only).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<goat2_contracts::ChatAttachment>,
+        /// Where the launching run stands in a bot-to-bot exchange (MESH_CAP_BOT_EXCHANGE only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exchange: Option<Box<crate::rpc::PeerExchange>>,
     },
     SendThread {
         caller_thread_id: ThreadId,
@@ -549,6 +552,9 @@ pub enum PeerRpcBody {
         caller_runtime_mode: RuntimeMode,
         path: String,
         args: Value,
+        /// Where the run that writes a schedule stands in a bot-to-bot exchange (MESH_CAP_BOT_EXCHANGE only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exchange: Option<Box<crate::rpc::PeerExchange>>,
     },
     /// Agent-origin `thread.organize` with `host` ([crate::peer::MESH_CAP_REMOTE_ORGANIZE]): the
     /// peer runs `input` (its `threadId` and `clientRequestId` set, `host` cleared) on its own

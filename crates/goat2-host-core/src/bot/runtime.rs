@@ -101,6 +101,57 @@ pub trait BotRuntime: Send + Sync + 'static {
     ) -> Result<Option<Box<dyn BoardWakeTicket>>, crate::api::SurfaceResult> {
         Ok(None)
     }
+    /// The conversation `thread` was deleted.
+    fn thread_gone(&self, _: &Host, _thread: &ThreadId) {}
+    /// `work` of [Self::work_started] wakes nobody any more.
+    fn work_ended(&self, _: &Host, _work: &str) {}
+    /// The routine `task` is about to fire as the input with the key `firing`.
+    fn routine_fires(&self, _: &Host, _task: &str, _firing: &str) {}
+    /// The place in a bot-to-bot exchange that travels with what `run` of `thread` starts on the machine `node`.
+    fn place_elsewhere(
+        &self,
+        _: &Host,
+        _thread: &ThreadId,
+        _run: &RunId,
+        _node: &str,
+        _correlation: &str,
+    ) -> Option<goat2_host_peer::rpc::PeerExchange> {
+        None
+    }
+    /// An agent on the machine `node` launches a thread here. Err: refused, nothing is made.
+    #[allow(clippy::result_large_err)] // reason: the caller API returns the shared surface envelope
+    fn launch_arrives(
+        &self,
+        _: &Host,
+        _node: &str,
+        _caller: &ThreadId,
+        _correlation: &str,
+        _: &goat2_host_peer::rpc::PeerExchange,
+    ) -> Result<(), crate::api::SurfaceResult> {
+        Ok(())
+    }
+    /// An agent on the machine `node` set up the routine `task` here, or starts it `now`.
+    fn routine_arrives(
+        &self,
+        _: &Host,
+        _node: &str,
+        _caller: &ThreadId,
+        _task: &str,
+        _now: bool,
+        _: &goat2_host_peer::rpc::PeerExchange,
+    ) {
+    }
+    /// The person approved a message between bots. The ticket is told which input it became. Err: refused.
+    #[allow(clippy::result_large_err)] // reason: the caller API returns the shared surface envelope
+    fn approved_hand_off(
+        &self,
+        _: &Host,
+        _: &super::escalation::Pending,
+    ) -> Result<Option<Box<dyn BoardWakeTicket>>, crate::api::SurfaceResult> {
+        Ok(None)
+    }
+    /// The person said no to the message `digest`, or did not answer in time.
+    fn approval_refused(&self, _: &Host, _digest: &str) {}
     /// The machine `node` says how a request ended that this one sent it.
     async fn exchange_result(
         &self,

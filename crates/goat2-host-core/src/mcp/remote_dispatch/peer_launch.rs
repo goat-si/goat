@@ -31,6 +31,7 @@ pub(super) async fn handle_remote_launch(
     incoming_bot_work_kind: Option<BotWorkKindKnown>,
     personal_origin: bool,
     files: AgentFiles,
+    exchange: Option<Box<goat2_host_peer::rpc::PeerExchange>>,
 ) -> SurfaceResult {
     // Tests hold a launch here, received but not yet answered (a slow or silent peer).
     let point = client_request_id.as_deref().unwrap_or_default();
@@ -293,6 +294,7 @@ pub(super) async fn handle_remote_launch(
                     Some(&key_bg),
                     &fp_bg,
                     files,
+                    exchange,
                 );
                 let result = match brain_bg {
                     Some(deadline) => {
@@ -361,6 +363,7 @@ pub(super) async fn handle_remote_launch(
         None,
         &fingerprint,
         files,
+        exchange,
     )
     .await
 }
@@ -439,6 +442,7 @@ pub(super) async fn execute_remote_launch(
     dedupe_key: Option<&str>,
     fingerprint: &str,
     files: AgentFiles,
+    exchange: Option<Box<goat2_host_peer::rpc::PeerExchange>>,
 ) -> SurfaceResult {
     if (work_kind == RemoteWorkKind::Launch
         || matches!(workspace_strategy, Some(WorkspaceStrategy::Snapshot {})))
@@ -709,6 +713,18 @@ pub(super) async fn execute_remote_launch(
     }
     let recovered = launch_id.as_ref().and_then(|id| host.inner.store.card(id));
     let is_recovered = recovered.is_some();
+    // What the thread sends other bots counts with the run that launches it.
+    if let (false, Some(place)) = (is_recovered, exchange)
+        && let Err(refused) = (host.bot_runtime()).launch_arrives(
+            host,
+            &peer.node_id,
+            &caller_thread_id,
+            &correlation_id,
+            &place,
+        )
+    {
+        return refused;
+    }
     let created = match recovered {
         Some(card) => Ok(card),
         None => create_thread_with_workspace(

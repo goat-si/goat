@@ -324,6 +324,18 @@ pub(super) async fn launch_on_remote_peer(
         .map(|card| card.engine.model_selection.without_persistence())
         .or_else(|| resolve_outside_client_model_selection(host, None));
     let outbound_workspace_strategy = normalize_outbound_workspace_strategy(workspace_strategy);
+    let place = (goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_none()
+        && client.supports(goat2_host_peer::peer::MESH_CAP_BOT_EXCHANGE))
+    .then(|| {
+        goat2_host_bot::bot::board_collab::launch_place(
+            host,
+            &caller.thread_id,
+            &caller.run_id,
+            &client.peer_node_id,
+            &correlation_id,
+        )
+    })
+    .flatten();
     let body = PeerRpcBody::LaunchThread {
         caller_thread_id: caller.thread_id.clone(),
         caller_runtime_mode,
@@ -349,6 +361,7 @@ pub(super) async fn launch_on_remote_peer(
         personal_origin,
         grant: files.grant,
         attachments: files.attachments,
+        exchange: place.map(Box::new),
     };
     // Phase 2: Send RPC frame. If transport fails post-send (uncertain outcome), KEEP the
     // provisional dispatched entry so reports from a remotely-started thread are still accepted!

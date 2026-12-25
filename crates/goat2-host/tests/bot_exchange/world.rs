@@ -27,8 +27,8 @@ pub struct World {
     pub host: Host,
     pub fake: FakeEngine,
     pub prs: Arc<Prs>,
-    dir: tempfile::TempDir,
-    generation: u64,
+    pub dir: tempfile::TempDir,
+    pub generation: u64,
 }
 
 fn options(path: std::path::PathBuf, generation: u64, prs: &Arc<Prs>) -> HostOptions {
@@ -48,6 +48,7 @@ fn options(path: std::path::PathBuf, generation: u64, prs: &Arc<Prs>) -> HostOpt
             ..Default::default()
         },
         ..HostOptions::new(path, generation, "ui-token".into(), "/tmp".into())
+            .with_scheduler_runner(Arc::new(goat2_host_scheduler::SchedulerDispatch))
     }
 }
 
@@ -72,7 +73,7 @@ impl World {
         Self::open(dir, fake, Prs::new(), 1).await
     }
 
-    async fn open(
+    pub async fn open(
         dir: tempfile::TempDir,
         fake: FakeEngine,
         prs: Arc<Prs>,

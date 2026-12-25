@@ -837,6 +837,8 @@ impl Runner {
             model_override: None,
         };
 
+        // One an agent set up goes on with that agent's exchange.
+        (host.bot_runtime()).routine_fires(host, &task.id, &firing_id);
         let (tx, rx) = oneshot::channel();
         // B-14: a fresh-session task's later runs start a new provider session in its thread (its
         // first run already has one in the thread it just made).

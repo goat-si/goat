@@ -16,6 +16,8 @@ pub const BOT_EXCHANGE_SUBJECT_MAX_CHARS: usize = 120;
 pub const BOT_EXCHANGE_PREVIEW_MAX_CHARS: usize = 280;
 /// Most requests one `bot_exchange_read` returns.
 pub const BOT_EXCHANGE_PAGE_MAX: usize = 50;
+/// Most messages of its conversation a `bot_exchange.changed` names.
+pub const BOT_EXCHANGE_INPUTS_MAX: usize = 64;
 /// Most bots a summary names. Its `participantCount` counts all of them.
 pub const BOT_EXCHANGE_PARTICIPANTS_MAX: usize = 12;
 
@@ -107,6 +109,22 @@ pub struct BotExchangeParty {
     pub machine: Option<String>,
 }
 
+/// How a request was answered, in one line, and where the whole answer is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotExchangeResult {
+    /// At most [BOT_EXCHANGE_PREVIEW_MAX_CHARS]. Secrets are hidden before it is cut.
+    pub preview: String,
+    /// The message or item with the whole answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message_id: Option<String>,
+    /// The conversation that message is in. None: the one the request went to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<ThreadId>,
+}
+
 /// One request of an exchange.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +147,10 @@ pub struct BotExchangeLeg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reason: Option<BotExchangeReason>,
+    /// The answer, once there is one. Left out when the target holds private connector output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub result: Option<BotExchangeResult>,
     /// The input it became in the target's conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -200,6 +222,10 @@ pub struct BotExchangeChanged {
     #[ts(optional, as = "Option<u64>")]
     #[schemars(with = "u64")]
     pub first_seq: Option<u64>,
+    /// Messages of this conversation the card stands for, the newest [BOT_EXCHANGE_INPUTS_MAX].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<InputId>>")]
+    pub input_ids: Vec<InputId>,
 }
 
 /// Result of `bot_exchange_list`: the exchanges that started in one conversation, the newest first.

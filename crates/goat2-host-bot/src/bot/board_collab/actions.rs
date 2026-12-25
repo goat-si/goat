@@ -155,6 +155,12 @@ pub(super) async fn stop(host: &Host, id: &str) -> Result<(), CommandError> {
         return Err(unstored());
     }
     remote::stop_elsewhere(host, id);
+    take_back(host, threads).await;
+    Ok(())
+}
+
+/// Takes the work of stopped exchanges back from `threads` and from every running one, and ends what it set up.
+async fn take_back(host: &Host, threads: BTreeSet<ThreadId>) {
     let running = running_threads(host);
     let all: BTreeSet<ThreadId> = threads.into_iter().chain(running).collect();
     futures_util::future::join_all(all.iter().map(|thread| withdraw(host, thread))).await;
@@ -167,7 +173,19 @@ pub(super) async fn stop(host: &Host, id: &str) -> Result<(), CommandError> {
         }
         work_ended(host, &work);
     }
-    Ok(())
+}
+
+/// Finishes every stop that left something at work or in a queue, as after a restart in the middle of one.
+pub(super) async fn finish_stops(host: &Host) {
+    let stopped: Vec<Flow> = with_flows(host, |f| {
+        let stopped = f.ledger.flows.iter().filter(|f| f.stopped_at_ms.is_some());
+        (false, stopped.cloned().collect())
+    })
+    .0;
+    for flow in stopped.iter().filter(|flow| cards::still_works(host, flow)) {
+        let threads = with_flows(host, |f| (false, f.ledger.threads_of(&flow.id))).0;
+        take_back(host, threads).await;
+    }
 }
 
 /// The threads whose run stands in an exchange.
@@ -213,7 +231,14 @@ pub(super) async fn withdraw(host: &Host, thread: &ThreadId) {
         (false, at.is_some_and(|at| f.ledger.is_withdrawn(at)))
     })
     .0;
-    if !withdrawn || origin::has_persons_message(host, thread, &run) {
+    let theirs = with_flows(host, |f| {
+        (
+            false,
+            f.ledger.worker(thread).is_some_and(|w| w.person.is_some()),
+        )
+    })
+    .0;
+    if !withdrawn || theirs || origin::has_persons_message(host, thread, &run) {
         return;
     }
     let args = InterruptArgs {

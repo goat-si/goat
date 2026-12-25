@@ -310,16 +310,44 @@ impl McpSurface {
                             "This thread cannot send chats.",
                         );
                     }
+                    // Between bots the limits of their exchange hold before the person is asked.
+                    let about = goat2_host_bot::bot::board_collab::about(
+                        &args.text,
+                        args.purpose,
+                        args.subject.as_deref(),
+                    );
+                    let hop = match goat2_host_bot::bot::board_collab::before_approval(
+                        self,
+                        (&caller.thread_id, &caller.run_id),
+                        &child.id,
+                        &request.approval_digest,
+                        &about,
+                    ) {
+                        Ok(hop) => hop,
+                        Err(refusal) => {
+                            return goat2_host_bot::bot::board_collab::surface(&refusal);
+                        }
+                    };
+                    let message = crate::bot::escalation::Message {
+                        text: &args.text,
+                        mode: args.mode.clone(),
+                        purpose: args.purpose,
+                        subject: args.subject.as_deref(),
+                    };
                     return match crate::bot::escalation::open(
                         self,
                         caller,
                         &child.id,
-                        &args.text,
-                        args.mode.clone(),
+                        message,
                         request.escalated_axes,
                         request.approval_digest,
                     ) {
-                        Ok(result) => result,
+                        Ok(result) => {
+                            if let Some(hop) = hop {
+                                hop.waits_for_person();
+                            }
+                            result
+                        }
                         Err(message) => err(
                             ErrorCode::PermissionDenied,
                             "escalation_approval_unavailable",

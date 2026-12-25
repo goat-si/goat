@@ -170,13 +170,19 @@ pub(super) async fn caller_op_remote(
     } else {
         None
     };
-    match send_peer_rpc_releasing(
-        client,
-        body(caller.thread_id.clone(), mode),
-        capability_fence,
-    )
-    .await
+    let mut body = body(caller.thread_id.clone(), mode);
+    // A routine an agent sets up there counts with this run's bot-to-bot exchange.
+    if let PeerRpcBody::SurfaceWrite { path, exchange, .. } = &mut body
+        && path.starts_with("schedule.")
+        && client.supports(goat2_host_peer::peer::MESH_CAP_BOT_EXCHANGE)
+        && goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_none()
     {
+        let (thread, run, id) = (&caller.thread_id, &caller.run_id, new_id("sched"));
+        *exchange = (host.bot_runtime())
+            .place_elsewhere(host, thread, run, &client.peer_node_id, &id)
+            .map(Box::new);
+    }
+    match send_peer_rpc_releasing(client, body, capability_fence).await {
         Ok((mut resp, node, peer_name)) if resp.ok => {
             if op.redact
                 && let Some(value) = resp.value.as_mut()

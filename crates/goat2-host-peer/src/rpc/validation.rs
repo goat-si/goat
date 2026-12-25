@@ -427,6 +427,26 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "sideChatOf",
         ],
         // ui_thread_control.more_commands/1.
+        // ui_thread_control.bot_exchanges/1: never `machine` (no second hop).
+        Some("bot_exchange_list") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("bot_exchange_read") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "exchangeId",
+            "after",
+        ],
+        Some("bot_exchange_action") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "exchangeId",
+            "action",
+            "revision",
+            "legId",
+        ],
         Some("reorder_pinned_thread") => {
             &["type", "reqId", "clientRequestId", "threadId", "orderKey"]
         }

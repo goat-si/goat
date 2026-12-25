@@ -138,6 +138,7 @@ fn direct_launch(caller: &ThreadId, n: &str, brain: Option<PeerBrainFence>) -> P
     PeerRpcRequest {
         req_id: format!("rpc-6312-{n}"),
         body: PeerRpcBody::LaunchThread {
+            exchange: None,
             caller_thread_id: caller.clone(),
             caller_runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
             correlation_id: format!("corr-6312-{n}"),

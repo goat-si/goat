@@ -5,7 +5,8 @@ use goat2_contracts::{
     BotExchangeAction, BotExchangeActionKnown, BotExchangeLegState, BotExchangeReason,
     BotExchangeState, BotExchangeSummary, ClientFrame, CommandValue, LogEvent, ThreadId,
 };
-use goat2_host::api::WsHost;
+use goat2_host::api::{McpHost as _, SurfaceResult, WsHost};
+use goat2_host_mcp_dispatch::HostMcp as _;
 use serde_json::json;
 
 use super::world::{World, eventually, ok, outcome};
@@ -336,4 +337,25 @@ async fn the_card_of_an_old_exchange_has_no_buttons() {
     })
     .await;
     w.host.shutdown().await;
+}
+
+/// The card quotes messages to other bots. An agent that reads the conversation does not get them.
+#[tokio::test]
+async fn an_agent_that_reads_the_conversation_does_not_see_the_card() {
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    w.person(&a, "what does it cost").await;
+    ok(&w
+        .send(&w.caller(&a).await, &b, "look up the secret price")
+        .await);
+    w.read(&b, "look up the secret price").await;
+    card_in(&w, &a, BotExchangeState::Active).await;
+    w.person(&c, "read the chat").await;
+    let read = serde_json::from_value(serde_json::json!({"threadId": a, "limit": 100})).unwrap();
+    let read = w.host.mcp().thread_read(&w.caller(&c).await, read).await;
+    let SurfaceResult::Ok { value, .. } = read else {
+        panic!("{read:?}")
+    };
+    assert!(value["lines"].as_array().is_some_and(|l| !l.is_empty()));
+    assert!(!value.to_string().contains("bot_exchange.changed"));
 }

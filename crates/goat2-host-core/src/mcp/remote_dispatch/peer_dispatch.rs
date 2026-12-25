@@ -460,6 +460,7 @@ pub async fn handle_peer_rpc_body(
             personal_origin,
             grant,
             attachments,
+            exchange,
         } => {
             // Only an owner-trusted full peer (it may start and drive threads here) can vouch
             // that the launch came from its person's own unrestricted thread; a narrower role
@@ -495,6 +496,7 @@ pub async fn handle_peer_rpc_body(
                 bot_work_kind,
                 personal_origin,
                 AgentFiles { grant, attachments },
+                exchange,
             ))
             .await
         }
@@ -781,9 +783,20 @@ pub async fn handle_peer_rpc_body(
             caller_runtime_mode,
             path,
             args,
+            exchange,
         } => {
             let (access, mode) = (access.map(Arc::as_ref), Some(caller_runtime_mode));
-            handle_remote_surface(host, peer, caller_thread_id, mode, path, args, access).await
+            let place =
+                super::remote_surface::RoutinePlace::of(&path, &args, &caller_thread_id, exchange);
+            if let Some(place) = &place {
+                place.before(host, &peer.node_id);
+            }
+            let result =
+                handle_remote_surface(host, peer, caller_thread_id, mode, path, args, access).await;
+            if let Some(place) = place {
+                place.after(host, &peer.node_id, &result);
+            }
+            result
         }
         PeerRpcBody::HostDiagnostics {
             caller_thread_id,

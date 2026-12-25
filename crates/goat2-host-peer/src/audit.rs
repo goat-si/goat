@@ -335,6 +335,7 @@ mod tests {
         assert!(meta.target_project_id.is_none());
 
         let launch = PeerRpcBody::LaunchThread {
+            exchange: None,
             caller_thread_id: ThreadId::from("thr_caller"),
             caller_runtime_mode: goat2_contracts::RuntimeMode::Auto,
             correlation_id: "corr_1".to_owned(),

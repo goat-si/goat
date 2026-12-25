@@ -73,6 +73,7 @@ pub async fn surface_with_host(
             caller_runtime_mode,
             path,
             args,
+            exchange: None,
         },
         None => PeerRpcBody::SurfaceRead {
             caller_thread_id,
@@ -86,6 +87,68 @@ pub async fn surface_with_host(
         crate::bot::guards::schedule_created(host, &caller.run_id);
     }
     Some(answer)
+}
+
+/// Where the agent on another machine that writes a schedule here stands in a bot-to-bot exchange: what the routine sends
+/// other bots counts there.
+pub(super) struct RoutinePlace {
+    caller: ThreadId,
+    /// The routine, when the call names one.
+    task: Option<String>,
+    now: bool,
+    at: Box<goat2_host_peer::rpc::PeerExchange>,
+}
+
+impl RoutinePlace {
+    pub(super) fn of(
+        path: &str,
+        args: &Value,
+        caller: &ThreadId,
+        at: Option<Box<goat2_host_peer::rpc::PeerExchange>>,
+    ) -> Option<Self> {
+        let named = |field: &str| args.get(field).and_then(Value::as_str).map(str::to_owned);
+        let (task, now) = match path {
+            "schedule.create" => (None, false),
+            "schedule.update" => (named("scheduledTaskId"), false),
+            "schedule.run" => (named("taskId"), true),
+            _ => return None,
+        };
+        Some(Self {
+            caller: caller.clone(),
+            task,
+            now,
+            at: at?,
+        })
+    }
+
+    /// Before the call: it may fire the routine at once.
+    pub(super) fn before(&self, host: &Host, node: &str) {
+        if let Some(task) = &self.task {
+            (host.bot_runtime()).routine_arrives(
+                host,
+                node,
+                &self.caller,
+                task,
+                self.now,
+                &self.at,
+            );
+        }
+    }
+
+    pub(super) fn after(self, host: &Host, node: &str, result: &SurfaceResult) {
+        if let (None, SurfaceResult::Ok { value, .. }) = (&self.task, result)
+            && let Some(task) = value.get("scheduledTaskId").and_then(Value::as_str)
+        {
+            (host.bot_runtime()).routine_arrives(
+                host,
+                node,
+                &self.caller,
+                task,
+                self.now,
+                &self.at,
+            );
+        }
+    }
 }
 
 /// Owning machine: a thread-scoped read for the thread's launcher or, for a full peer, any thread,
