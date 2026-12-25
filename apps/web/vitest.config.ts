@@ -178,6 +178,7 @@ export default defineConfig({
         ],
         test: {
           name: "browser",
+          globalSetup: ["./src/test/testBrowserDisk.setup.ts"],
           include: ["src/**/*.browser.test.{ts,tsx}"],
           exclude: ["src/**/*.performance.browser.test.tsx"],
           // One localStorage per test file: parallel files otherwise share the origin's and rehydrate each other's state.

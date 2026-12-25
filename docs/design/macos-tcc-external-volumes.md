@@ -21,6 +21,7 @@ already granted were reused so no prompt appeared.
 | R3 | Process running from P; P is replaced in place by a rename-over with another build of the same identity | Judged at P against the new file: Allowed. |
 | R4 | Process running from P; P is deleted | `proc_pidpath` fails, every request answers "Failed to create Attribution Chain from message": an immediate deny (EPERM), no prompt. |
 | R5 | A child whose responsible process exits | The child becomes its own responsible process and is judged by its own binary: an Apple binary is denied at once ("Platform binary prompting is Deny"), any other binary prompts and hangs. A live parent keeps it attributed to the parent (control run). |
+| R5a | R5 again on macOS 27.2 (2026-12-25): a child, or a program it starts later, after the responsible process exits | Still judged as the program that had been responsible (Full Disk Access request). R5 was not seen there. |
 | R6 | Replacing or moving a binary within about 0.3 s of its exec | syspolicyd's first-run check cannot read it and kills the process ("Terminating process due to Malware rejection"). |
 | R7 | Request order | sandboxd asks Full Disk Access (`kTCCServiceSystemPolicyAllFiles`) first, then `kTCCServiceSystemPolicyRemovableVolumes`; the prompt a person sees for an external disk is the Removable Volumes one. |
 
@@ -103,6 +104,9 @@ On the lane Mac the live core was still the one a nightly.20261205.6 host starte
 
 ## Open
 
-- Orphans (R5): children a stopping host leaves behind become their own responsible process.
+- Orphans (R5): children a stopping host leaves behind become their own responsible process. Not seen on macOS 27.2 (R5a).
+- Test browsers: the GPU process of newer Chromium headless shells is its own responsible process and opens the files beside its
+  executable, so a browser on an external disk prompts for each copy whatever the host may open. They stay on the startup disk
+  ([devlog](devlog/2026-12-25-macos-removable-volume-prompt-after-update.md)).
 - Pen's launcher symlink resolves to a versioned path; harmless today (no project folders), recorded for a later lane.
 

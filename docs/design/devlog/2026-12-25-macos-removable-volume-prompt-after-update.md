@@ -4,12 +4,63 @@
 A person allows GOAT to use an external disk once. Later app updates, including updates made while work and terminals
 run, raise no new macOS prompt and never leave opening a file on that disk waiting.
 
-Status 2026-12-25: the cause is **not confirmed**. No product code has changed.
+Status 2026-12-25: the prompt named `chrome-headless-shell`, a test browser stored on the external disk. The host and `hc` keep
+their identity across updates. The web test configs now refuse a browser on another disk. No product code changed. Sections marked
+"first pass" record what was known before the program name was.
+
+## Result
+
+### Who asks, and why the host's permission does not cover it
+- Reported (owner, on the affected machine): the prompt named the headless Chromium shell. Its list of Files and Folders has an own
+  `chrome-headless-shell` entry with removable volumes on. This fits the log: on 2026-12-24 22:13:08 a prompt window was prepared in
+  the second in which a shell stored on the external disk started.
+- Measured (macOS 27.2, shell started under a test host that is its own responsible program, as a launchd service is): the browser,
+  its network process and its renderer have the host as responsible process. In the newer of two installed shells (Playwright build
+  1255) the **GPU process is its own responsible process**. In build 1223 it is not. The binary contains
+  `responsibility_spawnattrs_setdisclaim`. GOAT's own spawns do not use it for browsers.
+- Measured (calls traced in that shell): the GPU process opens the executable, `headless_lib_data.pak`, `headless_lib_strings.pak` and
+  `icudtl.dat` in the folder the browser is installed in. No process of the browser opened, listed or asked for the folder it was
+  started in. The disk of the **browser** matters, the disk of the worktree does not.
+- The shell is ad-hoc signed (identifier `headless_shell`, no team). Its designated requirement is its cdhash, so every version is a new
+  program to macOS, and a program without a bundle is also keyed by its path, so another copy is one too. One "Allow" covers one copy.
+
+### Why it looked like the update
+- Inferred, not proven: an unanswered prompt holds later requests. A restarted host has to ask again for folders it could already
+  open, so its requests wait behind the browser's prompt. On 2026-12-24 shells ran from the external disk until 08:49, the host was
+  updated at 11:22, its folders did not respond from 11:23, and that ended when a person answered prompts at 13:19.
+- The names of the four prompts answered at 13:19 were not recorded.
+
+### Product browser
+- Not shown to be involved. GOAT looks for an explicit executable, its own copy in `<data_dir>/tools/chrome-headless-shell`, Playwright's
+  cache, then an installed browser. Agent browser profiles and downloads are private folders in the system temp folder, and that
+  browser has no crash handler. An HTML preview gets the page from the host as text and a profile folder the host makes
+  (`extra_dispatch/html_preview.rs`). The desktop app starts the host in the data dir, launchd starts it in the home folder.
+  None of these is a thread's folder. This is read from the code. The product's own runs were not traced.
+- It can reach an external disk only when a person puts the data dir, `GOAT2_CHROME_HEADLESS_SHELL_DIR` or `PLAYWRIGHT_BROWSERS_PATH` there.
+- No change to its start folder: the measurement shows that the browser does not use it.
+
+### Host and hc
+| Program | Path today | Changes with an update? |
+|---|---|---|
+| launchd host from a managed install | `<prefix>/current/<label>/goat2-host` (`launchd/manager/update.rs`, `stable_install.rs`) | No |
+| `hc` core and holder | `<data_dir>/bin/hc` (`terminal/paths.rs` `stable_hc`) | No |
+| Host of the desktop app | judged as the app's bundle identifier | No |
+| Host registered from a dev build or an app bundle (`--allow-dev-binary` for a cargo folder) | where it is | A dev build does: it is ad-hoc signed |
+| `hc` when the data dir is on an external disk, or `GOAT2_HC_BIN` | the bundled or named file | Can change. The host logs the fallback |
+| `goat2-pen-rust` started by launchd | `versions/<version>/` | Yes, but it opens no project folders |
+
+- Measured: seven signed Nightlies (20261221.2 to 20261224.3) installed one after another through `stable_install` and `stable_hc`
+  in a scratch prefix. In all six updates the bytes changed, the resolved path and the designated requirement stayed, and the new
+  file met the previous requirement.
+- The list on the affected machine has `goat2-host` five times and `hc` twice. Updates before `d39f110dfb3` (2026-12-05) registered a new
+  path each, which can explain them. The photos show no paths or dates, so the origin of each entry is not known.
+- R5 in the design does not hold on macOS 27.2 for a program without a bundle either: a browser started after its host had ended was
+  still judged as that host (Full Disk Access request).
 
 ## Baseline & Audit Evidence
 Baseline `e7168acd8a8` (2026-12-25). Earlier work: [the design](../macos-tcc-external-volumes.md), measurements R1-R7.
 
-### Observed on a Mac with macOS 27.2 after a real signed Nightly update
+### First pass: observed on a Mac with macOS 27.2 after a real signed Nightly update
 - The update ran while work was running and kept the host (`HostSupervisor.releaseForUpdate`,
   `apps/desktop/src/hostSupervisor.ts`). The new app attached to it and reported "update needed".
 - The kept host still ran the executable of the replaced bundle, which had been deleted: `proc_pidpath` answered
@@ -37,7 +88,7 @@ launch modes were compared, a normal spawn and a spawn that disclaims responsibi
 - With a disclaimed host there were two such failures and no verdict for the host or its tool. Disclaiming the host
   alone therefore does not fix a deleted executable.
 
-### What this says about the four candidate causes
+### First pass: what this said about the four candidate causes
 | Candidate | State |
 |---|---|
 | Programs that outlive the host prompt under their own names | Not shown. The identity results above speak against it for children of a kept host. R5 in the design needs a new measurement. |
@@ -94,29 +145,24 @@ another program's prompt. The age of sandboxd's threads cannot settle it, becaus
   ad-hoc signed.
 
 ## Decisions
-- Lane: no fix before a removable volume request is captured with its identity and verdict. The brief forbids a fix
-  based on a guess, and the identity results above contradict the first explanation.
+- Coordinator 2026-12-25: no recording of an update, because the program name is known.
+- Lane: the fix is on the test side. `apps/web/src/test/testBrowserDisk.ts` refuses a test browser that is not on the startup disk. Every
+  Playwright config and the Vitest browser project ask it, and AGENTS.md names the normal cache as the only place.
 - Lane: no more tests that raise prompts on shared Macs. One left an unanswered prompt on a screen.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/a1e8fc6e` | removable volume prompt lane | this entry | local commit, not pushed (2026-12-25) |
+| `goat/a1e8fc6e` | removable volume prompt lane | test browser disk check, AGENTS.md, this entry | see the branch (2026-12-25) |
 
 ## Verification Proofs
-- Responsible pid table: test app on macOS 27.2.
-- Identity after quit, exchange and deletion: test app on macOS 26.6.2 and 27.0.
-- NOT RUN: a removable volume request, two updates in a row with signed builds, a regression test, `cargo test`,
-  Clippy, format, independent plan audit and code review.
+- Before: the two configs tried accepted `PLAYWRIGHT_BROWSERS_PATH` on another disk (`/dev`). After: all 19 Playwright configs and the Vitest
+  browser project refuse it, and the unit projects still run.
+- `testBrowserDisk.test.ts`: 6 passed. `pnpm check:ratchets`, `pnpm check:frontend` and `scripts/check-discipline.ts` pass.
+- `cargo test -p goat2-host-service --lib`: `stable_install` 19 and `launchd` 37 passed. No Rust file changed.
+- NOT RUN: a shell on a real external disk, the shell version the product pins (157.0.8103.78), Playwright build 1259 that this
+  repository now asks for, the full web and Rust suites, CI, an independent review (no process or sandbox code changed).
 
 ## Open Gaps
-1. Which program name the prompt showed, and on which Mac. Asked the owner on 2026-12-25.
-   The machine is known now. The program name is still missing.
-2. A recording of tccd and sandboxd on that machine, from before an update until the first folder checks are done:
-   `log stream --style compact --level debug --predicate 'process == "tccd" OR process == "sandboxd"'`.
-   Run it over a remote shell and store it on the recording side, so nothing is installed there and the reader ends with
-   the connection. Keep only the service, identity, `responsible_path`, `binary_path` and verdict. It needs its own
-   approval. If no prompt appears, it shows only that the present grants survived.
-3. Whether the kept host itself can still open files on an allowed external disk after its bundle is deleted. If it
-   cannot, the bundle must stay until that host ends, or the host must run from a copy that updates do not delete.
-4. R5 in the design, measured again with a bundled app as the responsible process.
+1. The scripts that start Chromium themselves (`scripts/df1-draft-hero-real-host.mjs` and similar) do not ask the check. AGENTS.md covers them.
+2. If the product's data dir is ever supported on an external disk, its browser needs a copy on the startup disk, as `hc` does.

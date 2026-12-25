@@ -90,6 +90,10 @@ Each machine has a small, fixed set of build folders. Nothing else may hold a `t
 - **Scratch is overwritten, not accumulated**: an e2e run or probe deletes its own scratch folder
   at the start of the next run (`rm -rf ~/.cache/goat2/scratch/<lane>/<name>` then recreate it), and
   `trap` removes a temp dir it made with `mktemp`. Logs may still go to `/tmp/*.log`.
+- **Test browsers live on the internal disk**, in Playwright's normal cache (`~/Library/Caches/ms-playwright`, on Linux
+  `~/.cache/ms-playwright`), never in a worktree or a scratch folder, which can be on an external disk. There macOS asks for
+  permission for every new copy of the browser, and other programs' file access can wait until somebody answers. Do not set
+  `PLAYWRIGHT_BROWSERS_PATH`; the web test configs refuse a browser on another disk (`apps/web/src/test/testBrowserDisk.ts`).
 - Spotlight must not index build output: `scripts/disk-preflight.sh` drops a `.metadata_never_index`
   file into each `target/`, the review worktree and `~/.cache/goat2` (it creates markers, it never
   deletes anything).

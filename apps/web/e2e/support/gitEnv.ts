@@ -9,6 +9,10 @@ import path from "node:path";
 
 import { removeInheritedGitEnv } from "@goat2/shared/testing/gitEnv";
 
+import { requireTestBrowserOnStartupDisk } from "../../src/test/testBrowserDisk.ts";
+
+requireTestBrowserOnStartupDisk();
+
 const TEST_GIT_CONFIG = "[user]\n\tname = GOAT Test\n\temail = test@goat.invalid\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n";
 
 const testGitConfig = (): string => {

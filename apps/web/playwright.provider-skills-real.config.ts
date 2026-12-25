@@ -2,6 +2,9 @@ import { defineConfig } from "@playwright/test";
 import { homedir } from "node:os";
 import path from "node:path";
 
+import { requireTestBrowserOnStartupDisk } from "./src/test/testBrowserDisk.ts";
+
+requireTestBrowserOnStartupDisk();
 const port = Number(process.env.GOAT2_WEB_PORT ?? 5786);
 export default defineConfig({
   testDir: "e2e", testMatch: "provider-skills.real.spec.ts", workers: 1, retries: 0,
