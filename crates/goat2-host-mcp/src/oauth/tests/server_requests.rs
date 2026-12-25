@@ -736,6 +736,7 @@ async fn a_server_that_never_takes_an_answer_blocks_no_later_form_and_gets_few_a
     for _ in 0..13 {
         host_answer(&e).await;
     }
+    // discipline-allow: test-fixed-sleep gives answers over the limit time to arrive, slowness only hides a failure
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(e.fake.mcp_answers.lock().unwrap().is_empty());
 }

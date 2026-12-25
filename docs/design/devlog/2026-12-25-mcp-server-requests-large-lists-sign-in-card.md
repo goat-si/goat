@@ -47,6 +47,19 @@ Independent reviewer (Opus 5.6, high), one round: GO-WITH-FIXES, no P0, four P1.
 | The sign-in answer drops the named account, and a missing scope looks signed in | Account and reason travel with the card (decision 9) |
 | Host-opened cards had no defined end | `grant_mcp_` ids with a run, and a reconciled sign-in card (decisions 7 and 9) |
 
+## Code review
+
+Independent reviewer (Opus 5.6, high), three passes. The last one ended with GO and no open P0 or P1.
+
+| Pass | Finding | Change |
+|---|---|---|
+| 1, P1 | An answer with another content type, or JSON that only lenient clients read, went past the filter. A ping could open an id that a form's answer then used | Everything but an event stream is read as JSON, and the gateway names the type itself. Unreadable JSON never goes on. Only an exact ping or roots/list request opens an id, and it takes its own kind of answer |
+| 1, P2 | No limit on the host's own answers, no time limit on sending one, and a broken connection closed the person's card | 16 open answers per session, 30 seconds to send, and the card closes only when the engine leaves |
+| 2, P1 | A tool result with half an emoji was dropped | Half surrogate pairs are replaced before anything reads the text. When a message still cannot be read, the engine gets an error at the end of the stream |
+| 2, P1 | A 202 with a word in its body became a 502 | 202 and 204 go back without a body, and so does a text answer when no request waits |
+
+The merge of goat2 35f7f0c3a7 brought declarative connectors into the gateway. GOAT answers for those itself, so it never sends one of its own answers to their address.
+
 ## Decisions
 
 1. **Who handles a server request.** The host, always. `initialize` passes through the gateway, which sets `elicitation` and
@@ -107,10 +120,36 @@ goat2-host-core gets no added lines in total.
 
 ## Verification Proofs
 
-Open.
+All cargo commands ran with one job under the machine's shared lock.
 
-NOT RUN: the `cxc` state commands (the CLI is not installed on this machine). The phases are recorded here.
+| Check | Commit | Result |
+|---|---|---|
+| goat2-host-mcp library tests | 98eb57336348 | 480 passed, 1 ignored |
+| goat2-host-mcp-dispatch tests | 98eb57336348 | 797 passed, 1 ignored |
+| Clippy with warnings as errors, ten touched crates, all targets | 98eb57336348 | clean |
+| Tests of the bridge, client-core library and generated contracts, after the merge | 98eb57336348 | passed |
+| Tests of the bridge, contracts, client-core, connectors, gateway, catalog and ports crates | cafa24b7d3b6 | passed, except two client-core tests about delete_finished_threads that goat2 itself failed at this base. #7337 fixes them, and it is merged here |
+| Web type check, unit tests, entry bundle, translations | 98eb57336348 | type check clean, 12,168 tests passed, translations and entry bundle passed (live-voice-session 20,918 of 21,000 bytes). 17 tests in four untouched files failed in the full run. Run alone, 6 fail, and the same 6 fail with the web files of goat2 35f7f0c3a7 on this machine (Node 22 has no Blob.stream in jsdom). The type check needs a heap of about 6.7 GB with and without this change, more than the 6 GB the script allows, so it ran with 9.5 GB |
+| Ratchets, parity, layers, discipline | 98eb57336348 | passed. Three waits in tests carry their reason for the discipline check |
+| Browser test of the card, Light and Dark | 98eb57336348 | 4 passed |
+
+NOT RUN:
+
+- The stdio pool tests on macOS. On Linux they pass with GNU sed in its POSIX mode, which refuses the old patterns.
+- A real external server with a real engine. The gateway tests use a scripted server, person and model.
+- The goat2-host integration tests, the full workspace tests and CI.
+- The card on iOS and Android. They show it as a plain hand-off, and no file of those apps changed.
+- The cxc state commands (the CLI is not installed on this machine). The phases are recorded here.
 
 ## Open Gaps
 
-Open.
+None of these blocks. All were found in review or while building.
+
+- A describe call answers 502 when the tool list holds half an emoji. The short list itself works.
+- When a server keeps the stream open after an unreadable answer, the engine waits until its own timeout.
+- An unreadable message on a stream that is resumed later can bring the error before the real answer.
+- An answer with id "5" to request 5 does not count as answered for that error.
+- A new sign-in failure after a dismissed sign-in card withdraws an open request for more access and shows nothing instead.
+- A dismissal made while no run is active can hold in a later idle time. Turning a server off and on does not clear a dismissal.
+- "Take over" on a phone ends the thread's running screen cell, as for every hand-off, although this card needs no screen.
+- A server that sends a web page as a successful answer to a request now gets a clear refusal. Before, its text went to the engine, which could not read it.

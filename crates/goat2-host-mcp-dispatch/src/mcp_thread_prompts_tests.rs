@@ -53,7 +53,9 @@ fn cards(host: &Host, thread: &ThreadId) -> Vec<RequestOpened> {
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + WAIT;
     while !done() {
+        // discipline-allow: test-wall-clock bounded wait for the host to write its log
         assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        // discipline-allow: test-fixed-sleep poll interval of that bounded wait
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
