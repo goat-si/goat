@@ -59,6 +59,7 @@ fn create(store: &ArtifactStore, kind: ArtifactKind, storage: bool, text: &str) 
                 storage,
                 ..Default::default()
             },
+            labels: Default::default(),
             text: text.into(),
         })
         .unwrap()
