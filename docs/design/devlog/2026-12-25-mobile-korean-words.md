@@ -37,7 +37,7 @@ former word.
 |---|---|
 | both word tests on the texts of the base | fail, as they should |
 | `KoreanOneWordTests` at `845a762f151` | 3 passed |
-| all iOS tests, before `532af916ed3` | 7,003 run, 92 skipped, 2 failed (see below) |
+| all iOS tests, at the texts of `532af916ed3` | 7,003 run, 92 skipped, 2 failed (see below) |
 | Android JVM tests | 5,423 run, 24 skipped, 0 failed |
 | Android Compose tests | 727 run, 1 skipped, 0 failed |
 | `goat2-client-core` tests for the changed texts, and FFI | 30 and 5 passed |
@@ -48,7 +48,7 @@ former word.
 The two iOS failures: `HostMarksRenderTests.testThreadRowsInTheComputersArrangement` fails on the base too. A test that compares
 the size of the shared folder for temporary attachments failed in the full run and passed alone.
 
-- NOT RUN: all iOS tests again after `532af916ed3` and `845a762f151`, which changed only words.
+- NOT RUN: all iOS tests again after `845a762f151`, which changed two texts about pairing.
 - NOT RUN: a real phone, Release builds, CI.
 
 ## Open points
