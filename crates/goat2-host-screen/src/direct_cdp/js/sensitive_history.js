@@ -72,6 +72,7 @@
         for (var i = 0; i < 100000 && Date.now() === now; i += 1);
         skip(watchedAt, now + 1);
       }
+      lookOften();
     }
     watchedAt = Date.now();
   }
@@ -145,7 +146,7 @@
   });
   // The next document is there right after this event, and still without any field. The timer is the first
   // to see it: a look of the interval could come before it, and cannot tell that it is that early. In a
-  // page that cancels the timer the gap lasts until the next event or read.
+  // page that cancels the timer the gap lasts, and the interval rests, until the next event or read.
   window.addEventListener("pagehide", function () {
     clearInterval(looking);
     setTimeout(function () { follow(true); look(); lookOften(); }, 0);
