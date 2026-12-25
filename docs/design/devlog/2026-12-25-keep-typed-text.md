@@ -33,6 +33,15 @@ and thing (`keptPlace`) for one owner (`keptOwner`), in memory only.
 - An edit typed back to its start still asks when somebody saved another text.
 - `readKept` reads a place once without a subscription, so that typing does not draw the whole page again.
 
+## Follow-up after the second review of `9bb7f00c8fa`
+
+- What went wrong with the save of a memory file is kept with its edit (`settings/memory/useMemoryFileEdit.ts`). The page
+  names every file that was not saved while the person was elsewhere, and the reason stands in the editor of that file.
+- When a sent text held all of the earlier text it was joined to, nothing stays (`leftOfKept`). An earlier text for another
+  repository stays, because it was not sent there.
+- Two kept issues are for the same repository when folder, host and name agree (`issueRepositoryKey`). The letters of host
+  and name and the title of the project do not count.
+
 ## Proof
 
 - Each new regression test failed on the base code and passes on the branch.
