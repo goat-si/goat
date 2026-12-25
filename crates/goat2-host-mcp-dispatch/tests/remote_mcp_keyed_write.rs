@@ -376,3 +376,42 @@ async fn remote_mcp_full_keyed_writes_preserve_scope_and_respect_disable() {
         "thread.organize after disabling Remote MCP must fail with token_revoked, got: {resp}"
     );
 }
+
+#[tokio::test]
+async fn two_remote_mcp_grants_keep_their_external_jobs_apart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let host = open_test_host(dir.path());
+    host.remote_mcp_update_settings(json!({
+        "enabled": true,
+        "defaultScope": "mcp:full",
+        "gatewayUrl": "http://127.0.0.1:9"
+    }))
+    .await
+    .expect("enable remote mcp");
+    let dispatcher =
+        RemoteMcpDispatcher::new(Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone())));
+    let call = async |grant: &str, scope, path: &str, args| {
+        let remote = RemoteExternalMcp {
+            grant_id: grant.to_owned(),
+            scope,
+        };
+        call_remote_tool(&dispatcher, remote, 1, path, args).await.2
+    };
+    let new = json!({"title": "Release", "jobKey": "same", "clientRequestId": "c1"});
+    let denied = call("grt-a", RemoteMcpScope::Read, "job.create", new.clone()).await;
+    assert_eq!(denied["error"]["reason"], "capability_denied", "{denied}");
+    let of_a = call("grt-a", RemoteMcpScope::Full, "job.create", new.clone()).await;
+    let of_b = call("grt-b", RemoteMcpScope::Full, "job.create", new).await;
+    let (a, b) = (&of_a["value"]["job"], &of_b["value"]["job"]);
+    assert_eq!(a["title"], "Release", "{of_a}");
+    assert_ne!(a["jobId"], b["jobId"]);
+    assert_ne!(a["originClient"]["key"], b["originClient"]["key"]);
+    assert_eq!(a["originClient"]["label"], "Remote MCP");
+    assert!(!of_a.to_string().contains("grt-a"), "no grant id: {of_a}");
+    let theirs = json!({"jobId": a["jobId"]});
+    let refused = call("grt-b", RemoteMcpScope::Full, "job.read", theirs).await;
+    assert_eq!(refused["error"]["reason"], "job_not_found", "{refused}");
+    let listed = call("grt-b", RemoteMcpScope::Read, "job.list", json!({})).await;
+    assert_eq!(listed["value"]["total"], 1, "{listed}");
+    host.shutdown().await;
+}

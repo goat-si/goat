@@ -1,0 +1,10 @@
+{
+  "type": "mark_read_many",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "machine": { "nodeId": "peer-b", "name": "peer-b" },
+  "entries": [
+    { "threadId": "t1", "seq": 3 },
+    { "threadId": "t2", "seq": 9 }
+  ]
+}

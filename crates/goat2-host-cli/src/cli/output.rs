@@ -229,6 +229,11 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             }
             return out;
         }
+        Some(CliCommand::Dispatch(_)) => {
+            if let Some(text) = super::domains::dispatch_cmd::render(value) {
+                return text;
+            }
+        }
         Some(CliCommand::Board(BoardCommand::Status { .. })) => {
             if let Some(rendered) = super::domains::board_cmd::render_status_human_value(value) {
                 return rendered;
@@ -647,6 +652,9 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             let rendered = match cmd {
                 crate::cli::args::DoctorCommand::Check => {
                     super::domains::doctor_check::render_human(value)
+                }
+                crate::cli::args::DoctorCommand::Audit { .. } => {
+                    super::domains::doctor_check::audits::render_human(value)
                 }
                 crate::cli::args::DoctorCommand::ReindexThreads => {
                     super::domains::history_cmd::render_doctor_human(value)

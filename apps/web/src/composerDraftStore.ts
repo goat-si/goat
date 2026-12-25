@@ -33,16 +33,12 @@ import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { create } from "zustand";
 import { useSyncExternalStore } from "react";
 import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadDraftSession, setNewThreadWorkspace, subscribeNewThreadDraft, targetNewThread } from "./newThreadDraft";
+import { DraftId, type DraftThreadEnvMode } from "./lib/draftIdentity";
 import type { DraftSshDestination } from "./lib/draftSshDestination";
 export { useWebT as useDraftWebT } from "./i18n/index.ts";
 // Lane F (new-thread brief, BranchToolbar): v1 re-exports these from lib/draftSshDestination (composerDraftStore.ts:109).
+export { DraftId, type DraftThreadEnvMode } from "./lib/draftIdentity";
 export { draftSshDestinationsEqual, type DraftSshDestination } from "./lib/draftSshDestination";
-
-export const DraftId = Schema.String.pipe(Schema.brand("DraftId"));
-export type DraftId = typeof DraftId.Type;
-/** v1 composerDraftStore.ts:135-136, verbatim (the lifted chatThreadActions.ts names it). */
-const DraftThreadEnvModeSchema = Schema.Literals(["local", "worktree"]);
-export type DraftThreadEnvMode = typeof DraftThreadEnvModeSchema.Type;
 
 interface Goat2DraftSession {
   readonly environmentId: EnvironmentId;

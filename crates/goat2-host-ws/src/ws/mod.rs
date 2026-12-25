@@ -21,6 +21,7 @@ mod cards_answer;
 mod cards_client;
 mod cards_feed;
 mod cards_remote;
+mod external_jobs;
 mod feeds_fleet;
 mod feeds_inbox;
 mod feeds_status;
@@ -80,7 +81,6 @@ pub use self::replay_fold::{THIN_ANSWER_CHARS, fold_settled_turns};
 use self::streams::*;
 pub use self::streams::{WIDGET_COALESCE_BYTES, WIDGET_COALESCE_EVERY, WIDGET_TRUNCATED_MARKER};
 use self::thread_feed::*;
-use goat2_host_ports::unshipped::Unshipped;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
@@ -256,6 +256,8 @@ struct App {
     pause: Option<Arc<WriterPause>>,
     /// The board live view (capability board_ws/1); None when the host serves no boards.
     board: Option<Arc<board::BoardHub>>,
+    /// Holds the job store open for as long as the router serves.
+    _external_jobs: Option<Arc<goat2_host_ports::external_jobs::ExternalJobStore>>,
 }
 
 /// Tests: holds the socket writer of every connection of one router (frames stay queued) until
@@ -521,6 +523,12 @@ fn router_inner(
 ) -> Router {
     // screen.app({ host }) reaches other machines through this host's Pen 2 dialer.
     remote_app::install(&host);
+    // Opened with the router, so job threads on other machines are labeled from the first remote card.
+    let external_jobs = options.orchestration.as_deref().and_then(|ui| {
+        external_jobs::store(Some(ui))
+            .inspect_err(|error| tracing::warn!(reason = %error.message, "external jobs are off"))
+            .ok()
+    });
     Router::new()
         .route("/ws", get(upgrade))
         .route(
@@ -549,6 +557,7 @@ fn router_inner(
             account,
             provider_oauth_relay: Arc::default(),
             pause,
+            _external_jobs: external_jobs,
         })
 }
 
@@ -625,6 +634,7 @@ async fn get_help_docs(State(app): State<App>, headers: HeaderMap) -> Response {
 }
 fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWires>) -> App {
     App {
+        _external_jobs: None,
         board: host.board().map(board::BoardHub::new),
         host,
         options,

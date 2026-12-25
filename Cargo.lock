@@ -2364,6 +2364,7 @@ dependencies = [
  "goat2-host-screen",
  "goat2-host-secrets",
  "goat2-host-service",
+ "goat2-host-skills",
  "goat2-host-store",
  "goat2-mesh",
  "goat2-thread-store",
@@ -2375,6 +2376,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.28.0",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "url",
  "uuid",
@@ -2398,6 +2400,7 @@ dependencies = [
  "goat2-host-ports",
  "goat2-host-projects",
  "goat2-host-secrets",
+ "goat2-host-testkit",
  "goat2-secret-redaction",
  "libc",
  "reqwest",
@@ -2624,6 +2627,7 @@ dependencies = [
 name = "goat2-host-diagnostics"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "blake3",
  "chrono",
  "flate2",
@@ -2633,6 +2637,7 @@ dependencies = [
  "goat2-host-testkit",
  "goat2-secret-redaction",
  "libc",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3403,6 +3408,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "uuid",
  "windows-sys 0.61.2",
  "zstd",

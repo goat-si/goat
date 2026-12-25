@@ -1,0 +1,79 @@
+{
+  "$defs": {
+    "ExternalJobActionFailure": {
+      "description": "A thread a job action could not change.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "message": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ExternalJobId": {
+      "description": "An external job's id (`job_` and 32 hex digits), made by the host that keeps it.",
+      "type": "string"
+    },
+    "MachineRef": {
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "What `external_job_mark_read`, `external_job_stop_running` or `external_job_archive` did.",
+  "properties": {
+    "affected": {
+      "description": "Threads the action changed; for `external_job_archive`, 1 when the job changed and 0 when it already was so.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "failed": {
+      "description": "Threads it could not change. Omitted when there are none.",
+      "items": {
+        "$ref": "#/$defs/ExternalJobActionFailure"
+      },
+      "type": "array"
+    },
+    "jobId": {
+      "$ref": "#/$defs/ExternalJobId"
+    }
+  },
+  "required": [
+    "jobId",
+    "affected"
+  ],
+  "title": "ExternalJobActionResult",
+  "type": "object"
+}

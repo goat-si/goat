@@ -5031,6 +5031,7 @@ fn create_artifact(host: &Host, text: &str) -> (String, String) {
                 storage: true,
                 ..Default::default()
             },
+            labels: Default::default(),
             text: text.into(),
         })
         .unwrap();
@@ -5349,6 +5350,94 @@ async fn remote_artifact_commands_and_feed_run_on_owner() {
         }
     };
     assert_ne!(ended["code"], "artifacts_resync", "{ended}");
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn the_remote_artifact_library_runs_on_its_owner() {
+    let mesh = Mesh::with_artifacts().await;
+    let mut ws = mesh.connect().await;
+    let ask = |mut frame: Value, req: &str| {
+        frame["reqId"] = json!(req);
+        frame["clientRequestId"] = json!(req);
+        frame["machine"] = remote();
+        frame
+    };
+    send(&mut ws, ask(json!({"type":"artifact_create","title":"Remote plan","kind":"html","text":"<p>remote text</p>"}), "create")).await;
+    let made = command_result(&mut ws, "create").await;
+    let artifact = made["value"]["artifactWrite"]["artifact"].clone();
+    let id = &artifact["artifactId"];
+    for (n, change) in [
+        json!({"type":"artifact_set_purpose","artifactId":id,"purpose":"guide"}),
+        json!({"type":"artifact_mark_opened","artifactId":id}),
+        json!({"type":"artifact_set_archived","artifactId":id,"archived":true}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let req = format!("change-{n}");
+        send(&mut ws, ask(change, &req)).await;
+        let changed = command_result(&mut ws, &req).await;
+        assert_eq!(changed["ok"], true, "{changed}");
+    }
+    send(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_query","view":"archived","purpose":"guide","query":"PLAN"}),
+            "query",
+        ),
+    )
+    .await;
+    let page = command_result(&mut ws, "query").await;
+    let found = &page["value"]["artifactQuery"]["items"][0];
+    assert_eq!(&found["artifactId"], id, "{page}");
+    assert!(found["lastOpenedAtMs"].is_u64(), "{page}");
+    send(&mut ws, ask(json!({"type":"artifact_facets"}), "facets")).await;
+    let facets = command_result(&mut ws, "facets").await;
+    assert_eq!(
+        facets["value"]["artifactFacets"]["byView"][3],
+        json!({"value":"archived","count":1}),
+        "{facets}"
+    );
+    send(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_previews","versionIds":[artifact["latestVersionId"]]}),
+            "previews",
+        ),
+    )
+    .await;
+    let previews = command_result(&mut ws, "previews").await;
+    assert_eq!(
+        previews["value"]["artifactPreviews"]["previews"][0]["text"], "remote text",
+        "{previews}"
+    );
+    // This host's own library stays empty.
+    let mut local = ask(json!({"type":"artifact_query","view":"archived"}), "local");
+    local.as_object_mut().unwrap().remove("machine");
+    send(&mut ws, local).await;
+    let local = command_result(&mut ws, "local").await;
+    assert_eq!(
+        local["value"]["artifactQuery"]["items"],
+        json!([]),
+        "{local}"
+    );
+    // A machine without the library capability is told apart, and gets nothing.
+    mesh.dialer
+        .decoy_next
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    send(&mut ws, ask(json!({"type":"artifact_query"}), "old-peer")).await;
+    let old = command_result(&mut ws, "old-peer").await;
+    assert_eq!(old["error"]["reason"], "remote_outdated", "{old}");
+    tokio::time::timeout(Duration::from_secs(10), mesh.dialer.decoy_done.notified())
+        .await
+        .expect("old peer stream closed");
+    assert!(
+        !mesh
+            .dialer
+            .decoy_got_frame
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
     mesh.close().await;
 }
 

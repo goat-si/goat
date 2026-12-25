@@ -10,7 +10,7 @@ import type { BotRowData } from "../host/store.ts";
 import { installRightPanelHost } from "../rightPanel/panelHost.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { LazyAgentsPanel } from "../threads/thread-mode/agentsPanelLazy.tsx";
-import type { useUi } from "../ui-state/uiState.ts";
+import { panelKeyOf, type useUi } from "../ui-state/uiState.ts";
 
 type PanelRef = ReturnType<typeof rightPanelThreadRef>;
 
@@ -43,7 +43,7 @@ export function useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, 
   // The thread's panel, the bot's or the Artifacts page's. A worker's panel and the thread beside a Bot Chat belong to
   // other threads, so their links open outside this window.
   const panelRef = useStableCallback(() =>
-    ui.mode === "threads" ? rightPanelThreadRef(ui.threadId)
+    ui.mode === "threads" ? rightPanelThreadRef(panelKeyOf(ui))
       : ui.mode === "bots" ? (bot?.threadId && botPanelThreadId !== null ? rightPanelThreadRef(botPanelThreadId) : null)
       : ui.mode === "artifacts" ? rightPanelThreadRef(ARTIFACTS_PAGE_PANEL_ID)
       : null);
@@ -51,7 +51,7 @@ export function useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, 
     if (ui.mode === "bots") showBotThreadPanel();
   });
   const view = useStableCallback(() => {
-    if (ui.mode !== "bots") return { key: JSON.stringify([ui.mode, ui.threadId]), panel: true };
+    if (ui.mode !== "bots") return { key: JSON.stringify([ui.mode, panelKeyOf(ui)]), panel: true };
     const place = ui.splitThreadId ?? ui.panelThreadId ?? (bot?.threadId && botDiffThreadId === bot.threadId ? "panel" : "overview");
     return { key: JSON.stringify([ui.mode, botPanelThreadId, place]), panel: place === "panel" };
   });

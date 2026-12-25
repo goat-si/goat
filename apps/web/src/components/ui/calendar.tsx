@@ -1,5 +1,5 @@
 import { DayPicker } from "@daypicker/react";
-import { ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon } from "~/components/solar";
+import { ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon } from "~/lib/solar";
 import type * as React from "react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { cn } from "~/lib/utils";

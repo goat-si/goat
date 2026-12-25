@@ -1,0 +1,12 @@
+{
+  "type": "artifact_previews",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "versionIds": [
+    "artv_0123456789abcdef0123456789abcdef"
+  ],
+  "machine": {
+    "nodeId": "owner-1",
+    "name": "Owner"
+  }
+}

@@ -1,4 +1,4 @@
-import type { ToastManagerAddOptions } from "~/popup/base-ui/toast.ts";
+import type { ToastManagerAddOptions } from "~/lib/base-ui/toast.ts";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
 
 import type { ThreadToastData } from "./toast";

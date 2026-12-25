@@ -76,12 +76,19 @@ struct CachedRoot {
 
 type Listener = Arc<dyn Fn() + Send + Sync>;
 
-/// The cached roots, their watcher and the listeners for changes.
+/// The kept roots and their watcher. The watcher's thread holds only [Kept], never the catalog, so
+/// dropping the last handle ends the thread before it returns (see [Watch::stop] for a listener's).
 #[derive(Default)]
 pub(super) struct Catalog {
+    pub(super) kept: Arc<Kept>,
+    watch: Mutex<Watch>,
+}
+
+/// What listings and the watcher's thread share: the cached roots and the listeners for changes.
+#[derive(Default)]
+pub(super) struct Kept {
     roots: Mutex<HashMap<RootKey, CachedRoot>>,
     clock: AtomicU64,
-    watch: Mutex<Watch>,
     listeners: Mutex<Vec<Listener>>,
     #[cfg(test)]
     pub(super) scans: AtomicU64,
@@ -92,7 +99,7 @@ pub(super) struct Catalog {
 impl std::fmt::Debug for Catalog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Catalog")
-            .field("roots", &lock(&self.roots).len())
+            .field("roots", &lock(&self.kept.roots).len())
             .finish_non_exhaustive()
     }
 }
@@ -104,10 +111,7 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Catalog {
     /// The skills of the roots, in root order, from memory where nothing changed. Roots that do not
     /// exist are watched for, and have no skills.
-    pub(super) fn skills_of(
-        self: &Arc<Self>,
-        roots: &[DiscoveredSkillRoot],
-    ) -> Vec<Arc<Vec<ScannedSkill>>> {
+    pub(super) fn skills_of(&self, roots: &[DiscoveredSkillRoot]) -> Vec<Arc<Vec<ScannedSkill>>> {
         let mut new = false;
         let skills = roots
             .iter()
@@ -115,26 +119,34 @@ impl Catalog {
                 let key = RootKey::of(root);
                 let print = Print::of(&key);
                 {
-                    let mut cached = lock(&self.roots);
+                    let mut cached = lock(&self.kept.roots);
                     if let Some(entry) = cached.get_mut(&key)
                         && entry.print == print
                         && print.is_some()
                     {
-                        entry.used = self.clock.fetch_add(1, Ordering::Relaxed);
+                        entry.used = self.kept.clock.fetch_add(1, Ordering::Relaxed);
                         return entry.skills.clone();
                     }
                 }
-                let (skills, changed) = self.read(&key, print);
+                let (skills, changed) = self.kept.read(&key, print);
                 new |= changed;
                 skills
             })
             .collect();
         if new {
-            Watch::follow(self);
+            lock(&self.watch).follow(&self.kept);
         }
         skills
     }
+}
 
+impl Drop for Catalog {
+    fn drop(&mut self) {
+        lock(&self.watch).stop();
+    }
+}
+
+impl Kept {
     /// Reads one root and keeps it. True when its folders differ from what was kept, so the watcher
     /// has to look at them again.
     fn read(&self, key: &RootKey, print: Option<Print>) -> (Arc<Vec<ScannedSkill>>, bool) {
@@ -218,16 +230,6 @@ impl Catalog {
             .get(key)
             .map(|entry| entry.skills.iter().map(|s| s.dir.clone()).collect())
             .unwrap_or_default()
-    }
-
-    pub(super) fn watch(&self) -> MutexGuard<'_, Watch> {
-        lock(&self.watch)
-    }
-}
-
-impl Drop for Catalog {
-    fn drop(&mut self) {
-        self.watch().stop();
     }
 }
 

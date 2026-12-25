@@ -47,7 +47,7 @@ fn installer_path() -> Option<OsString> {
 }
 
 /// The first program called `name` an installer would start.
-fn on_path(name: &str) -> Option<PathBuf> {
+pub(super) fn on_path(name: &str) -> Option<PathBuf> {
     let path = installer_path()?;
     let names: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd"]
@@ -66,13 +66,47 @@ fn on_path(name: &str) -> Option<PathBuf> {
 /// The first line `program` prints, None when it fails or takes too long. npm writes a log file for every run and
 /// looks for its own updates unless told not to.
 fn answer(program: &Path, args: &[&str]) -> Option<String> {
+    timed_answer(program, args, None).map(|(said, _)| said)
+}
+
+/// Where a program starts that must not reach a project.
+pub(super) struct Away<'a> {
+    pub(super) dir: &'a Path,
+    /// Left out of its PATH, with every folder in it. A link the person made elsewhere to a program in it still counts.
+    pub(super) untrusted: Option<&'a Path>,
+}
+
+impl Away<'_> {
+    pub(super) fn path(&self, path: &std::ffi::OsStr) -> Option<OsString> {
+        let mut dirs: Vec<_> = goat2_engine_api::path_env::executable_folders(path).collect();
+        dirs.retain(|dir| {
+            let real = dir.canonicalize();
+            real.is_ok_and(|real| self.untrusted.is_none_or(|not| !real.starts_with(not)))
+        });
+        std::env::join_paths(dirs).ok()
+    }
+}
+
+/// [answer] of a program, and the least time it can have run.
+pub(super) fn timed_answer(
+    program: &Path,
+    args: &[&str],
+    away: Option<Away<'_>>,
+) -> Option<(String, Duration)> {
+    let began = Instant::now();
     let mut cmd = std::process::Command::new(program);
+    if let Some(away) = &away {
+        cmd.current_dir(away.dir);
+    }
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     // As for an installer: Windows PowerShell cannot load its own cmdlets with PowerShell 7's module path.
     #[cfg(windows)]
     cmd.env_remove("PSModulePath");
     if let Some(path) = installer_path() {
-        cmd.env("PATH", path);
+        match &away {
+            Some(away) => cmd.env("PATH", away.path(&path)?),
+            None => cmd.env("PATH", path),
+        };
     }
     cmd.args(args)
         .env("npm_config_logs_max", "0")
@@ -93,10 +127,17 @@ fn answer(program: &Path, args: &[&str]) -> Option<String> {
         lines.map_while(Result::ok).for_each(drop);
     });
     let until = Instant::now() + ANSWER_WITHIN;
+    let mut pause = Duration::from_millis(1);
+    let mut ran = Duration::ZERO;
     loop {
+        let asked = Instant::now();
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
-            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if asked < until => {
+                ran = asked - began;
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(20));
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -105,7 +146,7 @@ fn answer(program: &Path, args: &[&str]) -> Option<String> {
         }
     }
     let left = until.saturating_duration_since(Instant::now());
-    first.recv_timeout(left).ok()
+    Some((first.recv_timeout(left).ok()?, ran))
 }
 
 fn node_and_npm(found: &[Cli]) -> Vec<Check> {

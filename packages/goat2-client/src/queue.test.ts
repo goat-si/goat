@@ -94,6 +94,15 @@ describe("queue fold against fold.rs", () => {
     expect(reached.queuedInputs).toEqual([]);
   });
 
+  it("names the newest turn that finished, not one still running or an older one ending late", () => {
+    const first = [accepted("a"), started("r1", ["a"])];
+    expect(fold(first)).not.toHaveProperty("lastSettledTurnId");
+    const next = [...first, finished("r1", "completed"), accepted("b"), started("r2", ["b"])];
+    expect(fold(next).lastSettledTurnId).toBe("r1");
+    expect(fold([...next, finished("r2", "failed")]).lastSettledTurnId).toBe("r2");
+    expect(fold([...next, finished("r2", "failed"), finished("r1", "completed")]).lastSettledTurnId).toBe("r2");
+  });
+
   it("settles a pending steer on refused or unknown only when the delivery is a steer", () => {
     const base = [accepted("a"), started("r1", []), accepted("s", { mode: "steer" }), line({ type: "input.steering", inputId: "s", runId: "r1" })];
     expect(ids(fold([...base, delivered("s", "r1", "turn", "refused")]).pendingSteers)).toEqual(["s"]);

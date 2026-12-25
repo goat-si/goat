@@ -210,11 +210,12 @@ internal class ThreadSheetModel(
             for (request in requests) {
                 val result = request.send(clockMs())
                 if (result == CoreActionResult.Accepted) continue
+                val failed = request.failedIds(result).toSet()
                 update {
-                    request.threadIds.forEach(readUpTo::remove)
+                    failed.forEach(readUpTo::remove)
                     if (countsWhenRead == group.counts) countsWhenRead = before
                     readFailure = result.reason()
-                    sheet.upsert(known.values.filter { it.thread.id in request.threadIds }.map { it.forSheet() })
+                    sheet.upsert(known.values.filter { it.thread.id in failed }.map { it.forSheet() })
                 }
             }
         }

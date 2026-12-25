@@ -93,6 +93,7 @@ impl Live {
                     storage,
                     ..Default::default()
                 },
+                labels: Default::default(),
                 text: text.into(),
             })
             .unwrap()

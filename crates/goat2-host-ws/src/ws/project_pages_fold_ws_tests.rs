@@ -264,7 +264,7 @@ impl Steps {
             host,
             client: CardsClient {
                 local_management: false,
-                pages: Some(crate::ws::project_pages::ProjectFeed::new(None, true, true, true, None).ok().unwrap()),
+                pages: Some(crate::ws::project_pages::ProjectFeed::new(None, true, true, true, false, None).ok().unwrap()),
                 cursor: None,
                 bots: HashSet::new(),
                 policy: None,
