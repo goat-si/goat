@@ -169,7 +169,7 @@ The web unit tests and the entry bundle ran again on 145eb81fb2 plus the new lis
 | cargo fmt, Clippy with -D warnings (whole workspace) | pass, also after the last merge |
 | cargo test, ten push-related crates | 1 failure, on goat2 too (below) |
 | cargo test, the goat2-host test files this branch changes | 1 failure, passes in 5 more runs (below) |
-| Android unit tests (previewDebug) | pass |
+| Android unit tests (previewDebug) | pass, 1 failure after the last merge (below) |
 | iOS swift test, without Build26NewTaskListInboxTests | 7,123 XCTest (95 skipped) and 904 Swift Testing tests, 0 failures |
 | Web unit tests | 12,523 pass, 11 fail and one file did not load in time (below) |
 | packages/goat2-client | 4,270 pass |
@@ -185,6 +185,8 @@ Failures:
   headless Android render tests.
 - Failed once and passed when run again: a_fenced_thread_writes_no_withdrawal, localhost_dual_bind_fails_atomically_when_ipv6_is_busy,
   a_scan_finds_the_launchs_processes_and_nothing_else, and the sign-in and usage probes of goat2-engine-acp that start a fake child.
+- theKnownHostFramesAreTheOnesOfTheRustClient (Android) fails since goat2 1d2d7d3f35. Its two lists hold the same 91 names in another
+  order, and this branch changes neither file.
 - AccountMeshJoinPanel.recovery.test.tsx fails 11 tests here and on untouched goat2 1d2d7d3f35, also alone.
 - jobsStore.test.ts did not load in time in the full web run and passes in a smaller one.
 
