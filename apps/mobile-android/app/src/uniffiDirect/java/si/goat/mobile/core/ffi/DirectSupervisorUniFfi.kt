@@ -302,7 +302,9 @@ private class DirectNativeSupervisorFleetBinding(
         val envId = clampUtf8Bytes(environmentId)
         if (!ensureHostByIdLocked(envId)) return@synchronized SupervisorHostState.Disconnected
         val clampedNow = nowMs.coerceAtLeast(0L).toULong()
-        var sockId = trackedSocketByEnv[envId]
+        // Rust gives a second dial up once the open socket answers. That one is what ends here then. A dial made up beside it would count as
+        // a failed one, and Rust would rest the only route of the phone for five minutes.
+        var sockId = trackedSocketByEnv[envId] ?: (hostStateLocked(envId) as? SupervisorHostState.Connected)?.socketId
         if (sockId == null && catalogHosts[envId]?.enabled != false) {
             val current = hostStateLocked(envId)
             if (current is SupervisorHostState.CircuitOpen && current.cooldownUntilMs > nowMs) {

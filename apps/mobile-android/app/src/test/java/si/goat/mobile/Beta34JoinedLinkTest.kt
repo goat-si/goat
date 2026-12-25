@@ -218,6 +218,39 @@ class Beta34JoinedLinkTest {
         assertTrue("And again after that one failed", p.dials() > dials)
     }
 
+    /** The open socket answered, so the supervisor gave the second one up. That one fails, and later the open one ends. */
+    @Test
+    fun aSocketThatEndsAfterAGoodNetworkChangeIsDialledAgain() = phone { p, _ ->
+        val older = p.connect()
+        p.client.onNetworkAvailable()
+        runCurrent()
+        assertEquals(2, p.dials())
+        p.refuseDial()
+        advanceTimeBy(30_000)
+        assertEquals("The open one stays", older, p.attached())
+        val dials = p.dials()
+        p.drop(older)
+        advanceTimeBy(20_000)
+        assertTrue("Dialled again", p.dials() > dials)
+        p.refuseDial()
+        val again = p.dials()
+        advanceTimeBy(20_000)
+        assertTrue("And again after that one failed", p.dials() > again)
+    }
+
+    /** The same, but the open one ends while the second is still on its way. */
+    @Test
+    fun aSocketThatEndsBesideAGivenUpDialIsDialledAgain() = phone { p, _ ->
+        val older = p.connect()
+        p.client.onNetworkAvailable()
+        runCurrent()
+        assertEquals(2, p.dials())
+        p.drop(older)
+        p.refuseDial()
+        advanceTimeBy(20_000)
+        assertTrue("Dialled again", p.dials() > 2)
+    }
+
     /** The older socket ends first, and the supervisor never heard of the one that is on its way. */
     @Test
     fun aSocketOfReconnectStartsOverWhenTheOlderOneEndedFirst() = phone { p, bridge ->

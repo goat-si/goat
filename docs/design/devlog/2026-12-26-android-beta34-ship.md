@@ -21,6 +21,8 @@ Neither lane could run its code against the real Rust supervisor with link rules
 - **No phone for five minutes.** The app closes a socket at times without a word to the supervisor. The next dial then looked like one beside a
   working socket. When it failed, Rust rested its route for 300 s, and the phone has one route to a computer. The retry timer ran without a
   pause meanwhile. Now the supervisor forgets such a socket before the next dial, and a refused dial waits a second.
+- **The same five minutes after a good network change,** found in review: once the open socket answered, Rust gave the second dial up. When the
+  open one ended later, the adapter had no id for it and reported a made-up dial beside it as failed. It names the open one now.
 - **The pause after 4430 could end early.** For a second socket, a tap on Reconnect removed the host in Rust and the pause with it. For one
   the app dialled by itself, Rust never heard of the 4430. The adapter keeps that pause itself now.
 - **A path change during a check asked nothing new.** `ProbeSocket` came again and was dropped. Each one sends a new `client_ping` now.
