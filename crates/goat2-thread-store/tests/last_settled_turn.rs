@@ -62,7 +62,7 @@ fn a_finished_run_is_the_last_settled_turn_and_survives_a_restart() {
     assert!(report.settled.is_empty());
     let card = store.card(&t).unwrap().unwrap();
     assert_eq!(
-        serde_json::to_value(&card).unwrap()["interactionMode"],
+        serde_json::to_value(&card).unwrap()["engine"]["interactionMode"],
         "plan"
     );
     assert_eq!(disk_fold(dir.path())["lastSettledTurnId"], "r2");

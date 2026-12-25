@@ -159,7 +159,40 @@ Two rounds are the limit of `AGENTS.md`. The fixes for round 2 have their own te
 
 ## Verification Proofs
 
-VERIFICATION_PLACEHOLDER
+Run on Linux x86-64 on the branch merged with `goat2` at `2ac96e347e`, with `umask 022`.
+
+| Check | Result |
+|---|---|
+| Failing first | Snapshot field, sleeping chats, typed refusal, client state, account switch, early report and branched replay tests all failed on the code before their fix. |
+| `cargo fmt --check`, `cargo clippy --all-targets -D warnings` on 14 changed crates | Pass |
+| `cargo test` on the same crates | Pass, except the failures listed below |
+| `goat2-host --test checkpoints_e2e`, all of `goat2-parity` with a built host | Pass |
+| Generated contracts, wire budget | Pass. One wire ceiling is raised, see below. |
+| `pnpm check:ratchets`, `check:parity`, `check:i18n`, `check:regex-linear`, `check:entry-bundle`, layer checker with `--changed`, `check-web-flat` | Pass. Placeholders 1 (was 10), allowlist 29 entries and 57 sites (were 49 and 90), component files 708 (was 709), device and frame parity 0, host core 87,270 lines, unwraps 1,610 of 1,610. |
+| Typecheck of web, desktop, client and contracts | Pass |
+| Client and desktop test suites | Pass (desktop 2,521 tests) |
+| Web test suite | 12,063 pass. `failedMarks.test.tsx` fails, see below. Four files timed out under load and pass alone. |
+| Promotion script tests, `actionlint` 1.7.11 with ShellCheck 0.11.0 | Pass |
+| GitHub calls of the promotion script | Read-only against the live repository: ruleset and workflow run answers have the expected shape. |
+
+Failures that are not from this branch:
+
+- `apps/web/src/sidebar/failedMarks.test.tsx` expects an older spelling of a line in `core/actor/support.rs`. Both are outside
+  this lane.
+- `goat2-host-mcp` `tier1_describe_full_fits_under_antigravity_8kib_cap_for_all_entries`: `appearance.theme_set` is 7,633 B.
+- `goat2-client-core` (2 tests): `delete_finished_threads` from #7312 has no client entry.
+BASELINE_HEADLESS
+
+The wire ceiling of `long-thread-500turns-open` goes from 2,320 to 2,384 B (measured 2,324) because every `thread_caught_up` now names the last settled turn.
+
+A desktop test deleted files outside its scratch folder. `PasskeyBridgeServer.test.ts` put its socket in the folder
+`XDG_RUNTIME_DIR` names and then removed that folder. It now keeps to folders it made; a run against a throwaway folder
+shows the old test deleting it and the new one not.
+
+NOT RUN: a real or dry promotion (no tag, environment or key exists).
+NOT RUN: Swift tests, including the icon parity test whose file paths changed (no macOS here).
+NOT RUN: macOS and Windows builds, browser and Playwright suites, `cargo test --workspace`.
+NOT RUN: a third review of the round 2 fixes.
 
 ## Open Gaps
 
@@ -172,6 +205,6 @@ VERIFICATION_PLACEHOLDER
 - No client screen reads `lastSettledTurnId` yet. It is in the snapshot, the TypeScript thread state and the schemas.
 - The iOS environment, its reviewer, its secrets, the tag ruleset and `GOAT2_IOS_PROMOTE` do not exist. The current tag
   ruleset covers only `goat2-v*` and `goat2-dryrun-v*`. An owner sets them up with `docs/operations/native-ios-promotion.md`.
-- `scripts/ratchets.json` is unchanged on purpose. Four ceilings can be lowered later: placeholders, allowlist sites,
-  component files and unwraps.
+- `scripts/ratchets.json` is unchanged on purpose. Its ceilings for placeholders, allowlist sites and component files can be
+  lowered later.
 
