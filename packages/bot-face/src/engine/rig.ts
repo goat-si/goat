@@ -99,6 +99,11 @@ export interface RigMember extends RigFace {
   readonly centre: readonly [number, number];
   /** Distance from the centre to the outline at equal angles from angle 0, clockwise on screen. */
   readonly outline: readonly number[];
+  /**
+   * How far eyes and mouth stand higher in a state, in units, so its looks to the side do not take the mouth over an edge.
+   * One number for the whole state: a face that rose only where it has to would jump up and down with every look.
+   */
+  readonly rise?: Partial<Record<FaceState, number>>;
 }
 
 /** One thing that happens at a time. */

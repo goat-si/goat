@@ -10,7 +10,7 @@ import {
   type ScopedThreadRef,
 } from "@goat2/contracts";
 import { QuoteIcon } from "~/components/solar";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   captureAssistantTextSelection,
@@ -44,13 +44,14 @@ export function AssistantSelectionToolbar({
   const toolbarRef = useRef<HTMLButtonElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
 
-  useLayoutEffect(() => {
-    const toolbar = toolbarRef.current;
+  // Kept inside the window: measured when the button is attached, before the browser paints it.
+  const placeToolbar = (toolbar: HTMLButtonElement | null) => {
+    toolbarRef.current = toolbar;
     if (!toolbar || !selection) return;
     const rect = toolbar.getBoundingClientRect();
     toolbar.style.left = `${Math.max(8, Math.min(selection.position.x, window.innerWidth - rect.width - 8))}px`;
     toolbar.style.top = `${Math.max(8, Math.min(selection.position.y, window.innerHeight - rect.height - 8))}px`;
-  }, [selection]);
+  };
 
   useEffect(() => {
     if (!viewport) return;
@@ -206,7 +207,7 @@ export function AssistantSelectionToolbar({
   };
   return createPortal(
     <Button
-      ref={toolbarRef}
+      ref={placeToolbar}
       type="button"
       size="xs"
       variant="glass"

@@ -74,7 +74,7 @@
   "settings.account.finishUnbindAction": "메시 연결 해제 완료",
   "settings.account.finishUnbindDetail": "클라우드 계정은 이미 삭제되었습니다. 다른 기기가 온라인이 되면 남아 있는 로컬 메시 연결을 정리하세요.",
   "settings.account.finishUnbindTitle": "남은 메시 연결 해제",
-  "settings.account.fleetSummaryRow": "머신 및 기기는 플릿에서 통합 관리됩니다",
+  "settings.account.fleetSummaryRow": "컴퓨터와 모바일 기기는 플릿에서 통합 관리됩니다",
   "settings.account.hideAccountIdAction": "계정 ID 숨기기",
   "settings.account.linkedMachinesCount": "연결된 기기 · {count}",
   "settings.account.loadingBadge": "확인 중…",

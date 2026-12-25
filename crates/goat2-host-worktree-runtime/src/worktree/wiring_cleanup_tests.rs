@@ -81,6 +81,7 @@ async fn stalled_orphan_cleanup_does_not_block_send_input() {
         engine: card.engine,
         follow_up_mode: goat2_contracts::FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     let source = ThreadId::new("cleanup-source");
     store.create(&source, created.clone()).unwrap();

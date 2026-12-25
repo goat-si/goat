@@ -80,6 +80,7 @@ async fn setup_harness(with_git: bool, auto_finish: bool) -> Harness {
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -472,6 +473,7 @@ async fn revert_checkpoint_refuses_when_another_busy_thread_shares_folder() {
                 engine: source_card.engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .expect("create other thread");

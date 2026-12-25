@@ -171,6 +171,9 @@ internal suspend fun LiveSettingsSuiteService.applyHostNotificationsPatchImpl(
     }
     val hostSettings = ensureLiveHostSettings(targetEnv)
         ?: return M4CResult.Failure(M4CServiceError.Offline("The computer did not return notification settings."))
+    if (settingsStore is UnavailableSettingsStore) {
+        return M4CResult.Failure(M4CServiceError.Offline("Native settings are unavailable."))
+    }
     val merged = RustWave2SettingsAdapter.previewMergedNotificationsJson(
         currentHostNotificationsJson(targetEnv),
         patch,

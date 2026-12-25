@@ -244,6 +244,25 @@ pub fn create_thread_with_workspace_and_capabilities(
 ) -> Result<ThreadCard, StoreError> {
     let id = id.unwrap_or_else(|| ThreadId::new(new_id("thr")));
     let capability_ceiling = crate::bot::capabilities::spawn_ceiling(host, &id, &t, requested);
+    // Before anything is staged: a thread made from others starts with their Workspace data.
+    let launcher = t
+        .launched_by
+        .as_ref()
+        .map(|launcher| ThreadId::from(launcher.thread_id.as_str()));
+    let inherited = host
+        .inherited_workspace_data(
+            t.parent
+                .iter()
+                .map(|parent| &parent.thread_id)
+                .chain(&t.side_chat_of)
+                .chain(&launcher),
+        )
+        .map_err(|_| {
+            StoreError::InvalidEvent(
+                "GOAT could not check the source thread for Google Workspace data. Try again."
+                    .into(),
+            )
+        })?;
     // Every new thread (a remote peer's launch too) is created here, on the host that runs it.
     crate::worktree::home_path::expand_engine_folder(&mut t.engine);
     let follow_up_mode = match &t.kind {
@@ -298,6 +317,7 @@ pub fn create_thread_with_workspace_and_capabilities(
             request_hash: None,
             engine: t.engine,
             follow_up_mode,
+            google_workspace_connectors: Some(inherited),
         },
     ) {
         Ok(appended) => appended,

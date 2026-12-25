@@ -12,10 +12,13 @@ import { BootDisconnected } from "./app/workspaceParts.tsx";
 import { BootScreen } from "./shell/BootScreen.tsx";
 import { preloadHostedViews } from "./app/hostedGate.tsx";
 import { preloadWorkspaceRoute, preloadWorkspaceRoutes } from "./app/workspaceRoutes.tsx";
+import { preloadStartContent } from "./app/startContent.ts";
+import { DeferredLoadFailedNotice } from "./DeferredLoadFailed.tsx";
+import { getHostedAuthSnapshot } from "./hosted/hostedAuth.ts";
 import { preloadStartTerminals } from "./terminal/deferredThreadTerminals.tsx";
 import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
-import { HostProvider, createHostFromLocation, useClient, type HostContextValue } from "./host/HostProvider.tsx";
+import { HostProvider, createHostFromLocation, loadHostFromLocation, useClient, type HostContextValue } from "./host/HostProvider.tsx";
 import { isHostedBrowserOrigin } from "./hosted/hostedRuntime.ts";
 import { preloadStartLanguage } from "./i18n/startLanguage.ts";
 import { isElectronRenderer } from "./electronEnv.ts";
@@ -89,7 +92,7 @@ function mount(host: HostContextValue, sceneState: Partial<UiState>) {
   // first paint; a hosted ?fake= scene draws its view at once, so it waits for it. P14-4b: a terminal the threads start
   // draws (its thread's open drawer, a restored Space's pane) loads with the route (terminal/deferredThreadTerminals.tsx).
   const hostedOrigin = isHostedBrowserOrigin() && !scene;
-  const loads = [preloadWorkspaceRoute(ui.get()), preloadStartTerminals(ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null];
+  const loads = [preloadWorkspaceRoute(ui.get()), preloadStartTerminals(ui.get()), preloadStartContent(host.client, ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null];
   if (hostedOrigin) for (const load of loads) load?.catch(() => undefined);
   afterLoads(hostedOrigin ? [language] : [language, ...loads], () => render(host, ui));
 }
@@ -121,14 +124,13 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
   // CSS scoping / portal fixture for e2e/v1fixture.spec.ts: its own chunk, never part of the production entry.
   void import("./surfaces.ts").then(({ loadV1Fixture }) => loadV1Fixture()).then((V1Fixture) => createRoot(rootEl).render(<V1Fixture />));
 } else {
-  // A real host (desktop, ?host=, hosted, or none) mounts in this task (mount awaits only its start route chunk); the
-  // fake host for ?fake= scenes and the prototype demo is a separate chunk (host/demoHost.ts) loaded first, and so is a
+  // A real host (desktop, ?host=, or none) mounts in this task (mount awaits only its start route chunk); the hosted
+  // origin's session and the fake host for ?fake= scenes and the prototype demo are chunks loaded first, and so is a
   // ?fake= scene's UI state (scenes.ts, SB-05): both load in parallel.
   const host = createHostFromLocation();
   // An empty ?fake= names no scene (as before SB-05), so it needs no scene chunk.
-  if (host && !scene) mount(host, {});
-  else void Promise.all([
-    host ?? import("./host/demoHost.ts").then(({ createDemoHost }) => createDemoHost(new URLSearchParams(location.search), scene)),
+  const load = (): void => void Promise.all([
+    host ?? loadHostFromLocation(),
     !scene
       ? {}
       : import("./scenes.ts").then(
@@ -136,7 +138,7 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
           // A real host (desktop, ?host=, hosted) ignores ?fake= for its connection: a scene chunk that did not load only
           // costs the scene's layout, never the app. The fake host has nothing real to fall back to.
           (error: unknown) => {
-            if (host) return {};
+            if (host || isHostedBrowserOrigin()) return {};
             throw error;
           },
         ),
@@ -144,8 +146,17 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
     ([loaded, sceneState]) => mount(loaded, sceneState),
     // A chunk did not load, or the address asks for a demo state it cannot have (an unknown `demo=` preset): the root
     // error screen says so (and reloads once for a stale chunk).
-    (error: unknown) => createRoot(rootEl).render(<RootErrorBoundary><Rethrow error={error} /></RootErrorBoundary>),
+    (error: unknown) => {
+      const root = createRoot(rootEl);
+      // A hosted sign-in has already left the address and lives in this page only: a reload would lose it, so the page
+      // tries again in place.
+      const signedIn = isHostedBrowserOrigin() && getHostedAuthSnapshot().status !== "unauthenticated";
+      const retry = signedIn && !scene ? () => { root.unmount(); load(); } : null;
+      root.render(<RootErrorBoundary>{retry ? <DeferredLoadFailedNotice retry={retry} /> : <Rethrow error={error} />}</RootErrorBoundary>);
+    },
   );
+  if (host && !scene) mount(host, {});
+  else load();
 }
 
 function Rethrow({ error }: { readonly error: unknown }): never {

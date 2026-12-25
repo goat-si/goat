@@ -170,6 +170,7 @@ async fn a_seal_in_flight_at_shutdown_never_touches_the_next_hosts_refs_or_index
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -280,6 +281,7 @@ async fn a_read_reservation_and_a_command_never_both_take_one_key() {
                 engine: card.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

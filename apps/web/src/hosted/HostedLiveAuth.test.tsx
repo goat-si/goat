@@ -320,7 +320,8 @@ describe("M6-LIVE hostedAuth (#web_auth fragment hygiene & exchange)", () => {
       hist: { replaceState: () => undefined },
     });
     expect(getHostedAuthSnapshot().status).toBe("loading");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // The request follows the key crypto's chunk.
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
 
     signOutHostedAuth();
     expect(getHostedAuthSnapshot().status).toBe("unauthenticated");

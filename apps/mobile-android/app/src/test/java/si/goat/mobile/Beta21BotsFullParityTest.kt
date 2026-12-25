@@ -793,7 +793,7 @@ class Beta21BotsFullParityTest {
         openRoute()
         shows("아침 브리핑")
         openHome()
-        shows("주 컴퓨터")
+        shows("주 기기")
         shows("채널")
     }
 

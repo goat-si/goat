@@ -2,9 +2,9 @@
 import { GoatHead } from "./goat.ts";
 import { MemberHead } from "./member.ts";
 import { RAD } from "./math.ts";
-import { type FacePose, FaceMotion, newPose, restPose } from "./motion.ts";
+import { type FacePose, FaceMotion, newPose } from "./motion.ts";
 import type { Picture } from "./picture.ts";
-import { FACE_RIG, type FaceRig, type RigFace } from "./rig.ts";
+import { FACE_RIG, type FaceRig, type RigFace, type RigMember } from "./rig.ts";
 import type { FaceEngine, FaceEngineOptions, FaceFrame, FaceMove, FaceState } from "./types.ts";
 
 /** The middle of the face, which squash and zoom keep in place. */
@@ -25,15 +25,17 @@ export class Face implements FaceEngine {
   constructor(options: FaceEngineOptions, rig: FaceRig = FACE_RIG) {
     this.rig = rig;
     this.isGoat = options.rig === "goat";
+    let rise: RigMember["rise"];
     if (options.rig === "goat") {
       this.face = rig.goat;
       this.head = new GoatHead(rig);
     } else {
       const member = rig.member.shapes[options.rig];
       this.face = member;
+      rise = member.rise;
       this.head = new MemberHead(rig, member);
     }
-    this.motion = new FaceMotion(rig, this.isGoat, options.seed, options.sizePx, options.state);
+    this.motion = new FaceMotion(rig, this.isGoat, options.seed, options.sizePx, options.state, rise);
     this.moving = this.head.picture();
   }
 
@@ -82,7 +84,7 @@ export class Face implements FaceEngine {
 
   rest(): FaceFrame {
     this.resting ??= this.head.picture();
-    return this.draw(this.resting, restPose(this.rig, this.motion.currentState, this.still));
+    return this.draw(this.resting, this.motion.readRest(this.still));
   }
 
   private draw(out: Picture, pose: FacePose): FaceFrame {

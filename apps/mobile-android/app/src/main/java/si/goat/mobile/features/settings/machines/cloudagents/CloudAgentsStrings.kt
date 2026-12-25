@@ -44,7 +44,7 @@ internal class CloudAgentsStrings(private val locale: Locale) {
 
     fun badge(key: String): String = when (key) {
         "submitting" -> pair("Starting", "시작하는 중")
-        "booting" -> pair("Machine starting", "머신 시작 중")
+        "booting" -> pair("Machine starting", "기기 시작 중")
         "running" -> pair("Working", "작업 중")
         "waiting_input" -> pair("Waiting for you", "답변 필요")
         "budget_paused" -> pair("Stopped at its cost limit", "비용 한도에서 멈춤")
@@ -82,7 +82,7 @@ internal class CloudAgentsStrings(private val locale: Locale) {
     fun confirm(key: String?): String = if (key == "ends_session") {
         pair("Its work ends at the provider and cannot be continued.", "프로바이더에서 작업이 끝나고 다시 이어 갈 수 없어요.")
     } else {
-        pair("The session's machine runs at the provider and can cost money.", "세션의 머신이 프로바이더에서 실행되며 비용이 들 수 있어요.")
+        pair("The session's machine runs at the provider and can cost money.", "세션의 기기가 프로바이더에서 실행되며 비용이 들 수 있어요.")
     }
 
     fun cost(spentCents: Int?, limitCents: Int?): String? {

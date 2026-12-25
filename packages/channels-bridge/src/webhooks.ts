@@ -107,7 +107,7 @@ export async function handleSlackEventsWebhook(
     if (binding !== null) {
       const delivery = await deliverToHostHub(
         env,
-        binding.host_node_id,
+        binding,
         {
           platform: "slack",
           kind: eventType === "app_uninstalled" ? "app_uninstalled" : "tokens_revoked",
@@ -144,7 +144,7 @@ export async function handleSlackEventsWebhook(
   if (stopped !== null) {
     const delivery = await deliverToHostHub(
       env,
-      binding.host_node_id,
+      binding,
       {
         platform: "slack",
         kind: "agent_session_stopped",
@@ -203,7 +203,7 @@ export async function handleSlackEventsWebhook(
     receivedAt: nowSec,
   };
 
-  const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+  const delivery = await deliverToHostHub(env, binding, normalized, nowSec);
   if (delivery.duplicate) {
     return jsonResponse({ ok: true, duplicate: true });
   }
@@ -277,7 +277,7 @@ export async function handleSlackInteractionsWebhook(
     attachments: [],
     receivedAt: nowSec,
   };
-  const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+  const delivery = await deliverToHostHub(env, binding, normalized, nowSec);
   if (delivery.duplicate) {
     return jsonResponse({ ok: true, duplicate: true });
   }

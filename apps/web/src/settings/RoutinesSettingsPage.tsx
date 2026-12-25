@@ -208,6 +208,7 @@ function RoutinesSettingsView({
     handleRotateWebhookSecret,
     handleReplaceWebhookSigningSecret,
     handleToggleCaptureMode,
+    handleTestGateScript,
     handleSendWebhookTestEvent,
     handleListWebhookDeliveries,
     handleGetWebhookDelivery,
@@ -647,6 +648,7 @@ function RoutinesSettingsView({
                         gateScript={routine.gateScript}
                         gateTimeoutMs={routine.gateTimeoutMs}
                         onSave={handleChangeBot}
+                        onTest={handleTestGateScript}
                       />
                     }
                     {...(onOpenThread ? { onOpenThread } : {})}

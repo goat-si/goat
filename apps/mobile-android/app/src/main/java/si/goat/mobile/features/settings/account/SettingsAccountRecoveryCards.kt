@@ -220,7 +220,7 @@ internal object AccountRecoveryLogic {
             SettingsAccountPlan.WAITLIST -> R.string.b23_acct_billing_waitlist
         }
         val activeRunsNote = if (account.activeRunsCount > 0) {
-            if (ko) "연결된 머신에서 실행 중인 에이전트 작업 ${account.activeRunsCount}건"
+            if (ko) "연결된 기기에서 실행 중인 에이전트 작업 ${account.activeRunsCount}건"
             else "${account.activeRunsCount} active agent run(s) on paired machine"
         } else null
         val deletionHoldNote = if (account.deletionHold) {

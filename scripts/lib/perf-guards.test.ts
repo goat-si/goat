@@ -76,6 +76,21 @@ describe("perf-guards: Guard 1 (sqlite-wal-missing-pragmas)", () => {
     assert.equal(mixed.length, 2);
     assert.ok(mixed.every((f) => f.site.includes("#wal:open_bad:")));
 
+    // A store that opens through the shared journal helper is an open site like any other.
+    const throughHelper = `
+      use goat2_host_kit::sqlite_journal::Journal;
+      pub fn open_shared(conn: &Connection) -> Result<()> {
+        let journal = Journal::prepare(&conn, "store")?;
+        journal.apply(&conn, "NORMAL")?;
+        Ok(())
+      }
+    `;
+    const helperFindings = analyzeSqliteGuards("crates/goat2-store/src/db.rs", throughHelper);
+    assert.deepEqual(
+      helperFindings.map((f) => f.site.split("#")[1]),
+      ["wal:open_shared:journal_size_limit", "wal:open_shared:auto_vacuum"],
+    );
+
     // Appending an unconfigured WAL open function to a real compliant file must still fail.
     const realMailboxPath = "crates/goat2-host-mcp/src/external_mailbox/mod.rs";
     const realMailbox = NodeFS.readFileSync(NodePath.join(repoRoot, realMailboxPath), "utf8");

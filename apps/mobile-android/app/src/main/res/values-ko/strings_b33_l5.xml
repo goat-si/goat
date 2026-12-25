@@ -56,7 +56,7 @@
     <string name="b33_effort_extra_high_short">매우 높음</string>
     <string name="b33_effort_max">최대</string>
     <string name="b33_effort_ultra">울트라</string>
-    <string name="b33_memory_offline">이 기기가 다시 연결되면 메모리 파일을 볼 수 있어요.</string>
+    <string name="b33_memory_offline">이 컴퓨터가 다시 연결되면 메모리 파일을 볼 수 있어요.</string>
     <string name="demo_explore">데모 둘러보기</string>
     <string name="demo_explore_detail">컴퓨터 없이 예시 데이터로 둘러볼 수 있어요.</string>
     <string name="demo_banner">데모 모드 · 컴퓨터 연결하기</string>

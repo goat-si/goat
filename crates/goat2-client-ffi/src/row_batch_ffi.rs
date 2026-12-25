@@ -2383,23 +2383,12 @@ impl RowProjectorHandle {
         })
     }
 
-    pub fn issued_revision(&self) -> Result<u64, RowProjectorError> {
-        Ok(self.lock_projector()?.issued_revision())
-    }
-
     pub fn is_inert(&self) -> Result<bool, RowProjectorError> {
         Ok(self.lock_projector()?.is_inert())
     }
 
     pub fn stats(&self) -> Result<FfiProjectorStats, RowProjectorError> {
         Ok(self.lock_projector()?.stats().into())
-    }
-
-    /// Seeds live streams from `engine` (lock order: Level 1 -> Level 4).
-    pub fn seed_streams(&self, engine: Arc<ClientCoreEngine>) -> Result<(), RowProjectorError> {
-        let mut projector = self.lock_projector()?;
-        let res = engine.with_core_ref(|core| projector.seed_streams(core))?;
-        res.map_err(Into::into)
     }
 
     /// Sets structural entries against `indexes` (validates bounds before locking; lock order: Level 1 -> Level 3).
@@ -2413,31 +2402,6 @@ impl RowProjectorHandle {
         let mut projector = self.lock_projector()?;
         let res = indexes.with_core(|idx| projector.set_entries(core_entries, idx))?;
         res.map_err(Into::into)
-    }
-
-    pub fn apply_change_batch(&self, batch: ChangeBatch) -> Result<(), RowProjectorError> {
-        check_change_batch_bounds(&batch)?;
-        let mut projector = self.lock_projector()?;
-        projector.apply_change_batch(&batch).map_err(Into::into)
-    }
-
-    /// Applies card/follower index notifications (validates bounds before locking; lock order: Level 1 -> Level 3).
-    pub fn apply_index_notifications(
-        &self,
-        indexes: Arc<CardIndexes>,
-        notifications: IndexNotifications,
-    ) -> Result<(), RowProjectorError> {
-        check_index_notifications_bounds(&notifications)?;
-        let mut projector = self.lock_projector()?;
-        indexes.with_core(|idx| projector.apply_index_notifications(idx, &notifications))?;
-        Ok(())
-    }
-
-    /// Refreshes all card/follower sections from `indexes` (lock order: Level 1 -> Level 3).
-    pub fn refresh_cards(&self, indexes: Arc<CardIndexes>) -> Result<(), RowProjectorError> {
-        let mut projector = self.lock_projector()?;
-        indexes.with_core(|idx| projector.refresh_cards(idx))?;
-        Ok(())
     }
 
     /// Bounded, lossless drain: returns `BatchTooLarge` without mutating the queue or
@@ -2488,6 +2452,45 @@ impl RowProjectorHandle {
                 })
             }
         }
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl RowProjectorHandle {
+    pub fn issued_revision(&self) -> Result<u64, RowProjectorError> {
+        Ok(self.lock_projector()?.issued_revision())
+    }
+
+    /// Seeds live streams from `engine` (lock order: Level 1 -> Level 4).
+    pub fn seed_streams(&self, engine: Arc<ClientCoreEngine>) -> Result<(), RowProjectorError> {
+        let mut projector = self.lock_projector()?;
+        let res = engine.with_core_ref(|core| projector.seed_streams(core))?;
+        res.map_err(Into::into)
+    }
+
+    pub fn apply_change_batch(&self, batch: ChangeBatch) -> Result<(), RowProjectorError> {
+        check_change_batch_bounds(&batch)?;
+        let mut projector = self.lock_projector()?;
+        projector.apply_change_batch(&batch).map_err(Into::into)
+    }
+
+    /// Applies card/follower index notifications (validates bounds before locking; lock order: Level 1 -> Level 3).
+    pub fn apply_index_notifications(
+        &self,
+        indexes: Arc<CardIndexes>,
+        notifications: IndexNotifications,
+    ) -> Result<(), RowProjectorError> {
+        check_index_notifications_bounds(&notifications)?;
+        let mut projector = self.lock_projector()?;
+        indexes.with_core(|idx| projector.apply_index_notifications(idx, &notifications))?;
+        Ok(())
+    }
+
+    /// Refreshes all card/follower sections from `indexes` (lock order: Level 1 -> Level 3).
+    pub fn refresh_cards(&self, indexes: Arc<CardIndexes>) -> Result<(), RowProjectorError> {
+        let mut projector = self.lock_projector()?;
+        indexes.with_core(|idx| projector.refresh_cards(idx))?;
+        Ok(())
     }
 }
 

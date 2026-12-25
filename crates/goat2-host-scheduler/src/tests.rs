@@ -2147,6 +2147,74 @@ async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutd
     drop(stalled_guard);
 }
 
+/// What a bot wrote to itself is never sent as the result of its scheduled run.
+#[test]
+fn a_scheduled_run_reply_is_never_a_working_note() {
+    use crate::store::ThreadStore;
+    use crate::test_store::{Counting, created};
+    use goat2_contracts::{
+        AssistantMessagePhase, ItemCompleted, ItemId, LogEvent, RunFinished, RunId, RunOutcome,
+        RunStarted, ThreadId, TurnItemBody,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Counting::open(dir.path());
+    let thread = ThreadId::new("thr_sched_note");
+    store.create(&thread, created()).unwrap();
+    let leak = "::browser-complete{title=\"Checked browser availability only\"}";
+    let said = |run: &str, id: &str, text: &str, said_as: Option<AssistantMessagePhase>| {
+        let mut item = crate::engine::fake::assistant_item(&thread, &ItemId::new(id), "turn", text);
+        if let TurnItemBody::AssistantMessage { phase, .. } = &mut item.body {
+            *phase = said_as;
+        }
+        LogEvent::ItemCompleted(Box::new(ItemCompleted {
+            run_id: RunId::new(run),
+            item,
+            engine_locator: None,
+            blob: None,
+            full_item: None,
+        }))
+    };
+    let started = |run: &str| {
+        LogEvent::RunStarted(RunStarted {
+            run_id: RunId::new(run),
+            input_ids: vec![],
+            generation: 1,
+            engine_ref: None,
+        })
+    };
+    let finished = |run: &str| {
+        LogEvent::RunFinished(RunFinished {
+            run_id: RunId::new(run),
+            outcome: RunOutcome::Completed,
+            stopped_by: None,
+            reason: None,
+            token_usage: None,
+            model_unavailable: None,
+        })
+    };
+    let note = Some(AssistantMessagePhase::Commentary);
+    store
+        .append(
+            &thread,
+            vec![
+                started("r_notes"),
+                said("r_notes", "n1", "Reading the journal.", note.clone()),
+                said("r_notes", "n2", leak, None),
+                finished("r_notes"),
+                started("r_answer"),
+                said("r_answer", "a1", &format!("It is free.\n{leak}"), None),
+                said("r_answer", "a2", "Checking once more.", note),
+                finished("r_answer"),
+            ],
+        )
+        .unwrap();
+    let reply =
+        |run: &str| super::runner::run_reply_and_notified(&store, &thread, &RunId::new(run)).0;
+    assert_eq!(reply("r_notes"), None);
+    assert_eq!(reply("r_answer").as_deref(), Some("It is free."));
+}
+
 /// P1-03.7 (c), upstream t3code `88df74df7a` #48256: the reply of a finished scheduled run is read
 /// back to that run's start, never through the bound thread's whole history.
 #[test]

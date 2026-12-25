@@ -496,6 +496,10 @@
       "types": "./src/markdownAssistantInsights.ts",
       "import": "./src/markdownAssistantInsights.ts"
     },
+    "./markdownHtmlParser": {
+      "types": "./src/markdownHtmlParser.ts",
+      "import": "./src/markdownHtmlParser.ts"
+    },
     "./markdownPipeline": {
       "types": "./src/markdownPipeline.ts",
       "import": "./src/markdownPipeline.ts"

@@ -162,6 +162,7 @@ impl Phone {
             deadline: tokio::time::Instant::now() + Duration::from_secs(30),
             secret_requests: None,
             cursor_batch_hook: None,
+            upload_roots: Default::default(),
         };
         tune(&mut ctx);
         self.engine.call(ctx, method, args).await

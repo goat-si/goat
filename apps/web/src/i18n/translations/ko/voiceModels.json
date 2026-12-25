@@ -1,7 +1,7 @@
 {
   "voiceModels.cancelDownload": "내려받기 취소",
   "voiceModels.consentLocal": "음성 입력은 이 기기에서 처리돼요. Hugging Face에서 음성 모델을 한 번 내려받으면 그다음부터는 오프라인으로 받아쓸 수 있고 녹음은 이 기기 밖으로 나가지 않아요.",
-  "voiceModels.consentRemote": "음성 입력은 이 앱이 연결된 머신에서 처리돼요. 그 머신에 Hugging Face에서 음성 모델을 한 번 내려받으세요. 녹음은 그 머신으로만 가요.",
+  "voiceModels.consentRemote": "음성 입력은 이 앱이 연결된 기기에서 처리돼요. 그 기기에 Hugging Face에서 음성 모델을 한 번 내려받으세요. 녹음은 그 기기로만 가요.",
   "voiceModels.download": "내려받기",
   "voiceModels.downloadedOnly": "내려받은 모델만",
   "voiceModels.downloading": "내려받는 중… {percent}% · {total} MB 중 {done} MB",

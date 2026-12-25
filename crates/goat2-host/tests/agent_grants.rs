@@ -854,6 +854,7 @@ async fn blocking_require_grant_wakes_immediately_on_stop_mode_downgrade_and_arc
         req_id: "r".into(),
         client_request_id: "stop-1".into(),
         thread_id: id1.clone(),
+        expected_run_id: None,
     })
     .await
     .unwrap();

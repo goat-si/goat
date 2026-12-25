@@ -162,6 +162,7 @@ async fn issue_6793_real_wiring_pause_does_not_deadlock_and_preserves_sidecar_tr
         deadline: tokio::time::Instant::now() + Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     // 1) Operator pauses an unpaused emulator: MUST NOT self-deadlock on `DeviceService::inner`

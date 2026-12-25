@@ -424,3 +424,57 @@ async fn real_loop_arms_the_deadline_then_wakes_without_a_second_event() {
     }
     assert_eq!(store.list_briefings(2).expect("delivery").len(), 1);
 }
+
+#[tokio::test]
+async fn proactive_checks_never_read_a_chat_with_google_workspace_data() {
+    use super::harvester::{HarvestScope, harvest_sources, snapshot_recent_open_threads};
+    let opened = now_ms() - TWO_HOURS - 5000;
+    let (_dir, host, id, store) = fixture(opened);
+    let settings = host.settings_store().get().proactive_bot.clone();
+    let scope = HarvestScope::ThreadsOnly;
+    // Control: the same chat without the data is read by all three.
+    let batch = harvest_sources(&host, &store, &settings, scope, false, now_ms()).await;
+    assert_eq!(batch.items.len(), 1);
+    assert_eq!(batch.project_memory_updates.len(), 1);
+    assert_eq!(snapshot_recent_open_threads(&host, &settings).len(), 1);
+
+    host.note_workspace_data(&id, &["gmail".to_owned()].into())
+        .expect("mark");
+    let batch = harvest_sources(&host, &store, &settings, scope, false, now_ms()).await;
+    assert!(batch.items.is_empty());
+    assert!(batch.project_memory_updates.is_empty());
+    assert!(
+        batch
+            .pending_watermarks
+            .iter()
+            .any(|mark| mark.cursor.is_some()),
+        "the reading position still moves past the chat"
+    );
+    assert!(snapshot_recent_open_threads(&host, &settings).is_empty());
+    let mut deadlines = Deadlines::default();
+    deadlines.reset(&host, now_ms());
+    deadlines.tick(&host, &store, now_ms).await;
+    assert!(store.list_briefings(10).expect("briefings").is_empty());
+}
+
+#[tokio::test]
+async fn a_recap_repeats_no_words_of_a_chat_with_google_workspace_data() {
+    let (_dir, host, id, _store) = fixture(now_ms());
+    let said = serde_json::from_value(serde_json::json!({
+        "type": "item.completed", "runId": "run_1",
+        "item": {
+            "id": "a1", "threadId": id, "runId": "run_1", "providerThreadId": null,
+            "providerTurnId": null, "nativeItemRef": null, "parentItemId": null, "ordinal": 9,
+            "status": "completed", "title": null, "startedAt": null, "completedAt": null,
+            "updatedAt": "2026-12-24T00:00:00Z", "type": "assistant_message", "messageId": "m1",
+            "text": "words of a mail", "streaming": false
+        }
+    }))
+    .expect("item");
+    host.append(&id, vec![said]).expect("append");
+    let recap = || crate::bot::silent_recap::build_silent_recap(&host, &id).expect("recap");
+    assert!(recap().last_assistant_snippet.is_some());
+    host.note_workspace_data(&id, &["gmail".to_owned()].into())
+        .expect("mark");
+    assert_eq!(recap().last_assistant_snippet, None);
+}

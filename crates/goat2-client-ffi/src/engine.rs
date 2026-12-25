@@ -381,41 +381,9 @@ impl ClientCoreEngine {
         })
     }
 
-    /// Remove every scope opened under another account generation; returns how many.
-    pub fn retain_account_generation(
-        &self,
-        account_generation: u64,
-    ) -> Result<u64, ClientCoreError> {
-        self.mutate_state(|state| {
-            let removed = state.core.retain_account_generation(account_generation);
-            state.drop_routes_of_removed_scopes();
-            removed
-        })
-    }
-
     /// The scopes held, in order.
     pub fn scopes(&self) -> Result<Vec<StreamScope>, ClientCoreError> {
         self.read(ClientCore::scopes)
-    }
-
-    /// Record a thread's cursor before applying that epoch's frames (a new epoch queues `SourceReset`).
-    pub fn observe_cursor(
-        &self,
-        scope: StreamScope,
-        source_thread: String,
-        cursor: ThreadCursor,
-    ) -> Result<CursorOutcome, ClientCoreError> {
-        self.mutate(|core| core.observe_cursor(&scope, &source_thread, cursor))
-    }
-
-    /// Log lines held for the thread (the expanded window while a folded turn is open).
-    pub fn set_line_window(
-        &self,
-        scope: StreamScope,
-        source_thread: String,
-        line_window: u64,
-    ) -> Result<bool, ClientCoreError> {
-        self.mutate(|core| core.set_line_window(&scope, &source_thread, line_window))
     }
 
     /// Apply frames of one scope in order under one lock, then wake listeners and count the frames as transport
@@ -437,18 +405,6 @@ impl ClientCoreEngine {
         let report = self.mutate(|core| apply_frames(core, &scope, frames))?;
         self.record_activity(count, bytes)?;
         Ok(report)
-    }
-
-    /// Apply one `text_append` frame and return what it did (for callers that need the item and kind).
-    pub fn apply_text_append(
-        &self,
-        scope: StreamScope,
-        frame: TextAppendInput,
-    ) -> Result<AppendOutcome, ClientCoreError> {
-        let bytes = frame.text.len() as u64;
-        let outcome = self.mutate(|core| core.apply_text_append(&scope, &frame))?;
-        self.record_activity(1, bytes)?;
-        Ok(outcome)
     }
 
     /// Route the raw frames of host subscription `sub_id` (its `subId`) to `scope` (see `classify_and_ingest_raw`),
@@ -641,16 +597,6 @@ impl ClientCoreEngine {
         Ok(found)
     }
 
-    /// Count socket frames the native side consumed without passing them to the engine (other frame types), so the
-    /// heartbeat covers them too.
-    pub fn record_transport_activity(
-        &self,
-        frames: u64,
-        bytes: u64,
-    ) -> Result<(), ClientCoreError> {
-        self.record_activity(frames, bytes)
-    }
-
     /// Activity counted since the last heartbeat and not signalled yet (poll it on a timer to flush the tail of a
     /// burst). Calls no listener.
     pub fn take_transport_activity(&self) -> Result<Option<TransportActivity>, ClientCoreError> {
@@ -700,5 +646,62 @@ impl ClientCoreEngine {
             routes: state.routes.len() as u64,
             pending_changes: state.core.pending_changes(),
         })
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl ClientCoreEngine {
+    /// Remove every scope opened under another account generation; returns how many.
+    pub fn retain_account_generation(
+        &self,
+        account_generation: u64,
+    ) -> Result<u64, ClientCoreError> {
+        self.mutate_state(|state| {
+            let removed = state.core.retain_account_generation(account_generation);
+            state.drop_routes_of_removed_scopes();
+            removed
+        })
+    }
+
+    /// Record a thread's cursor before applying that epoch's frames (a new epoch queues `SourceReset`).
+    pub fn observe_cursor(
+        &self,
+        scope: StreamScope,
+        source_thread: String,
+        cursor: ThreadCursor,
+    ) -> Result<CursorOutcome, ClientCoreError> {
+        self.mutate(|core| core.observe_cursor(&scope, &source_thread, cursor))
+    }
+
+    /// Log lines held for the thread (the expanded window while a folded turn is open).
+    pub fn set_line_window(
+        &self,
+        scope: StreamScope,
+        source_thread: String,
+        line_window: u64,
+    ) -> Result<bool, ClientCoreError> {
+        self.mutate(|core| core.set_line_window(&scope, &source_thread, line_window))
+    }
+
+    /// Apply one `text_append` frame and return what it did (for callers that need the item and kind).
+    pub fn apply_text_append(
+        &self,
+        scope: StreamScope,
+        frame: TextAppendInput,
+    ) -> Result<AppendOutcome, ClientCoreError> {
+        let bytes = frame.text.len() as u64;
+        let outcome = self.mutate(|core| core.apply_text_append(&scope, &frame))?;
+        self.record_activity(1, bytes)?;
+        Ok(outcome)
+    }
+
+    /// Count socket frames the native side consumed without passing them to the engine (other frame types), so the
+    /// heartbeat covers them too.
+    pub fn record_transport_activity(
+        &self,
+        frames: u64,
+        bytes: u64,
+    ) -> Result<(), ClientCoreError> {
+        self.record_activity(frames, bytes)
     }
 }

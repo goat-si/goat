@@ -41,6 +41,7 @@ import java.time.Instant
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.BotAnsweredRuns
 import si.goat.mobile.core.rpc.HostStatusRecord
 import si.goat.mobile.features.threads.InlineApprovalPayload
 import si.goat.mobile.features.threads.InlineDecisionState
@@ -52,6 +53,8 @@ import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ProviderApprovalOption
 import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.SubagentRunStatus
+import si.goat.mobile.features.threads.ThreadFeedAnswerPhase
+import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.resolveApprovalPresentation
@@ -223,6 +226,16 @@ internal object LiveGoatBotFullSupport {
             GoatBotApprovalOption("decline", "Decline", false),
         )
 
+    /**
+     * Whether a message is the bot speaking to the person: not a note to itself between its work, and not the end of a turn it
+     * already answered. One the host also sent stays, because it stands for that line too.
+     */
+    private fun isForPerson(item: ThreadFeedItem, rawTid: String?): Boolean {
+        val isNote = item.phase == ThreadFeedAnswerPhase.COMMENTARY
+        if (!isNote && (rawTid == null || !BotAnsweredRuns.hides(rawTid, item.runId, item.id))) return true
+        return rawTid != null && BotAnsweredRuns.wasTold(rawTid, item.runId, item.body)
+    }
+
     fun projectEntries(
         scopedKey: String?,
         rawTid: String?,
@@ -265,7 +278,7 @@ internal object LiveGoatBotFullSupport {
                     val result = workResults.of(item, ts)
                     if (result != null) {
                         projected.add(GoatBotEntry.WorkResult(item.id, ts, listOf(result)))
-                    } else {
+                    } else if (isForPerson(item, rawTid)) {
                         GoatBotReplyText.shown(item.body)?.let { shown ->
                             projected.add(GoatBotEntry.Bot(item.id, shown, ts, tone = GoatBotBotTone.REPLY, proactive = item.source == "proactive"))
                         }
@@ -456,7 +469,8 @@ internal object LiveGoatBotFullSupport {
                 ),
             )
         }
-        val streamingDelta = scopedKey?.let { runtime.streamingDeltaFlows[it]?.value }
+        val streamingDelta = scopedKey?.takeUnless { rawTid != null && BotAnsweredRuns.isLiveRunAnswered(rawTid) }
+            ?.let { runtime.streamingDeltaFlows[it]?.value }
             ?.let { GoatBotReplyText.shown(it, streaming = true) }
         val waiting = scopedKey?.let { LiveGoatBotOutbox.waiting(it, threadSnap) }.orEmpty()
         LiveGoatBotOutbox.project(projected, waiting, maxOf(lastTs + 1L, runtime.clockMs()))

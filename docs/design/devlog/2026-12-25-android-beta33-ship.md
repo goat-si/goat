@@ -79,6 +79,15 @@ requests were sent to it), a push to a phone, TalkBack, an upload to Google Play
 repository's rules ask for it), a check of the new sentences by native speakers, and the full JVM suites with the real Rust library. The screenshots are
 headless renders.
 
+## After the release: goat2 merged in
+
+The release is built from acdac9867e. While its checks ran, `goat2` moved to 8d09bebbef, and #7363 and #7364 conflicted with this branch.
+
+- #7363 moved the fallback supervisor out of the app and the draft models to a file of their own. The changes of L8 and L5 moved along.
+- #7364 chose one Korean word per thing. "Connect computer" is "기기 연결" now, and "Change computer" is "기기 변경". `KoreanOneWordTest` passes on the new texts.
+- #7363 stopped exporting 202 Rust functions. The app compiles against bindings generated from the merged tree, so no lane calls one of them.
+- The numbers of the full suites on the merged tree are in the pull request.
+
 ## What stays shut
 
 `GOOGLE_DISCONNECT_PURGE_CONFIRMATION_UI_IMPLEMENTED` is `false`. Gmail, Calendar, Drive, Docs, Sheets and Slides cannot be connected.

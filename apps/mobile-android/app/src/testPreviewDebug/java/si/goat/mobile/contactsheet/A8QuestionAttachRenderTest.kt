@@ -78,16 +78,10 @@ class A8QuestionAttachRenderTest {
 
     @After
     fun tearDown() {
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
         ShadowChoreographer.reset()
     }
 
-    private fun removeWindowsExcept(keep: View?) {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().filter { it !== keep }.forEach { remove.invoke(global, it, true) }
-    }
 
     @Test
     fun renderQuestionCardsWithAttachmentsAndGatesLightAndDark() {
@@ -259,7 +253,7 @@ class A8QuestionAttachRenderTest {
         val out = File(outputDir, fileName)
         ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels), out)
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
         return out
     }
 

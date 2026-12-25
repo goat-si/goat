@@ -487,6 +487,7 @@ fn item(rule: &ProactiveWatchRule, url: &str, read: &Read, now_ms: i64) -> Proac
         watch: Some(ProactiveItemWatch {
             rule_id: rule.id.clone(),
             kind: ProactiveWatchKind::Web,
+            settings_deep_link: Some(super::watches::RULE_SETTINGS.to_owned()),
         }),
     }
 }

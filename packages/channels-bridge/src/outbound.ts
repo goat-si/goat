@@ -154,6 +154,7 @@ async function verifyDiscordChannelBelongsToGuild(
   botToken: string,
   channelId: string,
   expectedGuildId: string,
+  accountId: string,
   runtime: AuthRuntime,
 ): Promise<void> {
   const cached = await env.DB.prepare(
@@ -199,12 +200,14 @@ async function verifyDiscordChannelBelongsToGuild(
   const channelType = typeof channelTypeRaw === "number" ? channelTypeRaw : 0;
 
   if (resolvedGuildId.length > 0) {
+    // The account can be deleted during the lookup: cache only for a server it still has bound.
     await env.DB.prepare(
       "INSERT INTO discord_channel_guilds (channel_id, guild_id, channel_type, verified_at) " +
-        "VALUES (?, ?, ?, ?) " +
+        "SELECT ?, ?, ?, ? WHERE EXISTS " +
+        "(SELECT 1 FROM channel_bindings WHERE platform = 'discord' AND external_scope_id = ? AND account_id = ?) " +
         "ON CONFLICT(channel_id) DO UPDATE SET guild_id = excluded.guild_id, channel_type = excluded.channel_type, verified_at = excluded.verified_at",
     )
-      .bind(channelId, resolvedGuildId, channelType, runtime.nowSec())
+      .bind(channelId, resolvedGuildId, channelType, runtime.nowSec(), resolvedGuildId, accountId)
       .run();
   }
 
@@ -425,7 +428,7 @@ export async function handleDiscordOutboundSend(
   }
 
   await assertHostOwnsScope(env, "discord", guildId, identity.accountId, identity.nodeId);
-  await verifyDiscordChannelBelongsToGuild(env, botToken, channelId, guildId, runtime);
+  await verifyDiscordChannelBelongsToGuild(env, botToken, channelId, guildId, identity.accountId, runtime);
 
   const encodedChannel = encodeURIComponent(channelId);
   let targetUrl: string;

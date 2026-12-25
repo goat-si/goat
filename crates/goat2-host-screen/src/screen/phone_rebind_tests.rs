@@ -186,6 +186,7 @@ impl Sidecar {
             deadline: Instant::now() + cell_left,
             secret_requests: None,
             cursor_batch_hook: None,
+            upload_roots: Default::default(),
         };
         self.engine
             .call(ctx, PhoneMethod::PhoneBind, json!({ "deviceId": id }))

@@ -87,6 +87,11 @@ pub(crate) fn phone_call_action(method: PhoneMethod) -> Option<AgentCursorAction
         | PhoneMethod::PhoneWaitAuth
         | PhoneMethod::PhoneBatch
         | PhoneMethod::PhoneListApps
+        | PhoneMethod::PhoneSyslog
+        | PhoneMethod::PhoneRecord
+        | PhoneMethod::PhoneDnd
+        | PhoneMethod::PhoneVoiceover
+        | PhoneMethod::PhoneFiles
         | PhoneMethod::PhoneClipboard => None,
     }
 }

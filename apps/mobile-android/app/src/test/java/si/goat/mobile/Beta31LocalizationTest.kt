@@ -176,7 +176,7 @@ class Beta31LocalizationTest {
         inLanguage("ko", { GoatBotTriggerPopover(listOf(GoatBotSuggestionSection("Commands", rows)), onSelect = {}, onDismiss = {}) }) {
             assertTrue(texts().toString(), has("컨텍스트를 지우고 새 세션 시작") && has("스레드 · mini"))
             assertTrue("a thread keeps its title", has("Working"))
-            assertTrue("a machine is called one in Korean: ${texts()}", has("머신") && !has("Machine"))
+            assertTrue("a machine is called one in Korean: ${texts()}", has("기기") && !has("Machine"))
             assertTrue("a machine keeps its name", has("Offline"))
             assertTrue("what a person wrote stays", has("Working for the design team"))
         }

@@ -1,5 +1,6 @@
 {
   "automations.action.enableAria": "Activer {title}",
+  "automations.action.pauseAll": "Tout mettre en pause",
   "automations.action.pauseAria": "Mettre {title} en pause",
   "automations.action.runNowAria": "Lancer {title} maintenant",
   "automations.cadence.everyDay": "Tous les jours",

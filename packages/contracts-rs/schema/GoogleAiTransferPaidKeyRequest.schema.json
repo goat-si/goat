@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Request body for [GOOGLE_AI_TRANSFER_PAID_KEY_PATH].",
+  "properties": {
+    "attested": {
+      "type": "boolean"
+    },
+    "fingerprint": {
+      "type": "string"
+    },
+    "providerInstanceId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "providerInstanceId",
+    "fingerprint",
+    "attested"
+  ],
+  "title": "GoogleAiTransferPaidKeyRequest",
+  "type": "object"
+}

@@ -817,7 +817,18 @@ fn detaching_a_thread_keeps_its_artifacts() {
         req.thread_id = Some(ThreadId::new(thread));
         ids.push(store.create(req).unwrap().artifact.artifact_id);
     }
+    let of = |thread: &str| {
+        let mut found = store.artifacts_of(&ThreadId::new(thread)).unwrap();
+        found.sort();
+        found
+    };
+    let mut first_two = ids[..2].to_vec();
+    first_two.sort();
+    assert_eq!(of("thr_1"), first_two);
+    assert_eq!(of("thr_2"), ids[2..]);
+    assert!(of("thr_3").is_empty());
     assert_eq!(store.detach_thread(&ThreadId::new("thr_1")).unwrap(), 2);
+    assert!(of("thr_1").is_empty());
     assert_eq!(store.get(&ids[0]).unwrap().thread_id, None);
     assert_eq!(store.read(&ids[1], None).unwrap().text, "thr_1");
     assert_eq!(
@@ -1282,5 +1293,17 @@ fn pre_migration_sqlite_safety_backup_captures_v3_snapshot_and_sweeps_stale_temp
     assert!(
         newer_tmp.exists(),
         "SchemaTooNew refusal must leave store folder untouched"
+    );
+}
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(
+        dir.path(),
+        super::sqlite::DB_FILE,
+        |dir| {
+            drop(open(dir));
+        },
     );
 }

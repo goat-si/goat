@@ -308,6 +308,13 @@ fn a_still_picture_needs_no_engine() {
                 face.advance(40.0);
                 face.set_state(state);
                 assert_eq!(*face.rest(), still, "{shape} {state:?} at {size_px} px");
+                // A new face starts from its still picture.
+                let mut face = FaceEngine::new(shape, "bot", size_px, state);
+                assert_eq!(
+                    *face.frame(),
+                    still,
+                    "{shape} {state:?} starts at {size_px} px"
+                );
             }
         }
     }

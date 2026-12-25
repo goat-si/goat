@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.LinkedSecretStore as InMemorySecretStore
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -112,16 +113,6 @@ class Beta21ClientIdentityAndVoiceTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     private fun pairedHost(phoneKeyRef: String? = null) = PersistedPairedHost(
         environmentId = ENV, label = "Mac Studio", nodeId = "node-mac-1", remoteNoisePubB64 = REMOTE_PUB,

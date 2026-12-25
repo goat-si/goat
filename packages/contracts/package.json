@@ -48,6 +48,10 @@
       "types": "./src/agentSurface/callArguments.ts",
       "import": "./src/agentSurface/callArguments.ts"
     },
+    "./agentSurface/names": {
+      "types": "./src/agentSurface/names.ts",
+      "import": "./src/agentSurface/names.ts"
+    },
     "./agentSurface/listing": {
       "types": "./src/agentSurface/listing.ts",
       "import": "./src/agentSurface/listing.ts"

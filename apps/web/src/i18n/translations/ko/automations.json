@@ -1,5 +1,6 @@
 {
   "automations.action.enableAria": "{title} 활성화",
+  "automations.action.pauseAll": "모두 일시 중지",
   "automations.action.pauseAria": "{title} 일시 중지",
   "automations.action.runNowAria": "{title} 지금 실행",
   "automations.cadence.everyDay": "매일",

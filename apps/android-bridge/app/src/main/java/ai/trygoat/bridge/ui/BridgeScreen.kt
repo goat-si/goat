@@ -61,6 +61,9 @@ data class BridgeUiState(
     val codeError: Boolean = false,
     val exitCause: ExitCause? = null,
     val apps: List<ProtectedApp> = emptyList(),
+    /** Null when this phone cannot do it, or screen control is off. */
+    val screenCovered: Boolean? = null,
+    val volumePause: Boolean = false,
 )
 
 interface BridgeActions : SetupActions {
@@ -70,6 +73,8 @@ interface BridgeActions : SetupActions {
     fun resume()
     fun revokeAll()
     fun setAppAllowed(packageName: String, allowed: Boolean)
+    fun setScreenCovered(covered: Boolean)
+    fun setVolumePause(on: Boolean)
     fun dismissExitCause()
     fun copyPhoneId()
 }
@@ -152,6 +157,13 @@ private fun StatusContent(state: BridgeUiState, actions: BridgeActions) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         HealthRow(R.string.step_battery, state.setup.batteryExempt, actions::openBatteryExemption)
     }
+    Section(stringResource(R.string.working_title)) {
+        if (state.screenCovered != null) {
+            ChoiceRow(R.string.cover_screen, R.string.cover_screen_body, state.screenCovered, actions::setScreenCovered)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
+        ChoiceRow(R.string.volume_pause, R.string.volume_pause_body, state.volumePause, actions::setVolumePause)
+    }
     if (state.apps.isNotEmpty()) Apps(state.apps, actions)
     QuietButton(stringResource(R.string.copy_phone_id), actions::copyPhoneId)
 }
@@ -179,6 +191,25 @@ private fun HealthRow(@StringRes title: Int, on: Boolean, fix: () -> Unit) {
             style = MaterialTheme.typography.bodyLarge,
             color = if (on) MaterialTheme.colorScheme.onSurfaceVariant else colorResource(R.color.bridge_warning),
         )
+    }
+}
+
+@Composable
+private fun ChoiceRow(@StringRes title: Int, @StringRes body: Int, on: Boolean, change: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(on, role = Role.Switch, onValueChange = change)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+            Text(stringResource(title), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = on, onCheckedChange = null)
     }
 }
 

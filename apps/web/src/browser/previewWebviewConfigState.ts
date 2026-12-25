@@ -8,7 +8,7 @@
 // null (v1: AsyncResult failure -> Option.getOrNull = null) and is retried on the next mount.
 // docs/PROVENANCE.md bridge table.
 import type { DesktopPreviewWebviewConfig, EnvironmentId } from "@goat2/contracts";
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 
 import { previewBridge } from "../components/preview/previewBridge";
 
@@ -85,32 +85,41 @@ export function loadPreviewWebviewConfig(
   return request;
 }
 
+/** One webview's configuration, loaded once something shows it. It keeps the one it has, also past MAX_TAB_CONFIGS. */
+function configSource(key: string, environmentId: EnvironmentId, profileId: string | undefined, tabNonce: string | undefined) {
+  let config = loaded.get(key) ?? null;
+  return {
+    key,
+    read: () => config,
+    subscribe: (changed: () => void) => {
+      if (config !== null) return () => {};
+      let live = true;
+      loadPreviewWebviewConfig(environmentId, profileId, tabNonce).then(
+        (next) => {
+          if (!live) return;
+          config = next;
+          changed();
+        },
+        (error: unknown) => console.error(error),
+      );
+      return () => {
+        live = false;
+      };
+    },
+  };
+}
+
 export function usePreviewWebviewConfig(
   environmentId: EnvironmentId,
   profileId?: string,
   tabNonce?: string,
 ): DesktopPreviewWebviewConfig | null {
   const key = configKey(environmentId, profileId, tabNonce);
-  const [result, setResult] = useState<{ key: string; config: DesktopPreviewWebviewConfig } | null>(() => {
-    const done = loaded.get(key);
-    return done ? { key, config: done } : null;
-  });
-  useEffect(() => {
-    const cached = loaded.get(key);
-    if (cached !== undefined) {
-      setResult((current) => (current?.key === key ? current : { key, config: cached }));
-      return;
-    }
-    let cancelled = false;
-    loadPreviewWebviewConfig(environmentId, profileId, tabNonce).then(
-      (config) => {
-        if (!cancelled) setResult({ key, config });
-      },
-      (error: unknown) => console.error(error),
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [environmentId, key, profileId, tabNonce]);
-  return result?.key === key ? result.config : null;
+  const [kept, setKept] = useState(() => configSource(key, environmentId, profileId, tabNonce));
+  let source = kept;
+  if (source.key !== key) {
+    source = configSource(key, environmentId, profileId, tabNonce);
+    setKept(source);
+  }
+  return useSyncExternalStore(source.subscribe, source.read, source.read);
 }

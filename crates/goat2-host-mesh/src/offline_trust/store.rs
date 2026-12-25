@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use goat2_host_kit::sqlite_journal::Journal;
 use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
@@ -136,7 +137,7 @@ pub struct OfflineTrustStore {
     pub(super) limits: Limits,
 }
 
-/// Opens (creating) the database in WAL mode with its schema; the file is owner-only.
+/// Opens (creating) the database with its schema, in WAL mode except on a shared folder; the file is owner-only.
 pub(super) fn open_connection(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -144,9 +145,10 @@ pub(super) fn open_connection(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     owner_only(path);
     conn.busy_timeout(Duration::from_secs(5))?;
-    let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
-    if !mode.eq_ignore_ascii_case("wal") {
-        tracing::warn!(%mode, "the offline trust store did not switch to WAL");
+    let journal = Journal::prepare(&conn, "offline-trust")?;
+    let mode = journal.apply(&conn, "FULL")?;
+    if !mode.eq_ignore_ascii_case(journal.mode()) {
+        tracing::warn!(%mode, "the offline trust store did not switch its journal");
     }
     conn.execute_batch(SCHEMA)?;
     Ok(conn)

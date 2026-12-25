@@ -14,6 +14,7 @@
 //! PKCE verifier is ever logged, put in an error, a `Debug` output or a wire shape.
 
 pub mod challenge;
+mod connect_gate;
 mod credential;
 mod declarative;
 pub mod discovery;
@@ -22,6 +23,7 @@ mod fetch;
 mod flow;
 pub mod gateway;
 mod gateway_tiers;
+mod gateway_transfer;
 mod inject;
 pub mod net_guard;
 mod port;
@@ -48,6 +50,7 @@ pub use challenge::{
     parse_bearer_challenge_headers, validate_challenge_metadata_url,
 };
 pub use gateway::{GATEWAY_SIGN_IN_ERROR, gateway_router};
+pub use gateway_transfer::TransferDenial;
 pub use goat2_host_secrets::mcp_oauth_sealed as sealed_store;
 pub use inject::{GatewaySession, gateway_url, resolve_session};
 pub use net_guard::NetGuard;
@@ -80,6 +83,30 @@ pub trait McpOAuthScope: Send + Sync {
     fn bot_id(&self, _thread_id: &str) -> Option<String> {
         None
     }
+
+    /// Whether data of these Google Workspace connectors may go to the model `thread_id` runs on.
+    /// With `record` the thread is durably marked as holding it. A host that does not answer
+    /// refuses.
+    fn workspace_transfer(
+        &self,
+        _thread_id: &str,
+        _connectors: &std::collections::BTreeSet<String>,
+        _record: bool,
+    ) -> Result<(), TransferDenial> {
+        Err(TransferDenial::unavailable())
+    }
+
+    /// Why an app with data of these Google Workspace connectors may not be connected now. A host
+    /// that does not answer refuses.
+    fn connect_refusal(
+        &self,
+        _connectors: &std::collections::BTreeSet<String>,
+    ) -> Option<goat2_host_ports::core::google_ai_transfer::TransferRefusal> {
+        Some(goat2_host_ports::core::google_ai_transfer::TransferRefusal::Unavailable)
+    }
+
+    /// Stored consent became stricter, so a running turn may no longer be allowed.
+    fn transfer_consent_withdrawn(&self) {}
 }
 
 /// Current time in Unix milliseconds.
@@ -274,6 +301,20 @@ impl McpOAuthBroker {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .and_then(|s| s.bot_bindings(thread_id))
+    }
+
+    pub(crate) fn workspace_transfer(
+        &self,
+        thread_id: &str,
+        connectors: &std::collections::BTreeSet<String>,
+        record: bool,
+    ) -> Result<(), TransferDenial> {
+        self.scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(TransferDenial::unavailable)?
+            .workspace_transfer(thread_id, connectors, record)
     }
 
     /// Record durably that `thread_id` is about to receive data from `server`, when that is a

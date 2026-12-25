@@ -171,15 +171,6 @@ where
 
 #[uniffi::export]
 impl PenTransportManager {
-    /// What arrived on an open socket. `nil` when no socket with this id is open.
-    pub fn inbound_progress(&self, socket_id: String) -> Option<PenInboundProgress> {
-        guard_ffi(Some(&self.inner.panics_caught), || {
-            let slot = self.lookup_active_slot(&socket_id)?;
-            Ok(slot.inbound.snapshot(slot.generation))
-        })
-        .ok()
-    }
-
     /// Whether the host agreed to compress what it sends on an open socket. `nil` when no socket with this id is open.
     pub fn compression(&self, socket_id: String) -> Option<PenCompression> {
         guard_ffi(Some(&self.inner.panics_caught), || {
@@ -196,6 +187,18 @@ impl PenTransportManager {
                 ZstdGrantMode::Off if offer.is_settled() => PenCompression::Declined,
                 ZstdGrantMode::Off => PenCompression::Offered,
             })
+        })
+        .ok()
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl PenTransportManager {
+    /// What arrived on an open socket. `nil` when no socket with this id is open.
+    pub fn inbound_progress(&self, socket_id: String) -> Option<PenInboundProgress> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            let slot = self.lookup_active_slot(&socket_id)?;
+            Ok(slot.inbound.snapshot(slot.generation))
         })
         .ok()
     }
