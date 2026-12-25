@@ -1233,18 +1233,15 @@ class LiveTF5BDevToolsParityTest {
     @Test
     fun s6_10_terminalAllowsKoreanCjkImeAndChunksLargePasteSurrogateSafely() =
         runTest(UnconfinedTestDispatcher()) {
-            val terminalScreenFile = listOf(
-                File("src/main/java/si/goat/mobile/features/devtools/terminal/TerminalScreen.kt"),
-                File("app/src/main/java/si/goat/mobile/features/devtools/terminal/TerminalScreen.kt"),
-                File("apps/mobile-android/app/src/main/java/si/goat/mobile/features/devtools/terminal/TerminalScreen.kt"),
-            ).first { it.isFile }
-            val text = terminalScreenFile.readText()
+            val terminalFolder = listOf("", "app/", "apps/mobile-android/app/")
+                .map { File(it + "src/main/java/si/goat/mobile/features/devtools/terminal") }.first { it.isDirectory }
+            val text = terminalFolder.listFiles { file -> file.extension == "kt" }.orEmpty().joinToString("\n") { it.readText() }
             assertFalse(
-                "TerminalScreen must not force KeyboardType.Ascii so Korean/CJK IME works",
+                "The terminal must not force KeyboardType.Ascii so Korean/CJK IME works",
                 text.contains("KeyboardType.Ascii"),
             )
             assertTrue(
-                "TerminalScreen should use KeyboardType.Text for full Unicode/Korean IME",
+                "The terminal should use KeyboardType.Text for full Unicode/Korean IME",
                 text.contains("KeyboardType.Text"),
             )
 
