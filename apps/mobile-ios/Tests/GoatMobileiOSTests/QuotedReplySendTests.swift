@@ -32,6 +32,12 @@ final class QuotedReplySendTests: XCTestCase {
         GoatQuotedSendForms(file: FileManager.default.temporaryDirectory.appendingPathComponent("forms-\(UUID().uuidString).json"))
     }
 
+    func testVoiceOverSaysTheTitleOnce() {
+        let english = Locale(identifier: "en"), title = GoatQuotedMessage(excerpt: "Fixed.").shownAuthor(english)
+        XCTAssertEqual(GoatQuoteL10n.spoken(author: title, excerpt: "Fixed.", english), "Quoted message, Fixed.")
+        XCTAssertEqual(GoatQuoteL10n.spoken(author: "Mina", excerpt: "Fixed.", english), "Quoted message, Mina, Fixed.")
+    }
+
     func testTheAuthorIsOneLine() {
         let quote = GoatQuotedMessage.quoting("Fixed.", messageID: "m1", author: " Release\n\n  notes bot ", kind: .bot)
         XCTAssertEqual(quote?.authorLabel, "Release notes bot")

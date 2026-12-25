@@ -39,8 +39,8 @@ enum GoatQuoteL10n {
                      zh: "编辑此消息前，请先发送或取消输入框中的引用。")
     }
 
-    /// What VoiceOver reads for the whole block.
-    static func spoken(author: String?, excerpt: String, _ l: Locale) -> String {
-        [quotedMessage(l), author, excerpt].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", ")
+    /// What VoiceOver reads for the whole block. The title of a quote without an author is said once.
+    static func spoken(author: String, excerpt: String, _ l: Locale) -> String {
+        [quotedMessage(l), author == quotedMessage(l) ? "" : author, excerpt].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
