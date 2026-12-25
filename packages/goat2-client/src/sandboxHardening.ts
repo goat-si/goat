@@ -51,8 +51,10 @@ export const ARTIFACT_IFRAME_PERMISSIONS_POLICY = [
  *   to `shadowrootmodx` in the page text (`neutralizeDeclarativeShadow`), in `document.write` and in every method that can
  *   parse one: `setHTML`, `parseHTML`, `appendHTML` and the like, with and without `Unsafe`. The safe ones drop frames but
  *   keep the root, and a frame can be added to it later. Their `stream*` forms throw. The guard attaches the renamed roots
- *   itself once parsing has ended. A write that ends inside the attribute name gets an empty comment, so a later write or
- *   the page cannot finish the name.
+ *   itself once parsing has ended.
+ * - `document.write` can build one tag from several writes, nested ones included, so a rename alone is not enough. Every
+ *   written `<template` gets an invalid `shadowrootmode` first: of two attributes with one name the parser keeps the first,
+ *   whatever is written after it. A write that ends inside `<template` itself keeps those characters for the next write.
  * It keeps its own copies of the built-ins it needs and gives option objects a null prototype, so later changes by the
  * author do not reach it. It does not stop the frame from navigating itself.
  */
@@ -69,16 +71,17 @@ const SANDBOX_FRAME_GUARD_LINES = [
   'var parentOf=getter(Node,"parentNode"),typeOf=getter(Node,"nodeType"),contentOf=getter(HTMLTemplateElement,"content"),stateOf=getter(Document,"readyState"),addedOf=getter(MutationRecord,"addedNodes"),countOf=getter(NodeList,"length");',
   'var FRAMES="iframe,frame,fencedframe",ROOTS="template[shadowrootmodx]",ANY=FRAMES+","+ROOTS;',
   'function sealed(re,flags){def(re,"exec",{value:exec});def(re,"flags",{value:flags});return re;}',
-  'var modeName=sealed(/(shadowrootmod)e/gi,"gi"),partName=sealed(/((?:^|[\\s\\/"\'])s(?:h(?:a(?:d(?:o(?:w(?:r(?:o(?:o(?:t(?:m(?:od?)?)?)?)?)?)?)?)?)?)?)?)$/i,"i"),tagStart=sealed(/<(?:$|t(?:$|e(?:$|m(?:$|p(?:$|l(?:$|a(?:$|t(?:$|e))))))))/i,"i"),armed=false;',
+  'var modeName=sealed(/(shadowrootmod)e/gi,"gi"),openTag=sealed(/(<template)(?=[\\s\\/>])/gi,"gi"),cutTag=sealed(/<(?:t(?:e(?:m(?:p(?:l(?:a(?:te?)?)?)?)?)?)?)?$/i,"i"),slice=String.prototype.slice,held="",heldFor=null;',
   'function clean(html){return run(replace,modeName,[html,"$1x"]);}',
+  'function has(el,name){return run(getAttr,el,["shadowroot"+name])!==null;}',
   'function sweep(root,find){var el,mode,host,made;while((el=run(find,root,[FRAMES])))run(remove,el,[]);',
-  'if(run(stateOf,document,[])!=="loading")while((el=run(find,root,[ROOTS]))){mode=run(lower,run(getAttr,el,["shadowrootmodx"]),[]);run(dropAttr,el,["shadowrootmodx"]);if(mode!=="open"&&mode!=="closed")continue;host=run(parentOf,el,[]);try{made=run(attachGuarded,host,[{__proto__:null,mode:mode}]);run(append,made,[run(contentOf,el,[])]);run(remove,el,[]);}catch(_e){}}}',
+  'if(run(stateOf,document,[])!=="loading")while((el=run(find,root,[ROOTS]))){mode=run(lower,run(getAttr,el,["shadowrootmodx"]),[]);run(dropAttr,el,["shadowrootmodx"]);if(mode!=="open"&&mode!=="closed")continue;host=run(parentOf,el,[]);try{made=run(attachGuarded,host,[{__proto__:null,mode:mode,delegatesFocus:has(el,"delegatesfocus"),serializable:has(el,"serializable")}]);run(append,made,[run(contentOf,el,[])]);run(remove,el,[]);}catch(_e){}}}',
   'function watch(root,find){run(observe,new MO(function(records){for(var i=0;i<records.length;i++){var list=run(addedOf,records[i],[]),n=run(countOf,list,[]);for(var j=0;j<n;j++)if(run(typeOf,list[j],[])===1&&(run(matches,list[j],[ANY])||run(findIn,list[j],[ANY]))){sweep(root,find);return;}}}),[root,{__proto__:null,childList:true,subtree:true}]);sweep(root,find);}',
   'function attachGuarded(init){var made=null,opts={__proto__:null,mode:init.mode,clonable:false},v;if((v=init.delegatesFocus)!==undefined)opts.delegatesFocus=v;if((v=init.slotAssignment)!==undefined)opts.slotAssignment=v;if((v=init.serializable)!==undefined)opts.serializable=v;if((v=init.customElementRegistry)!==undefined)opts.customElementRegistry=v;run(later,window,[function(){if(made)watch(made,findRoot);}]);made=run(attach,this,[opts]);return made;}',
-  'function guardWrite(key){var orig=DP[key];lock(DP,key,function(){var html="";for(var i=0;i<arguments.length;i++)html+=`${arguments[i]}`;html=clean(html);if(!armed&&run(exec,tagStart,[html]))armed=true;if(armed)html=run(replace,partName,[html,"$1<!"+"---->"]);return run(orig,this,[html]);});}',
+  'function guardWrite(end){var orig=DP.write;return function(){var html=heldFor===this?held:"";for(var i=0;i<arguments.length;i++)html+=`${arguments[i]}`;html=run(replace,openTag,[clean(html+end),"$1 shadowrootmode=x"]);var cut=run(exec,cutTag,[html]);held=cut?run(slice,html,[cut.index]):"";heldFor=this;return run(orig,this,[cut?run(slice,html,[0,cut.index]):html]);};}',
   'function guardHtml(owner,key){var orig=owner[key];lock(owner,key,/^stream/i.test(key)?function(){throw new TypeError("Sandbox streaming HTML blocked");}:function(html,options){html=clean(`${html}`);return run(orig,this,options===undefined?[html]:[html,options]);});}',
   'lock(window,"__goatSandboxFrameGuard",true);watch(document,findDoc);document.addEventListener("DOMContentLoaded",function(){sweep(document,findDoc);});',
-  'lock(EP,"attachShadow",attachGuarded);guardWrite("write");guardWrite("writeln");',
+  'lock(EP,"attachShadow",attachGuarded);var write=guardWrite(""),writeln=guardWrite("\\n");lock(DP,"write",write);lock(DP,"writeln",writeln);',
   'var types=names(window);for(var i=0;i<types.length;i++){var own=desc(window,types[i]),type=own&&own.value;if(typeof type!=="function"||!type.prototype)continue;var sides=[type,type.prototype];for(var s=0;s<2;s++){var keys=names(sides[s]);for(var k=0;k<keys.length;k++)if(/^(?:set|parse|after|append|before|prepend|replaceWith|stream[A-Za-z]*)HTML(?:Unsafe)?$/.test(keys[k]))guardHtml(sides[s],keys[k]);}}',
   '})();',
 ];

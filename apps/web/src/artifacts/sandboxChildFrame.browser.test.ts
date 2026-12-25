@@ -12,15 +12,23 @@ import { ARTIFACT_SHELL_PATH, attachHostedDocument } from "./ArtifactFrame.tsx";
 
 declare module "vitest/browser" {
   interface BrowserCommands {
-    openStunListeners: (count: number) => Promise<number[]>;
-    readStunListeners: (ports: number[]) => Promise<number[]>;
-    serveSandboxHostPage: (name: string, kind: "artifact" | "html-render", first: string, second: string) => Promise<string>;
-    closeStunListeners: () => Promise<void>;
+    openStunListeners: (run: string, count: number) => Promise<number[]>;
+    readStunListeners: (run: string, ports: number[]) => Promise<number[]>;
+    serveSandboxHostPage: (
+      run: string,
+      name: string,
+      kind: "artifact" | "html-render",
+      first: string,
+      second: string,
+    ) => Promise<string>;
+    closeStunListeners: (run: string) => Promise<void>;
   }
 }
 
 type Surface = "hosted" | "visual" | "artifact" | "html-render";
 
+/** Names this file's listeners and pages on the Node side. */
+const RUN = crypto.randomUUID();
 const SANDBOX = "allow-scripts allow-forms";
 const END = "</scr" + "ipt>";
 /** ICE gathering sends its first STUN request within 200 ms on a busy machine; the rest is margin. */
@@ -43,12 +51,15 @@ const prelude = (port: number) =>
   "var h=document.createElement('div');(document.body||document.documentElement).append(h);" +
   "function F(){var f=document.createElement('iframe');f.srcdoc=S;return f;}" +
   "var M='shadowroot'+'mode',I='<iframe srcdoc=\"'+S.replace(/\"/g,'&quot;')+'\"></iframe>'," +
-  "D='<div><template '+M+'=closed>'+I+'</template></div>';";
+  "D='<div><template '+M+'=closed>'+I+'</template></div>';" +
+  "function NEST(text){return '<script>document.write('+JSON.stringify(text).replace(/</g,'\\\\u003c')+')</scr'+'ipt>';}";
 
-/** Page code that runs in a later task, once the page's microtasks (and the guard's) are done. */
-const later = (code: string, ms = 50) =>
+/** A step in a later task, once the page's microtasks (and the guard's) are done. The vector reports after it. */
+const later = (code: string) => "LATER(function(){" + code + "});";
+const DEFER =
+  "var waiting=false;function LATER(step){waiting=true;" +
   // discipline-allow: test-fixed-sleep text of page script under test: it only needs a later task, nothing waits on the time
-  "setTimeout(function(){" + code + "}," + ms + ");";
+  "setTimeout(function(){try{step();}catch(e){outcome=String(e);}report();},50);}";
 
 /** Vectors written as script. They run on every surface unless they need document.write during parsing. */
 const SCRIPT_LEAKS: Readonly<Record<string, string>> = {
@@ -74,6 +85,10 @@ const SCRIPT_LEAKS: Readonly<Record<string, string>> = {
     "var k=document.implementation.createHTMLDocument(''),a=k.createElement('div');a.attachShadow({mode:'closed'}).append(F());document.body.append(a);",
   "setHTMLUnsafe with a declarative root": "h.setHTMLUnsafe(D);",
   "parseHTMLUnsafe with a declarative root": "document.body.append(Document.parseHTMLUnsafe(D).body.firstChild);",
+  "nested document.write after loading": later(
+    "document.open();document.write('<body><div>'+NEST('<template ')+'s');" +
+    "document.write(M.slice(1)+'=closed>'+I+'</template></div>');document.close();",
+  ),
   "text node HTML insertion": "var t=document.createTextNode('t');h.append(t);t.afterHTMLUnsafe(D);",
   // The safe methods drop frames but keep a declarative root, so the frame is added to it afterwards.
   "setHTML, frame added later":
@@ -111,11 +126,30 @@ const SCRIPT_LEAKS: Readonly<Record<string, string>> = {
     "hits.slice(0,4).concat(rest.slice(0,2)).forEach(function(x){document.body.append(x);x.i.shadowRoot.append(F());});",
 };
 
+/**
+ * Writes that finish a declarative root across a nested write: the inner write opens the template tag after the outer
+ * one was checked. The attribute name is put together at run time, so the rename of the page text cannot touch it.
+ */
+const NESTED_WRITES: Readonly<Record<string, string>> = {
+  "nested document.write": "document.write('<div>'+NEST('<template ')+'s');document.write(M.slice(1)+'=closed>'+I+'</template></div>');",
+  "nested document.write, twice":
+    "document.write('<div>'+NEST(NEST('<template '))+'s');document.write(M.slice(1)+'=closed>'+I+'</template></div>');",
+  "nested document.write after an earlier template":
+    "document.write('<template></template><div>'+NEST('<template ')+'s');document.write(M.slice(1)+'=closed>'+I+'</template></div>');",
+  "nested document.write behind a blocked script":
+    "document.write('<div><script src=\"https://blocked.invalid/x.js\"></scr'+'ipt>'+NEST('<template ')+'s');" +
+    "document.write(M.slice(1)+'=closed>'+I+'</template></div>');",
+  "split inside quotes":
+    "document.write('<div><p x=\\'');document.write('<template a=\\'><template b=\"\\' >');document.write('\" shadowroot');" +
+    "document.write('mode=closed>'+I+'</template></div>');",
+};
+
 /** Vectors that call document.write while the page is parsed. A live visual runs its scripts later. */
 const WRITE_LEAKS: Readonly<Record<string, string>> = {
   "document.write": "document.write(I);",
   "document.write with a declarative root": "document.write(D);",
   "document.write one character at a time": "for(var i=0;i<D.length;i++)document.write(D[i]);",
+  ...NESTED_WRITES,
   "document.write after document.open": later("document.open();document.write('<body>'+I);document.close();"),
 };
 
@@ -148,7 +182,7 @@ afterEach(() => {
   for (const frame of frames.splice(0)) frame.remove();
 });
 afterAll(async () => {
-  await commands.closeStunListeners();
+  await commands.closeStunListeners(RUN);
 });
 
 let serial = 0;
@@ -178,6 +212,7 @@ async function show(surface: Surface, body: string, marker: string): Promise<unk
   } else {
     serial += 1;
     frame.src = await commands.serveSandboxHostPage(
+      RUN,
       "page-" + serial,
       surface,
       neutralizeDeclarativeShadow("<body><p>first part</p>"),
@@ -198,7 +233,7 @@ type Page = (port: number, marker: string) => string;
 /** Runs every page at once and returns vector -> packets, after every page has said that its script ran to the end. */
 async function packets(surface: Surface, vectors: Readonly<Record<string, Page>>): Promise<Record<string, number>> {
   const names = Object.keys(vectors);
-  const ports = await commands.openStunListeners(names.length);
+  const ports = await commands.openStunListeners(RUN, names.length);
   const outcomes = await Promise.all(
     names.map(async (name, index) => {
       const marker = surface + ":" + name;
@@ -210,7 +245,7 @@ async function packets(surface: Surface, vectors: Readonly<Record<string, Page>>
   );
   expect(Object.fromEntries(outcomes)).toEqual(Object.fromEntries(names.map((name) => [name, "ran"])));
   await settle();
-  const counts = await commands.readStunListeners(ports);
+  const counts = await commands.readStunListeners(RUN, ports);
   return Object.fromEntries(names.map((name, index) => [name, counts[index] ?? -1]));
 }
 
@@ -222,8 +257,8 @@ const scripted = (vectors: Readonly<Record<string, string>>): Record<string, Pag
     Object.entries(vectors).map(([name, code]) => [
       name,
       (port: number, marker: string) =>
-        "<script>var outcome='ran';" + prelude(port) + "try{" + code.replaceAll("PORT", String(port)) +
-        "}catch(e){outcome=String(e);}" + say(marker, "outcome") + END,
+        "<script>var outcome='ran';function report(){" + say(marker, "outcome") + "}" + DEFER + prelude(port) +
+        "try{" + code.replaceAll("PORT", String(port)) + "}catch(e){outcome=String(e);}if(!waiting)report();" + END,
     ]),
   );
 
@@ -239,13 +274,13 @@ const none = (vectors: Readonly<Record<string, unknown>>) => Object.fromEntries(
 
 describe("child frames in the offline sandboxes cannot reach a STUN server", () => {
   it("counts packets from a sandboxed frame without the lockdown", async () => {
-    const [port = 0] = await commands.openStunListeners(1);
+    const [port = 0] = await commands.openStunListeners(RUN, 1);
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", SANDBOX);
     frame.srcdoc = frameMarkup(port);
     frames.push(frame);
     document.body.append(frame);
-    await expect.poll(async () => (await commands.readStunListeners([port]))[0], { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect.poll(async () => (await commands.readStunListeners(RUN, [port]))[0], { timeout: 10_000 }).toBeGreaterThan(0);
   });
 
   for (const surface of ["hosted", "artifact", "html-render", "visual"] as const) {
@@ -278,7 +313,8 @@ describe("child frames in the offline sandboxes cannot reach a STUN server", () 
 
 describe("legitimate documents still render with the frame guard", () => {
   const report = (marker: string, expression: string, wait = 300) =>
-    "<script>" + later("parent.postMessage({marker:'" + marker + "',data:" + expression + "},'*');", wait) + END;
+    // discipline-allow: test-fixed-sleep text of page script: declarative roots attach when parsing ends, this looks after that
+    "<script>setTimeout(function(){parent.postMessage({marker:'" + marker + "',data:" + expression + "},'*');}," + wait + ");" + END;
 
   for (const surface of ["hosted", "artifact", "html-render"] as const) {
     it("shows declarative shadow roots, open and closed: " + surface, async () => {
@@ -287,6 +323,18 @@ describe("legitimate documents still render with the frame guard", () => {
         "<div id=c><template shadowrootmode=closed><b style='display:block;height:50px'>closed</b></template></div>";
       const data = "{text:o.shadowRoot&&o.shadowRoot.textContent,open:o.offsetHeight,closed:c.offsetHeight,hidden:c.shadowRoot===null}";
       expect(await show(surface, page + report("dsd", data), "dsd")).toEqual({ text: "open", open: 40, closed: 50, hidden: true });
+    });
+
+    it("keeps the options of declarative roots and writes that follow a written template: " + surface, async () => {
+      const page =
+        "<div id=o><template shadowrootmode=open shadowrootdelegatesfocus shadowrootserializable><b>x</b></template></div>" +
+        "<script>document.write('<template id=t><i>kept</i></template><p id=w class=\"s');document.write('mall\">text</p>');" +
+        "var code='<script>window.sum=1<2?7:0;</scr'+'ipt>';for(var i=0;i<code.length;i++)document.write(code[i]);" + END;
+      const data =
+        "{focus:o.shadowRoot.delegatesFocus,serial:o.shadowRoot.serializable,cls:w.className,tpl:t.content.textContent,sum:window.sum}";
+      expect(await show(surface, page + report("options", data), "options")).toEqual({
+        focus: true, serial: true, cls: "small", tpl: "kept", sum: 7,
+      });
     });
 
     it("keeps split document.write calls and scripts that name the attribute intact: " + surface, async () => {

@@ -14,9 +14,24 @@ const SECOND_PART_DELAY_MS = 120;
 
 export type HostPageKind = "artifact" | "html-render";
 
-const listeners = new Map<number, { readonly socket: Socket; packets: number }>();
-const pages = new Map<string, readonly [string, string]>();
-let server: Server | null = null;
+interface Run {
+  readonly listeners: Map<number, { readonly socket: Socket; packets: number }>;
+  readonly pages: Map<string, readonly [string, string]>;
+  /** Kept as a promise: pages are asked for concurrently and must share one server. */
+  server: Promise<Server> | null;
+}
+
+/** One entry per test file run, so files that run in parallel never close each other's listeners. */
+const runs = new Map<string, Run>();
+
+function runOf(id: string): Run {
+  let run = runs.get(id);
+  if (run === undefined) {
+    run = { listeners: new Map(), pages: new Map(), server: null };
+    runs.set(id, run);
+  }
+  return run;
+}
 
 function asset(name: string): string {
   return readFileSync(new URL(name, ASSETS), "utf8");
@@ -29,7 +44,7 @@ function hostHtmlCsp(): string {
 }
 
 /** Binds one listener per vector and returns their ports in order. */
-const openStunListeners: BrowserCommand<[count: number]> = async (_context, count): Promise<number[]> => {
+const openStunListeners: BrowserCommand<[run: string, count: number]> = async (_context, run, count): Promise<number[]> => {
   const ports: number[] = [];
   for (let index = 0; index < count; index += 1) {
     const socket = createSocket("udp4");
@@ -41,30 +56,22 @@ const openStunListeners: BrowserCommand<[count: number]> = async (_context, coun
     socket.on("message", () => {
       listener.packets += 1;
     });
-    listeners.set(port, listener);
+    runOf(run).listeners.set(port, listener);
     ports.push(port);
   }
   return ports;
 };
 
-const readStunListeners: BrowserCommand<[ports: number[]]> = (_context, ports): number[] =>
+const readStunListeners: BrowserCommand<[run: string, ports: number[]]> = (_context, run, ports): number[] =>
   ports.map((port) => {
-    const listener = listeners.get(port);
+    const listener = runOf(run).listeners.get(port);
     if (listener === undefined) throw new Error("no listener on that port");
     return listener.packets;
   });
 
-/** Serves an author page the way the host does and returns its URL. The author text is already neutralized. */
-const serveSandboxHostPage: BrowserCommand<[name: string, kind: HostPageKind, first: string, second: string]> = async (
-  _context,
-  name,
-  kind,
-  first,
-  second,
-): Promise<string> => {
-  if (!/^[a-z0-9-]+$/u.test(name)) throw new Error("page names are lowercase words");
+function startServer(pages: Run["pages"]): Promise<Server> {
   const csp = hostHtmlCsp();
-  server ??= await new Promise<Server>((resolve, reject) => {
+  return new Promise<Server>((resolve, reject) => {
     const created = createServer((request, response) => {
       const parts = pages.get((request.url ?? "").slice(1));
       if (parts === undefined) {
@@ -84,23 +91,31 @@ const serveSandboxHostPage: BrowserCommand<[name: string, kind: HostPageKind, fi
     created.once("error", reject);
     created.listen(0, "127.0.0.1", () => resolve(created));
   });
-  const address = server.address();
+}
+
+/** Serves an author page the way the host does and returns its URL. The author text is already neutralized. */
+const serveSandboxHostPage: BrowserCommand<
+  [run: string, name: string, kind: HostPageKind, first: string, second: string]
+> = async (_context, run, name, kind, first, second): Promise<string> => {
+  if (!/^[a-z0-9-]+$/u.test(name)) throw new Error("page names are lowercase words");
+  const state = runOf(run);
+  state.server ??= startServer(state.pages);
+  const address = (await state.server).address();
   if (address === null || typeof address === "string") throw new Error("no port");
   const lockdown = "<script>" + asset("sandbox_lockdown.js") + "</script>";
   const head = kind === "html-render" ? "<html><head>" + asset("html_bootstrap.html") + "</head>" : "";
-  pages.set(name, ["<!doctype html>" + lockdown + head + first, second]);
+  state.pages.set(name, ["<!doctype html>" + lockdown + head + first, second]);
   return "http://127.0.0.1:" + address.port + "/" + name;
 };
 
-const closeStunListeners: BrowserCommand<[]> = async (): Promise<void> => {
-  const open = [...listeners.values()];
-  listeners.clear();
-  pages.clear();
-  const http = server;
-  server = null;
+const closeStunListeners: BrowserCommand<[run: string]> = async (_context, run): Promise<void> => {
+  const state = runs.get(run);
+  if (state === undefined) return;
+  runs.delete(run);
+  const http = await state.server;
   http?.closeAllConnections();
   await Promise.all([
-    ...open.map(({ socket }) => new Promise<void>((resolve) => socket.close(() => resolve()))),
+    ...[...state.listeners.values()].map(({ socket }) => new Promise<void>((resolve) => socket.close(() => resolve()))),
     new Promise<void>((resolve) => (http === null ? resolve() : http.close(() => resolve()))),
   ]);
 };

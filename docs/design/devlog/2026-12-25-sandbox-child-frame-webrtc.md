@@ -34,11 +34,16 @@ Observed in Chromium 160.0.8195.19 with a loopback UDP listener as the STUN serv
 3. **The parser creates no declarative shadow root**, because a closed one cannot be observed. `shadowrootmode` is renamed to `shadowrootmodx` in the page text,
    in `document.write` and in every HTML method that can parse one (`setHTML`, `parseHTML`, `appendHTML` and the like, with and without `Unsafe`). The guard attaches
    the renamed roots itself.
+   `document.write` can build one tag from several writes, also nested ones. So every written `<template` also gets an invalid `shadowrootmode` as its first
+   attribute. The HTML parser keeps the first of two attributes with the same name, so nothing written later counts. A write that ends inside
+   `<template` keeps those characters (9 at most) for the next write.
 4. **One text.** `crates/goat2-host-assets/src/assets/sandbox_lockdown.js` is a generated copy of the TypeScript snippet. A test compares them byte for byte.
 5. **Rejected:** Trusted Types (does not cover parsed markup, breaks pages without a default policy), nonces (inline handlers in a child still run).
 
 What authors can notice: a `srcdoc` iframe disappears without a placeholder. A script that runs while the page is parsed sees `shadowRoot === null` for declarative roots,
-which attach when parsing ends. `stream*HTML` methods throw. `clonable` is ignored. A visible code sample that spells the attribute shows `shadowrootmodx`.
+which attach when parsing ends. `stream*HTML` methods throw. `clonable` is ignored, and a declarative root loses
+`shadowrootclonable` and its slot assignment. A visible code sample that spells the attribute shows `shadowrootmodx`, and a local image path that contains
+the word is not found. A browser without `attachShadow` or `MutationObserver` gets no guard.
 
 ## Audit and review
 
@@ -46,7 +51,10 @@ which attach when parsing ends. `stream*HTML` methods throw. `clonable` is ignor
   between attach and observe. The P1s were vectors the static rename hid from the runtime hooks, and no test of the host route.
 - Plan audit round 2: 1 P0. The safe HTML methods keep a declarative root, and a frame can be added to it later. Fixed as proposed, with four new vectors and a test that
   fails on any HTML method the guard does not know.
-- Code review: pending on the first commit.
+- Code review of the first commit (Opus 5.6, high): FAIL, 1 P0, 2 P2, 4 P3. The P0 was a nested `document.write` that opened the template tag after the outer write
+  was checked. The first-attribute rule replaces the state the guard kept until then. The P2s (test servers left open, a comment inserted into split writes) and
+  the P3s are fixed, except the image path, which is listed above.
+- Code review round 2: ROUND2_PLACEHOLDER
 - No separate architect consultation was run. The lane named two reviews, the plan audit and the code review.
 
 ## Verification proofs
@@ -56,14 +64,16 @@ control must receive packets.
 
 | Surface | Vectors | Packets per vector before | After |
 |---|---|---|---|
-| Hosted artifact, host artifact, html.render | 34 each | 4 or 8 | 0 |
-| Live visual | 27 | 4 or 8 | 0 |
+| Hosted artifact, host artifact, html.render | 40 each | 4 or 8 | 0 |
+| Live visual | 28 | 4 or 8 | 0 |
 
-"Before" used the production files of the base commit with the final test files: 8 of 23 tests fail (4 packet tests, 4 method tests). After: 23 of 23 pass.
+"Before" used the production files of the base commit with the final test files: 8 of 26 tests fail (4 packet tests, 4 method tests). After: 26 of 26 pass.
+On the first commit of this branch the five nested `document.write` vectors sent packets, so they catch the bug the review found.
 The host pages in this test are put together from the same files Rust includes. Rust tests pin where `prepare()` and `serve()` put them.
 
 One-off check with pages written by the real `prepare()` and served with `HTML_CSP` in two parts: 0 packets for a parsed frame, a closed declarative root in a
-fragment and in a full document, and a root split between a write and the page. The same markup without `prepare()` sent 3 or 4.
+fragment and in a full document, and a root split between a write and the page. The same markup without `prepare()` sent 3 or 4. This ran before the
+first-attribute rule. A page that pauses inside a `<template` tag while a timer calls `document.write` also sent 0, checked after it.
 
 Linux x86_64, all passed: `goat2-host-assets` tests (381) and Clippy with `-D warnings`; `goat2-host` tests `html_render`, `artifacts_render`, `assets`,
 `remote_thread_view`; `pnpm -r typecheck`; `check:entry-bundle` (`live-voice-session` 20,930 B before and after); `check:ratchets`; `check:parity`; `check:regex-linear`.
