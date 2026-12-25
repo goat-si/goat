@@ -565,7 +565,8 @@ Part 2 is #7403. This work is on top of it.
   `XDG_CONFIG_HOME`. On Linux an agent can still make a `~/.gitconfig` that is missing.
 - **Programs that agents leave running (macOS).** Every fence profile denies the lookup of one service that does not exist. The kernel answers for each process whether it
   denies that name and no other, so GOAT finds such a program without a list, also after the host has started again. Before GOAT writes a program down it asks whether one of
-  them may write to it, and it installs nothing while one runs. A development server that an agent left running therefore holds up an install, and not the programs that were
+  them may write to it, and asks again when one has ended meanwhile, because its child goes on. For a name at which nothing is the kernel has no answer, so a profile denies one
+  more such name for each path that it keeps free. So GOAT writes nothing down that one of them could change, and it installs nothing while one runs. A development server that an agent left running therefore holds up an install, and not the programs that were
   written down before. On Linux GOAT does not find them yet.
 - **The setting** is refused by a build that cannot put agents behind the fence. It would come on later with an update.
 
@@ -594,3 +595,11 @@ Claude session beside the fenced one.
 **Review of these changes** (Opus 5.6, high) at e82fdf8d80 found two P1, and both are fixed. On macOS the rule for names of helper folders also hid two folders that programs behind
 the fence have to read: the one for text by Codex, which has another name now, and the script that GOAT sends to a new machine. That script now lies in a folder that only its own upload
 sees, so no agent can change it on the way. On Linux an agent could make the folder for the extension's downloads itself.
+
+A second review (Opus 5.6, high) at d75108c49e found that the host did not build outside macOS, and that a program which forks and ends all the time got past the look at programs that agents
+left running. Both are fixed. In a test with the real launcher GOAT gave 61 wrong answers of 200 for such a program before, and none now. Also from that review:
+
+- On Linux a host with the fence on makes a missing `user-dirs.dirs` with the usual download folder, because an agent could name another one there. When the download folder lies on a disk
+  that is not there, agents start anyway, because they cannot make it either.
+- Limit: while Codex writes a short text for GOAT behind the fence, such as a title, other fenced agents can read and change it.
+- Installs also wait for the fenced sessions of another GOAT on the same Mac.
