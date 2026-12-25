@@ -441,6 +441,9 @@ impl ClientFrame {
             | Self::ArtifactMarkOpened {
                 client_request_id, ..
             }
+            | Self::ArtifactShare {
+                client_request_id, ..
+            }
             | Self::ArtifactPreviews {
                 client_request_id, ..
             }

@@ -1062,6 +1062,37 @@ async fn create_and_promote_default_to_the_calling_threads_project() {
     let _ = &outside.codex;
 }
 
+/// The one way to declare `window.goat.ai`: an agent makes an HTML artifact with it. A person's own
+/// capabilities, and `ai` where no script runs, are refused.
+#[tokio::test]
+async fn an_agent_declares_ai_for_an_html_artifact_and_nothing_a_person_decides() {
+    let rig = rig(true).await;
+    let create = |kind: &str, capabilities: Value, key: &str| json!({"title":"t","kind":kind,"text":"<p>x</p>","capabilities":capabilities,"clientRequestId":key});
+    let made = rig
+        .ok("artifact.create", create("html", json!({"ai": true}), "ai"))
+        .await;
+    assert_eq!(made["artifact"]["capabilities"]["ai"], true, "{made}");
+    let both = json!({"ai": true, "storage": true});
+    let made = rig
+        .ok("artifact.create", create("html", both, "both"))
+        .await;
+    assert_eq!(made["artifact"]["capabilities"]["storage"], true, "{made}");
+    for (kind, capabilities) in [
+        ("markdown", json!({"ai": true})),
+        ("svg", json!({"ai": true})),
+        ("html", json!({"share": true})),
+        ("html", json!({"offlineSnapshot": true})),
+    ] {
+        let key = format!("no-{kind}-{capabilities}").replace(['"', '{', '}', ':'], "");
+        let (_, reason) = rig
+            .refused("artifact.create", create(kind, capabilities.clone(), &key))
+            .await;
+        assert!(!reason.is_empty(), "{kind} {capabilities}");
+    }
+    let listed = rig.ok("artifact.list", json!({})).await;
+    assert_eq!(listed["artifacts"].as_array().unwrap().len(), 2, "{listed}");
+}
+
 /// An artifact reads as its owner thread's, whoever wrote the last version.
 #[tokio::test]
 async fn a_chat_with_google_workspace_data_writes_into_no_other_chats_artifact() {

@@ -8,6 +8,7 @@
 //! `crate::...` paths still resolve.
 
 pub mod api;
+pub mod artifact_host;
 pub mod board;
 pub mod bot;
 pub mod bot_channels;

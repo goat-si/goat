@@ -1,6 +1,7 @@
 //! Rendered durable artifacts (GOAT Artifacts P1-C, `docs/design/artifacts-p1c.md` sections 3 and 4):
 //! frame URLs `/api/artifacts/render/{renderToken}/index.html` with the frame response policy, and the
-//! `window.goat.storage` bridge `POST /api/artifacts/storage/{op}` behind host-minted bridge handles.
+//! `window.goat.storage` bridge `POST /api/artifacts/storage/{op}` and the `window.goat.ai` bridge
+//! `POST /api/artifacts/ai/{op}` ([ai]), both behind host-minted bridge handles.
 //!
 //! Separate from `/api/assets/` on purpose: that route answers CORS `*` for the Files viewer's
 //! reads, while a frame is a navigation and gets no CORS header at all, and the storage route
@@ -9,18 +10,25 @@
 //! GOAT 1 has no durable artifacts, frame bridge or artifact storage, so this is new; the frame CSP
 //! is [crate::assets::HTML_CSP] (Part 12 Visualize) with `frame-ancestors` added.
 
+pub mod ai;
+#[cfg(test)]
+mod ai_tests;
+mod bootstrap;
 mod lockdown;
 pub mod remote;
 #[cfg(test)]
 mod tests;
+
+use bootstrap::with_bootstrap;
+pub use bootstrap::{bridge_bootstrap, guest_document};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
-    ARTIFACT_RENDER_ROUTE, ARTIFACT_RENDER_TTL_MS, ARTIFACT_STORAGE_ROUTE, ArtifactId,
-    ArtifactKind, ArtifactRender, ArtifactRenderCapabilities, ArtifactRenderShell,
+    ARTIFACT_AI_ROUTE, ARTIFACT_RENDER_ROUTE, ARTIFACT_RENDER_TTL_MS, ARTIFACT_STORAGE_ROUTE,
+    ArtifactId, ArtifactKind, ArtifactRender, ArtifactRenderCapabilities, ArtifactRenderShell,
     ArtifactShellKind, ArtifactVersionId,
 };
 use goat2_host_kit::http_guard::{DEFAULT_DEV_ORIGINS, DESKTOP_RENDERER_ORIGINS};
@@ -79,6 +87,8 @@ impl OwnerSession {
 pub enum FrameAncestor {
     /// Exactly this shell origin.
     Origin(String),
+    /// The page of the same origin: a guest's frame in the share page.
+    SelfOrigin,
     /// Nobody (the frame is loaded top-level, as the mobile WebView does).
     None,
 }
@@ -87,6 +97,7 @@ impl FrameAncestor {
     pub fn directive(&self) -> String {
         match self {
             Self::Origin(origin) => format!("frame-ancestors {origin}"),
+            Self::SelfOrigin => "frame-ancestors 'self'".to_owned(),
             Self::None => "frame-ancestors 'none'".to_owned(),
         }
     }
@@ -94,7 +105,7 @@ impl FrameAncestor {
     fn origin(&self) -> Option<&str> {
         match self {
             Self::Origin(origin) => Some(origin),
-            Self::None => None,
+            Self::SelfOrigin | Self::None => None,
         }
     }
 }
@@ -171,45 +182,6 @@ pub fn frame_headers(ancestor: &FrameAncestor) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The `window.goat.storage` bootstrap put at the start of a frame whose handle grants storage.
-/// It runs before any of the artifact's own script: it makes one `MessageChannel`, keeps one end
-/// and sends the other to its parent at the exact shell origin with its hello, so the port belongs
-/// to this document only (a document the frame navigates to later cannot reach it). The frame never
-/// sees the bridge handle; the shell adds it. Protocol (P1-D implements the shell side):
-/// frame -> parent `{type: "goat.bridge.hello", bridges: ["storage"]}` with the port; frame ->
-/// port `{type: "goat.storage", id, op, args}`; port -> frame `{id, ok, value?, code?}`. The
-/// shell takes only the first hello of a frame, before its first load, from that frame's window.
-pub fn storage_bootstrap(shell_origin: &str) -> String {
-    let origin = serde_json::to_string(shell_origin).unwrap_or_else(|_| "\"\"".into());
-    let origin = origin.replace('<', "\\u003c").replace('>', "\\u003e");
-    format!(
-        "<script>(function(){{\"use strict\";var shell={origin};var seq=0,pending=new Map(),port=null;\
-function settle(m){{var p=pending.get(m.id);if(!p)return;pending.delete(m.id);if(m.ok)p.resolve(m.value);else p.reject(new Error(typeof m.code===\"string\"?m.code:\"storage_failed\"));}}\
-try{{var ch=new MessageChannel();port=ch.port1;port.onmessage=function(ev){{var m=ev.data;if(m&&typeof m.id===\"number\")settle(m);}};window.parent.postMessage({{type:\"goat.bridge.hello\",bridges:[\"storage\"]}},shell,[ch.port2]);}}catch(_){{port=null;}}\
-function call(op,args){{return new Promise(function(resolve,reject){{if(!port){{reject(new Error(\"storage_unavailable\"));return;}}var id=++seq;pending.set(id,{{resolve:resolve,reject:reject}});port.postMessage({{type:\"goat.storage\",id:id,op:op,args:args}});}});}}\
-var storage=Object.freeze({{get:function(k){{return call(\"get\",{{key:String(k)}});}},set:function(k,v){{return call(\"set\",{{key:String(k),value:String(v)}});}},delete:function(k){{return call(\"delete\",{{key:String(k)}});}},keys:function(){{return call(\"keys\",{{}});}}}});\
-var goat=window.goat||{{}};try{{Object.defineProperty(goat,\"storage\",{{value:storage,enumerable:true}});}}catch(_){{}}window.goat=goat;}})();</script>"
-    )
-}
-
-/// `html` with `script` at its very start, or right after a leading `<!doctype ...>` so the
-/// document keeps its standards mode.
-fn with_bootstrap(html: &str, script: &str) -> String {
-    let trimmed = html.trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n']);
-    let lead = html.len() - trimmed.len();
-    let doctype_end = trimmed
-        .get(..9)
-        .filter(|head| head.eq_ignore_ascii_case("<!doctype"))
-        .and_then(|_| trimmed.find('>'))
-        .map(|end| lead + end + 1);
-    let at = doctype_end.unwrap_or(0);
-    let mut out = String::with_capacity(html.len() + script.len());
-    out.push_str(&html[..at]);
-    out.push_str(script);
-    out.push_str(&html[at..]);
-    out
-}
-
 #[derive(Clone)]
 enum Source {
     /// A version of this host's store, read again at every serve.
@@ -226,8 +198,8 @@ struct Claim {
     conn_id: u64,
     expires_at_ms: u64,
     source: Source,
-    /// The shell origin the storage bootstrap talks to, when storage was granted.
-    bootstrap: Option<String>,
+    /// The shell origin the bridge bootstrap talks to and the bridges, when any was granted.
+    bootstrap: Option<(String, ArtifactRenderCapabilities)>,
 }
 
 #[derive(Clone)]
@@ -343,6 +315,7 @@ pub struct ArtifactRenderService {
     allow_dev_origins: bool,
     clock: Clock,
     state: Mutex<State>,
+    ai: std::sync::OnceLock<ai::AiBridge>,
 }
 
 fn random_token() -> String {
@@ -367,6 +340,7 @@ impl ArtifactRenderService {
             allow_dev_origins,
             clock,
             state: Mutex::new(State::default()),
+            ai: std::sync::OnceLock::new(),
         }
     }
 
@@ -392,6 +366,7 @@ impl ArtifactRenderService {
         let declared = content.artifact.capabilities;
         let granted = ArtifactRenderCapabilities {
             storage: req.capabilities.storage && declared.storage,
+            ai: req.capabilities.ai && declared.ai && self.ai.get().is_some(),
         };
         Ok(self.mint(
             req.owner,
@@ -465,7 +440,7 @@ impl ArtifactRenderService {
         // A bridge handle goes to a shell that asked for any bridge and has an origin to talk to;
         // it names the bridges granted (possibly none), so a call for one it lacks is refused.
         let handle = match ancestor.origin() {
-            Some(origin) if asked.storage => {
+            Some(origin) if asked.storage || asked.ai => {
                 if state.handles.len() >= MAX_HANDLES
                     && let Some(oldest) = state
                         .handles
@@ -493,7 +468,9 @@ impl ArtifactRenderService {
             _ => None,
         };
         let bootstrap = match (&handle, ancestor.origin()) {
-            (Some(_), Some(origin)) if granted.storage => Some(origin.to_owned()),
+            (Some(_), Some(origin)) if granted.storage || granted.ai => {
+                Some((origin.to_owned(), granted))
+            }
             _ => None,
         };
         if state.claims.len() >= MAX_CLAIMS
@@ -595,15 +572,30 @@ impl ArtifactRenderService {
         let text = neutralize_declarative_shadow(&text);
         let lockdown = egress_lockdown_bootstrap();
         let html = match &claim.bootstrap {
-            Some(origin) => {
-                let mut combined = String::with_capacity(lockdown.len() + 1024);
-                combined.push_str(lockdown);
-                combined.push_str(&storage_bootstrap(origin));
-                with_bootstrap(&text, &combined)
-            }
+            Some((origin, granted)) => with_bootstrap(
+                &text,
+                &format!("{lockdown}{}", bridge_bootstrap(origin, *granted)),
+            ),
             None => with_bootstrap(&text, lockdown),
         };
         Ok((html, claim.ancestor))
+    }
+
+    /// The live handle `bearer` names and the current frame generation of its artifact there.
+    fn handle(&self, bearer: Option<&str>) -> Result<(Handle, Option<u64>), StorageRefusal> {
+        let now = self.now();
+        let state = self.state();
+        let handle = bearer
+            .filter(|t| plain_token(t))
+            .and_then(|t| state.handles.get(t))
+            .filter(|h| h.expires_at_ms > now && h.owner.is_alive())
+            .cloned()
+            .ok_or(StorageRefusal::FORBIDDEN)?;
+        let current = state
+            .generations
+            .get(&(handle.owner.conn_id, handle.artifact_id.clone()))
+            .copied();
+        Ok((handle, current))
     }
 
     /// One `window.goat.storage` call (blocking: SQLite). Checks, in order: the handle (an owner's,
@@ -614,22 +606,7 @@ impl ArtifactRenderService {
         op: &str,
         body: &[u8],
     ) -> Result<StorageAnswer, StorageRefusal> {
-        let now = self.now();
-        let handle = {
-            let state = self.state();
-            let handle = bearer
-                .filter(|t| plain_token(t))
-                .and_then(|t| state.handles.get(t))
-                .filter(|h| h.expires_at_ms > now && h.owner.is_alive())
-                .cloned()
-                .ok_or(StorageRefusal::FORBIDDEN)?;
-            let current = state
-                .generations
-                .get(&(handle.owner.conn_id, handle.artifact_id.clone()))
-                .copied();
-            (handle, current)
-        };
-        let (handle, current) = handle;
+        let (handle, current) = self.handle(bearer)?;
         let body: StorageBody =
             serde_json::from_slice(body).map_err(|_| StorageRefusal::INVALID)?;
         if body.frame_generation != handle.generation || current != Some(handle.generation) {
@@ -739,7 +716,8 @@ fn refusal(status: axum::http::StatusCode) -> axum::response::Response {
         .into_response()
 }
 
-/// `GET|HEAD /api/artifacts/render/{token}/{slug}` and `POST|OPTIONS /api/artifacts/storage/{op}`.
+/// `GET|HEAD /api/artifacts/render/{token}/{slug}`, `POST|OPTIONS /api/artifacts/storage/{op}` and
+/// `POST|OPTIONS /api/artifacts/ai/{op}`.
 /// With the store off (`svc` none) every path answers 404.
 pub fn router(svc: Option<Arc<ArtifactRenderService>>) -> axum::Router {
     use axum::extract::{Path as UrlPath, State};
@@ -820,26 +798,55 @@ pub fn router(svc: Option<Arc<ArtifactRenderService>>) -> axum::Router {
         let Some(svc) = svc else {
             return refusal(StatusCode::NOT_FOUND);
         };
-        let bearer = headers
+        let bearer = bearer(&headers);
+        let allow_dev = svc.allow_dev_origins;
+        let answered =
+            tokio::task::spawn_blocking(move || svc.storage(bearer.as_deref(), &op, &body)).await;
+        answer(
+            answered.unwrap_or(Err(StorageRefusal::INTERNAL)),
+            &headers,
+            allow_dev,
+        )
+    }
+
+    async fn ai(
+        State(svc): State<Svc>,
+        UrlPath(op): UrlPath<String>,
+        headers: HeaderMap,
+        body: axum::body::Bytes,
+    ) -> Response {
+        let Some(svc) = svc else {
+            return refusal(StatusCode::NOT_FOUND);
+        };
+        let answered = svc.ai(bearer(&headers).as_deref(), &op, &body).await;
+        answer(answered, &headers, svc.allow_dev_origins)
+    }
+
+    fn bearer(headers: &HeaderMap) -> Option<String> {
+        headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
-            .map(|v| v.trim().to_owned());
+            .map(|v| v.trim().to_owned())
+    }
+
+    fn answer(
+        answered: Result<StorageAnswer, StorageRefusal>,
+        headers: &HeaderMap,
+        allow_dev: bool,
+    ) -> Response {
         let request_origin = headers
             .get("origin")
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let allow_dev = svc.allow_dev_origins;
-        let answered =
-            tokio::task::spawn_blocking(move || svc.storage(bearer.as_deref(), &op, &body)).await;
         let (mut response, shell_origin) = match answered {
-            Ok(Ok(answer)) => {
+            Ok(answer) => {
                 let mut r = axum::Json(answer.value).into_response();
                 r.headers_mut()
                     .insert("cache-control", HeaderValue::from_static("no-store"));
                 (r, Some(answer.shell_origin))
             }
-            Ok(Err(refused)) => {
+            Err(refused) => {
                 let status = StatusCode::from_u16(refused.status)
                     .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                 let mut r = (status, axum::Json(json!({ "code": refused.code }))).into_response();
@@ -847,7 +854,6 @@ pub fn router(svc: Option<Arc<ArtifactRenderService>>) -> axum::Router {
                     .insert("cache-control", HeaderValue::from_static("no-store"));
                 (r, None)
             }
-            Err(_) => (refusal(StatusCode::INTERNAL_SERVER_ERROR), None),
         };
         response.headers_mut().insert(
             "x-content-type-options",
@@ -876,6 +882,12 @@ pub fn router(svc: Option<Arc<ArtifactRenderService>>) -> axum::Router {
             axum::routing::post(storage)
                 .options(preflight)
                 .layer(axum::extract::DefaultBodyLimit::max(MAX_STORAGE_BODY)),
+        )
+        .route(
+            &format!("{ARTIFACT_AI_ROUTE}/{{op}}"),
+            axum::routing::post(ai)
+                .options(preflight)
+                .layer(axum::extract::DefaultBodyLimit::max(ai::MAX_AI_BODY)),
         )
         .with_state(svc)
 }

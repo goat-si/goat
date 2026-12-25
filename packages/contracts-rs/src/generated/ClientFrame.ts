@@ -10,6 +10,7 @@ import type { ArtifactPurpose } from "./ArtifactPurpose.ts";
 import type { ArtifactRenderCapabilities } from "./ArtifactRenderCapabilities.ts";
 import type { ArtifactRenderShell } from "./ArtifactRenderShell.ts";
 import type { ArtifactSearchIn } from "./ArtifactSearchIn.ts";
+import type { ArtifactShareAction } from "./ArtifactShareAction.ts";
 import type { ArtifactSort } from "./ArtifactSort.ts";
 import type { ArtifactSourceKind } from "./ArtifactSourceKind.ts";
 import type { ArtifactVersionId } from "./ArtifactVersionId.ts";
@@ -1927,4 +1928,4 @@ query?: string,
 /**
  * Default `title`.
  */
-in?: ArtifactSearchIn, kind?: ArtifactKind, purpose?: ArtifactPurpose, projectId?: string, threadId?: ThreadId, sourceKind?: ArtifactSourceKind, machine?: MachineRef, } | { "type": "artifact_set_archived", reqId: string, clientRequestId: string, artifactId: ArtifactId, archived: boolean, machine?: MachineRef, } | { "type": "artifact_set_purpose", reqId: string, clientRequestId: string, artifactId: ArtifactId, purpose: ArtifactPurpose | null, machine?: MachineRef, } | { "type": "artifact_mark_opened", reqId: string, clientRequestId: string, artifactId: ArtifactId, machine?: MachineRef, } | { "type": "artifact_previews", reqId: string, clientRequestId: string, versionIds: Array<ArtifactVersionId>, machine?: MachineRef, };
+in?: ArtifactSearchIn, kind?: ArtifactKind, purpose?: ArtifactPurpose, projectId?: string, threadId?: ThreadId, sourceKind?: ArtifactSourceKind, machine?: MachineRef, } | { "type": "artifact_set_archived", reqId: string, clientRequestId: string, artifactId: ArtifactId, archived: boolean, machine?: MachineRef, } | { "type": "artifact_set_purpose", reqId: string, clientRequestId: string, artifactId: ArtifactId, purpose: ArtifactPurpose | null, machine?: MachineRef, } | { "type": "artifact_mark_opened", reqId: string, clientRequestId: string, artifactId: ArtifactId, machine?: MachineRef, } | { "type": "artifact_share", reqId: string, clientRequestId: string, artifactId: ArtifactId, action: ArtifactShareAction, } | { "type": "artifact_previews", reqId: string, clientRequestId: string, versionIds: Array<ArtifactVersionId>, machine?: MachineRef, };

@@ -62,6 +62,8 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_artifacts: false,
         artifact_library: false,
         remote_artifact_library: false,
+        artifact_shares: false,
+        artifact_ai: false,
         thread_groups: false,
         external_jobs: false,
         codex_hooks: false,

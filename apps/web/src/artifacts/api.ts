@@ -2,11 +2,12 @@
 // views, and React access to the artifacts feed (host/artifacts.ts). Every command may name another machine: the
 // connected host forwards it there when it says remoteArtifacts.
 import { useSyncExternalStore } from "react";
-import type { ArtifactPreviewsValue, ArtifactDeletedValue, ArtifactSavedValue, ArtifactRecord, ArtifactRender, ArtifactRenderShell, ArtifactVersionRecord, MachineRef } from "@goat2/contracts-rs";
+import type { ArtifactPreviewsValue, ArtifactDeletedValue, ArtifactSavedValue, ArtifactRecord, ArtifactRender, ArtifactRenderShell, ArtifactShareAction, ArtifactSharesValue, ArtifactVersionRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { EMPTY_ARTIFACTS_FEED, artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
 import type { CommandResult } from "../host/wire.ts";
 import { webT } from "../i18n/index.ts";
+import { forgetDeletedArtifact } from "./offline/deferredCopies.ts";
 
 /** An artifact and the machine that owns it (null: this machine). */
 export interface ArtifactRef {
@@ -110,7 +111,11 @@ export function setArtifactVersionPinned(client: HostClient, ref: ArtifactRef, v
 
 export function deleteArtifact(client: HostClient, ref: ArtifactRef, expectedVersion: number, clientRequestId: string): Promise<ArtifactAnswer<ArtifactDeletedValue>> {
   return send(client, { type: "artifact_delete", artifactId: ref.artifactId, expectedVersion, ...machineField(ref.machine) }, clientRequestId)
-    .then((r) => answer(r, (v) => v.artifactDeleted, webT("appError.artifactDelete")));
+    .then((r) => {
+      const deleted = answer<ArtifactDeletedValue>(r, (v) => v.artifactDeleted, webT("appError.artifactDelete"));
+      if (deleted.ok) forgetDeletedArtifact(ref.machine, ref.artifactId);
+      return deleted;
+    });
 }
 
 export function renameArtifact(client: HostClient, ref: ArtifactRef, title: string): Promise<ArtifactAnswer<ArtifactDetail>> {
@@ -157,16 +162,24 @@ export function saveArtifactToWorkspace(client: HostClient, ref: ArtifactRef, in
     .then((r) => answer(r, (v) => v.artifactSaved, webT("appError.artifactSaveWorkspace")));
 }
 
+/** Sharing by link (docs/design/artifacts-publish.md; share/shareStore.ts): reviews a version, creates or ends a link, and answers every live
+ * link. For artifacts of the window's own machine only, so it names no machine. */
+export function shareArtifact(client: HostClient, artifactId: string, action: ArtifactShareAction): Promise<ArtifactAnswer<ArtifactSharesValue>> {
+  return send(client, { type: "artifact_share", artifactId, action })
+    .then((r) => answer(r, (v) => v.artifactShares, ""));
+}
+
 /** The runtime this window's shell runs in, for the frame's frame-ancestors (P1-C section 3). */
 export function artifactRenderShell(): ArtifactRenderShell {
   const desktop = typeof window !== "undefined" && window.goat2Desktop !== undefined;
   return { kind: desktop ? "desktop" : "web", origin: typeof window !== "undefined" ? window.location.origin : "" };
 }
 
-export function openArtifactRender(client: HostClient, ref: ArtifactRef, version: number, storage: boolean): Promise<ArtifactAnswer<ArtifactRender>> {
+/** ai only for a host that says artifactAi: an older one refuses the field. */
+export function openArtifactRender(client: HostClient, ref: ArtifactRef, version: number, storage: boolean, ai = false): Promise<ArtifactAnswer<ArtifactRender>> {
   return send(client, {
     type: "artifact_render_open", artifactId: ref.artifactId, version, shell: artifactRenderShell(),
-    ...(storage ? { capabilities: { storage: true } } : {}),
+    ...(storage || ai ? { capabilities: { storage, ...(ai ? { ai } : {}) } } : {}),
     ...machineField(ref.machine),
   }).then((r) => answer<ArtifactRender>(r, (v) => v.artifactRender, webT("appError.artifactOpen")));
 }

@@ -158,6 +158,20 @@ macro_rules! client_frame_artifacts {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Shares one version by link, lists the links or ends one, from a window on this machine
+            /// only (`host_status.artifactShares`). Answer: `command_result` with `artifactShares`.
+            #[serde(deserialize_with = "closed_artifact_share")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactShare {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                artifact_id: crate::ArtifactId,
+                action: crate::ArtifactShareAction,
+            },
             /// Short summaries of 1 to 40 versions. Answer: `command_result` with `artifactPreviews`.
             #[serde(deserialize_with = "closed_artifact_previews")]
             #[schemars(extend("additionalProperties" = false))]

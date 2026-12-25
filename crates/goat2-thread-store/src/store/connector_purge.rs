@@ -240,6 +240,9 @@ impl Store {
             &slot.dir,
             self.opts.fsync,
             |out, partial| {
+                // Owned here so it closes before the rename: Windows refuses to replace a file
+                // that is still open.
+                let source = source;
                 new_id = self.handle_identity(out.get_ref(), partial);
                 if new_id.is_none() {
                     return Err(self.identity_refusal(id, &slot.dir));
