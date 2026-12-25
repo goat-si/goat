@@ -160,9 +160,12 @@ fn remove_left_folders(data_dir: &Path, started: SystemTime) {
     let Ok(entries) = std::fs::read_dir(data_dir.join(PRIVATE_STARTS)) else {
         return;
     };
+    // The time of a file can be some milliseconds behind the clock, or whole seconds coarse. What an earlier host made just
+    // before stays hidden, and goes the next time.
+    let long_enough = std::time::Duration::from_secs(5);
     for entry in entries.flatten() {
-        let is_left =
-            (entry.metadata().and_then(|meta| meta.modified())).is_ok_and(|at| at < started);
+        let is_left = (entry.metadata().and_then(|meta| meta.modified()))
+            .is_ok_and(|at| at + long_enough < started);
         if is_left && let Err(error) = std::fs::remove_dir_all(entry.path()) {
             tracing::warn!(%error, "a private folder of an earlier run was not removed");
         }

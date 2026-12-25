@@ -533,7 +533,17 @@ Open, before the fence is made ready:
 
 NOT RUN: what section 7 lists, a real decommission, a download with the fence on in a real browser, the helpers of real phones with the fence on, and the settings page of a packaged app.
 
-Tests on macOS after the second review: the unit tests of the ten crates that changed most, 17 test files of `goat2-host`, and with the real launcher seven tests in
-`goat2-host-projects` and nine in `goat2-host`. Besides those that section 8 names, three fail on `goat2` at daf46af20b as well, or in code this branch does
-not touch: `the_first_document_of_a_frame_is_watched_from_its_start` (a password of the test page is in the console history that is read, seen on `goat2` too),
-`the_bulk_walk_agrees_with_the_portable_walk` and `perf_r5_stdio_server_reaches_the_engine_through_the_lazy_proxy_by_default`.
+Tests at cfe6d8b735, after the last review. On macOS: Clippy of the workspace with `-D warnings`, format, ratchets (`host-core-src-lines` 87,949 of 88,000), parity, discipline, layers
+and typecheck. The unit tests of twelve crates, 17 test files of `goat2-host` with the ignored ones, seven tests with the real launcher in `goat2-host-projects`,
+`goat2-sandbox`, 2,177 web tests and the settings page in Light and Dark. CI with `lane=rust`: lint on Linux and Windows, the unit tests on Windows and the job for the fence on Linux passed.
+
+One failure there was ours. The time of a file can be a few milliseconds behind the clock, so a private folder made right after the start could count as left by an earlier host. There is a
+margin of five seconds now.
+
+These fail as well, in code that this branch does not change:
+
+- `the_first_document_of_a_frame_is_watched_from_its_start`. It fails on `goat2` at daf46af20b too, on macOS and Linux: the password of the test page is in the console history that is read.
+- `paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence`. It does not expect `ui_thread_control.set_project/1`, which the host sends.
+- `every_row_cites_the_go_line_that_defines_it` on Windows, `the_bulk_walk_agrees_with_the_portable_walk` and `a_mutation_that_cannot_connect_is_a_plain_transport_failure` on macOS, and those that section 8 names.
+- Three tests ran into their time limit on the macOS runner and pass here: `the_listener_sockets_are_made_while_no_guarded_spawn_runs`, `grace_disable_and_shutdown_reap_the_inhibitor`
+  and `a_program_that_agents_could_have_changed_is_not_updated`.
