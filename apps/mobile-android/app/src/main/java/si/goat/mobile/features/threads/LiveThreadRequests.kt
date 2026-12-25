@@ -34,6 +34,10 @@ internal fun InlineAskPayload.optionAt(index: Int): UserInputOption? {
     return known.getOrNull(index)?.takeIf { it.label.trim() == label } ?: known.firstOrNull { it.label.trim() == label } ?: UserInputOption(label)
 }
 
+/** The reply to an answer can come too late or get lost. The log then still says that the answer arrived. */
+internal fun ThreadDetailSnapshot?.hasAnswer(requestId: String): Boolean =
+    this?.items.orEmpty().any { it.ask?.askId == requestId && it.ask.selectedAnswer != null && !it.ask.isWithdrawn }
+
 /** One answer to a request that asks a single question. */
 internal fun InlineAskPayload.answeredWith(answer: String) = mapOf(asRequest().questions.first().id to listOf(answer))
 
@@ -83,7 +87,8 @@ internal fun JSONObject.responseCapability(): RequestResponseCapability =
     }
 
 internal fun JSONObject.questionDetails(): List<UserInputQuestion> {
-    val raw = optJSONArray("questions") ?: return emptyList()
+    // A request that comes without its item has the questions under the second name.
+    val raw = optJSONArray("questions") ?: optJSONArray("restartQuestions") ?: return emptyList()
     return buildList {
         for (i in 0 until raw.length()) {
             val question = raw.optJSONObject(i) ?: continue

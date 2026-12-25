@@ -4,6 +4,7 @@ import si.goat.mobile.features.threads.answeredWith
 import si.goat.mobile.core.rpc.LiveRequestWire
 import si.goat.mobile.features.threads.asRequest
 import si.goat.mobile.features.threads.InlineAskPayload
+import si.goat.mobile.features.threads.hasAnswer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
@@ -278,7 +279,7 @@ internal object LiveGoatBotSendAndProactive {
         val answer = ask.asRequest().answeredWith(answers, isOwnWords)
         val params = LiveRequestWire.answer(rawTid, ask.askId, answer).withRoute(route, runtime, includeExpectedPoolOwner = false)
         val sent = runtime.performCanonicalRpc(route.transportEnvId, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, params, cid)
-        if (sent is CoreValueResult.Failure) return sent.toM4c()
+        if (sent is CoreValueResult.Failure) return if (sent.isUnavailable && flow.value.hasAnswer(ask.askId)) null else sent.toM4c()
         // The card stays closed until the log brings the answer. A fresh load replaces this row with what the log has.
         val shownAnswer = answers.values.flatten().joinToString(", ")
         flow.update { shown ->

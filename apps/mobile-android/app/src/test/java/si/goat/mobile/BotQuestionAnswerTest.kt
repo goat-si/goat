@@ -273,6 +273,68 @@ class BotQuestionAnswerTest {
         }
     }
 
+    private fun live(vararg lines: JSONObject) = emit(
+        JSONObject().put("type", "thread_event_batch").put("threadId", "thr-bot").put("lines", JSONArray(lines.toList())),
+    )
+    private fun liveItem(itemId: String, vararg questions: JSONObject) = JSONObject().put("id", itemId).put("type", "user_input_request").put("questions", JSONArray(questions.toList()))
+    private fun liveRequest(seq: Int, requestId: String, itemId: String, run: String, vararg questions: JSONObject) =
+        line(seq, "request.opened").put("requestId", requestId).put("itemId", itemId).put("kind", "question").put("runId", run)
+            .put("summary", "Which track?").put("restartQuestions", JSONArray(questions.toList()))
+
+    /** While the chat is open, the item of a question can come before its request or after it. */
+    @Test
+    fun aQuestionThatComesInTwoPartsIsOneQuestion() {
+        val question = question("track", "Which track?", option("Beta", "b"), option("Nightly", "n")).put("allowCustomAnswer", false)
+        for (isItemFirst in listOf(true, false)) chat {
+            val item = JSONObject().put("type", "item_started").put("threadId", "thr-bot").put("runId", "run-1").put("item", liveItem("item-1", question))
+            if (isItemFirst) emit(item)
+            settle()
+            live(liveRequest(5, "req-1", "item-1", "run-1", question))
+            if (!isItemFirst) emit(item)
+            assertTrue("${texts()}", settleUntil { has("Nightly") })
+            assertEquals("${texts()}", 1, texts().count { it == "Nightly" })
+            assertEquals("${texts()}", 1, texts().count { it == send || it == submitForm })
+            assertFalse("${texts()}", has("Something else"))
+            click("Nightly")
+            click(send)
+            assertEquals("req-1", answers().last().getString("requestId"))
+            assertEquals("n", answers().last().getJSONObject("answers").get("track"))
+        }
+    }
+
+    /** Engines count their items anew in every turn. */
+    @Test
+    fun theSameItemInALaterTurnIsAnotherQuestion() = chat {
+        live(liveRequest(5, "req-1", "item-1", "run-1", question("track", "Which track?", option("Beta"))))
+        resolvedAt(6, "req-1") { put("outcome", "answered").put("answers", JSONObject().put("track", "Beta")) }
+        live(liveRequest(7, "req-2", "item-1", "run-2", question("region", "Which region?", option("Europe"))))
+        assertTrue("${texts()}", settleUntil { has("Europe") })
+        assertTrue("${texts()}", has("Beta"))
+        assertTrue(has(send))
+    }
+
+    private fun resolvedAt(seq: Int, id: String, change: JSONObject.() -> Unit) = live(line(seq, "request.resolved").put("requestId", id).apply(change))
+
+    /** The log can have the answer before the reply comes, and the reply can come too late. */
+    @Test
+    fun anAnswerThatIsInTheLogDidNotFail() {
+        asks("late", question("track", "Which track?", option("Beta", "b")))
+        chat {
+            assertTrue(settleUntil { has("Beta") })
+            click("Beta")
+            var isAnswered = true
+            bridge.rpcResponder = { rpc ->
+                if (rpc.method == "resolve_request" && isAnswered) resolved("late") { put("outcome", "answered").put("answers", JSONObject().put("track", "b")) }
+                if (rpc.method == "resolve_request") throw IllegalStateException("no reply") else true to "{}"
+            }
+            click(send)
+            settle()
+            isAnswered = false
+            assertEquals("${viewModel.uiState.value.actionErrorMessage}", null, viewModel.uiState.value.actionErrorMessage)
+            assertAnswer("A", "Beta")
+        }
+    }
+
     private fun Beta25TestScreen.assertAnswer(letter: String?, text: String) {
         val shown = texts()
         assertEquals("$shown", listOfNotNull(letter), shown.filter { it.length == 1 && it[0] in 'A'..'E' })

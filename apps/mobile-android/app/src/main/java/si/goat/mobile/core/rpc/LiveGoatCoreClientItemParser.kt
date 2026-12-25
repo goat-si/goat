@@ -220,7 +220,7 @@ internal object LiveGoatCoreClientItemParser {
                         selectedAnswer = null, questionId = q0?.optNonNullString("id")?.trim()?.ifEmpty { null } ?: reqId,
                         allowCustomAnswer = q0?.optBoolean("allowCustomAnswer", true) ?: true,
                         dismissible = item.optBoolean("dismissible", false),
-                        questions = item.questionDetails(), capability = item.responseCapability(),
+                        questions = item.questionDetails(), capability = item.responseCapability(), itemId = id,
                     ),
                     runId = runId, createdAtEpochMs = tsMs,
                 )

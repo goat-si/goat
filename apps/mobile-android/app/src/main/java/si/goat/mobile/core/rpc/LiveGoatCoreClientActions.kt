@@ -2,6 +2,7 @@ package si.goat.mobile.core.rpc
 
 import si.goat.mobile.features.inbox.InboxQuestionAnswer
 import si.goat.mobile.features.threads.detail.REQUEST_NOT_FOUND_REASON
+import si.goat.mobile.features.threads.hasAnswer
 import si.goat.mobile.features.threads.openQuestions
 import si.goat.mobile.features.threads.answeredWith
 import si.goat.mobile.features.threads.answeredInWords
@@ -527,9 +528,10 @@ internal class LiveGoatCoreClientActions(
     // Keep the mirrored #6558 request state in sync until request.resolved arrives.
     private suspend fun resolveThreadRequest(threadId: String, params: JSONObject): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)
-        val result = resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params)
+        val resolvedId = params.optString("requestId", "").trim()
+        val sent = resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params)
+        val result = if (sent is CoreActionResult.Unavailable && threadFlows[scoped.compositeId]?.value.hasAnswer(resolvedId)) CoreActionResult.Accepted else sent
         if (result == CoreActionResult.Accepted) {
-            val resolvedId = params.optString("requestId", "").trim()
             threadFlows[scoped.compositeId]?.update { current ->
                 current?.let {
                     val updated = it.items.toMutableList()

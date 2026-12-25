@@ -49,6 +49,16 @@ the host closed with a reason ("the run ended") is shown as withdrawn.
 
 A refused answer was written below the card of the thread, out of sight. It now stays in view.
 
+## Found on the emulator
+
+- While a chat or thread is open, the item of a question and its request can arrive apart. They became two open questions, and
+  an answer to the first went to an id the host does not know. They are one question now, in either order. The request alone
+  has its questions as `restartQuestions`, which the thread and the bot chat read too.
+- An answer that is in the log did not fail, even when the reply to it times out. The host holds the reply back for more than
+  40 seconds when the answer starts a turn that asks again at once (seen with the scripted Codex of the test host). Not
+  changed in the host.
+- The choice survives a rotation. It is gone after the chat was closed and opened again. Nothing is sent by that.
+
 ## Tests
 
 `BotQuestionChooseThenSendTest` covers the card. `BotQuestionAnswerTest` (bot chat) and `ThreadAnswerWireTest` (thread and
