@@ -2,15 +2,15 @@ use super::*;
 use async_trait::async_trait;
 use serde_json::json;
 
-struct FakeOp {
+pub(super) struct FakeOp {
     answer: Result<Vec<u8>, RunFailure>,
-    calls: Mutex<Vec<Vec<String>>>,
+    pub(super) calls: Mutex<Vec<Vec<String>>>,
     /// Holds a run until the test lets it go on.
     gate: Option<tokio::sync::Semaphore>,
 }
 
 impl FakeOp {
-    fn new(answer: Result<Vec<u8>, RunFailure>) -> Arc<Self> {
+    pub(super) fn new(answer: Result<Vec<u8>, RunFailure>) -> Arc<Self> {
         Arc::new(Self {
             answer,
             calls: Mutex::default(),
@@ -49,7 +49,7 @@ fn accounts(dir: &tempfile::TempDir) -> ProviderAccounts {
     ProviderAccounts::with_run(dir.path(), "op", FakeOp::new(Ok(b"[]".to_vec())))
 }
 
-fn work() -> OnePasswordAccount {
+pub(super) fn work() -> OnePasswordAccount {
     OnePasswordAccount {
         id: "work".into(),
         label: Some("Work".into()),

@@ -447,6 +447,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return rendered;
             }
         }
+        Some(CliCommand::Pr(cmd)) => return super::domains::pr_cmd::render_human(value, cmd),
         Some(CliCommand::Connect(connect_cmd)) => {
             if let Some(rendered) = render_connect_human(value, connect_cmd) {
                 return rendered;
@@ -675,6 +676,8 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
         Some(
             CliCommand::Help
             | CliCommand::Version
+            | CliCommand::UsageReceipt(_)
+            | CliCommand::Schema(_)
             | CliCommand::Auth(_)
             | CliCommand::Repl(_)
             | CliCommand::Uninstall(_)

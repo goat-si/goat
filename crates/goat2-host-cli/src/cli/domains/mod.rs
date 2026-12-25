@@ -13,11 +13,14 @@ pub mod doctor_check;
 pub mod doctor_storage;
 pub mod history_cmd;
 pub mod mcp_cmd;
+pub mod pr_cmd;
 pub mod provider_cmd;
 #[cfg(test)]
 mod provider_cmd_tests;
+pub mod receipt_cmd;
 pub mod repl_cmd;
 pub mod schedule_cmd;
+pub mod schema_cmd;
 pub mod secret_cmd;
 mod sign_in;
 mod sign_in_page;

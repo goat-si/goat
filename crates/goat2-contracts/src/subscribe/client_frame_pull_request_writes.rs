@@ -479,6 +479,14 @@ macro_rules! client_frame_pull_request_writes {
                     deserialize_with = "crate::serde_util::present_nonnull"
                 )]
                 #[ts(optional)]
+                #[schemars(with = "PullRequestArtifactQuery")]
+                artifacts: Option<PullRequestArtifactQuery>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
                 #[schemars(with = "ThreadId")]
                 thread_id: Option<ThreadId>,
                 #[serde(
@@ -627,6 +635,22 @@ macro_rules! client_frame_pull_request_writes {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 merge_proof: Option<bool>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                patches_deferred: Option<bool>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Vec<String>", length(min = 1, max = 20))]
+                paths: Option<Vec<String>>,
                 #[serde(
                     default,
                     skip_serializing_if = "Option::is_none",

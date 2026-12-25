@@ -8292,6 +8292,24 @@
       ],
       "type": "object"
     },
+    "PullRequestArtifactQuery": {
+      "additionalProperties": false,
+      "description": "Which build artifacts a `pull_request_workflow_runs` read is about: all of the pull request's\n(empty), one archive's contents (`artifactId`), or one text file in it (`entry` as well).",
+      "properties": {
+        "artifactId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "entry": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "PullRequestAssigneeCandidatesWireInput": {
       "additionalProperties": false,
       "properties": {
@@ -26218,6 +26236,9 @@
     {
       "additionalProperties": false,
       "properties": {
+        "artifacts": {
+          "$ref": "#/$defs/PullRequestArtifactQuery"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -26423,10 +26444,21 @@
           "description": "Also return this page's merge hazard report (`PullRequestDiffResult.mergeProof`).",
           "type": "boolean"
         },
+        "patchesDeferred": {
+          "type": "boolean"
+        },
         "path": {
           "maxLength": 4096,
           "minLength": 1,
           "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
         },
         "pullRequest": {
           "$ref": "#/$defs/PullRequestRef"

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 const LIMIT: usize = 4 * 1024 * 1024;
 
-fn allowed(location: &str, host: &str, origin: &str) -> bool {
+pub(super) fn allowed(location: &str, host: &str, origin: &str) -> bool {
     let Ok(u) = url::Url::parse(location) else {
         return false;
     };
