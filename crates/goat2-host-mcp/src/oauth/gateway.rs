@@ -1931,7 +1931,8 @@ impl Upstream<'_> {
         let (client, req) = match prepared {
             Prepared::Http(client, req) => (client, *req),
             Prepared::Declarative(calls) => {
-                return Ok(as_upstream_response(calls.dispatch().await));
+                let exchange = self.broker.dispatch_declarative(server, calls).await;
+                return Ok(as_upstream_response(exchange));
             }
         };
         client.execute(req).await.map_err(|_| {

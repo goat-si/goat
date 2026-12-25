@@ -103,11 +103,16 @@ fn bots_with_access(s: &ConnectorsHttpState, id: &str) -> Vec<Value> {
         .into_iter()
         .filter(|bot| bot.archived_at.is_none())
         .filter_map(|bot| {
-            let bindings = bot.connectors.as_ref()?;
-            let access = bindings
-                .connectors
-                .get(id)
-                .map_or(bindings.default_access, |own| own.access);
+            // A bot without any connector setting is not limited.
+            let access =
+                bot.connectors
+                    .as_ref()
+                    .map_or(ConnectorAccessLevel::ReadWrite, |bindings| {
+                        bindings
+                            .connectors
+                            .get(id)
+                            .map_or(bindings.default_access, |own| own.access)
+                    });
             (access != ConnectorAccessLevel::Off)
                 .then(|| json!({ "botId": bot.bot_id, "name": bot.name, "access": access }))
         })

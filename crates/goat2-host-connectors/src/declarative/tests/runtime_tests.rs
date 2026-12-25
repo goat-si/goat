@@ -186,7 +186,7 @@ async fn nothing_is_sent_for_a_call_that_does_not_fit() {
 }
 
 #[tokio::test]
-async fn a_batch_carries_at_most_one_change_and_fails_as_a_whole() {
+async fn a_batch_only_reads_and_fails_as_a_whole() {
     let server = TestServer::start(vec![]).await;
     let connector = connector(sample(&server.base));
     let key = secret("k");
@@ -199,11 +199,15 @@ async fn a_batch_carries_at_most_one_change_and_fails_as_a_whole() {
         with_id(1, "create_ticket", json!({ "title": "a" })),
         with_id(2, "remove_ticket", json!({ "ticket": "1" }))
     ]);
+    let read_and_change = json!([
+        with_id(1, "list_tickets", json!({})),
+        with_id(2, "create_ticket", json!({ "title": "a" }))
+    ]);
     let one_bad = json!([
-        with_id(1, "create_ticket", json!({ "title": "a" })),
+        with_id(1, "list_tickets", json!({})),
         with_id(2, "list_tickets", json!({ "x": 1 }))
     ]);
-    for payload in [two_changes, one_bad] {
+    for payload in [two_changes, read_and_change, one_bad] {
         let Err(refused) = runtime()
             .prepare(&connector, &key, Access::Agent, &payload)
             .await
@@ -222,7 +226,7 @@ async fn a_batch_carries_at_most_one_change_and_fails_as_a_whole() {
     assert!(server.seen().is_empty());
     let fine = json!([
         with_id(1, "list_tickets", json!({})),
-        with_id(2, "create_ticket", json!({ "title": "a" }))
+        with_id(2, "list_tickets", json!({ "state": "open" }))
     ]);
     let Exchange::Answer(answers) = run(&connector, &key, fine).await else {
         panic!()

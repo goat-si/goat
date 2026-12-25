@@ -24,6 +24,16 @@ pub(super) enum Prepared {
     Declarative(PreparedCalls),
 }
 
+/// The two locks of one declarative connector.
+#[derive(Clone, Default)]
+pub(super) struct ChangeLocks {
+    /// Held by a caller from its checks to its answer.
+    turn: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// Held while a change is on its way to the service. A caller that goes away gives up its turn, but the service may
+    /// still be working on what was sent.
+    on_its_way: std::sync::Arc<tokio::sync::Mutex<()>>,
+}
+
 impl McpOAuthBroker {
     /// The verified definition of `server`, when it is a declarative connector. Its address must be the one in the
     /// settings, which every policy was checked against.
@@ -71,14 +81,42 @@ impl McpOAuthBroker {
         if !connector.changes_something(payload) {
             return None;
         }
-        let lock = self
-            .change_locks
+        let locks = self.change_locks_of(server);
+        let turn = locks.turn.lock_owned().await;
+        drop(locks.on_its_way.lock().await);
+        Some(turn)
+    }
+
+    fn change_locks_of(&self, server: &str) -> ChangeLocks {
+        self.change_locks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(server.to_owned())
             .or_default()
-            .clone();
-        Some(lock.lock_owned().await)
+            .clone()
+    }
+
+    /// Sends prepared calls. A change runs to its end also when the caller goes away, and the next one waits for it.
+    pub(super) async fn dispatch_declarative(
+        &self,
+        server: &str,
+        calls: PreparedCalls,
+    ) -> Exchange {
+        if !calls.changes_something() {
+            return calls.dispatch().await;
+        }
+        let on_its_way = self.change_locks_of(server).on_its_way.lock_owned().await;
+        let sending = tokio::spawn(async move {
+            let _until_answered = on_its_way;
+            calls.dispatch().await
+        });
+        sending.await.unwrap_or_else(|_| {
+            Exchange::Answer(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32603, "message": "The call was interrupted. It may have been carried out, so check before trying again." },
+            }))
+        })
     }
 
     fn declarative_runtime(&self) -> DeclarativeRuntime {
@@ -180,7 +218,10 @@ impl McpOAuthBroker {
             .prepare(connector, &credentials, access, payload)
             .await
         {
-            Ok(prepared) => prepared.dispatch().await,
+            Ok(prepared) => {
+                self.dispatch_declarative(&connector.definition.id, prepared)
+                    .await
+            }
             Err(answer) => Exchange::Answer(answer),
         };
         match exchange {
@@ -298,7 +339,8 @@ impl McpOAuthBroker {
 /// token and asks again only if the request can be repeated safely.
 pub(super) fn as_upstream_response(exchange: Exchange) -> reqwest::Response {
     let (status, body) = match exchange {
-        Exchange::Answer(answer) => (StatusCode::OK, answer.to_string()),
+        // Redacted while it is a value: inside the text of the answer a secret with a quote in it is escaped twice.
+        Exchange::Answer(answer) => (StatusCode::OK, redacted(answer).to_string()),
         Exchange::Accepted => (StatusCode::ACCEPTED, String::new()),
         Exchange::SignInExpired => (StatusCode::UNAUTHORIZED, String::new()),
     };

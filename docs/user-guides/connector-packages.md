@@ -4,7 +4,7 @@ GOAT can turn a web service into tools for your agents without an MCP server and
 
 ## Ready-Made Connectors
 
-- **Outlook, OneNote and Microsoft Teams** are in the connector catalog. You sign in with your own app registration (see below). GOAT only sends mail from a draft that you approved, and never deletes mail for good.
+- **Outlook, OneNote and Microsoft Teams** are in the connector catalog. You sign in with your own app registration (see below). GOAT only sends mail from a draft that you approved, and never deletes mail for good. It checks the draft again right before it sends it. A change made at that very moment in Outlook, or through GOAT on another computer, can still go out.
 - **Templates** need the address of your service: `generic-rest-api-key` reads JSON with an API key, `inbound-outbound-webhook` posts signed events, `home-assistant` reads devices and runs services. The app cannot ask for the address yet. Until then, install one through the local API: `POST /api/connectors/install` with `{"presetId": "home-assistant", "config": {"baseUrl": "https://..."}}`.
 
 GOAT only calls public `https` addresses. A Home Assistant that is only reachable at home, an address such as `192.168.1.10` and `localhost` are refused.

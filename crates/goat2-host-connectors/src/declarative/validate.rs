@@ -224,7 +224,9 @@ fn override_key(value: &Value) -> Option<&str> {
     match value {
         Value::Array(items) => items.iter().find_map(override_key),
         Value::Object(map) => map.iter().find_map(|(key, value)| {
-            is_request_override(key)
+            // "httpMethod" is an ordinary field, of a monitor for example.
+            let ordinary = key.to_ascii_lowercase().replace('_', "") == "httpmethod";
+            (is_request_override(key) && !ordinary)
                 .then_some(key.as_str())
                 .or_else(|| override_key(value))
         }),

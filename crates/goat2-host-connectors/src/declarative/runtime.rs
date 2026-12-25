@@ -49,6 +49,7 @@ pub struct PreparedCalls {
     items: Vec<Item>,
     batch: bool,
     oauth: bool,
+    changes: bool,
 }
 
 enum Item {
@@ -116,14 +117,14 @@ impl DeclarativeRuntime {
                 "error": { "code": -32600, "message": "A tool call needs an id. Nothing was sent." },
             }));
         }
-        let changes = requests
+        // Other changes wait for this one, so it must not come with a row of slow reads.
+        let changes = connector.changes_something(payload);
+        let calls = requests
             .iter()
-            .filter_map(|r| called_tool(connector, r))
-            .filter(|tool| tool.effect != ToolEffect::Read)
-            .count();
-        if changes > 1 {
+            .filter(|r| r.get("method").and_then(Value::as_str) == Some("tools/call"));
+        if changes && calls.count() > 1 {
             return Err(refuse_all(
-                "Send each call that changes something on its own. Nothing was sent.",
+                "Send a call that changes something on its own. Nothing was sent.",
             ));
         }
         let mut items = Vec::new();
@@ -175,6 +176,7 @@ impl DeclarativeRuntime {
             items,
             batch,
             oauth: connector.definition.auth.is_oauth(),
+            changes,
         })
     }
 
@@ -215,6 +217,11 @@ impl DeclarativeRuntime {
 }
 
 impl PreparedCalls {
+    /// Whether one of the calls is not a read.
+    pub fn changes_something(&self) -> bool {
+        self.changes
+    }
+
     /// Sends the calls one after the other, each at most once.
     pub async fn dispatch(self) -> Exchange {
         let mut answers = Vec::with_capacity(self.items.len());

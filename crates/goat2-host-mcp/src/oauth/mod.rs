@@ -104,7 +104,7 @@ pub struct McpOAuthBroker {
     sign_in_epochs: Mutex<HashMap<String, u64>>,
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// One per declarative connector ([McpOAuthBroker::hold_connector_changes]).
-    change_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    change_locks: Mutex<HashMap<String, declarative::ChangeLocks>>,
     grants: Mutex<gateway::GatewayGrants>,
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
     /// Optional Layer-3 connector service for gateway scope, D5 policy, and replay-safety checks.

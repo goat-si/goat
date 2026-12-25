@@ -308,6 +308,8 @@ fn a_request_cannot_be_turned_into_another_one() {
     assert_eq!(refused(tool(query)), "request_override");
     let body = json!({ "method": "POST", "path": "/p", "body": { "json": { "a": [{ "_method": "DELETE" }] } } });
     assert_eq!(refused(tool(body)), "request_override");
+    let monitor = json!({ "method": "POST", "path": "/p", "body": { "json": { "httpMethod": "HEAD", "http_method": "GET" } } });
+    assert_eq!(check(&tool(monitor)), Ok(()));
     let named = json!({ "method": "GET", "path": "/p", "query": { "method": "photos.search" } });
     assert_eq!(check(&tool(named)), Ok(()));
 }

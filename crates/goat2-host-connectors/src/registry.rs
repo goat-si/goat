@@ -339,7 +339,12 @@ impl ConnectorRegistry {
             fs::remove_file(&path).map_err(|e| RegistryError::Io(e.to_string()))?;
         }
         let existed = guard.remove(id).is_some();
-        Ok(existed)
+        let unreadable = self
+            .corrupt_manifests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        Ok(existed || unreadable)
     }
 
     fn record_path(&self, id: &str) -> PathBuf {

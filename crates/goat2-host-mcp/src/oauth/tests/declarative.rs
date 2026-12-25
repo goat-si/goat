@@ -622,6 +622,50 @@ async fn an_edit_cannot_slip_between_the_check_and_the_send() {
     assert_eq!(r.service.lines(), [get, send, edit]);
 }
 
+/// A caller that hangs up does not make room for another change while the service still works on its own.
+#[tokio::test]
+async fn a_change_whose_caller_left_still_keeps_the_next_one_waiting() {
+    let r = rig().await;
+    r.microsoft(OUTLOOK).await;
+    let edit = "PATCH /v1.0/me/messages/d1";
+    *r.service.slow.lock().unwrap() = edit.to_owned();
+    let update = call("update_draft", json!({ "draftId": "d1", "body": "other" }));
+    let left =
+        r.e.broker
+            .declarative_peer_call(OUTLOOK, Some("t"), &update);
+    let sent = async {
+        while r.service.lines().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        _ = left => panic!("it is answered late"),
+        () = sent => {}
+    }
+    let waited = std::time::Instant::now();
+    let turn = r.e.broker.hold_connector_changes(OUTLOOK, &update).await;
+    assert!(turn.is_some() && waited.elapsed() > Duration::from_millis(200));
+}
+
+/// A quote in a password is escaped twice inside the text of an answer.
+#[tokio::test]
+async fn a_repeated_key_with_a_quote_in_it_is_hidden() {
+    let r = rig().await;
+    r.rest().await;
+    let key = r#"canary"key\77310-zz"#;
+    r.save_secret(REST, "api_key", key);
+    r.service.answer(
+        "GET /v1/me",
+        200,
+        json!({ "echo": { "key": key }, "name": "Ana" }),
+    );
+    let (_, body) = r
+        .post(REST, &call("get_json", json!({ "path": "me" })))
+        .await;
+    assert_eq!(body["result"]["structuredContent"]["name"], "Ana");
+    assert!(!body.to_string().contains("77310"), "{body}");
+}
+
 /// The key is deleted by the connector's ID, so a damaged package cannot leave it behind.
 #[tokio::test]
 async fn secrets_go_with_a_connector_whose_package_is_gone() {
