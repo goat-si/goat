@@ -95,7 +95,7 @@ fn cached_executable(roots: &[PathBuf], release: Release) -> Option<PathBuf> {
     roots
         .iter()
         .map(|root| release.executable(root))
-        .find(|path| runnable(path))
+        .find(|path| chromium::is_trusted(path))
 }
 
 type InstallResult = Result<PathBuf, String>;
@@ -160,8 +160,15 @@ fn pinned_release_and_roots(data_dir: &Path) -> Result<(Release, Vec<PathBuf>), 
     Ok((release, roots))
 }
 
-fn install_root(roots: Vec<PathBuf>) -> Result<PathBuf, String> {
-    let Some(cache_root) = roots.into_iter().next() else {
+fn install_root(roots: Vec<PathBuf>, release: Release) -> Result<PathBuf, String> {
+    let had_one = !roots.is_empty();
+    // Agents behind the Vault fence could change a browser there.
+    let is_open =
+        |root: &PathBuf| goat2_engine_api::vault_fence::agent_writable(&release.executable(root));
+    let Some(cache_root) = roots.into_iter().find(|root| !is_open(root)) else {
+        if had_one {
+            return Err(FENCED_FOLDER.to_owned());
+        }
         return Err("GOAT has no folder for its headless browser.".to_owned());
     };
     if !cache_root.is_absolute() {
@@ -220,12 +227,12 @@ async fn ensure_in(
     if !auto_install {
         return Err(AUTO_INSTALL_OFF.to_owned());
     }
-    let cache_root = install_root(roots)?;
+    let cache_root = install_root(roots, release)?;
     let mut receiver = {
         let mut states = installs()?;
         match states.get(&cache_root) {
             Some(State::Installing(receiver)) => receiver.clone(),
-            Some(State::Done(path)) if runnable(path) => return Ok(path.clone()),
+            Some(State::Done(path)) if chromium::is_trusted(path) => return Ok(path.clone()),
             _ => start_install(&mut states, cache_root, release, url),
         }
     };
@@ -236,6 +243,9 @@ async fn ensure_in(
         .clone();
     result.unwrap_or_else(|| Err("The browser install stopped before it finished.".to_owned()))
 }
+
+const FENCED_FOLDER: &str = "Agents can change the folder that GOAT2_CHROME_HEADLESS_SHELL_DIR names, so GOAT keeps no browser there while the Vault fence is on. Remove the variable to use GOAT's own folder.";
+const FENCED_BROWSER: &str = "Agents can change the browser that GOAT2_BROWSER_HELPER_EXECUTABLE names, so GOAT does not use it while the Vault fence is on.";
 
 /// Uses `GOAT2_BROWSER_HELPER_EXECUTABLE` when set (a missing path is an error, as in the DirectCDP
 /// backend), else a system browser, else the pinned shell in the `GOAT2_CHROME_HEADLESS_SHELL_DIR` root
@@ -254,8 +264,10 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
         std::env::var_os(chromium::ENV_EXECUTABLE).filter(|value| !value.is_empty())
     {
         let path = PathBuf::from(configured);
-        return if runnable(&path) {
+        return if chromium::is_trusted(&path) {
             Ok(path)
+        } else if runnable(&path) {
+            Err(FENCED_BROWSER.to_owned())
         } else {
             Err(format!(
                 "{} does not point at an executable browser ({}).",
@@ -274,11 +286,11 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
     if !chromium::auto_install_enabled() {
         return Err(AUTO_INSTALL_OFF.to_owned());
     }
-    let cache_root = install_root(roots)?;
+    let cache_root = install_root(roots, release)?;
     let mut states = installs()?;
     match states.get(&cache_root) {
         Some(State::Installing(_)) => return Err(INSTALLING.to_string()),
-        Some(State::Done(path)) if runnable(path) => return Ok(path.clone()),
+        Some(State::Done(path)) if chromium::is_trusted(path) => return Ok(path.clone()),
         Some(State::Failed(error)) => {
             let error = error.clone();
             states.remove(&cache_root);

@@ -8,6 +8,8 @@ use std::time::Instant;
 #[cfg(unix)]
 use crate::worktree::git::{GroupGuard, LineSplitter};
 #[cfg(unix)]
+use goat2_engine_api::vault_fence::FencedCommand;
+#[cfg(unix)]
 use tokio::io::AsyncReadExt;
 #[cfg(unix)]
 use tokio::process::Command;
@@ -158,6 +160,63 @@ pub async fn run_setup_script_guarded_with_started(
         std::fs::create_dir_all(scratch)?;
     }
     let started = Instant::now();
+    let request = {
+        let asked = goat2_host_kit::fenced_start::work_request(worktree);
+        tokio::select! {
+            biased;
+            () = cancelled(&mut cancel) => Err(setup_stopped()),
+            asked = asked => asked,
+        }
+    };
+    let env = match &request {
+        Ok(_) => setup_script_env_off_runtime(project_root, Some(worktree), opts).await,
+        Err(_) => Ok(Vec::new()),
+    };
+    let (request, env) = match request.and_then(|request| Ok((request, env?))) {
+        Ok(ready) => ready,
+        Err(error) => return Err(did_not_start(started_tx, error)),
+    };
+    if let Some(request) = request {
+        let spawned = {
+            let mut fenced = FencedCommand::merged(request, shell)
+                .arg("-l")
+                .arg("-c")
+                .arg(&script.command);
+            let std = fenced.as_std_mut();
+            std.current_dir(worktree).envs(env);
+            goat2_engine_api::node_inspector::remove_inspector_node_options(std, true);
+            // The launcher starts under the policy lock, with the script that was checked there. It waits outside.
+            match file_policy_data_dir {
+                Some(data_dir) => {
+                    with_repository_action_spawn(data_dir, project_root, worktree, script, || {
+                        fenced.spawn()
+                    })
+                }
+                None => fenced.spawn(),
+            }
+        };
+        let confirmed = match spawned {
+            Ok(launcher) => tokio::select! {
+                biased;
+                () = cancelled(&mut cancel) => Err(setup_stopped()),
+                child = launcher.confirm() => child,
+            },
+            Err(error) => Err(error),
+        };
+        let mut child = match confirmed {
+            Ok(child) => child,
+            Err(error) => return Err(did_not_start(started_tx, error)),
+        };
+        let guard = GroupGuard::new(child.id());
+        // The wait for the launcher is not part of the script's time.
+        let started = Instant::now();
+        if let Some(tx) = started_tx {
+            let _ = tx.send(Ok(()));
+        }
+        let output = (child.stdout.take())
+            .ok_or_else(|| std::io::Error::other("the setup script has no output pipe"))?;
+        return follow(child, guard, output, on_line, cancel, started).await;
+    }
     let mut cmd = Command::new(shell);
     // Keep this host's own runtime wiring (data dir, port, owner id, helpers, tokens) out of
     // project setup scripts before applying the script's own GOAT_PROJECT_ROOT/GOAT_SCRATCH env.
@@ -166,7 +225,7 @@ pub async fn run_setup_script_guarded_with_started(
         .arg("-c")
         .arg(&script.command)
         .current_dir(worktree);
-    for (k, v) in setup_script_env_with_options(project_root, Some(worktree), opts) {
+    for (k, v) in env {
         cmd.env(k, v);
     }
     cmd.stdin(Stdio::null()).kill_on_drop(true);
@@ -188,11 +247,39 @@ pub async fn run_setup_script_guarded_with_started(
         let status = spawned.as_ref().map(|_| ()).map_err(copy_spawn_error);
         let _ = tx.send(status);
     }
-    let mut child = spawned?;
+    let child = spawned?;
     // The command holds the parent's copies of the pipe's write end; without them the reader sees
     // the end of output once the script (and anything it left running) closes its own.
     drop(cmd);
-    let mut guard = GroupGuard::new(child.id());
+    let guard = GroupGuard::new(child.id());
+    let output =
+        tokio::net::unix::pipe::Receiver::from_owned_fd(std::os::fd::OwnedFd::from(merged))?;
+    follow(child, guard, output, on_line, cancel, started).await
+}
+
+/// Tell whoever waits for the start why there is none.
+#[cfg(unix)]
+fn did_not_start(
+    started_tx: Option<tokio::sync::oneshot::Sender<std::io::Result<()>>>,
+    error: std::io::Error,
+) -> std::io::Error {
+    goat2_host_kit::fenced_start::log_refusal("setup script", &error);
+    if let Some(tx) = started_tx {
+        let _ = tx.send(Err(copy_spawn_error(&error)));
+    }
+    error
+}
+
+/// Read the output of a script that runs until its shell exits. `guard` holds its process group.
+#[cfg(unix)]
+async fn follow(
+    mut child: tokio::process::Child,
+    mut guard: GroupGuard,
+    output: impl tokio::io::AsyncRead + Send + Unpin + 'static,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    started: Instant,
+) -> std::io::Result<SetupCompletion> {
     let mut readers = Vec::new();
     // One redaction state for all output.
     let state = Arc::new(std::sync::Mutex::new(
@@ -207,7 +294,7 @@ pub async fn run_setup_script_guarded_with_started(
         forward: forward.clone(),
     };
     readers.push(tokio::spawn(read_lines(
-        tokio::net::unix::pipe::Receiver::from_owned_fd(std::os::fd::OwnedFd::from(merged))?,
+        output,
         on_line.clone(),
         state.clone(),
         forward.clone(),
@@ -463,3 +550,7 @@ pub(super) async fn read_lines(
 #[cfg(all(test, unix))]
 #[path = "run_poison_tests.rs"]
 mod poison_tests;
+
+#[cfg(all(test, unix))]
+#[path = "run_fenced_tests.rs"]
+mod fenced_tests;

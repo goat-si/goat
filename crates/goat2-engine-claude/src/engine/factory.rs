@@ -1,6 +1,7 @@
 //! Driver options, [ClaudeEngineFactory] and its [EngineFactory] implementation, and per-instance launch options.
 
 use super::*;
+use goat2_engine_api::vault_fence::VaultFenceSupport;
 
 /// Finds the saved file of an attachment (the host knows the thread folder).
 pub type AttachmentResolver =
@@ -616,6 +617,22 @@ impl EngineFactory for ClaudeEngineFactory {
             goat2_engine_api::private_fs::is_unshared_file(&home.join(".credentials.json"))
         })
     }
+
+    fn vault_fence_support(&self, target: &ProviderTarget) -> VaultFenceSupport {
+        let has_own = crate::process::orphans::CLAUDE_CREDENTIAL_ENV;
+        if cfg!(target_os = "macos") && !target.launch_sets(&has_own) {
+            VaultFenceSupport::KeychainSignIn
+        } else {
+            VaultFenceSupport::Unsupported
+        }
+    }
+
+    fn account_files(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<goat2_engine_api::vault_fence::AccountFiles, String> {
+        account_files::account_files(&self.options.launch, target)
+    }
 }
 
 /// Launch options for a provider instance: its launch spec over the driver's options, then its
@@ -634,6 +651,7 @@ pub fn instance_launch(
     let Some(target) = target else {
         return (launch, false);
     };
+    launch.account = Some(target.instance_id.as_str().to_owned());
     if let Some(spec) = &target.launch {
         if let Some(binary) = &spec.binary {
             launch.binary = binary.clone();

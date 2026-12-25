@@ -23,12 +23,23 @@ pub fn pen_binary_for(
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    resolve_pen_binary(
+    let program = resolve_pen_binary(
         &selection.binary_name(channel),
         exe_dir.as_deref(),
         std::env::var_os("PATH"),
         home_dir(),
-    )
+    )?;
+    check_pen(&program).ok()
+}
+
+/// `program`, when agents behind the Vault fence cannot change it. Pen runs without the fence. Without one it always is.
+fn check_pen(program: &Path) -> std::io::Result<PathBuf> {
+    goat2_engine_api::vault_fence::program::find(program, None, None)
+        .map(|found| found.path)
+        .inspect_err(|error| {
+            goat2_host_kit::fenced_start::log_refusal("pen", error);
+            tracing::warn!(program = %program.display(), %error, "Pen is not used");
+        })
 }
 
 /// The Pen executable's file name for a channel and this process's `GOAT_PEN_IMPL`: `goat2-pen`, `goat2-dev-pen` by
@@ -161,6 +172,13 @@ impl PeerTransport for PenServiceTransport {
         let node = self.node.clone();
         let binary = self.binary.clone();
         Box::pin(async move {
+            // It was found when this transport was made, perhaps before the Vault fence was turned on.
+            if goat2_engine_api::vault_fence::installed().is_some() {
+                let program = binary.clone();
+                goat2_host_kit::fenced_start::off_the_runtime(move || check_pen(&program))
+                    .await
+                    .map_err(|_| LinkError::Unreachable)?;
+            }
             let stream = crate::pen_dial::open_pen_service(
                 &node,
                 &binary,

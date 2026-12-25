@@ -29,6 +29,7 @@ use goat2_contracts::{
 };
 use goat2_engine_api::path_env::resolve_program;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow as _, ProcessTree, spawn_locked};
+use goat2_engine_api::vault_fence::{ProgramFence, start_program};
 
 use crate::error::MediaGenError;
 use crate::inputs::{
@@ -115,12 +116,7 @@ impl ByosCliRunner for SystemByosCliRunner {
         })?;
 
         let mut cmd = tokio::process::Command::new(&resolved);
-        cmd.args(&spec.args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .no_console_window();
+        cmd.args(&spec.args).no_console_window();
         if let Some(cwd) = &spec.cwd {
             cmd.current_dir(cwd);
         }
@@ -145,10 +141,20 @@ impl ByosCliRunner for SystemByosCliRunner {
             cmd.env(k, v);
         }
 
-        let (child, tree) =
-            ProcessTree::spawn(&mut cmd, |c| spawn_locked(|| c.spawn())).map_err(|e| {
-                MediaGenError::Provider(format!("Failed to start '{}': {e}", spec.program))
-            })?;
+        // Agents choose what it is asked for and which folder it works in, so it runs behind the Vault fence when there is one.
+        let kind = ProgramFence::Helper {
+            home: None,
+            folder: spec.cwd.clone(),
+        };
+        let started = start_program(&kind, cmd, |cmd| {
+            cmd.stdin(Stdio::null());
+            ProcessTree::spawn(cmd, |c| spawn_locked(|| c.spawn()))
+        });
+        let started = started.await.map_err(|e| {
+            MediaGenError::Provider(format!("Failed to start '{}': {e}", spec.program))
+        })?;
+        let (mut child, tree) = (started.child, started.tree);
+        drop(child.stdin.take());
 
         let output = match tokio::time::timeout(spec.timeout, tree.wait_with_output(child)).await {
             Ok(Ok(out)) => out,

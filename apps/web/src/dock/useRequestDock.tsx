@@ -42,7 +42,7 @@ import { checkPermissionsAgain, sendSecretAnswer } from "./requestDockRequests.t
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 import { derivePendingUserInputProgress } from "../pendingUserInput.ts";
 import { composerPlaceholder } from "../composerPlaceholder.ts";
-import { keptDocks, type DockDrafts } from "./keptDocks.ts";
+import { keepDock, keptDock, keptDocks, useDockLoading, type DockDrafts } from "./keptDocks.ts";
 import { DockArrivalRegion, DockNewMark, DockPendingList } from "./DockPendingList.tsx";
 import { NO_ARRIVALS, nextArrivals } from "./pendingArrivals.ts";
 import { ComposerBanner } from "../components/chat/ComposerBanner.tsx";
@@ -103,6 +103,8 @@ export interface V1RequestDockInput {
   readonly machine?: MachineRef;
   /** Where typed answers are kept across a remount; the thread id when absent (a remote thread adds its machine). */
   readonly draftScope?: string | null;
+  /** The draft store key that keeps them beyond this page as well (keptDocks.ts); absent: this page only. */
+  readonly keptDraftKey?: string | null;
   readonly openRequests: ReadonlyArray<Goat2OpenRequest>;
   readonly requestItems: Readonly<Record<string, TurnItem>>;
   /** Sends resolve_request; resolves to an error message, or null when the host accepted it. */
@@ -170,19 +172,19 @@ export interface V1RequestDock {
 
 type Drafts = DockDrafts;
 
-
 const NO_HOST_SUBSCRIBE = () => () => {};
 
 export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const imeForm = useImeSafeFormProps();
   const { threadId, resolve, draft, setDraft } = input;
   const keepKey = input.draftScope ?? threadId;
-  const [kept] = useState(() => (keepKey === null ? undefined : keptDocks.get(keepKey)));
-  const loadedKey = useRef(keepKey);
+  const loading = useDockLoading(input.keptDraftKey);
+  const [kept] = useState(() => (keepKey === null || loading ? undefined : keptDock(keepKey, input.keptDraftKey)));
+  const loadedKey = useRef(loading ? undefined : keepKey);
   const hostClient = useOptionalHostClient();
   const navigate = useNavigate();
   const t = useWebT();
-  const suspended = input.suspended === true;
+  const suspended = input.suspended === true || loading;
   const dock = dockRequests(input.openRequests, input.requestItems, { decisionFreeText: input.decisionFreeText === true });
   const queue = buildUnifiedDockQueue(dock);
   const [drafts, setDrafts] = useState<Drafts>(() => kept?.drafts ?? {});
@@ -191,14 +193,14 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const shownMode = useRef<string | null>(kept?.shownMode ?? null);
   const message = useRef<string | null>(kept?.message ?? null);
   // The same mounted chat now shows another thread (a bot's new session): that thread's own kept answers, never the
-  // previous one's written under its key (review P2 on 6899cd256). Who owns the composer text (shownMode, the message
-  // set aside) stays: the composer is the chat's, and leaving the old question still brings the message back.
+  // previous one's (review P2 on 6899cd256). Who owns the composer text (shownMode, message) stays: the composer is the chat's.
   // The draft and loaded-key refs are written during render on purpose, as before this hook compiled.
   const keySwitch = useRenderPhase(() => {
     draftsRef.current = drafts;
-    if (loadedKey.current === keepKey) return null;
+    if (loading || loadedKey.current === keepKey) return null;
+    const next = keepKey === null ? undefined : keptDock(keepKey, input.keptDraftKey);
+    if (loadedKey.current === undefined) [message.current, shownMode.current] = [next?.message ?? null, next?.shownMode ?? null];
     loadedKey.current = keepKey;
-    const next = keepKey === null ? undefined : keptDocks.get(keepKey);
     draftsRef.current = next?.drafts ?? {};
     return { drafts: draftsRef.current, indexes: next?.indexes ?? {} };
   });
@@ -342,8 +344,9 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   useEffect(() => {
     swapComposerText();
     // After every commit: what this dock holds now is what a remount finds (#3474).
-    if (keepKey !== null) {
-      keptDocks.set(keepKey, { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals });
+    if (keepKey !== null && !loading) {
+      const now = { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals, own: message.current ?? draft, restore: setDraft };
+      keepDock(keepKey, now, input.keptDraftKey, input.disabled === true ? null : input.openRequests);
     }
   });
   // ratchet-allow react-effect-hooks -- clears request-scoped submission error when the active request changes
@@ -981,9 +984,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     drawer,
     arrival: listing ? <DockArrivalRegion latest={queue.find((entry) => entry.requestId === arrivals.latest) ?? null} /> : null,
     placeholder,
-    inputDisabled: isDeferred
-      ? false
-      : isSpecialDrawer || (activeQuestion !== null && activeQuestion.allowCustomAnswer === false),
+    inputDisabled: loading || (!isDeferred && (isSpecialDrawer || (activeQuestion !== null && activeQuestion.allowCustomAnswer === false))),
     primary,
     onInput,
     submit,

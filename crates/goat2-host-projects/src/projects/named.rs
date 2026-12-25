@@ -8,6 +8,9 @@
 //! creation: it is returned as `commit_error` so the caller can tell the person while keeping the
 //! registered project.
 
+use goat2_host_kit::fenced_start::{
+    NEVER_RAN, fenced_like, find_for_work_blocking, log_refusal, never_ran,
+};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -254,7 +257,17 @@ fn run_git(
     timeout: Duration,
 ) -> Result<GitOutput, GitRunError> {
     let program = git_bin.unwrap_or_else(|| Path::new("git"));
-    let mut cmd = Command::new(program);
+    let not_started = |e: io::Error| {
+        log_refusal("git", &e);
+        if e.kind() == io::ErrorKind::NotFound {
+            GitRunError::MissingExecutable
+        } else {
+            GitRunError::Failed(format!("Failed to start git: {e}"))
+        }
+    };
+    let found = find_for_work_blocking(program, cwd, &[]).map_err(not_started)?;
+    let is_fenced = found.fence.is_some();
+    let mut cmd = Command::new(&found.path);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     cmd.no_console_window();
     for var in REPOSITORY_SELECTORS {
@@ -272,18 +285,24 @@ fn run_git(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
-    let (child, tree) = ProcessTree::spawn_std(&mut cmd, |cmd| {
-        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-    })
-    .map_err(|e| {
-        if e.kind() == io::ErrorKind::NotFound {
-            GitRunError::MissingExecutable
-        } else {
-            GitRunError::Failed(format!("Failed to start git: {e}"))
-        }
-    })?;
-    finish_git(child, &tree, timeout)
+    let (child, tree) = match found.fence {
+        // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
+        None => ProcessTree::spawn_std(&mut cmd, |cmd| {
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        }),
+        Some(request) => fenced_like(request, &found.path, false, &cmd)
+            .spawn_std()
+            .and_then(goat2_engine_api::vault_fence::StartingStdChild::confirm_blocking)
+            .map(|child| (child, ProcessTree::default())),
+    }
+    .map_err(not_started)?;
+    let output = finish_git(child, &tree, timeout)?;
+    if never_ran(is_fenced, output.exit_code) {
+        return Err(GitRunError::Failed(format!(
+            "Failed to start git: {NEVER_RAN}"
+        )));
+    }
+    Ok(output)
 }
 
 /// Reads a started git to its end, and stops it at `timeout`. `tree` is its process tree on Windows,

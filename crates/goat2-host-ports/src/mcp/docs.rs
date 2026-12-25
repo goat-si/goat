@@ -5,9 +5,13 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+use goat2_host_kit::anchored::EntryKind;
+use goat2_host_kit::data_folders::FolderRefusal;
+use goat2_host_kit::fenced_files::{FenceRule, FencedCaller, FencedFolder, VAULT_FENCE_REASON};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -15,13 +19,15 @@ use crate::api::{ErrorCode, SurfaceResult};
 use crate::mcp::control_extended::invalid_params;
 use crate::mcp::workspace_path::PrivateData;
 
+#[cfg(all(test, unix))]
+mod fenced_tests;
 mod read;
 mod search;
 #[cfg(test)]
 mod tests;
 
-pub use read::read_doc;
-pub use search::search_docs;
+pub use read::{read_doc, read_doc_for};
+pub use search::{search_docs, search_docs_for};
 
 /// Scope filter for `docs.search`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,6 +499,83 @@ fn resolve_workspace_docs_root(workspace_root: &Path, data_dir: Option<&Path>) -
     Some(canonical_docs)
 }
 
+/// The caller's folder with documentation.
+enum DocsFolder {
+    Path(PathBuf),
+    /// For an agent behind the Vault fence. Its guard lists the folders and opens the files.
+    Fenced(Box<FencedFolder>),
+}
+
+/// [resolve_workspace_docs_root] for a caller that can run behind the Vault fence.
+fn docs_folder(
+    workspace_root: &Path,
+    data_dir: Option<&Path>,
+    fenced: Option<&FencedCaller>,
+) -> Result<Option<DocsFolder>, FenceRule> {
+    let Some(caller) = fenced else {
+        let root = resolve_workspace_docs_root(workspace_root, data_dir);
+        return Ok(root.map(DocsFolder::Path));
+    };
+    let files = caller.files()?;
+    let folder = files.work_folder(workspace_root).and_then(|work| {
+        let docs = work.resolve(Path::new("docs"))?;
+        // A link can lead out of the work folder, or to the work folder itself.
+        let Some(docs) = docs.filter(|docs| !docs.as_os_str().is_empty()) else {
+            return Err(FolderRefusal::Missing);
+        };
+        files.work_folder(&work.path().join(docs))
+    });
+    match folder {
+        Ok(folder) => Ok(Some(DocsFolder::Fenced(Box::new(folder)))),
+        Err(refusal) => FenceRule::of(&refusal).map_or(Ok(None), Err),
+    }
+}
+
+fn fence_refusal(rule: FenceRule) -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::PermissionDenied,
+        VAULT_FENCE_REASON,
+        rule.text(),
+        false,
+    )
+}
+
+impl DocsFolder {
+    /// The names in a folder below this one, sorted. None when it cannot be listed.
+    fn names(&self, relative: &Path) -> Option<Vec<OsString>> {
+        let mut names: Vec<OsString> = match self {
+            Self::Path(root) => {
+                let entries = std::fs::read_dir(root.join(relative)).ok()?;
+                entries.flatten().map(|entry| entry.file_name()).collect()
+            }
+            Self::Fenced(folder) => {
+                let entries = folder.list(relative).ok()?;
+                // Links are never followed here.
+                let entries = entries.into_iter().filter(|e| e.kind != EntryKind::Link);
+                entries.map(|entry| entry.name).collect()
+            }
+        };
+        names.sort();
+        Some(names)
+    }
+
+    fn read(&self, relative: &Path) -> Option<String> {
+        match self {
+            Self::Path(root) => read_safe_utf8_file(&root.join(relative), MAX_SEARCH_FILE_BYTES),
+            Self::Fenced(folder) => {
+                read_safe_utf8(folder.read(relative).ok()?, MAX_SEARCH_FILE_BYTES)
+            }
+        }
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            Self::Path(root) => root,
+            Self::Fenced(folder) => folder.path(),
+        }
+    }
+}
+
 fn extract_title(path: &str, content: &str) -> String {
     for line in content.lines().take(20) {
         let trimmed = line.trim();
@@ -666,7 +749,10 @@ fn open_regular_file_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 fn read_safe_utf8_file(path: &Path, max_bytes: u64) -> Option<String> {
-    let file = open_regular_file_nofollow(path).ok()?;
+    read_safe_utf8(open_regular_file_nofollow(path).ok()?, max_bytes)
+}
+
+fn read_safe_utf8(file: std::fs::File, max_bytes: u64) -> Option<String> {
     let meta = file.metadata().ok()?;
     if !meta.file_type().is_file() || meta.len() > max_bytes {
         return None;
@@ -753,19 +839,18 @@ fn format_read_cursor(line: u32, byte_offset: usize) -> String {
     }
 }
 
-fn walk_workspace_docs(docs_root: &Path, mut visit: impl FnMut(&str, &str, &str)) {
-    let mut stack: Vec<PathBuf> = vec![docs_root.to_path_buf()];
+fn walk_workspace_docs(docs: &DocsFolder, mut visit: impl FnMut(&str, &str, &str)) {
+    // Paths below the folder.
+    let mut stack: Vec<PathBuf> = vec![PathBuf::new()];
     let mut scanned_files: usize = 0;
 
     while let Some(dir) = stack.pop() {
         if scanned_files >= MAX_WORKSPACE_FILES_SCANNED {
             break;
         }
-        let Ok(read_dir) = std::fs::read_dir(&dir) else {
+        let Some(children) = docs.names(&dir) else {
             continue;
         };
-        let mut children: Vec<PathBuf> = read_dir.flatten().map(|e| e.path()).collect();
-        children.sort();
 
         // Push subdirectories in reverse so sorted order is visited first.
         let mut subdirs: Vec<PathBuf> = Vec::new();
@@ -773,14 +858,15 @@ fn walk_workspace_docs(docs_root: &Path, mut visit: impl FnMut(&str, &str, &str)
             if scanned_files >= MAX_WORKSPACE_FILES_SCANNED {
                 break;
             }
-            let Some(name) = child.file_name().and_then(|n| n.to_str()) else {
+            let Some(name) = child.to_str() else {
                 continue;
             };
             // Ignore hidden files and hidden directories.
             if name.starts_with('.') {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(&child) else {
+            let rel = dir.join(name);
+            let Ok(meta) = std::fs::symlink_metadata(docs.path().join(&rel)) else {
                 continue;
             };
             // Never follow symlinks during workspace docs walk.
@@ -788,17 +874,14 @@ fn walk_workspace_docs(docs_root: &Path, mut visit: impl FnMut(&str, &str, &str)
                 continue;
             }
             if meta.file_type().is_dir() {
-                subdirs.push(child);
+                subdirs.push(rel);
                 continue;
             }
-            if !meta.file_type().is_file() || !has_allowed_doc_extension(&child) {
+            if !meta.file_type().is_file() || !has_allowed_doc_extension(&rel) {
                 continue;
             }
             scanned_files += 1;
-            let Some(content) = read_safe_utf8_file(&child, MAX_SEARCH_FILE_BYTES) else {
-                continue;
-            };
-            let Ok(rel) = child.strip_prefix(docs_root) else {
+            let Some(content) = docs.read(&rel) else {
                 continue;
             };
             let rel_str = rel
@@ -816,12 +899,12 @@ fn walk_workspace_docs(docs_root: &Path, mut visit: impl FnMut(&str, &str, &str)
 }
 
 fn collect_workspace_doc_matches(
-    docs_root: &Path,
+    docs: &DocsFolder,
     query_lower: &str,
     tokens: &[String],
     out: &mut Vec<SearchCandidate>,
 ) {
-    walk_workspace_docs(docs_root, |doc_path, title, content| {
+    walk_workspace_docs(docs, |doc_path, title, content| {
         if let Some(candidate) =
             score_document(doc_path, title, "workspace", content, query_lower, tokens)
         {

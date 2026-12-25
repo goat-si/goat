@@ -49,6 +49,7 @@ fn policy() -> SavePathPolicy {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        fenced: None,
     }
 }
 
@@ -432,6 +433,7 @@ fn studio_ctx() -> MediaExecutionContext {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        fenced: None,
         may_receive: None,
     }
 }

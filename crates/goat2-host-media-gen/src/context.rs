@@ -29,6 +29,8 @@ pub struct MediaExecutionContext {
     pub runtime_mode: RuntimeMode,
     pub is_plan_mode: bool,
     pub is_phone_caller: bool,
+    /// The caller, when it is an agent behind the Vault fence. Its paths then go through the fence's guard.
+    pub fenced: Option<goat2_host_kit::fenced_files::FencedCaller>,
     pub may_receive: Option<MediaReceiverCheck>,
 }
 

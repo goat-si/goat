@@ -63,7 +63,9 @@ impl ForgeHost {
                 SourceFailure::Cli(CliCredentialProblem::Unreachable { .. }) => {
                     ForgeError::Transport
                 }
-                SourceFailure::Cli(CliCredentialProblem::Failed { .. }) => ForgeError::Unavailable,
+                SourceFailure::Cli(
+                    CliCredentialProblem::Failed { .. } | CliCredentialProblem::Fenced { .. },
+                ) => ForgeError::Unavailable,
                 // A chosen gh account that is not available fails closed (no fallback to gh's active one).
                 SourceFailure::Cli(CliCredentialProblem::ChosenAccountUnavailable { .. }) => {
                     ForgeError::Unauthenticated
@@ -77,9 +79,9 @@ impl ForgeHost {
                 SourceFailure::Azure(AzureCredentialProblem::Unreachable { .. }) => {
                     ForgeError::Transport
                 }
-                SourceFailure::Azure(AzureCredentialProblem::Failed { .. }) => {
-                    ForgeError::Unavailable
-                }
+                SourceFailure::Azure(
+                    AzureCredentialProblem::Failed { .. } | AzureCredentialProblem::Fenced { .. },
+                ) => ForgeError::Unavailable,
             })?;
         let request = PullRequestSearchRef {
             cwd,

@@ -98,6 +98,7 @@ impl Terminal {
             command.env(key, value);
         }
         goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
+        let mut command = crate::fence::open_blocking(launch, command)?;
         command
             .stdin(Stdio::from(slave.try_clone()?))
             .stdout(Stdio::from(slave.try_clone()?))

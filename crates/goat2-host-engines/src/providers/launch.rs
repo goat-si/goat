@@ -180,134 +180,42 @@ impl Providers {
     /// the caller reports it and never falls back to the shared home.
     #[doc(hidden)]
     pub fn target_of(&self, instance: &ProviderInstance) -> Result<ProviderTarget, String> {
-        if !valid_instance_id(&instance.instance_id) {
-            return Err(format!(
-                "provider {} is not a valid instance id",
-                instance.instance_id
-            ));
-        }
-        // A stored ~/ path that cannot be expanded now (HOME unset) is an error, never a quiet
-        // fall back to the default program or home.
-        let mut paths = BTreeMap::new();
-        for key in [
-            settings::BINARY_PATH,
-            settings::HOME_PATH,
-            settings::SHADOW_HOME_PATH,
-        ] {
-            if let Some(value) = instance.config.get(key) {
-                let path = settings::expand_home(value)
-                    .ok_or_else(|| format!("Cannot use this provider's {key}: HOME is not set."))?;
-                paths.insert(key, path);
-            }
-        }
-        let path_of = |key: &str| paths.get(key).cloned();
-        let home = if instance.instance_id == instance.driver {
-            None
-        } else {
-            // A person-chosen private home (v1 shadowHomePath), else the host-owned one.
-            let (home, prepared) = match path_of(settings::SHADOW_HOME_PATH) {
-                Some(home) => {
-                    let prepared = settings::prepare_custom_home(&home);
-                    (home, prepared)
-                }
-                None => {
-                    let home = self.homes.join(&instance.instance_id);
-                    let prepared = prepare_home(&self.homes, &home).and_then(|()| {
-                        // A Claude account's sign-in files live in its home: made this user's
-                        // alone like the default Claude home (#5548), what an older one holds too.
-                        if instance.driver != goat2_engine_claude::engine::DRIVER {
-                            return Ok(());
-                        }
-                        crate::engine::claude::secure_claude_home(&home).map_err(|err| {
-                            std::io::Error::new(
-                                err.kind(),
-                                "a Claude home could not be made private",
-                            )
-                        })
-                    });
-                    (home, prepared)
-                }
-            };
-            if let Err(err) = prepared {
-                // No path in the log: home paths stay out of tracing.
-                tracing::warn!(instance = %instance.instance_id, error = %err, "provider home not prepared");
-                return Err("Could not prepare this provider's private home folder.".into());
-            }
-            Some(home)
-        };
-        // Only the variables the instance names: a value left over from a save that failed
-        // halfway is never used. Secret config entries (`__config__:<key>`) are explicitly
-        // excluded from child-process environment variables.
-        let (mut env, server_password): (BTreeMap<String, String>, Option<String>) = {
+        let target = {
             let state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let values = state.secrets.get(&instance.instance_id);
-            let env = instance
-                .environment
-                .iter()
-                .filter(|name| !is_secret_config_storage_key(name))
-                .filter_map(|name| Some((name.clone(), values?.get(name)?.clone())))
-                .collect();
-            let server_password = if instance.driver == "opencode"
-                && instance
-                    .secret_config
-                    .iter()
-                    .any(|key| key == settings::SERVER_PASSWORD)
-            {
-                values
-                    .and_then(|map| map.get(&secret_config_storage_key(settings::SERVER_PASSWORD)))
-                    .cloned()
-            } else {
-                None
-            };
-            (env, server_password)
+            planned_target(&self.homes, instance, values)?
         };
-        if instance.driver == "claudeAgent"
-            && let Some(window) = instance
-                .config
-                .get(settings::AUTO_COMPACT_WINDOW)
-                .map(|v| v.trim())
-                .filter(|v| settings::is_valid_auto_compact_window(v))
-        {
-            env.insert(
-                "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned(),
-                window.to_owned(),
-            );
-        }
-        let server_url = if instance.driver == "opencode" {
-            instance.config.get(settings::SERVER_URL).cloned()
+        let Some(home) = &target.home else {
+            return Ok(target);
+        };
+        // A person-chosen private home (v1 shadowHomePath), else the host-owned one.
+        let prepared = if instance.config.contains_key(settings::SHADOW_HOME_PATH) {
+            settings::prepare_custom_home(home)
         } else {
-            None
+            prepare_home(&self.homes, home).and_then(|()| {
+                // A Claude account's sign-in files live in its home: made this user's
+                // alone like the default Claude home (#5548), what an older one holds too.
+                if instance.driver != goat2_engine_claude::engine::DRIVER {
+                    return Ok(());
+                }
+                crate::engine::claude::secure_claude_home(home).map_err(|err| {
+                    std::io::Error::new(err.kind(), "a Claude home could not be made private")
+                })
+            })
         };
-        if instance.own_data_home
-            && let Some(home) = &home
-        {
-            let data = home.join("data");
-            prepare_home(home, &data)
-                .map_err(|_| "Could not prepare this account's data folder.".to_owned())?;
-            env.insert(
-                cloud_accounts::DEVIN_DATA_HOME.to_owned(),
-                data.to_string_lossy().into_owned(),
-            );
+        if let Err(err) = prepared {
+            // No path in the log: home paths stay out of tracing.
+            tracing::warn!(instance = %instance.instance_id, error = %err, "provider home not prepared");
+            return Err("Could not prepare this provider's private home folder.".into());
         }
-        let binary = path_of(settings::BINARY_PATH);
-        let args = instance
-            .config
-            .get(settings::LAUNCH_ARGS)
-            .map(|a| settings::tokenize_launch_args(a))
-            .unwrap_or_default();
-        let launch = (binary.is_some() || !args.is_empty() || !env.is_empty())
-            .then_some(crate::engine::LaunchSpec { binary, args, env });
-        Ok(ProviderTarget {
-            instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
-            launch,
-            home,
-            shared_home: path_of(settings::HOME_PATH),
-            server_url,
-            server_password,
-        })
+        if instance.own_data_home {
+            prepare_home(home, &home.join(OWN_DATA))
+                .map_err(|_| "Could not prepare this account's data folder.".to_owned())?;
+        }
+        Ok(target)
     }
 
     /// Whether the provider instance's configured `launchArgs` fold to a read-only Plan
@@ -445,6 +353,101 @@ impl Providers {
             .await;
         }
     }
+}
+
+/// The folder in a private home that [ProviderInstance::own_data_home] is about.
+const OWN_DATA: &str = "data";
+
+/// The instance as [Providers::target_of] hands it to its driver, from its settings and its `values` in the secrets file
+/// alone. It looks at no file and makes no folder.
+pub(super) fn planned_target(
+    homes: &Path,
+    instance: &ProviderInstance,
+    values: Option<&BTreeMap<String, String>>,
+) -> Result<ProviderTarget, String> {
+    if !valid_instance_id(&instance.instance_id) {
+        return Err(format!(
+            "provider {} is not a valid instance id",
+            instance.instance_id
+        ));
+    }
+    // A stored ~/ path that cannot be expanded now (HOME unset) is an error, never a quiet
+    // fall back to the default program or home.
+    let mut paths = BTreeMap::new();
+    for key in [
+        settings::BINARY_PATH,
+        settings::HOME_PATH,
+        settings::SHADOW_HOME_PATH,
+    ] {
+        if let Some(value) = instance.config.get(key) {
+            let path = settings::expand_home(value)
+                .ok_or_else(|| format!("Cannot use this provider's {key}: HOME is not set."))?;
+            paths.insert(key, path);
+        }
+    }
+    let path_of = |key: &str| paths.get(key).cloned();
+    let home = (instance.instance_id != instance.driver).then(|| {
+        path_of(settings::SHADOW_HOME_PATH).unwrap_or_else(|| homes.join(&instance.instance_id))
+    });
+    // Only the variables the instance names: a value left over from a save that failed
+    // halfway is never used. Secret config entries (`__config__:<key>`) are explicitly
+    // excluded from child-process environment variables.
+    let mut env: BTreeMap<String, String> = instance
+        .environment
+        .iter()
+        .filter(|name| !is_secret_config_storage_key(name))
+        .filter_map(|name| Some((name.clone(), values?.get(name)?.clone())))
+        .collect();
+    let has_server_password = instance.driver == "opencode"
+        && instance
+            .secret_config
+            .iter()
+            .any(|key| key == settings::SERVER_PASSWORD);
+    let server_password = values
+        .filter(|_| has_server_password)
+        .and_then(|map| map.get(&secret_config_storage_key(settings::SERVER_PASSWORD)))
+        .cloned();
+    if instance.driver == "claudeAgent"
+        && let Some(window) = instance
+            .config
+            .get(settings::AUTO_COMPACT_WINDOW)
+            .map(|v| v.trim())
+            .filter(|v| settings::is_valid_auto_compact_window(v))
+    {
+        env.insert(
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned(),
+            window.to_owned(),
+        );
+    }
+    let server_url = if instance.driver == "opencode" {
+        instance.config.get(settings::SERVER_URL).cloned()
+    } else {
+        None
+    };
+    if instance.own_data_home
+        && let Some(home) = &home
+    {
+        env.insert(
+            cloud_accounts::DEVIN_DATA_HOME.to_owned(),
+            home.join(OWN_DATA).to_string_lossy().into_owned(),
+        );
+    }
+    let binary = path_of(settings::BINARY_PATH);
+    let args = instance
+        .config
+        .get(settings::LAUNCH_ARGS)
+        .map(|a| settings::tokenize_launch_args(a))
+        .unwrap_or_default();
+    let launch = (binary.is_some() || !args.is_empty() || !env.is_empty())
+        .then_some(crate::engine::LaunchSpec { binary, args, env });
+    Ok(ProviderTarget {
+        instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
+        launch,
+        home,
+        shared_home: path_of(settings::HOME_PATH),
+        server_url,
+        server_password,
+    })
 }
 
 pub(super) fn plan_mode_support(

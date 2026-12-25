@@ -5,7 +5,8 @@
 //! page the named tab was last seen on. Closing a tab on a blocked host stays allowed.
 
 use super::*;
-use goat2_contracts::blocked_browser_hosts::url_is_blocked;
+use goat2_contracts::blocked_browser_hosts::{is_own_port, url_is_blocked};
+use goat2_contracts::screen_relay::ScreenRelayUrl;
 
 /// The refusal for a call that would reach a blocked host, or None.
 pub(super) fn refusal(
@@ -16,37 +17,41 @@ pub(super) fn refusal(
     if hosts.is_empty() {
         return None;
     }
-    let blocked_target = match request {
+    let is_blocked = |url: &str| url_is_blocked(url, hosts);
+    let targets: [Option<&str>; 2] = match request {
         ScreenTabRequest::Open { url }
         | ScreenTabRequest::OpenWithProfile { url, .. }
         | ScreenTabRequest::OpenInEngine { url, .. }
         | ScreenTabRequest::Navigate { url, .. }
         | ScreenTabRequest::Fetch { url, .. }
-        | ScreenTabRequest::SelectTab { url: Some(url), .. } => url_is_blocked(url.as_str(), hosts),
+        | ScreenTabRequest::SelectTab { url: Some(url), .. } => [Some(url.as_str()), None],
         ScreenTabRequest::ClaimExternalTab {
             expected_url,
             expected_origin,
             ..
-        } => {
-            expected_url
-                .as_ref()
-                .is_some_and(|u| url_is_blocked(u.as_str(), hosts))
-                || expected_origin
-                    .as_ref()
-                    .is_some_and(|u| url_is_blocked(u.as_str(), hosts))
-        }
+        } => [expected_url, expected_origin].map(|url| url.as_ref().map(ScreenRelayUrl::as_str)),
         ScreenTabRequest::FillSecret { origin, .. }
         | ScreenTabRequest::FillLogin { origin, .. }
-        | ScreenTabRequest::FillCard { origin, .. } => url_is_blocked(origin.as_str(), hosts),
-        _ => false,
+        | ScreenTabRequest::FillCard { origin, .. } => [Some(origin.as_str()), None],
+        _ => [None, None],
     };
-    let fenced_tab = !matches!(request, ScreenTabRequest::Close { .. })
-        && tab_url.is_some_and(|url| url_is_blocked(url, hosts));
-    (blocked_target || fenced_tab).then(blocked)
+    let page = tab_url.filter(|_| !matches!(request, ScreenTabRequest::Close { .. }));
+    let mut urls = targets.into_iter().chain([page]).flatten();
+    urls.find(|url| is_blocked(url))
+        .map(|url| blocked(url, hosts))
 }
 
-/// A person blocked this host; nothing was sent, and retrying or another URL form does not help.
-pub(super) fn blocked() -> Value {
+/// A person blocked this host, or the port is GOAT's own; nothing was sent, and retrying or another URL form does not help.
+pub(super) fn blocked(url: &str, hosts: &[String]) -> Value {
+    if is_own_port(url, hosts) {
+        return json!({"error":{
+            "code":"blocked_host",
+            "message":"This port belongs to GOAT itself, and agents cannot open it while the Vault fence is on; nothing was sent.",
+            "nextStep":"Do not try another address for it. To test a server of your own, start it on another port.",
+            "effectStarted":false,
+            "nothingSent":true
+        }});
+    }
     json!({"error":{
         "code":"blocked_host",
         "message":"A person blocked this browser host for agents on this computer; nothing was sent.",
@@ -154,7 +159,29 @@ mod tests {
         );
     }
 
+    /// The person cannot open GOAT's own port in Settings, so nobody is sent there.
+    #[test]
+    fn a_port_of_goat_has_a_reason_of_its_own() {
+        let hosts = ["example.com".to_owned(), ":4773".to_owned()];
+        let said = |address: &str| {
+            let open = ScreenTabRequest::Open { url: url(address) };
+            refusal(&hosts, &open, None).map(|body| body["error"]["message"].to_string())
+        };
+        assert!(
+            said("http://localhost:4773/")
+                .unwrap()
+                .contains("belongs to GOAT")
+        );
+        for person in ["https://example.com/", "https://example.com:4773/"] {
+            assert!(
+                said(person).unwrap().contains("A person blocked"),
+                "{person}"
+            );
+        }
+        assert_eq!(said("http://localhost:3000/"), None);
+    }
+
     fn blocked_body() -> Value {
-        super::blocked()
+        super::blocked("https://example.com/", &["example.com".to_owned()])
     }
 }

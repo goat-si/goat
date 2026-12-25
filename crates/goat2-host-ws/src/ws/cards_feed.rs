@@ -12,6 +12,7 @@ pub(super) async fn cards(
     options: Option<FeedOptions>,
 ) {
     let full = tx.unbounded();
+    project_pages_rollups::sync_reads(&host);
     let mut rx = host.watch_cards();
     // Only a subscription that asked for remote cards gets them; any other takes exactly the local path
     // below, frame for frame (lane E condition 5).
@@ -172,72 +173,12 @@ pub(super) async fn cards(
                         released.unwrap_or_default(),
                     );
                 }
-                Some(Ok(CardUpdate::BotChanged(bot))) if host.bot_event_visible(&bot.bot_id) => {
-                    client.flush_held(&tx, &sub_id);
-                    client.bots.insert(bot.bot_id.clone());
-                    send(
-                        &tx,
-                        HostFrame::BotChanged {
-                            sub_id: sub_id.clone(),
-                            bot: Box::new((*bot).clone()),
-                        },
-                    );
-                }
-                Some(Ok(CardUpdate::BotWorkChanged { bot_id, rows }))
-                    if host.bot_event_visible(&bot_id) =>
-                {
-                    client.flush_held(&tx, &sub_id);
-                    send(
-                        &tx,
-                        HostFrame::BotWorkChanged {
-                            sub_id: sub_id.clone(),
-                            bot_id: bot_id.clone(),
-                            rows: (*rows).clone(),
-                        },
-                    );
-                }
-                Some(Ok(CardUpdate::ProactiveChanged { status })) => {
-                    client.flush_held(&tx, &sub_id);
-                    send(
-                        &tx,
-                        HostFrame::ProactiveChanged {
-                            sub_id: sub_id.clone(),
-                            status: Box::new((*status).clone()),
-                        },
-                    );
-                }
-                Some(Ok(CardUpdate::BotRemoved { bot_id })) if client.bots.contains(&bot_id) => {
-                    client.flush_held(&tx, &sub_id);
-                    // On the owner's desktop an archived profile remains in
-                    // Settings. Re-read it after the tombstone has committed.
-                    if local_management
-                        && let Some(bot) = host
-                            .bots()
-                            .into_iter()
-                            .find(|b| b.bot_id == bot_id && b.archived_at.is_some())
-                    {
-                        send(
-                            &tx,
-                            HostFrame::BotChanged {
-                                sub_id: sub_id.clone(),
-                                bot: Box::new(bot),
-                            },
-                        );
-                        continue;
-                    }
-                    send(
-                        &tx,
-                        HostFrame::BotRemoved {
-                            sub_id: sub_id.clone(),
-                            bot_id: bot_id.clone(),
-                        },
-                    );
-                    // Queued unless this subscription is dropping (the first drop makes every
-                    // later frame drop too); a dropped removal is sent again by the answer.
-                    if !tx.behind() {
-                        client.bots.remove(&bot_id);
-                    }
-                }
+                Some(Ok(
+                    update @ (CardUpdate::BotChanged(_)
+                    | CardUpdate::BotWorkChanged { .. }
+                    | CardUpdate::ProactiveChanged { .. }
+                    | CardUpdate::BotRemoved { .. }),
+                )) => bot_update(&host, &tx, &sub_id, &mut client, update),
                 // The host's card relay fell behind the store across a deletion and missed cards:
                 // answer the client's cursor again, as after an overflow (the store decides
                 // whether that is a cards_reset).
@@ -332,4 +273,81 @@ fn release_launched(
         return;
     }
     cards_remote::send_child_keys(host, None, tx, sub_id, client, released);
+}
+
+/// A bot's change on a live cards feed. Other updates are the caller's.
+pub(super) fn bot_update(
+    host: &Arc<dyn WsHost>,
+    tx: &Tx,
+    sub_id: &str,
+    client: &mut CardsClient,
+    update: CardUpdate,
+) {
+    match update {
+        CardUpdate::BotChanged(bot) if host.bot_event_visible(&bot.bot_id) => {
+            client.flush_held(tx, sub_id);
+            client.bots.insert(bot.bot_id.clone());
+            send(
+                tx,
+                HostFrame::BotChanged {
+                    sub_id: sub_id.to_owned(),
+                    bot: Box::new((*bot).clone()),
+                },
+            );
+        }
+        CardUpdate::BotWorkChanged { bot_id, rows } if host.bot_event_visible(&bot_id) => {
+            client.flush_held(tx, sub_id);
+            send(
+                tx,
+                HostFrame::BotWorkChanged {
+                    sub_id: sub_id.to_owned(),
+                    bot_id: bot_id.clone(),
+                    rows: (*rows).clone(),
+                },
+            );
+        }
+        CardUpdate::ProactiveChanged { status } => {
+            client.flush_held(tx, sub_id);
+            send(
+                tx,
+                HostFrame::ProactiveChanged {
+                    sub_id: sub_id.to_owned(),
+                    status: Box::new((*status).clone()),
+                },
+            );
+        }
+        CardUpdate::BotRemoved { bot_id } if client.bots.contains(&bot_id) => {
+            client.flush_held(tx, sub_id);
+            // On the owner's desktop an archived profile remains in
+            // Settings. Re-read it after the tombstone has committed.
+            if client.local_management
+                && let Some(bot) = host
+                    .bots()
+                    .into_iter()
+                    .find(|b| b.bot_id == bot_id && b.archived_at.is_some())
+            {
+                send(
+                    tx,
+                    HostFrame::BotChanged {
+                        sub_id: sub_id.to_owned(),
+                        bot: Box::new(bot),
+                    },
+                );
+                return;
+            }
+            send(
+                tx,
+                HostFrame::BotRemoved {
+                    sub_id: sub_id.to_owned(),
+                    bot_id: bot_id.clone(),
+                },
+            );
+            // Queued unless this subscription is dropping (the first drop makes every
+            // later frame drop too); a dropped removal is sent again by the answer.
+            if !tx.behind() {
+                client.bots.remove(&bot_id);
+            }
+        }
+        _ => {}
+    }
 }

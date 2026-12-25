@@ -14,6 +14,7 @@
 //!   opened with `O_NOFOLLOW` on Unix) so out-of-process `goat2-acp-mcp-bridge lazy-stdio` proxies
 //!   deliver live external MCP server notifications and quarantine/crash state transitions into
 //!   both Poll and Push subscribers without breaking Layer-0 crate boundaries.
+//! - Does the same with the file of every session behind the Vault fence, which has a folder of its own.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -37,6 +38,8 @@ const MCP_SERVER_EVENTS_URI_PREFIX: &str = "goat://mcp/events/";
 
 /// Relative path under `<dataDir>` for the out-of-process `lazy-stdio` NDJSON event spool.
 pub const MCP_EVENTS_SPOOL_REL_PATH: &str = "cache/mcp-lazy/mcp-events.jsonl";
+/// Its name, also in the folder of a session behind the Vault fence.
+const MCP_EVENTS_SPOOL_FILE: &str = "mcp-events.jsonl";
 
 /// Default maximum retained events in the in-memory ring buffer.
 pub const DEFAULT_MAX_EVENTS: usize = 512;
@@ -231,11 +234,22 @@ struct BusState {
     events: VecDeque<StoredEvent>,
 }
 
+/// The files this bus reads events from.
+#[derive(Default)]
+struct Spools {
+    host: Option<SpoolCursor>,
+    /// Those of sessions behind the Vault fence.
+    sessions: Vec<SpoolCursor>,
+}
+
 struct SpoolCursor {
     path: PathBuf,
     offset: u64,
     #[cfg(unix)]
     ino: Option<u64>,
+    /// A fenced session's folder. It stays open, so that a new folder of the same thread is not taken for this one.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    session_folder: Option<File>,
 }
 
 /// Wire format written by `goat2-acp-mcp-bridge lazy-stdio` into the host's NDJSON spool file.
@@ -268,7 +282,7 @@ pub struct McpEventBus {
     max_bytes: usize,
     state: Mutex<BusState>,
     tx: broadcast::Sender<BroadcastNotice>,
-    spool: Mutex<Option<SpoolCursor>>,
+    spools: Mutex<Spools>,
     spool_watch: watch::Sender<bool>,
     spool_syncs: AtomicUsize,
 }
@@ -296,17 +310,15 @@ impl McpEventBus {
                 events: VecDeque::new(),
             }),
             tx,
-            spool: Mutex::new(None),
+            spools: Mutex::default(),
             spool_watch,
             spool_syncs: AtomicUsize::new(0),
         }
     }
 
     pub fn has_spool(&self) -> bool {
-        self.spool
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_some()
+        let spools = self.spools.lock().unwrap_or_else(|p| p.into_inner());
+        spools.host.is_some() || !spools.sessions.is_empty()
     }
 
     #[cfg(test)]
@@ -317,17 +329,34 @@ impl McpEventBus {
     /// Attach (or update) the host-owned NDJSON spool path tailed from out-of-process
     /// `lazy-stdio` bridges. Safe to call repeatedly with the same path.
     pub fn attach_spool(&self, path: PathBuf) {
-        let mut guard = self.spool.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.as_ref().is_some_and(|c| c.path == path) {
+        let mut spools = self.spools.lock().unwrap_or_else(|p| p.into_inner());
+        if spools.host.as_ref().is_some_and(|c| c.path == path) {
             return;
         }
-        *guard = Some(SpoolCursor {
-            path,
-            offset: 0,
-            #[cfg(unix)]
-            ino: None,
-        });
-        drop(guard);
+        spools.host = Some(SpoolCursor::new(path, None));
+        drop(spools);
+        let _ = self.spool_watch.send_replace(true);
+    }
+
+    /// Read events from the folder of a session behind the Vault fence as well, until that folder is gone. It has to exist.
+    /// Safe to call again for the same folder.
+    pub fn attach_session_folder(&self, folder: &Path) {
+        let held = match File::open(folder) {
+            Ok(held) => held,
+            Err(error) => {
+                tracing::warn!(%error, "the MCP events of a fenced session are not read");
+                return;
+            }
+        };
+        let cursor = SpoolCursor::new(folder.join(MCP_EVENTS_SPOOL_FILE), Some(held));
+        let mut spools = self.spools.lock().unwrap_or_else(|p| p.into_inner());
+        (spools.sessions).retain(|known| known.path == cursor.path || known.has_its_folder());
+        match (spools.sessions.iter_mut()).find(|known| known.path == cursor.path) {
+            Some(known) if known.has_its_folder() => return,
+            Some(known) => *known = cursor,
+            None => spools.sessions.push(cursor),
+        }
+        drop(spools);
         let _ = self.spool_watch.send_replace(true);
     }
 
@@ -398,138 +427,22 @@ impl McpEventBus {
     /// Rejects symlinks (`O_NOFOLLOW` on Unix), skips corrupt or >16 KiB lines fail-closed,
     /// and handles file rotation/truncation cleanly.
     pub fn sync_spool_now(&self) -> usize {
-        let mut cursor_guard = self.spool.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(cursor) = cursor_guard.as_mut() else {
-            return 0;
-        };
-        let Ok(file) = open_spool_readonly_nofollow(&cursor.path) else {
-            return 0;
-        };
-        #[cfg(unix)]
-        let _lock = {
-            use std::os::fd::AsRawFd;
-            // Hold a borrow of `file` so the borrow checker guarantees `LOCK_UN` runs BEFORE
-            // `file` drops and closes its descriptor (no use-after-close unlock on a recycled fd).
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) } != 0 {
-                return 0;
-            }
-            struct SharedFlock<'a>(&'a std::fs::File);
-            impl Drop for SharedFlock<'_> {
-                fn drop(&mut self) {
-                    let _ = unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
-                }
-            }
-            SharedFlock(&file)
-        };
-        let Ok(meta) = file.metadata() else {
-            return 0;
-        };
-        if !meta.file_type().is_file() {
-            return 0;
-        }
-        #[cfg(unix)]
-        let current_ino = {
-            use std::os::unix::fs::MetadataExt;
-            Some(meta.ino())
-        };
-        let len = meta.len();
-        let rotated = {
-            #[cfg(unix)]
-            {
-                cursor.ino.is_some() && cursor.ino != current_ino
-            }
-            #[cfg(not(unix))]
-            {
-                false
-            }
-        };
-        if rotated || len < cursor.offset {
-            cursor.offset = 0;
-        }
-        #[cfg(unix)]
+        let mut inputs = Vec::new();
         {
-            cursor.ino = current_ino;
-        }
-        if len == cursor.offset {
-            return 0;
-        }
-        use std::io::Read as _;
-        const MAX_SPOOL_LINE_READ: usize = MAX_EVENT_PAYLOAD_BYTES + 1024;
-        let mut reader = BufReader::new(&file);
-        if reader.seek(SeekFrom::Start(cursor.offset)).is_err() {
-            return 0;
-        }
-        let mut pending_inputs = Vec::new();
-        let mut consumed = cursor.offset;
-        let mut raw_buf = Vec::new();
-        // Bound one sync pass to at most 1 MiB + 64 KiB so a huge file can never stall the host.
-        let mut read_budget = DEFAULT_MAX_BUFFER_BYTES + 64 * 1024;
-        while read_budget > 0 {
-            raw_buf.clear();
-            let line_cap = (MAX_SPOOL_LINE_READ + 1).min(read_budget);
-            let Ok(n) = reader
-                .by_ref()
-                .take(line_cap as u64)
-                .read_until(b'\n', &mut raw_buf)
-            else {
-                break;
-            };
-            if n == 0 {
-                break;
+            let mut spools = self.spools.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(cursor) = &mut spools.host {
+                inputs = cursor.read_new();
             }
-            if !raw_buf.ends_with(b"\n") {
-                if n > MAX_SPOOL_LINE_READ {
-                    // Oversized/newline-free line: discard up to next '\n' in bounded chunks without
-                    // allocating unbounded RAM.
-                    consumed = consumed.saturating_add(n as u64);
-                    read_budget = read_budget.saturating_sub(n);
-                    let mut discard = [0u8; 4096];
-                    while read_budget > 0 {
-                        let to_read = discard.len().min(read_budget);
-                        let Ok(k) = reader.read(&mut discard[..to_read]) else {
-                            break;
-                        };
-                        if k == 0 {
-                            break;
-                        }
-                        if let Some(nl) = discard[..k].iter().position(|&b| b == b'\n') {
-                            let step = nl + 1;
-                            consumed = consumed.saturating_add(step as u64);
-                            read_budget = read_budget.saturating_sub(step);
-                            let _ = reader.seek(SeekFrom::Start(consumed));
-                            break;
-                        }
-                        consumed = consumed.saturating_add(k as u64);
-                        read_budget = read_budget.saturating_sub(k);
-                    }
-                    continue;
+            spools.sessions.retain_mut(|cursor| {
+                let is_there = cursor.has_its_folder();
+                if is_there {
+                    inputs.extend(cursor.read_new());
                 }
-                // Partial trailing line still being written by producer; retry on next sync.
-                break;
-            }
-            consumed = consumed.saturating_add(n as u64);
-            read_budget = read_budget.saturating_sub(n);
-            if n > MAX_SPOOL_LINE_READ {
-                continue;
-            }
-            if let Ok(line) = serde_json::from_slice::<SpoolLine>(&raw_buf)
-                && is_valid_event_server_name(&line.server_name)
-            {
-                pending_inputs.push(McpEventInput {
-                    server_name: line.server_name,
-                    kind: line.kind,
-                    method: line.method,
-                    uri: line.uri,
-                    payload: line.payload,
-                    at_ms: line.at_ms,
-                });
-            }
+                is_there
+            });
         }
-        cursor.offset = consumed;
-        drop(cursor_guard);
-
-        let count = pending_inputs.len();
-        for input in pending_inputs {
+        let count = inputs.len();
+        for input in inputs {
             self.publish(input);
         }
         count
@@ -763,13 +676,173 @@ impl McpEventBus {
     }
 }
 
+impl SpoolCursor {
+    fn new(path: PathBuf, session_folder: Option<File>) -> Self {
+        Self {
+            path,
+            offset: 0,
+            #[cfg(unix)]
+            ino: None,
+            session_folder,
+        }
+    }
+
+    /// Whether the session's folder is still the one at its path.
+    fn has_its_folder(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let id = |meta: &std::fs::Metadata| (meta.dev(), meta.ino());
+            let held = self.session_folder.as_ref().map(File::metadata);
+            let now = self.path.parent().map(Path::symlink_metadata);
+            matches!((held, now), (Some(Ok(held)), Some(Ok(now))) if id(&held) == id(&now))
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    }
+
+    /// The events written since the last call, at most about 1 MiB of them.
+    fn read_new(&mut self) -> Vec<McpEventInput> {
+        let Ok(file) = open_spool_readonly_nofollow(&self.path) else {
+            return Vec::new();
+        };
+        #[cfg(unix)]
+        let _lock = {
+            use std::os::fd::AsRawFd;
+            // Hold a borrow of `file` so the borrow checker guarantees `LOCK_UN` runs BEFORE
+            // `file` drops and closes its descriptor (no use-after-close unlock on a recycled fd).
+            // An agent can write to its session's file and keep it locked, and must not hold up the host.
+            let or_later = self.session_folder.as_ref().map_or(0, |_| libc::LOCK_NB);
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | or_later) } != 0 {
+                return Vec::new();
+            }
+            struct SharedFlock<'a>(&'a std::fs::File);
+            impl Drop for SharedFlock<'_> {
+                fn drop(&mut self) {
+                    let _ = unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+                }
+            }
+            SharedFlock(&file)
+        };
+        let Ok(meta) = file.metadata() else {
+            return Vec::new();
+        };
+        if !meta.file_type().is_file() {
+            return Vec::new();
+        }
+        #[cfg(unix)]
+        let current_ino = {
+            use std::os::unix::fs::MetadataExt;
+            Some(meta.ino())
+        };
+        let len = meta.len();
+        let rotated = {
+            #[cfg(unix)]
+            {
+                self.ino.is_some() && self.ino != current_ino
+            }
+            #[cfg(not(unix))]
+            {
+                false
+            }
+        };
+        if rotated || len < self.offset {
+            self.offset = 0;
+        }
+        #[cfg(unix)]
+        {
+            self.ino = current_ino;
+        }
+        if len == self.offset {
+            return Vec::new();
+        }
+        use std::io::Read as _;
+        const MAX_SPOOL_LINE_READ: usize = MAX_EVENT_PAYLOAD_BYTES + 1024;
+        let mut reader = BufReader::new(&file);
+        if reader.seek(SeekFrom::Start(self.offset)).is_err() {
+            return Vec::new();
+        }
+        let mut pending_inputs = Vec::new();
+        let mut consumed = self.offset;
+        let mut raw_buf = Vec::new();
+        // Bound one sync pass to at most 1 MiB + 64 KiB so a huge file can never stall the host.
+        let mut read_budget = DEFAULT_MAX_BUFFER_BYTES + 64 * 1024;
+        while read_budget > 0 {
+            raw_buf.clear();
+            let line_cap = (MAX_SPOOL_LINE_READ + 1).min(read_budget);
+            let Ok(n) = reader
+                .by_ref()
+                .take(line_cap as u64)
+                .read_until(b'\n', &mut raw_buf)
+            else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            if !raw_buf.ends_with(b"\n") {
+                if n > MAX_SPOOL_LINE_READ {
+                    // Oversized/newline-free line: discard up to next '\n' in bounded chunks without
+                    // allocating unbounded RAM.
+                    consumed = consumed.saturating_add(n as u64);
+                    read_budget = read_budget.saturating_sub(n);
+                    let mut discard = [0u8; 4096];
+                    while read_budget > 0 {
+                        let to_read = discard.len().min(read_budget);
+                        let Ok(k) = reader.read(&mut discard[..to_read]) else {
+                            break;
+                        };
+                        if k == 0 {
+                            break;
+                        }
+                        if let Some(nl) = discard[..k].iter().position(|&b| b == b'\n') {
+                            let step = nl + 1;
+                            consumed = consumed.saturating_add(step as u64);
+                            read_budget = read_budget.saturating_sub(step);
+                            let _ = reader.seek(SeekFrom::Start(consumed));
+                            break;
+                        }
+                        consumed = consumed.saturating_add(k as u64);
+                        read_budget = read_budget.saturating_sub(k);
+                    }
+                    continue;
+                }
+                // Partial trailing line still being written by producer; retry on next sync.
+                break;
+            }
+            consumed = consumed.saturating_add(n as u64);
+            read_budget = read_budget.saturating_sub(n);
+            if n > MAX_SPOOL_LINE_READ {
+                continue;
+            }
+            if let Ok(line) = serde_json::from_slice::<SpoolLine>(&raw_buf)
+                && is_valid_event_server_name(&line.server_name)
+            {
+                pending_inputs.push(McpEventInput {
+                    server_name: line.server_name,
+                    kind: line.kind,
+                    method: line.method,
+                    uri: line.uri,
+                    payload: line.payload,
+                    at_ms: line.at_ms,
+                });
+            }
+        }
+        self.offset = consumed;
+        pending_inputs
+    }
+}
+
 fn open_spool_readonly_nofollow(path: &Path) -> std::io::Result<File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        // Without O_NONBLOCK a pipe at this path would hold up the host.
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     opts.open(path)
 }

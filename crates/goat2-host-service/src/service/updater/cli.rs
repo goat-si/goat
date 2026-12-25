@@ -663,7 +663,9 @@ pub fn run_signed_cli_update(
     let manifest = load_manifest_from_file(&options.manifest_path)?;
     let expected_version = manifest.version.clone();
     let keyring = build_keyring_from_cli(options)?;
-    AtomicBinaryUpdater::new().stage_and_apply(
+    let updater = AtomicBinaryUpdater::new();
+    let _ended = end_sessions_for(&updater, options, &manifest, &keyring)?;
+    updater.stage_and_apply(
         &options.target_path,
         &options.candidate_path,
         &manifest,
@@ -693,7 +695,9 @@ where
     validate_cli_target_path(&options.target_path, &options.data_dir)?;
     let manifest = load_manifest_from_file(&options.manifest_path)?;
     let keyring = build_keyring_from_cli(options)?;
-    AtomicBinaryUpdater::new().stage_and_apply(
+    let updater = AtomicBinaryUpdater::new();
+    let _ended = end_sessions_for(&updater, options, &manifest, &keyring)?;
+    updater.stage_and_apply(
         &options.target_path,
         &options.candidate_path,
         &manifest,
@@ -702,6 +706,33 @@ where
         &options.expected_target_triple,
         health_check,
     )
+}
+
+/// Only an update that is genuine ends the sessions of agents. [AtomicBinaryUpdater::stage_and_apply] checks everything again.
+fn end_sessions_for(
+    updater: &AtomicBinaryUpdater,
+    options: &SignedUpdateCliOptions,
+    manifest: &UpdateManifest,
+    keyring: &TrustedKeyring,
+) -> Result<crate::update::end_sessions::FencedSessionsEnded, UpdaterError> {
+    updater.check_manifest(
+        manifest,
+        keyring,
+        &options.current_version,
+        &options.expected_target_triple,
+    )?;
+    verify_file_sha256(
+        &options.candidate_path,
+        &manifest.sha256,
+        manifest.size_bytes,
+    )?;
+    crate::update::end_sessions::end_fenced_sessions()
+        .map_err(|error| io_error("end fenced sessions", error))
+}
+
+fn io_error(action: &'static str, error: String) -> UpdaterError {
+    let source = std::io::Error::other(error);
+    UpdaterError::Io { action, source }
 }
 
 pub(super) fn remove_if_exists(path: &Path, action: &'static str) -> Result<(), UpdaterError> {

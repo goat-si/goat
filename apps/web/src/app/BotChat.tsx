@@ -482,7 +482,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       return;
     }
     // B2: while the dock checks the model or the bot's machine is offline, the draft stays in the box (never queued).
-    if (modelDock.holdsDraft) return;
+    if (modelDock.holdsDraft || dock.loading) return;
     const snapshot = composer.snapshotForSend();
     const unsupportedRemote = remoteThreadContextUnsupportedError(
       snapshot.contextRecords,

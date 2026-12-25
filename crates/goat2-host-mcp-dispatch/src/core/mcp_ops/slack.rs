@@ -7,6 +7,7 @@ use goat2_host_channels::slack::tools::{
     workspace_mismatch,
 };
 use goat2_host_channels::slack_agent::Target;
+use goat2_host_kit::fenced_files::FencedCaller;
 use goat2_host_ports::core::slack_origin::{self, SlackOrigin};
 use serde_json::{Value, json};
 
@@ -85,7 +86,8 @@ pub(super) async fn run(
             "This run is internal board work between bots: it does not use connected channels.",
         ));
     }
-    let (who, target) = context(host, caller)?;
+    let (mut who, target) = context(host, caller)?;
+    who.fenced = FencedCaller::of(caller.thread_id.as_str());
     let requested = take_connection(&mut args)?;
     let socket = runtime(host);
     let unified = host.bot_channels();
