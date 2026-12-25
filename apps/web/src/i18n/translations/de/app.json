@@ -59,6 +59,7 @@
   "app.hostStartRelaunchHint": "Behebe das Problem, beende GOAT und öffne es erneut, um es noch einmal zu versuchen.",
   "app.loading": "Wird geladen…",
   "app.loadingBots": "Bots werden geladen…",
+  "app.localUsePending": "Dieser Computer hat noch nicht bestätigt, dass niemand angemeldet ist. Danach erscheinen deine früheren Entwürfe und wartenden Nachrichten wieder hier.",
   "app.reload": "Neu laden",
   "app.spinner": "Wird geladen",
   "app.toast.copyError": "Fehler kopieren",

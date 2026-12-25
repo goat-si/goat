@@ -59,6 +59,7 @@
   "app.hostStartRelaunchHint": "문제를 해결한 뒤 GOAT를 종료하고 다시 열어 다시 시도하세요.",
   "app.loading": "불러오는 중…",
   "app.loadingBots": "봇을 불러오는 중…",
+  "app.localUsePending": "이 컴퓨터에 로그인한 사람이 없는지 아직 확인하지 못했어요. 확인되면 이전 초안과 대기 중인 메시지가 여기에 다시 나타나요.",
   "app.reload": "다시 불러오기",
   "app.spinner": "불러오는 중",
   "app.toast.copyError": "오류 복사",

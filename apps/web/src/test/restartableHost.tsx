@@ -21,6 +21,8 @@ export class RestartableHost {
   readonly inputs: Array<{ token: string; clientRequestId: string; text: string }> = [];
   /** What /api/account/status says: an account id, null for signed out, or a failure. */
   account: AccountAnswer = "owner";
+  /** What a started sign-in answers. */
+  login: object | null = null;
   /** The process writes the next message to its log and dies before it answers. */
   dieAfterAccept = false;
   /** The process reads the next message and dies before it writes anything. */
@@ -109,6 +111,7 @@ export class RestartableHost {
   readonly accountFetch: typeof fetch = async (_input, init) => {
     this.accountAsked();
     if (this.refuses("account", init)) return Response.json({ error: "unauthenticated" }, { status: 401 });
+    if (init?.method === "POST" && this.login) return Response.json(this.login);
     const answer = this.account;
     if (answer === "never") return new Promise<Response>(() => {});
     if (answer === "network-error") throw new TypeError("Failed to fetch");
@@ -205,5 +208,39 @@ export function openWindow(m: Renderer, host: RestartableHost, children: ReactNo
       container.remove();
       value.localSession!.getSnapshot().client.close();
     },
+  };
+}
+
+/** The thread every editor below is open on. */
+export const EDITOR_THREAD = "t-copy";
+
+/** One window with an editor on the thread's draft; the text field is what a person could type into. */
+export async function openEditor(m: Renderer, host: RestartableHost, open: Array<{ close(): void }>, { path = "/", watch = true, children = null }: { path?: string; watch?: boolean; children?: ReactNode } = {}) {
+  let key = "";
+  function Editor() {
+    const client = m.provider.useClient();
+    m.provider.useThread(watch ? EDITOR_THREAD : null);
+    key = m.drafts.composerDraftKeyForThread(EDITOR_THREAD);
+    const draft = m.drafts.useComposerDraft(key);
+    const waiting = m.provider.useHostSelector((s) => s.outbox);
+    return <>
+      <textarea value={draft.text} onChange={() => {}} data-scope={client.storageScope} />
+      <ul>{waiting.map((entry) => <li key={entry.clientRequestId} data-status={entry.status}>{entry.text}</li>)}</ul>
+    </>;
+  }
+  const view = openWindow(m, host, <><Editor />{children}</>, path);
+  open.push(view);
+  await view.pass();
+  return {
+    ...view,
+    key: () => key,
+    field: () => view.container.querySelector("textarea"),
+    type: (text: string) => act(() => { m.drafts.setComposerDraftText(key, text); }),
+    async send(text: string) {
+      act(() => { view.client().sendMessage({ threadId: EDITOR_THREAD }, text, "followup"); });
+      await view.pass(50);
+    },
+    waiting: () => [...view.container.querySelectorAll("li")].map((row) => [row.textContent, row.getAttribute("data-status")]),
+    close() { open.splice(open.indexOf(view), 1); view.close(); },
   };
 }

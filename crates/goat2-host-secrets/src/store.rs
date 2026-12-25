@@ -160,9 +160,24 @@ impl FileSecretStore {
 }
 
 /// The file's bytes; `None` when it does not exist.
+///
+/// Windows answers ERROR_ACCESS_DENIED for a file another caller is deleting at this moment. That
+/// ends as soon as the deletion does, so the read is tried again every 5 ms for about 0.2 seconds;
+/// a denial that stays still reaches the caller.
 #[cfg(not(unix))]
 pub(crate) fn read_value(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
-    match fs::read(path) {
+    const DENIED_READ_RETRIES: u32 = 40;
+    const DENIED_READ_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(5);
+    let mut result = fs::read(path);
+    for _ in 0..DENIED_READ_RETRIES {
+        match &result {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+            _ => break,
+        }
+        std::thread::sleep(DENIED_READ_RETRY_DELAY);
+        result = fs::read(path);
+    }
+    match result {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(StoreError::Read(e)),
