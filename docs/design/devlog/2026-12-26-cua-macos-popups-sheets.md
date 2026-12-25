@@ -138,8 +138,8 @@ the same scope for message fields, send buttons and the Open/Save panel. Only th
 
 ## Decisions
 
-Revised after three audits (round 1: 6 P1, round 2: 3 P1, closing check: 1 P1, all confirmed in the source). The driver
-proves what only it can see, and the host stops getting in its way.
+Revised after three audits and a confirmation round (6, 3, 1 and 2 P1, all confirmed in the source). The driver proves
+what only it can see, and the host stops getting in its way.
 
 1. **Panel-aware Return (H1).** In a chat app with strict input guards on, a bare Return without a target, or on the
    path field itself, is addressed to that field and needs no `send: true` (approved by the coordinator) when all of
@@ -165,6 +165,8 @@ proves what only it can see, and the host stops getting in its way.
    `unknown_outcome` and halts (`child/replies.rs:143`). The answer never says that nothing was sent, names
    `focused_window_id` when it is another window, and says a sheet or dialog may hold focus. No lease is granted.
    `confirmed` with an open sheet comes with the driver patch.
+   The change is in `engine/input.rs:362-368`: such a reply is read as an answer instead of an ambiguous error, before
+   the check at line 705.
 4. **Screen lanes (H4).**
    - One lane each for desktop apps, browser tabs and phones, for screen and code cells alike. A cell takes a lane at
      its first input on that surface and keeps it to the end.
@@ -176,17 +178,22 @@ proves what only it can see, and the host stops getting in its way.
    - Accepted costs: an input, or a cell in a full slot queue, that waits longer than 10 s today and then works has to
      be retried. A Simulator reached both as an app and as a phone, or a browser reached both as an app and as a tab,
      sits in two lanes. The app lease and the phone's control lease still apply.
-5. **Another party's input makes an app read old.** When input goes to a process, every bound window of that process
-   that belongs to ANOTHER thread is marked, its tree and its picture separately. A person's live-view input marks all of
-   them, the agent's own included. One helper does this at the four places that note such input today: the common send
-   (single inputs, menus and batches), select option, secret fill and live view.
-   - A new tree read of that window clears both marks. A screenshot clears only the picture's.
-   - While marked, these answer `stale_reference` with nothing sent: an element or window point (tree), a picture point
-     (picture), and a key or menu command (unless one of the two is current). The check covers every member of a batch,
-     select option and secret fill too.
+5. **Another party's input makes an app read old.** Every thread has two marks per process and window, one for the tree
+   and one for the picture. They belong to the thread and not to a binding, so a new `screen.app()` call inherits them.
+   Input to a process sets both marks for every OTHER thread that has read a window of it. A person's live-view input sets
+   them for all threads. One helper does this at the four places that note such input today: the common send (single
+   inputs, menus, text selection and batches), select option, secret fill and live view.
+   - Only a new read of that window by that thread clears a mark. A full tree read clears only the tree's, a new picture
+     only the picture's. A query read, a further page of an earlier read and a cached zoom clear nothing. The tree rule
+     is the existing `fresh_window_read` (`child/app_call.rs`).
+   - These answer `stale_reference` with nothing sent: an element or window point while the tree is marked, a picture
+     point while the picture is marked, and a key, typing, scroll or menu command without an element while both are
+     marked.
+   - Check sites: `input()`, `invoke_menu` (`launch.rs`), `select_text` (`menu_select_wait.rs`), `plan_batch` for every
+     member (`action_batch.rs`), `option_params` (`dropdown_select.rs`) and `secret_fill.rs`.
    - `bringToFront`, launch and release calls are allowed and clear nothing.
-   - A thread's own input never marks its own windows, in this cell or an earlier one. Tabs and phones need no such rule:
-     a tab is taken over and not shared, and a phone has a control lease.
+   - A thread's own input never sets its own marks, in this cell or an earlier one. Tabs and phones need no such rule: a
+     tab is taken over and not shared, and a phone has a control lease.
 6. **Waits are reported.** The reply carries `timing` in ms (slot, child start, lane, run, finish), which adds up to
    the total. The stored cell gets one optional field, the waiting time, through the contract and its sanitizer.
    `note_cell_shown` waits at most 1 s.
@@ -240,10 +247,11 @@ holder proves that it holds the lane before any limit is armed. Time runs on the
 - Lanes: a read-only cell and a cell on another surface finish while a lane is held; an input on the held surface answers
   `screen_busy` at 10 s with nothing sent; inputs on one surface never overlap, code cells included; crossed lanes both
   end; stop, emergency stop and the four release calls never wait; a full slot queue ends at its limit.
-- Old reads: thread B acts in the process, then thread A's click, key and menu command are `stale_reference`, also after
-  A's own `bringToFront`, inside a batch, for select option and for secret fill. A screenshot allows a picture point and
-  a key, but no old element. A's own input in an earlier cell, B's input to another process, and a new tree read do not
-  refuse. A person's live-view input refuses A as well.
+- Old reads: thread B acts in the process, then thread A's click, key, typing and menu command are `stale_reference`,
+  also after A's own `bringToFront`, after A binds the window again in a new cell, inside a batch, for select option and
+  for secret fill. After a new tree read A's elements, keys and menus work and its old picture points do not; after a new
+  picture it is the other way round for elements. A query read changes nothing. A's own input in an earlier cell and B's
+  input to another process do not refuse. A person's live-view input refuses A as well.
 - Timing: the stages add up; the contract round-trips and drops bad values.
 - Open panel guard: click and key on Open refused without the flag and sent with it; Save, Cancel and other apps not
   affected.
@@ -273,6 +281,10 @@ real reply shapes, and its body carries this line.
 
 ## Open Gaps
 
+- For the pin bump: the next driver never posts a raw Return to the Go to Folder sheet. When the sheet offers no element
+  to act on, it refuses Return with nothing sent (driver lane, 2026-12-26). Its text should say to set the path on
+  `PathTextField` and press Return on that element, or to press Escape. The code name is not known yet; until then the
+  generic refusal text applies.
 - Which surface the other thread's 70 to 91 s cells used is not known. If it was the desktop, the split by surface
   would not have helped an input here: it would have answered `screen_busy` after 10 s. Reads would not have waited.
 - Until the driver patches land, pressing Open can stay blocked by D3 and a Return can stay without effect by D1.
