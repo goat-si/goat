@@ -84,14 +84,14 @@ public struct ThreadPendingRequestsView: View {
                     }
                     if let secret = secrets[safe: min(secretIndex, secrets.count - 1)] {
                         VStack(spacing: 8) {
-                            ThreadPendingPagerBar(label: "Pending secrets", index: $secretIndex, count: secrets.count)
+                            ThreadPendingPagerBar(label: GoatL10n.sourceText("Pending secrets"), index: $secretIndex, count: secrets.count)
                             SecretRequestDock(viewModel: viewModel, card: secret).id(secret.decisionID)
                         }
                         .threadFeedTapExcluded()
                     }
                     if let handoff = handoffs[safe: min(handoffIndex, handoffs.count - 1)] {
                         VStack(spacing: 8) {
-                            ThreadPendingPagerBar(label: "Pending handoffs", index: $handoffIndex, count: handoffs.count)
+                            ThreadPendingPagerBar(label: GoatL10n.sourceText("Pending handoffs"), index: $handoffIndex, count: handoffs.count)
                             ThreadHumanHandoffCardView(
                                 card: handoff,
                                 isResponding: viewModel.isDecisionBusy(handoff.decisionID),
@@ -107,7 +107,7 @@ public struct ThreadPendingRequestsView: View {
                     }
                 if let approval = approvals[safe: min(approvalIndex, approvals.count - 1)] {
                     VStack(spacing: 8) {
-                        ThreadPendingPagerBar(label: "Pending approvals", index: $approvalIndex, count: approvals.count)
+                        ThreadPendingPagerBar(label: GoatL10n.sourceText("Pending approvals"), index: $approvalIndex, count: approvals.count)
                         ThreadPendingApprovalCard(
                             approval: approval,
                             isResponding: viewModel.isDecisionBusy(approval.decisionID),
@@ -122,7 +122,7 @@ public struct ThreadPendingRequestsView: View {
                 }
                 if let question = questions[safe: min(questionIndex, questions.count - 1)] {
                     VStack(spacing: 8) {
-                        ThreadPendingPagerBar(label: "Pending questions", index: $questionIndex, count: questions.count)
+                        ThreadPendingPagerBar(label: GoatL10n.sourceText("Pending questions"), index: $questionIndex, count: questions.count)
                         ThreadPendingQuestionCard(
                             request: question,
                             isCollapsed: $questionCollapsed,
@@ -226,13 +226,13 @@ struct ThreadPendingPagerBar: View {
                 Text(label).font(.caption.weight(.medium)).foregroundStyle(palette.foregroundMuted.color)
                 Spacer(minLength: 8)
                 HStack(spacing: 4) {
-                    pagerButton("chevron.left", label: "Previous request", disabled: position <= 1) { index = max(0, index - 1) }
+                    pagerButton("chevron.left", label: GoatL10n.sourceText("Previous request"), disabled: position <= 1) { index = max(0, index - 1) }
                     Text("\(position) / \(count)")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(palette.foreground.color)
                         .frame(minWidth: 44)
-                    pagerButton("chevron.right", label: "Next request", disabled: position >= count) { index = min(count - 1, index + 1) }
+                    pagerButton("chevron.right", label: GoatL10n.sourceText("Next request"), disabled: position >= count) { index = min(count - 1, index + 1) }
                 }
             }
             .padding(.horizontal, 12)
@@ -300,7 +300,7 @@ struct ThreadPendingApprovalCard: View {
             }
             if let codeCell = approval.codeCell { ThreadCodeCellApprovalView(approval: codeCell) }
             if !approval.canRespond {
-                Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
+                Text(GoatL10n.sourceText("The provider process for this request is no longer available. Interrupt or restart the run to continue."))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -309,10 +309,10 @@ struct ThreadPendingApprovalCard: View {
             }
             if isClosed {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("This request is no longer open")
+                    Text(GoatL10n.sourceText("This request is no longer open"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
-                    Text("Another device may have answered it, or the agent closed it. Nothing more to do here.")
+                    Text(GoatL10n.sourceText("Another device may have answered it, or the agent closed it. Nothing more to do here."))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -324,7 +324,7 @@ struct ThreadPendingApprovalCard: View {
                         }
                     }
                     if isResponding, !isUnconfirmed {
-                        Text("Waiting for thread update…").font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                        Text(GoatL10n.sourceText("Waiting for thread update…")).font(.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
                 }
             }
@@ -341,7 +341,7 @@ struct ThreadPendingApprovalCard: View {
             ? ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)
             : ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
         return Button { onRespond(option.decision.action) } label: {
-            Text(option.label)
+            Text(InboxWireWords.localized(option.label, GoatL10n.activeLocale))
                 .font(.system(size: 15, weight: primary ? .semibold : .medium))
                 .foregroundStyle(colors.foreground.color)
                 .lineLimit(1)
@@ -362,7 +362,7 @@ extension ThreadInlineApprovalCard {
         guard singleCallOnly else { return options.isEmpty ? fallback : options }
         if options.isEmpty { return ThreadApprovalPresentation.singleCallOptions }
         let allowed = options.filter { [.accept, .decline, .cancel].contains($0.decision) }
-        return allowed.isEmpty ? [ThreadApprovalOption(decision: .cancel, label: "Dismiss")] : allowed
+        return allowed.isEmpty ? [ThreadApprovalOption(decision: .cancel, label: GoatL10n.sourceText("Dismiss"))] : allowed
     }
 }
 
@@ -380,15 +380,15 @@ enum ThreadApprovalPresentation {
         let fallbackOptions: [ThreadApprovalOption]
     }
 
-    static let defaultOptions = [
-        ThreadApprovalOption(decision: .accept, label: "Allow once"),
-        ThreadApprovalOption(decision: .acceptForSession, label: "Allow session"),
-        ThreadApprovalOption(decision: .decline, label: "Decline"),
-    ]
-    static let singleCallOptions = [
-        ThreadApprovalOption(decision: .accept, label: "Allow once"),
-        ThreadApprovalOption(decision: .decline, label: "Decline"),
-    ]
+    static var defaultOptions: [ThreadApprovalOption] { [
+        ThreadApprovalOption(decision: .accept, label: GoatL10n.sourceText("Allow once")),
+        ThreadApprovalOption(decision: .acceptForSession, label: GoatL10n.sourceText("Allow session")),
+        ThreadApprovalOption(decision: .decline, label: GoatL10n.sourceText("Decline")),
+    ] }
+    static var singleCallOptions: [ThreadApprovalOption] { [
+        ThreadApprovalOption(decision: .accept, label: GoatL10n.sourceText("Allow once")),
+        ThreadApprovalOption(decision: .decline, label: GoatL10n.sourceText("Decline")),
+    ] }
 
     static func resolve(_ approval: ThreadInlineApprovalCard) -> Resolved {
         let appName = approval.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -401,18 +401,18 @@ enum ThreadApprovalPresentation {
         let permission = permissionPattern
         let singleCall = #"this\s+exact\s+single\s+call\s+only|code[\s_-]*cell"#
         if appName == "Sign in" {
-            return Resolved(badge: "Sign-in required", title: "Sign in", symbol: "person.crop.circle", fallbackOptions: [
-                ThreadApprovalOption(decision: .accept, label: "Continue"), ThreadApprovalOption(decision: .cancel, label: "Cancel"),
+            return Resolved(badge: GoatL10n.sourceText("Sign-in required"), title: GoatL10n.sourceText("Sign in"), symbol: "person.crop.circle", fallbackOptions: [
+                ThreadApprovalOption(decision: .accept, label: GoatL10n.sourceText("Continue")), ThreadApprovalOption(decision: .cancel, label: GoatL10n.sourceText("Cancel")),
             ])
         }
         if appName == "Computer use paused" || (isCua && matches(humanPause)) {
-            return Resolved(badge: "Computer use paused", title: "Resume computer use", symbol: "pause", fallbackOptions: [
-                ThreadApprovalOption(decision: .accept, label: "Resume"), ThreadApprovalOption(decision: .decline, label: "Keep paused"),
+            return Resolved(badge: GoatL10n.sourceText("Computer use paused"), title: GoatL10n.sourceText("Resume computer use"), symbol: "pause", fallbackOptions: [
+                ThreadApprovalOption(decision: .accept, label: GoatL10n.sourceText("Resume")), ThreadApprovalOption(decision: .decline, label: GoatL10n.sourceText("Keep paused")),
             ])
         }
         if appName == "Computer use permission" || (isCua && matches(permission)) {
-            return Resolved(badge: "Computer use permission", title: "Permission required", symbol: "desktopcomputer", fallbackOptions: [
-                ThreadApprovalOption(decision: .accept, label: "Check again"), ThreadApprovalOption(decision: .cancel, label: "Not now"),
+            return Resolved(badge: GoatL10n.sourceText("Computer use permission"), title: GoatL10n.sourceText("Permission required"), symbol: "desktopcomputer", fallbackOptions: [
+                ThreadApprovalOption(decision: .accept, label: GoatL10n.sourceText("Check again")), ThreadApprovalOption(decision: .cancel, label: GoatL10n.sourceText("Not now")),
             ])
         }
         // A request for one app also takes "Always allow this session", and its text says so (cua_approvals.rs:436-475). The
@@ -422,10 +422,10 @@ enum ThreadApprovalPresentation {
             let target = appName.hasPrefix("Computer use:")
                 ? appName.dropFirst("Computer use:".count).trimmingCharacters(in: .whitespaces)
                 : appName
-            return Resolved(badge: "Computer use approval", title: target.isEmpty ? "Computer use" : target,
+            return Resolved(badge: GoatL10n.sourceText("Computer use approval"), title: target.isEmpty ? GoatL10n.sourceText("Computer use") : target,
                             symbol: "desktopcomputer", fallbackOptions: grantsApp ? defaultOptions : singleCallOptions)
         }
-        return Resolved(badge: "Approval needed", title: appName, symbol: "exclamationmark.shield",
+        return Resolved(badge: GoatL10n.sourceText("Approval needed"), title: InboxWireWords.localized(appName, GoatL10n.activeLocale), symbol: "exclamationmark.shield",
                         fallbackOptions: matches(singleCall) ? singleCallOptions : defaultOptions)
     }
 }

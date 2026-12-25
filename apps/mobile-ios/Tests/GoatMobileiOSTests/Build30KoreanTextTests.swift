@@ -42,7 +42,7 @@ final class Build30KoreanTextTests: XCTestCase {
     func testTheMemorySettingsFollowTheLanguageOfTheApp() {
         inLanguage("ko") {
             XCTAssertEqual(SettingsMemoryRouteViewModel.Tab.allCases.map(\.title), ["개요", "기록", "구성"])
-            XCTAssertEqual(SettingsMemoryV2Helpers.retentionOptions.map(\.label), ["안 함", "30일", "90일"])
+            XCTAssertEqual(SettingsMemoryV2Helpers.retentionOptions.map(\.label), ["삭제하지 않음", "30일", "90일"])
             XCTAssertEqual(SettingsMemoryV2Helpers.formatDateLabel(nil), "없음")
         }
         inLanguage("de") { XCTAssertEqual(SettingsMemoryV2Helpers.retentionLabel(for: "30d"), "30 Tage") }

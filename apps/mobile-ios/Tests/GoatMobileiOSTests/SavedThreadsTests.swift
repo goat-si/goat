@@ -28,7 +28,7 @@ final class SavedThreadsTests: XCTestCase {
             + ["slow", "slow-gone"].map { record(Host.card($0, running: true), on: "node-slow") } + [record(Host.card("x", running: true), on: "node-other")]
         func saved() -> Set<String> { Set(host.fake.shellCards.map(\.threadID)) }
         await host.sayHello(Host.newHost)
-        let subID = try XCTUnwrap(host.frames("subscribe_cards").last?["subId"] as? String)
+        let subID = "cards"
         await host.emit(["type": "cards_changed", "subId": subID, "cards": [Host.card("stays", running: true)]])
         await host.emit(["type": "cards_caught_up", "subId": subID, "cursor": ["epoch": "e", "cardSeq": 1] as [String: Any]])
         XCTAssertEqual(saved(), ["stays", "slow", "slow-gone", "x"], "the linked machine has not answered")

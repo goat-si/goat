@@ -522,6 +522,7 @@ public struct ThreadsTabView: View {
             searchFailed: viewModel.searchFailed,
             projectTitle: viewModel.selectedProjectLabel(in: projectOptions),
             machineLabel: machineLabel,
+            isMachineAway: resolvedMachines.first { $0.id == viewModel.selectedMachineID }.map { !$0.status.countsAsOnline } ?? false,
             locale: effectiveLocale
         )
     }

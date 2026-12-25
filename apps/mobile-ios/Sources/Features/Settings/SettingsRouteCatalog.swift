@@ -96,7 +96,7 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settingsGoatBot: return "GOAT Bot"
         case .settingsChannels: return isKo ? "채널" : "Channels"
         case .settingsConnectors: return isKo ? "커넥터" : "Connectors"
-        case .settingsDecisionInbox: return isKo ? "결정 요청함" : "Decision inbox"
+        case .settingsDecisionInbox: return isKo ? "결정 기록" : "Decision inbox"
         case .settingsScheduledTasks: return GoatSupportedLocale.resolve(from: effectiveLocale) == .en ? "Scheduled Tasks" : l10n(.fleetScheduledTasks)
         case .settingsScheduledTaskNew: return isKo ? "새 예약 작업" : "New scheduled task"
         case .settingsScheduledTaskEdit: return isKo ? "예약 작업 편집" : "Edit scheduled task"

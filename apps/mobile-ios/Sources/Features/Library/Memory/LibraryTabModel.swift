@@ -210,7 +210,12 @@ public final class LibraryTabModel {
             let artifacts = MobileFeatureL10n.string(.libraryArtifacts, locale: locale)
             return "\(artifacts) · \(machineLabel)"
         case .files:
-            let root = machineProjects(machine).first?.workspaceRoot ?? GoatL10n.sourceText("No workspace", locale: locale)
+            guard let first = machineProjects(machine).first else {
+                // An offline machine has not said which folders it has.
+                if let machine, !Self.isConnected(machine) { return machineLabel }
+                return "\(GoatL10n.sourceText("No workspace", locale: locale)) · \(machineLabel)"
+            }
+            let root = first.workspaceRoot
             return "\(root) · \(machineLabel)"
         }
     }

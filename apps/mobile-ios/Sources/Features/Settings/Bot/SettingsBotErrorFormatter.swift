@@ -13,11 +13,11 @@ enum SettingsBotErrorFormatter {
 }
 
 extension SettingsBotChannelsModel {
-    static let browserFallback = "Couldn't open system browser."
+    static var browserFallback: String { GoatL10n.sourceText("Couldn't open system browser.") }
     /// RN host_error: the computer's message with secrets redacted; a call that got no answer reads as unreachable
     /// (useMobileBotChannels.ts:290-295,388).
     static func hostMessage(_ error: any Error) -> String {
-        message(error, fallback: "Couldn't reach the computer. Try again.")
+        message(error, fallback: GoatL10n.sourceText("Couldn't reach the computer. Try again."))
     }
     static func message(_ error: any Error, fallback: String) -> String {
         SettingsBotErrorFormatter.message(error, fallback: fallback)

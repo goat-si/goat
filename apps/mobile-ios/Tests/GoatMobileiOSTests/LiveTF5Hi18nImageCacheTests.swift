@@ -86,11 +86,11 @@ final class LiveTF5Hi18nImageCacheTests: XCTestCase {
         )
 
         XCTAssertEqual(sections.map(\.title), ["연결", "인터페이스", "자동화", "프로젝트 및 스레드", "앱"])
-        XCTAssertEqual(sections[0].rows.map(\.title), ["계정", "연결된 호스트", "알림"])
+        XCTAssertEqual(sections[0].rows.map(\.title), ["계정", "기기", "알림"])
         XCTAssertEqual(sections[0].rows[1].value, "1 · 플릿 3대")
         XCTAssertEqual(sections[1].rows.map(\.title), ["모양", "언어", "키보드", "마이크"])
         XCTAssertEqual(sections[1].rows[1].value, "시스템 기본값")
-        XCTAssertEqual(sections[2].rows.map(\.title), ["GOAT Bot", "채널", "커넥터", "결정 요청함"])
+        XCTAssertEqual(sections[2].rows.map(\.title), ["GOAT Bot", "채널", "커넥터", "결정 기록"])
         XCTAssertEqual(sections[3].rows.suffix(2).map(\.title), ["보관된 스레드", "메모리 · Studio"])
         XCTAssertEqual(sections[4].rows.map(\.title), ["GOAT2 정보"])
 

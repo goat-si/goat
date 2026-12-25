@@ -177,21 +177,27 @@ public struct NotesRouteView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
             }
 
-            if viewModel.isLoading && viewModel.rows.isEmpty {
+            switch viewModel.listState {
+            case .loading:
                 VStack(alignment: .leading, spacing: 8) {
                     Text(NotesL10n.connectingToHub(locale: effectiveLocale))
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                     LibraryLoadingCard(label: NotesL10n.connectingToHub(locale: effectiveLocale))
                 }
-            } else if viewModel.rows.isEmpty {
+            case .unknown:
+                emptyCard(
+                    title: GoatL10n.sourceText("Notes not loaded", locale: effectiveLocale),
+                    detail: GoatL10n.sourceText("The notes of this hub appear once it answers.", locale: effectiveLocale)
+                )
+            case .none:
                 emptyCard(
                     title: NotesL10n.emptyNotesTitle(locale: effectiveLocale),
                     detail: hub.canEdit
                         ? NotesL10n.emptyNotesDetailEditable(locale: effectiveLocale)
                         : NotesL10n.emptyNotesDetailReadOnly(locale: effectiveLocale)
                 )
-            } else {
+            case .notes:
                 noteRowsList(hubID: hub.id)
             }
         }

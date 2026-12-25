@@ -97,6 +97,12 @@ struct LibrarySegmentContent: View {
                 message: GoatL10n.sourceText("No workspace folders match “\(query)”."),
                 spacing: 4
             )
+        } else if let machine, !LibraryTabModel.isConnected(machine) {
+            LibraryMessageCard(
+                title: GoatL10n.sourceText("Folders not loaded"),
+                message: GoatL10n.sourceText("The folders of \(machine.name) appear once it is connected."),
+                spacing: 4
+            )
         } else if let machine {
             LibraryMessageCard(
                 title: GoatL10n.sourceText("No workspace folders yet"),

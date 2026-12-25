@@ -132,19 +132,16 @@ extension NativeChartCardView {
                 }
             }
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard count > 0 else { return }
-                        let localX = max(0, min(plotWidth, value.location.x - yAxisWidth))
-                        if count == 1 {
-                            selectedIndex = 0
-                        } else {
-                            let idx = Int((localX / stepX).rounded())
-                            selectedIndex = min(count - 1, max(0, idx))
-                        }
-                    }
-            )
+            .inspectsChart { location in
+                guard count > 0 else { return }
+                let localX = max(0, min(plotWidth, location.x - yAxisWidth))
+                if count == 1 {
+                    selectedIndex = 0
+                } else {
+                    let idx = Int((localX / stepX).rounded())
+                    selectedIndex = min(count - 1, max(0, idx))
+                }
+            }
         }
         .frame(height: 196)
         .accessibilityElement(children: .ignore)
@@ -223,25 +220,22 @@ extension NativeChartCardView {
                     }
                 }
                 .contentShape(Circle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onEnded { value in
-                            let dx = value.location.x - center.x
-                            let dy = value.location.y - center.y
-                            let distance = hypot(dx, dy)
-                            guard distance >= innerRadius * 0.85 && distance <= outerRadius * 1.1 else {
-                                selectedIndex = nil
-                                return
-                            }
-                            var angle = atan2(dy, dx)
-                            if angle < -Double.pi / 2 {
-                                angle += Double.pi * 2
-                            }
-                            if let hit = slices.first(where: { angle >= $0.startAngle && angle <= $0.endAngle }) {
-                                selectedIndex = (selectedIndex == hit.index) ? nil : hit.index
-                            }
-                        }
-                )
+                .onTapGesture(coordinateSpace: .local) { location in
+                    let dx = location.x - center.x
+                    let dy = location.y - center.y
+                    let distance = hypot(dx, dy)
+                    guard distance >= innerRadius * 0.85 && distance <= outerRadius * 1.1 else {
+                        selectedIndex = nil
+                        return
+                    }
+                    var angle = atan2(dy, dx)
+                    if angle < -Double.pi / 2 {
+                        angle += Double.pi * 2
+                    }
+                    if let hit = slices.first(where: { angle >= $0.startAngle && angle <= $0.endAngle }) {
+                        selectedIndex = (selectedIndex == hit.index) ? nil : hit.index
+                    }
+                }
             }
             .frame(width: 156, height: 156)
             .accessibilityElement(children: .ignore)

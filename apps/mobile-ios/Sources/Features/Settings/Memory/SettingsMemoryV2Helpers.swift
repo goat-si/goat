@@ -11,7 +11,7 @@ public struct SettingsMemoryV2RetentionOption: Identifiable, Equatable, Sendable
 public enum SettingsMemoryV2Helpers {
     public static var retentionOptions: [SettingsMemoryV2RetentionOption] {
         [
-            .init(value: "never", label: GoatL10n.sourceText("Never")),
+            .init(value: "never", label: GoatL10n.sourceText("Never delete")),
             .init(value: "30d", label: GoatL10n.sourceText("30 days")),
             .init(value: "90d", label: GoatL10n.sourceText("90 days")),
         ]

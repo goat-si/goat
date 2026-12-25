@@ -25,33 +25,33 @@ struct SettingsBotAvatarGeneration: View {
     }
     var body: some View {
         if let snapshot = model.snapshot {
-            Section("Generate bot face") {
+            Section(GoatL10n.sourceText("Generate bot face")) {
                 if snapshot.imageModels.isEmpty {
-                    Text("Configure an image generator in Settings → Providers to generate bot avatars.")
+                    Text(GoatL10n.sourceText("Configure an image generator in Settings → Providers to generate bot avatars."))
                 } else {
-                    Picker("Style", selection: $style) { ForEach(Style.allCases) { Text($0.rawValue).tag($0) } }
-                    TextField("Describe the bot face", text: $prompt)
+                    Picker(GoatL10n.sourceText("Style"), selection: $style) { ForEach(Style.allCases) { Text(GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: $0.rawValue))).tag($0) } }
+                    TextField(GoatL10n.sourceText("Describe the bot face"), text: $prompt)
                     if snapshot.imageModels.count > 1 {
-                        Picker("Image model", selection: $selectedModel) {
-                            Text("Default").tag(Optional<String>.none)
+                        Picker(GoatL10n.sourceText("Image model"), selection: $selectedModel) {
+                            Text(GoatL10n.sourceText("Default")).tag(Optional<String>.none)
                             ForEach(snapshot.imageModels, id: \.self) { Text($0).tag(Optional($0)) }
                         }
                     }
-                    Button(candidate == nil ? "Generate" : "Regenerate") {
+                    Button(candidate == nil ? GoatL10n.sourceText("Generate") : GoatL10n.sourceText("Regenerate")) {
                         let subject = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
                         let description = subject.isEmpty ? "\(name.isEmpty ? "assistant" : name) bot character" : subject
                         Task { candidate = await model.generateAvatar(prompt: "\(description), \(style.suffix)", model: selectedModel) }
                     }.disabled(model.busy)
                     if let candidate {
                         SettingsBotAvatarPreview(model: model, path: candidate.previewURL, size: 96)
-                        Button("Apply as bot face") {
+                        Button(GoatL10n.sourceText("Apply as bot face")) {
                             Task {
                                 if let path = await model.adoptAvatar(mediaID: candidate.mediaID) {
                                     avatarPath = path; self.candidate = nil
                                 }
                             }
                         }.disabled(model.busy)
-                        Button("Discard") { self.candidate = nil }.disabled(model.busy)
+                        Button(GoatL10n.sourceText("Discard")) { self.candidate = nil }.disabled(model.busy)
                     }
                 }
             }

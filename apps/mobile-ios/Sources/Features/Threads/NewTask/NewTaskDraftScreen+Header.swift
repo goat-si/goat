@@ -48,24 +48,26 @@ public enum NewTaskDraftPresentation: Sendable {
                 projectButtonLabel: noProject,
                 projectSuffix: nil,
                 projectAccessibilityLabel: noProject,
-                projectAccessibilityHint: "Opens the project picker",
+                projectAccessibilityHint: GoatL10n.sourceText("Opens the project picker", locale: locale),
                 fullSummary: question,
-                compactProjectAccessibilityLabel: "Project: \(noProject)"
+                compactProjectAccessibilityLabel: GoatL10n.sourceText("Project: \(noProject)", locale: locale)
             )
         }
         let resolvedTitle = (projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
             $0.isEmpty ? nil : $0
         } ?? noProject
+        // In Korean, Japanese and Chinese the project stands before the verb, so the question is whole and the project follows it.
+        let isOneSentence = ![.ko, .ja, .zh].contains(GoatSupportedLocale.resolve(from: locale ?? GoatL10n.activeLocale))
         return HeroContent(
             isScratch: false,
-            headline: "What should we build",
-            projectPrefix: "in",
+            headline: GoatL10n.sourceText("What should we build", locale: locale),
+            projectPrefix: isOneSentence ? GoatL10n.string(forKey: "new_chat_hero_in", defaultValue: "in", locale: locale ?? GoatL10n.activeLocale) : nil,
             projectButtonLabel: resolvedTitle,
-            projectSuffix: "?",
+            projectSuffix: isOneSentence ? "?" : nil,
             projectAccessibilityLabel: resolvedTitle,
-            projectAccessibilityHint: "Opens the project picker",
-            fullSummary: "What should we build in \(resolvedTitle)?",
-            compactProjectAccessibilityLabel: "Project: \(resolvedTitle)"
+            projectAccessibilityHint: GoatL10n.sourceText("Opens the project picker", locale: locale),
+            fullSummary: GoatL10n.sourceText("What should we build in \(resolvedTitle)?", locale: locale),
+            compactProjectAccessibilityLabel: GoatL10n.sourceText("Project: \(resolvedTitle)", locale: locale)
         )
     }
 
@@ -85,14 +87,14 @@ public enum NewTaskDraftPresentation: Sendable {
     ) -> EnvironmentControlContent {
         let machine = (label?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
             $0.isEmpty ? nil : $0
-        } ?? "Environment"
-        let status = isConnected ? "connected" : "offline"
+        } ?? GoatL10n.sourceText("Environment", locale: locale)
+        let status = (isConnected ? GoatL10n.sourceText("Connected", locale: locale) : GoatL10n.sourceText("Offline", locale: locale)).lowercased()
         return EnvironmentControlContent(
             machineLabel: machine,
             displayLabel: GoatL10n.sourceText("on \(machine)", locale: locale),
             symbolName: NewTaskEnvironmentPickerModel.symbolName(for: kind),
             isConnected: isConnected,
-            accessibilityLabel: "Choose environment, \(machine), \(status)"
+            accessibilityLabel: GoatL10n.sourceText("Choose environment, \(machine), \(status)", locale: locale)
         )
     }
 
@@ -100,20 +102,20 @@ public enum NewTaskDraftPresentation: Sendable {
     public static func workspaceLabel(mode: NewTaskWorkspaceMode, worktreePath: String?) -> String {
         switch mode {
         case .worktree:
-            return "New worktree"
+            return GoatL10n.sourceText("New worktree")
         case .local:
             if let worktreePath, !worktreePath.isEmpty {
-                return "Worktree"
+                return GoatL10n.sourceText("Worktree")
             }
-            return "Local"
+            return GoatL10n.sourceText("Local")
         }
     }
 
     /// RN `NewTaskDraftScreen.tsx:1126-1128`.
     public static func workspaceToggleAccessibilityHint(mode: NewTaskWorkspaceMode) -> String {
         switch mode {
-        case .local: return "Switches to a new worktree"
-        case .worktree: return "Switches to Local"
+        case .local: return GoatL10n.sourceText("Switches to a new worktree")
+        case .worktree: return GoatL10n.sourceText("Switches to Local")
         }
     }
 
@@ -130,16 +132,16 @@ public enum NewTaskDraftPresentation: Sendable {
         isLoadingBranches: Bool
     ) -> String {
         if isLoadingBranches {
-            return "Loading branches..."
+            return GoatL10n.sourceText("Loading branches...")
         }
         guard let branchName, !branchName.isEmpty else {
-            return "Choose branch"
+            return GoatL10n.sourceText("Choose branch")
         }
         switch mode {
         case .local:
             return branchName
         case .worktree:
-            return startFromOrigin ? "From \(branchName) (remote)" : "From \(branchName)"
+            return startFromOrigin ? GoatL10n.sourceText("From \(branchName) (remote)") : GoatL10n.sourceText("From \(branchName)")
         }
     }
 
@@ -160,31 +162,31 @@ public enum NewTaskDraftPresentation: Sendable {
             return label
         }
         switch mode {
-        case .worktree: return "Base branch: \(label)"
-        case .local: return "Branch: \(label)"
+        case .worktree: return GoatL10n.sourceText("Base branch: \(label)")
+        case .local: return GoatL10n.sourceText("Branch: \(label)")
         }
     }
 
     /// RN `newTaskModelUnavailableMessage` (`new-task-context-presentation.ts:187-191`).
     /// `isSaved` false drops "Your draft is saved on this device." while the draft file cannot be written.
     public static func noModelMessage(isConnected: Bool, hasCatalog: Bool, machineLabel: String, isSaved: Bool = true) -> String {
-        let saved = isSaved ? "Your draft is saved on this device. " : ""
+        let saved = isSaved ? GoatL10n.sourceText("Your draft is saved on this device. ") : ""
         if isConnected && hasCatalog {
-            return "\(saved)\(machineLabel) has no model available. Install or sign in to a provider there to choose one."
+            return GoatL10n.sourceText("\(saved)\(machineLabel) has no model available. Install or sign in to a provider there to choose one.")
         }
-        return "\(saved)Connect to an environment to choose its first model."
+        return GoatL10n.sourceText("\(saved)Connect to an environment to choose its first model.")
     }
 
     /// RN `ProjectCloneBanner.tsx:27,52`.
     public static func cloneBannerTitle(projectTitle: String?, cloneState: NewTaskProjectOption.CloneState) -> String {
         let name = (projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
             $0.isEmpty ? nil : $0
-        } ?? "project"
+        } ?? GoatL10n.sourceText("project")
         switch cloneState {
         case .failed:
-            return "Failed to clone \(name)"
+            return GoatL10n.sourceText("Failed to clone \(name)")
         case .cloning, .none:
-            return "Cloning \(name)"
+            return GoatL10n.sourceText("Cloning \(name)")
         }
     }
 
@@ -220,8 +222,8 @@ public enum NewTaskDraftPresentation: Sendable {
     }
 
     public static func attachmentChip(_ attachment: NewTaskDraftAttachment) -> AttachmentChipPresentation {
-        let openLabel = "Open \(attachment.item.fileName)"
-        let removeLabel = "Remove \(attachment.item.fileName)"
+        let openLabel = GoatL10n.sourceText("Open \(attachment.item.fileName)")
+        let removeLabel = GoatL10n.sourceText("Remove \(attachment.item.fileName)")
         switch attachment.uploadState {
         case .idle, .uploaded:
             return AttachmentChipPresentation(
@@ -247,11 +249,11 @@ public enum NewTaskDraftPresentation: Sendable {
             )
         case .failed(let reason):
             return AttachmentChipPresentation(
-                statusText: "Retry",
+                statusText: GoatL10n.sourceText("Retry"),
                 isUploading: false,
                 isFailed: true,
                 openAccessibilityLabel: openLabel,
-                retryAccessibilityLabel: "Retry upload",
+                retryAccessibilityLabel: GoatL10n.sourceText("Retry upload"),
                 retryAccessibilityHint: reason,
                 removeAccessibilityLabel: removeLabel
             )

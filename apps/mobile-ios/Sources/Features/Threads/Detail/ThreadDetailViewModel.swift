@@ -125,6 +125,8 @@ public final class ThreadDetailViewModel {
     public internal(set) var forkingRunID: String?
     public internal(set) var isClearingSession: Bool = false
     public internal(set) var sessionActionAlert: ComposerAlert?
+    /// The waiting message the person is asked about before it is deleted.
+    var queuedMessageToDelete: OutboxMessageEntry?
     /// Queued outbox entry currently being edited in the composer (RN `queuedRunEdit`).
     public internal(set) var editingQueuedEntry: OutboxMessageEntry?
     public internal(set) var isSavingQueuedEdit: Bool = false

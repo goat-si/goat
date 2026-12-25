@@ -23,28 +23,28 @@ struct SettingsBotProactiveSection: View {
             let settings = snapshot.settings
             let disabled = !snapshot.connected || !snapshot.canWrite || model.busy
             let inactive = disabled || !settings.enabled
-            Section("Proactive Bot") {
-                toggle("Enable Proactive Bot", description: "Build incremental project memory and deliver private morning briefings or high-signal nudges.", value: settings.enabled, disabled: disabled) { $0.enabled = $1 }
-                toggle("Morning briefing", description: "Deliver one daily summary on your schedule.", value: settings.morningBriefingEnabled, disabled: inactive) { $0.morningBriefingEnabled = $1 }
-                toggle("Contextual nudges", description: "Surface urgent failures or channel mentions outside quiet hours.", value: settings.contextualNudgesEnabled, disabled: inactive) { $0.contextualNudgesEnabled = $1 }
-                Button("Run briefing now") { Task { await model.runNow() } }
+            Section(GoatL10n.sourceText("Proactive Bot")) {
+                toggle(GoatL10n.sourceText("Enable Proactive Bot"), description: GoatL10n.sourceText("Build incremental project memory and deliver private morning briefings or high-signal nudges."), value: settings.enabled, disabled: disabled) { $0.enabled = $1 }
+                toggle(GoatL10n.sourceText("Morning briefing"), description: GoatL10n.sourceText("Deliver one daily summary on your schedule."), value: settings.morningBriefingEnabled, disabled: inactive) { $0.morningBriefingEnabled = $1 }
+                toggle(GoatL10n.sourceText("Contextual nudges"), description: GoatL10n.sourceText("Surface urgent failures or channel mentions outside quiet hours."), value: settings.contextualNudgesEnabled, disabled: inactive) { $0.contextualNudgesEnabled = $1 }
+                Button(GoatL10n.sourceText("Run briefing now")) { Task { await model.runNow() } }
                     .disabled(!snapshot.connected || !snapshot.canOperate || !settings.enabled || model.busy)
                 if settings.paused || (settings.pausedUntilMS ?? 0) > Int64(Date().timeIntervalSince1970 * 1000) {
-                    Button("Resume Proactive Bot") { Task { await model.update { $0.paused = false; $0.pausedUntilMS = nil } } }
+                    Button(GoatL10n.sourceText("Resume Proactive Bot")) { Task { await model.update { $0.paused = false; $0.pausedUntilMS = nil } } }
                         .disabled(disabled)
                 } else {
                     Button(SettingsBotProactiveL10n.pauseOneHour(copyLocale)) { Task { await model.update {
                         $0.paused = false; $0.pausedUntilMS = Int64(Date().timeIntervalSince1970 * 1000) + 3_600_000
                     } } }.disabled(inactive)
-                    Button("Pause for 4 hours") { Task { await model.update {
+                    Button(GoatL10n.sourceText("Pause for 4 hours")) { Task { await model.update {
                         $0.paused = false; $0.pausedUntilMS = Int64(Date().timeIntervalSince1970 * 1000) + 14_400_000
                     } } }.disabled(inactive)
-                    Button("Pause until resumed") { Task { await model.update { $0.paused = true; $0.pausedUntilMS = nil } } }
+                    Button(GoatL10n.sourceText("Pause until resumed")) { Task { await model.update { $0.paused = true; $0.pausedUntilMS = nil } } }
                         .disabled(inactive)
                 }
                 if let feedback = model.feedback { Text(feedback) }
             }
-            Section("Proactivity level") {
+            Section(GoatL10n.sourceText("Proactivity level")) {
                 ForEach(["off", "briefings_only", "balanced", "proactive"], id: \.self) { level in
                     Button { Task { await model.update { $0.proactivityLevel = level } } } label: {
                         HStack {
@@ -54,9 +54,9 @@ struct SettingsBotProactiveSection: View {
                     }.disabled(inactive)
                 }
             }
-            Section("Morning schedule") {
+            Section(GoatL10n.sourceText("Morning schedule")) {
                 HStack {
-                    TextField("Morning briefing time", text: $time).disabled(inactive)
+                    TextField(GoatL10n.sourceText("Morning briefing time"), text: $time).disabled(inactive)
                     Button(GoatBotHomeL10n.save(locale: copyLocale)) { Task { await model.saveTime(time) } }.disabled(inactive)
                 }
                 // A tap in the field must not run Save (pass-10 P10T2-10).
@@ -109,29 +109,29 @@ struct SettingsBotProactiveSection: View {
                     Text(SettingsBotProactiveL10n.workMachineUnsupported(copyLocale)).font(.footnote)
                 }
             }
-            Section("Proactive sources") {
-                toggle("Threads", description: "Include thread completions, blockers, and pending requests.", value: settings.sources.threadsEnabled, disabled: inactive) { $0.sources.threadsEnabled = $1 }
-                toggle("GitHub", description: "Include pull requests, CI checks, and reviews.", value: settings.sources.githubEnabled, disabled: inactive) { $0.sources.githubEnabled = $1 }
-                toggle("Slack passive sweep", description: "Read opted-in Slack channels privately. Never auto-replies.", value: settings.sources.slackEnabled, disabled: inactive) { $0.sources.slackEnabled = $1 }
+            Section(GoatL10n.sourceText("Proactive sources")) {
+                toggle(GoatL10n.sourceText("Threads"), description: GoatL10n.sourceText("Include thread completions, blockers, and pending requests."), value: settings.sources.threadsEnabled, disabled: inactive) { $0.sources.threadsEnabled = $1 }
+                toggle("GitHub", description: GoatL10n.sourceText("Include pull requests, CI checks, and reviews."), value: settings.sources.githubEnabled, disabled: inactive) { $0.sources.githubEnabled = $1 }
+                toggle(GoatL10n.sourceText("Slack passive sweep"), description: GoatL10n.sourceText("Read opted-in Slack channels privately. Never auto-replies."), value: settings.sources.slackEnabled, disabled: inactive) { $0.sources.slackEnabled = $1 }
                 HStack {
-                    TextField("Slack channel IDs", text: $slackIDs).disabled(inactive)
+                    TextField(GoatL10n.sourceText("Slack channel IDs"), text: $slackIDs).disabled(inactive)
                     Button(GoatBotHomeL10n.save(locale: copyLocale)) { Task { await model.update { $0.sources.slackChannelIDs = parseIDs(slackIDs) } } }.disabled(inactive)
                 }
                 .buttonStyle(.settingsRowAction)
-                toggle("Discord passive sweep", description: "Read opted-in Discord channels privately. Never auto-replies.", value: settings.sources.discordEnabled, disabled: inactive) { $0.sources.discordEnabled = $1 }
+                toggle(GoatL10n.sourceText("Discord passive sweep"), description: GoatL10n.sourceText("Read opted-in Discord channels privately. Never auto-replies."), value: settings.sources.discordEnabled, disabled: inactive) { $0.sources.discordEnabled = $1 }
                 HStack {
-                    TextField("Discord channel IDs", text: $discordIDs).disabled(inactive)
+                    TextField(GoatL10n.sourceText("Discord channel IDs"), text: $discordIDs).disabled(inactive)
                     Button(GoatBotHomeL10n.save(locale: copyLocale)) { Task { await model.update { $0.sources.discordChannelIDs = parseIDs(discordIDs) } } }.disabled(inactive)
                 }
                 .buttonStyle(.settingsRowAction)
-                Text("Discord passive bot token (write-only) · \(snapshot.discordTokenConfigured ? "Configured" : "Not configured")")
-                SecureField("Discord passive bot token", text: $token).disabled(disabled)
+                Text(GoatL10n.sourceText("Discord passive bot token (write-only) · \(snapshot.discordTokenConfigured ? GoatL10n.sourceText("Configured") : GoatL10n.sourceText("Not configured"))"))
+                SecureField(GoatL10n.sourceText("Discord passive bot token"), text: $token).disabled(disabled)
                 HStack {
-                    Button("Save token") {
+                    Button(GoatL10n.sourceText("Save token")) {
                         let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
                         Task { if await model.setToken(value) { token = "" } }
                     }.disabled(disabled || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Clear") { Task { if await model.setToken(nil) { token = "" } } }
+                    Button(GoatL10n.sourceText("Clear")) { Task { if await model.setToken(nil) { token = "" } } }
                         .disabled(disabled || !snapshot.discordTokenConfigured)
                 }
                 // Save token and Clear share one row: Clear must not also save (pass-10 P10T2-10).
@@ -140,31 +140,31 @@ struct SettingsBotProactiveSection: View {
             let muted = settings.mutedProjects.map { ("threads", $0) } + settings.mutedRepos.map { ("github", $0) }
                 + settings.mutedChannels.map { ($0.hasPrefix("discord:") ? "discord" : "slack", $0) }
             if !muted.isEmpty {
-                Section("Muted proactive sources") {
+                Section(GoatL10n.sourceText("Muted proactive sources")) {
                     ForEach(Array(muted.enumerated()), id: \.offset) { entry in
-                        Button("\(entry.element.1) · Unmute") { Task { await model.unmuteSource(kind: entry.element.0, sourceID: entry.element.1) } }
+                        Button(GoatL10n.sourceText("\(entry.element.1) · Unmute")) { Task { await model.unmuteSource(kind: entry.element.0, sourceID: entry.element.1) } }
                             .disabled(!snapshot.connected || !snapshot.canOperate || model.busy)
                     }
                 }
             }
-            Section("Proactive activity log") {
+            Section(GoatL10n.sourceText("Proactive activity log")) {
                 Button(SettingsBotProactiveL10n.refresh(copyLocale)) { Task { await model.refresh() } }.disabled(!snapshot.connected || model.busy)
-                if snapshot.audit.isEmpty { Text("No recent proactive runs recorded yet.") }
+                if snapshot.audit.isEmpty { Text(GoatL10n.sourceText("No recent proactive runs recorded yet.")) }
                 ForEach(Array(snapshot.audit.prefix(5))) { entry in
                     VStack(alignment: .leading) { Text(outcome(entry.outcome)); Text("\(entry.tokenCost) tok · \(entry.detail)").font(.footnote) }
                 }
             }
-            if !snapshot.connected { Text("Connect \(snapshot.computer) to change Proactive Bot settings.") }
-            else if !snapshot.canWrite { Text("This device does not have permission to change Proactive Bot settings.") }
+            if !snapshot.connected { Text(GoatL10n.sourceText("Connect \(snapshot.computer) to change Proactive Bot settings.")) }
+            else if !snapshot.canWrite { Text(GoatL10n.sourceText("This device does not have permission to change Proactive Bot settings.")) }
             if let error = model.error { Text(error) }
         } else if let snapshot = model.snapshot {
             Section {
-                if snapshot.connected { Text("Couldn't load Proactive Bot settings. Try again.") }
-                else { Text("Connect \(snapshot.computer) to change Proactive Bot settings.") }
-                Button("Try again") { Task { await load() } }
+                if snapshot.connected { Text(GoatL10n.sourceText("Couldn't load Proactive Bot settings. Try again.")) }
+                else { Text(GoatL10n.sourceText("Connect \(snapshot.computer) to change Proactive Bot settings.")) }
+                Button(GoatL10n.sourceText("Try again")) { Task { await load() } }
             }
         } else if let error = model.error {
-            Section { Text(error); Button("Try again") { Task { await load() } } }
+            Section { Text(error); Button(GoatL10n.sourceText("Try again")) { Task { await load() } } }
         } else {
             Section { ProgressView() }
         }
@@ -201,21 +201,21 @@ struct SettingsBotProactiveSection: View {
         return text.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init).filter { seen.insert($0).inserted }
     }
     private func levelLabel(_ level: String) -> String {
-        switch level { case "off": "Off"; case "briefings_only": "Briefings only"; case "balanced": "Balanced"; default: "Proactive" }
+        switch level { case "off": GoatL10n.sourceText("Off"); case "briefings_only": GoatL10n.sourceText("Briefings only"); case "balanced": GoatL10n.sourceText("Balanced"); default: GoatL10n.sourceText("Proactive") }
     }
     private func levelDescription(_ level: String) -> String {
         switch level {
-        case "off": "Pause all briefings and nudges."
-        case "briefings_only": "Scheduled morning briefings without interrupting nudges."
-        case "balanced": "Morning briefings plus high-signal contextual nudges."
-        default: "More frequent nudges across opted-in sources."
+        case "off": GoatL10n.sourceText("Pause all briefings and nudges.")
+        case "briefings_only": GoatL10n.sourceText("Scheduled morning briefings without interrupting nudges.")
+        case "balanced": GoatL10n.sourceText("Morning briefings plus high-signal contextual nudges.")
+        default: GoatL10n.sourceText("More frequent nudges across opted-in sources.")
         }
     }
     private func outcome(_ value: String) -> String {
         switch value {
-        case "surfaced": "Briefing delivered"; case "nothing_to_do": "No new activity"; case "deferred_quiet_hours": "Deferred for quiet hours"
-        case "paused": "Paused"; case "budget_paused": "Daily budget reached"; case "missed_beyond_grace": "Missed schedule window"
-        case "pool_not_primary": "Standby host skipped"; case "conflict_skipped": "Skipped on conflict"; case "error": "Run failed"
+        case "surfaced": GoatL10n.sourceText("Briefing delivered"); case "nothing_to_do": GoatL10n.sourceText("No new activity"); case "deferred_quiet_hours": GoatL10n.sourceText("Deferred for quiet hours")
+        case "paused": GoatL10n.sourceText("Paused"); case "budget_paused": GoatL10n.sourceText("Daily budget reached"); case "missed_beyond_grace": GoatL10n.sourceText("Missed schedule window")
+        case "pool_not_primary": GoatL10n.sourceText("Standby host skipped"); case "conflict_skipped": GoatL10n.sourceText("Skipped on conflict"); case "error": GoatL10n.sourceText("Run failed")
         default: value
         }
     }

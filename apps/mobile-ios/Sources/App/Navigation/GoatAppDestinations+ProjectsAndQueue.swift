@@ -105,7 +105,12 @@ extension GoatAppDestinations {
 
         registry.register(.threadQueue) { [weak workspace] route in
             if let workspace, case .threadQueue(let ref) = route {
-                ThreadQueueRouteSheetView(ref: ref, workspace: workspace)
+                let machineID = ref.environmentId.isEmpty ? nil : ref.environmentId
+                ThreadQueueSheetView(model: ThreadQueueSheetModel(
+                    client: workspace.client,
+                    threadID: machineID.map { HostScopedThreadID.format(environmentID: $0, threadID: ref.threadId) } ?? ref.threadId,
+                    machineID: machineID
+                ))
             }
         }
     }
@@ -150,119 +155,5 @@ private struct AddProjectStatefulHost<Content: View>: View {
 
     var body: some View {
         content(viewModel)
-    }
-}
-
-/// Live queued-messages sheet for `.threadQueue` (`ThreadQueue` route).
-private struct ThreadQueueRouteSheetView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.dismiss) private var dismiss
-    let ref: GoatThreadRef
-    let workspace: WorkspaceViewModel
-    @State private var detail: ThreadDetailSnapshot?
-    @State private var isLoading = true
-    @State private var errorMessage: String?
-
-    private var scopedThreadID: String {
-        ref.environmentId.isEmpty
-            ? ref.threadId
-            : HostScopedThreadID.format(environmentID: ref.environmentId, threadID: ref.threadId)
-    }
-
-    var body: some View {
-        Group {
-            if isLoading && detail == nil {
-                GoatLoadingSkeletonView(label: "Loading queue", rowCount: 3)
-            } else if let errorMessage, detail == nil {
-                GoatErrorStateView(title: "Queue unavailable", message: errorMessage) {
-                    Task { await reload() }
-                }
-            } else if let entries = detail?.outboxEntries, !entries.isEmpty {
-                List {
-                    ForEach(entries) { entry in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(entry.text.isEmpty ? "Queued attachment" : entry.text)
-                                .font(.body)
-                                .foregroundStyle(palette.foreground.color)
-                                .lineLimit(4)
-                            HStack(spacing: 12) {
-                                Text(QueuedMessagePresentation.statusLabel(for: entry))
-                                    .font(.caption)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                                Spacer()
-                                Button("Retry") {
-                                    Task {
-                                        do {
-                                            _ = try await workspace.client.retryOutboxMessage(entryID: entry.id)
-                                            errorMessage = nil
-                                            await reload()
-                                        } catch {
-                                            errorMessage = error.localizedDescription
-                                        }
-                                    }
-                                }
-                                .font(.caption.weight(.medium))
-                                Button("Cancel", role: .destructive) {
-                                    Task {
-                                        do {
-                                            try await workspace.client.cancelOutboxMessage(entryID: entry.id)
-                                            errorMessage = nil
-                                            await reload()
-                                        } catch {
-                                            errorMessage = error.localizedDescription
-                                        }
-                                    }
-                                }
-                                .font(.caption.weight(.medium))
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
-                #if os(iOS)
-                .listStyle(.insetGrouped)
-                #endif
-            } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "tray")
-                        .font(.title2)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                    Text("No queued messages")
-                        .font(.headline)
-                        .foregroundStyle(palette.foreground.color)
-                    Text("Follow-ups you queue while the agent is busy appear here.")
-                        .font(.subheadline)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(24)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.screen.color.ignoresSafeArea())
-        .navigationTitle("Queued messages")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
-            }
-        }
-        .task { await reload() }
-    }
-
-    private func reload() async {
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            detail = try await workspace.client.loadThreadDetail(
-                threadID: scopedThreadID,
-                machineID: ref.environmentId.isEmpty ? nil : ref.environmentId
-            )
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
-        }
     }
 }

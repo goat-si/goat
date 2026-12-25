@@ -92,10 +92,19 @@ public struct ThreadsEmptyState: Equatable, Sendable {
                     showsSkeleton: true
                 )
             }
+            // Nobody has answered, so there may be threads.
+            guard hasReadyEnvironment else {
+                return ThreadsEmptyState(
+                    title: GoatL10n.sourceText("Your machines are offline", locale: locale),
+                    detail: GoatL10n.sourceText("Threads appear once a machine is connected.", locale: locale),
+                    action: .retry,
+                    showsSkeleton: false
+                )
+            }
             return ThreadsEmptyState(
                 title: GoatL10n.string(.threadsEmpty, locale: locale),
                 detail: GoatL10n.sourceText("Start a thread and an agent gets to work on one of your machines.", locale: locale),
-                action: hasReadyEnvironment ? .newThread : .retry,
+                action: .newThread,
                 showsSkeleton: false
             )
         }
@@ -124,6 +133,7 @@ public struct ThreadsListEmptyState: Equatable, Sendable {
         searchFailed: Bool,
         projectTitle: String?,
         machineLabel: String?,
+        isMachineAway: Bool = false,
         locale: Locale = GoatL10n.activeLocale
     ) -> ThreadsListEmptyState? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -154,6 +164,13 @@ public struct ThreadsListEmptyState: Equatable, Sendable {
             return ThreadsListEmptyState(
                 title: GoatL10n.sourceText("No threads in \(projectTitle)", locale: locale),
                 detail: GoatL10n.sourceText("Choose another project or create a new task.", locale: locale),
+                offersNewThread: false
+            )
+        }
+        if let machineLabel, isMachineAway {
+            return ThreadsListEmptyState(
+                title: GoatL10n.sourceText("\(machineLabel) is offline", locale: locale),
+                detail: GoatL10n.sourceText("Its threads appear once it is connected.", locale: locale),
                 offersNewThread: false
             )
         }

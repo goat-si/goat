@@ -30,6 +30,15 @@ enum InboxWireWords {
         case "browser": text("Browser")
         case "approval": text("Approval")
         case "handoff": text("Handoff")
+        case "run a command": text("Run a command")
+        case "edit files": text("Edit files")
+        case "read files": text("Read files")
+        case "network access": text("Network access")
+        case "use a tool": text("Use a tool")
+        case "permission required": text("Permission required")
+        case "approval required": text("Approval required")
+        case "decision required": text("Decision required")
+        case "host requested input": text("Host requested input")
         default: word
         }
     }

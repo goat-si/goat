@@ -13,7 +13,7 @@ public struct SettingsSkillsSection: View {
     public var body: some View {
         Section {
             if !model.allSkills.isEmpty {
-                Picker("Skill scope", selection: $model.scopeFilter) {
+                Picker(GoatL10n.sourceText("Skill scope"), selection: $model.scopeFilter) {
                     ForEach(SettingsSkillsScopeFilter.allCases) { scope in
                         Text(scope.label).tag(scope)
                     }
@@ -25,7 +25,7 @@ public struct SettingsSkillsSection: View {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(palette.iconMuted.color)
                         .accessibilityHidden(true)
-                    TextField("Filter skills by name, slug, or plugin", text: $model.searchQuery)
+                    TextField(GoatL10n.sourceText("Filter skills by name, slug, or plugin"), text: $model.searchQuery)
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -38,7 +38,7 @@ public struct SettingsSkillsSection: View {
                                 .foregroundStyle(palette.iconMuted.color)
                         }
                         .buttonStyle(.settingsRowAction)
-                        .accessibilityLabel("Clear skills filter")
+                        .accessibilityLabel(GoatL10n.sourceText("Clear skills filter"))
                     }
                 }
                 .listRowBackground(palette.card.color)
@@ -49,7 +49,7 @@ public struct SettingsSkillsSection: View {
                     Text(error)
                         .font(.footnote)
                         .foregroundStyle(palette.danger.color)
-                    Button("Retry") {
+                    Button(GoatL10n.sourceText("Retry")) {
                         Task { await model.rescan() }
                     }
                     .font(.footnote.weight(.semibold))
@@ -64,7 +64,7 @@ public struct SettingsSkillsSection: View {
             if model.isLoading && model.allSkills.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Scanning skills on \(model.environmentLabel)…")
+                    Text(GoatL10n.sourceText("Scanning skills on \(model.environmentLabel)…"))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -74,8 +74,8 @@ public struct SettingsSkillsSection: View {
                 if model.errorMessage == nil || !model.allSkills.isEmpty {
                     Text(
                         model.allSkills.isEmpty
-                            ? "No built-in or global skills found on \(model.environmentLabel). Tap Rescan to check again."
-                            : "No skills match the current filter."
+                            ? GoatL10n.sourceText("No built-in or global skills found on \(model.environmentLabel). Tap Rescan to check again.")
+                            : GoatL10n.sourceText("No skills match the current filter.")
                     )
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
@@ -89,12 +89,12 @@ public struct SettingsSkillsSection: View {
             }
         } header: {
             HStack {
-                Text("Built-in & global skills")
+                Text(GoatL10n.sourceText("Built-in & global skills"))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .textCase(nil)
                 Spacer()
-                Button(model.isLoading ? "Scanning…" : "Rescan") {
+                Button(model.isLoading ? GoatL10n.sourceText("Scanning…") : GoatL10n.sourceText("Rescan")) {
                     Task { await model.rescan() }
                 }
                 .font(.footnote.weight(.medium))
@@ -104,11 +104,11 @@ public struct SettingsSkillsSection: View {
             }
         } footer: {
             if !model.globalSkillsDir.isEmpty {
-                Text("Global skills directory: \(model.globalSkillsDir)")
+                Text(GoatL10n.sourceText("Global skills directory: \(model.globalSkillsDir)"))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
-                Text("Shows built-in skills and global skills installed on \(model.environmentLabel).")
+                Text(GoatL10n.sourceText("Shows built-in skills and global skills installed on \(model.environmentLabel)."))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -145,14 +145,14 @@ public struct SettingsSkillsSection: View {
                             .font(.body.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .lineLimit(1)
-                        Text(isBuiltIn ? "Built-in" : "Global")
+                        Text(isBuiltIn ? GoatL10n.sourceText("Built-in") : GoatL10n.sourceText("Global"))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(palette.screen.color, in: Capsule())
                         if !skill.enabled {
-                            Text("Off")
+                            Text(GoatL10n.sourceText("Off"))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -179,7 +179,7 @@ public struct SettingsSkillsSection: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(skill.displayName ?? skill.name), \(isBuiltIn ? "Built-in" : "Global"), \(skill.enabled ? "Enabled" : "Disabled")")
+        .accessibilityLabel("\(skill.displayName ?? skill.name), \(isBuiltIn ? GoatL10n.sourceText("Built-in") : GoatL10n.sourceText("Global")), \(skill.enabled ? GoatL10n.sourceText("Enabled") : GoatL10n.sourceText("Disabled"))")
     }
 }
 
@@ -192,18 +192,18 @@ private struct SettingsSkillDetailSheet: View {
         NavigationStack {
             List {
                 Section {
-                    detailRow("Name", value: skill.displayName ?? skill.name)
-                    detailRow("Identifier", value: skill.name)
+                    detailRow(GoatL10n.sourceText("Name"), value: skill.displayName ?? skill.name)
+                    detailRow(GoatL10n.sourceText("Identifier"), value: skill.name)
                     if let slug = skill.slug, !slug.isEmpty {
-                        detailRow("Trigger", value: "$\(slug)")
+                        detailRow(GoatL10n.sourceText("Trigger"), value: "$\(slug)")
                     }
-                    detailRow("Scope", value: SettingsSkillsModel.isBuiltInScope(skill.scope) ? "Built-in" : skill.scope.capitalized)
-                    detailRow("Status", value: skill.enabled ? "Enabled" : "Disabled")
+                    detailRow(GoatL10n.sourceText("Scope"), value: SettingsSkillsModel.isBuiltInScope(skill.scope) ? GoatL10n.sourceText("Built-in") : skill.scope.lowercased() == "global" ? GoatL10n.sourceText("Global") : skill.scope.capitalized)
+                    detailRow(GoatL10n.sourceText("Status"), value: skill.enabled ? GoatL10n.sourceText("Enabled") : GoatL10n.sourceText("Disabled"))
                     if let plugin = skill.pluginName, !plugin.isEmpty {
-                        detailRow("Plugin", value: plugin)
+                        detailRow(GoatL10n.sourceText("Plugin"), value: plugin)
                     }
                 } header: {
-                    Text("Skill details")
+                    Text(GoatL10n.sourceText("Skill details"))
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .textCase(nil)
@@ -216,7 +216,7 @@ private struct SettingsSkillDetailSheet: View {
                             .foregroundStyle(palette.foreground.color)
                             .listRowBackground(palette.card.color)
                     } header: {
-                        Text("Description")
+                        Text(GoatL10n.sourceText("Description"))
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .textCase(nil)
@@ -231,7 +231,7 @@ private struct SettingsSkillDetailSheet: View {
                             .textSelection(.enabled)
                             .listRowBackground(palette.card.color)
                     } header: {
-                        Text("Location")
+                        Text(GoatL10n.sourceText("Location"))
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .textCase(nil)
@@ -247,7 +247,7 @@ private struct SettingsSkillDetailSheet: View {
             .navigationTitle(skill.displayName ?? skill.name)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onDismiss)
+                    Button(GoatL10n.sourceText("Done"), action: onDismiss)
                 }
             }
         }

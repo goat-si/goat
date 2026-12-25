@@ -25,6 +25,7 @@ struct BotsRosterColumn: View {
     var onHide: ((BotRosterEntry) -> Void)? = nil
     var onUnhide: ((BotRosterEntry) -> Void)? = nil
     @State private var pendingHideEntry: BotRosterEntry?
+    @State private var pinnedWidth: CGFloat = 0
 
     var body: some View {
         let machineNamesByID: [String: String] = precomputedMachineNamesByID ?? Dictionary(
@@ -203,37 +204,50 @@ struct BotsRosterColumn: View {
             // RN BotsTabScreen.tsx:698-701 (`flex-row flex-wrap justify-around`) & GoatBotRosterCoreView.swift:283-325:
             // Chunk pinned bots into rows of up to 3 and distribute free space evenly so 1 pinned bot is centered
             // and 2 pinned bots are balanced instead of pinned to the left track of a 3-column grid.
-            let pinnedRows = Self.chunkedPinnedEntries(sections.pinned, rowSize: 3)
-            VStack(spacing: 16) {
-                ForEach(Array(pinnedRows.enumerated()), id: \.offset) { _, row in
-                    HStack(alignment: .top, spacing: 0) {
-                        ForEach(row) { entry in
-                            if let bot = botsByID[entry.id] {
-                                Spacer(minLength: 0)
-                                PinnedBotFace(
-                                    bot: bot,
-                                    isMain: entry.kind == .main,
-                                    status: status(bot, isMain: entry.kind == .main, machineNamesByID: machineNamesByID),
-                                    showsStatus: false,
-                                    loadAvatar: loadAvatar,
-                                    onUnpin: entry.kind == .member ? { onUnpin(entry) } : nil,
-                                    onOpen: { onOpen(entry) }
-                                )
-                                .simultaneousGesture(
-                                    LongPressGesture().onEnded { _ in
-                                        if entry.kind == .member, onHide != nil {
-                                            pendingHideEntry = entry
+            let pinnedRows = Self.chunkedPinnedEntries(sections.pinned, rowSize: Self.pinnedPerRow(width: pinnedWidth))
+            VStack(spacing: 0) {
+                // Measured beside the faces: a row that is too wide widens its own container.
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 0)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pinnedWidth = $0 }
+                VStack(spacing: 16) {
+                    ForEach(Array(pinnedRows.enumerated()), id: \.offset) { _, row in
+                        HStack(alignment: .top, spacing: 0) {
+                            ForEach(row) { entry in
+                                if let bot = botsByID[entry.id] {
+                                    Spacer(minLength: 0)
+                                    PinnedBotFace(
+                                        bot: bot,
+                                        isMain: entry.kind == .main,
+                                        status: status(bot, isMain: entry.kind == .main, machineNamesByID: machineNamesByID),
+                                        showsStatus: false,
+                                        loadAvatar: loadAvatar,
+                                        onUnpin: entry.kind == .member ? { onUnpin(entry) } : nil,
+                                        onOpen: { onOpen(entry) }
+                                    )
+                                    .simultaneousGesture(
+                                        LongPressGesture().onEnded { _ in
+                                            if entry.kind == .member, onHide != nil {
+                                                pendingHideEntry = entry
+                                            }
                                         }
-                                    }
-                                )
-                                Spacer(minLength: 0)
+                                    )
+                                    Spacer(minLength: 0)
+                                }
                             }
                         }
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity)
                 }
+                .frame(maxWidth: .infinity)
             }
         }
+    }
+
+    /// Three faces beside each other, or as many as the width holds: the sidebar of an iPad is narrower than a phone.
+    nonisolated static func pinnedPerRow(width: CGFloat) -> Int {
+        width > 0 ? min(3, max(1, Int(width / PinnedBotFace.minWidth))) : 3
     }
 
     nonisolated static func chunkedPinnedEntries(_ entries: [BotRosterEntry], rowSize: Int = 3) -> [[BotRosterEntry]] {
@@ -251,6 +265,7 @@ struct BotsRosterColumn: View {
 }
 
 struct PinnedBotFace: View {
+    nonisolated static let minWidth: CGFloat = 96
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     let bot: BotRosterItem
@@ -298,6 +313,8 @@ struct PinnedBotFace: View {
                             .font(.system(size: 14))
                         Text(GoatL10n.string(.threadsUnpin, locale: effectiveLocale))
                             .font(.system(size: 12))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(.horizontal, 10)
@@ -311,7 +328,7 @@ struct PinnedBotFace: View {
                 .accessibilityLabel(BotL10n.unpinBot(bot.name, effectiveLocale))
             }
         }
-        .frame(minWidth: showsStatus ? nil : 96, maxWidth: showsStatus ? 320 : 112)
+        .frame(minWidth: showsStatus ? nil : Self.minWidth, maxWidth: showsStatus ? 320 : 112)
     }
 
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }

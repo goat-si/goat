@@ -4,11 +4,11 @@ import Foundation
 /// main bot it reads "GOAT Bot" and is disabled, and the value says why.
 enum SettingsBotProfileRow {
     static func value(snapshot: SettingsBotProfileSnapshot?, loadFailed: Bool) -> String {
-        if loadFailed { return "Couldn't load" }
-        guard let snapshot else { return "Loading…" }
-        if !snapshot.connected { return "Offline" }
-        guard snapshot.bots.contains(where: { $0.isMain }) else { return "Not started yet" }
-        return snapshot.writable ? "Edit" : "Permission required"
+        if loadFailed { return GoatL10n.sourceText("Couldn't load") }
+        guard let snapshot else { return GoatL10n.sourceText("Loading…") }
+        if !snapshot.connected { return GoatL10n.sourceText("Offline") }
+        guard snapshot.bots.contains(where: { $0.isMain }) else { return GoatL10n.sourceText("Not started yet") }
+        return snapshot.writable ? GoatL10n.sourceText("Edit") : GoatL10n.sourceText("Permission required")
     }
 }
 
@@ -21,6 +21,6 @@ struct SettingsBotBackupRow: Equatable {
         title = "\(index + 1). \(fallback.selection.label)"
         let provider = fallback.selection.providerLabel
         subtitle = fallback.selection.instanceID == selected.instanceID
-            ? "\(provider) · Remove" : "\(provider) · another provider · Remove"
+            ? GoatL10n.sourceText("\(provider) · Remove") : GoatL10n.sourceText("\(provider) · another provider · Remove")
     }
 }

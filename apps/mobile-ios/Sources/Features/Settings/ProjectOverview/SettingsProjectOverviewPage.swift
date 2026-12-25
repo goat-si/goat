@@ -20,7 +20,7 @@ public struct SettingsProjectOverviewPage: View {
                 Section {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text("Loading project overview…")
+                        Text(GoatL10n.sourceText("Loading project overview…"))
                             .font(.body)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -29,11 +29,11 @@ public struct SettingsProjectOverviewPage: View {
             } else if model.snapshot == nil, let loadError = model.loadError {
                 Section {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Could not load project overview.")
+                        Text(GoatL10n.sourceText("Could not load project overview."))
                             .font(.body.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                         SettingsSectionErrorBanner(text: loadError)
-                        Button("Try again") {
+                        Button(GoatL10n.sourceText("Try again")) {
                             Task { await model.refresh() }
                         }
                         .buttonStyle(.settingsRowAction)
@@ -43,7 +43,7 @@ public struct SettingsProjectOverviewPage: View {
                 }
             } else if model.selectedProjectKey == nil {
                 Section {
-                    Text("Choose a project with the filter above to manage its name, checkouts and removal.")
+                    Text(GoatL10n.sourceText("Choose a project with the filter above to manage its name, checkouts and removal."))
                         .font(.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .listRowBackground(palette.groupedCard.color)
@@ -52,7 +52,7 @@ public struct SettingsProjectOverviewPage: View {
                 populatedSections(group: group, members: model.selectedMembers)
             } else {
                 Section {
-                    Text("This project has no checkout on the selected connected environments. Change the filter above.")
+                    Text(GoatL10n.sourceText("This project has no checkout on the selected connected environments. Change the filter above."))
                         .font(.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .listRowBackground(palette.groupedCard.color)
@@ -112,7 +112,7 @@ public struct SettingsProjectOverviewPage: View {
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(2)
-                    Text(checkoutCount == 1 ? "1 checkout" : "\(checkoutCount) checkouts")
+                    Text(checkoutCount == 1 ? GoatL10n.sourceText("1 checkout") : GoatL10n.sourceText("\(checkoutCount) checkouts"))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
@@ -126,29 +126,29 @@ public struct SettingsProjectOverviewPage: View {
 
     // RN: SettingsProjectOverviewRouteScreen.tsx:350-373.
     private func projectSection(displayName: String) -> some View {
-        Section("Project") {
+        Section(GoatL10n.sourceText("Project")) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Name")
+                Text(GoatL10n.sourceText("Name"))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                 HStack(spacing: 12) {
-                    TextField("Project name", text: Binding(
+                    TextField(GoatL10n.sourceText("Project name"), text: Binding(
                         get: { model.draftName ?? displayName },
                         set: { model.draftName = $0 }
                     ))
                     .font(.body)
                     .foregroundStyle(palette.foreground.color)
-                    .accessibilityLabel("Project name")
+                    .accessibilityLabel(GoatL10n.sourceText("Project name"))
                     .submitLabel(.done)
                     .disabled(model.isSavingName)
                     .onSubmit {
                         Task { await model.saveName() }
                     }
                     if model.canSaveName {
-                        GoatSecondaryButton("Save") {
+                        GoatSecondaryButton(GoatL10n.sourceText("Save")) {
                             Task { await model.saveName() }
                         }
-                        .accessibilityHint("Save project name")
+                        .accessibilityHint(GoatL10n.sourceText("Save project name"))
                     }
                 }
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
@@ -182,10 +182,10 @@ public struct SettingsProjectOverviewPage: View {
     // RN: SettingsProjectOverviewRouteScreen.tsx:375-401.
     private func organizeSection(group: SettingsProjectOverviewGroup) -> some View {
         let disabled = model.isOrganizing || model.isOrganizeOffline
-        return Section("Organize") {
+        return Section(GoatL10n.sourceText("Organize")) {
             SettingsSymbolToggle(
                 symbol: "pin",
-                label: "Pin",
+                label: GoatL10n.sourceText("Pin"),
                 subtitle: projectPinSubtitle(offline: model.isOrganizeOffline),
                 isOn: Binding(
                     get: { group.pinned },
@@ -225,11 +225,11 @@ public struct SettingsProjectOverviewPage: View {
 
     // RN: SettingsProjectOverviewRouteScreen.tsx:403-440. Reuses ProjectCheckoutRow from CloudAndProjects.
     private func checkoutsSection(members: [SettingsProjectOverviewMember]) -> some View {
-        Section("Checkouts") {
+        Section(GoatL10n.sourceText("Checkouts")) {
             ForEach(members) { member in
                 let env = model.environment(for: member.environmentID)
                 ProjectCheckoutRow(
-                    environmentLabel: env?.label ?? "Environment",
+                    environmentLabel: env?.label ?? GoatL10n.sourceText("Environment"),
                     displayURL: env?.displayURL,
                     workspaceRoot: member.workspaceRoot,
                     showsRemove: members.count > 1 || model.hasOtherMembers,
@@ -244,7 +244,7 @@ public struct SettingsProjectOverviewPage: View {
 
     // RN: SettingsProjectOverviewRouteScreen.tsx:457-484.
     private func dangerSection(checkoutCount: Int) -> some View {
-        Section("Danger") {
+        Section(GoatL10n.sourceText("Danger")) {
             Button {
                 model.requestRemovalForSelectedMembers()
             } label: {
@@ -311,7 +311,7 @@ public struct SettingsProjectOverviewPage: View {
                     confirmRemovalInFlight = false
                 }
             }
-            Button("Cancel", role: .cancel) {
+            Button(GoatL10n.sourceText("Cancel"), role: .cancel) {
                 model.cancelRemoval()
             }
         } else {

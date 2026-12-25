@@ -6,7 +6,7 @@ struct SettingsBotAlertsSection: View {
 
     var body: some View {
         ForEach(model.computers) { computer in
-            Section("Bot alerts on \(computer.label)") {
+            Section(GoatL10n.sourceText("Bot alerts on \(computer.label)")) {
                 ForEach(SettingsBotAlertChoice.allCases, id: \.self) { choice in
                     Button {
                         Task { await model.select(choice, computerID: computer.id) }
@@ -24,7 +24,7 @@ struct SettingsBotAlertsSection: View {
         if let error = model.error {
             Section {
                 Text(error)
-                Button("Try again") { Task { await model.refresh() } }
+                Button(GoatL10n.sourceText("Try again")) { Task { await model.refresh() } }
             }
         }
     }

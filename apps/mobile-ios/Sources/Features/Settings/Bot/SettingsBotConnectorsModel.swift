@@ -33,13 +33,13 @@ final class SettingsBotHomeModel {
         return snapshot.targets.filter { $0.id != homeID && $0.connected && $0.supportsBot }
     }
     var homeStatus: String {
-        guard let snapshot else { return "Loading…" }
-        guard snapshot.resolutionKnown else { return "Loading…" }
-        guard let id = snapshot.homeID else { return "Not chosen yet" }
+        guard let snapshot else { return GoatL10n.sourceText("Loading…") }
+        guard snapshot.resolutionKnown else { return GoatL10n.sourceText("Loading…") }
+        guard let id = snapshot.homeID else { return GoatL10n.sourceText("Not chosen yet") }
         guard let target = snapshot.targets.first(where: { $0.id == id }) else {
-            return "Not connected (\(id.prefix(8)))"
+            return GoatL10n.sourceText("Not connected (\(id.prefix(8)))")
         }
-        return target.connected ? target.label : "Waiting for \(target.label)"
+        return target.connected ? target.label : GoatL10n.sourceText("Waiting for \(target.label)")
     }
     func canSelectHome(_ id: String) -> Bool {
         guard snapshot?.supported == true, snapshot?.resolutionKnown == true, !busy,
@@ -50,12 +50,12 @@ final class SettingsBotHomeModel {
         do {
             snapshot = try await load(); error = nil
             if snapshot?.supported == true { await alerts?.refresh() }
-        } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "The action could not be completed. Try again.") }
+        } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("The action could not be completed. Try again.")) }
     }
     func selectHome(_ id: String) async {
         guard canSelectHome(id) else { return }
         busy = true; error = nil
-        do { try await changeHome(id); await refresh() } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "The action could not be completed. Try again.") }
+        do { try await changeHome(id); await refresh() } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("The action could not be completed. Try again.")) }
         busy = false
     }
 }

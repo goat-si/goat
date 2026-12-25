@@ -106,6 +106,8 @@ final class LibraryTabModelTests: XCTestCase {
         let model = LibraryTabModel(store: InMemoryLibraryMachineStore())
         let mac = libraryMachine("mac-studio")
         XCTAssertEqual(model.pathLabel(segment: .files, machine: mac), "No workspace · mac-studio")
+        let away = libraryMachine("mac-studio", status: .offline)
+        XCTAssertEqual(model.pathLabel(segment: .files, machine: away), "mac-studio", "An offline machine has not said that it has no folders")
         await model.loadProjects(machineID: mac.id, client: PreviewLibraryClient())
         XCTAssertEqual(model.pathLabel(segment: .files, machine: mac), "~/Developer/goat2 · mac-studio")
         XCTAssertEqual(model.pathLabel(segment: .memory, machine: mac), "~/.goat2/memory · mac-studio")
