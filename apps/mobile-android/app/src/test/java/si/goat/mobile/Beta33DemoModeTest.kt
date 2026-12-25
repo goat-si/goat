@@ -8,6 +8,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -24,11 +25,18 @@ import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.demo.DemoModeHost
 import si.goat.mobile.features.demo.DemoModeSession
 import si.goat.mobile.features.demo.LocalDemoModeEntry
 import si.goat.mobile.features.pairing.flow.FirstConnectionDemoAction
+import si.goat.mobile.features.pairing.flow.PairingRouteParams
+import si.goat.mobile.features.pairing.flow.PairingRouteScreen
 import si.goat.mobile.features.pairing.flow.PairingRouteUiState
+import si.goat.mobile.features.pairing.pairing.PairingConnectionsSnapshot
+import si.goat.mobile.features.pairing.pairing.PairingHost
+import si.goat.mobile.features.pairing.pairing.PenMachinesSnapshot
 import si.goat.mobile.navigation.WorkspaceTab
 
 /** AND-B33-L5: someone without a computer, such as a reviewer of the store, looks around in samples and leaves no trace. */
@@ -106,6 +114,38 @@ class Beta33DemoModeTest {
             }
         } finally { screen.close() }
     }
+
+    private class NoComputer : PairingHost {
+        override val connections = MutableStateFlow(PairingConnectionsSnapshot(loaded = true))
+        override suspend fun listPenMachines() = CoreValueResult.Success(PenMachinesSnapshot(emptyList()))
+    }
+
+    /** The page a store reviewer lands on: the offer stands below the ways to connect, and leaving the demo leads back to it. */
+    private fun offeredOnTheRealPage(look: String) {
+        val session = DemoModeSession()
+        val screen = Beta25TestScreen {
+            GoatNativeTheme { DemoModeHost(session) { PairingRouteScreen(NoComputer(), PenChannel.RELEASE, PairingRouteParams(), isFormSheet = false, onClose = {}) } }
+        }
+        try {
+            with(screen) {
+                assertTrue("${texts()}", settleUntil { has("Explore demo") })
+                assertTrue("the ways to connect come first", boundsOf("Explore demo").top > boundsOf("Paste pairing link").bottom)
+                scrollBy(2000f)
+                save("demo-entry-$look")
+                click("Explore demo")
+                save("demo-bots-$look")
+                click("Threads")
+                save("demo-threads-$look")
+                click("Inbox, 2 waiting")
+                save("demo-inbox-$look")
+                click("Exit demo")
+                assertTrue("${texts()}", settleUntil { has("Paste pairing link") && has("Explore demo") })
+            }
+        } finally { screen.close() }
+    }
+
+    @Test fun thePairingPageOffersTheDemo() = offeredOnTheRealPage("light")
+    @Test @Config(qualifiers = "w411dp-h891dp-night-mdpi") fun thePairingPageOffersTheDemoInTheDark() = offeredOnTheRealPage("dark")
 
     @Test @Config(qualifiers = "ko-rKR-w411dp-h891dp-mdpi") fun theWholeDemoSpeaksKorean() {
         val session = DemoModeSession()
