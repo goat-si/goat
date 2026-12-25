@@ -62,7 +62,7 @@
   "pullRequestPanel.convertDraft": "초안으로 전환",
   "pullRequestPanel.currentMilestone": "현재 마일스톤",
   "pullRequestPanel.deleteComment": "댓글 삭제",
-  "pullRequestPanel.deleteExplanation": "원격 브랜치를 삭제합니다. 로컬 브랜치와 작업 트리는 변경되지 않습니다.",
+  "pullRequestPanel.deleteExplanation": "원격 브랜치를 삭제합니다. 로컬 브랜치와 워크트리는 변경되지 않습니다.",
   "pullRequestPanel.deleteQuestion": "{branch} 브랜치를 삭제할까요?",
   "pullRequestPanel.deploymentsApprove": "승인",
   "pullRequestPanel.deploymentsComment": "댓글 (선택 사항)",

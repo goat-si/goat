@@ -3598,6 +3598,7 @@ async fn an_older_owner_gets_the_update_reason_and_no_thread_command() {
         ("handoff_worktree", json!({"branch":"topic"})),
         ("offload_thread", json!({"sourceNodeId":"device-b"})),
         ("delete_finished_threads", json!({})),
+        ("set_thread_project", json!({"projectId":null})),
         ("remove_worktree", json!({})),
         (
             "approve_worktree_script",

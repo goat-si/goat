@@ -1,0 +1,14 @@
+{
+  "sessionId": "live-1",
+  "mode": "thread_live",
+  "transport": "byok_realtime",
+  "state": "listening",
+  "turnId": 1,
+  "sdpAnswer": "v=0\r\n",
+  "voices": [
+    "marin"
+  ],
+  "authPolicy": "explicit_api_key_only",
+  "consumerOauthProxyingAllowed": false,
+  "linkedChatsAllowed": true
+}

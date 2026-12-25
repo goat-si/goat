@@ -6,6 +6,7 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { ThreadId } from "@goat2/contracts";
 import * as v1 from "@goat2/shared/threadLinks";
+import { codexSessionOfHref } from "@goat2/client/thread-link-paste";
 import { parseThreadAppLinkHref } from "./threadAppLinks.ts";
 
 export * from "@goat2/shared/threadLinks";
@@ -13,6 +14,8 @@ export * from "@goat2/shared/threadLinks";
 export const CONVERSATION_LINK_PROTOCOL = "conversation";
 export const CONVERSATION_LINK_HREF_PREFIX = `${CONVERSATION_LINK_PROTOCOL}://`;
 export const COMPOSER_THREAD_LINK_PREFIX = "thread:";
+/** The Codex app's own thread link (#7315): `codex://threads/<session uuid>`. MarkdownThreadLink finds the thread. */
+export const CODEX_THREAD_LINK_PREFIX = "codex://threads/";
 
 /** Antigravity conversation URI: `conversation://<uuid>` (case-insensitive, normalized to lowercase). */
 export const CONVERSATION_LINK_HREF_RE =
@@ -73,7 +76,8 @@ export function formatConversationLink(conversationId: string, label: string): s
 /**
  * Parses v1 `goat-thread://v1/<id>` / `t3-thread://v1/<id>` links, composer `thread:<id>` / `thread:<host>:<id>`
  * chips, and Antigravity `conversation://<uuid>` links. Remote composer chips keep a canonical
- * `thread:<encodedHost>:<encodedId>` token so MarkdownThreadLink routes to the remote machine instead of local.
+ * `thread:<encodedHost>:<encodedId>` token so MarkdownThreadLink routes to the remote machine instead of local. A Codex app
+ * link stays itself, in lower case: which thread it names depends on the threads this app holds.
  */
 export function parseThreadLinkHref(href: string): ThreadId | null {
   const threadId = v1.parseThreadLinkHref(href);
@@ -91,6 +95,8 @@ export function parseThreadLinkHref(href: string): ThreadId | null {
   if (conversationId !== null) {
     return ThreadId.make(`${CONVERSATION_LINK_HREF_PREFIX}${conversationId}`);
   }
+  const codexSession = codexSessionOfHref(href);
+  if (codexSession !== null) return ThreadId.make(CODEX_THREAD_LINK_PREFIX + codexSession);
   // #5665: the link Copy > Thread link writes (this desktop channel's scheme, or this page's origin), as text in a message.
   const appLink = parseThreadAppLinkHref(href);
   if (appLink !== null) {

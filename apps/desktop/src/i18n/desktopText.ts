@@ -9,6 +9,11 @@ const RESIDENCY_PLACE_EN = HOST_PLATFORM === "darwin" ? "the menu bar" : "the sy
 export const DESKTOP_TEXT_EN = {
   file: "File", edit: "Edit", view: "View", speech: "Speech",
   about: "About {name}", hide: "Hide {name}", quitNamed: "Quit {name}",
+  // The labels of the menu roles: Electron names a role in English in every language.
+  "role.services": "Services", "role.hideOthers": "Hide Others", "role.unhide": "Show All", "role.undo": "Undo",
+  "role.redo": "Redo", "role.cut": "Cut", "role.copy": "Copy", "role.paste": "Paste",
+  "role.delete": "Delete", "role.selectAll": "Select All", "role.startSpeaking": "Start Speaking", "role.stopSpeaking": "Stop Speaking",
+  "role.togglefullscreen": "Toggle Full Screen", "role.minimize": "Minimize", "role.zoom": "Zoom", "role.front": "Bring All to Front",
   checkUpdates: "Check for Updates…", settings: "Settings…", keyboardShortcuts: "Keyboard Shortcuts", resetAppearance: "Reset Appearance to Default", startHost: "Start Host", restartHost: "Restart GOAT Host…",
   closeDevTools: "Close Developer Tools", closeWindow: "Close Window", reload: "Reload",
   forceReload: "Force Reload", toggleDevTools: "Toggle Developer Tools", actualSize: "Actual Size",

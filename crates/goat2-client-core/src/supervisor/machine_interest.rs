@@ -263,6 +263,11 @@ impl MachineInterestFolder {
         self.pending_evictions.retain(|id| id != environment_id);
     }
 
+    /// When [`Self::tick`] lets the direct peer go.
+    pub(crate) fn next_deadline_ms(&self) -> Option<u64> {
+        self.direct_deadline.as_ref().map(|d| d.deadline_ms)
+    }
+
     pub(crate) fn on_foreground_resumed(&mut self) {
         self.released_peer = None;
     }

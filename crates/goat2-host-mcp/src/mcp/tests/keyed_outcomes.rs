@@ -419,6 +419,11 @@ fn settlement_follows_v1_failure_classes() {
             err(ErrorCode::Unavailable, "log_unreadable", true),
             Settle::Release,
         ),
+        // thread.organize set_project stopped halfway: the same key runs again and moves the rest.
+        (
+            err(ErrorCode::Conflict, "partly_moved", true),
+            Settle::Release,
+        ),
         // Unknown reasons: the code alone proves nothing ran for no failure, whatever retryable says.
         (
             err(ErrorCode::Internal, "append_failed", false),

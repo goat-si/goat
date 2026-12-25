@@ -30,6 +30,9 @@ use tokio::sync::{Notify, mpsc, oneshot};
 #[path = "bg_process_supervisor.rs"]
 mod supervisor;
 
+#[path = "bg_process_fenced.rs"]
+mod fenced;
+
 use supervisor::{SuperviseArgs, pump_stream, run_monitor_coalescer, supervise_process};
 
 #[cfg(windows)]
@@ -275,6 +278,8 @@ impl Drop for InlineWaiterGuard<'_> {
 #[derive(Default)]
 pub struct BgProcessManager {
     registry: Mutex<Registry>,
+    /// Starts that wait for the launcher of the Vault fence. Taken alone or inside `registry`.
+    starting: Mutex<Vec<Arc<fenced::Starting>>>,
 }
 
 impl BgProcessManager {
@@ -386,10 +391,27 @@ impl BgProcessManager {
             None => None,
         };
 
-        let mut cmd = build_shell_command(command_trimmed, &params.cwd);
-        let mut child = spawn_locked(|| cmd.spawn()).map_err(|err| {
+        let spawn_failed = |err: std::io::Error| {
             BgProcessError::new("spawn_failed", format!("failed to spawn process: {err}"))
-        })?;
+        };
+        let starting = self.begin_start(&params.thread_id);
+        let request = goat2_host_kit::fenced_start::work_request(&params.cwd)
+            .await
+            .map_err(|err| {
+                goat2_host_kit::fenced_start::log_refusal("process.run", &err);
+                spawn_failed(err)
+            })?;
+        let is_fenced = request.is_some();
+        let mut child = match request {
+            // Cancel-safe too: dropping the wait ends the launcher, and nothing waits after it.
+            Some(request) => {
+                fenced::spawn(request, command_trimmed, &params.cwd, &starting.starting).await?
+            }
+            None => {
+                let mut cmd = build_shell_command(command_trimmed, &params.cwd);
+                spawn_locked(|| cmd.spawn()).map_err(spawn_failed)?
+            }
+        };
         #[cfg(windows)]
         let platform_job: Option<PlatformJob> = {
             let job = goat2_engine_api::windows_job::own(&child).map_err(|err| {
@@ -413,6 +435,7 @@ impl BgProcessManager {
         let platform_job: Option<PlatformJob> = None;
 
         let child_pid = child.id();
+        let mut group = goat2_engine_api::GroupGuard::new(child_pid.filter(|_| is_fenced));
         let started_at = now_rfc3339();
         let pid_reservation = child_pid.and_then(|pid| {
             let wake_epoch = goat2_host_kit::sleep_monitor::global_sleep_event_bus().wake_epoch();
@@ -458,6 +481,12 @@ impl BgProcessManager {
 
         {
             let mut reg = lock_or_recover(&self.registry);
+            // Asked under the lock a stop takes, so that it finds either the start or the process.
+            if is_fenced && starting.starting.is_stopped() {
+                drop(reg);
+                return Err(fenced::stopped_while_starting());
+            }
+            group.disarm();
             reg.entries.insert(process_id.clone(), Arc::clone(&entry));
             reg.idempotency
                 .insert(idem_key, IdempotencySlot::Ready(process_id.clone()));
@@ -473,6 +502,7 @@ impl BgProcessManager {
             prune_ended_entries(&mut reg, &params.thread_id);
             reservation.committed = true;
         }
+        drop(starting);
         reservation.notify.notify_waiters();
         sink.started(&process_id);
 
@@ -643,6 +673,7 @@ impl BgProcessManager {
     pub async fn end_thread(&self, thread_id: &ThreadId) -> usize {
         let running: Vec<Arc<ProcessEntry>> = {
             let reg = lock_or_recover(&self.registry);
+            self.stop_starting(Some(thread_id));
             reg.by_thread
                 .get(thread_id)
                 .map(|ids| {
@@ -665,6 +696,7 @@ impl BgProcessManager {
     pub async fn shutdown_all(&self) {
         let running: Vec<Arc<ProcessEntry>> = {
             let reg = lock_or_recover(&self.registry);
+            self.stop_starting(None);
             reg.entries
                 .values()
                 .filter(|e| e.is_running())
@@ -787,14 +819,19 @@ fn build_shell_command(command: &str, cwd: &Path) -> tokio::process::Command {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let kept_env: Vec<_> = std::env::vars_os()
-        .filter(|(k, _)| !should_scrub_env_key(&k.to_string_lossy()))
-        .collect();
+    let kept_env = child_env();
     cmd.env_clear();
     for (k, v) in kept_env {
         cmd.env(k, v);
     }
     cmd
+}
+
+/// What a background process gets of this host's environment.
+fn child_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    std::env::vars_os()
+        .filter(|(k, _)| !should_scrub_env_key(&k.to_string_lossy()))
+        .collect()
 }
 
 fn prepare_log_path(data_dir: &Path, thread_id: &ThreadId, process_id: &str) -> Option<PathBuf> {

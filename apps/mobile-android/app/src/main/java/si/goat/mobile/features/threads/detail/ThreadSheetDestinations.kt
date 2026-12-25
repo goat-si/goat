@@ -26,12 +26,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.SubagentRunStatus
@@ -257,7 +259,7 @@ private fun ThreadSettingsSheetRoute(ref: GoatThreadRef, coreClient: GoatCoreCli
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Thread settings", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
-            TextButton(onClick = { navigator.goBack() }) { Text("Close", color = colors.foregroundMuted) }
+            TextButton(onClick = { navigator.goBack() }) { Text(stringResource(R.string.action_close), color = colors.foregroundMuted) }
         }
         Text(
             text = "Model: ${selection.modelLabel.ifBlank { "Default" }}",
@@ -499,7 +501,7 @@ private fun ThreadQueueRouteScreen(ref: GoatThreadRef, coreClient: GoatCoreClien
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Queued messages", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
-            TextButton(onClick = { navigator.goBack() }) { Text("Close", color = colors.foregroundMuted) }
+            TextButton(onClick = { navigator.goBack() }) { Text(stringResource(R.string.action_close), color = colors.foregroundMuted) }
         }
         ThreadSheetActionHelper.BlockerBanner(errorMessage = queueError, onDismiss = { queueError = null })
         if (queued.isEmpty()) {
@@ -578,7 +580,7 @@ private fun ThreadBackgroundWorkRouteScreen(ref: GoatThreadRef, coreClient: Goat
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Background work", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
-            TextButton(onClick = { navigator.goBack() }) { Text("Close", color = colors.foregroundMuted) }
+            TextButton(onClick = { navigator.goBack() }) { Text(stringResource(R.string.action_close), color = colors.foregroundMuted) }
         }
         ThreadSheetActionHelper.BlockerBanner(errorMessage = stopError, onDismiss = { stopError = null })
         if (activeItems.isEmpty()) {

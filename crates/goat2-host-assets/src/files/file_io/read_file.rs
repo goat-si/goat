@@ -122,6 +122,9 @@ pub fn read_with_scope(
     scope: Option<&ThreadInternalScope>,
     escaped_budget: usize,
 ) -> Outcome<WorkspaceFile> {
+    if git_uri::is_git_uri(requested) {
+        return git_uri::read(cwd, requested, range, internal, escaped_budget);
+    }
     let guard = InternalGuard::new(internal)?;
     let (relative, target) = resolve_read_target(cwd, requested, allow_missing, &guard, scope)?;
     let Some(target) = target else {
@@ -240,14 +243,24 @@ pub fn read_anchored(
         }
         open_read(&real).or_else(io_failed)?
     };
+    read_opened(&mut file, relative, range, escaped_budget)
+}
+
+/// The end of [read_anchored], for a file that was opened as `relative` already.
+pub fn read_opened(
+    file: &mut File,
+    relative: &str,
+    range: Option<WorkspaceFileRange>,
+    escaped_budget: usize,
+) -> Outcome<WorkspaceFile> {
     let before = file.metadata().or_else(failed)?;
     if !before.is_file() {
         return Err(FileFailure::PathNotFile);
     }
     let shown = relative.to_owned();
     match range {
-        None => read_whole(&mut file, before.len(), shown, escaped_budget),
-        Some(range) => read_page(&mut file, &before, range, shown, escaped_budget),
+        None => read_whole(file, before.len(), shown, escaped_budget),
+        Some(range) => read_page(file, &before, range, shown, escaped_budget),
     }
 }
 

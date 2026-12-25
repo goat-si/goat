@@ -62,7 +62,7 @@ impl ProjectThreads for NonBotProjectThreads {
         Ok(ids)
     }
 
-    fn delete_thread(&self, thread_id: &ThreadId) -> Result<(), String> {
+    fn delete_thread(&self, project_id: &ProjectId, thread_id: &ThreadId) -> Result<(), String> {
         if self
             .host
             .store()
@@ -73,7 +73,7 @@ impl ProjectThreads for NonBotProjectThreads {
                 "Cannot delete bot thread '{thread_id}' during project deletion."
             ));
         }
-        self.inner.delete_thread(thread_id)
+        self.inner.delete_thread(project_id, thread_id)
     }
 }
 

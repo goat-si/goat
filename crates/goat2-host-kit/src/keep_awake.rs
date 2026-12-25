@@ -97,6 +97,7 @@ impl Drop for Inhibitor {
 
 #[cfg(not(windows))]
 fn spawn(program: &str, args: &[String]) -> std::io::Result<Inhibitor> {
+    let program = goat2_engine_api::vault_fence::program::unchangeable(program)?;
     let mut cmd = Command::new(program);
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.args(args)

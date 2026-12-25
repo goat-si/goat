@@ -2,10 +2,12 @@ package si.goat.mobile.features.settings
 
 import java.text.Normalizer
 import java.util.Locale
+import si.goat.mobile.core.i18n.FormerKoreanWords
 import si.goat.mobile.features.settings.pages.section
 
 /**
  * Settings search. Fold ports paletteSearch.ts foldSearchQuery.
+ * A page is found by its name on the screen, by its English name and by the former words of the app.
  * Label matches outrank keywords. A meaningful query shorter than 4 characters
  * must equal a whole keyword word. Row order stays the hub order.
  */
@@ -46,6 +48,19 @@ object SettingsSearch {
         "SettingsAbout" to listOf("version", "diagnostics", "client storage", "cache", "legal", "privacy", "terms", "open source licenses", "experimental", "transport", "rust", "pen"),
     )
 
+    /** The Korean words iOS finds these pages by as well (SettingsHubModel.swift). */
+    private val KOREAN_SEARCH_TERMS: Map<String, List<String>> = mapOf(
+        "SettingsAccount" to listOf("계정", "로그인", "로그아웃"),
+        "SettingsEnvironments" to listOf("연결된 호스트", "기기", "컴퓨터", "페어링"),
+        "SettingsNotifications" to listOf("알림", "푸시"),
+        "SettingsAppearance" to listOf("모양", "테마", "다크", "라이트", "글꼴", "크기"),
+        "SettingsKeyboard" to listOf("키보드"),
+        "SettingsLanguage" to listOf("언어", "한국어"),
+        "SettingsMicrophone" to listOf("마이크", "음성"),
+        "SettingsThreads" to listOf("스레드 동작", "스누즈"),
+        "SettingsArchive" to listOf("보관"),
+    )
+
     fun emptyDetail(query: String): String = "No settings match \u201C" + query.trim() + "\u201D."
 
     fun fold(raw: String): String {
@@ -54,17 +69,23 @@ object SettingsSearch {
         return foldInPlace(nfc).split(WHITESPACE).filter { it.isNotEmpty() }.joinToString(" ")
     }
 
-    fun score(query: String, label: String, keywords: List<String>): Double? {
+    fun score(query: String, label: String, keywords: List<String>): Double? = score(query, listOf(label), keywords)
+
+    /** [labels] are the names of one page. */
+    private fun score(query: String, labels: List<String>, keywords: List<String>): Double? {
+        val foldedLabels = labels.map(::fold)
         val normalized = fold(query)
         if (normalized.isEmpty()) return null
-        val tokens = normalized.split(' ')
+        // The dot of "Memory · Mac" is no word to look for.
+        val tokens = normalized.split(' ').filter { token -> token.any(Char::isLetterOrDigit) }
         val meaningful = tokens.filterNot { it in FILLER }.joinToString(" ")
-        val short = (meaningful.ifEmpty { normalized }).length < 4
+        // A Korean, Chinese or Japanese word says as much in two characters as an English one in five.
+        val short = (meaningful.ifEmpty { normalized }).let { it.length < 4 && !hasUnspacedScript(it) }
         val fillerOptional = tokens.any { it !in FILLER }
         var total = 0.0
         var counted = 0
         for (token in tokens) {
-            var best = matchToken(token, fold(label), wholeWordsOnly = false)
+            var best = foldedLabels.maxOf { matchToken(token, it, wholeWordsOnly = false) }
             for (keyword in keywords) {
                 val matched = matchToken(token, fold(keyword), wholeWordsOnly = short)
                 if (matched <= 0.0) continue
@@ -80,31 +101,37 @@ object SettingsSearch {
         }
         if (counted == 0) return null
         var quality = total / counted
-        val foldedLabel = fold(label)
-        if (foldedLabel == normalized) quality += 0.5
-        else if (tokens.size > 1 && foldedLabel.contains(normalized)) quality += 0.25
+        if (normalized in foldedLabels) quality += 0.5
+        else if (tokens.size > 1 && foldedLabels.any { it.contains(normalized) }) quality += 0.25
         return quality
     }
 
+    /** [nameOnScreen] turns the English name of a page or section into the one that is shown. */
     fun filter(
         sections: List<SettingsHubSectionRows>,
         query: String,
         goatConnectEnabled: Boolean = false,
+        nameOnScreen: (String) -> String = { it },
     ): List<SettingsHubSectionRows> {
         if (fold(query).isEmpty()) return sections.filter { it.rows.isNotEmpty() }
+        val queries = listOfNotNull(query, FormerKoreanWords.inCurrentWords(query))
         return sections.mapNotNull { section ->
+            val title = section.section.title
+            val titles = listOfNotNull(title, title?.let(nameOnScreen)).distinct()
             val kept = section.rows.filter { row ->
-                score(query, row.label, keywordsFor(row, section.section.title, goatConnectEnabled)) != null
+                val names = listOf(row.label, nameOnScreen(row.label)).distinct()
+                val keywords = titles + keywordsFor(row, goatConnectEnabled)
+                queries.any { score(it, names, keywords) != null }
             }
             if (kept.isEmpty()) null else section.copy(rows = kept)
         }
     }
 
-    private fun keywordsFor(row: SettingsHubRow, sectionTitle: String?, goatConnectEnabled: Boolean): List<String> =
+    private fun keywordsFor(row: SettingsHubRow, goatConnectEnabled: Boolean): List<String> =
         buildList {
             addAll(row.searchTerms)
-            if (sectionTitle != null) add(sectionTitle)
             addAll(SETTINGS_SEARCH_TERMS[row.id].orEmpty())
+            addAll(KOREAN_SEARCH_TERMS[row.id].orEmpty())
             if (goatConnectEnabled && row.id == "SettingsHubNodes") {
                 add("connect")
                 add("access")
@@ -140,8 +167,16 @@ object SettingsSearch {
         if (words.any { it == token }) return 1.0
         if (wholeWordsOnly) return 0.0
         if (words.any { it.startsWith(token) }) return 0.8
-        if (token.length >= 4 && text.contains(token)) return 0.3
+        if ((token.length >= 4 || hasUnspacedScript(token)) && text.contains(token)) return 0.3
         return 0.0
+    }
+
+    /** Chinese and Japanese put no spaces between words, and Korean joins them often, so there a word starts anywhere. */
+    private fun hasUnspacedScript(text: String): Boolean = text.any {
+        when (Character.UnicodeScript.of(it.code)) {
+            Character.UnicodeScript.HAN, Character.UnicodeScript.HANGUL, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA -> true
+            else -> false
+        }
     }
 
     private fun wrappingQuotes(): Regex {

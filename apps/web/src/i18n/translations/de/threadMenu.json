@@ -11,6 +11,7 @@
   "threadMenu.laterUpdate": "Kommt mit einem späteren Update",
   "threadMenu.markUnread": "Als ungelesen markieren",
   "threadMenu.markUnreadCount": "Als ungelesen markieren ({count})",
+  "threadMenu.moveToProject": "In Projekt verschieben…",
   "threadMenu.never": "Nie",
   "threadMenu.newOnBranch": "Neuer Thread auf {branch}",
   "threadMenu.path": "Pfad",

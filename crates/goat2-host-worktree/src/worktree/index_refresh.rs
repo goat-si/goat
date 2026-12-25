@@ -25,7 +25,10 @@
 //! without hashing, exactly as for every entry `git worktree add` recorded. Only checkouts this
 //! host has just made are refreshed.
 
-use std::fs::{File, OpenOptions};
+use goat2_host_kit::fenced_files::named_by_git;
+#[cfg(windows)]
+use std::fs::File;
+use std::fs::OpenOptions;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -212,6 +215,7 @@ struct PrivateCopy {
 
 impl PrivateCopy {
     fn of(index: &Path, mtime_second: u64) -> io::Result<Self> {
+        named_by_git::check_place(index)?;
         let mut name = index.as_os_str().to_os_string();
         name.push(format!(".goat2-refresh-{}", uuid::Uuid::new_v4().simple()));
         let copy = Self {
@@ -221,7 +225,7 @@ impl PrivateCopy {
             .write(true)
             .create_new(true)
             .open(&copy.path)?;
-        io::copy(&mut File::open(index)?, &mut out)?;
+        io::copy(&mut named_by_git::open(index)?, &mut out)?;
         out.set_modified(UNIX_EPOCH + Duration::from_secs(mtime_second))?;
         Ok(copy)
     }

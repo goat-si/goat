@@ -211,7 +211,7 @@
 
     <!-- Pull Requests -->
     <string name="pr_title">プルリクエスト</string>
-    <string name="pr_status_open">開く</string>
+    <string name="pr_status_open">オープン</string>
     <string name="pr_status_merged">マージ済み</string>
     <string name="pr_status_closed">クローズ済み</string>
     <string name="pr_status_draft">ドラフト</string>

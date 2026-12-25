@@ -1,0 +1,13 @@
+{
+  "projectMove.blockedRunning": "Stoppen Sie diesen Thread, bevor Sie ihn verschieben.",
+  "projectMove.blockedWorktree": "Dieser Thread arbeitet in einem Worktree seines Projekts. Wechseln Sie zuerst zum Projektordner.",
+  "projectMove.close": "Schließen",
+  "projectMove.failed": "Thread konnte nicht verschoben werden",
+  "projectMove.loading": "Projekte werden geladen…",
+  "projectMove.noMatch": "Keine passenden Projekte",
+  "projectMove.none": "Kein Projekt",
+  "projectMove.noneDetail": "Arbeitet im Standardordner",
+  "projectMove.note": "Die Nachrichten bleiben erhalten. Der Arbeitsordner wechselt zum Ordner des Projekts. Andere Agenten als Codex machen mit dem jüngsten Verlauf in einer neuen Sitzung weiter.",
+  "projectMove.search": "Projekte suchen",
+  "projectMove.title": "In Projekt verschieben"
+}

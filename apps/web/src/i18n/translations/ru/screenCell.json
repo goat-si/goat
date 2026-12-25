@@ -1,5 +1,5 @@
 {
-  "screenCell.actionCountPlural": "{count} действий",
+  "screenCell.actionCountPlural": "Действий: {count}",
   "screenCell.actionCountSingular": "1 действие",
   "screenCell.closePreviewAria": "Закрыть предпросмотр",
   "screenCell.dialogAria": "Экран {current} из {total}",

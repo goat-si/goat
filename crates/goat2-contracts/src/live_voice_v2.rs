@@ -240,6 +240,11 @@ pub struct LiveV2Started {
     pub media: LiveV2Media,
     #[serde(deserialize_with = "expiry", serialize_with = "write_expiry")]
     pub expires_at: u64,
+    /// As in [crate::LiveVoiceSessionStartResponse]. Only a page on this machine gets it: phones
+    /// refuse a field they do not know, and quote no chats.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub linked_chats_allowed: bool,
 }
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

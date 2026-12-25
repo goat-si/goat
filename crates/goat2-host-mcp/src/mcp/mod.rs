@@ -60,6 +60,7 @@ mod circuit_breaker_wiring_tests;
 mod circuit_guard;
 #[cfg(test)]
 mod core_signature_tests;
+mod fence_rules;
 mod handlers;
 mod http;
 mod listen_sessions;
@@ -69,6 +70,7 @@ mod saved_output;
 mod server_handler;
 mod status_batch;
 mod tasks_protocol;
+mod thread_links;
 pub(crate) use circuit_guard::circuit_key_for_call;
 #[cfg(test)]
 use circuit_guard::should_trip_circuit;
@@ -487,8 +489,11 @@ impl Service {
         breaker: &circuit_breaker::McpCircuitBreaker,
         grant: McpGrant,
         path: &str,
-        args: Value,
+        mut args: Value,
     ) -> SurfaceResult {
+        if let Err(refused) = thread_links::resolve(path, &mut args) {
+            return *refused;
+        }
         let outside_client = grant.client.clone();
         let (reader, asked) = (grant.clone(), args.clone());
         let mut result = crate::auth::ACTIVE_OUTSIDE_CLIENT

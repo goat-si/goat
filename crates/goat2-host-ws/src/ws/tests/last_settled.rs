@@ -47,7 +47,16 @@ async fn a_replay_that_leaves_newer_runs_out_still_names_the_newest() {
         .append(&id, vec![switched(None, "active", Some("active"))])
         .unwrap();
     host.store.append(&id, turn("beside", 10)).unwrap();
-    host.store.append(&id, turn("newest", 10)).unwrap();
+    // Room the active branch leaves goes to the ends of other runs. It leaves less than one of its own lines, and how
+    // much less varies with the clock: the store writes a line's time without trailing zeros. An end longer than those
+    // lines never fits.
+    let mut newest = turn("newest", 10);
+    newest.pop();
+    newest.push(event(
+        json!({"type": "run.finished", "runId": "newest", "outcome": "completed",
+        "reason": "x".repeat(2_000)}),
+    ));
+    host.store.append(&id, newest).unwrap();
     host.store
         .append(&id, vec![switched(Some("active"), "newest", None)])
         .unwrap();

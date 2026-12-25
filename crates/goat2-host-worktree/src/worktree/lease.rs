@@ -19,7 +19,7 @@
 //!   the folder or one around it, so nothing starts in a checkout that is being removed.
 
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use super::lease_registry::{Record, Refusal, Registry};
 
@@ -100,14 +100,25 @@ fn release(id: u64) {
         .retain(|(i, _, _)| *i != id);
 }
 
-/// Held while a checkout is created or removed; released on drop.
+/// Held while a checkout is created or removed; released on drop, once each step that took a [WorkspaceLease::hold]
+/// has ended.
 #[derive(Debug)]
-pub struct WorkspaceLease {
+pub struct WorkspaceLease(Arc<ExclusiveHold>);
+
+impl WorkspaceLease {
+    /// Keeps the lease for a blocking step, which can outlive its caller.
+    pub fn hold(&self) -> super::blocking::Hold {
+        self.0.clone()
+    }
+}
+
+#[derive(Debug)]
+struct ExclusiveHold {
     id: u64,
     _record: Option<Record>,
 }
 
-impl Drop for WorkspaceLease {
+impl Drop for ExclusiveHold {
     fn drop(&mut self) {
         release(self.id);
     }
@@ -200,7 +211,7 @@ fn admit(kind: Kind, path: &Path) -> Result<(u64, Option<Record>), Option<Kind>>
 pub fn try_lease(path: &Path) -> Option<WorkspaceLease> {
     admit(Kind::Exclusive, path)
         .ok()
-        .map(|(id, _record)| WorkspaceLease { id, _record })
+        .map(|(id, _record)| WorkspaceLease(Arc::new(ExclusiveHold { id, _record })))
 }
 
 /// The restore hold on `path` and everything inside it, or why not (a sentence for the person).
@@ -228,6 +239,18 @@ pub fn try_share(path: &Path) -> Result<SharedHold, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_keeps_the_lease_of_a_caller_that_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = try_lease(dir.path()).unwrap();
+        let step = lease.hold();
+        drop(lease);
+        assert!(try_lease(dir.path()).is_none());
+        assert_eq!(try_share(dir.path()).unwrap_err(), BEING_CLEANED_UP);
+        drop(step);
+        assert!(try_lease(dir.path()).is_some());
+    }
 
     #[test]
     fn shared_and_exclusive_holders_exclude_each_other_by_subtree() {

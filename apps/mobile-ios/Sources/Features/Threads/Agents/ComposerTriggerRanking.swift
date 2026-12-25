@@ -54,6 +54,13 @@ public func scoreTriggerCandidate(query: String, primary: String, aliases: [Stri
     scoreText(query, primary: primary, aliases: aliases, secondary: secondary)
 }
 
+extension ComposerTriggerCandidate {
+    /// A skill as the `/` menu ranks it: by its own name, and by its other names as aliases.
+    var rankedSkill: FfiSlashSkillInput {
+        FfiSlashSkillInput(name: title, displayName: nil, description: subtitle ?? "", aliases: aliases)
+    }
+}
+
 public func parseMentionQuery(_ rawQuery: String) -> ParsedComposerMentionQuery {
     let trimmed = trimStart(rawQuery)
     if let token = regexFirst(#"^([A-Za-z]+):(.*)$"#, trimmed, group: 1)?.lowercased(with: posix), let prefix = mentionPrefixMap[token] {
@@ -105,43 +112,22 @@ public func rankComposerTriggerRows(trigger: ComposerTrigger, candidates: [Compo
             return (mentionRow(candidate, section: section), 100 * match + 6, candidate.title)
         }.sorted { $0.1 == $1.1 ? $0.2 < $1.2 : $0.1 > $1.1 }.map(\.0)
     case .slashCommand:
-        let q = regexReplace(#"^/+"#, trigger.query, "").lowercased(with: posix)
-        let commands = candidates.enumerated().filter { $0.element.kind == .slashCommand }
-        let commandRows: [ComposerTriggerRow]
-        if q.isEmpty {
-            commandRows = commands.map { item in
-                let name = item.element.title.replacingOccurrences(of: #"^/+"#, with: "", options: .regularExpression)
-                let action: ComposerTriggerAction = clearTokenCommands.contains(name) ? .clearToken(command: name) : .insert("/" + name)
-                return mentionRow(item.element, section: nil, title: "/" + name, action: action)
-            }
-        } else {
-            commandRows = commands.compactMap { item -> (ComposerTriggerRow, Double, Int)? in
-                let name = item.element.title.replacingOccurrences(of: #"^/+"#, with: "", options: .regularExpression)
-                guard let score = scoreText(q, primary: name, aliases: [], secondary: q.utf16.count >= 2 && !(item.element.subtitle ?? "").isEmpty ? [(item.element.subtitle ?? "", 0.45)] : []) else { return nil }
-                let action: ComposerTriggerAction = clearTokenCommands.contains(name) ? .clearToken(command: name) : .insert("/" + name)
-                return (mentionRow(item.element, section: nil, title: "/" + name, action: action), score, item.offset)
-            }.sorted { $0.1 == $1.1 ? $0.2 < $1.2 : $0.1 > $1.1 }.map(\.0)
-        }
-        let skillQuery = q == "skill" ? "" : (q.hasPrefix("skill:") ? String(q.dropFirst(6)) : q)
-        let skills = candidates.filter { $0.kind == .skill }
-        let matched: [ComposerTriggerCandidate]
-        if skillQuery.isEmpty { matched = skills }
-        else {
-            matched = skills.compactMap { candidate -> (ComposerTriggerCandidate, Double)? in
-                guard let match = scoreText(skillQuery, primary: candidate.title, aliases: candidate.aliases, secondary: candidate.subtitle.map { [($0, 0.6)] } ?? []) else { return nil }
-                return (candidate, 100 * match + 6)
-            }.sorted { $0.1 == $1.1 ? $0.0.title < $1.0.title : $0.1 > $1.1 }.map(\.0)
-        }
+        let commands = candidates.filter { $0.kind == .slashCommand }, skills = candidates.filter { $0.kind == .skill }
+        let names = commands.map { $0.title.replacingOccurrences(of: #"^/+"#, with: "", options: .regularExpression) }
+        let order = composerRankSlashMenu(
+            query: trigger.query,
+            commands: zip(names, commands).map { FfiProviderSlashCommandInput(name: $0, description: $1.subtitle ?? "") },
+            skills: skills.map(\.rankedSkill)
+        )
         let section = ComposerTriggerHeader.skills.title()
-        func skillRow(_ candidate: ComposerTriggerCandidate) -> ComposerTriggerRow {
-            mentionRow(candidate, section: section, title: "/skill:" + candidate.title, action: .insert("$" + candidate.title))
+        return order.commands.map { at in
+            let name = names[Int(at)]
+            let action: ComposerTriggerAction = clearTokenCommands.contains(name) ? .clearToken(command: name) : .insert("/" + name)
+            return mentionRow(commands[Int(at)], section: nil, title: "/" + name, action: action)
+        } + order.skills.map { at in
+            let skill = skills[Int(at)]
+            return mentionRow(skill, section: section, title: "/skill:" + skill.title, action: .insert("$" + skill.title))
         }
-        var rows = commandRows + matched.map(skillRow)
-        if !q.isEmpty, q != "skill", !q.hasPrefix("skill:"), "skill".hasPrefix(q) {
-            let seen = Set(matched.map(\.id))
-            rows += skills.filter { !seen.contains($0.id) }.map(skillRow)
-        }
-        return rows
     case .path:
         let parsed = parseMentionQuery(trigger.query)
         func row(_ candidate: ComposerTriggerCandidate) -> ComposerTriggerRow {
@@ -230,7 +216,6 @@ public func composerSlashCommandCandidates(
     providerDriver: String? = nil,
     providerCommands: [(name: String, description: String?)] = []
 ) -> [ComposerTriggerCandidate] {
-    let normalized = regexReplace(#"^/+"#, query, "").lowercased(with: posix)
     var entries: [(name: String, description: String, provider: Bool)] = []
     func add(_ name: String, _ description: String, provider: Bool = false) {
         entries.append((name, description, provider))
@@ -261,26 +246,9 @@ public func composerSlashCommandCandidates(
             add(name, command.description ?? "", provider: true)
         }
     }
-    let ordered: [(name: String, description: String, provider: Bool)]
-    if normalized.isEmpty {
-        ordered = entries
-    } else {
-        struct Ranked {
-            var score: Double
-            var index: Int
-            var name: String
-            var description: String
-            var provider: Bool
-        }
-        ordered = entries.enumerated().compactMap { index, entry -> Ranked? in
-            let secondary: [(String, Double)] = normalized.utf16.count >= 2 && !entry.description.isEmpty ? [(entry.description, 0.45)] : []
-            guard let score = scoreTriggerCandidate(query: normalized, primary: entry.name, secondary: secondary) else { return nil }
-            return Ranked(score: score, index: index, name: entry.name, description: entry.description, provider: entry.provider)
-        }.sorted { lhs, rhs in
-            if lhs.score == rhs.score { return lhs.index < rhs.index }
-            return lhs.score > rhs.score
-        }.map { ($0.name, $0.description, $0.provider) }
-    }
+    let ordered = composerRankSlashMenu(
+        query: query, commands: entries.map { FfiProviderSlashCommandInput(name: $0.name, description: $0.description) }, skills: []
+    ).commands.map { entries[Int($0)] }
     return ordered.map { entry in
         let action: ComposerTriggerAction = clearTokenCommands.contains(entry.name)
             ? .clearToken(command: entry.name)

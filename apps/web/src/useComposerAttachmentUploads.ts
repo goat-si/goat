@@ -20,6 +20,7 @@ import type { DesktopSnapShotContext } from "./env.d.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "./desktop/snapShot.ts";
 import { useClient, useHostSelector } from "./host/HostProvider.tsx";
 import { newId } from "./host/client.ts";
+import { hostDraftScope } from "./host/hostIdentity.ts";
 import "./i18n/groups/composerView.ts";
 import { webT } from "./i18n/index.ts";
 import { toastManager } from "./components/ui/toast";
@@ -195,7 +196,7 @@ export function useComposerAttachmentUploads({
   const available = connected && transport && allowed;
   // The draft's entries live in a module store, not in this component: unmounting the composer (another screen opened)
   // keeps the files, their previews and their uploads; only remove and send let them go (#4259).
-  const key = composerAttachmentDraftKey(draftKey, threadId, machine?.nodeId ?? null, client.storageScope);
+  const key = composerAttachmentDraftKey(draftKey, threadId, machine?.nodeId ?? null, hostDraftScope(client));
   const read = () => readComposerAttachmentDraft(client, key);
   const write = (next: ReadonlyArray<FileEntry>) => writeComposerAttachmentDraft(client, key, next);
   const entries = useSyncExternalStore(subscribeComposerAttachmentDrafts, read, read);

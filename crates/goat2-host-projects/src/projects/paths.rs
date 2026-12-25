@@ -7,6 +7,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use goat2_host_kit::data_folders::FolderRefusal;
+use goat2_host_kit::fenced_files::{FenceRule, FencedCaller};
+
 /// v1 WorkspaceRootNotExistsError / CreateFailed / StatFailed / NotDirectory (WorkspacePaths.ts:12-61), plus a
 /// root that is not UTF-8 (project roots are JSON strings).
 #[derive(Debug, thiserror::Error)]
@@ -28,6 +31,9 @@ pub enum WorkspaceRootError {
     NotDirectory { normalized: String },
     #[error("Workspace root is not valid UTF-8: {normalized}")]
     NotUtf8 { normalized: String },
+    /// For an agent behind the Vault fence.
+    #[error(transparent)]
+    Fence(#[from] FenceRule),
 }
 
 /// v1 expandHomePath: only a leading "~" or "~/".
@@ -79,6 +85,16 @@ pub fn normalize_workspace_root(
     home: Option<&Path>,
     create_if_missing: bool,
 ) -> Result<String, WorkspaceRootError> {
+    normalize_workspace_root_for(raw, home, create_if_missing, None)
+}
+
+/// The same for an agent behind the Vault fence. The fence's guard then checks the folder, and makes it.
+pub fn normalize_workspace_root_for(
+    raw: &str,
+    home: Option<&Path>,
+    create_if_missing: bool,
+    fenced: Option<&FencedCaller>,
+) -> Result<String, WorkspaceRootError> {
     let expanded = expand_home(raw, home);
     let normalized = resolve(&expanded).map_err(|source| WorkspaceRootError::StatFailed {
         normalized: expanded.display().to_string(),
@@ -86,6 +102,34 @@ pub fn normalize_workspace_root(
         source,
     })?;
     let shown = || normalized.display().to_string();
+    if let Some(caller) = fenced {
+        let files = caller.files()?;
+        let folder = match create_if_missing {
+            true => files.make_folder(&normalized),
+            false => files.folder(&normalized),
+        };
+        let folder = folder.map_err(|refusal| match refusal {
+            FolderRefusal::Missing => WorkspaceRootError::NotExists {
+                normalized: shown(),
+            },
+            FolderRefusal::NotAFolder => WorkspaceRootError::NotDirectory {
+                normalized: shown(),
+            },
+            refusal => FenceRule::of(&refusal).map_or_else(
+                || WorkspaceRootError::StatFailed {
+                    normalized: shown(),
+                    phase: "validate-existing",
+                    source: io::Error::other(refusal),
+                },
+                WorkspaceRootError::Fence,
+            ),
+        })?;
+        // The path that was checked, and no look at the one that was given: a link in it can have changed.
+        let real = folder.path().to_str().map(str::to_owned);
+        return real.ok_or_else(|| WorkspaceRootError::NotUtf8 {
+            normalized: shown(),
+        });
+    }
     let mut meta = stat(&normalized, "validate-existing")?;
     if meta.is_none() && create_if_missing {
         std::fs::create_dir_all(&normalized).map_err(|source| {
@@ -204,3 +248,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
         _ => false,
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "paths_fenced_tests.rs"]
+mod fenced_tests;

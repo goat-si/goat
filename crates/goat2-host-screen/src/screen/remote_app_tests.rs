@@ -299,3 +299,41 @@ async fn remote_refusals_use_fixed_texts_and_lost_answers_keep_the_effect_honest
     assert_eq!(error.code(), "remote_unknown_outcome");
     assert_eq!(error.effect(), Effect::Unknown);
 }
+
+/// An app runs without the fence, here and on the other machine, so an agent behind it gets none.
+#[tokio::test]
+async fn an_agent_behind_the_vault_fence_uses_no_app_anywhere() {
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+    let (engine, local, transport) = engine();
+    let fenced = |method, args| {
+        let mut ctx = ctx(1, None);
+        ctx.thread = ThreadId::new("fenced");
+        engine.call(ctx, method, args)
+    };
+    let _seen = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    for (method, args) in [
+        (AppMethod::ListApps, json!({})),
+        (AppMethod::LaunchApp, json!({"name": "Terminal"})),
+        (
+            AppMethod::BindApp,
+            json!({"name": "Terminal", "host": "Mac B"}),
+        ),
+    ] {
+        let refused = fenced(method, args).await.unwrap_err();
+        assert_eq!(
+            (refused.code(), refused.effect()),
+            ("vault_fence", Effect::NotSent)
+        );
+    }
+    let mut call = ctx(7, None);
+    call.thread = ThreadId::new("fenced");
+    let batch = [(call, AppMethod::Click, json!({"x": 1, "y": 2}))];
+    let refused = engine.preflight_batch(&batch).await.unwrap();
+    assert_eq!((refused[0].0, refused[0].1.code()), (7, "vault_fence"));
+    assert!(local.calls().is_empty() && transport.sent().is_empty());
+    engine
+        .call(ctx(1, None), AppMethod::ListApps, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(local.calls().len(), 1);
+}

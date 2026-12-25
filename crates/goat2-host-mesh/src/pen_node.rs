@@ -365,7 +365,9 @@ impl ServiceCommands for SystemCommands {
     {
         Box::pin(async move {
             use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
-            let mut cmd = tokio::process::Command::new(program);
+            let path = goat2_host_kit::fenced_start::unchangeable(Path::new(program));
+            let path = path.await.map_err(|error| error.to_string())?;
+            let mut cmd = tokio::process::Command::new(path);
             cmd.no_console_window();
             goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
             #[cfg(unix)]
@@ -702,6 +704,9 @@ mod impl_tests;
 /// an unversioned build such as `pen dev`). Run once per supervisor (moved out of goat2-host's supervisor).
 pub async fn bundled_version(binary: &Path) -> Option<String> {
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let binary = goat2_host_kit::fenced_start::unchangeable(binary)
+        .await
+        .ok()?;
     let mut cmd = tokio::process::Command::new(binary);
     cmd.no_console_window();
     cmd.arg("version")

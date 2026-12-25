@@ -390,7 +390,8 @@ impl PricingFetcher for CurlPricingFetcher {
         if !trimmed.starts_with("https://") {
             return Err("pricing URL must start with https://".to_owned());
         }
-        let mut curl = std::process::Command::new("curl");
+        let curl = goat2_engine_api::vault_fence::program::unchangeable("curl");
+        let mut curl = std::process::Command::new(curl.map_err(|error| error.to_string())?);
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut curl);
         curl.args([
             "-fsSL",

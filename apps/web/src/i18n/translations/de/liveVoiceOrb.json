@@ -47,7 +47,7 @@
   "liveVoiceOrb.errorNotAllowed": "Dieses Gerät darf auf diesem Computer keine Sprache nutzen.",
   "liveVoiceOrb.errorOverloaded": "Dieser Computer ist gerade ausgelastet.",
   "liveVoiceOrb.errorProvider": "Der Sprachdienst hat ein Problem gemeldet.",
-  "liveVoiceOrb.errorRemoteMachine": "Diese Unterhaltung liegt auf einem anderen Computer. Starten Sie den Anruf dort oder wählen Sie in den Spracheinstellungen OpenAI, um von hier aus zu sprechen.",
+  "liveVoiceOrb.errorRemoteMachine": "Diese Unterhaltung liegt auf einem anderen Computer. Starte den Anruf dort oder wähle in den Spracheinstellungen OpenAI, um von hier aus zu sprechen.",
   "liveVoiceOrb.errorRevoked": "Der Sprachzugriff für dieses Gerät wurde deaktiviert.",
   "liveVoiceOrb.errorScopeChanged": "Der Anruf wurde beendet, weil sich sein Zugriffsbereich geändert hat.",
   "liveVoiceOrb.errorStartFailed": "Der Anruf konnte nicht gestartet werden.",

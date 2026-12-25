@@ -316,6 +316,9 @@ internal object ThreadRowActionResolver {
 
     /** Web `threadMenu.ts:790-799`: move under another thread, or back to the top level when it has a parent. */
     private fun buildParentEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> = buildList {
+        if (ctx.canMoveToProject) {
+            add(ThreadRowMenuEntry("move-to-project", "Move to project…", ThreadRowAction.ChooseProject, ThreadRowActionIcon.MOVE_TO_PROJECT))
+        }
         if (!ctx.canSetParent) return@buildList
         add(ThreadRowMenuEntry("move-under-thread", "Move under thread…", ThreadRowAction.ChooseParent, ThreadRowActionIcon.MOVE_UNDER))
         if (hasDisplayParent(ctx.metadata)) {

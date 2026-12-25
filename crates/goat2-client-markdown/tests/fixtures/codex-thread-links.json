@@ -1,0 +1,28 @@
+{
+  "description": "The Codex app's own link to a conversation (#7315). thread is the GOAT thread it names, null when the address means nothing here. bare says what a text without brackets links to.",
+  "hrefs": [
+    {"href":"codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b","thread":"codex-019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b"},
+    {"href":"codex://threads/019A2B3C-4D5E-7F60-8A9B-0C1D2E3F4A5B","thread":"codex-019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b"},
+    {"href":"CODEX://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b","thread":"codex-019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b"},
+    {"href":"codex://threads/new","thread":null},
+    {"href":"codex://settings","thread":null},
+    {"href":"codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b/x","thread":null},
+    {"href":"codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b?a=b","thread":null},
+    {"href":"codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b#a","thread":null},
+    {"href":"codex://thread/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b","thread":null},
+    {"href":"codex:threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b","thread":null},
+    {"href":"codex://threads/019a2b3c4d5e7f608a9b0c1d2e3f4a5b","thread":null},
+    {"href":"codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5g","thread":null},
+    {"href":"https://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b","thread":null},
+    {"href":"codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5ba","thread":null}
+  ],
+  "bare": [
+    {"text":"See codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b.","link":"codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b"},
+    {"text":"(codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b)","link":"codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b"},
+    {"text":"codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b에서 계속","link":"codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b"},
+    {"text":"codex://threads/new","link":null},
+    {"text":"codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b/x","link":null},
+    {"text":"codex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5ba","link":null},
+    {"text":"xcodex://threads/019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b","link":null}
+  ]
+}

@@ -1,8 +1,8 @@
 {
-  "newThread.addProject.anotherMachine": "Добавить проект на другом компьютере…",
+  "newThread.addProject.anotherMachine": "Добавить проект на другой машине…",
   "newThread.addProject.anotherMachineHint": "Выберите другой подключённый компьютер, чтобы открыть или создать папку",
   "newThread.addProject.browseRemoteFolder": "Выбрать папку на {name}",
-  "newThread.addProject.chooseMachine": "Выберите компьютер",
+  "newThread.addProject.chooseMachine": "Выберите машину",
   "newThread.addProject.connectingMachine": "Подключение к {name}…",
   "newThread.addProject.newFolder": "Новая папка «{name}»",
   "newThread.addProject.newFolderFailed": "Не удалось создать папку",

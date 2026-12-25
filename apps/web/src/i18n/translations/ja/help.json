@@ -19,7 +19,7 @@
   "help.docs.topic.capabilities.step2": "ボットやスレッドごとに複数のAIプロバイダーとモデルを切り替えられます。",
   "help.docs.topic.capabilities.step3": "Mac、Windows、Linux、iPhone/iPadを1つの画面から連携管理できます。",
   "help.docs.topic.capabilities.step4": "グローバル指示を設定すれば、すべてのボットとスレッドに一貫したルールが適用されます。",
-  "help.docs.topic.capabilities.summary": "ボット、スレッド、メモリ、端末連携でGOAT 2ができることの一覧です。",
+  "help.docs.topic.capabilities.summary": "ボット、スレッド、メモリ、マシン連携でGOAT 2ができることの一覧です。",
   "help.docs.topic.capabilities.tip": "ヒント：チャットでGOATの使い方を聞くと、ボットはまずこの内蔵ガイドを参照します。",
   "help.docs.topic.capabilities.title": "GOATでできること",
   "help.docs.topic.connect.action": "マシン設定を開く",

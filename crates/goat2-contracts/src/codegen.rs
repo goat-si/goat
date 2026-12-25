@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 480] = [
+pub const ROOTS: [&str; 488] = [
     "ThreadCleanupTarget",
     "ThreadCleanupState",
     "ThreadCleanupReason",
@@ -408,6 +408,14 @@ pub const ROOTS: [&str; 480] = [
     "DevImportReport",
     "Goat1ImportProblem",
     "Goat1ImportReport",
+    "CodexCatalogCursor",
+    "CodexCatalogProject",
+    "CodexCatalogThread",
+    "CodexCatalogLeftOut",
+    "CodexCatalog",
+    "CodexImportProblemReason",
+    "CodexImportProblem",
+    "CodexImportReport",
     "GitPullRequest",
     "GitPullResult",
     "ThreadCardPullRequest",
@@ -534,7 +542,14 @@ fn unique_temp_dir(kind: &str) -> Result<PathBuf, String> {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
     ));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    // The goat2 command exports into the shared temp folder: a name someone else already took fails.
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(&dir)
+        .map_err(|e| format!("create {}: {e}", dir.display()))?;
     Ok(dir)
 }
 

@@ -311,6 +311,46 @@ impl Here {
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         }
     }
+    /// [Self::finish] with a person who acts once standard error shows text. Nobody can finish a sign-in in the browser
+    /// before its page is shown, and the state of one that ended earlier can reach goat2 before the answer that names
+    /// the page, which then never shows it.
+    async fn finish_after(
+        &self,
+        command: std::process::Command,
+        text: &str,
+        act: impl Future<Output = ()>,
+    ) -> Run {
+        use tokio::io::AsyncReadExt as _;
+        let mut command = tokio::process::Command::from(command);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command.spawn().unwrap();
+        let mut errors = child.stderr.take().unwrap();
+        let read = async {
+            let mut read = Vec::new();
+            while !String::from_utf8_lossy(&read).contains(text) {
+                let more = errors.read_buf(&mut read).await.unwrap();
+                let shown = String::from_utf8_lossy(&read);
+                assert_ne!(more, 0, "goat2 never showed {text}: {shown}");
+            }
+            act.await;
+            errors.read_to_end(&mut read).await.unwrap();
+            read
+        };
+        let ended = async { tokio::join!(child.wait_with_output(), read) };
+        let (output, errors) = tokio::time::timeout(Duration::from_secs(60), ended)
+            .await
+            .expect("goat2 did not end");
+        let output = output.unwrap();
+        Run {
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&errors).into_owned(),
+        }
+    }
     /// The answer of args with --json, which must have ended well.
     async fn json(&self, args: &[&str]) -> Value {
         let run = self.run(&[args, &["--json"]].concat()).await;
@@ -659,9 +699,11 @@ async fn login_follows_the_sign_in_until_the_check_of_the_account_ends() {
     let args = [
         "provider", "add", "codex", "--alias", "Third", "--login", "--json",
     ];
-    let (run, ()) = tokio::join!(here.run(&args), here.accounts.browser_done("codex-3"));
+    let done = here.accounts.browser_done("codex-3");
+    let run = here
+        .finish_after(here.command(&args), SIGN_IN_PAGE, done)
+        .await;
     assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
-    assert!(run.stderr.contains(SIGN_IN_PAGE), "{}", run.stderr);
     let answer = run.json();
     assert_eq!(
         (&answer["added"], &answer["signedIn"]),
@@ -682,11 +724,9 @@ async fn login_follows_the_sign_in_until_the_check_of_the_account_ends() {
     let code =
         json!({"type": "deviceCode", "id": "code", "url": SIGN_IN_PAGE, "userCode": "WXYZ-1234"});
     here.accounts.next_sign_in(code, "dee@example.com");
-    let (run, ()) = tokio::join!(
-        here.run(&["provider", "login", "codex:third"]),
-        here.accounts.browser_done("codex-3")
-    );
-    assert!(run.stderr.contains("WXYZ-1234"), "{}", run.stderr);
+    let command = here.command(&["provider", "login", "codex:third"]);
+    let done = here.accounts.browser_done("codex-3");
+    let run = here.finish_after(command, "WXYZ-1234", done).await;
     assert!(run.ok().contains("codex-3"));
     here.running.shutdown().await;
 }
@@ -880,9 +920,8 @@ async fn the_page_opens_in_aside_or_the_browser_when_asked_and_a_thread_sees_onl
     let empty = tempfile::tempdir().unwrap();
     let mut command = here.command(&["provider", "login", "codex-2", "--handoff", "aside"]);
     command.env("HOME", empty.path()).env("PATH", empty.path());
-    let (run, ()) = tokio::join!(here.finish(command), here.accounts.browser_done("codex-2"));
-    assert!(run.stderr.contains(SIGN_IN_PAGE), "{}", run.stderr);
-    run.ok();
+    let done = here.accounts.browser_done("codex-2");
+    here.finish_after(command, SIGN_IN_PAGE, done).await.ok();
 
     if cfg!(not(target_os = "macos")) {
         let bin = home.path().join("bin");
@@ -1083,13 +1122,14 @@ async fn every_command_with_a_host_runs_on_that_machine_only() {
     let waiting = flow_state("codex-2", "waiting", Some("flow-b"), Some(&browser()));
     fake.set_provider_setup(Some((Vec::new(), waiting)), None);
     let args = ["provider", "login", "codex:away", "--host", "Mac B"];
-    let (run, ()) = tokio::join!(here.run(&args), async {
-        let updates = eventually("Mac B's sign-in started", || fake.auth_updates()).await;
+    let finished_in_browser = async {
+        let updates = fake.auth_updates().expect("Mac B's sign-in started");
         let done = flow_state("codex-2", "succeeded", Some("flow-b"), None);
         updates.send(done).unwrap();
-    });
-    assert!(run.stderr.contains(SIGN_IN_PAGE), "{}", run.stderr);
-    run.ok();
+    };
+    here.finish_after(here.command(&args), SIGN_IN_PAGE, finished_in_browser)
+        .await
+        .ok();
     assert!(here.accounts.flows.lock().unwrap().is_empty());
     fake.set_logout_succeeds();
     here.json(&["provider", "logout", "codex-2", "--host", "Mac B"])

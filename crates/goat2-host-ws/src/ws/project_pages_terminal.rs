@@ -308,7 +308,9 @@ pub(in crate::ws) fn terminal(
                 before,
             },
         ),
-        ProjectCardRequest::Initial { .. } => Err("expected terminal project request"),
+        ProjectCardRequest::Initial { .. } | ProjectCardRequest::Group { .. } => {
+            Err("expected terminal project request")
+        }
         request => {
             let node = match &request {
                 ProjectCardRequest::Lookup { node_id, .. }
@@ -317,6 +319,7 @@ pub(in crate::ws) fn terminal(
                 | ProjectCardRequest::Children { .. }
                 | ProjectCardRequest::Search { .. }
                 | ProjectCardRequest::Archived { .. }
+                | ProjectCardRequest::Group { .. }
                 | ProjectCardRequest::List { .. } => unreachable!(),
             };
             if node.is_some() && !include_remote {
@@ -452,6 +455,7 @@ pub(in crate::ws) fn terminal(
                 | ProjectCardRequest::Children { .. }
                 | ProjectCardRequest::Search { .. }
                 | ProjectCardRequest::Archived { .. }
+                | ProjectCardRequest::Group { .. }
                 | ProjectCardRequest::List { .. } => unreachable!(),
             }
             let cards = cards.into_iter().take(LAUNCH_PAGE_STEP).cloned();

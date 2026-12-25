@@ -15,8 +15,9 @@ workspace = true
 layer = 1
 
 [features]
-# Lets the stores' tests treat a local folder as a shared one (sqlite_journal::testing).
-test-support = []
+# A fake Vault fence for tests of the crates that start programs (fenced_start::test_support). It also lets the stores' tests
+# treat a local folder as a shared one (sqlite_journal::testing).
+test-support = ["dep:tempfile", "goat2-engine-api/test-support"]
 
 [dependencies]
 goat2-contracts.workspace = true
@@ -45,6 +46,7 @@ tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
+tempfile = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -53,6 +55,7 @@ libc.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+goat2-engine-api = { workspace = true, features = ["test-support"] }
 reqwest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

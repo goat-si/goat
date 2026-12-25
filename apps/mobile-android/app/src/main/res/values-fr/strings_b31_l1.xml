@@ -172,5 +172,6 @@
         <item>Nouveaux messages</item>
         <item>Démarrage</item>
         <item>Démarrage de {0}</item>
+        <item>Le fournisseur n\'a pas indiqué quand cette limite sera réinitialisée.</item>
     </string-array>
 </resources>

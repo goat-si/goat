@@ -12,7 +12,7 @@
   "pullRequest.changedFiles": "已更改的文件",
   "pullRequest.checkRequired": "必需",
   "pullRequest.checkoutAgain": "重新检出",
-  "pullRequest.checkoutDescription": "在主仓库或专用 worktree 中准备拉取请求，然后开始新线程。",
+  "pullRequest.checkoutDescription": "在主仓库或专用工作树中准备拉取请求，然后开始新线程。",
   "pullRequest.checkoutTitle": "检出拉取请求",
   "pullRequest.checksOne": "{count} 项检查",
   "pullRequest.checksOther": "{count} 项检查",
@@ -74,7 +74,7 @@
   "pullRequest.pendingOne": "{count} 项待处理",
   "pullRequest.pendingOther": "{count} 项待处理",
   "pullRequest.preparingLocal": "正在准备本地分支…",
-  "pullRequest.preparingWorktree": "正在准备 worktree…",
+  "pullRequest.preparingWorktree": "正在准备工作树…",
   "pullRequest.rebaseMerge": "变基并合并",
   "pullRequest.receivesChanges": "接收更改来源",
   "pullRequest.referenceCopied": "已复制{label}",
@@ -94,6 +94,6 @@
   "pullRequest.unavailable": "拉取请求不可用。",
   "pullRequest.updated": "更新于 {time}",
   "pullRequest.workspaceRequired": "加载拉取请求详情需要工作区文件夹。",
-  "pullRequest.worktree": "Worktree",
-  "pullRequest.worktreeUnavailableOn": "{machine} 不支持 worktree 检出。"
+  "pullRequest.worktree": "工作树",
+  "pullRequest.worktreeUnavailableOn": "{machine} 不支持检出工作树。"
 }

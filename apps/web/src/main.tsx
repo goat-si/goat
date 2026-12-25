@@ -17,6 +17,7 @@ import { DeferredLoadFailedNotice } from "./DeferredLoadFailed.tsx";
 import { getHostedAuthSnapshot } from "./hosted/hostedAuth.ts";
 import { preloadStartTerminals } from "./terminal/deferredThreadTerminals.tsx";
 import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
+import { OwnerPendingNotice } from "./host/OwnerPending.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { HostProvider, createHostFromLocation, loadHostFromLocation, useClient, type HostContextValue } from "./host/HostProvider.tsx";
 import { isHostedBrowserOrigin } from "./hosted/hostedRuntime.ts";
@@ -103,7 +104,7 @@ function render(host: HostContextValue, ui: UiStore) {
       <RootErrorBoundary>
         <HostProvider value={host} offline={<BootDisconnected />}>
           <V1TooltipProvider delay={120} closeDelay={0} timeout={400}>
-            <V1I18n><div data-host-shell><OlderHostBanner /><div data-host-app><SessionApp initial={host.client} ui={ui} /></div></div></V1I18n>
+            <V1I18n><div data-host-shell><OlderHostBanner /><OwnerPendingNotice /><div data-host-app><SessionApp initial={host.client} ui={ui} /></div></div></V1I18n>
           </V1TooltipProvider>
         </HostProvider>
       </RootErrorBoundary>

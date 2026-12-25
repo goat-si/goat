@@ -831,6 +831,11 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
             .await
         }
         CliCommand::Usage { window, refresh } => execute_usage(data_dir, *window, *refresh).await,
+        CliCommand::Pr(cmd) => super::domains::pr_cmd::execute(data_dir, cmd).await,
+        CliCommand::UsageReceipt(_) | CliCommand::Schema(_) => CliOutcome::error(
+            "unsupported_dispatch",
+            "offline commands must be executed via their own execute_output",
+        ),
         CliCommand::ServiceInstall { .. }
         | CliCommand::ServiceUninstall { .. }
         | CliCommand::Uninstall(_)

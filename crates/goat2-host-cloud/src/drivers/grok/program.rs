@@ -154,6 +154,7 @@ impl Program {
         match cli::run_keeping(command, None, limit, most).await {
             Ok(output) => Ok(output),
             Err(RunError::NotStarted) => Err(cli::missing("Grok")),
+            Err(RunError::Fenced(reason)) => Err(DriverError::Refused(reason)),
             Err(RunError::TimedOut) => Err(DriverError::Unconfirmed(
                 "Grok did not answer in time.".into(),
             )),

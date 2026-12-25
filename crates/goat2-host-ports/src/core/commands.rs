@@ -172,6 +172,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::RestoreDeletedThread { .. }
         | Command::PurgeDeleteReceipt { .. }
         | Command::SetThreadParent { .. }
+        | Command::SetThreadProject { .. }
         | Command::PinThread { .. }
         | Command::RegenerateThreadTitle { .. }
         | Command::ReorderPinnedThread { .. }
@@ -334,6 +335,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ProactiveAction { .. }
         | Command::McpAppRequest { .. }
         | Command::SubscribeCards { .. }
+        // answered by the connection (goat2-host-ws project_pages_rollups), never run as a command
+        | Command::MarkGroupRead { .. }
         | Command::SetPush { .. }
         | Command::SubscribeThread { .. }
         | Command::Unsubscribe { .. }
@@ -485,6 +488,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::OpencodexSync { .. }
         | Command::ImportFromDev { .. }
         | Command::ImportGoat1Threads { .. }
+        | Command::ListCodexThreads { .. }
+        | Command::ImportCodexThreads { .. }
         | Command::DismissDevImportOffer { .. } => 13,
         Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }

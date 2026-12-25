@@ -1,5 +1,7 @@
 package si.goat.mobile.features.issues
 
+import androidx.activity.compose.BackHandler
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.features.prs.activity.PullRequestMarkdownText
 import si.goat.mobile.R
 import androidx.compose.ui.res.stringResource
@@ -66,12 +68,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
 import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.designsystem.components.GoatDiscardDialog
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatHairline
 import si.goat.mobile.designsystem.components.GoatLoadingSkeleton
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatStateCard
+import si.goat.mobile.designsystem.components.rememberDiscardGuard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.prs.ui.PullRequestCardHeader
 import si.goat.mobile.features.prs.ui.PullRequestEmptyState
@@ -202,7 +206,7 @@ internal fun IssuesScreen(
                     GoatStateCard(
                         icon = Icons.Rounded.ErrorOutline,
                         headline = IssuesStrings.title(locale),
-                        detail = state.errorMessage.orEmpty(),
+                        detail = appCopy().phrase(state.errorMessage.orEmpty()),
                         primaryLabel = IssuesStrings.retry(locale),
                         onPrimaryClick = viewModel::loadIssues,
                     )
@@ -431,7 +435,7 @@ internal fun IssueDetailScreen(
                     GoatStateCard(
                         icon = Icons.Rounded.ErrorOutline,
                         headline = IssuesStrings.title(locale),
-                        detail = state.detailErrorMessage.orEmpty(),
+                        detail = appCopy().phrase(state.detailErrorMessage.orEmpty()),
                         primaryLabel = IssuesStrings.retry(locale),
                         onPrimaryClick = onRetry,
                     )
@@ -562,11 +566,15 @@ internal fun IssueCreateScreen(
     var title by rememberSaveable { mutableStateOf("") }
     var body by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(viewModel) { viewModel.prepareNewIssue() }
+    val hasText = title.isNotBlank() || body.isNotBlank()
+    val discard = rememberDiscardGuard(isDirty = hasText, onClose = onNavigateBack)
+    BackHandler(enabled = hasText, onBack = discard::close)
+    GoatDiscardDialog(discard)
     Column(modifier = Modifier.fillMaxSize().background(GoatTheme.colors.screen).navigationBarsPadding().imePadding()) {
         PullRequestCardHeader(
             title = IssuesStrings.newIssue(locale),
             subtitle = projectTitle,
-            onBack = onNavigateBack,
+            onBack = discard::close,
             titleAlignedStart = true,
         )
         Column(

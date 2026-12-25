@@ -50,7 +50,7 @@ pub(super) async fn matching_thread_checkout(
 
 /// `std::fs::canonicalize` off the runtime workers and bounded (fs_gate); a folder that does not
 /// answer in time is an `io::ErrorKind::TimedOut` error.
-pub(super) async fn canonical_bounded(
+pub(crate) async fn canonical_bounded(
     path: &std::path::Path,
 ) -> std::io::Result<std::path::PathBuf> {
     let probe_path = path.to_path_buf();

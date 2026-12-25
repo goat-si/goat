@@ -34,7 +34,7 @@ use crate::imaging;
 use crate::inputs::{InputRoots, read_image_input, read_video_input};
 use crate::provider_prefs::{load_prefs, update_prefs};
 use crate::providers::{ProviderEndpoints, google, openai, xai};
-use crate::save_path::{SavePathPolicy, validate_output_path, write_output_atomic};
+use crate::save_path::SavePathPolicy;
 use crate::validate::{
     ValidatedImageRequest, validate_edit_image_live_with_circuit,
     validate_generate_image_live_with_circuit, validate_generate_video_live_with_circuit,
@@ -654,34 +654,6 @@ impl MediaGenService {
         Ok(result)
     }
 
-    /// Save an already-generated thread media blob (`attachment_id`) to a validated `output_path`.
-    pub fn save_output_to_path(
-        &self,
-        ctx: &MediaExecutionContext,
-        attachment_id: &str,
-        raw_output_path: &str,
-    ) -> Result<MediaSaveOutputResult, MediaGenError> {
-        let thread_id = ctx.thread_id.as_ref().ok_or_else(|| {
-            MediaGenError::InvalidRequest(
-                "Studio outputs cannot be saved through this route.".into(),
-            )
-        })?;
-        validate_thread_id(thread_id)?;
-        let policy = self.save_policy(ctx);
-        let dest = validate_output_path(raw_output_path, &policy)?;
-        let bytes = self
-            .assets
-            .read_generated_media_blob(thread_id, attachment_id)
-            .map_err(|_| MediaGenError::Storage("Generated media blob was not found.".into()))?;
-        let (size_bytes, sha256) =
-            write_output_atomic(&dest, &bytes, ctx.workspace_root.as_deref())?;
-        Ok(MediaSaveOutputResult {
-            saved_path: dest.display().to_string(),
-            size_bytes,
-            sha256,
-        })
-    }
-
     async fn execute_image(
         &self,
         ctx: &MediaExecutionContext,
@@ -889,32 +861,6 @@ impl MediaGenService {
             guard.complete(result.clone());
         }
         Ok(result)
-    }
-
-    fn save_policy(&self, ctx: &MediaExecutionContext) -> SavePathPolicy {
-        SavePathPolicy {
-            workspace_root: ctx.workspace_root.clone(),
-            data_dir: Some(self.data_dir.clone()),
-            runtime_mode: ctx.runtime_mode.clone(),
-            is_plan_mode: ctx.is_plan_mode,
-            is_phone_caller: ctx.is_phone_caller,
-        }
-    }
-
-    fn input_roots(&self, ctx: &MediaExecutionContext) -> InputRoots {
-        let thread_blobs_dir = ctx.thread_id.as_ref().and_then(|thread_id| {
-            validate_thread_id(thread_id).ok().map(|_| {
-                self.data_dir
-                    .join("threads")
-                    .join(thread_id.as_str())
-                    .join("blobs")
-            })
-        });
-        InputRoots {
-            workspace_root: ctx.thread_id.as_ref().and(ctx.workspace_root.clone()),
-            thread_blobs_dir,
-            data_dir: Some(self.data_dir.clone()),
-        }
     }
 
     fn is_allowlisted_secret(name: &str) -> bool {

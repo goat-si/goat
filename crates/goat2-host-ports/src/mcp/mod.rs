@@ -20,6 +20,7 @@ pub mod docs;
 pub mod environment;
 pub mod extra_dispatch;
 pub mod failure_classes;
+pub mod fleet_hub_grant;
 pub mod host_status_budget;
 pub mod host_status_compact;
 pub mod key_domains;

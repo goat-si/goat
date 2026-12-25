@@ -11,6 +11,7 @@
   "threadMenu.laterUpdate": "Появится в одном из обновлений",
   "threadMenu.markUnread": "Отметить непрочитанным",
   "threadMenu.markUnreadCount": "Отметить непрочитанным ({count})",
+  "threadMenu.moveToProject": "Переместить в проект…",
   "threadMenu.never": "Никогда",
   "threadMenu.newOnBranch": "Новый тред в {branch}",
   "threadMenu.path": "Путь",

@@ -38,10 +38,16 @@ pub(crate) async fn handle_search(host: &Host, caller: &Caller, args: Value) -> 
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
+    let fenced = super::fenced_paths::fenced(caller);
     let workspace_root = caller_workspace_root(host, caller).await;
     let data_dir = host.options().data_dir.clone();
     tokio::task::spawn_blocking(move || {
-        search_docs(args, workspace_root.as_deref(), Some(&data_dir))
+        search_docs_for(
+            args,
+            workspace_root.as_deref(),
+            Some(&data_dir),
+            fenced.as_ref(),
+        )
     })
     .await
     .unwrap_or_else(|_| {
@@ -60,16 +66,23 @@ pub(crate) async fn handle_read(host: &Host, caller: &Caller, args: Value) -> Su
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
+    let fenced = super::fenced_paths::fenced(caller);
     let workspace_root = caller_workspace_root(host, caller).await;
     let data_dir = host.options().data_dir.clone();
-    tokio::task::spawn_blocking(move || read_doc(args, workspace_root.as_deref(), Some(&data_dir)))
-        .await
-        .unwrap_or_else(|_| {
-            SurfaceResult::err(
-                ErrorCode::Internal,
-                "docs_read_failed",
-                "Documentation read failed unexpectedly.",
-                true,
-            )
-        })
+    let reading = tokio::task::spawn_blocking(move || {
+        read_doc_for(
+            args,
+            workspace_root.as_deref(),
+            Some(&data_dir),
+            fenced.as_ref(),
+        )
+    });
+    reading.await.unwrap_or_else(|_| {
+        SurfaceResult::err(
+            ErrorCode::Internal,
+            "docs_read_failed",
+            "Documentation read failed unexpectedly.",
+            true,
+        )
+    })
 }

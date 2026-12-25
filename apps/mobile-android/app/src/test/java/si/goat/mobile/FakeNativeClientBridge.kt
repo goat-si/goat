@@ -90,6 +90,12 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var openManagedSocketError: Throwable? = null
     var identityFromNoiseKeyError: Throwable? = null
     var subscribeError: Throwable? = null
+    /** Gives every subscription an id of its own, as the Rust client does. */
+    var numbersSubscriptions = false
+    /** Runs while a connection is being set up. */
+    var onTransportOffer: (() -> Unit)? = null
+    /** Runs when a new connection has taken the place of an older one, before it is set up. */
+    var onSocketClosed: (() -> Unit)? = null
     val recordedEpochs = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Long>()
     var deviceLoginStartHandler: ((noiseKeyB64: String, loginUrl: String, provider: String, deviceName: String) -> String)? = null
     var deviceTokenPollHandler: ((noiseKeyB64: String, loginUrl: String, deviceCode: String) -> String)? = null
@@ -180,6 +186,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
 
     override fun closePenSocket(socketId: String, code: Int, reason: String) {
         closedSocketIds.add(Triple(socketId, code, reason))
+        onSocketClosed?.invoke()
     }
 
     override fun offerClientWsZstd(socketId: String, reqId: String, includeSchemaBinary: Boolean): Boolean {
@@ -195,6 +202,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         includeSchemaBinary: Boolean,
         includeTerminalBinary: Boolean,
     ): Boolean {
+        onTransportOffer?.invoke()
         offeredTransportCapabilities.add(
             OfferedTransportCapabilities(socketId, reqId, includeZstd, includeSchemaBinary, includeTerminalBinary),
         )
@@ -272,7 +280,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
             attachmentEpoch = attachmentEpoch,
             requestId = null,
             clientRequestId = null,
-            subscriptionId = "sub-$scopeId",
+            subscriptionId = if (numbersSubscriptions) "sub-${sentSubscriptions.size}" else "sub-$scopeId",
             payloadJson = paramsJson ?: "{}",
         )
     }

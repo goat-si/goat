@@ -269,6 +269,13 @@ extension WorkspaceViewModel {
             if matches.count > 1 { return .ambiguous }
         }
 
+        // A Codex link names an imported thread. Without one it means the thread that runs on that session, if only one does (web `codexThreadLinkKey`).
+        if let session = CodexThreadLink.sessionID(ofThreadID: trimmed) {
+            let running = Dictionary(threads.filter { $0.codexSessionID == session }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            if running.count > 1 { return .ambiguous }
+            if let only = running.values.first { return .resolved(GoatThreadRef(environmentId: resolveMachineID(only.machineID), threadId: only.id)) }
+        }
+
         // 6. A bot's conversation that no list holds yet, on the only computer whose bot has it
         if contextRemoteNode == nil {
             for candidate in candidates {

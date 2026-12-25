@@ -61,7 +61,7 @@
   "settings.projects.archiveDescription": "Oculta o projeto nos seletores de projetos. Conversas e arquivos são mantidos.",
   "settings.projects.archived": "Arquivado",
   "settings.projects.archivedDescription": "Oculto nos seletores de projetos. Conversas e arquivos são mantidos.",
-  "settings.projects.autoPullDescription": "Baixa automaticamente as atualizações da ramificação rastreada quando a árvore de trabalho está limpa e é possível avançar sem mesclar (fast-forward).",
+  "settings.projects.autoPullDescription": "Baixa automaticamente as atualizações da ramificação rastreada quando o worktree está limpo e é possível avançar sem mesclar (fast-forward).",
   "settings.projects.autoPullLabel": "Atualizar automaticamente (pull)",
   "settings.projects.autoPullNotSaved": "Configuração de pull automático não salva",
   "settings.projects.automatic": "Automático",
