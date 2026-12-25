@@ -363,16 +363,22 @@ fn checked_program(program: &Path) -> Result<PathBuf, SandboxError> {
     real_root(program)
 }
 
-/// The command line that C programs and Rust take apart into the same arguments.
+/// The command line that C programs and Rust take apart into the same arguments. Only what needs quotes gets them,
+/// because cmd.exe reads its own options and commands only without.
 fn command_line(program: &Path, args: &[OsString]) -> Result<Vec<u16>, SandboxError> {
     const QUOTE: u16 = b'"' as u16;
     const BACKSLASH: u16 = b'\\' as u16;
     let mut line = Vec::new();
     for arg in std::iter::once(program.as_os_str()).chain(args.iter().map(OsString::as_os_str)) {
-        if !line.is_empty() {
+        let first = line.is_empty();
+        if !first {
             line.push(u16::from(b' '));
         }
-        line.push(QUOTE);
+        let blank = |unit: u16| unit == u16::from(b' ') || unit == u16::from(b'\t');
+        let quoted = first || arg.is_empty() || arg.encode_wide().any(blank);
+        if quoted {
+            line.push(QUOTE);
+        }
         let mut backslashes = 0;
         for unit in arg.encode_wide() {
             match unit {
@@ -386,13 +392,14 @@ fn command_line(program: &Path, args: &[OsString]) -> Result<Vec<u16>, SandboxEr
             }
             line.push(unit);
         }
-        line.extend(std::iter::repeat_n(BACKSLASH, backslashes));
-        line.push(QUOTE);
+        if quoted {
+            line.extend(std::iter::repeat_n(BACKSLASH, backslashes));
+            line.push(QUOTE);
+        }
     }
     line.push(0);
     Ok(line)
 }
-
 /// A container that exists as long as this value. Windows starts nothing in one that is not registered.
 struct Container {
     name: Vec<u16>,

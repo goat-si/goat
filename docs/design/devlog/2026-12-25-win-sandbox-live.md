@@ -112,12 +112,13 @@ Plan, before any product change.
 9. ACL changes run under a named mutex that spans sessions. A file without any access list refuses the launch, because a new list would lock others out.
 10. **Launcher interface.** `goat2-sandbox-exec --policy-stdin -- <program> [args]` on Windows. The policy comes on standard input, bounded like
     on Unix. The program gets an empty input, and the launcher's output handles. Its exit code is passed on. Errors begin
-    with `goat2-sandbox-exec:`. The program must be an absolute path to an `.exe`: batch files are run by `cmd.exe`, whose
+    with `goat2-sandbox-exec:`. The program must be an absolute path to an `.exe` that the container itself can read: Windows
+    would open it with the launcher's rights. Batch files are run by `cmd.exe`, whose
     quoting differs. `--policy-fd`, `--use-bwrap`, `--vault-fence` and `--self-check` stay refused there, and so are shell rules.
     Inherited proxy variables are removed, `SystemRoot` and `LOCALAPPDATA` are kept, and folders are handed on without `\\?\`.
 11. **Modes.** The launcher takes `Allowlist` and `Deny`. `LoopbackOnly` and `ProxyOnly` stay refused.
 12. **Host.** `validate_platform_plan` and `prepare_sandboxed_captured_tokio_command` accept `Allowlist` on Windows and start the launcher. Its callers read the
-    launcher's error from the captured output and end the launcher, whose job ends the tree. The policy goes in a file that is deleted when it is closed.
+    launcher's error from the captured output and end the launcher, whose job ends the tree. The policy goes through a pipe that a thread fills, because overrides in it can be secret and it can be longer than the pipe.
     The other two builders keep refusing it: their callers drop the output, and Windows has no status channel, so a refused start would look like a started one.
 13. **Leftovers.** A launcher that is ended leaves its container profile. The next launch deletes profiles of launchers that are gone.
 14. **Not touched:** `goat2-host-core/src`, `apps`, `scripts/ratchets.json`, release packaging.
@@ -135,7 +136,7 @@ Tests first. In `tests/windows_egress.rs`, against the real launcher and kernel:
 | the check is given a server that the container can reach | the check can fail |
 | a profile of a launcher that is gone | it is deleted, and one of a running launcher stays |
 | the launcher is killed while a grandchild runs | the tree ends |
-| the environment, exit code, arguments with quotes and spaces | the launch is faithful |
+| the environment, exit code, arguments with quotes and spaces, `cmd /c` | the launch is faithful |
 | a listed public host, only with `GOAT2_LIVE_EGRESS=1` | the way out works end to end |
 
 ### Known limits, to be stated in the pull request

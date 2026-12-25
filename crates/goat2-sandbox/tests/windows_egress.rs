@@ -302,6 +302,7 @@ fn nothing_leads_around_the_proxy() {
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(60);
     while !done() {
+        // discipline-allow: test-wall-clock the bound of a poll, not a deadline under test
         assert!(Instant::now() < until, "waited too long for {what}");
         // discipline-allow: test-fixed-sleep one step of a bounded poll
         std::thread::sleep(Duration::from_millis(20));
@@ -564,6 +565,9 @@ fn the_program_gets_its_arguments_environment_and_exit_code() {
         .wait_with_output()
         .unwrap();
     assert_eq!(out.status.code(), Some(300), "{out:?}");
+    let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap());
+    let out = launch(&policy, &cmd, &["/d", "/c", "exit", "7"]);
+    assert_eq!(out.wait_with_output().unwrap().status.code(), Some(7));
 
     let strange = r#"a b\ "c\\" d\"#;
     let echo = Path::new(&std::env::var_os("SystemRoot").unwrap())
