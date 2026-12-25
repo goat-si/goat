@@ -67,6 +67,7 @@ const KNOWN: &[&str] = &[
     "connector-access",
     "connector-auto-review",
     "connector-bot-readonly-allows.json",
+    "connector-google-ai-transfer.json",
     "connector-packages",
     "connector-private-output-threads.log",
     "connector-purge",

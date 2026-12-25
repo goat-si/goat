@@ -10,6 +10,7 @@ import ai.trygoat.bridge.BridgeApplication
 import ai.trygoat.bridge.MemoryControlStore
 import ai.trygoat.bridge.SCREEN
 import ai.trygoat.bridge.control.BridgeControlState
+import ai.trygoat.bridge.control.Origin
 import ai.trygoat.bridge.control.PausedBy
 import ai.trygoat.bridge.rpc.BridgeException
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +37,9 @@ class AgentPresenceOverlayTest {
     private val service = Robolectric.buildService(DeviceControlAccessibilityService::class.java).create().get()
     private val control = BridgeControlState(MemoryControlStore())
     private val overlay = AgentPresenceOverlay(service, control, CoroutineScope(Dispatchers.Main.immediate)) { SCREEN }
+    private val choices = ArrayList<Boolean>()
+    private fun coverable(covered: Boolean = false) =
+        AgentPresenceOverlay(service, control, CoroutineScope(Dispatchers.Main.immediate), covered, { choices += it }) { SCREEN }
     private val manager = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val views: List<View> get() = Shadow.extract<ShadowWindowManagerImpl>(manager).views
     private val pill: ViewGroup get() = views.filterIsInstance<ViewGroup>().single()
@@ -88,5 +92,81 @@ class AgentPresenceOverlayTest {
         assertTrue(views.all { it.alpha == 1f })
         overlay.detach()
         assertTrue(views.isEmpty())
+    }
+
+    @Test
+    fun theCoverLiesBelowTheBarHidesEverythingAndLetsTouchesThrough() {
+        val overlay = coverable()
+        overlay.setConnected(true)
+        overlay.setCovered(true)
+        assertTrue(overlay.isScreenCovered)
+        assertEquals("cover, glow, bar", 3, views.size)
+        val params = views.first().layoutParams as WindowManager.LayoutParams
+        assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+        assertEquals(android.graphics.PixelFormat.OPAQUE, params.format)
+        assertEquals(0, params.fitInsetsTypes)
+        val longest = maxOf(SCREEN.width, SCREEN.height)
+        assertTrue(params.width > longest && params.height > longest)
+        assertTrue(views.last() === pill)
+        button("Show screen").performClick()
+        assertFalse(overlay.isScreenCovered)
+        assertEquals(2, views.size)
+        assertEquals(listOf(true, false), choices)
+    }
+
+    @Test
+    fun aPictureNeverMakesTheCoverTransparent() {
+        val overlay = coverable()
+        overlay.setConnected(true)
+        overlay.setCovered(true)
+        CoroutineScope(Dispatchers.Main.immediate).launch { overlay.suppressForScreenshot(true) }
+        assertEquals(listOf(1f, 0f, 0f), views.map { it.alpha })
+    }
+
+    @Test
+    fun onlyThePersonLiftsTheCover() {
+        val overlay = coverable()
+        overlay.setConnected(true)
+        overlay.setCovered(true)
+        overlay.setOwnScreenVisible(true)
+        assertTrue("the host can open this app", overlay.isScreenCovered)
+        control.pause(Origin.HOST)
+        assertTrue(overlay.isScreenCovered)
+        control.resume(Origin.HOST)
+        overlay.setConnected(false)
+        assertTrue(overlay.isScreenCovered)
+        control.revoke(Origin.HOST)
+        assertTrue(overlay.isScreenCovered)
+        assertEquals("a way back is always there", View.VISIBLE, button("Show screen").visibility)
+        button("Show screen").performClick()
+        assertTrue(views.isEmpty())
+    }
+
+    @Test
+    fun aPauseByThePersonShowsTheScreen() {
+        val overlay = coverable()
+        overlay.setConnected(true)
+        overlay.setCovered(true)
+        control.pause(Origin.HOST)
+        control.pause(Origin.PERSON)
+        assertFalse(overlay.isScreenCovered)
+    }
+
+    @Test
+    fun aRestartedServiceIsCoveredBeforeAnyConnection() {
+        val first = coverable()
+        first.setCovered(true)
+        first.detach()
+        assertTrue(views.isEmpty())
+        assertEquals("the choice outlives the service", listOf(true), choices)
+        assertTrue(coverable(covered = true).isScreenCovered)
+    }
+
+    @Test
+    @Config(sdk = [32])
+    fun beforeAndroid13ThereIsNoCover() {
+        val overlay = coverable(covered = true)
+        overlay.setCovered(true)
+        assertFalse(overlay.isScreenCovered)
     }
 }

@@ -52,8 +52,8 @@ struct ThreadMarkdownPaletteKey: Hashable, Sendable {
     let inlineCodeBg: GoatHexColor
     let marks: GoatMarkKey
 
-    init(palette: GoatColorPalette, insideBorderedSurface: Bool) {
-        self.foreground = palette.foreground
+    init(palette: GoatColorPalette, insideBorderedSurface: Bool, ink: GoatHexColor? = nil) {
+        self.foreground = ink ?? palette.foreground
         self.foregroundMuted = palette.foregroundMuted
         self.focus = palette.focus
         self.iconMuted = palette.iconMuted

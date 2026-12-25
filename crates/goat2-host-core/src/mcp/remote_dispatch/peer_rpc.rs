@@ -17,7 +17,10 @@ pub(super) async fn open_scoped_peer_rpc(
     host_name: &str,
     hub_scope: Option<&str>,
 ) -> Result<PeerRpcClient, SurfaceResult> {
-    open_peer_rpc(svc.current_dialer(), svc.timeout(), host_name, hub_scope).await
+    let mut client =
+        open_peer_rpc(svc.current_dialer(), svc.timeout(), host_name, hub_scope).await?;
+    client.workspace_data = svc.workspace_data.get().cloned();
+    Ok(client)
 }
 
 pub async fn call_peer_rpc(

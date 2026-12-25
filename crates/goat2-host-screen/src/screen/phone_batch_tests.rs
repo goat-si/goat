@@ -69,6 +69,7 @@ fn ctx(epoch: u64) -> PhoneCallCtx {
         deadline: tokio::time::Instant::now() + Duration::from_secs(10),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     }
 }
 

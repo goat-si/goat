@@ -29,6 +29,8 @@ pub struct MockPhoneDriver {
     opened_urls: StdMutex<Vec<String>>,
     clipboard_text: StdMutex<String>,
     clipboard_writes: StdMutex<Vec<String>>,
+    /// The code pictures are refused with. None: this driver takes no pictures.
+    picture_refusal: StdMutex<Option<String>>,
 }
 
 impl Default for MockPhoneDriver {
@@ -64,6 +66,7 @@ impl MockPhoneDriver {
             opened_urls: StdMutex::new(Vec::new()),
             clipboard_text: StdMutex::new(String::new()),
             clipboard_writes: StdMutex::new(Vec::new()),
+            picture_refusal: StdMutex::new(None),
         }
     }
 
@@ -142,6 +145,14 @@ impl MockPhoneDriver {
         if let Ok(mut guard) = self.clipboard_text.lock() {
             *guard = text.into();
         }
+    }
+
+    /// Makes every picture fail with `code`, as a companion phone does.
+    pub fn refuse_pictures(&self, code: &str) {
+        *self
+            .picture_refusal
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(code.to_owned());
     }
 
     /// Returns every clipboard write delivered to the mock device.
@@ -498,6 +509,21 @@ impl PhoneDriver for MockPhoneDriver {
             return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
         }
         Ok(None)
+    }
+
+    async fn capture_screen_image(&self, _device_id: &str) -> Result<Option<Vec<u8>>, PhoneError> {
+        let refusal = self
+            .picture_refusal
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        match refusal {
+            None => Ok(None),
+            Some(code) => Err(PhoneError::PolicyDenied {
+                code,
+                reason: "no picture".to_owned(),
+            }),
+        }
     }
 
     async fn resolve_url_handler(

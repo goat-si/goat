@@ -236,8 +236,15 @@ impl Actor {
                         .await;
                     let _ = reply.send(result);
                 }
-                Msg::Stop { hold, reply } => {
-                    if let Some(refused) = brain_refusal() {
+                Msg::Stop { hold, fence, reply } => {
+                    // A run gets its id when it leaves the phases before Running: what waits or prepares is newer.
+                    let newer = |fence: StopFence| match &self.phase {
+                        Phase::Running(run) => run.run_id != fence.run,
+                        Phase::Idle => self.preparing || fence.overtaken.initialized(),
+                        Phase::WaitingPermit | Phase::Starting(_) => true,
+                    };
+                    let stale = fence.is_some_and(newer);
+                    if let Some(refused) = brain_refusal().or_else(|| stale.then(stale_stop)) {
                         if let Some(reply) = reply {
                             let _ = reply.send(Err(refused));
                         }

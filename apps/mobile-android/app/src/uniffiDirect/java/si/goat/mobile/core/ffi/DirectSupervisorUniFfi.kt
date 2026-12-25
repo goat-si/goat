@@ -22,7 +22,6 @@ import si.goat.mobile.core.transport.SupervisorFleetBinding
 import si.goat.mobile.core.transport.SupervisorFleetConfig
 import si.goat.mobile.core.transport.SupervisorHostSpec
 import si.goat.mobile.core.transport.SupervisorHostState
-import si.goat.mobile.core.transport.createFallbackSupervisorBinding
 
 /**
  * Direct compile-time UniFFI adapter (zero reflection, 100% R8-safe) for Rust
@@ -51,7 +50,7 @@ internal object DirectSupervisorUniFfi {
             )
             DirectNativeSupervisorFleetBinding(SupervisorHandle.withConfig(nativeConfig))
         } catch (_: LinkageError) {
-            createFallbackSupervisorBinding(config)
+            MobileCoreStandInSeam.createSupervisor(config)
         }
 }
 

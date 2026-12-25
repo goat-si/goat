@@ -21,7 +21,7 @@ export default {
     allowOnly: !process.env.CI,
     retry: 0,
     fakeTimers: { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "Date", "performance", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback"] },
-    setupFiles: ["longTempDir.ts", "providerEnv.ts", "gitEnv.setup.ts"].map((file) => fileURLToPath(new URL(`./shared/src/testing/${file}`, import.meta.url))),
+    setupFiles: ["longTempDir.ts", "providerEnv.ts", "gitEnv.setup.ts", "markdownHtmlParser.setup.ts"].map((file) => fileURLToPath(new URL(`./shared/src/testing/${file}`, import.meta.url))),
     globalSetup: [fileURLToPath(new URL("../scripts/lib/node-runtime.ts", import.meta.url)), fileURLToPath(new URL("./shared/src/testing/gitConfigGuard.ts", import.meta.url))],
   },
 };

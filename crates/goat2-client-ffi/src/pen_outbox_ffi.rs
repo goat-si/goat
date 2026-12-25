@@ -464,15 +464,6 @@ impl PenOutboxRegistry {
         self.table().open.len() as u32
     }
 
-    /// The unpadded base64url P-256 key the host seals to ("" once revoked).
-    pub fn recipient_public_key(&self, handle: f64) -> Result<String> {
-        self.with(handle, |o| {
-            Ok(o.recipient_public_key()
-                .map(|k| encode_b64url(&k))
-                .unwrap_or_default())
-        })
-    }
-
     /// The granted uplink key epoch (0 before a grant and after revoke).
     pub fn uplink_epoch(&self, handle: f64) -> Result<u32> {
         self.with(handle, |o| Ok(o.uplink_epoch()))
@@ -506,11 +497,6 @@ impl PenOutboxRegistry {
                 d.payload.as_deref().map(Vec::as_slice),
             )
         })
-    }
-
-    /// Records a message as applied; its redelivery is then `ERR_OFFLINE_REPLAY`.
-    pub fn commit_downlink(&self, handle: f64, seq: f64) -> Result<()> {
-        self.with(handle, |o| Ok(o.commit_downlink(js_int(seq, "sequence")?)?))
     }
 
     /// Seals and queues an approval (payload unpadded base64url); returns its sequence. An outbox whose sequences
@@ -636,6 +622,23 @@ impl PenOutboxRegistry {
             }
             Ok(o.revoke(&reason[..end], js_int(now_ms, "time").unwrap_or(0)))
         })
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl PenOutboxRegistry {
+    /// The unpadded base64url P-256 key the host seals to ("" once revoked).
+    pub fn recipient_public_key(&self, handle: f64) -> Result<String> {
+        self.with(handle, |o| {
+            Ok(o.recipient_public_key()
+                .map(|k| encode_b64url(&k))
+                .unwrap_or_default())
+        })
+    }
+
+    /// Records a message as applied; its redelivery is then `ERR_OFFLINE_REPLAY`.
+    pub fn commit_downlink(&self, handle: f64, seq: f64) -> Result<()> {
+        self.with(handle, |o| Ok(o.commit_downlink(js_int(seq, "sequence")?)?))
     }
 }
 

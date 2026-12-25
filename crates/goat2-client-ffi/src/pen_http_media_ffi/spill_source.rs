@@ -37,7 +37,6 @@ pub struct MediaSpillSourceConfig {
 }
 
 /// Default source configuration reading `relative_source_path` inside `cache_root`.
-#[uniffi::export]
 pub fn default_media_spill_source_config(
     transfer_id: String,
     cache_root: String,
@@ -265,26 +264,6 @@ impl MediaSpillSource {
         }
     }
 
-    /// Reads the next bounded chunk (`0` uses the 64 KiB default; capped at 4 MiB).
-    pub fn read_next_chunk(&self, max_bytes: u32) -> Result<MediaSpillReadChunk, MediaSpillError> {
-        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let chunk = {
-                let mut guard = self.inner.lock().map_err(|_| MediaSpillError::Poisoned)?;
-                let (chunk, update) = guard.read_next_chunk(max_bytes)?;
-                if let Some(u) = update {
-                    self.dispatcher.enqueue(u);
-                }
-                chunk
-            };
-            self.dispatcher.drain(&self.callback_faults);
-            Ok(chunk)
-        }));
-        match outcome {
-            Ok(res) => res,
-            Err(_) => Err(MediaSpillError::Internal),
-        }
-    }
-
     /// Cancels reading and closes the underlying file descriptor immediately. Idempotent.
     pub fn cancel(&self) -> bool {
         std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -326,6 +305,29 @@ impl MediaSpillSource {
                 .unwrap_or(MediaSpillState::Failed)
         }))
         .unwrap_or(MediaSpillState::Failed)
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl MediaSpillSource {
+    /// Reads the next bounded chunk (`0` uses the 64 KiB default; capped at 4 MiB).
+    pub fn read_next_chunk(&self, max_bytes: u32) -> Result<MediaSpillReadChunk, MediaSpillError> {
+        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let chunk = {
+                let mut guard = self.inner.lock().map_err(|_| MediaSpillError::Poisoned)?;
+                let (chunk, update) = guard.read_next_chunk(max_bytes)?;
+                if let Some(u) = update {
+                    self.dispatcher.enqueue(u);
+                }
+                chunk
+            };
+            self.dispatcher.drain(&self.callback_faults);
+            Ok(chunk)
+        }));
+        match outcome {
+            Ok(res) => res,
+            Err(_) => Err(MediaSpillError::Internal),
+        }
     }
 
     pub fn callback_faults(&self) -> u64 {

@@ -2,7 +2,6 @@ import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2TurnItem,
-  RunId,
   ScopedThreadRef,
   ThreadId,
 } from "@goat2/contracts";
@@ -28,7 +27,7 @@ import { canOpenLinksInApp, resolveLinkTarget } from "../../browser/browserLinkT
 import { useOpenLink } from "../../browser/useOpenLink";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useRenderedAppearance } from "../../hooks/useTheme";
-import type { DiffPanelSourceItem, OpenTurnDiff } from "../../diffPanelStore";
+import type { OpenTurnDiff } from "../../diffPanelStore";
 import { cn } from "../../lib/utils";
 import { resolveDiffThemeName } from "../../lib/diffRendering";
 import { getSyntaxHighlighterPromise, useSyntaxHighlighterLease } from "../../lib/syntaxHighlighting";
@@ -41,6 +40,7 @@ import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
 import { CommandOutputPanel, useCommandOutputStreaming } from "./CommandOutputPanel";
 import { formatFileChangeLine } from "./V2ItemInspector.logic";
+import { fileChangeDiffTarget } from "../../timeline/fileChangeDiffTarget";
 import { resolveExternalWebLinkHref } from "./externalLinkContextMenu";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { CopyRegion, ShellCommandLine, ToolCallCard } from "./ToolCallCard";
@@ -65,31 +65,6 @@ interface V2ItemInspectorProps {
   /** Set where the surrounding row already shows the file label, counts and Open diff. */
   readonly hideFileChangeSummary?: boolean;
   readonly source?: TurnItemSource | undefined;
-}
-
-/**
- * The diff a file-change summary opens: the whole run for multi-file edits, else that file. An
- * edit whose patch the server holds names itself too, so the panel shows that edit's own patch.
- */
-export function fileChangeDiffTarget(projectedItem: OrchestrationV2ProjectedTurnItem): {
-  readonly runId: RunId;
-  readonly filePath: string | undefined;
-  readonly sourceItem: DiffPanelSourceItem | undefined;
-} | null {
-  const item = projectedItem.item;
-  if (item.type !== "file_change" || item.runId === null) return null;
-  return {
-    runId: item.runId,
-    filePath: item.changes !== undefined && item.changes.length > 1 ? undefined : item.fileName,
-    sourceItem:
-      item.patchOmitted === true
-        ? {
-            threadId: projectedItem.sourceThreadId,
-            itemId: projectedItem.sourceItemId,
-            revision: turnItemDetailRevision(item),
-          }
-        : undefined,
-  };
 }
 
 function SyntaxTokens({

@@ -344,7 +344,7 @@ public final class ThreadReviewViewModel {
     }
 
     public var gitBranchLabel: String {
-        ThreadGitMenuLogic.compactMenuBranchLabel(gitStatus?.refName ?? "Detached HEAD")
+        ThreadGitMenuLogic.compactMenuBranchLabel(gitStatus?.refName ?? GitL10n.detachedHead())
     }
 
     public var gitStatusSummary: String {

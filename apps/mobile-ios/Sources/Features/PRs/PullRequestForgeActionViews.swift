@@ -186,7 +186,7 @@ struct PullRequestDispatchWorkflowSheet: View {
             try await onRun(form)
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 

@@ -104,7 +104,7 @@ struct ThreadCodeModeCallsView: View {
 
     static func duration(_ milliseconds: Double?) -> String? {
         guard let milliseconds, milliseconds >= 0 else { return nil }
-        return milliseconds < 1_000 ? "\(Int(milliseconds.rounded()))ms" : ThreadWorkLogText.formatDuration(milliseconds: milliseconds)
+        return milliseconds < 1_000 ? ThreadWorkLogL10n.milliseconds(Int(milliseconds.rounded())) : ThreadWorkLogText.formatDuration(milliseconds: milliseconds)
     }
 }
 

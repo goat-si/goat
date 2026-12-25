@@ -1,3 +1,4 @@
+import { ACCOUNT_NOT_DELETED_SQL, insertUnlessAccountDeleted } from "./accountDeletion.ts";
 import { authenticateHostRequest, validAccountId, type AuthRuntime } from "./auth.ts";
 import {
   base64UrlEncode,
@@ -213,23 +214,25 @@ export async function handleSlackOAuthCallback(
     bindingVersion: binding.version,
   };
 
-  await env.DB.prepare(
-    "INSERT INTO pending_oauth " +
-      "(handoff_code, kind, platform, account_id, host_node_id, connection_id, host_state_hash, external_scope_id, payload_json, expires_at, created_at) " +
-      "VALUES (?, 'handoff', 'slack', ?, ?, ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(
-      handoffCode,
-      state.accountId,
-      state.hostNodeId,
-      connectionId,
-      state.hostStateHash,
-      teamId,
-      JSON.stringify(handoffPayload),
-      handoffExp,
-      nowSec,
+  await insertUnlessAccountDeleted(
+    env.DB.prepare(
+      "INSERT INTO pending_oauth " +
+        "(handoff_code, kind, platform, account_id, host_node_id, connection_id, host_state_hash, external_scope_id, payload_json, expires_at, created_at) " +
+        `SELECT ?, 'handoff', 'slack', ?, ?, ?, ?, ?, ?, ?, ? WHERE ${ACCOUNT_NOT_DELETED_SQL}`,
     )
-    .run();
+      .bind(
+        handoffCode,
+        state.accountId,
+        state.hostNodeId,
+        connectionId,
+        state.hostStateHash,
+        teamId,
+        JSON.stringify(handoffPayload),
+        handoffExp,
+        nowSec,
+        state.accountId,
+      ),
+  );
 
   return buildCallbackResponse(target, "slack", handoffCode, state.jti);
 }
@@ -255,22 +258,24 @@ export async function handleDiscordOAuthInit(
   const pkceChallenge = await sha256Base64Url(pkceVerifier);
   const exp = nowSec + OAUTH_STATE_TTL_SECS;
 
-  await env.DB.prepare(
-    "INSERT INTO pending_oauth " +
-      "(handoff_code, kind, platform, account_id, host_node_id, connection_id, host_state_hash, external_scope_id, payload_json, expires_at, created_at) " +
-      "VALUES (?, 'pkce', 'discord', ?, ?, ?, ?, '', ?, ?, ?)",
-  )
-    .bind(
-      `pkce:${stateJti}`,
-      identity.accountId,
-      identity.nodeId,
-      connectionId,
-      hostStateHash,
-      JSON.stringify({ codeVerifier: pkceVerifier }),
-      exp,
-      nowSec,
+  await insertUnlessAccountDeleted(
+    env.DB.prepare(
+      "INSERT INTO pending_oauth " +
+        "(handoff_code, kind, platform, account_id, host_node_id, connection_id, host_state_hash, external_scope_id, payload_json, expires_at, created_at) " +
+        `SELECT ?, 'pkce', 'discord', ?, ?, ?, ?, '', ?, ?, ? WHERE ${ACCOUNT_NOT_DELETED_SQL}`,
     )
-    .run();
+      .bind(
+        `pkce:${stateJti}`,
+        identity.accountId,
+        identity.nodeId,
+        connectionId,
+        hostStateHash,
+        JSON.stringify({ codeVerifier: pkceVerifier }),
+        exp,
+        nowSec,
+        identity.accountId,
+      ),
+  );
 
   const outerState = await signOuterState(stateSecret, {
     jti: stateJti,
@@ -454,23 +459,25 @@ export async function handleDiscordOAuthCallback(
     ...(authedUser?.username !== undefined ? { authedUsername: authedUser.username } : {}),
   };
 
-  await env.DB.prepare(
-    "INSERT INTO pending_oauth " +
-      "(handoff_code, kind, platform, account_id, host_node_id, connection_id, host_state_hash, external_scope_id, payload_json, expires_at, created_at) " +
-      "VALUES (?, 'handoff', 'discord', ?, ?, ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(
-      handoffCode,
-      state.accountId,
-      state.hostNodeId,
-      state.connectionId,
-      state.hostStateHash,
-      guildId,
-      JSON.stringify(handoffPayload),
-      handoffExp,
-      nowSec,
+  await insertUnlessAccountDeleted(
+    env.DB.prepare(
+      "INSERT INTO pending_oauth " +
+        "(handoff_code, kind, platform, account_id, host_node_id, connection_id, host_state_hash, external_scope_id, payload_json, expires_at, created_at) " +
+        `SELECT ?, 'handoff', 'discord', ?, ?, ?, ?, ?, ?, ?, ? WHERE ${ACCOUNT_NOT_DELETED_SQL}`,
     )
-    .run();
+      .bind(
+        handoffCode,
+        state.accountId,
+        state.hostNodeId,
+        state.connectionId,
+        state.hostStateHash,
+        guildId,
+        JSON.stringify(handoffPayload),
+        handoffExp,
+        nowSec,
+        state.accountId,
+      ),
+  );
 
   return buildCallbackResponse(target, "discord", handoffCode, state.jti);
 }
@@ -810,12 +817,13 @@ export async function handleTelegramDeepLinkStart(
   const nowSec = runtime.nowSec();
   const expiresAt = nowSec + DEEPLINK_TTL_SECS;
 
-  await env.DB.prepare(
-    "INSERT INTO pending_deeplinks (nonce, platform, account_id, host_node_id, connection_id, bot_id, expires_at, created_at) " +
-      "VALUES (?, 'telegram', ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(nonce, identity.accountId, identity.nodeId, connectionId, botId, expiresAt, nowSec)
-    .run();
+  await insertUnlessAccountDeleted(
+    env.DB.prepare(
+      "INSERT INTO pending_deeplinks (nonce, platform, account_id, host_node_id, connection_id, bot_id, expires_at, created_at) " +
+        `SELECT ?, 'telegram', ?, ?, ?, ?, ?, ? WHERE ${ACCOUNT_NOT_DELETED_SQL}`,
+    )
+      .bind(nonce, identity.accountId, identity.nodeId, connectionId, botId, expiresAt, nowSec, identity.accountId),
+  );
 
   return jsonResponse({
     deepLinkUrl: `https://t.me/${encodeURIComponent(botUsername)}?start=${nonce}`,

@@ -1422,7 +1422,7 @@
         },
         "share": {
           "default": false,
-          "description": "A published copy of a pinned version exists (public publishing,\n`docs/design/artifacts-publish.md`); always `false` until that design ships.",
+          "description": "Kept for the wire; always `false`. The live links of an artifact come from `artifact_share`.",
           "type": "boolean"
         },
         "storage": {
@@ -1901,7 +1901,7 @@
           "$ref": "#/$defs/ArtifactId"
         },
         "bridgeHandle": {
-          "description": "Bearer credential for `/api/artifacts/storage/{op}`; present only when a bridge was granted.",
+          "description": "Bearer credential for `/api/artifacts/storage/{op}` and `/api/artifacts/ai/{op}`; present only\nwhen a bridge was granted.",
           "type": [
             "string",
             "null"
@@ -1959,6 +1959,10 @@
       "additionalProperties": false,
       "description": "The bridges a shell asks for when it renders an artifact. A bridge is granted only when the\nartifact declared the capability too (`ArtifactCapabilities`).",
       "properties": {
+        "ai": {
+          "description": "`window.goat.ai` (tool-free completions a person allowed, through the shell). Asked for only\nwhen `host_status.artifactAi` is set, and omitted when false: older hosts and clients refuse\na field they do not know.",
+          "type": "boolean"
+        },
         "storage": {
           "default": false,
           "description": "`window.goat.storage` (per-artifact key-value storage through the shell).",
@@ -2003,6 +2007,228 @@
         "overwritten"
       ],
       "type": "object"
+    },
+    "ArtifactShareFinding": {
+      "description": "One line that changes in the shared copy. Line 0 is a secret that spans lines.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ArtifactShareFindingKind"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "line",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ArtifactShareFindingKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "secret",
+            "local_path"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactShareLink": {
+      "description": "One live link.",
+      "properties": {
+        "createdAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "redactions": {
+          "description": "How many findings were taken out of the copy.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/PublishedSnapshotId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "The whole link. Its secret part follows `#`, which a browser never sends to a server.",
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "version",
+        "title",
+        "redactions",
+        "createdAtMs",
+        "expiresAtMs",
+        "url"
+      ],
+      "type": "object"
+    },
+    "ArtifactShareReach": {
+      "anyOf": [
+        {
+          "enum": [
+            "this_machine",
+            "network",
+            "public"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactShareReview": {
+      "description": "What a link to one version would show.",
+      "properties": {
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSnapshotErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why this version cannot be shared; omitted when it can."
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/ArtifactShareFinding"
+          },
+          "type": "array"
+        },
+        "reviewSha256": {
+          "description": "Names this exact review: source, findings, title and text.",
+          "type": "string"
+        },
+        "sharedText": {
+          "description": "The text a guest would read; omitted when it is the version's own text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharedTitle": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "reviewSha256",
+        "findings",
+        "sharedTitle"
+      ],
+      "type": "object"
+    },
+    "ArtifactSharesValue": {
+      "description": "The answer to `artifact_share`.",
+      "properties": {
+        "created": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublishedSnapshotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The link `create` made."
+        },
+        "listening": {
+          "description": "The links' listener runs. False with live links means that another program holds its address\nand that they do not open now.",
+          "type": "boolean"
+        },
+        "reach": {
+          "$ref": "#/$defs/ArtifactShareReach"
+        },
+        "review": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactShareReview"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shares": {
+          "description": "The artifact's live links, newest first.",
+          "items": {
+            "$ref": "#/$defs/ArtifactShareLink"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "shares",
+        "reach",
+        "listening"
+      ],
+      "type": "object"
+    },
+    "ArtifactSnapshotErrorCode": {
+      "anyOf": [
+        {
+          "enum": [
+            "invalid_request",
+            "redaction_review_required",
+            "capability_not_publishable",
+            "publish_not_configured",
+            "not_found",
+            "already_exists",
+            "revoked",
+            "expired",
+            "revocation_unavailable",
+            "integrity_failed",
+            "wrong_key",
+            "ai_not_declared",
+            "provider_not_isolated",
+            "google_ai_transfer_blocked",
+            "no_live_channel",
+            "provider_failed",
+            "io_error"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ArtifactSourceKind": {
       "anyOf": [
@@ -5589,6 +5815,92 @@
         }
       ]
     },
+    "BuildOutputCleanup": {
+      "additionalProperties": false,
+      "description": "One pass over the debug output build tools made in this host's idle worktrees.",
+      "properties": {
+        "bytesFreed": {
+          "description": "Bytes that freed, or would free: files a compiler cache or another folder also has do not count.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kept": {
+          "description": "Outputs that stayed.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "remaining": {
+          "description": "Outputs due that the pass had no time for.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "removed": {
+          "description": "Outputs the pass removed, or would remove in a dry run.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "description": "The largest first.",
+          "items": {
+            "$ref": "#/$defs/BuildOutputRow"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "There were more outputs than rows.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "removed",
+        "bytesFreed",
+        "kept",
+        "remaining",
+        "rows",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "BuildOutputRow": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "description": "Null when it was not measured in time.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "removed": {
+          "description": "Removed, or to be removed in a dry run.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "removed",
+        "bytes",
+        "reason"
+      ],
+      "type": "object"
+    },
     "CacheKeepWarmState": {
       "anyOf": [
         {
@@ -8628,6 +8940,10 @@
           "$ref": "#/$defs/ArtifactSavedValue",
           "description": "`artifact_save_to_workspace`: the written file."
         },
+        "artifactShares": {
+          "$ref": "#/$defs/ArtifactSharesValue",
+          "description": "`artifact_share`."
+        },
         "artifactText": {
           "$ref": "#/$defs/ArtifactTextValue"
         },
@@ -8886,6 +9202,10 @@
             "$ref": "#/$defs/ForgeProviderStatus"
           },
           "type": "array"
+        },
+        "gateScriptTest": {
+          "$ref": "#/$defs/GateScriptTest",
+          "description": "Result of `test_gate_script`."
         },
         "gitAction": {
           "$ref": "#/$defs/GitActionResult",
@@ -9325,6 +9645,16 @@
         "opencodexSync": {
           "$ref": "#/$defs/OpenCodexSyncResult",
           "description": "Result of `opencodex_sync`."
+        },
+        "pausedScheduledTaskIds": {
+          "description": "Result of `pause_thread_automations`: the routines it paused.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "phoneInvite": {
           "$ref": "#/$defs/PhoneInvite",
@@ -12794,6 +13124,10 @@
         "machine": {
           "$ref": "#/$defs/MachineRef"
         },
+        "settingsDeepLink": {
+          "description": "The settings page of the app where a person deals with it (`/settings/machines`). Absent-only.",
+          "type": "string"
+        },
         "tone": {
           "$ref": "#/$defs/FleetAlertTone"
         }
@@ -14012,6 +14346,16 @@
         "counters": {
           "$ref": "#/$defs/FoldCounters"
         },
+        "googleWorkspaceConnectors": {
+          "description": "Google Workspace connectors whose data this thread holds, sorted. Empty means none; absent\nmeans unknown (the thread is older than this field), so the host looks through its log.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "heldInputs": {
           "description": "Inputs whose delivery is ambiguous, held by a resend request (one hold per run).",
           "items": {
@@ -14501,6 +14845,59 @@
         "threadId",
         "seq",
         "runId"
+      ],
+      "type": "object"
+    },
+    "GateScriptOutcome": {
+      "description": "What a routine's gate script decided.",
+      "oneOf": [
+        {
+          "const": "proceed",
+          "description": "The routine would run.",
+          "type": "string"
+        },
+        {
+          "const": "skip",
+          "description": "Nothing to do: the routine would not run.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The script did not work: the routine would fail.",
+          "type": "string"
+        }
+      ]
+    },
+    "GateScriptTest": {
+      "description": "Result of `test_gate_script`. The routine did not run.",
+      "properties": {
+        "durationMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/GateScriptOutcome"
+        },
+        "output": {
+          "description": "What the script printed, without secrets, when the routine would run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why the routine would not run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "outcome",
+        "durationMs"
       ],
       "type": "object"
     },
@@ -15530,6 +15927,25 @@
           "type": "string"
         }
       ]
+    },
+    "GoogleWorkspaceData": {
+      "description": "google_workspace.data: Google Workspace data of these connectors is about to enter the thread.\nWritten before the data arrives. The thread's set only grows; nothing removes from it.",
+      "properties": {
+        "connectors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "historyChecked": {
+          "description": "The host has looked through the whole earlier log, so the thread's set is complete with this\nline. Without it a thread of unknown content stays unknown.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "connectors"
+      ],
+      "type": "object"
     },
     "HandoffPending": {
       "description": "[ThreadCard::handoff_pending]: the pending move's handoff id.",
@@ -19106,6 +19522,19 @@
           "properties": {
             "type": {
               "const": "branch.switched",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/GoogleWorkspaceData",
+          "properties": {
+            "type": {
+              "const": "google_workspace.data",
               "type": "string"
             }
           },
@@ -24525,6 +24954,13 @@
         },
         "ruleId": {
           "type": "string"
+        },
+        "settingsDeepLink": {
+          "description": "The settings page of the app where a person changes the rule (`/settings/bots-channels#proactive-briefings`).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -27715,6 +28151,10 @@
         "sshUrl"
       ],
       "type": "object"
+    },
+    "PublishedSnapshotId": {
+      "description": "A published snapshot (`pub_<32 hex>`, 128 random bits): the unguessable part of its link.",
+      "type": "string"
     },
     "PullRequestActionResult": {
       "additionalProperties": false,
@@ -35141,6 +35581,20 @@
             "null"
           ]
         },
+        "usesGeminiApi": {
+          "description": "Whether an engine with several model providers can reach a Google model API. False only when\nits complete provider list has none; absent when unknown or not applicable.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "usesStoredGeminiKey": {
+          "description": "True when every Google model comes from the engine's built-in Google provider at Google's own\naddress and no config file holds its key, so the key is a stored or environment one.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "workspaceId": {
           "type": [
             "string",
@@ -37575,6 +38029,26 @@
             "null"
           ]
         },
+        "worktreeBuildOutputBudgetGib": {
+          "description": "GiB of such output idle worktrees may hold before the oldest goes sooner; null: no limit.\nAbsent on the wire while it has its default.",
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeBuildOutputHours": {
+          "description": "Hours a worktree is idle before the debug output a build tool made in it goes (never under 2;\nthe worktree and its files stay); null turns that cleanup off.\nAbsent on the wire while it has its default.",
+          "format": "uint32",
+          "maximum": 8760,
+          "minimum": 2,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "worktreeCleanupPreview": {
           "default": true,
           "type": "boolean"
@@ -37666,6 +38140,10 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "buildOutputs": {
+          "$ref": "#/$defs/BuildOutputCleanup",
+          "description": "Only for a request with \"buildOutputs\": what that pass did; the thread totals stay 0."
         },
         "candidates": {
           "description": "Idle threads when the pass started.",
@@ -39753,6 +40231,16 @@
         },
         "forkedFrom": {
           "$ref": "#/$defs/ForkedFrom"
+        },
+        "googleWorkspaceConnectors": {
+          "description": "Google Workspace connectors whose data the thread starts with (a fork, a child). Empty for a\nnew thread; absent on lines written before this field, which means unknown.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "kind": {
           "$ref": "#/$defs/ThreadKind"
@@ -45113,8 +45601,16 @@
           "description": "[crate::ARCHIVED_PAGES_CAPABILITY]: `projectPage.archived`. Omitted when false.",
           "type": "boolean"
         },
+        "artifactAi": {
+          "description": "This host takes `ai` in the capabilities of `artifact_render_open`. Omitted when false.",
+          "type": "boolean"
+        },
         "artifactLibrary": {
           "description": "This host serves the artifact library: `artifact_query`, `artifact_facets`,\n`artifact_previews`, `artifact_set_archived`, `artifact_set_purpose` and\n`artifact_mark_opened`. Omitted when false, which is also what a host before it sends.",
+          "type": "boolean"
+        },
+        "artifactShares": {
+          "description": "This window may share artifacts of this machine by link (`artifact_share`). Omitted when\nfalse: a phone, the hosted web and a host before it.",
           "type": "boolean"
         },
         "artifacts": {

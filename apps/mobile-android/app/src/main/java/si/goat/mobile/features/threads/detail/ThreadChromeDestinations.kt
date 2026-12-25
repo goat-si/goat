@@ -81,6 +81,8 @@ data class ThreadChromeDestinations(
             resumeGoal: (() -> Unit)? = null,
             clearGoal: (() -> Unit)? = null,
             resumeQueue: (() -> Unit)? = null,
+            /** The thread as its live view has to be asked for, see [liveViewThreadRef]. */
+            liveViewThread: () -> GoatThreadRef = { ref },
         ): ThreadChromeDestinations {
             val hasEnv = ref.environmentId.isNotBlank()
             val filesOpen = hasEnv && navigator.canOpen(GoatRouteName.ThreadFiles)
@@ -115,7 +117,7 @@ data class ThreadChromeDestinations(
                 },
                 // Without a tab the browser screen offers to open the first page.
                 openBrowser = if (browserOpen) {
-                    { navigator.navigate(GoatRoute.ThreadBrowserPreview(ref)) }
+                    { navigator.navigate(GoatRoute.ThreadBrowserPreview(liveViewThread())) }
                 } else {
                     null
                 },

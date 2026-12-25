@@ -33,6 +33,7 @@ mod lifecycle;
 mod private_content;
 mod records;
 mod tiers;
+mod transfer;
 
 const REDIRECT: &str = "http://127.0.0.1:4999/api/mcp/oauth/callback";
 
@@ -41,6 +42,8 @@ struct Fake {
     /// The MCP endpoint refuses every bearer, even a freshly refreshed one.
     mcp_always_unauthorized: AtomicBool,
     base: Mutex<String>,
+    /// The MCP endpoint's next answers: status, content type, body.
+    mcp_answer: Mutex<Option<(u16, &'static str, String)>>,
     pkce_s256: AtomicBool,
     dcr: AtomicBool,
     /// Overrides the token endpoint advertised in metadata (SSRF cases).
@@ -135,6 +138,10 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
             [(header::WWW_AUTHENTICATE, challenge)],
         )
             .into_response();
+    }
+    if let Some((status, kind, body)) = s.mcp_answer.lock().unwrap().clone() {
+        let status = StatusCode::from_u16(status).unwrap();
+        return (status, [(header::CONTENT_TYPE, kind)], body).into_response();
     }
     let req: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
@@ -1557,6 +1564,14 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
         fn bot_bindings(&self, _thread_id: &str) -> Option<BotConnectorBindings> {
             self.0.lock().unwrap().clone()
         }
+        fn workspace_transfer(
+            &self,
+            _thread_id: &str,
+            _connectors: &std::collections::BTreeSet<String>,
+            _record: bool,
+        ) -> Result<(), super::TransferDenial> {
+            Ok(())
+        }
     }
 
     let e = env().await;
@@ -1823,6 +1838,14 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         }
         fn bot_bindings(&self, _thread_id: &str) -> Option<BotConnectorBindings> {
             self.0.lock().unwrap().clone()
+        }
+        fn workspace_transfer(
+            &self,
+            _thread_id: &str,
+            _connectors: &std::collections::BTreeSet<String>,
+            _record: bool,
+        ) -> Result<(), super::TransferDenial> {
+            Ok(())
         }
     }
 
@@ -2583,6 +2606,15 @@ async fn a_google_request_is_recorded_before_it_is_sent_and_never_sent_unrecorde
 
     struct AtLine41;
     impl McpOAuthScope for AtLine41 {
+        fn workspace_transfer(
+            &self,
+            _: &str,
+            _: &std::collections::BTreeSet<String>,
+            _: bool,
+        ) -> Result<(), super::TransferDenial> {
+            Ok(())
+        }
+
         fn allows(&self, _thread_id: &str, _server: &str) -> bool {
             true
         }
@@ -2753,8 +2785,23 @@ async fn an_unfinished_disconnect_refuses_a_new_sign_in_and_every_request() {
     use goat2_host_ports::connectors::google_purge::{PurgeJournal, PurgePhase};
     use goat2_host_ports::mcp_oauth::McpOAuthApi;
 
+    /// The person agreed to everything.
+    struct Agreed;
+    impl McpOAuthScope for Agreed {
+        fn allows(&self, _: &str, _: &str) -> bool {
+            true
+        }
+        fn connect_refusal(
+            &self,
+            _: &std::collections::BTreeSet<String>,
+        ) -> Option<goat2_host_ports::core::google_ai_transfer::TransferRefusal> {
+            None
+        }
+    }
+
     let e = env().await;
     let svc = gmail_signed_in(&e).await;
+    e.broker.set_scope(Arc::new(Agreed));
     let journal = PurgeJournal {
         connector_id: "gmail".into(),
         servers: vec!["gmail".into()],

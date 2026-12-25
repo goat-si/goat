@@ -410,6 +410,7 @@ pub const CLIENT_FRAME_SCREEN_RELAY_MACHINE: &[&str] = &["desktop_screen_attach"
 pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "account_join_answer",
     "answer_phone_pairing",
+    "artifact_share",
     "bot_api",
     "cancel_bot_wait",
     "cancel_phone_invite",
@@ -468,6 +469,7 @@ pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "native_app_icon_url",
     "opencodex_sync",
     "orchestration_change",
+    "pause_thread_automations",
     "permission_guide_reply",
     "pong",
     "pool_primary_set",
@@ -511,6 +513,7 @@ pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "surface_icon_url",
     "tailnet_peers_list",
     "test_app_event_task",
+    "test_gate_script",
     "test_webhook_task",
     "trust_machine",
     "unsubscribe",

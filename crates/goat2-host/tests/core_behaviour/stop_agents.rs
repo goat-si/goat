@@ -468,6 +468,7 @@ fn create_child_with_parent(
                 engine: template.engine.clone(),
                 follow_up_mode: goat2_contracts::FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

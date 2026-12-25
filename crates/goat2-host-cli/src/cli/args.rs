@@ -157,6 +157,7 @@ Commands:
   storage audit [--days <n>] [--cache-dir <path>]
   storage breakdown [--cache-dir <path>]
   storage reclaim [--days <n>] [--cache-dir <path>] [--dry-run | --yes]
+  storage reclaim --build-outputs [--dry-run | --yes]
   import goat1 [--from <dir>] [--dry-run]
   repl \"<code>\" [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl --file <path> [--thread <id> | --session <id>] [--timeout <ms>] [--reset]

@@ -4,7 +4,12 @@ import type { LiveVoiceByokProvider } from "./LiveVoiceByokProvider.ts";
 /**
  * Request payload for `POST /api/speech/live/tts` (Modular BYOK speaking).
  */
-export type LiveVoiceTtsRequest = { text: string, provider?: LiveVoiceByokProvider, voice?: string, model?: string,
+export type LiveVoiceTtsRequest = { text: string,
+/**
+ * The chat whose answer is read out, so the host can check whether its Google Workspace data
+ * may go to the voice provider.
+ */
+threadId?: string, provider?: LiveVoiceByokProvider, voice?: string, model?: string,
 /**
  * The Live Voice session this is spoken in. Its barge-in stops the synthesis.
  */

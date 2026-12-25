@@ -221,3 +221,26 @@ final class Wave12CQrApprovalScanTests: XCTestCase {
         "goat2-approve:web/v1?s=\(session22)&n=\(nonce22)&p=\(pub43)&o=\(origin)&e=\(exp)"
     }
 }
+
+// One path of the classifier at a time, which the app itself never asks for.
+private enum ParsedCode<Payload> {
+    case payload(Payload), expired(reason: String, expSec: Int64), invalid(String)
+    var ok: Bool { if case .payload = self { return true }; return false }
+}
+
+private func parse<Payload>(_ raw: String, _ nowMs: Int64, _ read: (QrApprovalParsedPayload) -> Payload?) -> ParsedCode<Payload> {
+    switch classifyQrApprovalScan(raw, nowMs: nowMs) {
+    case .approval(let request): request.parsedPayload.flatMap(read).map { .payload($0) } ?? .invalid("another kind of code")
+    case .expired(_, let expSec, let reason): .expired(reason: reason, expSec: expSec)
+    case .invalid(let reason): .invalid(reason)
+    case .notApprovalQR: .invalid("no approval code")
+    }
+}
+
+private func parseMeshJoinQrUri(_ raw: String, nowMs: Int64) -> ParsedCode<QrMeshJoinQrPayload> {
+    parse(raw, nowMs) { if case .meshJoin(let payload) = $0 { payload } else { nil } }
+}
+
+private func parseTempWebQrUri(_ raw: String, nowMs: Int64) -> ParsedCode<QrTempWebQrPayload> {
+    parse(raw, nowMs) { if case .tempWeb(let payload) = $0 { payload } else { nil } }
+}

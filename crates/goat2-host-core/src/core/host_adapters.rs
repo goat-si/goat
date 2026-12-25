@@ -161,6 +161,7 @@ mod interactive_ui_policy_tests {
                 client_request_id: None,
                 request_hash: None,
                 follow_up_mode: goat2_contracts::FollowUpMode::Followup,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

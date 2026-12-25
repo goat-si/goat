@@ -55,6 +55,7 @@ async fn through_host(data_dir: &Path, dry_run: bool, days: Option<u32>) -> CliO
             client_request_id: client.next_id("req"),
             dry_run: dry_run.then_some(true),
             min_idle_days: days,
+            build_outputs: None,
         };
         let pass = match client
             .send_command(&req_id, &frame, HOST_PASS_TIMEOUT)
@@ -112,6 +113,7 @@ fn merge(sum: StorageCompaction, next: StorageCompaction) -> StorageCompaction {
         loose_files_removed: sum.loose_files_removed + next.loose_files_removed,
         loose_bytes_removed: sum.loose_bytes_removed + next.loose_bytes_removed,
         pack_bytes: sum.pack_bytes + next.pack_bytes,
+        build_outputs: None,
     }
 }
 

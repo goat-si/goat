@@ -128,7 +128,7 @@ struct GoatBotPoolPrimaryCardView: View {
     private var choices: some View {
         choiceRow(copy.autoChoice, isSelected: brain.primarySet == nil) { viewModel.pickPoolPrimary(nil) }
         ForEach(brain.choices(machines)) { machine in
-            choiceRow(copy.choice(machine, isThisComputer: machine.id == brain.machine), isSelected: brain.primarySet == machine.id) {
+            choiceRow(copy.choice(machine), isSelected: brain.primarySet == machine.id) {
                 viewModel.pickPoolPrimary(machine.id)
             }
         }

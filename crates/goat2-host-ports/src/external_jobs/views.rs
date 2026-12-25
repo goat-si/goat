@@ -455,6 +455,7 @@ impl JobAction {
                 client_request_id: key,
                 thread_id: card.id.clone(),
                 machine,
+                expected_run_id: None,
             },
         }
     }

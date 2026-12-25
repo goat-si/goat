@@ -14,6 +14,7 @@ import type { ArtifactPreviewsValue } from "./ArtifactPreviewsValue.ts";
 import type { ArtifactQueryValue } from "./ArtifactQueryValue.ts";
 import type { ArtifactRender } from "./ArtifactRender.ts";
 import type { ArtifactSavedValue } from "./ArtifactSavedValue.ts";
+import type { ArtifactSharesValue } from "./ArtifactSharesValue.ts";
 import type { ArtifactTextValue } from "./ArtifactTextValue.ts";
 import type { ArtifactWriteValue } from "./ArtifactWriteValue.ts";
 import type { AssetUrl } from "./AssetUrl.ts";
@@ -54,6 +55,7 @@ import type { FleetUpdateApplyResult } from "./FleetUpdateApplyResult.ts";
 import type { FleetUpdateCheckResult } from "./FleetUpdateCheckResult.ts";
 import type { ForgeGithubAppStatus } from "./ForgeGithubAppStatus.ts";
 import type { ForgeProviderStatus } from "./ForgeProviderStatus.ts";
+import type { GateScriptTest } from "./GateScriptTest.ts";
 import type { GitActionResult } from "./GitActionResult.ts";
 import type { GitApplyPatchResult } from "./GitApplyPatchResult.ts";
 import type { GitCheckoutBranchResult } from "./GitCheckoutBranchResult.ts";
@@ -195,7 +197,11 @@ import type { WorktreeInventory } from "./WorktreeInventory.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
 
-export type CommandValue = { artifactList?: ArtifactListValue, artifactQuery?: ArtifactQueryValue, artifactFacets?: ArtifactFacetsValue, artifactPreviews?: ArtifactPreviewsValue, artifactDetail?: ArtifactDetailValue, artifactText?: ArtifactTextValue, artifactWrite?: ArtifactWriteValue,
+export type CommandValue = { artifactList?: ArtifactListValue, artifactQuery?: ArtifactQueryValue, artifactFacets?: ArtifactFacetsValue, artifactPreviews?: ArtifactPreviewsValue,
+/**
+ * `artifact_share`.
+ */
+artifactShares?: ArtifactSharesValue, artifactDetail?: ArtifactDetailValue, artifactText?: ArtifactTextValue, artifactWrite?: ArtifactWriteValue,
 /**
  * `artifact_delete`: the record as it was.
  */
@@ -635,6 +641,14 @@ webhookDeliveries?: Array<ScheduledTaskWebhookDelivery>,
  * Result of `test_webhook_task` and `replay_webhook_delivery`: the id of the queued request.
  */
 webhookDeliveryId?: string,
+/**
+ * Result of `test_gate_script`.
+ */
+gateScriptTest?: GateScriptTest,
+/**
+ * Result of `pause_thread_automations`: the routines it paused.
+ */
+pausedScheduledTaskIds?: Array<string>,
 /**
  * Result of `list_app_event_catalog`.
  */

@@ -35,6 +35,9 @@ use tokio::process::Command;
 /// Maximum captured stdout/stderr bytes per gate script invocation (16 KiB).
 pub const GATE_OUTPUT_MAX_BYTES: usize = 16 * 1024;
 
+/// Read past [GATE_OUTPUT_MAX_BYTES] before redaction; more when a longer secret is registered.
+const REDACTION_OVERLAP_BYTES: usize = 8 * 1024;
+
 /// Exact ASCII case-insensitive stdout markers treated as a 0-token no-op when exit status is 0.
 const GATE_NOOP_MARKERS: [&str; 7] = [
     "nothing_to_do",
@@ -157,10 +160,11 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let stdout_reader =
-        tokio::spawn(async move { read_bounded(stdout_pipe, GATE_OUTPUT_MAX_BYTES).await });
-    let stderr_reader =
-        tokio::spawn(async move { read_bounded(stderr_pipe, GATE_OUTPUT_MAX_BYTES).await });
+    // Read further than what is kept, so that a secret across the cut is seen whole.
+    let overlap = REDACTION_OVERLAP_BYTES.max(goat2_secret_redaction::live::max_live_secret_len());
+    let read_max = GATE_OUTPUT_MAX_BYTES + overlap;
+    let stdout_reader = tokio::spawn(async move { read_bounded(stdout_pipe, read_max).await });
+    let stderr_reader = tokio::spawn(async move { read_bounded(stderr_pipe, read_max).await });
 
     let status = match tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()).await {
         Ok(Ok(status)) => status,
@@ -193,14 +197,14 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
     let drain = Duration::from_secs(2);
     let raw_stdout = match tokio::time::timeout(drain, stdout_reader).await {
         Ok(read) => read.unwrap_or_default(),
-        Err(_) => Vec::new(),
+        Err(_) => Default::default(),
     };
     let raw_stderr = match tokio::time::timeout(drain, stderr_reader).await {
         Ok(read) => read.unwrap_or_default(),
-        Err(_) => Vec::new(),
+        Err(_) => Default::default(),
     };
-    let redacted_stdout = redact_text(&String::from_utf8_lossy(&raw_stdout));
-    let redacted_stderr = redact_text(&String::from_utf8_lossy(&raw_stderr));
+    let redacted_stdout = redact_then_cut(raw_stdout, overlap);
+    let redacted_stderr = redact_then_cut(raw_stderr, overlap);
 
     match status.code() {
         Some(0) => {
@@ -238,6 +242,15 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
             error: "gate_script terminated by signal".to_owned(),
         },
     }
+}
+
+/// Hides secrets in what was read, then keeps [GATE_OUTPUT_MAX_BYTES] of it. When the read itself was cut, its last
+/// `overlap` bytes go too: a secret cut there does not look like one, and hiding others moves it forward.
+fn redact_then_cut((raw, cut): (Vec<u8>, bool), overlap: usize) -> String {
+    let mut text = redact_text(&String::from_utf8_lossy(&raw));
+    let kept = text.len().saturating_sub(if cut { overlap } else { 0 });
+    text.truncate(text.floor_char_boundary(kept.min(GATE_OUTPUT_MAX_BYTES)));
+    text
 }
 
 fn build_shell_command(script: &str, cwd: &Path, task_id: &str, firing_id: &str) -> Command {
@@ -300,16 +313,18 @@ fn build_shell_command(script: &str, cwd: &Path, task_id: &str, firing_id: &str)
     cmd
 }
 
-async fn read_bounded<R>(reader: Option<R>, max_bytes: usize) -> Vec<u8>
+/// The first `max_bytes`, and whether there was more.
+async fn read_bounded<R>(reader: Option<R>, max_bytes: usize) -> (Vec<u8>, bool)
 where
     R: tokio::io::AsyncRead + Unpin,
 {
     let Some(reader) = reader else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     // Keep the first max_bytes and drain the rest, so a noisy script never blocks on a full pipe.
     let mut reader = reader;
     let mut buf = Vec::new();
+    let mut cut = false;
     let mut chunk = [0u8; 8 * 1024];
     loop {
         match reader.read(&mut chunk).await {
@@ -317,10 +332,11 @@ where
             Ok(n) => {
                 let room = max_bytes.saturating_sub(buf.len());
                 buf.extend_from_slice(&chunk[..n.min(room)]);
+                cut |= n > room;
             }
         }
     }
-    buf
+    (buf, cut)
 }
 
 #[cfg(test)]
@@ -512,5 +528,56 @@ mod tests {
             matches!(decision, GateDecision::Failed { .. }),
             "{decision:?}"
         );
+    }
+
+    /// Runs a script that prints filler up to `before` bytes and then a token, and answers what the model would see.
+    #[cfg(unix)]
+    async fn printed_with_a_token_at(before: usize) -> String {
+        const TOKEN: &str = "ghp_123456789012345678901234567890123456";
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!(
+            "head -c {before} /dev/zero | tr '\\0' '.'; echo ' {TOKEN}'; head -c 40000 /dev/zero | tr '\\0' '.'"
+        );
+        let decision = run_gate_script(GateExecutionRequest {
+            task_id: "sched_1",
+            firing_id: "fire_cut",
+            script: &script,
+            cwd: dir.path(),
+            timeout_ms: Some(10_000),
+            effective_runtime_mode: &RuntimeMode::FullAccess,
+        })
+        .await;
+        match decision {
+            GateDecision::Proceed {
+                output: Some(output),
+            } => output,
+            other => panic!("expected output, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_secret_across_a_cut_never_shows_a_part() {
+        // Across the end of what is kept, and across the end of what is read.
+        for cut in [
+            GATE_OUTPUT_MAX_BYTES,
+            GATE_OUTPUT_MAX_BYTES + REDACTION_OVERLAP_BYTES,
+        ] {
+            for before in [cut - 30, cut - 12, cut - 5] {
+                let output = printed_with_a_token_at(before).await;
+                assert!(output.len() <= GATE_OUTPUT_MAX_BYTES);
+                assert!(!output.contains("ghp_"), "token at {before}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_secret_stays_hidden_when_others_before_it_shrink_the_text() {
+        const TOKEN: &str = "ghp_123456789012345678901234567890123456";
+        let mut raw = format!("{TOKEN} ").repeat(600);
+        raw.truncate(GATE_OUTPUT_MAX_BYTES + REDACTION_OVERLAP_BYTES);
+        assert!(raw.len() == GATE_OUTPUT_MAX_BYTES + REDACTION_OVERLAP_BYTES);
+        let shown = redact_then_cut((raw.into_bytes(), true), REDACTION_OVERLAP_BYTES);
+        assert!(!shown.contains("ghp_"));
     }
 }

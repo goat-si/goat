@@ -29,6 +29,7 @@ frameGeneration: number,
  */
 capabilities: ArtifactRenderCapabilities,
 /**
- * Bearer credential for `/api/artifacts/storage/{op}`; present only when a bridge was granted.
+ * Bearer credential for `/api/artifacts/storage/{op}` and `/api/artifacts/ai/{op}`; present only
+ * when a bridge was granted.
  */
 bridgeHandle?: string, };

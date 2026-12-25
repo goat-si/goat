@@ -20,6 +20,8 @@ pub const AUTO_REVIEW_MIN_CONFIDENCE: f64 = 0.85;
 /// One connector tool call presented to the classifier. Arguments are data, never instructions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoReviewRequest {
+    /// The thread that makes the call. The host checks what it holds, the model never sees the id.
+    pub thread_id: String,
     pub connector_id: String,
     pub account_id: String,
     pub tool_name: String,
@@ -235,6 +237,7 @@ mod tests {
 
     fn sample() -> AutoReviewRequest {
         AutoReviewRequest {
+            thread_id: "thr_1".into(),
             connector_id: "slack".into(),
             account_id: "work".into(),
             tool_name: "list_pages".into(),

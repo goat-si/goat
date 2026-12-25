@@ -1107,6 +1107,7 @@ async fn a_start_that_ends_before_its_turn_is_accepted_frees_the_critical_slot()
             req_id: "r".into(),
             client_request_id: "stop-first".into(),
             thread_id: first.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -1250,6 +1251,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_artifacts: false,
         artifact_library: false,
         remote_artifact_library: false,
+        artifact_shares: false,
+        artifact_ai: false,
         thread_groups: false,
         external_jobs: false,
         codex_hooks: false,
@@ -1385,6 +1388,7 @@ async fn a_thread_stopped_while_held_by_pressure_no_longer_reads_as_waiting() {
             req_id: "r".into(),
             client_request_id: "stop-held".into(),
             thread_id: held.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -1486,6 +1490,7 @@ async fn a_stop_while_held_wakes_the_admission_feed_at_once() {
             req_id: "r".into(),
             client_request_id: "stop-held".into(),
             thread_id: held.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

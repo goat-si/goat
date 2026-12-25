@@ -178,3 +178,50 @@ impl Lifecycle {
         }
     }
 }
+
+/// SIGINT and SIGTERM: an explicit stop, marked under the lifecycle lock before `stop` hears of
+/// it, so a detach from then on is refused (409) instead of answered 200 by a host that is ending.
+/// The SIGTERM handler is installed before this returns. Call inside the Tokio runtime.
+pub fn stop_on_signals(
+    lifecycle: Arc<Lifecycle>,
+    stop: tokio::sync::mpsc::UnboundedSender<&'static str>,
+) {
+    // Both handlers are installed before this returns (a signal right after start is a stop,
+    // never the default termination that would leave engine groups running).
+    #[cfg(unix)]
+    if let Ok(mut interrupt) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+    {
+        let lifecycle = lifecycle.clone();
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            if interrupt.recv().await.is_some() {
+                lifecycle.request_stop();
+                let _ = stop.send("interrupt");
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    if let Ok(mut interrupt) = tokio::signal::windows::ctrl_c() {
+        let lifecycle = lifecycle.clone();
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            if interrupt.recv().await.is_some() {
+                lifecycle.request_stop();
+                let _ = stop.send("interrupt");
+            }
+        });
+    }
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::spawn(async move {
+            if term.recv().await.is_some() {
+                lifecycle.request_stop();
+                let _ = stop.send("terminate");
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = (lifecycle, stop);
+}

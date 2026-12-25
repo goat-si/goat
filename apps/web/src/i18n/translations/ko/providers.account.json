@@ -2,7 +2,7 @@
   "providers.account.creditsAvailable": "사용 가능",
   "providers.account.creditsUnlimited": "무제한",
   "providers.account.default": "기본",
-  "providers.account.deleteNote": "삭제하면 계정과 GOAT가 이 머신에 만든 전용 폴더가 함께 지워져요.",
+  "providers.account.deleteNote": "삭제하면 계정과 GOAT가 이 기기에 만든 전용 폴더가 함께 지워져요.",
   "providers.account.extraCredits": "추가 크레딧: {amount}",
   "providers.account.hereOnly": "여기서만: {account}",
   "providers.account.logoutBody": "{account}만 로그아웃돼요. 다른 {provider} 계정은 로그인된 상태로 유지돼요.",

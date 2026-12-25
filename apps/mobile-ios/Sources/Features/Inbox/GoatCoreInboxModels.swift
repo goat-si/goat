@@ -87,6 +87,8 @@ public struct InboxQuestion: Sendable, Equatable, Hashable, Codable, Identifiabl
     public let options: [InboxQuestionOption]
     public let multiSelect: Bool
     public let allowsCustomAnswer: Bool
+    /// False lets the request go without this answer (RN question.required !== false).
+    public let required: Bool
 
     public init(
         id: String,
@@ -94,7 +96,8 @@ public struct InboxQuestion: Sendable, Equatable, Hashable, Codable, Identifiabl
         question: String,
         options: [InboxQuestionOption] = [],
         multiSelect: Bool = false,
-        allowsCustomAnswer: Bool = false
+        allowsCustomAnswer: Bool = false,
+        required: Bool = true
     ) {
         self.id = id
         self.header = header
@@ -102,6 +105,21 @@ public struct InboxQuestion: Sendable, Equatable, Hashable, Codable, Identifiabl
         self.options = options
         self.multiSelect = multiSelect
         self.allowsCustomAnswer = allowsCustomAnswer
+        self.required = required
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try values.decode(String.self, forKey: .id),
+            header: try values.decodeIfPresent(String.self, forKey: .header),
+            question: try values.decode(String.self, forKey: .question),
+            options: try values.decode([InboxQuestionOption].self, forKey: .options),
+            multiSelect: try values.decode(Bool.self, forKey: .multiSelect),
+            allowsCustomAnswer: try values.decode(Bool.self, forKey: .allowsCustomAnswer),
+            // An item saved by an older app has no such field.
+            required: try values.decodeIfPresent(Bool.self, forKey: .required) ?? true
+        )
     }
 }
 

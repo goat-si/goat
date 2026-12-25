@@ -16,14 +16,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class StartParams(
-    val targetRef: String,
-    val preferred: LiveV2Transport?,
-    val model: String?,
-    val voice: String?,
-    val locale: String?,
-)
-
 /**
  * One live call: its session with the computer, its captions and cards, its microphone and its sound, and its reconnects.
  * The sound travels over the session's socket, or over WebRTC when the computer offers that.
@@ -63,11 +55,12 @@ class LiveVoiceV2StateHolder internal constructor(
             }
 
             override fun onAudioTaken() {
-                if (_state.value.isActive) setMuted(true)
+                if (_state.value.isActive) changeMute { it.copy(isMuted = true) }
             }
 
             override fun onAudioPaused(paused: Boolean) {
                 isAudioPaused = paused
+                if (!paused && isTaken()) return changeMute(::giveBack)
                 // Only the page changes. Telling the engine to unmute would take the audio back from the other app at once.
                 synchronized(stateLock) { syncRtcSoundLocked() }
             }
@@ -89,7 +82,7 @@ class LiveVoiceV2StateHolder internal constructor(
     @Volatile
     private var activeBinding: LiveV2Binding? = null
 
-    private var lastStartParams: StartParams? = null
+    private var lastStartParams: LiveVoiceStartParams? = null
     private val record = LiveVoiceSessionRecord(onCut = audioBridge::cutPlayback)
 
     /** The WebRTC connection of the session, when its sound does not travel over the socket. */
@@ -113,7 +106,7 @@ class LiveVoiceV2StateHolder internal constructor(
     private var isAudioPaused = false
 
     /** The line dropped in the background. The call comes back with the app. */
-    private var returnsWithApp: StartParams? = null
+    private var returnsWithApp: LiveVoiceStartParams? = null
     private var currentAttempt = 0
     private var attemptLimit = maxReconnectAttempts
 
@@ -128,7 +121,7 @@ class LiveVoiceV2StateHolder internal constructor(
         voice: String? = null,
         locale: String? = null,
     ) {
-        val params = StartParams(targetRef, preferred, model, voice, locale)
+        val params = LiveVoiceStartParams(targetRef, preferred, model, voice, locale)
         synchronized(stateLock) {
             val current = _state.value.sessionState
             if (current != LiveVoiceV2SessionState.IDLE && current != LiveVoiceV2SessionState.ERROR) {
@@ -164,15 +157,21 @@ class LiveVoiceV2StateHolder internal constructor(
         setMuted(!_state.value.isMuted)
     }
 
-    fun setMuted(muted: Boolean) {
-        _state.update {
-            it.copy(isMuted = muted, headsetLost = false, inputLevel = if (muted) 0f else it.inputLevel)
-        }
-        mirror.muted(muted)
+    fun setMuted(muted: Boolean) = changeMute { it.copy(isMuted = muted, isMutedByPerson = muted, headsetLost = false) }
+
+    /** The call is muted, but not by the person. */
+    private fun isTaken(): Boolean = _state.value.run { isMuted && !isMutedByPerson }
+
+    /** Opens what the person did not close. They, or a lost headset, may have closed it a moment ago. */
+    private fun giveBack(now: LiveVoiceV2UiSnapshot) = now.copy(isMuted = now.isMutedByPerson)
+
+    private fun changeMute(change: (LiveVoiceV2UiSnapshot) -> LiveVoiceV2UiSnapshot) {
+        _state.update { change(it).run { if (isMuted) copy(inputLevel = 0f) else this } }
+        mirror.muted(_state.value.isMuted)
         applySound()
     }
 
-    /** Nothing the person says may leave the phone now. The mute button shows only their own choice. */
+    /** Nothing the person says may leave the phone now. */
     private fun isMicrophoneResting(): Boolean = _state.value.isMuted || isInBackground || localState != null
 
     private fun applySound() {
@@ -280,7 +279,9 @@ class LiveVoiceV2StateHolder internal constructor(
     fun onForegrounded() {
         if (!isInBackground) return
         isInBackground = false
-        applySound()
+        // The person may be back from an app that took the audio. A refusal mutes the call again.
+        if (isTaken()) changeMute(::giveBack) else applySound()
+        audioBridge.reclaimAudio()
         val waiting = synchronized(stateLock) {
             returnsWithApp?.also {
                 returnsWithApp = null
@@ -320,7 +321,7 @@ class LiveVoiceV2StateHolder internal constructor(
     }
 
     private fun launchConnectLocked(
-        params: StartParams,
+        params: LiveVoiceStartParams,
         reconnectAttempt: Int,
         retryAfterMs: Long?,
     ) {
@@ -352,7 +353,7 @@ class LiveVoiceV2StateHolder internal constructor(
         }
     }
 
-    private suspend fun connectAndRun(params: StartParams, reconnectAttempt: Int) {
+    private suspend fun connectAndRun(params: LiveVoiceStartParams, reconnectAttempt: Int) {
         if (!audioBridge.requestCapturePermission()) {
             failSession(LiveVoiceV2Error(LiveV2ErrorCode.MIC_DENIED, recoverable = false))
             return
@@ -407,7 +408,7 @@ class LiveVoiceV2StateHolder internal constructor(
 
     /** Starts the session with [offer] and follows it to its end. [call] carries its sound when that is WebRTC. */
     private suspend fun runSession(
-        params: StartParams,
+        params: LiveVoiceStartParams,
         reconnectAttempt: Int,
         transport: LiveV2Transport,
         offer: LiveV2Offer,
@@ -545,8 +546,9 @@ class LiveVoiceV2StateHolder internal constructor(
             LiveMediaEvent.Connected -> {
                 onConnected()
                 // The WebView picks an output of its own when its sound starts.
-                scope.launch { audioBridge.startCallAudio() }
+                scope.launch { audioBridge.routeCallAudio() }
             }
+            LiveMediaEvent.MicrophoneLost -> changeMute { it.copy(isMuted = true) }
             LiveMediaEvent.ChannelOpen -> provider?.onOpen()
             is LiveMediaEvent.Provider -> provider?.onMessage(event.json)
             is LiveMediaEvent.Failed -> lastStartParams?.let { onMediaLost(event.code, it, currentAttempt) }
@@ -555,7 +557,7 @@ class LiveVoiceV2StateHolder internal constructor(
     }
 
     /** A microphone the phone refuses is final. In the background Android refuses it to every app, so that waits. */
-    private fun onMediaLost(code: LiveV2ErrorCode, params: StartParams, attempt: Int) {
+    private fun onMediaLost(code: LiveV2ErrorCode, params: LiveVoiceStartParams, attempt: Int) {
         val wasEstablished = attempt > 0 || rtc?.isConnected == true
         if (isInBackground || (code == LiveV2ErrorCode.DISCONNECTED && wasEstablished)) {
             handleTransientDrop(params, attempt, LiveVoiceV2Error(LiveV2ErrorCode.DISCONNECTED, recoverable = true))
@@ -565,7 +567,7 @@ class LiveVoiceV2StateHolder internal constructor(
     }
 
     /** The host records an OpenAI call from what its data channel tells this phone. */
-    private fun openProvider(call: LiveVoiceWebRtcCall, socket: LiveVoiceWebSocketConnection, params: StartParams, started: LiveV2StartedSession) {
+    private fun openProvider(call: LiveVoiceWebRtcCall, socket: LiveVoiceWebSocketConnection, params: LiveVoiceStartParams, started: LiveV2StartedSession) {
         val heard = LiveVoiceProviderReplies(
             scope, record,
             change = { work -> synchronized(stateLock) { work(); publishLocked() } },
@@ -621,7 +623,7 @@ class LiveVoiceV2StateHolder internal constructor(
     private suspend fun handleServerFrame(
         socket: LiveVoiceWebSocketConnection,
         frame: LiveV2ServerFrame,
-        params: StartParams,
+        params: LiveVoiceStartParams,
         reconnectAttempt: Int,
     ): Boolean {
         val currentBinding = synchronized(stateLock) {
@@ -661,7 +663,7 @@ class LiveVoiceV2StateHolder internal constructor(
 
     /** A call that ended while it was starting fails its requests too. That is no reason to start it again. */
     private suspend fun handleConnectionFailure(
-        params: StartParams,
+        params: LiveVoiceStartParams,
         reconnectAttempt: Int,
         error: LiveVoiceV2Error,
     ) {
@@ -674,7 +676,7 @@ class LiveVoiceV2StateHolder internal constructor(
     }
 
     private fun handleTransientDrop(
-        params: StartParams,
+        params: LiveVoiceStartParams,
         currentAttempt: Int,
         error: LiveVoiceV2Error,
     ) {
@@ -764,6 +766,7 @@ class LiveVoiceV2StateHolder internal constructor(
                     canType = false,
                     audioRoute = null,
                     headsetLost = false,
+                    isMuted = it.isMutedByPerson,
                 )
             }
             Triple(socket, binding, unanswered)

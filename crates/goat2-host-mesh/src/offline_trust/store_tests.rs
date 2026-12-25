@@ -758,3 +758,11 @@ async fn the_phone_list_retry_does_not_undo_a_re_pairing_either() {
     assert!(store.tombstone(DEVICE).unwrap().is_some_and(|t| !t.active));
     assert_eq!(store.uplink_key_for_test(DEVICE).unwrap().0, fresh.epoch);
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(dir.path(), "trust.sqlite", |dir| {
+        super::store::open_connection(&dir.join("trust.sqlite")).unwrap();
+    });
+}

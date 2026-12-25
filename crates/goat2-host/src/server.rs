@@ -5,6 +5,7 @@
 //! is held on every local address ([bind_exclusive]), and `/health` names the server that answers
 //! (pid, generation, instance) so a client checks it reached the server `host.json` describes.
 
+#[cfg(test)]
 use std::net::SocketAddr;
 #[cfg(test)]
 use std::path::Path;
@@ -836,12 +837,7 @@ async fn start_inner(
     ));
     let app = crate::diagnostics::otlp::http::traced(app);
     let server = tokio::spawn(async move {
-        if let Err(err) = axum::serve(
-            with_tcp_nodelay(listener),
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        {
+        if let Err(err) = goat2_host_ws::ws::tcp_drain::serve(listener, app).await {
             tracing::error!(%err, "server stopped");
         }
     });

@@ -128,6 +128,7 @@ async fn and14_dense_observe_elements_fit_the_cell_return_limit() {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let default_return = AppLimits::default().return_bytes;
 
@@ -547,6 +548,7 @@ async fn open_app_launch_rejected_surfaces_static_refusal_without_leaking_or_tai
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let err = engine
         .call(
@@ -628,6 +630,7 @@ async fn open_app_launch_rejected_surfaces_allowlisted_apple_domain_and_code_wit
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let err = engine
         .call(

@@ -196,6 +196,7 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
                     engine: card.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();

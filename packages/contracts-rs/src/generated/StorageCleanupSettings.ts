@@ -4,4 +4,15 @@ import type { WorktreeKeepWhen } from "./WorktreeKeepWhen.ts";
 /**
  * Host-wide worktree cleanup settings. Missing fields read as the owner's defaults.
  */
-export type StorageCleanupSettings = { worktreeKeepWhen: WorktreeKeepWhen, worktreeAfterDays: number | null, worktreeSettledAfterDays: number | null, worktreeOnMerge: boolean, worktreeOnDelete: boolean, worktreeUnchanged: boolean, worktreeOnArchive: boolean, worktreeSnapshotChanges: boolean, worktreeKeepRecent: number | null, worktreeCleanupPreview: boolean, worktreeSnapshotDays: number | null, };
+export type StorageCleanupSettings = { worktreeKeepWhen: WorktreeKeepWhen, worktreeAfterDays: number | null, worktreeSettledAfterDays: number | null, worktreeOnMerge: boolean, worktreeOnDelete: boolean, worktreeUnchanged: boolean, worktreeOnArchive: boolean, worktreeSnapshotChanges: boolean, worktreeKeepRecent: number | null, worktreeCleanupPreview: boolean, worktreeSnapshotDays: number | null,
+/**
+ * Hours a worktree is idle before the debug output a build tool made in it goes (never under 2;
+ * the worktree and its files stay); null turns that cleanup off.
+ * Absent on the wire while it has its default.
+ */
+worktreeBuildOutputHours?: number | null,
+/**
+ * GiB of such output idle worktrees may hold before the oldest goes sooner; null: no limit.
+ * Absent on the wire while it has its default.
+ */
+worktreeBuildOutputBudgetGib?: number | null, };

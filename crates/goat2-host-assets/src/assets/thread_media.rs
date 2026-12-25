@@ -72,6 +72,7 @@ mod tests {
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -257,6 +258,7 @@ mod tests {
             engine: card.engine.clone(),
             follow_up_mode: FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         };
         store.create(&other, make(None)).unwrap();
         std::fs::create_dir_all(other_blobs.parent().unwrap()).unwrap();

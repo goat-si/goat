@@ -100,7 +100,8 @@ enum InboxRequestContent {
         InboxQuestion(
             id: question.id, header: question.header.isEmpty ? nil : question.header, question: question.question,
             options: question.options.map { InboxQuestionOption(label: $0.label, description: $0.description, value: $0.value) },
-            multiSelect: question.multiSelect, allowsCustomAnswer: question.allowCustomAnswer
+            multiSelect: question.multiSelect, allowsCustomAnswer: question.allowCustomAnswer,
+            required: question.required
         )
     }
 

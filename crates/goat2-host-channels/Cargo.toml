@@ -43,7 +43,12 @@ url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# O_NOFOLLOW for channel files.
+libc.workspace = true
+
 [dev-dependencies]
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 axum.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

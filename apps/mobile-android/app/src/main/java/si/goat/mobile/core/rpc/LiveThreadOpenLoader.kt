@@ -129,8 +129,10 @@ internal class LiveThreadOpenLoader(
         }
     }
 
+    fun isAttached(transport: String?): Boolean = transport != null && runtime?.attachedSockets?.containsKey(transport) == true
+
     fun socketId(scoped: HostScopedThreadId): String? {
-        val transport = sync.resolveTransportAndMachine(scoped.environmentId.ifBlank { null }).first ?: return null
+        val transport = sync.routeOf(scoped).first ?: return null
         return runtime?.attachedSockets?.get(transport)?.socketId
     }
 
@@ -214,7 +216,9 @@ internal class LiveThreadOpenLoader(
             // Frames on another connection say nothing about an answer on this one.
             clockMs() - lastFrame <= RECEIVING_WINDOW_MS && transport?.let { rt.attachedSockets[it]?.socketId } == socket
         }
-        return withContext(patience) { rt.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null, PAGE_TIMEOUT_MS) }
+        return rt.fastRecovery.watching(transport, isArrived = { it is CoreValueResult.Success }) {
+            withContext(patience) { rt.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null, PAGE_TIMEOUT_MS) }
+        }
     }
 
     /** Like [readPage], and gives up when the connection is replaced: no answer comes over the old one, and nobody says so. */
@@ -247,17 +251,20 @@ internal class LiveThreadOpenLoader(
         pages.saveNewest(scoped.environmentId, scoped.threadId, page.maxSeq.takeIf { it > 0L } ?: sync.latestSeq(key), raw, clockMs())
         sync.older.savedFreshPage(key)
         ThreadOpenStore.confirmed(key, clockMs())
+        runtime?.threadRetry?.forget(key)
         return Outcome(isFresh = true, olderBefore = page.oldestSeq?.takeIf { page.hasMore && it > 1L && !keptOlder })
     }
 
-    private fun fail(scoped: HostScopedThreadId, failure: CoreValueResult.Failure) {
+    private fun fail(scoped: HostScopedThreadId, failure: CoreValueResult.Failure, retries: Boolean = true) {
         val connected = sync.isMachineConnected(scoped.environmentId)
-        ThreadOpenStore.failed(scoped.compositeId, problemOf(failure, connected), failure.message)
+        val problem = problemOf(failure, connected)
+        ThreadOpenStore.failed(scoped.compositeId, problem, failure.message)
         sync.updateThread(scoped.compositeId) { current ->
             val isEmpty = !current.hasLoadedHistory && current.items.isEmpty()
             // Only the connection says whether the computer is offline. A slow answer does not.
             current.copy(isOffline = !connected, loadError = if (isEmpty && connected) failure.message else current.loadError)
         }
+        if (retries) runtime?.threadRetry?.failed(scoped, problem)
     }
 
     private suspend fun fillOlder(scoped: HostScopedThreadId, before: Long) {
@@ -266,43 +273,56 @@ internal class LiveThreadOpenLoader(
 
     /**
      * Brings in the lines a replay left out, newest first and under the messages that show. A long absence leaves out more than is
-     * worth loading. Then the older rows go, and "Load earlier" continues from there without a break.
+     * worth loading. Then the older rows go, and "Load earlier" continues from there without a break. A reader who loaded older messages
+     * keeps them through a longer one.
      */
     private suspend fun fillHole(scoped: HostScopedThreadId, hole: LiveThreadCoverage.Hole) {
         val key = scoped.compositeId
         var before = hole.before
         var lines = HOLE_LINES
         var failures = 0
+        sync.markGaps(key, hole, isStuck = false)
         while (coverage.isOpen(key, hole)) {
-            if (runtime?.subscribedThreads?.contains(key) != true) {
+            if (runtime?.subscribedThreads?.contains(key) != true && !sync.relayRoutes.containsKey(key)) {
                 hole.isLeft = true
                 return
             }
             if (before <= hole.after + 1) {
-                coverage.close(key, hole)
+                if (coverage.close(key, hole)) sync.closeGap(key, hole.after, hole.before)
                 return
             }
-            if (hole.before - before >= MAX_HOLE_LINES) {
+            if (hole.before - before >= if (sync.older.isReadBack(key)) MAX_HOLE_LINES_READ_BACK else MAX_HOLE_LINES) {
                 synchronized(sync.pageLock) {
                     coverage.whileOpen(key, hole) {
-                        sync.dropRowsBefore(scoped, hole.after, before)
+                        sync.dropRowsBefore(scoped, before)
                         coverage.close(key, hole)
                     }
                 }
                 return
             }
-            val (transport, machine) = sync.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
+            val (transport, machine) = sync.routeOf(scoped)
             val params = JSONObject().put("threadId", scoped.threadId).put("before", before).put("limit", lines)
             val askedAt = clockMs()
             machine?.let { params.put("machine", it) }
             val result = readPage(transport, params)
-            val page = (result as? CoreValueResult.Success)?.let { runCatching { LiveGoatCoreClientProjections.parseThreadPage(it.value) }.getOrNull() }
+            // The first line of a page always goes, so a page is only too large because of the one line right before [before].
+            val isTooLarge = (result as? CoreValueResult.Failure)?.errorCode == LiveThreadOlderPages.PAYLOAD_TOO_LARGE
+            if (isTooLarge && lines > 1) {
+                lines = 1
+                continue
+            }
+            val page = if (isTooLarge) ParsedThreadPage(listOf(LiveThreadOlderPages.tooLargeLine(before - 1)), maxSeq = before - 1, hasMore = true, oldestSeq = before - 1)
+            else (result as? CoreValueResult.Success)?.let { runCatching { LiveGoatCoreClientProjections.parseThreadPage(it.value) }.getOrNull() }
             if (page == null) {
                 failures += 1
                 lines = FEW_HOLE_LINES
                 if (failures == MAX_HOLE_FAILURES) {
-                    // Open, so that the next newest page replaces the rows it does not reach.
-                    if (coverage.isOpen(key, hole)) fail(scoped, result as? CoreValueResult.Failure ?: CoreValueResult.Failure("read_page answer"))
+                    // It stays open and says so. A refresh, or the next time the thread is followed, reads it again.
+                    hole.isLeft = true
+                    if (coverage.isOpen(key, hole)) sync.markGaps(key, hole, isStuck = true)
+                    // Not by itself: the newest page would arrive, find the same lines missing and start all of this again without end.
+                    val failure = result as? CoreValueResult.Failure ?: CoreValueResult.Failure("read_page answer")
+                    if (coverage.isOpen(key, hole)) fail(scoped, failure, retries = false)
                     return
                 }
                 delay(1_000L * failures)
@@ -310,10 +330,11 @@ internal class LiveThreadOpenLoader(
             }
             failures = 0
             if (clockMs() - askedAt < QUICK_MS) lines = minOf(lines * 2, HOLE_LINES)
-            if (!synchronized(sync.pageLock) { coverage.whileOpen(key, hole) { sync.mergeMissingPage(scoped, page) } }) return
+            // Lines the computer cannot read come as a page without any. Where it began it does not say, only that this one line is gone.
+            val first = page.oldestSeq?.takeIf { it < before } ?: (before - 1)
+            if (!synchronized(sync.pageLock) { coverage.whileOpen(key, hole) { sync.mergeMissingPage(scoped, page, first, before) } }) return
             sync.joinSavedRows(key, page.items.mapTo(HashSet()) { it.id })
-            val oldest = page.oldestSeq
-            before = if (page.hasMore && oldest != null && oldest < before) oldest else 0L
+            before = if (page.hasMore) first else 0L
         }
     }
 
@@ -337,6 +358,7 @@ internal class LiveThreadOpenLoader(
         const val FILL_LINES = 70
         const val HOLE_LINES = 200
         const val MAX_HOLE_LINES = 600L
+        const val MAX_HOLE_LINES_READ_BACK = 2_000L
         /** After a page that did not arrive. */
         private const val FEW_HOLE_LINES = 25
         private const val QUICK_MS = 5_000L

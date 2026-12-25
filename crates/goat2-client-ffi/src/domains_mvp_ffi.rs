@@ -57,7 +57,6 @@ pub use wake::{
 };
 
 /// Default pull-drain batch budget (`64 KiB`) for all `M1-H1` domain store handles.
-#[uniffi::export]
 pub fn mvp_default_drain_batch_bytes() -> u64 {
     DEFAULT_MVP_DRAIN_BATCH_BYTES
 }

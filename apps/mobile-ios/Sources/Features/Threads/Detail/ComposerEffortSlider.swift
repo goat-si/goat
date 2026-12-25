@@ -36,13 +36,13 @@ struct ComposerEffortSliderAccessibility: Sendable, Equatable {
     ) -> ComposerEffortSliderAccessibility {
         guard !steps.isEmpty, let index, steps.indices.contains(index) else {
             return ComposerEffortSliderAccessibility(
-                value: "Not available",
+                value: GoatL10n.sourceText("Not available"),
                 isAdjustable: false,
                 isActivatable: false
             )
         }
         let trimmed = steps[index].label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let safeValue = (trimmed.isEmpty || trimmed.lowercased() == "nan") ? "Standard" : trimmed
+        let safeValue = (trimmed.isEmpty || trimmed.lowercased() == "nan") ? GoatL10n.sourceText("Standard") : ComposerPickerL10n.hostLabel(trimmed)
         let adjustable = isInteractive && steps.count > 1
         let activatable = isInteractive && steps.count == 1 && commitsCurrentStep
         return ComposerEffortSliderAccessibility(
@@ -144,7 +144,7 @@ struct ComposerEffortSlider: View {
                     .contentShape(Rectangle())
                     .gesture(dragGesture, including: isInteractive ? .all : .none)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Reasoning effort")
+                    .accessibilityLabel(GoatL10n.sourceText("Reasoning effort"))
                     .accessibilityValue(accessibilitySummary.value)
             )
             if showsLabels && hasRealSteps {
@@ -218,13 +218,14 @@ struct ComposerEffortSlider: View {
 
     /// RN `shortStepLabel` (`ReasoningStepSlider.tsx:15-23`): under-track labels compact for 5+ steps.
     static func shortStepLabel(_ label: String, stepCount: Int) -> String {
-        guard stepCount >= 5 else { return label }
-        switch label {
-        case "Medium": return "Med"
-        case "Extra High": return "Extra"
-        case "Minimal": return "Min"
-        default: return label
+        guard stepCount >= 5 else { return ComposerPickerL10n.hostLabel(label) }
+        let short = switch label {
+        case "Medium": "Med"
+        case "Extra High": "Extra"
+        case "Minimal": "Min"
+        default: label
         }
+        return ComposerPickerL10n.hostLabel(short)
     }
 
     private var labels: some View {
@@ -314,9 +315,11 @@ struct ComposerEffortSliderRow: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Persistent mode")
-                .accessibilityValue(on ? "On" : "Off")
-                .accessibilityHint("Keeps working on longer tasks in this thread. May use more time and tokens.")
+                .accessibilityLabel(GoatL10n.sourceText("Persistent mode"))
+                .accessibilityValue(on ? GoatL10n.sourceText("On") : GoatL10n.sourceText("Off"))
+                .accessibilityHint(
+                    GoatL10n.sourceText("Keeps working on longer tasks in this thread. May use more time and tokens.")
+                )
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }

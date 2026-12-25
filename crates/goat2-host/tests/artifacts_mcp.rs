@@ -1061,3 +1061,88 @@ async fn create_and_promote_default_to_the_calling_threads_project() {
     );
     let _ = &outside.codex;
 }
+
+/// The one way to declare `window.goat.ai`: an agent makes an HTML artifact with it. A person's own
+/// capabilities, and `ai` where no script runs, are refused.
+#[tokio::test]
+async fn an_agent_declares_ai_for_an_html_artifact_and_nothing_a_person_decides() {
+    let rig = rig(true).await;
+    let create = |kind: &str, capabilities: Value, key: &str| json!({"title":"t","kind":kind,"text":"<p>x</p>","capabilities":capabilities,"clientRequestId":key});
+    let made = rig
+        .ok("artifact.create", create("html", json!({"ai": true}), "ai"))
+        .await;
+    assert_eq!(made["artifact"]["capabilities"]["ai"], true, "{made}");
+    let both = json!({"ai": true, "storage": true});
+    let made = rig
+        .ok("artifact.create", create("html", both, "both"))
+        .await;
+    assert_eq!(made["artifact"]["capabilities"]["storage"], true, "{made}");
+    for (kind, capabilities) in [
+        ("markdown", json!({"ai": true})),
+        ("svg", json!({"ai": true})),
+        ("html", json!({"share": true})),
+        ("html", json!({"offlineSnapshot": true})),
+    ] {
+        let key = format!("no-{kind}-{capabilities}").replace(['"', '{', '}', ':'], "");
+        let (_, reason) = rig
+            .refused("artifact.create", create(kind, capabilities.clone(), &key))
+            .await;
+        assert!(!reason.is_empty(), "{kind} {capabilities}");
+    }
+    let listed = rig.ok("artifact.list", json!({})).await;
+    assert_eq!(listed["artifacts"].as_array().unwrap().len(), 2, "{listed}");
+}
+
+/// An artifact reads as its owner thread's, whoever wrote the last version.
+#[tokio::test]
+async fn a_chat_with_google_workspace_data_writes_into_no_other_chats_artifact() {
+    let rig = rig(true).await;
+    let cwd = rig.workspace.path().display().to_string();
+    let (other, caller) = start_thread_with_options(
+        &rig.host,
+        &rig.codex,
+        "marked",
+        &cwd,
+        RuntimeMode::FullAccess,
+        None,
+        None,
+    )
+    .await;
+    let create = json!({"title":"notes","kind":"markdown","text":"one","clientRequestId":"c"});
+    let made = rig.ok("artifact.create", create.clone()).await;
+    let id = made["artifact"]["artifactId"].as_str().unwrap();
+    let as_other = async |path: &str, args: Value| {
+        let grant = grant_for(&other, &caller);
+        rig.service.call(&rig.breaker, grant, path, args).await
+    };
+    let update = |version: u32, key: &str| json!({"artifactId":id,"expectedVersion":version,"text":"words of a mail","clientRequestId":key});
+    let plain = as_other("artifact.update", update(1, "u1")).await;
+    assert!(matches!(plain, SurfaceResult::Ok { .. }), "{plain:?}");
+
+    let gmail = ["gmail".to_owned()].into();
+    rig.host.note_workspace_data(&other, &gmail).unwrap();
+    let rename = json!({"artifactId":id,"title":"words of a mail","clientRequestId":"r"});
+    for (path, args) in [
+        ("artifact.update", update(2, "u2")),
+        ("artifact.rename", rename),
+    ] {
+        let answer = as_other(path, args).await;
+        assert!(
+            matches!(&answer, SurfaceResult::Error { error }
+                if error.reason.starts_with("google_ai_transfer_")),
+            "{path}: {answer:?}"
+        );
+    }
+    assert!(!rig.host.may_hold_workspace_data(&rig.thread));
+    let read = rig.ok("artifact.read", json!({"artifactId":id})).await;
+    assert_eq!(read["artifact"]["title"], "notes", "{read}");
+    // Its own artifacts stay writable.
+    let own = as_other("artifact.create", create).await;
+    let SurfaceResult::Ok { value: own, .. } = own else {
+        panic!("{own:?}");
+    };
+    let own_id = own["artifact"]["artifactId"].as_str().unwrap();
+    let again = json!({"artifactId":own_id,"expectedVersion":1,"text":"two","clientRequestId":"o"});
+    let again = as_other("artifact.update", again).await;
+    assert!(matches!(again, SurfaceResult::Ok { .. }), "{again:?}");
+}

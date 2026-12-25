@@ -55,6 +55,10 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 
+/** [BotPoolChoice.local] is the computer that answered. On a phone it is not "this computer", so it has its name alone. */
+internal fun poolChoiceLabel(choice: BotPoolChoice, text: BotText): String =
+    if (choice.local || choice.online) choice.name else text.of("${choice.name} (asleep or offline)", "${choice.name} (잠들었거나 오프라인)")
+
 /** Port of the phases in apps/mobile/src/features/goat-bot/pool/PoolPrimaryCard.tsx. A null target is Auto. */
 private sealed interface Phase {
     data object Idle : Phase
@@ -110,7 +114,7 @@ internal fun BotPoolPrimaryCard(snapshot: GoatBotFullSnapshot?) {
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        BotSectionTitle(text.of("Primary computer", "주 컴퓨터"))
+        BotSectionTitle(text.of("Primary computer", "주 기기"))
         BotCard {
             PoolRows(BotPoolRules.availability(brain), name, text)
             if (!status.automaticHub) PrimaryPicker(brain, link.machines, phase, name, text, choose = { kept = it }, run = run)
@@ -119,7 +123,7 @@ internal fun BotPoolPrimaryCard(snapshot: GoatBotFullSnapshot?) {
         Text(
             text = text.of(
                 "The primary computer answers for the main bot whenever it is awake. Another desktop stands in while it sleeps.",
-                "주 컴퓨터는 깨어 있는 동안 메인 봇의 답을 맡습니다. 잠든 동안에는 다른 데스크톱이 대신 답합니다.",
+                "주 기기는 깨어 있는 동안 메인 봇의 답을 맡습니다. 잠든 동안에는 다른 데스크톱이 대신 답합니다.",
             ),
             style = MaterialTheme.typography.bodySmall,
             color = GoatTheme.colors.foregroundMuted,
@@ -151,7 +155,7 @@ private fun PrimaryPicker(
     val auto = text.of("Auto", "자동")
     PoolRow(
         icon = null,
-        title = text.of("Choose the primary computer", "주 컴퓨터 선택"),
+        title = text.of("Choose the primary computer", "주 기기 선택"),
         detail = picked?.let(name) ?: brain.primary?.let { "$auto · ${name(it)}" } ?: auto,
         onClick = { choose(if (phase == Phase.Choosing) Phase.Idle else Phase.Choosing) }.takeIf { phase !is Phase.Pending },
     )
@@ -159,25 +163,20 @@ private fun PrimaryPicker(
         Phase.Idle -> Unit
         Phase.Choosing -> Column(Modifier.selectableGroup()) {
             val pick = { target: String? -> choose(if (target == current) Phase.Idle else Phase.Confirm(target)) }
-            PoolChoiceRow(text.of("Auto (the main bot's computer)", "자동 (메인 봇의 컴퓨터)"), current == null) { pick(null) }
+            PoolChoiceRow(text.of("Auto (the main bot's computer)", "자동 (메인 봇의 기기)"), current == null) { pick(null) }
             BotPoolRules.choices(brain, machines).forEach { choice ->
-                val label = when {
-                    choice.local -> text.of("${choice.name} (this computer)", "${choice.name} (이 컴퓨터)")
-                    choice.online -> choice.name
-                    else -> text.of("${choice.name} (asleep or offline)", "${choice.name} (잠들었거나 오프라인)")
-                }
-                PoolChoiceRow(label, current == choice.nodeId) { pick(choice.nodeId) }
+                PoolChoiceRow(poolChoiceLabel(choice, text), current == choice.nodeId) { pick(choice.nodeId) }
             }
         }
         is Phase.Confirm -> PoolStatus(
             phase.target?.let {
                 text.of(
                     "Make ${name(it)} the primary computer? It answers for the main bot whenever it is awake.",
-                    "${name(it)}을(를) 주 컴퓨터로 바꿀까요? 깨어 있는 동안 메인 봇의 답을 맡습니다.",
+                    "${name(it)}을(를) 주 기기로 바꿀까요? 깨어 있는 동안 메인 봇의 답을 맡습니다.",
                 )
             } ?: text.of(
                 "Go back to Auto? The main bot's computer becomes the primary computer again.",
-                "자동으로 되돌릴까요? 메인 봇의 컴퓨터가 다시 주 컴퓨터가 됩니다.",
+                "자동으로 되돌릴까요? 메인 봇의 기기가 다시 주 기기가 됩니다.",
             ),
         ) {
             BotPill(text.of("Switch", "바꾸기"), { run(phase.target, current) }, primary = true)
@@ -185,8 +184,8 @@ private fun PrimaryPicker(
         }
         is Phase.Pending -> PoolStatus(text.of("Switching…", "바꾸는 중…"))
         is Phase.Done -> PoolStatus(
-            phase.target?.let { text.of("${name(it)} is now the primary computer.", "이제 ${name(it)}이(가) 주 컴퓨터입니다.") }
-                ?: text.of("The primary computer is back on Auto.", "주 컴퓨터가 다시 자동입니다."),
+            phase.target?.let { text.of("${name(it)} is now the primary computer.", "이제 ${name(it)}이(가) 주 기기입니다.") }
+                ?: text.of("The primary computer is back on Auto.", "주 기기가 다시 자동입니다."),
         ) {
             if (phase.previous != phase.target) {
                 BotPill(
@@ -197,7 +196,7 @@ private fun PrimaryPicker(
             }
         }
         is Phase.Failed -> PoolStatus(
-            text.of("Could not switch the primary computer: ${phase.message}", "주 컴퓨터를 바꾸지 못했습니다: ${phase.message}"),
+            text.of("Could not switch the primary computer: ${phase.message}", "주 기기를 바꾸지 못했습니다: ${phase.message}"),
         ) {
             BotPill(text.of("Try again", "다시 시도"), { run(phase.target, phase.previous) })
             BotPill(text.of("Cancel", "취소"), { choose(Phase.Idle) })
@@ -210,16 +209,16 @@ private fun PrimaryPicker(
 private fun PoolRows(availability: BotPoolAvailability, name: (String) -> String, text: BotText) {
     val answering = availability.answering
     if (availability.kind == BotPoolAvailabilityKind.PRIMARY && answering != null) {
-        PoolRow(Icons.Outlined.Computer, name(answering), text.of("Primary computer · Answering now", "주 컴퓨터 · 지금 답하는 중"))
+        PoolRow(Icons.Outlined.Computer, name(answering), text.of("Primary computer · Answering now", "주 기기 · 지금 답하는 중"))
         return
     }
     PoolRow(
         icon = Icons.Outlined.Memory,
-        title = answering?.let(name) ?: text.of("No computer is answering", "답하는 컴퓨터가 없습니다"),
+        title = answering?.let(name) ?: text.of("No computer is answering", "답하는 기기가 없습니다"),
         detail = when {
             answering != null -> text.of("Answering for the main bot now", "지금 메인 봇의 답을 맡고 있습니다")
             availability.kind == BotPoolAvailabilityKind.WAITING ->
-                text.of("Messages wait until a computer that can answer is back", "답할 수 있는 컴퓨터가 돌아올 때까지 메시지가 기다립니다")
+                text.of("Messages wait until a computer that can answer is back", "답할 수 있는 기기가 돌아올 때까지 메시지가 기다립니다")
             else -> null
         },
     )
@@ -227,9 +226,9 @@ private fun PoolRows(availability: BotPoolAvailability, name: (String) -> String
         icon = if (availability.primaryAsleep) Icons.Outlined.Bedtime else Icons.Outlined.Computer,
         title = availability.primary?.let(name) ?: text.of("Not known yet", "아직 모름"),
         detail = if (availability.primaryAsleep) {
-            text.of("Primary computer · Asleep or offline", "주 컴퓨터 · 잠들었거나 오프라인")
+            text.of("Primary computer · Asleep or offline", "주 기기 · 잠들었거나 오프라인")
         } else {
-            text.of("Primary computer", "주 컴퓨터")
+            text.of("Primary computer", "주 기기")
         },
     )
 }
@@ -299,7 +298,7 @@ internal fun BotPoolFailoverBanner(snapshot: GoatBotFullSnapshot?) {
         )
     } ?: text.of(
         "$sleeping is asleep or offline, and no computer that can answer for the main bot is online. Messages wait until it is back.",
-        "${sleeping}이(가) 잠들었거나 오프라인이고, 메인 봇의 답을 맡을 수 있는 컴퓨터가 온라인에 없습니다. 메시지는 돌아올 때까지 기다립니다.",
+        "${sleeping}이(가) 잠들었거나 오프라인이고, 메인 봇의 답을 맡을 수 있는 기기가 온라인에 없습니다. 메시지는 돌아올 때까지 기다립니다.",
     )
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),

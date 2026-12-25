@@ -506,7 +506,6 @@ pub fn wire_resolve_machine_ref(
         .map_err(Into::into)
 }
 
-#[uniffi::export]
 pub fn wire_resolve_thread_target(
     ui_thread_id: String,
     connected_env_id: String,
@@ -567,7 +566,6 @@ pub fn wire_is_assistant_markdown_stream(stream_kind: Option<String>) -> bool {
     is_assistant_markdown_stream(stream_kind.as_deref())
 }
 
-#[uniffi::export]
 pub fn wire_is_placeholder_reply(text: String) -> bool {
     is_placeholder_reply(&text)
 }
@@ -717,13 +715,11 @@ pub fn wire_validate_phone_client_frame(
 }
 
 /// Validate a phone HTTP `(method, path)` against the mounted `phone_router` route table (`P0-26`).
-#[uniffi::export]
 pub fn wire_validate_phone_http_route(method: String, path: String) -> FfiWireContractValidation {
     validate_phone_http_route(&method, &path).into()
 }
 
 /// Validate a `PenHttpMedia` FFI request JSON (`P0-13`, `P0-14`, `P0-26`).
-#[uniffi::export]
 pub fn wire_validate_pen_http_request(request_json: String) -> FfiWireContractValidation {
     validate_pen_http_request(&request_json).into()
 }

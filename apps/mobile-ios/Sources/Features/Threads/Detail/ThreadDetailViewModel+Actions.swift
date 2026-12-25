@@ -268,6 +268,8 @@ extension ThreadDetailViewModel {
             runState = result.runState
             // Bumps ONLY silentRefreshGeneration (never explicitLoadGeneration, so concurrent load() finishes cleanly).
             confirmSentMessage(optimistic, with: result.message)
+            // The answer says only that a turn runs. The card says whether that turn takes a message.
+            applyTurnControl()
             return true
         } catch _ where hostHasMessage(requestID) {
             // The host's own copy is in the feed, so the message went out. Sending or queueing it again would run it twice.
@@ -289,7 +291,6 @@ extension ThreadDetailViewModel {
                 locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: queued, queuedAfter: snapshotRequestCounter))
                 outboxEntries.append(queued)
                 secretsHeldBack(secretIDs)
-                sendErrorMessage = ThreadDetailCopy.queuedOffline(openMachineName)
                 return true
             } catch {
                 restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)

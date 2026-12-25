@@ -61,12 +61,6 @@ class A8MediaRenderTest {
     private val ui = ComposeWindowDriver()
     private val outDir = File("build/outputs/a8-evidence/media")
 
-    private fun removeWindowsExcept(keep: View?) {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().filter { it !== keep }.forEach { remove.invoke(global, it, true) }
-    }
 
     // The capsule's + menu is a DropdownMenu; with Robolectric's unpaused Choreographer its frame loop spins until the
     // heap runs out. Paused, frames advance only in settle().
@@ -78,7 +72,7 @@ class A8MediaRenderTest {
 
     @After
     fun closeWindows() {
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
         ShadowChoreographer.reset()
     }
 
@@ -155,7 +149,7 @@ class A8MediaRenderTest {
             frame.recycle()
         }
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     @Test

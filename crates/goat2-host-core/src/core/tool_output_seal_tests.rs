@@ -399,6 +399,7 @@ async fn revert_checkpoint_restores_worktree_and_leaves_main_checkout_and_untrac
             engine: card.engine,
             follow_up_mode: FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         }
     };
     let wt_workspace: goat2_contracts::ThreadWorkspace =
@@ -660,6 +661,7 @@ async fn revert_checkpoint_blocks_same_and_sibling_thread_engine_starts_past_bas
             engine: card.engine,
             follow_up_mode: FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         }
     };
     let t1 = ThreadId::new("thr-restore-1");

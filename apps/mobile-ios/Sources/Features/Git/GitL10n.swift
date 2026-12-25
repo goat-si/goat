@@ -34,11 +34,11 @@ public enum GitL10n {
     }
 
     public static func detachedHead(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Detached HEAD", ko: "분리된 HEAD", locale: locale)
+        GoatL10n.sourceText("Detached HEAD", locale: locale)
     }
 
     public static func detachedHeadParenthesized(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("(detached HEAD)", ko: "(분리된 HEAD)", locale: locale)
+        GoatL10n.sourceText("(detached HEAD)", locale: locale)
     }
 
     // MARK: - Branches & Worktrees
@@ -494,7 +494,7 @@ public enum GitL10n {
     }
 
     public static func detachedHeadBeforePush(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Detached HEAD: checkout a branch before pushing.", ko: "분리된 HEAD: 푸시하려면 먼저 브랜치를 체크아웃하세요.", locale: locale)
+        GoatL10n.sourceText("Detached HEAD: checkout a branch before pushing.", locale: locale)
     }
 
     public static func commitOrStashBeforePush(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -522,7 +522,13 @@ public enum GitL10n {
     }
 
     public static func detachedHeadBeforePR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Detached HEAD: checkout a branch before creating \(shortLabelWithArticle).", ko: "분리된 HEAD: PR을 만들려면 먼저 브랜치를 체크아웃하세요.", locale: locale)
+        switch shortLabelWithArticle {
+        case "a PR": GoatL10n.sourceText("Detached HEAD: checkout a branch before creating a PR.", locale: locale)
+        case "an MR": GoatL10n.sourceText("Detached HEAD: checkout a branch before creating an MR.", locale: locale)
+        case "a change request":
+            GoatL10n.sourceText("Detached HEAD: checkout a branch before creating a change request.", locale: locale)
+        default: "Detached HEAD: checkout a branch before creating \(shortLabelWithArticle)."
+        }
     }
 
     public static func addOriginBeforePR(_ shortLabelWithArticle: String, locale: Locale = GoatL10n.activeLocale) -> String {

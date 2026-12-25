@@ -218,6 +218,7 @@ async fn blocked_open_app_stops_batch_with_structured_next_step() {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let reply = engine
         .call(
@@ -923,6 +924,7 @@ async fn a_companion_phone_is_bound_only_while_it_is_connected() {
             deadline: tokio::time::Instant::now() + Duration::from_secs(10),
             secret_requests: None,
             cursor_batch_hook: None,
+            upload_roots: Default::default(),
         };
         engine.call(
             ctx,
@@ -971,6 +973,7 @@ async fn fill_login_is_refused_on_a_companion_phone() {
         deadline: tokio::time::Instant::now() + Duration::from_secs(10),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
     let args = serde_json::json!({ "secretRef": "secret-ref-for-a-login" });
     let refused = engine

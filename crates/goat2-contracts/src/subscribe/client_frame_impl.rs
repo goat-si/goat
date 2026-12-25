@@ -438,6 +438,9 @@ impl ClientFrame {
             | Self::ArtifactMarkOpened {
                 client_request_id, ..
             }
+            | Self::ArtifactShare {
+                client_request_id, ..
+            }
             | Self::ArtifactPreviews {
                 client_request_id, ..
             }
@@ -805,6 +808,12 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::TestWebhookTask {
+                client_request_id, ..
+            }
+            | Self::TestGateScript {
+                client_request_id, ..
+            }
+            | Self::PauseThreadAutomations {
                 client_request_id, ..
             }
             | Self::ReplayWebhookDelivery {

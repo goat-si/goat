@@ -81,8 +81,8 @@ internal object LiveGoatBotParityCalls {
     }
 
     /** Keeps the messages waiting in the bot thread's queue from its newest page. Older pages say nothing about them. */
-    fun keepQueue(scopedThreadKey: String, rawPage: String, older: Boolean) {
-        if (!older) ServerQueueAndHoldStore.recordPage(scopedThreadKey, rawPage)
+    fun keepQueue(scopedThreadKey: String, newestPage: String) {
+        ServerQueueAndHoldStore.recordPage(scopedThreadKey, newestPage)
     }
 
     fun userAttachment(attachment: ComposerAttachment): GoatBotUserAttachment = GoatBotUserAttachment(

@@ -137,3 +137,28 @@ fn file_settings_preserve_duplicate_field_refusal() {
     let nested_duplicate = r#"{"version":1,"settings":{"storageCleanup":{"worktreeOnMerge":true,"worktreeOnMerge":false}}}"#;
     assert!(serde_json::from_str::<HostSettingsFile>(nested_duplicate).is_err());
 }
+
+/// Every client loads the settings when it starts, so the defaults of these two stay off the wire.
+#[test]
+fn build_output_settings_are_sent_only_when_they_are_not_the_default() {
+    let keys = ["worktreeBuildOutputHours", "worktreeBuildOutputBudgetGib"];
+    let mut settings = StorageCleanupSettings::default();
+    let sent = json!(settings);
+    let shown = settings.shown();
+    for (key, default) in keys.iter().zip([24, 50]) {
+        assert_eq!(sent.get(key), None);
+        assert_eq!(shown[key], json!(default));
+    }
+    settings.worktree_build_output_hours = None;
+    settings.worktree_build_output_budget_gib = Some(7);
+    let sent = json!(settings);
+    assert_eq!(
+        sent.get(keys[0]),
+        Some(&json!(null)),
+        "off is not the default"
+    );
+    assert_eq!(sent[keys[1]], json!(7));
+    assert_eq!(settings.shown(), sent);
+    let back: StorageCleanupSettings = serde_json::from_value(sent).unwrap();
+    assert_eq!(back, settings);
+}

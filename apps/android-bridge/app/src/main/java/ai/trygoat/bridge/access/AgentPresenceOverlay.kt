@@ -3,6 +3,7 @@ package ai.trygoat.bridge.access
 import android.accessibilityservice.AccessibilityService
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -15,6 +16,7 @@ import android.widget.TextView
 import ai.trygoat.bridge.R
 import ai.trygoat.bridge.control.BridgeControlState
 import ai.trygoat.bridge.control.Origin
+import ai.trygoat.bridge.control.PausedBy
 import ai.trygoat.bridge.rpc.BridgeException
 import ai.trygoat.bridge.rpc.ErrorCode
 import ai.trygoat.bridge.rpc.PresencePort
@@ -35,12 +37,16 @@ class AgentPresenceOverlay(
     private val service: AccessibilityService,
     private val control: BridgeControlState,
     private val scope: CoroutineScope,
+    covered: Boolean = false,
+    private val onCovered: (Boolean) -> Unit = {},
     private val screenSize: () -> ScreenSize,
 ) : PresencePort {
     private val windows = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val density = service.resources.displayMetrics.density
     private val glow = EdgeGlowView(service)
+    private val cover = View(service).apply { setBackgroundColor(Color.BLACK) }
     private val status = label(R.color.overlay_line)
+    private val show = button()
     private val pause = button()
     private val revoke = button()
     private val pill = LinearLayout(service).apply {
@@ -53,25 +59,52 @@ class AgentPresenceOverlay(
         }
         setPadding(dp(18), 0, dp(6), 0)
         addView(status)
+        addView(show)
         addView(pause)
         addView(revoke)
     }
     private val pillParams = params(WindowManager.LayoutParams.WRAP_CONTENT, dp(PILL_HEIGHT_DP), touchable = true)
     private var attached = false
+    private var coverWanted = covered && COVER_SUPPORTED
+
+    @Volatile
+    private var coverAttached = false
     private var connected = false
     private var suppressed = false
     private var ownScreenVisible = false
     private var glowUntil: Job? = null
     private var edge = PillEdge.TOP
-    private val listener = BridgeControlState.Listener { _, _, _ -> scope.launch(Dispatchers.Main.immediate) { render() } }
+    private val listener = BridgeControlState.Listener { before, after, origin ->
+        val personPaused = origin == Origin.PERSON && after.pausedBy == PausedBy.PERSON && before.pausedBy != PausedBy.PERSON
+        scope.launch(Dispatchers.Main.immediate) { if (personPaused) setCovered(false) else render() }
+    }
+
+    override val isScreenCovered: Boolean get() = coverAttached
 
     init {
+        show.setText(R.string.show_screen)
+        show.setOnClickListener { setCovered(false) }
         pause.setOnClickListener {
             if (control.snapshot().paused) control.resume(Origin.PERSON) else control.pause(Origin.PERSON)
         }
         revoke.setText(R.string.revoke_all)
         revoke.setOnClickListener { control.revoke(Origin.PERSON) }
         control.addListener(listener)
+        // After a restart of the service the cover is back before the host can do anything here.
+        if (coverWanted) render()
+    }
+
+    /**
+     * Turns the display black for people nearby. Only the person calls this. A lost connection, a revoke or this app in front leave
+     * the cover where it is, because each of them could show the screen without the person knowing.
+     */
+    fun setCovered(value: Boolean) {
+        val wanted = value && COVER_SUPPORTED
+        if (wanted != coverWanted) {
+            coverWanted = wanted
+            onCovered(wanted)
+        }
+        render()
     }
 
     fun setConnected(value: Boolean) {
@@ -99,30 +132,60 @@ class AgentPresenceOverlay(
         control.removeListener(listener)
         glowUntil?.cancel()
         connected = false
+        // The windows end with the service. The choice stays, for the next start of it.
+        coverWanted = false
         render()
     }
 
     private fun render() {
         val state = control.snapshot()
-        val wanted = connected && !state.revoked && !ownScreenVisible
+        val wanted = coverWanted || (connected && !state.revoked && !ownScreenVisible)
+        // Windows of one kind lie in the order they were added, so the bar goes on again above a new cover.
+        if (attached && coverWanted != coverAttached) removeWindows()
         if (wanted && !attached) {
+            if (coverWanted) {
+                windows.addView(cover, coverParams())
+                coverAttached = true
+            }
             windows.addView(glow, params(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, false))
             windows.addView(pill, pillParams.apply { place(this) })
             attached = true
         } else if (!wanted && attached) {
-            windows.removeViewImmediate(glow)
-            windows.removeViewImmediate(pill)
-            attached = false
+            removeWindows()
         }
         if (state.paused) {
             glow.glowing = false
             glow.cursor = null
         }
         status.setText(if (state.paused) R.string.pill_paused else R.string.pill_connected)
+        status.visibility = if (coverAttached) View.GONE else View.VISIBLE
+        show.visibility = if (coverAttached) View.VISIBLE else View.GONE
         pause.setText(if (state.paused) R.string.resume else R.string.pause)
+        pause.visibility = if (state.revoked) View.GONE else View.VISIBLE
+        revoke.visibility = pause.visibility
         val alpha = if (suppressed) 0f else 1f
+        // The cover is never made transparent. A picture is put together from the windows below it instead.
         glow.alpha = alpha
         pill.alpha = alpha
+    }
+
+    private fun removeWindows() {
+        windows.removeViewImmediate(glow)
+        windows.removeViewImmediate(pill)
+        if (coverAttached) windows.removeViewImmediate(cover)
+        coverAttached = false
+        attached = false
+    }
+
+    /** Larger than the display in both directions, so a rotation shows no edge. Touches go to the app below, for the host. */
+    private fun coverParams(): WindowManager.LayoutParams {
+        val screen = screenSize()
+        val side = maxOf(screen.width, screen.height) + 2 * dp(COVER_MARGIN_DP)
+        return params(side, side, touchable = false).apply {
+            gravity = Gravity.CENTER
+            format = PixelFormat.OPAQUE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) fitInsetsTypes = 0
+        }
     }
 
     /**
@@ -232,15 +295,18 @@ class AgentPresenceOverlay(
 
     private fun dp(value: Int): Int = (value * density).toInt()
 
-    private companion object {
-        const val PILL_HEIGHT_DP = 52
-        const val INSET_DP = 48
-        const val GLOW_MS = 4000L
-        const val FRAME_MS = 16L
-        const val GLIDE_STEPS = 12
-        const val RIPPLE_STEPS = 16
-        const val MOVE_MS = 50L
-        const val FRAME_TIMEOUT_MS = 500L
+    companion object {
+        /** Before Android 13 the system does not promise that gestures pass a window that hides everything. */
+        val COVER_SUPPORTED: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        private const val COVER_MARGIN_DP = 64
+        private const val PILL_HEIGHT_DP = 52
+        private const val INSET_DP = 48
+        private const val GLOW_MS = 4000L
+        private const val FRAME_MS = 16L
+        private const val GLIDE_STEPS = 12
+        private const val RIPPLE_STEPS = 16
+        private const val MOVE_MS = 50L
+        private const val FRAME_TIMEOUT_MS = 500L
     }
 }
 

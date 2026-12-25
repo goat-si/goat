@@ -8,7 +8,8 @@ enum ThreadAssistantReplyFallback {
     private typealias Scalars = ArraySlice<Unicode.Scalar>
     private typealias Fence = (mark: Unicode.Scalar, length: Int)
 
-    static func sanitize(_ text: String, streaming: Bool) -> String {
+    static func sanitize(_ raw: String, streaming: Bool) -> String {
+        let text = ThreadLeafDirectives.strip(raw, streaming: streaming)
         let whole = Scalars(Array(text.unicodeScalars))
         let start = echoAnswerStart(whole)
         let answer = start == whole.startIndex ? whole : whole[start...].trimmedStart
@@ -570,6 +571,59 @@ private extension ArraySlice where Element == Unicode.Scalar {
             index += 1
         }
         return nil
+    }
+}
+
+/// Swift copy of `crates/goat2-contracts/src/leaf_directives.rs`: a line that is only `::name{...}` is an engine's own
+/// directive and nothing for a person, except the `::artifact-template{...}` that GOAT draws.
+enum ThreadLeafDirectives {
+    private static let supported = "artifact-template"
+
+    static func strip(_ text: String, streaming: Bool) -> String {
+        guard text.contains("::") || (streaming && text.hasSuffix(":")) else { return text }
+        let lines = text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { String($0) }
+        var fence: (mark: Character, length: Int)?
+        var kept: [String] = []
+        for (index, raw) in lines.enumerated() {
+            let line = raw.unicodeScalars.last == "\r" ? String(raw.unicodeScalars.dropLast()) : raw
+            let mark = fenceMark(line)
+            if let open = fence {
+                if let mark, mark.mark == open.mark, mark.length >= open.length, mark.rest.allSatisfy(\.isWhitespace) { fence = nil }
+            } else if let mark {
+                fence = (mark.mark, mark.length)
+            } else if isDirective(line, isGrowing: streaming && index == lines.count - 1) {
+                continue
+            }
+            kept.append(raw)
+        }
+        guard kept.count < lines.count else { return text }
+        return kept.joined(separator: "\n").trimmingCharacters(in: .newlines)
+    }
+
+    private static func unindented(_ line: String) -> Substring? {
+        let body = line.drop { $0 == " " }
+        return line.count - body.count <= 3 ? body : nil
+    }
+
+    private static func fenceMark(_ line: String) -> (mark: Character, length: Int, rest: Substring)? {
+        guard let body = unindented(line), let mark = body.first, mark == "`" || mark == "~" else { return nil }
+        let length = body.prefix { $0 == mark }.count, rest = body.dropFirst(length)
+        return length >= 3 && !(mark == "`" && rest.contains("`")) ? (mark, length, rest) : nil
+    }
+
+    /// While the line grows, also one that may still become a directive.
+    private static func isDirective(_ line: String, isGrowing: Bool) -> Bool {
+        guard let body = unindented(line) else { return false }
+        guard body.hasPrefix("::") else { return isGrowing && body == ":" }
+        let rest = body.dropFirst(2)
+        let name = rest.prefix { $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "_" || $0 == "-") }
+        let after = rest.dropFirst(name.count)
+        guard let first = name.first else { return isGrowing && after.isEmpty }
+        guard first.isLowercase else { return false }
+        if after.isEmpty { return isGrowing }
+        guard name != supported, after.first == "{" else { return false }
+        if String(after).trimmingCharacters(in: .whitespaces).hasSuffix("}") { return true }
+        return isGrowing && !after.contains("}")
     }
 }
 #endif

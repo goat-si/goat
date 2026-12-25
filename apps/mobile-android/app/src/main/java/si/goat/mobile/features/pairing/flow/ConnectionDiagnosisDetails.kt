@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -44,11 +45,13 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.features.pairing.pairing.ConnectionDiagnosis
 import si.goat.mobile.features.pairing.pairing.ConnectionHopResult
 import si.goat.mobile.features.pairing.pairing.EnvironmentMachineKind
 import si.goat.mobile.designsystem.theme.GoatTheme
 import java.util.Locale
+import si.goat.mobile.designsystem.l10n.CopyTranslator
 import si.goat.mobile.designsystem.l10n.appCopy
 
 private fun hopMark(result: ConnectionHopResult): String = when (result) {
@@ -57,10 +60,26 @@ private fun hopMark(result: ConnectionHopResult): String = when (result) {
     ConnectionHopResult.UNCHECKED -> "–"
 }
 
-private fun hopNote(result: ConnectionHopResult): String = when (result) {
+private fun hopNote(result: ConnectionHopResult, help: CopyTranslator): String = when (result) {
     ConnectionHopResult.OK -> ""
-    ConnectionHopResult.FAILED -> " · Failed"
-    ConnectionHopResult.UNCHECKED -> " · Not checked"
+    ConnectionHopResult.FAILED -> " · " + help("Failed")
+    ConnectionHopResult.UNCHECKED -> " · " + help("Not checked")
+}
+
+/**
+ * The words of a machine's connection: its status line, and what failed and what to try (LivePairingHost.diagnoseHostConnection). They are
+ * written in English there and shown in the phone's language here. "Copy diagnostics" stays in English for the person who helps.
+ */
+@Composable
+internal fun connectionHelpCopy(): CopyTranslator {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    return remember(context, configuration) {
+        CopyTranslator(
+            context.resources.getStringArray(R.array.b33_connection_source).asList(),
+            context.resources.getStringArray(R.array.b33_connection_text).asList(),
+        )
+    }
 }
 
 /**
@@ -126,6 +145,7 @@ fun ConnectionDiagnosisDetails(
     modifier: Modifier = Modifier,
 ) {
     val tr = appCopy()
+    val help = connectionHelpCopy()
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val hapticFeedback = LocalHapticFeedback.current
@@ -138,7 +158,7 @@ fun ConnectionDiagnosisDetails(
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             diagnosis.hops.forEach { hop ->
                 Text(
-                    text = "${hopMark(hop.result)}  ${hop.label}${hopNote(hop.result)}",
+                    text = "${hopMark(hop.result)}  ${help(hop.label)}${hopNote(hop.result, help)}",
                     style = PairingText.sm,
                     color = if (hop.result == ConnectionHopResult.FAILED) {
                         colors.danger
@@ -157,7 +177,7 @@ fun ConnectionDiagnosisDetails(
             )
             diagnosis.steps.forEachIndexed { index, step ->
                 Text(
-                    text = "${index + 1}. $step",
+                    text = "${index + 1}. ${help(step)}",
                     style = PairingText.sm,
                     color = colors.foregroundMuted,
                 )
@@ -165,9 +185,10 @@ fun ConnectionDiagnosisDetails(
         }
 
         if (diagnosis.facts.isNotEmpty()) {
-            val factsText = remember(diagnosis.facts) {
+            val factsText = remember(diagnosis.facts, help) {
                 diagnosis.facts.joinToString(separator = "\n") { (label, value) ->
-                    "$label: $value"
+                    // The other values are codes, numbers and times.
+                    "${help(label)}: ${if (label == "Route") help(value) else value}"
                 }
             }
             SelectionContainer {

@@ -1,5 +1,12 @@
 package si.goat.mobile
 
+import si.goat.mobile.Beta17RemoteFixtures.Companion.HUB_ENV
+import si.goat.mobile.Beta17RemoteFixtures.Companion.HUB_CWD
+import si.goat.mobile.Beta17RemoteFixtures.Companion.REMOTE_NODE
+import si.goat.mobile.Beta17RemoteFixtures.Companion.REMOTE_NAME
+import si.goat.mobile.Beta17RemoteFixtures.Companion.REMOTE_CWD
+import si.goat.mobile.Beta17RemoteFixtures.Companion.REMOTE_THREAD_ID
+import si.goat.mobile.testsupport.LinkedSecretStore as InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -47,144 +54,7 @@ import si.goat.mobile.features.devtools.PrState
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
-class Beta17SilentWireRemoteRpcTest {
-
-    @After
-    fun drainMainLooper() {
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-            .idleFor(java.time.Duration.ofMillis(16))
-    }
-
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
-
-    private fun attachHubWithRemotePeer(
-        bridge: FakeNativeClientBridge,
-        dispatcher: kotlinx.coroutines.CoroutineDispatcher,
-        seedHubProject: Boolean = true,
-        seedRemoteCard: Boolean = true,
-    ): Pair<LiveGoatCoreClient, String> {
-        val store = InMemorySecretStore()
-        CutoverPairedMachineStore(store).savePairedMachines(
-            listOf(
-                CutoverPairedMachineRecord(
-                    environmentId = HUB_ENV,
-                    label = "Mac Studio",
-                    nodeId = "pennode".padEnd(26, 'a'),
-                    remoteNoisePubB64 = "a".repeat(43),
-                    deviceId = "dev-$HUB_ENV",
-                    relays = listOf("wss://relay.example.com"),
-                    direct = emptyList(),
-                    routeKind = ConnectionRouteKind.PEN_RELAY,
-                    phoneKeyRef = null,
-                ),
-            ),
-        )
-        val client = LiveGoatCoreClient(
-            penChannel = PenChannel.DEV,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = dispatcher,
-        )
-        val socketId = bridge.openedManagedSockets.lastOrNull { it.first == HUB_ENV }?.second?.socketId
-            ?: "pen-$HUB_ENV-1"
-        bridge.emitChange(
-            NativeClientChange(
-                revision = 1L,
-                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
-                environmentId = HUB_ENV,
-                socketId = socketId,
-                attachmentEpoch = 1L,
-                connected = true,
-            ),
-        )
-        bridge.emitInboundFrame(
-            HUB_ENV,
-            socketId,
-            JSONObject()
-                .put("type", "phone_hello")
-                .put(
-                    "scopes",
-                    JSONArray()
-                        .put("orchestration:operate")
-                        .put("orchestration:read")
-                        .put("filesystem:read")
-                        .put("filesystem:write"),
-                )
-                .toString(),
-        )
-        bridge.emitInboundFrame(
-            HUB_ENV,
-            socketId,
-            JSONObject()
-                .put("type", "fleet_summary")
-                .put("subId", "sub-fleet-summary")
-                .put("seq", 1)
-                .put(
-                    "machines",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("machine", JSONObject().put("nodeId", REMOTE_NODE).put("name", REMOTE_NAME))
-                            .put("state", "online")
-                            .put("running", 1),
-                    ),
-                )
-                .toString(),
-        )
-        if (seedHubProject) {
-            bridge.emitInboundFrame(
-                HUB_ENV,
-                socketId,
-                JSONObject()
-                    .put("type", "projects")
-                    .put(
-                        "projects",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("id", "proj-hub")
-                                .put("title", "Hub Repo")
-                                .put("workspaceRoot", HUB_CWD),
-                        ),
-                    )
-                    .toString(),
-            )
-        }
-        if (seedRemoteCard) {
-            // Card-only remote peer (real production frame flow: no synthetic remote `projects` frame).
-            bridge.emitInboundFrame(
-                HUB_ENV,
-                socketId,
-                JSONObject()
-                    .put("type", "card_changed")
-                    .put(
-                        "card",
-                        JSONObject()
-                            .put("id", REMOTE_THREAD_ID)
-                            .put("title", "Remote Linux Task")
-                            .put("projectId", "proj-linux")
-                            .put("projectTitle", "Linux Repo")
-                            .put("effectiveCwd", REMOTE_CWD)
-                            .put("machine", JSONObject().put("nodeId", REMOTE_NODE).put("name", REMOTE_NAME))
-                            .put("state", "idle"),
-                    )
-                    .toString(),
-            )
-        }
-        return client to socketId
-    }
-
-    // -------------------------------------------------------------------------
-    // [P0-6a] fork_thread (`LiveNewTaskAndHistoryCalls.forkThreadFromMessage`)
-    // -------------------------------------------------------------------------
-
+class Beta17SilentWireRemoteRpcTest : Beta17RemoteFixtures() {
     @Test
     fun p0_6_forkThreadFromMessageRoutesRemotePeerViaHubWithMachineAndPreservesLocalDirect() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -569,77 +439,4 @@ class Beta17SilentWireRemoteRpcTest {
     // [P1-4] Files scope `createWorkspaceDirectory` never falls back to `create_directory`
     // -------------------------------------------------------------------------
 
-    @Test
-    fun p1_4_projectOnlyCreateWorkspaceDirectoryRefusesCleanlyWithoutCallingCreateDirectory() = runTest {
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val bridge = FakeNativeClientBridge()
-        bridge.rpcResponder = { rpc ->
-            true to when (rpc.method) {
-                LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_CREATE_DIRECTORY ->
-                    """{"workspaceDirectoryCreated":{"relativePath":"docs/specs"}}"""
-                else -> "{}"
-            }
-        }
-        val (live, _) = attachHubWithRemotePeer(bridge, dispatcher)
-        runCurrent()
-
-        val surfaces = LiveGoatCoreClientDevSurfaces(
-            performRpc = { envId, method, params, cid -> live.runtime.performCanonicalRpc(envId, method, params, cid) },
-            subscribeTopic = { _, _, _, _ -> true },
-            sendFireAndForget = { _, _ -> true },
-            terminalState = LiveTerminalFrameState(clockMs = { 1_000L }),
-            runtime = live.runtime,
-        )
-
-        // 1. Project-only Files scope (`threadId = null`, blank, or env-only) must fail locally with `not_available`
-        //    and NEVER invoke `create_directory` (which fails with `protected_location` inside Git repos).
-        val countBefore = bridge.sentRpcs.size
-        val nullThreadRes = surfaces.createWorkspaceDirectory(
-            threadId = null,
-            relativePath = "docs/specs",
-            environmentId = HUB_ENV,
-            projectId = "proj-hub",
-            explicitCwd = HUB_CWD,
-        )
-        assertTrue("Project-only createWorkspaceDirectory must fail cleanly", nullThreadRes is CoreValueResult.Failure)
-        val failure = nullThreadRes as CoreValueResult.Failure
-        assertEquals("not_available", failure.errorCode)
-        assertTrue(failure.isUnavailable)
-
-        val blankThreadRes = surfaces.createWorkspaceDirectory(
-            threadId = "   ",
-            relativePath = "docs/specs",
-            environmentId = HUB_ENV,
-            explicitCwd = HUB_CWD,
-        )
-        assertTrue("Blank threadId createWorkspaceDirectory must fail cleanly", blankThreadRes is CoreValueResult.Failure)
-        assertEquals("Project-only createWorkspaceDirectory must send zero RPCs", countBefore, bridge.sentRpcs.size)
-        assertTrue(
-            "Must NEVER call create_directory",
-            bridge.sentRpcs.none { it.method == LiveGoatCoreClientDevSurfaces.METHOD_CREATE_DIRECTORY },
-        )
-
-        // 2. Thread-scoped remote peer Files scope succeeds via `workspace_create_directory` with `machine` + `threadId`.
-        val remoteThreadRes = surfaces.createWorkspaceDirectory(
-            threadId = "$REMOTE_NODE::$REMOTE_THREAD_ID",
-            relativePath = "docs/specs",
-        )
-        assertEquals(CoreValueResult.Success("docs/specs"), remoteThreadRes)
-        val mkdirRpc = bridge.sentRpcs.last { it.method == LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_CREATE_DIRECTORY }
-        assertEquals(HUB_ENV, mkdirRpc.environmentId)
-        val mkdirParams = JSONObject(mkdirRpc.paramsJson)
-        assertEquals(REMOTE_CWD, mkdirParams.getString("cwd"))
-        assertEquals(REMOTE_THREAD_ID, mkdirParams.getString("threadId"))
-        assertEquals("docs/specs", mkdirParams.getString("relativePath"))
-        assertEquals(REMOTE_NODE, mkdirParams.getJSONObject("machine").getString("nodeId"))
-    }
-
-    companion object {
-        private const val HUB_ENV = "env-hub-1"
-        private const val HUB_CWD = "/srv/hub-repo"
-        private const val REMOTE_NODE = "node-remote-linux"
-        private const val REMOTE_NAME = "Linux Box"
-        private const val REMOTE_CWD = "/srv/linux-repo"
-        private const val REMOTE_THREAD_ID = "thr-remote-42"
-    }
 }

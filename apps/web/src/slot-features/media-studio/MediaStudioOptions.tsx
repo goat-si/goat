@@ -5,7 +5,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import {
-  groupMediaModelsByRoute,
   isLargeMediaTier,
   MEDIA_STUDIO_MAX_COUNT,
   MEDIA_STUDIO_MODES,
@@ -16,16 +15,16 @@ import {
   type MediaRouteKind,
   type MediaStudioExpectedOutput,
   type MediaStudioMode,
-  type MediaStudioOptionChange,
   type MediaStudioReference,
 } from "@goat2/client";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
-import { ChevronDownIcon, CloseSmallIcon, GeminiBrandIcon, MaskBrushIcon, MediaImageIcon, MediaVideoIcon, EditPencilIcon, PlusIcon, RatioGlyph } from "../../media-gen/icons.tsx";
+import { ChevronDownIcon, CloseSmallIcon, GeminiBrandIcon, MediaImageIcon, MediaVideoIcon, EditPencilIcon, PlusIcon, RatioGlyph } from "../../media-gen/icons.tsx";
 import { HintButton } from "../../media-gen/HintButton.tsx";
 import { formatMediaRatioLabel, formatMediaSizeLabel, mediaFormatLabel, mediaQualityLabel } from "../../media-gen/studio.ts";
 import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
 import { observeResize } from "../../uiHelpersEntry.ts";
-import type { MediaStudioController, MediaStudioSwitchNotice } from "./useMediaStudioController.ts";
+import { FormatOptions, MaskButton, ModelOptions } from "./deferredMediaStudioParts.tsx";
+import type { MediaStudioController } from "./useMediaStudioController.ts";
 
 type T = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -43,11 +42,6 @@ export function MediaProviderMark({ provider, size = 13 }: { readonly provider: 
   }
   const driver = PROVIDER_DRIVER[provider];
   return driver ? <ProviderGlyph driver={driver} size={size} /> : <MediaImageIcon className="size-3.5" />;
-}
-
-export function routeGroupLabelKey(routeKind: MediaRouteKind) {
-  if (routeKind === "byos_cli") return "mediaGen.route.byosCli" as const;
-  return "mediaGen.route.byok" as const;
 }
 
 export function routeShortLabelKey(routeKind: MediaRouteKind) {
@@ -84,7 +78,7 @@ export function radioGroupKeys<V>(options: ReadonlyArray<V>, value: V | null, on
 }
 
 /** Roving tab stop: the chosen radio (or the first when none is) is the group's one Tab stop. */
-function tabStop(checked: boolean, index: number, anyChecked: boolean): number {
+export function tabStop(checked: boolean, index: number, anyChecked: boolean): number {
   return checked || (!anyChecked && index === 0) ? 0 : -1;
 }
 
@@ -113,41 +107,6 @@ export function usePopoverDismiss(box: HTMLElement | null, onClose: (returnFocus
       document.removeEventListener("keydown", onKey, true);
     };
   }, [box, onClose, nested]);
-}
-
-/**
- * The studio's options when the frame shows no sidebar (narrow windows, or the sidebar closed): the same library
- * filters and create options in one opaque sheet over the stage, opened from the prompt bar. Escape, the backdrop or
- * Close dismiss it; focus goes back to the chip that opened it.
- */
-export function OptionsSheet({ label, onClose, children }: { readonly label: string; readonly onClose: (returnFocus: boolean) => void; readonly children: ReactNode }) {
-  const t = useWebT();
-  const [box, setBox] = useState<HTMLDivElement | null>(null);
-  usePopoverDismiss(box, onClose, ".ms-menu");
-  return (
-    <>
-      <div className="ms-sheet-scrim" aria-hidden="true" data-media-options-scrim="" />
-      <div
-        className="ms-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label={label}
-        data-media-options-sheet=""
-        ref={(el) => {
-          setBox(el);
-          if (el && !el.contains(document.activeElement)) focusPopover(el);
-        }}
-      >
-        <div className="ms-sheet-head">
-          <span className="ms-side-title">{label}</span>
-          <button type="button" className="ms-sheet-close" aria-label={t("mediaGen.lightbox.close")} onClick={() => onClose(true)} data-media-options-close="">
-            <CloseSmallIcon className="size-3.5" />
-          </button>
-        </div>
-        {children}
-      </div>
-    </>
-  );
 }
 
 /** Moves focus into a popover that just opened: its chosen radio, else its first control. */
@@ -213,53 +172,6 @@ export function ModePicker({ mode, onChange }: { readonly mode: MediaStudioMode;
           <ModeIcon mode={m} />
           {t(modeLabelKey(m))}
         </button>
-      ))}
-    </div>
-  );
-}
-
-export function ModelOptions({
-  models,
-  activeKey,
-  onPick,
-}: {
-  readonly models: ReadonlyArray<MediaModelCapability>;
-  readonly activeKey: string | null;
-  readonly onPick: OptionPick<MediaModelCapability>;
-}) {
-  const t = useWebT();
-  const configured = models.filter((m) => m.configured);
-  const groups = groupMediaModelsByRoute(configured);
-  const ordered = groups.flatMap((g) => g.models);
-  const active = ordered.find((m) => mediaModelKey(m) === activeKey) ?? null;
-  return (
-    <div role="radiogroup" aria-label={t("mediaGen.studio.model")} className="ms-list" data-media-model-picker="" onKeyDown={radioGroupKeys(ordered, active, onPick)}>
-      {groups.map((group) => (
-        <div key={group.routeKind} className="ms-group" data-media-route-group={group.routeKind}>
-          <div className="ms-group-label">{t(routeGroupLabelKey(group.routeKind))}</div>
-          {group.models.map((m) => {
-            const key = mediaModelKey(m);
-            const routeKind = mediaModelRouteKind(m);
-            return (
-              <button
-                key={key}
-                type="button"
-                role="radio"
-                aria-checked={key === activeKey}
-                tabIndex={tabStop(key === activeKey, ordered.indexOf(m), active !== null)}
-                className="ms-row"
-                data-media-model={m.modelId}
-                data-media-provider={m.provider}
-                data-media-route-kind={routeKind}
-                onClick={() => onPick(m, false)}
-              >
-                <MediaProviderMark provider={m.provider} />
-                <span className="ms-row-label">{m.displayName}</span>
-                <span className="ms-row-meta">{t(routeShortLabelKey(routeKind))}</span>
-              </button>
-            );
-          })}
-        </div>
       ))}
     </div>
   );
@@ -555,52 +467,6 @@ export function mediaQualityHint(quality: string, t: T): string | null {
   }
 }
 
-/** Format and Transparent background: one chip grammar (PHIL-05), the toggle is a segment that is pressed or not. */
-export function FormatOptions({ studio }: { readonly studio: MediaStudioController }) {
-  const t = useWebT();
-  const transparentLabel = t("mediaGen.studio.transparent");
-  return (
-    <div className="ms-more-body">
-      <span className="ms-size-label">{t("mediaGen.studio.format")}</span>
-      <ChoiceChips
-        name="format"
-        label={t("mediaGen.studio.format")}
-        options={studio.formats}
-        value={studio.options.outputFormat}
-        format={(f) => mediaFormatLabel(f)}
-        onPick={(f) => studio.setFormat(f)}
-      />
-      <div data-media-transparent-row="">
-        {studio.supportsTransparent ? (
-          <div className="goat2-segmented">
-            <button
-              type="button"
-              className="goat2-segment"
-              aria-pressed={studio.options.transparentBackground}
-              data-media-transparent=""
-              onClick={() => studio.setTransparent(!studio.options.transparentBackground)}
-            >
-              {transparentLabel}
-            </button>
-          </div>
-        ) : (
-          <HintButton
-            type="button"
-            className="ms-option-fact"
-            aria-disabled="true"
-            aria-label={t("mediaGen.studio.unavailableLabel", { option: transparentLabel, reason: t("mediaGen.studio.notOffered") })}
-            hint={t("mediaGen.studio.notOffered")}
-            data-media-transparent=""
-            data-media-option-unavailable=""
-          >
-            {transparentLabel}
-          </HintButton>
-        )}
-      </div>
-    </div>
-  );
-}
-
 /** The sidebar's More: Format and Transparent background, closed by default; the header names only what differs. */
 export function MoreOptions({ studio }: { readonly studio: MediaStudioController }) {
   const t = useWebT();
@@ -625,42 +491,6 @@ export function MoreOptions({ studio }: { readonly studio: MediaStudioController
       ) : null}
     </div>
   );
-}
-
-/** A whole sentence per option, so no language has to glue a label to a verb (N1). */
-const BY_MODEL: Readonly<Record<Exclude<MediaStudioOptionChange["field"], "transparentBackground">, WebTranslationKey>> = {
-  aspectRatio: "mediaGen.change.byModelRatio",
-  resolution: "mediaGen.change.byModelResolution",
-  quality: "mediaGen.change.byModelQuality",
-  outputFormat: "mediaGen.change.byModelFormat",
-  durationSeconds: "mediaGen.change.byModelLength",
-};
-
-const CHANGE_LABEL: Readonly<Record<MediaStudioOptionChange["field"], WebTranslationKey>> = {
-  aspectRatio: "mediaGen.studio.shape",
-  resolution: "mediaGen.studio.resolution",
-  quality: "mediaGen.studio.quality",
-  outputFormat: "mediaGen.studio.format",
-  transparentBackground: "mediaGen.studio.transparent",
-  durationSeconds: "mediaGen.studio.length",
-};
-
-function changeValue(change: MediaStudioOptionChange, value: string | number | boolean, t: T): string {
-  if (change.field === "quality") return mediaQualityLabel(String(value), t);
-  if (change.field === "outputFormat") return mediaFormatLabel(String(value));
-  if (change.field === "durationSeconds") return t("mediaGen.studio.seconds", { seconds: String(value) });
-  return String(value);
-}
-
-/** One quiet line naming what a model switch changed: "For Grok Imagine: Resolution 4K → 2k · Shape 21:9 → 16:9". */
-export function describeSwitchNotice(notice: MediaStudioSwitchNotice, t: T): string {
-  const parts = notice.changes.map((change) => {
-    if (change.field === "transparentBackground") return t("mediaGen.change.transparentOff");
-    if (change.to === null) return t(BY_MODEL[change.field]);
-    const option = t(CHANGE_LABEL[change.field]);
-    return t("mediaGen.change.value", { option, from: changeValue(change, change.from, t), to: changeValue(change, change.to, t) });
-  });
-  return t("mediaGen.change.line", { model: notice.modelName, changes: parts.join(" · ") });
 }
 
 function ReferenceThumb({ reference, onRemove }: { readonly reference: MediaStudioReference; readonly onRemove: () => void }) {
@@ -705,19 +535,7 @@ export function ReferenceSlots({
           <PlusIcon className="size-4" />
         </HintButton>
       ) : null}
-      {onMask ? (
-        <HintButton
-          type="button"
-          className="ms-ref-add"
-          aria-pressed={hasMask === true}
-          aria-label={t("mediaGen.studio.mask")}
-          hint={t("mediaGen.studio.mask")}
-          onClick={onMask}
-          data-media-mask=""
-        >
-          <MaskBrushIcon className="size-4" />
-        </HintButton>
-      ) : null}
+      {onMask ? <MaskButton pressed={hasMask === true} onClick={onMask} /> : null}
     </div>
   );
 }
