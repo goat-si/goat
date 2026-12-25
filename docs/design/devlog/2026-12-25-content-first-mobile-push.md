@@ -127,7 +127,7 @@ Phones (Slices 3 and 4)
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/push-content-always` | PUSH-IMPL-RICH-ALWAYS | Slices 1 to 4 | 5b57467e22 plus docs, in review (2026-12-25) |
+| `feat/push-content-always` | PUSH-IMPL-RICH-ALWAYS | Slices 1 to 4 | dd8b52ce43 plus docs, in review (2026-12-25) |
 
 ## Verification Proofs
 
@@ -160,9 +160,9 @@ or P1. A fourth read the hand-made merge with #7369: round 1 on 95c6106ad5 (one 
 P1. Its P2s are fixed in 77b6befb62 (Reply only without more to read, no answer under an unknown question id), which nobody
 independent has read, nor the later merges.
 
-Checks on one Mac. The suites ran on 77b6befb62. After the last merge of goat2 (d4954f11ca) into 5b57467e22, Clippy, the web typecheck,
-discipline, ratchets, i18n, the tests of goat2-host-ports, goat2-host-scheduler, goat2-contracts and goat2-host-ws, and the Android
-notification tests ran again.
+Checks on one Mac. The suites ran on 77b6befb62. After the last merge of goat2 (1d2d7d3f35) into dd8b52ce43, Clippy, the Android unit tests, the web
+typecheck, discipline, ratchets, i18n, parity and the tests of goat2-contracts, goat2-host-ports and goat2-host-scheduler ran again.
+The web unit tests and the entry bundle ran again on 145eb81fb2 plus the new listener for attended reads.
 
 | Check | Result |
 |---|---|
@@ -171,10 +171,10 @@ notification tests ran again.
 | cargo test, the goat2-host test files this branch changes | 1 failure, passes in 5 more runs (below) |
 | Android unit tests (previewDebug) | pass |
 | iOS swift test, without Build26NewTaskListInboxTests | 7,123 XCTest (95 skipped) and 904 Swift Testing tests, 0 failures |
-| Web unit tests | 12,442 pass, 12 fail in 2 files (below) |
+| Web unit tests | 12,523 pass, 11 fail and one file did not load in time (below) |
 | packages/goat2-client | 4,270 pass |
 | i18n, parity, ratchets, discipline, wire budget | pass |
-| entry bundle | pass, terminal drawer 2,637,419 of 2,960,000 B |
+| entry bundle | pass, terminal drawer 2,641,212 of 2,960,000 B |
 
 Failures:
 
@@ -185,8 +185,8 @@ Failures:
   headless Android render tests.
 - Failed once and passed when run again: a_fenced_thread_writes_no_withdrawal, localhost_dual_bind_fails_atomically_when_ipv6_is_busy,
   a_scan_finds_the_launchs_processes_and_nothing_else, and the sign-in and usage probes of goat2-engine-acp that start a fake child.
-- AccountMeshJoinPanel.recovery.test.tsx times out in the full web run and passes alone.
-- wave3bRecessedPrecision.test.ts fails on a font size in artifacts.css, which came with #7352 and is not touched here.
+- AccountMeshJoinPanel.recovery.test.tsx fails 11 tests here and on untouched goat2 1d2d7d3f35, also alone.
+- jobsStore.test.ts did not load in time in the full web run and passes in a smaller one.
 
 The whole goat2-host suite ran once, on 1d06a4a5af, before the later merges.
 
