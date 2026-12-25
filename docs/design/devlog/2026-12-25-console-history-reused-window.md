@@ -86,6 +86,19 @@ The same reviewer, 2026-12-25, on `0d270d0a21` with a probe of `bbfcdb4519`: 0 P
 Final round on `94696a1c6b`: 0 P0, 0 P1, 1 P2, 4 P3. The P2 (the test of the switch could fail at 20x CPU throttling) and
 the texts are fixed after it.
 
+## Found after the review
+
+Full runs of the crate next to the baseline showed `cross_origin_frames_in_the_pages_process_work_the_same` failing in 2 of 3
+with the change and 0 of 3 without: the line `widget ready` was withheld, nothing leaked. Under load the 100 ms look came
+before the 0 ms timer, and since the code review only that timer may skip the gap. The interval now pauses from
+`pagehide` until the timer has run. The test alone, 8 copies at once on 16 cores:
+
+| Build | Passed | Line withheld |
+|---|---|---|
+| baseline | 96 of 96 | 0 |
+| `321a93cb4b` | 52 of 96, then 29 of 48 | 44, then 19 |
+| interval paused | 192 of 192 | 0 |
+
 ## Known limits that stay
 
 The history polls and listens, so it does not see every value. These were so before this change:

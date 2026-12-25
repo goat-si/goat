@@ -113,6 +113,11 @@
     if (fieldsChanged()) readChange();
     else if (performance.now() - fullAt >= Math.max(FULL_MS, cost * FULL_COST_FACTOR)) readAll();
   }
+  var looking = 0;
+  function lookOften() {
+    clearInterval(looking);
+    looking = setInterval(look, LOOK_MS);
+  }
   // Whether the field an event comes from has another value now. The lists hold neither the fields in
   // shadow roots nor editable elements.
   function targetChanged(from) {
@@ -138,14 +143,17 @@
   ["input", "change", "focusin", "focusout", "keydown", "pointerdown", "click", "submit", "pagehide", "readystatechange"].forEach(function (type) {
     window.addEventListener(type, onEvent, { capture: true, passive: true });
   });
-  // The next document is there right after this event, and still without any field.
+  // The next document is there right after this event, and still without any field. The timer is the first
+  // to see it: a look of the interval could come before it, and cannot tell that it is that early. In a
+  // page that cancels the timer the gap lasts until the next event or read.
   window.addEventListener("pagehide", function () {
-    setTimeout(function () { follow(true); look(); }, 0);
+    clearInterval(looking);
+    setTimeout(function () { follow(true); look(); lookOften(); }, 0);
   }, { capture: true });
   document.addEventListener("DOMContentLoaded", look, { once: true });
   watch();
   watchedAt = Date.now();
-  setInterval(look, LOOK_MS);
+  lookOften();
   globalThis[KEY] = {
     share: share,
     skip: skip,
