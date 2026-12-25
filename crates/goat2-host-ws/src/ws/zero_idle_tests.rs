@@ -557,3 +557,24 @@ async fn counts_of_an_older_machine_never_go_back_in_number() {
     assert_eq!(row(last, "thread:far")["total"], 8);
     assert!(last["seq"].as_u64().unwrap() >= before, "{last}");
 }
+
+#[tokio::test]
+async fn only_threads_the_client_was_sent_are_told_as_removed() {
+    let (_dir, host, url) = push_host().await;
+    seed(&host);
+    let mut ws = connect(&url).await;
+    let first = subscribe(&mut ws, None, zero("z", 5)).await;
+    let sent = card_ids(&first);
+    assert!(sent.contains(&"run1".to_owned()) && !sent.contains(&"c0001".to_owned()));
+    let top = host.store.cards().iter().map(|c| c.card_seq).max().unwrap();
+    for (n, id) in ["c0001", "run1"].into_iter().enumerate() {
+        host.cards
+            .send(CardUpdate::Removed {
+                thread_id: id.into(),
+                card_seq: top + 1 + n as u64,
+            })
+            .unwrap();
+    }
+    let got = until_type(&mut ws, "card_removed").await;
+    assert_eq!(got.last().unwrap().0["threadId"], "run1", "{got:?}");
+}

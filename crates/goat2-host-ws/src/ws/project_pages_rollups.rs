@@ -471,19 +471,22 @@ impl Feed {
                 card_seq,
             } => {
                 if self.seen.fresh(&thread_id, card_seq) {
-                    self.shown.forget_shown(None, &thread_id);
+                    let was_shown = self.shown.forget_shown(None, &thread_id);
                     self.client.local_live(card_seq);
                     self.client.held.forget(&(None, thread_id.clone()));
                     self.client.flush_held(&self.tx, &self.sub_id);
-                    send(
-                        &self.tx,
-                        HostFrame::CardRemoved {
-                            machine: None,
-                            sub_id: self.sub_id.clone(),
-                            thread_id,
-                            card_seq,
-                        },
-                    );
+                    // a bulk deletion can be thousands of threads the client was never sent
+                    if was_shown {
+                        send(
+                            &self.tx,
+                            HostFrame::CardRemoved {
+                                machine: None,
+                                sub_id: self.sub_id.clone(),
+                                thread_id,
+                                card_seq,
+                            },
+                        );
+                    }
                 }
             }
             CardUpdate::Reset(_) => return false,

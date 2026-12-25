@@ -3,6 +3,11 @@
 use super::*;
 use goat2_mesh::rollups::MachineRows;
 use std::cmp::Reverse;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// `seq` of the counts this host makes for machines that report none. A client ignores a frame with a lower one than it
+/// has, also while its next subscription starts beside the last, so all subscriptions share it.
+static COUNTED_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// One machine as this subscription was sent it.
 struct View {
@@ -21,8 +26,6 @@ struct View {
     counted_due: bool,
     /// How many of its threads those counts missed, as last sent.
     omitted: u64,
-    /// `seq` of the last frame of those counts: a client ignores a frame with a lower one.
-    counted_seq: u64,
     /// Threads that were sent for the first time since the last rows: the rows under them may not have been.
     owners_due: Vec<ThreadId>,
 }
@@ -377,7 +380,6 @@ impl View {
             counted: HashMap::new(),
             counted_due: false,
             omitted: 0,
-            counted_seq: 0,
             owners_due: Vec::new(),
         }
     }
@@ -498,7 +500,7 @@ impl View {
         self.counted = now;
         self.stale = !answer.reachable;
         self.omitted = answer.omitted;
-        self.counted_seq += 1;
+        let seq = COUNTED_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
         let mut reset = reset;
         let omitted_count = u32::try_from(answer.omitted).unwrap_or(u32::MAX);
         // held cards are at most a few thousand, so these are few frames
@@ -511,7 +513,7 @@ impl View {
                     sub_id: sub_id.to_owned(),
                     node_id: Some(self.machine.node_id.clone()),
                     epoch: self.generation.clone(),
-                    seq: self.counted_seq,
+                    seq,
                     reset: std::mem::take(&mut reset),
                     rows: left,
                     totals: all.totals,
