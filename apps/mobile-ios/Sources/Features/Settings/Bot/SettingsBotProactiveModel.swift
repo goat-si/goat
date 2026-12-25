@@ -37,7 +37,7 @@ final class SettingsBotProactiveModel {
                     discordTokenConfigured: previous.discordTokenConfigured, settings: previous.settings, audit: previous.audit,
                     settingsLoaded: previous.settingsLoaded)
             } else { snapshot = nil }
-            self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't load Proactive Bot settings. Try again.")
+            self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't load Proactive Bot settings. Try again."))
         }
     }
     /// Shows what the computer pushed since the page was read, such as a change made in chat or on the desktop.
@@ -56,7 +56,7 @@ final class SettingsBotProactiveModel {
             } else {
                 let latest = try await load()
                 guard latest.environmentID == snapshot.environmentID, latest.settingsLoaded, latest.connected, latest.canWrite else {
-                    throw GoatCoreError.rpcFailure(message: "Couldn't load Proactive Bot settings. Try again.")
+                    throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Couldn't load Proactive Bot settings. Try again."))
                 }
                 var next = latest.settings
                 change(&next)
@@ -64,13 +64,13 @@ final class SettingsBotProactiveModel {
             }
             await refresh()
         }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't save Proactive Bot settings. Try again.") }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't save Proactive Bot settings. Try again.")) }
         busy = false
     }
     func saveTime(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.range(of: "^([01][0-9]|2[0-3]):[0-5][0-9]$", options: .regularExpression) != nil else {
-            error = "Enter time as HH:MM in 24-hour format (for example 08:30)."; return
+            error = GoatL10n.sourceText("Enter time as HH:MM in 24-hour format (for example 08:30)."); return
         }
         await update { $0.morningBriefingTime = trimmed }
     }
@@ -78,7 +78,7 @@ final class SettingsBotProactiveModel {
         guard let snapshot, snapshot.connected, snapshot.canOperate, snapshot.settings.enabled, !busy else { return }
         busy = true; error = nil
         do { feedback = try await run(snapshot.environmentID); await refresh() }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't run the briefing. Try again.") }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't run the briefing. Try again.")) }
         busy = false
     }
     func setToken(_ value: String?) async -> Bool {
@@ -86,13 +86,13 @@ final class SettingsBotProactiveModel {
         busy = true; error = nil
         defer { busy = false }
         do { try await token(snapshot.environmentID, value); await refresh(); return true }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't update the Discord token. Try again."); return false }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't update the Discord token. Try again.")); return false }
     }
     func unmuteSource(kind: String, sourceID: String) async {
         guard let snapshot, snapshot.connected, snapshot.canOperate, !busy else { return }
         busy = true; error = nil
         do { try await unmute(snapshot.environmentID, kind, sourceID); await refresh() }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't unmute this source. Try again.") }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't unmute this source. Try again.")) }
         busy = false
     }
 
@@ -100,7 +100,7 @@ final class SettingsBotProactiveModel {
         guard let snapshot, snapshot.settingsLoaded, snapshot.connected, snapshot.canOperate, !busy else { return }
         busy = true; error = nil
         do { try await workMachine(snapshot.environmentID, machineID); await refresh() }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't change the bot work machine. Try again.") }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't change the bot work machine. Try again.")) }
         busy = false
     }
 }

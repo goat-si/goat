@@ -70,7 +70,7 @@ final class SettingsBotProfileModel {
                                  supportsInstructions: previous.supportsInstructions, supportsTools: previous.supportsTools,
                                  imageModels: previous.imageModels, bots: previous.bots)
             } else { snapshot = nil; savedIsolation = [:] }
-            self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't load bot profile. Try again.")
+            self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't load bot profile. Try again."))
         }
     }
     func saveName(botID: String, name: String, avatarImageURL: String? = nil) async {
@@ -83,7 +83,7 @@ final class SettingsBotProfileModel {
             else { try await rename(snapshot.environmentID, botID, name) }
             await refresh()
         }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't save bot profile. Try again.") }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't save bot profile. Try again.")) }
         busy = false
     }
     func setArchived(botID: String, archived: Bool, confirmed: Bool) async {
@@ -93,7 +93,7 @@ final class SettingsBotProfileModel {
               }) else { return }
         busy = true; error = nil
         do { try await archive(snapshot.environmentID, botID, archived); await refresh() }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't change bot archive status. Try again.") }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't change bot archive status. Try again.")) }
         busy = false
     }
     func resetMemory(botID: String, confirmed: Bool) async {
@@ -102,8 +102,8 @@ final class SettingsBotProfileModel {
         busy = true; feedback = nil; error = nil
         do {
             try await reset(snapshot.environmentID, botID)
-            feedback = "Bot memory reset. Active sessions will start fresh without prior memory."
-        } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't reset bot memory. Try again.") }
+            feedback = GoatL10n.sourceText("Bot memory reset. Active sessions will start fresh without prior memory.")
+        } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't reset bot memory. Try again.")) }
         busy = false
     }
     func resetSession(botID: String) async {
@@ -113,8 +113,8 @@ final class SettingsBotProfileModel {
         busy = true; feedback = nil; error = nil
         do {
             try await clearSession(snapshot.environmentID, threadID)
-            feedback = "Session reset. The next message starts a fresh context."
-        } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't reset the session. Try again.") }
+            feedback = GoatL10n.sourceText("Session reset. The next message starts a fresh context.")
+        } catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't reset the session. Try again.")) }
         busy = false
     }
     func memoryIsSeparate(_ bot: SettingsBotProfile) -> Bool { savedIsolation[bot.id]?.value ?? bot.excludeSharedMemory }
@@ -123,7 +123,7 @@ final class SettingsBotProfileModel {
               snapshot.bots.contains(where: { $0.id == botID && !$0.archived }) else { return }
         busy = true; error = nil
         do { try await changeIsolation(snapshot.environmentID, botID, excluded); savedIsolation[botID] = (excluded, readSerial) }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't change bot memory. Try again.") }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't change bot memory. Try again.")) }
         busy = false
     }
     func uploadAvatar(data: Data, mimeType: String) async -> String? {
@@ -131,9 +131,9 @@ final class SettingsBotProfileModel {
         busy = true; error = nil
         defer { busy = false }
         do { return try await upload(snapshot.environmentID, data, mimeType) }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't upload image. Try again."); return nil }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't upload image. Try again.")); return nil }
     }
-    func photoReadFailed() { error = "Could not read the selected photo." }
+    func photoReadFailed() { error = GoatL10n.sourceText("Could not read the selected photo.") }
     func beginEditing() { error = nil }
     /// Save from the Edit profile sheet. Returns true when the sheet may close: nothing changed (an earlier photo or
     /// avatar error is cleared, nothing is sent) or the save went through (MobileBotProfileSheet.tsx closes then too).
@@ -160,7 +160,7 @@ final class SettingsBotProfileModel {
             runtimeMode: update.runtimeMode, finalConfirm: update.finalConfirm, instructions: update.instructions,
             avatarImageChanged: update.avatarImageChanged, avatar: update.avatar, avatarCrop: update.avatarCrop)
         do { try await saveProfileUpdate(snapshot.environmentID, botID, clean); await refresh() }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't save bot profile. Try again.") }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't save bot profile. Try again.")) }
         busy = false
     }
     func generateAvatar(prompt: String, model: String?) async -> SettingsBotAvatarCandidate? {
@@ -169,13 +169,13 @@ final class SettingsBotProfileModel {
         busy = true; error = nil
         defer { busy = false }
         do { return try await generate(snapshot.environmentID, prompt, model) }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't generate image. Try again."); return nil }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't generate image. Try again.")); return nil }
     }
     func adoptAvatar(mediaID: String) async -> String? {
         guard let snapshot, snapshot.supportsProfileEditing, snapshot.connected, snapshot.writable, !busy, !snapshot.imageModels.isEmpty else { return nil }
         busy = true; error = nil
         defer { busy = false }
         do { return try await adopt(snapshot.environmentID, mediaID) }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't apply generated image. Try again."); return nil }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't apply generated image. Try again.")); return nil }
     }
 }

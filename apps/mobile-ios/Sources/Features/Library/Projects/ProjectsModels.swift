@@ -207,43 +207,43 @@ public extension ProjectsManagerClient {
 }
 
 public enum ProjectCopy {
-    public static let failedToRemove = "Failed to remove project"
-    public static let failedToUpdate = "Failed to update project"
-    public static let cannotChangeIt = "This connection can no longer change it."
-    public static let projectAlreadyExists = "Project already exists"
-    public static let projectNotAdded = "Project not added"
+    public static var failedToRemove: String { GoatL10n.sourceText("Failed to remove project") }
+    public static var failedToUpdate: String { GoatL10n.sourceText("Failed to update project") }
+    public static var cannotChangeIt: String { GoatL10n.sourceText("This connection can no longer change it.") }
+    public static var projectAlreadyExists: String { GoatL10n.sourceText("Project already exists") }
+    public static var projectNotAdded: String { GoatL10n.sourceText("Project not added") }
     // RN: use-create-project.ts:241-244
-    public static let projectAdded = "Project added"
-    public static let enterPath = "Enter a project path."
-    public static let windowsPath = "Windows-style paths are only supported on Windows environments."
-    public static let relativePath = "Relative paths require an active project in this environment."
-    public static let environmentUnavailable = "Environment unavailable"
-    public static let environmentUnavailableBody = "Start or reconnect an environment before adding a project."
-    public static let cannotClone = "This connection cannot clone projects."
-    public static let cannotAdd = "This connection cannot add projects."
-    public static let localFolder = "Local folder"
-    public static let browseFolder = "Browse a folder on disk"
-    public static let newProject = "New project"
-    public static let newProjectSubtitle = "Start a new Git repository from a name"
+    public static var projectAdded: String { GoatL10n.sourceText("Project added") }
+    public static var enterPath: String { GoatL10n.sourceText("Enter a project path.") }
+    public static var windowsPath: String { GoatL10n.sourceText("Windows-style paths are only supported on Windows environments.") }
+    public static var relativePath: String { GoatL10n.sourceText("Relative paths require an active project in this environment.") }
+    public static var environmentUnavailable: String { GoatL10n.sourceText("Environment unavailable") }
+    public static var environmentUnavailableBody: String { GoatL10n.sourceText("Start or reconnect an environment before adding a project.") }
+    public static var cannotClone: String { GoatL10n.sourceText("This connection cannot clone projects.") }
+    public static var cannotAdd: String { GoatL10n.sourceText("This connection cannot add projects.") }
+    public static var localFolder: String { GoatL10n.sourceText("Local folder") }
+    public static var browseFolder: String { GoatL10n.sourceText("Browse a folder on disk") }
+    public static var newProject: String { GoatL10n.sourceText("New project") }
+    public static var newProjectSubtitle: String { GoatL10n.sourceText("Start a new Git repository from a name") }
     public static let gitURL = "Git URL"
-    public static let gitURLSubtitle = "Clone from a remote URL"
+    public static var gitURLSubtitle: String { GoatL10n.sourceText("Clone from a remote URL") }
     public static func cannotChangeProjects(in env: String) -> String {
-        "This connection cannot change projects in \(env)."
+        GoatL10n.sourceText("This connection cannot change projects in \(env).")
     }
     public static func stillArchived(_ title: String) -> String {
-        "\(title) is still archived. Try again later."
+        GoatL10n.sourceText("\(title) is still archived. Try again later.")
     }
     public static func notAddedBody(workspaceRoot: String) -> String {
-        "This connection cannot add projects right now. Any existing files remain at \(workspaceRoot)."
+        GoatL10n.sourceText("This connection cannot add projects right now. Any existing files remain at \(workspaceRoot).")
     }
     public static func failedToUpdateTitle(_ title: String) -> String {
-        "Failed to update \"\(title)\""
+        GoatL10n.sourceText("Failed to update \"\(title)\"")
     }
     public static func failedToRemoveTitle(_ title: String) -> String {
-        "Failed to remove \"\(title)\""
+        GoatL10n.sourceText("Failed to remove \"\(title)\"")
     }
-    public static let genericError = "An error occurred."
-    public static let thisEnvironment = "this environment"
+    public static var genericError: String { GoatL10n.sourceText("An error occurred.") }
+    public static var thisEnvironment: String { GoatL10n.sourceText("this environment") }
 }
 
 // RN: packages/client-runtime/src/state/projectRemoval.ts:33-84
@@ -267,35 +267,27 @@ public func planProjectRemoval(
     let targetKind: ProjectRemovalTargetKind = (hasOtherMembers || !isWholeGroup) ? .checkout : .project
     let single = members.count == 1 ? members.first : nil
     let targetLabel = single?.title ?? displayName
-    let kindWord = targetKind.rawValue
-    let question: String
-    if threadCount == nil {
-        question = "Remove \(kindWord) \"\(targetLabel)\" and delete its threads?"
-    } else if let threadCount, threadCount > 0 {
-        question = "Remove \(kindWord) \"\(targetLabel)\" and delete its \(threadCount) thread\(threadCount == 1 ? "" : "s")?"
-    } else {
-        question = "Remove \(kindWord) \"\(targetLabel)\"?"
-    }
+    let question = projectRemovalQuestion(targetKind, label: targetLabel, threadCount: threadCount)
     var lines = [question]
     if let single {
-        lines.append("Path: \(single.workspaceRoot)")
+        lines.append(GoatL10n.sourceText("Path: \(single.workspaceRoot)"))
         if let label = single.environmentLabel, !label.isEmpty {
-            lines.append("Environment: \(label)")
+            lines.append(GoatL10n.sourceText("Environment: \(label)"))
         }
     } else {
-        lines.append("This removes \(members.count) grouped project entries.")
+        lines.append(GoatL10n.sourceText("This removes \(members.count) grouped project entries."))
     }
     if threadCount == nil || threadCount ?? 0 > 0 {
-        lines.append("Those threads and any archived threads are deleted from GOAT. Provider sessions are kept.")
+        lines.append(GoatL10n.sourceText("Those threads and any archived threads are deleted from GOAT. Provider sessions are kept."))
     } else {
-        lines.append("Any archived threads are deleted from GOAT. Provider sessions are kept.")
+        lines.append(GoatL10n.sourceText("Any archived threads are deleted from GOAT. Provider sessions are kept."))
     }
     if isWholeGroup && !hasOtherMembers {
-        lines.append("This removes only the project entries, not the files on disk.")
+        lines.append(GoatL10n.sourceText("This removes only the project entries, not the files on disk."))
     } else {
-        lines.append("Other entries in this grouped project are unaffected.")
+        lines.append(GoatL10n.sourceText("Other entries in this grouped project are unaffected."))
     }
-    lines.append("This action cannot be undone.")
+    lines.append(GoatL10n.sourceText("This action cannot be undone."))
     return ProjectRemovalPlan(
         targetKind: targetKind,
         isWholeGroup: isWholeGroup,
@@ -304,52 +296,70 @@ public func planProjectRemoval(
     )
 }
 
+/// A nil count means that the computer did not say how many threads there are.
+private func projectRemovalQuestion(_ kind: ProjectRemovalTargetKind, label: String, threadCount: Int?) -> String {
+    let isCheckout = kind == .checkout
+    return switch threadCount {
+    case nil:
+        isCheckout ? GoatL10n.sourceText("Remove checkout \"\(label)\" and delete its threads?")
+            : GoatL10n.sourceText("Remove project \"\(label)\" and delete its threads?")
+    case 1?:
+        isCheckout ? GoatL10n.sourceText("Remove checkout \"\(label)\" and delete its 1 thread?")
+            : GoatL10n.sourceText("Remove project \"\(label)\" and delete its 1 thread?")
+    case let count? where count > 1:
+        isCheckout ? GoatL10n.sourceText("Remove checkout \"\(label)\" and delete its \(count) threads?")
+            : GoatL10n.sourceText("Remove project \"\(label)\" and delete its \(count) threads?")
+    default:
+        isCheckout ? GoatL10n.sourceText("Remove checkout \"\(label)\"?") : GoatL10n.sourceText("Remove project \"\(label)\"?")
+    }
+}
+
 // RN: apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx:259-261
 public func projectRemovalConfirmTitle(_ kind: ProjectRemovalTargetKind) -> String {
-    kind == .checkout ? "Remove checkout" : "Remove project"
+    kind == .checkout ? GoatL10n.sourceText("Remove checkout") : GoatL10n.sourceText("Remove project")
 }
 
 // RN: apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx:457-463
 public func projectDangerRowLabel(hasOtherMembers: Bool, checkoutCount: Int) -> String {
-    if hasOtherMembers { return "Remove checkout" }
-    if checkoutCount > 1 { return "Remove this project everywhere" }
-    return "Remove project"
+    if hasOtherMembers { return GoatL10n.sourceText("Remove checkout") }
+    if checkoutCount > 1 { return GoatL10n.sourceText("Remove this project everywhere") }
+    return GoatL10n.sourceText("Remove project")
 }
 
 // RN: apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx:464-474
 public func projectDangerRowDescription(hasOtherMembers: Bool, checkoutCount: Int) -> String {
     if hasOtherMembers {
-        return "Deletes the selected machine's checkout entries and their threads. Other machines and files on disk are not touched."
+        return GoatL10n.sourceText("Deletes the selected machine's checkout entries and their threads. Other machines and files on disk are not touched.")
     }
     if checkoutCount > 1 {
-        return "Deletes all \(checkoutCount) checkout entries and their threads on every machine. Files on disk are not touched."
+        return GoatL10n.sourceText("Deletes all \(checkoutCount) checkout entries and their threads on every machine. Files on disk are not touched.")
     }
-    return "Deletes the project entry and its threads. Files on disk are not touched."
+    return GoatL10n.sourceText("Deletes the project entry and its threads. Files on disk are not touched.")
 }
 
 // RN: apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx:377-392
 public func projectPinSubtitle(offline: Bool) -> String {
     offline
-        ? "Connect every machine with this project to change this."
-        : "Pinned projects come first in project pickers."
+        ? GoatL10n.sourceText("Connect every machine with this project to change this.")
+        : GoatL10n.sourceText("Pinned projects come first in project pickers.")
 }
 
 public func projectArchiveLabel(isArchived: Bool) -> String {
-    isArchived ? "Unarchive project" : "Archive project"
+    isArchived ? GoatL10n.sourceText("Unarchive project") : GoatL10n.sourceText("Archive project")
 }
 
 public func projectArchiveDescription(isArchived: Bool) -> String {
     isArchived
-        ? "Hidden from project pickers. Threads and files are kept."
-        : "Hides the project from project pickers. Threads and files are kept."
+        ? GoatL10n.sourceText("Hidden from project pickers. Threads and files are kept.")
+        : GoatL10n.sourceText("Hides the project from project pickers. Threads and files are kept.")
 }
 
 // RN: apps/mobile/src/features/settings/SettingsServerControlsRouteScreen.tsx:140-144 and :381-383
 public func availableProjectThreadEnvModes(projectSelected: Bool) -> [ProjectThreadEnvChoice] {
     let all = [
-        ProjectThreadEnvChoice(mode: .inherit, label: "Inherit", detail: "Use the repository's goat.json, or Local."),
-        ProjectThreadEnvChoice(mode: .local, label: "Local", detail: "Start new threads in the existing workspace."),
-        ProjectThreadEnvChoice(mode: .worktree, label: "New worktree", detail: "Give each new thread a separate checkout."),
+        ProjectThreadEnvChoice(mode: .inherit, label: GoatL10n.sourceText("Inherit"), detail: GoatL10n.sourceText("Use the repository's goat.json, or Local.")),
+        ProjectThreadEnvChoice(mode: .local, label: GoatL10n.sourceText("Local"), detail: GoatL10n.sourceText("Start new threads in the existing workspace.")),
+        ProjectThreadEnvChoice(mode: .worktree, label: GoatL10n.sourceText("New worktree"), detail: GoatL10n.sourceText("Give each new thread a separate checkout.")),
     ]
     return projectSelected ? all.filter { $0.mode != .inherit } : all
 }
@@ -361,10 +371,10 @@ public func effectiveProjectThreadEnvMode(_ mode: ProjectThreadEnvMode, isScratc
 // RN: apps/mobile/src/features/settings/SettingsServerControlsRouteScreen.tsx:134-138 and :406-407
 public func availableProjectWorktreeSubmoduleModes(projectSelected: Bool) -> [ProjectSubmoduleChoice] {
     let all = [
-        ProjectSubmoduleChoice(mode: .inherit, label: "Inherit", detail: "Use the repository's goat.json, or initialize recursively."),
-        ProjectSubmoduleChoice(mode: .recursive, label: "Recursive", detail: "Initialize nested submodules too."),
-        ProjectSubmoduleChoice(mode: .topLevelOnly, label: "Top level only", detail: "Skip submodules declared inside other submodules."),
-        ProjectSubmoduleChoice(mode: .skip, label: "Skip", detail: "Leave submodules empty for a setup script."),
+        ProjectSubmoduleChoice(mode: .inherit, label: GoatL10n.sourceText("Inherit"), detail: GoatL10n.sourceText("Use the repository's goat.json, or initialize recursively.")),
+        ProjectSubmoduleChoice(mode: .recursive, label: GoatL10n.sourceText("Recursive"), detail: GoatL10n.sourceText("Initialize nested submodules too.")),
+        ProjectSubmoduleChoice(mode: .topLevelOnly, label: GoatL10n.sourceText("Top level only"), detail: GoatL10n.sourceText("Skip submodules declared inside other submodules.")),
+        ProjectSubmoduleChoice(mode: .skip, label: GoatL10n.sourceText("Skip"), detail: GoatL10n.sourceText("Leave submodules empty for a setup script.")),
     ]
     return projectSelected ? all.filter { $0.mode != .inherit } : all
 }

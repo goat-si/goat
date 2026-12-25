@@ -30,7 +30,7 @@ final class SettingsBotModelsModel {
                     sessionRouting: previous.sessionRouting, autoPlacement: previous.autoPlacement,
                     settingsWritable: previous.settingsWritable)
             } else { snapshot = nil }
-            self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't load bot model settings. Try again.")
+            self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't load bot model settings. Try again."))
         }
     }
     func select(_ choice: SettingsBotModelChoice) async {
@@ -38,7 +38,7 @@ final class SettingsBotModelsModel {
               snapshot.choices.contains(choice), !choice.sameSelection(as: snapshot.selected) else { return }
         busy = true; error = nil
         do { try await selectModel(snapshot.environmentID, snapshot.botID, choice); await refresh() }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't save bot model. Try again.") }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't save bot model. Try again.")) }
         busy = false
     }
     func setSessionRouting(_ enabled: Bool) async {
@@ -53,7 +53,7 @@ final class SettingsBotModelsModel {
         guard let snapshot, snapshot.connected, snapshot.settingsWritable, !busy else { return }
         busy = true; error = nil
         do { try await saveRouting(snapshot.environmentID, update); await refresh() }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't save bot settings. Try again.") }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't save bot settings. Try again.")) }
         busy = false
     }
     func addBackup(_ choice: SettingsBotModelChoice, consented: Bool, consentFrom: SettingsBotModelChoice? = nil) async {
@@ -63,7 +63,7 @@ final class SettingsBotModelsModel {
         let crossProvider = choice.instanceID != snapshot.selected.instanceID
         if crossProvider {
             guard consented, let consentFrom, consentFrom.sameSelection(as: snapshot.selected) else {
-                if consented { error = "GOAT Bot's model changed. Review the backup again." }
+                if consented { error = GoatL10n.sourceText("GOAT Bot's model changed. Review the backup again.") }
                 return
             }
         }
@@ -76,22 +76,22 @@ final class SettingsBotModelsModel {
         await save(snapshot, fallbacks: snapshot.fallbacks.filter { !$0.selection.sameSelection(as: choice) })
     }
     private func save(_ snapshot: SettingsBotModelsSnapshot, fallbacks: [SettingsBotFallback]) async {
-        guard fallbacks.count <= 4 else { error = "Up to 4 backup models."; return }
+        guard fallbacks.count <= 4 else { error = GoatL10n.sourceText("Up to 4 backup models."); return }
         for (index, item) in fallbacks.enumerated() {
             guard !item.selection.sameSelection(as: snapshot.selected),
                   !fallbacks.prefix(index).contains(where: { $0.selection.sameSelection(as: item.selection) }) else {
-                error = "This backup can't be added."; return
+                error = GoatL10n.sourceText("This backup can't be added."); return
             }
             if item.selection.instanceID != snapshot.selected.instanceID {
                 guard let consent = item.consent, consent.scope == "bot_fallback",
                       consent.fromProvider == snapshot.selected.instanceID, consent.selection.sameSelection(as: item.selection) else {
-                    error = "This backup can't be added."; return
+                    error = GoatL10n.sourceText("This backup can't be added."); return
                 }
             }
         }
         busy = true; error = nil
         do { try await saveFallbacks(snapshot.environmentID, snapshot.botID, fallbacks); await refresh() }
-        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: "Couldn't save backup models. Try again.") }
+        catch { self.error = SettingsBotErrorFormatter.message(error, fallback: GoatL10n.sourceText("Couldn't save backup models. Try again.")) }
         busy = false
     }
 }

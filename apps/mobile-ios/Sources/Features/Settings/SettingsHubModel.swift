@@ -80,7 +80,7 @@ public enum SettingsHubModel {
             GoatL10n.string(key, locale: effectiveLocale)
         }
         func copy(en: String, ko: String) -> String {
-            isKorean ? ko : en
+            isKorean ? ko : GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: en), locale: effectiveLocale)
         }
 
         // Connections (SettingsRouteScreen.tsx:139-147).
@@ -88,7 +88,7 @@ public enum SettingsHubModel {
         if capabilities.account == true {
             connections.append(page(.settingsAccount, "person.crop.circle", localized(.settingsAccount)))
         }
-        connections.append(page(.settingsEnvironments, "desktopcomputer", copy(en: "Paired hosts", ko: "연결된 호스트"),
+        connections.append(page(.settingsEnvironments, "desktopcomputer", copy(en: "Paired hosts", ko: "기기"),
                                 value: pairedHostsValue(paired: input.machines.count, fleet: capabilities.fleetMachineCount, locale: effectiveLocale)))
         connections.append(page(.settingsNotifications, "bell.badge", localized(.notificationsTitle)))
 
@@ -110,7 +110,7 @@ public enum SettingsHubModel {
             automations.append(page(.settingsChannels, "bubble.left.and.bubble.right", copy(en: "Channels", ko: "채널")))
             automations.append(page(.settingsConnectors, "square.grid.2x2", copy(en: "Connectors", ko: "커넥터")))
         }
-        automations.append(page(.settingsDecisionInbox, "questionmark.bubble", copy(en: "Decision inbox", ko: "결정 요청함")))
+        automations.append(page(.settingsDecisionInbox, "questionmark.bubble", copy(en: "Decision inbox", ko: "결정 기록")))
 
         // Projects & threads (SettingsRouteScreen.tsx:341-355).
         var projects: [SettingsHubRow] = []

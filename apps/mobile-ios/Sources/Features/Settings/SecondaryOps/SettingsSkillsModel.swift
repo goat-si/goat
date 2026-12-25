@@ -11,9 +11,9 @@ public enum SettingsSkillsScopeFilter: String, CaseIterable, Sendable, Hashable,
 
     public var label: String {
         switch self {
-        case .all: "All"
-        case .builtIn: "Built-in"
-        case .global: "Global"
+        case .all: GoatL10n.sourceText("All")
+        case .builtIn: GoatL10n.sourceText("Built-in")
+        case .global: GoatL10n.sourceText("Global")
         }
     }
 }
@@ -151,7 +151,7 @@ public final class SettingsSkillsModel {
             allSkills = snapshot.skills
         } catch {
             guard generation == rescanGeneration else { return }
-            errorMessage = Self.readableError(error, fallback: "Could not load skills from \(environmentLabel).")
+            errorMessage = Self.readableError(error, fallback: GoatL10n.sourceText("Could not load skills from \(environmentLabel)."))
         }
         if generation == rescanGeneration {
             isLoading = false

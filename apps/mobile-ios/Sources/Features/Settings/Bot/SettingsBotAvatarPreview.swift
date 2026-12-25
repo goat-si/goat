@@ -12,7 +12,7 @@ struct SettingsBotAvatarPreview: View {
     var body: some View {
         Group {
             if let picture { picture.swiftUIImage.resizable().scaledToFill() }
-            else if failed { Text("Image unavailable") }
+            else if failed { Text(GoatL10n.sourceText("Image unavailable")) }
             else { ProgressView() }
         }
         .frame(width: size, height: size)

@@ -87,7 +87,7 @@ struct WorkspacePadShell: View {
                                             columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility)
                                         }
                                     } label: {
-                                        Image(systemName: "sidebar.left")
+                                        Image(systemName: "sidebar.left").foregroundStyle(palette.icon.color)
                                     }
                                     .accessibilityLabel(GoatL10n.sourceText("Toggle sidebar"))
                                 }
@@ -97,12 +97,10 @@ struct WorkspacePadShell: View {
                                         Button {
                                             openCurrentInNewWindow()
                                         } label: {
-                                            Image(systemName: "rectangle.badge.plus")
+                                            Image(systemName: "rectangle.badge.plus").foregroundStyle(palette.icon.color)
                                         }
                                         .accessibilityLabel(
-                                            GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-                                                ? "새 창에서 열기"
-                                                : "Open in new window"
+                                            GoatL10n.sourceText("Open in new window", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
                                         )
                                     }
                                 }

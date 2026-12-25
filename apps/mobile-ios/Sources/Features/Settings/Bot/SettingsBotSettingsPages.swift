@@ -13,77 +13,82 @@ struct SettingsBotHomePage: View {
 
     var body: some View {
         List {
-            if let error = model.error {
-                Section {
-                    Text(error)
-                    Button(GoatL10n.string(.actionRetry, locale: effectiveLocale)) { Task { await model.refresh() } }
-                }
-            }
-            if let snapshot = model.snapshot {
-                if snapshot.supported {
-                    if snapshot.resolutionKnown, let id = snapshot.homeID,
-                       snapshot.targets.contains(where: { $0.id == id }), let profile = model.profile {
-                        SettingsBotProfileHost(makeModel: { profile(id) }).id(id)
-                    }
+            Group {
+                if let error = model.error {
                     Section {
-                        Text("The computer where GOAT Bot answers and receives work.")
-                        Text(model.busy ? "Saving…" : model.homeStatus)
+                        Text(error)
+                        Button(GoatL10n.string(.actionRetry, locale: effectiveLocale)) { Task { await model.refresh() } }
                     }
-                    if let alerts = model.alerts { SettingsBotAlertsSection(model: alerts) }
-                    Section("Computers") {
-                        ForEach(model.targets) { target in
-                            Button { Task { await model.selectHome(target.id) } } label: {
-                                HStack {
-                                    Label(target.label, systemImage: "desktopcomputer")
-                                    Spacer()
-                                    if target.id == snapshot.homeID { Text("Current home") }
-                                    else if !target.connected { Text(GoatL10n.string(.commonOffline, locale: effectiveLocale)) }
-                                    else if !target.writable { Text("Permission required") }
-                                }
-                            }.disabled(!model.canSelectHome(target.id))
+                }
+                if let snapshot = model.snapshot {
+                    if snapshot.supported {
+                        if snapshot.resolutionKnown, let id = snapshot.homeID,
+                           snapshot.targets.contains(where: { $0.id == id }), let profile = model.profile {
+                            SettingsBotProfileHost(makeModel: { profile(id) }).id(id)
                         }
-                    }
-                    if snapshot.resolutionKnown, let id = snapshot.homeID,
-                       snapshot.targets.contains(where: { $0.id == id }), let models = model.models {
-                        SettingsBotModelsHost(makeModel: { models(id) }).id(id)
-                    }
-                    if snapshot.resolutionKnown, let id = snapshot.homeID,
-                       snapshot.targets.contains(where: { $0.id == id && $0.connected }), let tools = model.tools {
-                        SettingsBotToolsHost(makeModel: { tools(id) }).id(id)
-                    }
-                    if snapshot.resolutionKnown, let id = snapshot.homeID,
-                       snapshot.targets.contains(where: { $0.id == id && $0.connected }), let api = model.api {
-                        SettingsBotApiHost(makeModel: { api(id) }).id(id)
-                    }
-                } else {
-                    let alternatives = SettingsBotHomeModel.offlineSwitchTargets(snapshot)
-                    if alternatives.isEmpty {
-                        Text(snapshot.targets.isEmpty ? "Pair a machine to choose where GOAT Bot runs." : "Update GOAT on your computer to choose where GOAT Bot runs.")
+                        Section {
+                            Text(GoatL10n.sourceText("The computer where GOAT Bot answers and receives work."))
+                            Text(model.busy ? GoatL10n.sourceText("Saving…") : model.homeStatus)
+                        }
+                        if let alerts = model.alerts { SettingsBotAlertsSection(model: alerts) }
+                        Section(GoatL10n.sourceText("Computers")) {
+                            ForEach(model.targets) { target in
+                                Button { Task { await model.selectHome(target.id) } } label: {
+                                    HStack {
+                                        Label(target.label, systemImage: "desktopcomputer")
+                                        Spacer()
+                                        if target.id == snapshot.homeID { Text(GoatL10n.sourceText("Current home")) }
+                                        else if !target.connected { Text(GoatL10n.string(.commonOffline, locale: effectiveLocale)) }
+                                        else if !target.writable { Text(GoatL10n.sourceText("Permission required")) }
+                                    }
+                                }.disabled(!model.canSelectHome(target.id))
+                            }
+                        }
+                        if snapshot.resolutionKnown, let id = snapshot.homeID,
+                           snapshot.targets.contains(where: { $0.id == id }), let models = model.models {
+                            SettingsBotModelsHost(makeModel: { models(id) }).id(id)
+                        }
+                        if snapshot.resolutionKnown, let id = snapshot.homeID,
+                           snapshot.targets.contains(where: { $0.id == id && $0.connected }), let tools = model.tools {
+                            SettingsBotToolsHost(makeModel: { tools(id) }).id(id)
+                        }
+                        if snapshot.resolutionKnown, let id = snapshot.homeID,
+                           snapshot.targets.contains(where: { $0.id == id && $0.connected }), let api = model.api {
+                            SettingsBotApiHost(makeModel: { api(id) }).id(id)
+                        }
                     } else {
-                        Section("Switch computer") {
-                            Text("The current computer is offline. Choose where this device's GOAT Bot should answer.")
-                            ForEach(alternatives) { target in
-                                Button(target.label) {
-                                    preferences.switchGoatBotComputer(to: target.id, homeSupported: snapshot.supported)
-                                    Task { await model.refresh() }
+                        let alternatives = SettingsBotHomeModel.offlineSwitchTargets(snapshot)
+                        if alternatives.isEmpty {
+                            Text(snapshot.targets.isEmpty ? GoatL10n.sourceText("Pair a machine to choose where GOAT Bot runs.") : GoatL10n.sourceText("Update GOAT on your computer to choose where GOAT Bot runs."))
+                        } else {
+                            Section(GoatL10n.sourceText("Switch computer")) {
+                                Text(GoatL10n.sourceText("The current computer is offline. Choose where this device's GOAT Bot should answer."))
+                                ForEach(alternatives) { target in
+                                    Button(target.label) {
+                                        preferences.switchGoatBotComputer(to: target.id, homeSupported: snapshot.supported)
+                                        Task { await model.refresh() }
+                                    }
                                 }
                             }
                         }
                     }
+                    if let id = snapshot.resolvedProactiveTargetID, let proactive = model.proactive {
+                        SettingsBotProactiveHost(makeModel: { proactive(id) }).id(id)
+                    }
+                } else if model.error == nil { ProgressView() }
+                Section(GoatL10n.sourceText("Visibility")) {
+                    Toggle(GoatL10n.sourceText("Show GOAT Bot threads"), isOn: Binding(
+                        get: { preferences.document.resolvedShowGoatBotThreads },
+                        set: { value in preferences.update { $0.showGoatBotThreads = value } }
+                    ))
+                    Text(GoatL10n.sourceText("List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device."))
+                        .font(.footnote).foregroundStyle(palette.foregroundMuted.color)
                 }
-                if let id = snapshot.resolvedProactiveTargetID, let proactive = model.proactive {
-                    SettingsBotProactiveHost(makeModel: { proactive(id) }).id(id)
-                }
-            } else if model.error == nil { ProgressView() }
-            Section("Visibility") {
-                Toggle("Show GOAT Bot threads", isOn: Binding(
-                    get: { preferences.document.resolvedShowGoatBotThreads },
-                    set: { value in preferences.update { $0.showGoatBotThreads = value } }
-                ))
-                Text("List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device.")
-                    .font(.footnote).foregroundStyle(palette.foregroundMuted.color)
             }
+            .listRowBackground(palette.card.color)
         }
+        .scrollContentBackground(.hidden)
+        .background(palette.screen.color)
         #if os(iOS)
         .listStyle(.insetGrouped)
         .navigationBarTitleDisplayMode(.inline)

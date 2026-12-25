@@ -206,13 +206,13 @@ enum SettingsMicrophoneCopy {
     static func info(_ kind: SettingsMicrophoneKind) -> Info {
         switch kind {
         case .wired:
-            Info(label: "Wired", row: "Other wired", rowDescription: "Headsets and USB microphones not listed", symbol: "cable.connector")
+            Info(label: GoatL10n.sourceText("Wired"), row: GoatL10n.sourceText("Other wired"), rowDescription: GoatL10n.sourceText("Headsets and USB microphones not listed"), symbol: "cable.connector")
         case .bluetooth:
-            Info(label: "Bluetooth", row: "Other Bluetooth", rowDescription: "AirPods, headsets, and cars not listed", symbol: "headphones")
+            Info(label: "Bluetooth", row: GoatL10n.sourceText("Other Bluetooth"), rowDescription: GoatL10n.sourceText("AirPods, headsets, and cars not listed"), symbol: "headphones")
         case .builtIn:
-            Info(label: "Built-in", row: "Built-in microphone", rowDescription: "The microphone on this device", symbol: "iphone")
+            Info(label: GoatL10n.sourceText("Built-in"), row: GoatL10n.sourceText("Built-in microphone"), rowDescription: GoatL10n.sourceText("The microphone on this device"), symbol: "iphone")
         case .carPlay:
-            Info(label: "CarPlay", row: "CarPlay", rowDescription: "The car’s microphone", symbol: "car")
+            Info(label: "CarPlay", row: "CarPlay", rowDescription: GoatL10n.sourceText("The car’s microphone"), symbol: "car")
         }
     }
 
@@ -226,7 +226,7 @@ enum SettingsMicrophoneCopy {
             subtitle: subtitle,
             symbol: copy.symbol,
             canForget: entry.isDevice,
-            accessibilityLabel: title + ", " + copy.label + ", " + String(position) + " of " + String(count)
+            accessibilityLabel: GoatL10n.sourceText("\(title), \(copy.label), \(position) of \(count)")
         )
     }
 }

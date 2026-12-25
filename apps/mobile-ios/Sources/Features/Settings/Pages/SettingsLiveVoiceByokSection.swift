@@ -13,7 +13,7 @@ public struct SettingsLiveVoiceByokSection: View {
         Section {
             if model.environments.count > 1 {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Connected computer")
+                    Text(GoatL10n.sourceText("Connected computer"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -35,7 +35,7 @@ public struct SettingsLiveVoiceByokSection: View {
             }
 
             if !model.hasEnvironment {
-                Text("Connect directly to a computer to manage Live Voice API keys.")
+                Text(GoatL10n.sourceText("Connect directly to a computer to manage Live Voice API keys."))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .listRowBackground(palette.card.color)
@@ -44,7 +44,7 @@ public struct SettingsLiveVoiceByokSection: View {
                 if model.isLoading && model.providers.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text("Checking Live Voice providers…")
+                        Text(GoatL10n.sourceText("Checking Live Voice providers…"))
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -73,7 +73,7 @@ public struct SettingsLiveVoiceByokSection: View {
                     .textCase(nil)
                 Spacer()
                 if model.hasEnvironment {
-                    Button(model.isLoading ? "Checking…" : "Refresh") {
+                    Button(model.isLoading ? GoatL10n.sourceText("Checking…") : GoatL10n.sourceText("Refresh")) {
                         Task { await model.refresh() }
                     }
                     .font(.footnote.weight(.medium))
@@ -100,7 +100,7 @@ public struct SettingsLiveVoiceByokSection: View {
     private var routingRow: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Hearing (speech-to-text)")
+                Text(GoatL10n.sourceText("Hearing (speech-to-text)"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -119,7 +119,7 @@ public struct SettingsLiveVoiceByokSection: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Speaking (text-to-speech)")
+                Text(GoatL10n.sourceText("Speaking (text-to-speech)"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -164,7 +164,7 @@ public struct SettingsLiveVoiceByokSection: View {
                 }
                 Spacer(minLength: 8)
                 if !isEditingKey {
-                    Button(entry.hasStoredKey ? "Replace key" : "Add key") {
+                    Button(entry.hasStoredKey ? GoatL10n.sourceText("Replace key") : GoatL10n.sourceText("Add key")) {
                         model.beginEditingKey(for: entry.provider)
                     }
                     .font(.footnote.weight(.medium))
@@ -179,7 +179,7 @@ public struct SettingsLiveVoiceByokSection: View {
                     .disabled(model.isBusy)
 
                     if entry.hasStoredKey {
-                        Button("Remove", role: .destructive) {
+                        Button(GoatL10n.sourceText("Remove"), role: .destructive) {
                             Task { await model.removeKey(for: entry.provider) }
                         }
                         .font(.footnote.weight(.medium))
@@ -193,7 +193,7 @@ public struct SettingsLiveVoiceByokSection: View {
 
             if isEditingKey {
                 VStack(alignment: .leading, spacing: 8) {
-                    SecureField("Enter API key", text: $model.draftKey)
+                    SecureField(GoatL10n.sourceText("Enter API key"), text: $model.draftKey)
                         #if os(iOS)
                         .textContentType(.password)
                         .textInputAutocapitalization(.never)
@@ -208,7 +208,7 @@ public struct SettingsLiveVoiceByokSection: View {
                                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                         )
                     HStack(spacing: 8) {
-                        Button("Save key") {
+                        Button(GoatL10n.sourceText("Save key")) {
                             Task { await model.saveEditingKey() }
                         }
                         .font(.footnote.weight(.semibold))
@@ -219,7 +219,7 @@ public struct SettingsLiveVoiceByokSection: View {
                         .buttonStyle(.settingsRowAction)
                         .disabled(model.isBusy)
 
-                        Button("Cancel") {
+                        Button(GoatL10n.sourceText("Cancel")) {
                             model.cancelEditingKey()
                         }
                         .font(.footnote.weight(.medium))
@@ -240,12 +240,12 @@ public struct SettingsLiveVoiceByokSection: View {
             if !voices.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Voice")
+                        Text(GoatL10n.sourceText("Voice"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                         Spacer()
                         if entry.provider == .elevenlabs && entry.ready {
-                            Button("Load voices") {
+                            Button(GoatL10n.sourceText("Load voices")) {
                                 Task { await model.refreshVoices(for: entry.provider) }
                             }
                             .font(.caption.weight(.medium))
@@ -273,12 +273,12 @@ public struct SettingsLiveVoiceByokSection: View {
             // Optional model override row (supports `settings.models` per provider).
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Model override")
+                    Text(GoatL10n.sourceText("Model override"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                     Spacer()
                     if !isEditingModel {
-                        Button(model.activeModelID(for: entry.provider) ?? "Default") {
+                        Button(model.activeModelID(for: entry.provider) ?? GoatL10n.sourceText("Default")) {
                             model.beginEditingModel(for: entry.provider)
                         }
                         .font(.caption.weight(.medium))
@@ -289,7 +289,7 @@ public struct SettingsLiveVoiceByokSection: View {
                 }
                 if isEditingModel {
                     HStack(spacing: 8) {
-                        TextField("Provider model ID (leave blank for default)", text: $model.draftModelID)
+                        TextField(GoatL10n.sourceText("Provider model ID (leave blank for default)"), text: $model.draftModelID)
                             .autocorrectionDisabled()
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
@@ -302,7 +302,7 @@ public struct SettingsLiveVoiceByokSection: View {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                             )
-                        Button("Save") {
+                        Button(GoatL10n.sourceText("Save")) {
                             Task { await model.saveEditingModel() }
                         }
                         .font(.caption.weight(.semibold))
@@ -312,7 +312,7 @@ public struct SettingsLiveVoiceByokSection: View {
                         .background(palette.primary.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .buttonStyle(.settingsRowAction)
                         .disabled(model.isBusy)
-                        Button("Cancel") {
+                        Button(GoatL10n.sourceText("Cancel")) {
                             model.cancelEditingModel()
                         }
                         .font(.caption.weight(.medium))
