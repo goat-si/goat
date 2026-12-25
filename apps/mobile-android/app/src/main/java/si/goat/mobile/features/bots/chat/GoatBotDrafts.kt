@@ -53,7 +53,7 @@ internal class GoatBotDrafts(
         if (from == to) {
             // The change of a queued message ended, so the draft from before it is back.
             val endsEdit = prev.editingQueuedId != null && next.editingQueuedId == null && next.composerText.isEmpty()
-            return if (endsEdit) next.copy(composerText = textOf(to), composerTarget = targetOf(to)) else next
+            return if (endsEdit) next.copy(composerText = textOf(to), composerTarget = targetOf(to), composerQuote = quoteOf(to)) else next
         }
         // Words typed before the chat was known, or before its tab was, go on in it.
         val hasWork = next.composerText.isNotEmpty() || next.attachments.isNotEmpty() || next.composerQuote != null || next.editingQueuedId != null
@@ -62,9 +62,9 @@ internal class GoatBotDrafts(
             if (next.editingQueuedId != null || stored.isBlank() || stored == next.composerText) return next.copy(composerQuote = next.composerQuote ?: quoteOf(to))
             // The chat has unsent words from earlier, so both stay.
             return next.copy(
-                composerText = joined(stored, next.composerText),
+                composerText = joined(stored, beside(quoteOf(to), next.composerQuote, next.composerText)),
                 composerTarget = next.composerTarget ?: targetOf(to),
-                composerQuote = next.composerQuote ?: quoteOf(to),
+                composerQuote = quoteOf(to) ?: next.composerQuote,
                 attachments = (attachments[to].orEmpty() + next.attachments).distinctBy { it.id },
             )
         }

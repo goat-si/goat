@@ -2,7 +2,7 @@
 // @goat2/client/quoted-reply, which every client shares.
 import type { QuotedMessageView } from "@goat2/contracts";
 import type { QuotedMessage } from "@goat2/contracts-rs";
-import { isSlashCommand, QUOTE_SELECTION_MAX, quoteExcerpt, splitLegacyQuote, withoutControls } from "@goat2/client/quoted-reply";
+import { fallbackText, isSlashCommand, QUOTE_SELECTION_MAX, quoteExcerpt, splitLegacyQuote, withoutControls } from "@goat2/client/quoted-reply";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 
 const LABEL_MAX = 200;
@@ -57,6 +57,13 @@ export function quoteFor(receiver: string, quote: QuotedMessage, from: string | 
   const { sourceThreadId, ...rest } = quote;
   const source = sourceThreadId ?? from;
   return source === undefined || source === receiver ? rest : { ...rest, sourceThreadId: source };
+}
+
+/** Words that join a draft with the quote in kept. A draft holds one quote, so another one is written above its own words. */
+export function wordsBeside(kept: QuotedMessage | undefined, quote: QuotedMessage | undefined, text: string): string {
+  if (!kept || !quote) return text;
+  const same = kept.messageId === quote.messageId && kept.excerpt === quote.excerpt && kept.selectedText === quote.selectedText;
+  return same ? text : fallbackText(quote, text);
 }
 
 const placeOf = (key: string) => threadKeyParts(key) ?? { threadId: key, nodeId: undefined };

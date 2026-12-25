@@ -307,7 +307,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     openRequests: card ? thread.openRequests : [],
     requestItems: thread.requestItems,
     hasOlder: thread.hasOlder,
-    draft,
+    draft, messageDraftKey: composer.draftKey,
     setDraft,
     suspended: editing !== null,
     ...(bot?.name ? { botName: bot.name } : {}),

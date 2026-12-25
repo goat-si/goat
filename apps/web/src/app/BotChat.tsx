@@ -267,7 +267,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     openRequests: thread.openRequests,
     requestItems: thread.requestItems,
     hasOlder: thread.hasOlder,
-    draft,
+    draft, messageDraftKey: composer.draftKey,
     setDraft,
     suspended: editing !== null,
     pendingList: true,

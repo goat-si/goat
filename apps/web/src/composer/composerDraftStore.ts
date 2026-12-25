@@ -7,8 +7,7 @@ import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.t
 // composerDraftPersistence.ts (P14-6): typing waits for a 300 ms pause and then an idle period, discrete changes
 // wait only for the idle period, lifecycle transitions write synchronously, and drafts over 16 KiB live in IndexedDB.
 import type { ComposerContextRecord, QuotedMessage } from "@goat2/contracts-rs";
-import { fallbackText } from "@goat2/client/quoted-reply";
-import { sanitizeQuotedMessage } from "../quote/quotedMessage.ts";
+import { sanitizeQuotedMessage, wordsBeside } from "../quote/quotedMessage.ts";
 import { create } from "zustand";
 import {
   areContextRecordsEqual,
@@ -513,9 +512,6 @@ export function clearComposerDraft(key: string): void {
   });
 }
 
-const sameQuote = (one: QuotedMessage, other: QuotedMessage) =>
-  one.messageId === other.messageId && one.excerpt === other.excerpt && one.selectedText === other.selectedText;
-
 /**
  * What was typed under a client nobody was confirmed for goes to the window's next client. A draft that is already there
  * stays: its text comes first and the newly typed text after it, with the pastes, chips and records of both. A draft
@@ -529,10 +525,7 @@ registerTypedCarrier((from) => (to) => {
     const target = after + key.slice(before.length);
     whenComposerDraftLoaded(target, () => {
       updateKey(target, (earlier) => ({
-        // A draft holds one quote. The earlier one stays, and another one is written above the words it was chosen for.
-        text: joinTyped(earlier.text, typed.quotedMessage && earlier.quotedMessage && !sameQuote(typed.quotedMessage, earlier.quotedMessage)
-          ? fallbackText(typed.quotedMessage, typed.text)
-          : typed.text),
+        text: joinTyped(earlier.text, wordsBeside(earlier.quotedMessage, typed.quotedMessage, typed.text)),
         quotedMessage: earlier.quotedMessage ?? typed.quotedMessage ?? null,
         largePastes: [...earlier.largePastes, ...typed.largePastes.filter((chip) => !earlier.largePastes.some((known) => known.contentHash === chip.contentHash))],
         contextRecords: mergeContextRecords(earlier.contextRecords ?? [], typed.contextRecords ?? []),

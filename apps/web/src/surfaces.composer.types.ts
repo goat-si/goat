@@ -31,6 +31,8 @@ export declare function useV1RequestDock(input: {
   readonly draftScope?: string | null;
   /** The draft store key that keeps them beyond this page as well (keptDocks.ts); absent: this page only. */
   readonly keptDraftKey?: string | null;
+  /** The composer draft store key of the person's message, whose quote stays with it. */
+  readonly messageDraftKey?: string | null;
   readonly openRequests: ReadonlyArray<V1DockRequest>;
   readonly requestItems: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
   readonly resolve: (body: V1DockResolve) => Promise<string | null>;
@@ -551,6 +553,7 @@ export declare function useV1ThreadComposerState(input: {
   readonly pasteUploadChipIds?: ReadonlyArray<string> | undefined;
   readonly pasteUploadsHeld?: boolean | undefined;
 }): {
+  readonly draftKey: string;
   readonly draft: string;
   readonly setDraft: (update: string | ((current: string) => string)) => void;
   readonly largePastes: ReadonlyArray<V1LargePasteChip>;

@@ -54,6 +54,8 @@ import { noteSentSecrets } from "./composerSecretUi.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 
 export interface ThreadComposerState {
+  /** The key of this draft in composerDraftStore. */
+  readonly draftKey: string;
   readonly draft: string;
   readonly setDraft: (update: string | ((current: string) => string)) => void;
   readonly largePastes: ReadonlyArray<LargePasteChip>;
@@ -543,6 +545,7 @@ export function useThreadComposerState(input: {
   const hasContent = draft.trim().length > 0 || largePastes.length > 0;
 
   return {
+    draftKey,
     draft,
     setDraft,
     largePastes,

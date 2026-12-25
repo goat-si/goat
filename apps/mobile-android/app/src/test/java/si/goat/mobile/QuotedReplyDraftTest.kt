@@ -263,6 +263,28 @@ class QuotedReplyDraftTest {
     }
 
     @Test
+    fun wordsThatCameBackDuringAnEditShowTheirQuoteAfterIt() = runTest(dispatcher) {
+        val editing = GoatBotFullUiState(loadState = GoatBotLoadState.Loaded(chat), editingQueuedId = "in-1", composerText = "Held")
+        val drafts = GoatBotDrafts(ThreadDraftStore(persistence = null), backgroundScope) { it(editing) }
+        drafts.save(GoatBotFullUiState(), editing)
+        drafts.giveBack(chat.draftKey, "First", null, quote)
+        val ended = drafts.follow(editing, editing.copy(editingQueuedId = null, composerText = ""))
+        assertEquals("First" to quote, ended.composerText to ended.composerQuote)
+    }
+
+    @Test
+    fun twoDraftsOfOneChatKeepBothQuotes() = runTest(dispatcher) {
+        fun at(tab: String?, text: String, its: QuotedMessage?) = GoatBotFullUiState(
+            loadState = GoatBotLoadState.Loaded(chat.copy(activeChatTabId = tab, chatTabs = emptyList())), composerText = text, composerQuote = its,
+        )
+        val drafts = GoatBotDrafts(ThreadDraftStore(persistence = null), backgroundScope) {}
+        drafts.save(GoatBotFullUiState(), at("tab-1", "First", quote))
+        val typed = at(null, "Second", quote.copy(excerpt = "Other", messageId = "msg-2"))
+        val joined = drafts.follow(typed, typed.copy(loadState = at("tab-1", "", null).loadState))
+        assertEquals("First\n\n> Other\n\nSecond" to quote, joined.composerText to joined.composerQuote)
+    }
+
+    @Test
     fun wordsThatComeBackKeepTheirQuoteBesideAnother() = runTest(dispatcher) {
         val store = ThreadDraftStore(persistence = null)
         var state = GoatBotFullUiState(loadState = GoatBotLoadState.Loaded(chat))

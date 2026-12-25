@@ -104,7 +104,7 @@ export interface V1RequestDockInput {
   /** Where typed answers are kept across a remount; the thread id when absent (a remote thread adds its machine). */
   readonly draftScope?: string | null;
   /** The draft store key that keeps them beyond this page as well (keptDocks.ts); absent: this page only. */
-  readonly keptDraftKey?: string | null;
+  readonly keptDraftKey?: string | null; readonly messageDraftKey?: string | null; // keptDocks.ts
   readonly openRequests: ReadonlyArray<Goat2OpenRequest>;
   readonly requestItems: Readonly<Record<string, TurnItem>>;
   /** Sends resolve_request; resolves to an error message, or null when the host accepted it. */
@@ -345,7 +345,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     swapComposerText();
     // After every commit: what this dock holds now is what a remount finds (#3474).
     if (keepKey !== null && !loading) {
-      const now = { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals, own: message.current ?? draft, restore: setDraft };
+      const now = { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals, own: message.current ?? draft, messageDraftKey: input.messageDraftKey, restore: setDraft };
       keepDock(keepKey, now, input.keptDraftKey, input.disabled === true ? null : input.openRequests);
     }
   });

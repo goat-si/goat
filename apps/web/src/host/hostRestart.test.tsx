@@ -335,7 +335,7 @@ describe("an open question's answer and the message set aside for it", () => {
     function Composer() {
       const thread = m.provider.useThread(THREAD);
       const draft = m.drafts.useComposerDraft(m.drafts.composerDraftKeyForThread(THREAD));
-      const dock = m.dock.useComposerDock({ threadId: THREAD, openRequests: thread.openRequests, requestItems: thread.requestItems, hasOlder: false, draft: draft.text, setDraft: draft.setText });
+      const dock = m.dock.useComposerDock({ threadId: THREAD, openRequests: thread.openRequests, requestItems: thread.requestItems, hasOlder: false, draft: draft.text, messageDraftKey: m.drafts.composerDraftKeyForThread(THREAD), setDraft: draft.setText });
       input = dock.onInput;
       asking = dock.active === "question";
       return null;
@@ -462,6 +462,32 @@ describe("an open question's answer and the message set aside for it", () => {
     host.account = "owner";
     await next.pass(15_000);
     expect(next.field()?.value).toBe("the message I was writing\n\ntyped meanwhile");
+  });
+
+  it("keep both quotes when the message set aside and the one typed before the late confirmation each have one", async () => {
+    host.start();
+    const m = await renderer();
+    const app = await asked(m);
+    await app.input("the message I was writing");
+    act(() => { m.drafts.setComposerDraftQuote(app.key(), { excerpt: "The first answer", messageId: "m-1" }); });
+    const answered = ask();
+    host.stop();
+    host.start();
+    await app.pass(2_000);
+    app.close();
+
+    answered();
+    host.account = "network-error";
+    host.start();
+    const later = await renderer();
+    const next = await asked(later);
+    await next.input("typed meanwhile");
+    act(() => { later.drafts.setComposerDraftQuote(next.key(), { excerpt: "The second answer", messageId: "m-2" }); });
+    host.account = "owner";
+    await next.pass(15_000);
+    expect(later.drafts.getComposerDraft(next.key())).toMatchObject({
+      text: "the message I was writing\n\n> The second answer\n\ntyped meanwhile", quotedMessage: { messageId: "m-1" },
+    });
   });
 
   it("are not shown to another account", async () => {
