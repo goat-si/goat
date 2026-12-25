@@ -4,7 +4,7 @@ use goat2_engine_codex::realtime::{CodexRealtimeError, CodexRealtimeStartRequest
 
 fn request(transport: LiveVoiceTransportKind) -> LiveVoiceSessionStartRequest {
     serde_json::from_value(json!({
-        "mode": "thread_live", "transport": transport, "threadId": "a", "sdpOffer": "v=0",
+        "mode": "thread_live", "transport": transport, "threadId": "a", "sdpOffer": SDP,
         "remoteAudio": true, "initialItems": [{"role": "user", "text": "words of a mail"}]
     }))
     .unwrap()
