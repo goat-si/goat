@@ -124,7 +124,10 @@ pub(crate) fn hydrate_linux_display_env_sync(env: &mut Vec<(String, String)>) {
     if has_display {
         return;
     }
-    let mut cmd = std::process::Command::new("systemctl");
+    let Ok(systemctl) = goat2_engine_api::vault_fence::program::unchangeable("systemctl") else {
+        return;
+    };
+    let mut cmd = std::process::Command::new(systemctl);
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     cmd.args(["--user", "show-environment"])
         .stdin(Stdio::null())
@@ -170,7 +173,10 @@ pub(super) async fn hydrate_linux_display_env_if_needed(env: &mut Vec<(String, S
     if has_display {
         return;
     }
-    let mut cmd = tokio::process::Command::new("systemctl");
+    let Ok(systemctl) = goat2_engine_api::vault_fence::program::unchangeable("systemctl") else {
+        return;
+    };
+    let mut cmd = tokio::process::Command::new(systemctl);
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.args(["--user", "show-environment"])
         .stdin(Stdio::null())

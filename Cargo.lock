@@ -2003,8 +2003,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror",
  "tokio",
+ "toml 1.2.3+spec-1.1.0",
  "url",
  "windows 0.62.2",
 ]
@@ -3138,6 +3140,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-host-api",
  "goat2-host-assets",
+ "goat2-host-kit",
  "goat2-host-secrets",
  "goat2-host-service",
  "goat2-host-store",

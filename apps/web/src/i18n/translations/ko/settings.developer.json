@@ -75,6 +75,6 @@
   "settings.developer.waitingToSend": "전송 대기 중",
   "settings.developer.warningCount": "경고 {count}개",
   "settings.developer.webPrototype": "웹 프로토타입",
-  "settings.developer.workingTree": "작업 트리",
+  "settings.developer.workingTree": "워크트리",
   "settings.developer.workspaceRoots": "작업 공간 루트"
 }

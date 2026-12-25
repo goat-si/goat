@@ -18,7 +18,10 @@ export class ProjectReads {
   private readonly timers: TimerPort;
   private readonly nextId: () => string;
 
-  constructor(send: (frame: ClientFrame) => void, timers: TimerPort, nextId: () => string) {
+  private readonly rows: (frame: Extract<HostFrame, { type: "group_rollups" }>) => void;
+
+  constructor(send: (frame: ClientFrame) => void, timers: TimerPort, nextId: () => string, rows: (frame: Extract<HostFrame, { type: "group_rollups" }>) => void) {
+    this.rows = rows;
     this.send = send;
     this.timers = timers;
     this.nextId = nextId;
@@ -54,6 +57,10 @@ export class ProjectReads {
         break;
       case "cards_changed":
         read.cards.push(...frame.cards);
+        break;
+      case "group_rollups":
+        // the rows under the page's cards
+        this.rows(frame);
         break;
       case "card_page":
         read.finish({ cards: read.cards, pages: frame.pages }, true);

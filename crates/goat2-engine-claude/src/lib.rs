@@ -8,6 +8,7 @@ mod auto_memory;
 pub mod capabilities;
 pub mod catalog;
 pub mod engine;
+mod fence;
 pub mod items;
 pub mod launch;
 mod model_infer;

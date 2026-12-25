@@ -135,7 +135,7 @@ function AlertStyleRow() {
   const t = useWebT();
   const clientMode = useClientSettings((settings) => settings.notificationMode);
   const mode = clientModeToDeliveryMode(clientMode);
-  const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
+  const [permissionMessage, setPermissionMessage] = useState<WebTranslationKey | null>(null);
   const [requesting, setRequesting] = useState(false);
 
   const modeChoices: ReadonlyArray<{ readonly value: NotificationDeliveryMode; readonly label: string }> =
@@ -154,7 +154,7 @@ function AlertStyleRow() {
     }
     if (hasDesktopNotifications(nextClientMode)) {
       if (typeof Notification === "undefined" || !window.isSecureContext) {
-        setPermissionMessage(t("settings.notifications.permissionNeedsHttps"));
+        setPermissionMessage("settings.notifications.permissionNeedsHttps");
         return;
       }
       setRequesting(true);
@@ -163,12 +163,12 @@ function AlertStyleRow() {
         permission = await Notification.requestPermission();
       } catch {
         setRequesting(false);
-        setPermissionMessage(t("settings.notifications.permissionUnavailable"));
+        setPermissionMessage("settings.notifications.permissionUnavailable");
         return;
       }
       setRequesting(false);
       if (permission !== "granted") {
-        setPermissionMessage(t("settings.notifications.permissionDenied"));
+        setPermissionMessage("settings.notifications.permissionDenied");
         return;
       }
     }
@@ -182,7 +182,7 @@ function AlertStyleRow() {
     <SettingsRow
       id="thread-notifications"
       title={t("settings.notifications.modeTitle")}
-      description={permissionMessage ?? t("settings.notifications.modeDescription")}
+      description={t(permissionMessage ?? "settings.notifications.modeDescription")}
       control={
         <Select
           value={mode}
@@ -325,7 +325,7 @@ function useNotificationPermission(): NotificationPermission | "unsupported" {
 
 function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsSaving }: Props) {
   const t = useWebT();
-  const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
+  const [permissionMessage, setPermissionMessage] = useState<WebTranslationKey | null>(null);
   // With banners on, the Allow notifications row above already asks for the same permission.
   const mode = useClientSettings((settings) => settings.notificationMode);
   const bannersOn = hasDesktopNotifications(mode);
@@ -341,7 +341,7 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
     <SettingsRow
       title={t("settings.notifications.thisComputerTitle")}
       description={t("settings.notifications.thisComputerDescription")}
-      status={botAlertsStatus ?? permissionMessage}
+      status={botAlertsStatus ?? (permissionMessage && t(permissionMessage))}
       control={
         <div className="flex flex-wrap items-center justify-end gap-2">
           {botAlerts !== "off" && !bannersOn && permission !== "granted" && permission !== "unsupported" ? (
@@ -356,11 +356,11 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
                     }
                     setPermissionMessage(
                       next === "granted"
-                        ? t("settings.notifications.permissionGranted")
-                        : t("settings.notifications.permissionDenied"),
+                        ? "settings.notifications.permissionGranted"
+                        : "settings.notifications.permissionDenied",
                     );
                   },
-                  () => setPermissionMessage(t("settings.notifications.permissionUnavailable")),
+                  () => setPermissionMessage("settings.notifications.permissionUnavailable"),
                 );
               }}
             >

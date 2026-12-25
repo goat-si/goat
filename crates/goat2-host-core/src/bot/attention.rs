@@ -68,7 +68,7 @@ pub fn serve(host: &Host, card: ThreadCard) -> ThreadCard {
 }
 
 pub(crate) fn serve_snapshot(host: &Host, card: ThreadCard) -> (ThreadCard, bool) {
-    pure::serve_snapshot_with(&host.inner.bot.state().attention, card)
+    pure::serve_snapshot_with(&host.inner.bot.state().attention, &*host.inner.store, card)
 }
 
 pub(crate) fn refresh_snapshots(host: &Host, threads: Vec<ThreadId>) {

@@ -190,8 +190,21 @@ fn cached_executable_reads_the_override_root_then_the_data_dir_root() {
     let in_data = place(&goat2_host_kit::chromium::default_cache_root(&data));
     assert_eq!(cached_executable(&roots, release), Some(in_data));
     let in_shared = place(&shared);
-    assert_eq!(cached_executable(&roots, release), Some(in_shared));
+    assert_eq!(cached_executable(&roots, release), Some(in_shared.clone()));
     assert_eq!(roots[0], shared, "installs go to the override root");
+    assert_eq!(install_root(roots.clone(), release).unwrap(), shared);
+
+    // Agents behind a Vault fence can put a browser into the override root, so neither it nor an install there counts.
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+    let mut fence = FixedFence::new(FenceDecision::Plain);
+    fence.writable = shared.clone();
+    let _seen = fence_for_this_thread(fence.shared());
+    let in_data = release.executable(&roots[1]);
+    assert_eq!(cached_executable(&roots, release), Some(in_data));
+    assert_eq!(install_root(roots.clone(), release).unwrap(), roots[1]);
+    let only_open = helper_roots(roots);
+    assert_eq!(cached_executable(&only_open, release), None);
+    assert_eq!(install_root(only_open, release).unwrap_err(), FENCED_FOLDER);
 }
 
 #[tokio::test]

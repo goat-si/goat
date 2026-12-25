@@ -18,7 +18,7 @@ extension Notification.Name {
     public static let goatLiveStorageCleanupDidChange = Notification.Name("si.goat.native.liveStorageCleanupDidChange")
 }
 
-// MARK: - Exhaustive 90-HostFrame Discriminants (R-19C Parity)
+// MARK: - Exhaustive 91-HostFrame Discriminants (R-19C Parity)
 
 public enum HostFrameDomain: String, Sendable, Equatable, CaseIterable {
     case projects, threadGroups = "thread_groups", providers, inbox, attention, settings, cards, handshake
@@ -31,11 +31,11 @@ public enum HostFrameDomain: String, Sendable, Equatable, CaseIterable {
     case externalJobs = "external_jobs"
 }
 
-/// Exhaustive 90-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
+/// Exhaustive 91-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
 public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case projects = "projects", threadGroups = "thread_groups", providers = "providers", inbox = "inbox"
     case attention = "attention", settings = "settings", cardsReset = "cards_reset", cardChanged = "card_changed"
-    case cardPage = "card_page", cardsChanged = "cards_changed", cardRemoved = "card_removed"
+    case cardPage = "card_page", cardsChanged = "cards_changed", cardRemoved = "card_removed", groupRollups = "group_rollups"
     case cardsCaughtUp = "cards_caught_up", meshHello = "mesh_hello", phoneHello = "phone_hello"
     case threadReset = "thread_reset", threadEvent = "thread_event", threadEventBatch = "thread_event_batch"
     case threadUsage = "thread_usage", promptSuggestion = "prompt_suggestion", threadCaughtUp = "thread_caught_up"
@@ -76,7 +76,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
         switch self {
         case .projects: .projects; case .threadGroups: .threadGroups; case .providers: .providers
         case .inbox: .inbox; case .attention: .attention; case .settings: .settings
-        case .cardsReset, .cardChanged, .cardPage, .cardsChanged, .cardRemoved, .cardsCaughtUp: .cards
+        case .cardsReset, .cardChanged, .cardPage, .cardsChanged, .cardRemoved, .cardsCaughtUp, .groupRollups: .cards
         case .meshHello, .phoneHello: .handshake; case .itemStarted, .textAppend: .threadStream
         case .threadReset, .threadEvent, .threadEventBatch, .threadCaughtUp: .threadLifecycle
         case .threadUsage, .promptSuggestion, .threadFindMatches: .threadMeta
@@ -356,7 +356,7 @@ public enum HostFrameRouter {
         switch k {
         case .projects: .projects; case .threadGroups: .threadGroups; case .providers: .providers; case .inbox: .inbox
         case .attention: .attention; case .settings: .settings; case .cardsReset: .cardsReset; case .cardChanged: .cardChanged
-        case .cardPage: .cardPage; case .cardsChanged: .cardsChanged; case .cardRemoved: .cardRemoved
+        case .cardPage: .cardPage; case .cardsChanged: .cardsChanged; case .cardRemoved: .cardRemoved; case .groupRollups: .groupRollups
         case .cardsCaughtUp: .cardsCaughtUp; case .meshHello: .meshHello; case .phoneHello: .phoneHello
         case .threadReset: .threadReset; case .threadEvent: .threadEvent; case .threadEventBatch: .threadEventBatch
         case .threadUsage: .threadUsage; case .promptSuggestion: .promptSuggestion; case .threadCaughtUp: .threadCaughtUp

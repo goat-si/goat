@@ -7,6 +7,7 @@
 pub mod anchored;
 pub mod archive;
 pub mod browse;
+pub mod fenced;
 pub mod file_io;
 mod git_read;
 pub mod git_status;
@@ -31,6 +32,9 @@ mod windows_tests;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+
+use goat2_host_kit::data_folders::FolderRefusal;
+use goat2_host_kit::fenced_files::FencedFolder;
 
 pub use ignore_rules::IgnoreCache;
 pub use list::list;
@@ -71,6 +75,15 @@ impl FilesService {
         directory_path: &str,
     ) -> Result<goat2_contracts::WorkspaceListing, FilesError> {
         list::list(&self.ignore, cwd, directory_path)
+    }
+
+    /// [Self::list] for an agent behind the Vault fence.
+    pub fn list_fenced(
+        &self,
+        work: &FencedFolder,
+        directory_path: &str,
+    ) -> Result<goat2_contracts::WorkspaceListing, FolderRefusal> {
+        fenced::list(&self.ignore, work, directory_path)
     }
 
     /// Safely inspects a workspace-confined ZIP archive read-only (zip-slip & bomb guarded).
@@ -187,6 +200,26 @@ impl FilesService {
     ) -> Result<goat2_contracts::project_search::ProjectSearchContentsResult, search::SearchFailure>
     {
         search::search_contents_excluding(&self.ignore, input, internal)
+    }
+
+    /// [Self::search_entries] in the work folder of an agent behind the Vault fence.
+    pub fn search_entries_fenced(
+        &self,
+        input: &goat2_contracts::project_search::ProjectSearchEntriesInput,
+        work: &FencedFolder,
+    ) -> Result<goat2_contracts::project_search::ProjectSearchEntriesResult, search::SearchFailure>
+    {
+        search::search_entries_fenced(&self.ignore, input, work)
+    }
+
+    /// [Self::search_contents] in the work folder of an agent behind the Vault fence.
+    pub fn search_contents_fenced(
+        &self,
+        input: &goat2_contracts::project_search::ProjectSearchContentsInput,
+        work: &FencedFolder,
+    ) -> Result<goat2_contracts::project_search::ProjectSearchContentsResult, search::SearchFailure>
+    {
+        search::search_contents_fenced(&self.ignore, input, work)
     }
 
     /// The canonical folders to watch for `directories` under `cwd`, checked as a listing checks

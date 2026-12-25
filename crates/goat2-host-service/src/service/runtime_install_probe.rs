@@ -28,6 +28,25 @@ const CMD_SHIM_AWK: &str = r#"'NR==1 && $0 !~ /^#!\/bin\/sh/ {exit}
 /^[ \t]*exec[ \t]/ {l=$0; sub(/^[ \t]*exec[ \t]+/, "", l); n=split(l, q, "\""); s=2; if (substr(l, 1, 1) == "\"") s=4; t=""; for (i=s; i<=n; i+=2) if (q[i] != "$@") {t=q[i]; break}; if (t !~ /^(\$basedir\/|\$basedir_win\/|\/)/ || q[n-1] != "$@") {bad=1; next}; sub(/^\$basedir_win\//, "$basedir/", t); if (seen == "") seen=t; else if (seen != t) bad=1}
 END {if (b && seen != "" && !bad) print seen}'"#;
 
+fn app_folders(app_dirs: Option<&[std::path::PathBuf]>) -> String {
+    match app_dirs {
+        Some(dirs) => dirs
+            .iter()
+            .map(|dir| sh_quote(&dir.join("OpenCodex.app").to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" "),
+        None => "/Applications/OpenCodex.app \"$HOME/Applications/OpenCodex.app\"".to_owned(),
+    }
+}
+
+/// Finds the record on the machine that the script runs on.
+const FIND_RECORD: &str = "rec_file=\n\
+gh=$(command -v goat2-host 2>/dev/null || true)\n\
+if [ -z \"$gh\" ]; then for c in \"$HOME/.local/bin/goat2-host\" /opt/homebrew/bin/goat2-host /usr/local/bin/goat2-host; do [ -x \"$c\" ] && { gh=$c; break; }; done; fi\n\
+dd=\n\
+[ -n \"$gh\" ] && dd=$(\"$gh\" status </dev/null 2>/dev/null | sed -n 's/.*\"dataDir\":\"\\([^\"\\\\]*\\)\".*/\\1/p' | head -n 1)\n\
+[ -n \"$dd\" ] && rec_file=\"$dd/runtime-locations\"\n";
+
 /// The probe script. `record` names the record file (this machine); `None` finds it through
 /// `goat2-host status` on the machine the script runs on (on PATH, else in `~/.local/bin` or
 /// Homebrew's `/opt/homebrew/bin` and `/usr/local/bin`). Without a record, this host's own
@@ -41,28 +60,32 @@ pub fn probe_script(
     local: bool,
     app_dirs: Option<&[std::path::PathBuf]>,
 ) -> String {
-    let apps = match app_dirs {
-        Some(dirs) => dirs
-            .iter()
-            .map(|dir| sh_quote(&dir.join("OpenCodex.app").to_string_lossy()))
-            .collect::<Vec<_>>()
-            .join(" "),
-        None => "/Applications/OpenCodex.app \"$HOME/Applications/OpenCodex.app\"".to_owned(),
+    let apps = app_folders(app_dirs);
+    let record_line = match record {
+        Some(path) => format!("rec_file={}\n", sh_quote(&path.to_string_lossy())),
+        None => FIND_RECORD.to_owned(),
     };
+    script_with(&record_line, local, &apps)
+}
+
+/// [probe_script] for this machine while the Vault fence is on. The script runs behind it, where nobody sees the data folder, so
+/// it brings the text of the record along. What it prints can come from a program of an agent.
+#[must_use]
+pub fn fenced_probe_script(record: &str, app_dirs: Option<&[std::path::PathBuf]>) -> String {
+    let record_line = format!(
+        "rec_file=$(mktemp) || exit 1\n\
+trap 'rm -f \"$rec_file\" ${{verr:+\"$verr\"}}' EXIT\n\
+printf '%s' {} > \"$rec_file\" || exit 1\n",
+        sh_quote(record)
+    );
+    script_with(&record_line, true, &app_folders(app_dirs))
+}
+
+fn script_with(record_line: &str, local: bool, apps: &str) -> String {
     let fallback_path = if local {
         ""
     } else {
         "  PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin:$PATH\"\n"
-    };
-    let record_line = match record {
-        Some(path) => format!("rec_file={}\n", sh_quote(&path.to_string_lossy())),
-        None => "rec_file=\n\
-gh=$(command -v goat2-host 2>/dev/null || true)\n\
-if [ -z \"$gh\" ]; then for c in \"$HOME/.local/bin/goat2-host\" /opt/homebrew/bin/goat2-host /usr/local/bin/goat2-host; do [ -x \"$c\" ] && { gh=$c; break; }; done; fi\n\
-dd=\n\
-[ -n \"$gh\" ] && dd=$(\"$gh\" status </dev/null 2>/dev/null | sed -n 's/.*\"dataDir\":\"\\([^\"\\\\]*\\)\".*/\\1/p' | head -n 1)\n\
-[ -n \"$dd\" ] && rec_file=\"$dd/runtime-locations\"\n"
-            .to_owned(),
     };
     let programs: String = RUNTIME_PROGRAMS
         .iter()

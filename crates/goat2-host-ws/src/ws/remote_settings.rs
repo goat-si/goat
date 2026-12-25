@@ -271,6 +271,48 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
     ) || is_provider_flow_frame(frame)
 }
 
+/// The answer to a frame that may not turn the Vault fence on or off from this connection. The fence protects the
+/// person's secrets from agents, so only a sender that is certainly the person's may change it: the window of this
+/// computer or a paired phone. A browser behind a proxy may be anyone who holds the token. A change for another machine
+/// is refused before it is sent, because an older build there would ignore the field and answer ok.
+pub(in crate::ws) fn vault_fence_refusal(
+    frame: &ClientFrame,
+    host: &dyn WsHost,
+    own_device: bool,
+) -> Option<HostFrame> {
+    let ClientFrame::UpdateSettings {
+        req_id,
+        machine,
+        vault_fence_enabled: Some(_),
+        ..
+    } = frame
+    else {
+        return None;
+    };
+    let message = if crate::ws::remote_thread::is_remote(host, machine.as_ref()) {
+        "the Vault fence can only be turned on or off in GOAT on that computer or on a phone paired with it"
+    } else if !own_device {
+        "the Vault fence can only be turned on or off in GOAT on this computer or on your own phone"
+    } else {
+        return None;
+    };
+    let error = command_error(Reason::NotAllowed, message);
+    Some(HostFrame::command_err(req_id.clone(), error))
+}
+
+/// Whether a command from the person's own device carries the mark that says so. Only those do whose answer depends on it.
+/// Others can run code that an agent wrote in the same task, such as the tool call of an app view, which must not have it.
+pub(in crate::ws) fn needs_own_device(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::SetProviderInstance { .. }
+            | ClientFrame::DeleteProviderInstance { .. }
+            | ClientFrame::ProviderInstallStart { .. }
+            | ClientFrame::UpdateProvider { .. }
+            | ClientFrame::ImportFromDev { .. }
+    )
+}
+
 /// Ready remote Fleet Hub owner for auto-forwarding an unaddressed local UI `CreateBot` (#6827).
 fn remote_hub_for_create_bot(host: &dyn WsHost) -> Option<MachineRef> {
     let status = host.host_status()?;

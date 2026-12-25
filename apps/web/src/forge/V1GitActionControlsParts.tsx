@@ -114,13 +114,15 @@ export function ChangesAction({
         part="row"
         panel
         data-changes-action=""
+        className="h-auto min-h-8 py-1.5"
         disabled={!onOpenChanges}
         onClick={onOpenChanges}
       />
           }
         >
         <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
-        <span className={cn("flex-1 text-left", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+        {/* A long label takes a second line, so the line counts stay inside the card. */}
+        <span className={cn("line-clamp-2 min-w-0 flex-1 wrap-anywhere text-left leading-tight whitespace-normal", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
           {baseRef === null ? t("forge.changesUncommitted") : t("forge.changesVs", { ref: baseRef })}
         </span>
         <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums">

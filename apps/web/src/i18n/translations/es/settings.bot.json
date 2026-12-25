@@ -180,7 +180,7 @@
   "settings.bot.model.runsOn": "Se ejecuta en",
   "settings.bot.model.title": "Modelo",
   "settings.bot.newBot": "Nuevo bot",
-  "settings.bot.notFoundDetail": "Este bot ya no está disponible en esta máquina.",
+  "settings.bot.notFoundDetail": "Este bot ya no está disponible en este equipo.",
   "settings.bot.notFoundTitle": "Bot no encontrado",
   "settings.bot.offline": "Estás sin conexión. Reconectando con el host… El guardado está en pausa; los cambios sin guardar se quedan aquí.",
   "settings.bot.picker.archived": "Archivados ({count})",

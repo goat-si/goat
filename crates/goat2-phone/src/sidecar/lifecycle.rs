@@ -133,7 +133,10 @@ fn send_unix_signal(pid: u32, signal: &str) {
     // Sidecar children are spawned with `process_group(0)`, so `-pid` targets the process group
     // led by the unreaped child. Fall back to signalling `pid` directly if group signal fails.
     let pgid_arg = format!("-{pid}");
-    let mut group_cmd = std::process::Command::new("kill");
+    let Ok(kill) = goat2_engine_api::vault_fence::program::unchangeable("kill") else {
+        return;
+    };
+    let mut group_cmd = std::process::Command::new(&kill);
     group_cmd
         .no_console_window()
         .args([signal, "--", &pgid_arg])
@@ -145,7 +148,7 @@ fn send_unix_signal(pid: u32, signal: &str) {
         .is_ok_and(|s| s.success());
     if !group_ok {
         let pid_arg = pid.to_string();
-        let mut pid_cmd = std::process::Command::new("kill");
+        let mut pid_cmd = std::process::Command::new(&kill);
         pid_cmd
             .no_console_window()
             .args([signal, "--", &pid_arg])

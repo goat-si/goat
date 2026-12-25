@@ -8,7 +8,11 @@ const generationKey = "goat2.session-generation.v1";
 const digest = (parts: readonly unknown[]) => bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(parts))));
 /** `host` names the host's UI fence (uiHostKey); equality is decided by endpoint and account only. */
 let verified: { endpoint: string; account: string; host: string } | null = null;
+/** The host refused the verified owner's token, which may only be out of date (hostRefusal.ts): nobody is confirmed. */
+let suspected = false;
 let blocked = false;
+/** This window has heard something about its account since it loaded (hostAccountAnswered). */
+let answered = false;
 /** Hosts this renderer already fenced after a signed-out account answer, so repeated answers do not write again. */
 const fencedHosts = new Set<string>();
 const listeners = new Set<() => void>();
@@ -21,13 +25,45 @@ export function confirmHostAccount(config: { baseUrl: string; token: string }, a
   const next = accountId && config.token
     ? { endpoint: digest([config.baseUrl, config.token]), account: digest([accountId]), host: hostKeyOf(config.baseUrl) }
     : null;
-  if (verified?.endpoint === next?.endpoint && verified?.account === next?.account) return;
+  const wasSuspected = suspected;
+  suspected = false;
+  if (verified?.endpoint === next?.endpoint && verified?.account === next?.account) {
+    if (wasSuspected) notify();
+    answered = true;
+    return;
+  }
   // Only a different owner (another account, or none) starts a new generation. The same account answering on a new
   // credential (the host issues one per server start) keeps it, so the owner's UI state outlives a host restart.
   const changed = verified !== null && verified.account !== next?.account;
   verified = next;
   if (changed) rotate();
   notify();
+  answered = true;
+}
+
+/**
+ * True once the host confirmed an account, said that nobody is signed in or refused this device, or a sign-in was started
+ * in this window. While listeners hear the first confirmed account it is still false: what was typed before is theirs.
+ */
+export function hostAccountAnswered(): boolean {
+  return answered;
+}
+
+const endpointDigest = (url: string, credential: string) => digest([new URL(url).origin.replace(/^ws/, "http"), credential]);
+
+/**
+ * The verified owner's token was refused and may be out of date. The owner has no scope until the next answer: the same
+ * account keeps its generation and gets its scope back, anything else ends it as usual (confirmHostAccount).
+ */
+export function suspectHostAccount(url: string, credential: string): void {
+  if (suspected || verified?.endpoint !== endpointDigest(url, credential)) return;
+  suspected = true;
+  notify();
+}
+
+/** True while the refusal that took the owner's scope may only be about an old token. */
+export function hostAccountSuspected(): boolean {
+  return suspected;
 }
 
 /** Desktop windows share their app's one host (its port can change between starts); a ?host= page names its host. */
@@ -61,7 +97,7 @@ function fenceSignedOutHost(config: { baseUrl: string; token: string }) {
 }
 
 export function hostStorageScope(desktop: boolean, url: string | null, credential: string | null): string | null {
-  if (!verified || blocked || !url || !credential) return null;
+  if (!verified || suspected || blocked || !url || !credential) return null;
   try {
     const parsed = new URL(url);
     if (parsed.protocol === "wss:") parsed.protocol = "https:";
@@ -96,6 +132,18 @@ export function hostUiScope(desktop: boolean, url: string | null, credential: st
 /** The UI scope of each verified local client (set by HostProvider, read by ui-state/sessionUiStore.ts). */
 export const hostUiScopes = new WeakMap<object, string>();
 
+/**
+ * The owner a desktop client's drafts and waiting messages belong to: its hostUiScope, which the same verified account
+ * keeps when its host restarts with a new token or port. Only HostProvider sets it, for a client whose account the host
+ * confirmed. Cards, the sealed queue and the prompt history stay under the credential's own storageScope.
+ */
+export const hostOwnerScopes = new WeakMap<object, string>();
+
+/** The scope of a client's drafts. A ?host= page, the hosted browser and an unverified client keep their storageScope. */
+export function hostDraftScope(client: { readonly storageScope?: string | null } | null): string | null {
+  return client === null ? null : hostOwnerScopes.get(client) ?? client.storageScope ?? null;
+}
+
 export function onAccountBoundary(listener: () => void) {
   listeners.add(listener);
   const changed = (event: StorageEvent) => {
@@ -112,6 +160,7 @@ function rotate() {
 
 export function invalidateAccount() {
   verified = null;
+  suspected = false;
   rotate();
   notify();
 }
@@ -122,7 +171,9 @@ export function syncHostAccount(
   next: CloudAccountStoreSnapshot,
   resolve: () => { baseUrl: string; token: string } | null,
 ) {
-  if (previous.fakeMode || next.fakeMode || previous.data === next.data) return;
+  if (previous.fakeMode || next.fakeMode) return;
+  if (next.pendingLogin) answered = true;
+  if (previous.data === next.data) return;
   const config = resolve();
   if (next.data && config) {
     if (!next.data.authenticated) fenceSignedOutHost(config);

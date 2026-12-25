@@ -13,6 +13,7 @@ pub mod memory_sync;
 pub mod pen;
 pub mod port_scan;
 pub mod remote;
+pub mod rollups;
 pub mod ssh_mux;
 
 pub use cards::MAX_HOT_CARDS;

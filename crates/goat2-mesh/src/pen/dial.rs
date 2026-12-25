@@ -287,6 +287,8 @@ pub(crate) async fn open_with_gate(
     }
     node.check_channel()?;
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let binary =
+        goat2_engine_api::vault_fence::program::unchangeable(binary).map_err(OpenError::Spawn)?;
     let mut pipe = Command::new(binary);
     pipe.no_console_window();
     pipe.arg("pipe")

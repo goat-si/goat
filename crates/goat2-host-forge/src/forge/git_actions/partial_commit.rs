@@ -323,6 +323,16 @@ impl AtomicIndexSession {
             .to_os_string();
         lock_name.push(".lock");
 
+        goat2_host_kit::fenced_files::named_by_git::check_place(&parent.join(&lock_name)).map_err(
+            |error| {
+                if error.to_string().contains("Vault fence") {
+                    GitActionError::GitFailed(error.to_string())
+                } else {
+                    prepare_error()
+                }
+            },
+        )?;
+
         // Hold Git's standard index lock across snapshot -> private staging/commit -> publish.
         let lock = tempfile::Builder::new()
             .prefix(&lock_name)
@@ -374,6 +384,9 @@ impl AtomicIndexSession {
                 true
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) if error.to_string().contains("Vault fence") => {
+                return Err(GitActionError::GitFailed(error.to_string()));
+            }
             Err(_) => return Err(prepare_error()),
         };
 

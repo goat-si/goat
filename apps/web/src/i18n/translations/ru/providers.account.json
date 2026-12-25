@@ -2,7 +2,7 @@
   "providers.account.creditsAvailable": "Доступны",
   "providers.account.creditsUnlimited": "Без ограничений",
   "providers.account.default": "По умолчанию",
-  "providers.account.deleteNote": "Удаление уберёт аккаунт и личную папку, которую GOAT создал для него на этом компьютере.",
+  "providers.account.deleteNote": "Удаление уберёт аккаунт и личную папку, которую GOAT создал для него на этой машине.",
   "providers.account.extraCredits": "Дополнительные кредиты: {amount}",
   "providers.account.hereOnly": "Только здесь: {account}",
   "providers.account.logoutBody": "Вы выйдете только из {account}. Остальные аккаунты {provider} останутся в системе.",

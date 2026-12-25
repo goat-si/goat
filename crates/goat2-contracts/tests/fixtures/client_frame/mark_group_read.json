@@ -1,0 +1,12 @@
+{
+  "type": "mark_group_read",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "groupKey": "thread:t",
+  "untilSeq": 812,
+  "epoch": "store-epoch",
+  "machine": {
+    "nodeId": "machine-2",
+    "name": "Studio"
+  }
+}

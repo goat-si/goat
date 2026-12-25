@@ -1011,3 +1011,23 @@ fn previously_omitted_parent_triggers_recovery_and_accepts_same_seq_metadata_ref
     assert_eq!(meta.title, "Refreshed Parent");
     assert_eq!(meta.bot_id.as_ref().map(|b| b.as_str()), Some("bot-2"));
 }
+
+#[test]
+fn a_page_older_than_what_the_machine_told_of_a_left_out_thread_is_behind() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    live(&mut p, &[("old", 10), ("new", 11)]);
+    p.changed(card("new", 12, "t", "2026-11-30T00:00:01Z"));
+    let old = ThreadId::new("old");
+    assert!(p.leaves_out(&old) && !p.is_behind(&old, 10));
+    p.watch([old.clone()]);
+    // it changes, and stays the less recent one
+    p.changed(card("old", 13, "later", T));
+    assert!(p.leaves_out(&old));
+    assert!(p.is_behind(&old, 10) && !p.is_behind(&old, 13));
+    let told = p.take_watched();
+    assert_eq!(ids(&told), [format!("+old@{}", p.seq())]);
+    assert!(
+        !p.is_behind(&ThreadId::new("new"), 1),
+        "a held card is sent as held"
+    );
+}

@@ -8,6 +8,16 @@ pub fn search_docs(
     workspace_root: Option<&Path>,
     data_dir: Option<&Path>,
 ) -> SurfaceResult {
+    search_docs_for(args, workspace_root, data_dir, None)
+}
+
+/// [search_docs] for a caller that can run behind the Vault fence.
+pub fn search_docs_for(
+    args: DocsSearchArgs,
+    workspace_root: Option<&Path>,
+    data_dir: Option<&Path>,
+    fenced: Option<&FencedCaller>,
+) -> SurfaceResult {
     let query_trimmed = args.query.trim();
     if query_trimmed.is_empty() {
         return invalid_params("query must not be empty.");
@@ -63,9 +73,14 @@ pub fn search_docs(
 
     if matches!(scope, DocsScope::All | DocsScope::Workspace)
         && let Some(ws) = workspace_root
-        && let Some(docs_root) = resolve_workspace_docs_root(ws, data_dir)
     {
-        collect_workspace_doc_matches(&docs_root, &query_lower, &tokens, &mut matches);
+        match docs_folder(ws, data_dir, fenced) {
+            Ok(Some(docs)) => {
+                collect_workspace_doc_matches(&docs, &query_lower, &tokens, &mut matches);
+            }
+            Ok(None) => {}
+            Err(rule) => return fence_refusal(rule),
+        }
     }
 
     matches.sort_by(|a, b| {

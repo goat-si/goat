@@ -10,9 +10,9 @@
   "settings.lead.goatBotTitle": "GOAT Bot",
   "settings.lead.integrations": "Compétences globales, serveurs MCP externes et outils d'agent.",
   "settings.lead.keybindings": "Raccourcis clavier de cette app.",
-  "settings.lead.memoryStorage": "Fichiers mémoire, espace disque, rétention des worktrees et fils archivés.",
+  "settings.lead.memoryStorage": "Fichiers mémoire, espace disque, rétention des arbres de travail et fils archivés.",
   "settings.lead.notifications": "Alertes de fils et de bots, sons et préférences de badge.",
-  "settings.lead.projectsGit": "Projets suivis, forges Git et paramètres par défaut des worktrees.",
+  "settings.lead.projectsGit": "Projets suivis, forges Git et paramètres par défaut des arbres de travail.",
   "settings.lead.providers": "Les agents de code que GOAT exécute, avec leurs comptes et leurs modèles.",
   "settings.lead.securitySystem": "Coffre de secrets, autorisations système, diagnostics et mises à jour.",
   "settings.lead.storage": "Où se trouvent les arbres de travail, quand ils sont nettoyés, ainsi que les artefacts et les journaux."

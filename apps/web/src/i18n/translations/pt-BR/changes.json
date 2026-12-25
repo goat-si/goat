@@ -12,7 +12,7 @@
   "changes.hunks.reapplied": "Trecho restaurado",
   "changes.hunks.reapply": "Restaurar",
   "changes.hunks.revert": "Reverter",
-  "changes.hunks.revertWarning": "Reverter remove esta alteração da árvore de trabalho. Você pode desfazer logo em seguida.",
+  "changes.hunks.revertWarning": "Reverter remove esta alteração do worktree. Você pode desfazer logo em seguida.",
   "changes.hunks.reverted": "Trecho revertido",
   "changes.hunks.showWhitespace": "Mostrar alterações de espaço",
   "changes.hunks.stage": "Preparar",

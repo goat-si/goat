@@ -216,7 +216,7 @@
   "settings.connectors.vaultValueLabel": "Valor de solo escritura",
   "settings.connectors.vaultWriteOnlyPlaceholder": "Ingresa secreto (no se volverá a mostrar)",
   "settings.fleet.backToFleet": "Volver a Flota",
-  "settings.fleet.machineDetailsTitle": "Detalles de la máquina y plano de control",
+  "settings.fleet.machineDetailsTitle": "Detalles del equipo y plano de control",
   "settings.listDetail.backTo": "Volver a {list}",
   "settings.nav.ariaLabel": "Ajustes",
   "settings.nav.backDefault": "Volver",

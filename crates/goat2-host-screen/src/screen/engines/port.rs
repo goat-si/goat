@@ -261,11 +261,16 @@ impl RoutingTabPort {
         let _ = self.policy_source.set(policy.clone());
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             let weak = Arc::downgrade(self);
+            let mut fence = goat2_engine_api::vault_fence::changes();
             rt.spawn(async move {
                 if let Some(router) = weak.upgrade() {
                     router.apply_external_browser_policy().await;
                 }
-                while settings.changed().await.is_ok() {
+                loop {
+                    tokio::select! {
+                        changed = settings.changed() => if changed.is_err() { break },
+                        Ok(()) = fence.changed() => {}
+                    }
                     let Some(router) = weak.upgrade() else {
                         break;
                     };

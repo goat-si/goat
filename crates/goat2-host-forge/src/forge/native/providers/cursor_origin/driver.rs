@@ -1,5 +1,6 @@
 //! Cursor Origin helper admission, link validation, and CLI status.
 
+use crate::forge::fenced_starts;
 use std::{process::Stdio, time::Duration};
 
 use serde_json::{Value, json};
@@ -112,55 +113,60 @@ pub(super) fn forge_error(failure: Failure) -> ForgeError {
 
 /// `apps/forge-helper/src/drivers/cursor-origin.ts:55`: bounded version probe.
 pub(super) async fn status(program: &str, cwd: &str) -> Value {
-    let mut command = std::process::Command::new(program);
+    let configure = |command: &mut std::process::Command| {
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(command);
+        command
+            .arg("--version")
+            .current_dir(cwd)
+            .env("NO_COLOR", "1");
+        goat2_engine_api::process::scrub_host_runtime_env(command);
+    };
+    let plain = |command: &mut tokio::process::Command| {
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            .map(|child| (child, goat2_engine_api::spawn_guard::ProcessTree::default()))
+    };
+    let (program, folder) = (std::path::Path::new(program), std::path::Path::new(cwd));
+    let installed = if let Ok(started) =
+        fenced_starts::start(program, folder, &[], false, configure, plain).await
     {
-        use goat2_engine_api::spawn_guard::NoConsoleWindow;
-        command.no_console_window();
-    }
-    command
-        .arg("--version")
-        .current_dir(cwd)
-        .env("NO_COLOR", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    goat2_engine_api::process::scrub_host_runtime_env(&mut command);
-    let mut command = tokio::process::Command::from(command);
-    command.kill_on_drop(true);
-    let installed =
-        if let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) {
-            let stdout = child.stdout.take();
-            let stderr = child.stderr.take();
-            let probe = async {
-                let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
-                    return false;
-                };
-                async fn read_limited(
-                    stream: impl tokio::io::AsyncRead + Unpin,
-                ) -> std::io::Result<usize> {
-                    let mut buffer = Vec::new();
-                    stream
-                        .take(4097)
-                        .read_to_end(&mut buffer)
-                        .await
-                        .map(|_| buffer.len())
-                }
-                let (out, err) = tokio::join!(read_limited(stdout), read_limited(stderr));
-                let Ok(exit) = child.wait().await else {
-                    return false;
-                };
-                exit.success() && matches!((out, err), (Ok(out), Ok(err)) if out + err <= 4096)
+        let mut child = started.child;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let probe = async {
+            let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+                return false;
             };
-            match tokio::time::timeout(Duration::from_secs(5), probe).await {
-                Ok(result) => result,
-                Err(_) => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    false
-                }
+            async fn read_limited(
+                stream: impl tokio::io::AsyncRead + Unpin,
+            ) -> std::io::Result<usize> {
+                let mut buffer = Vec::new();
+                stream
+                    .take(4097)
+                    .read_to_end(&mut buffer)
+                    .await
+                    .map(|_| buffer.len())
             }
-        } else {
-            false
+            let (out, err) = tokio::join!(read_limited(stdout), read_limited(stderr));
+            let Ok(exit) = child.wait().await else {
+                return false;
+            };
+            exit.success() && matches!((out, err), (Ok(out), Ok(err)) if out + err <= 4096)
         };
+        match tokio::time::timeout(Duration::from_secs(5), probe).await {
+            Ok(result) => result,
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                false
+            }
+        }
+    } else {
+        false
+    };
     json!({"kind":"cursor-origin","label":"Cursor Origin","executable":"origin",
         "status": if installed {"available"} else {"missing"}, "version":null,
         "installHint":"Install the Origin CLI.","detail":null,

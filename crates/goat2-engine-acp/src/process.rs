@@ -638,6 +638,7 @@ impl ChildProcess {
         launch: &Launch,
         tail: Option<(Option<StderrHook>, Vec<String>)>,
     ) -> io::Result<Self> {
+        goat2_engine_api::vault_fence::refuse_unasked()?;
         let caller_reads_stderr = tail.is_none();
         let (on_stderr_line, extra_secrets) = tail.unwrap_or_default();
         goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;

@@ -18,6 +18,8 @@ use super::ManagedRepoError;
 #[cfg(not(unix))]
 use crate::worktree::git::GitOptions;
 use crate::worktree::git::{Git, LineSink};
+#[cfg(unix)]
+use goat2_host_kit::fenced_start::{NEVER_RAN, find_for_work, never_ran, sign_in_hint_for};
 
 /// Result of a descriptor-bound Git invocation.
 pub(super) struct PinnedGitOutput {
@@ -190,6 +192,75 @@ fn spawn_pinned_child(
 }
 
 #[cfg(unix)]
+fn not_started(error: std::io::Error) -> ManagedRepoError {
+    goat2_host_kit::fenced_start::log_refusal("git", &error);
+    ManagedRepoError::Fetch(format!("Failed to spawn descriptor-bound git: {error}"))
+}
+
+/// A git that nobody waits for yet. When its caller has gone meanwhile, dropping this ends it, and only then what it holds.
+#[cfg(unix)]
+struct Unclaimed<H>(Option<(std::process::Child, H)>);
+
+#[cfg(unix)]
+impl<H> Unclaimed<H> {
+    fn claim(mut self) -> Option<std::process::Child> {
+        self.0.take().map(|(child, _)| child)
+    }
+}
+
+#[cfg(unix)]
+impl<H> Drop for Unclaimed<H> {
+    fn drop(&mut self) {
+        if let Some((mut child, hold)) = self.0.take() {
+            goat2_engine_api::GroupGuard::new(Some(child.id())).kill_now();
+            let _ = child.wait();
+            drop(hold);
+        }
+    }
+}
+
+/// [spawn_pinned_child] behind the Vault fence. The launcher enters the open folder itself, and the child is the caller's to
+/// reap, as there.
+#[cfg(unix)]
+async fn spawn_fenced_child(
+    request: goat2_engine_api::vault_fence::FenceRequest,
+    program: &Path,
+    target: &PinnedGitTarget<'_>,
+    args: &[&str],
+    extra_env: &[(String, String)],
+    isolate_config: bool,
+) -> std::io::Result<(libc::pid_t, std::io::PipeReader, std::io::PipeReader)> {
+    use goat2_engine_api::vault_fence::FencedCommand;
+    use std::os::fd::OwnedFd;
+
+    let mut command = FencedCommand::in_folder(request, program, target.dir_fd)?.args(args);
+    command.as_std_mut().env_clear().envs(build_pinned_env(
+        target.set_git_dir_dot,
+        isolate_config,
+        extra_env,
+    ));
+    let hold = target.hold_until_exit.clone();
+    let child = tokio::task::spawn_blocking(move || {
+        let child = command.spawn_std()?.confirm_blocking()?;
+        std::io::Result::Ok(Unclaimed(Some((child, hold))))
+    });
+    let mut child = (child.await.map_err(std::io::Error::other)??)
+        .claim()
+        .ok_or_else(|| std::io::Error::other("git was claimed twice"))?;
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        goat2_engine_api::GroupGuard::new(Some(child.id())).kill_now();
+        let _ = child.wait();
+        return Err(std::io::Error::other("git started without its pipes"));
+    };
+    let pid = libc::pid_t::try_from(child.id()).map_err(std::io::Error::other)?;
+    Ok((
+        pid,
+        OwnedFd::from(stdout).into(),
+        OwnedFd::from(stderr).into(),
+    ))
+}
+
+#[cfg(unix)]
 fn waitpid_reap_blocking(pid: libc::pid_t) -> Option<i32> {
     let mut status: libc::c_int = 0;
     loop {
@@ -307,7 +378,27 @@ pub(super) async fn run_pinned_git(
         ));
     }
 
-    let (pid, stdout_r, stderr_r) = spawn_pinned_child(target, args, extra_env, isolate_config)?;
+    let found = find_for_work(
+        target.git.program(),
+        target.display_path,
+        &[target.display_path],
+    )
+    .await
+    .map_err(not_started)?;
+    let is_fenced = found.fence.is_some();
+    let (pid, stdout_r, stderr_r) = match found.fence {
+        None => spawn_pinned_child(target, args, extra_env, isolate_config)?,
+        Some(request) => spawn_fenced_child(
+            request,
+            &found.path,
+            target,
+            args,
+            extra_env,
+            isolate_config,
+        )
+        .await
+        .map_err(not_started)?,
+    };
 
     // Start the per-child blocking waiter/reaper thread immediately while owning `hold_until_exit`:
     // Phase 1 waits with `waitid(P_PID, ..., WEXITED | WNOWAIT)` (keeping PID/PGID pinned);
@@ -521,8 +612,13 @@ pub(super) async fn run_pinned_git(
         reaper.disarm_and_reap().await
     };
 
+    if never_ran(is_fenced, exit_code) {
+        return Err(ManagedRepoError::Fetch(NEVER_RAN.into()));
+    }
     let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
-    let stderr = crate::worktree::redact::redact_log_text(&String::from_utf8_lossy(&stderr_bytes));
+    let mut stderr =
+        crate::worktree::redact::redact_log_text(&String::from_utf8_lossy(&stderr_bytes));
+    stderr.push_str(sign_in_hint_for(is_fenced, &stderr));
     Ok(PinnedGitOutput {
         exit_code,
         stdout,

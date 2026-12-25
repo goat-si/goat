@@ -1,7 +1,9 @@
 //! The Codex engine factory: per-instance options, Codex home layout and the launch for one
 //! `codex app-server`.
 
+use super::fence::{self, Purpose};
 use super::*;
+use goat2_engine_api::vault_fence::ProgramFence;
 
 /// Starts one `codex app-server` per thread.
 #[derive(Clone, Default)]
@@ -436,6 +438,21 @@ impl EngineFactory for CodexEngineFactory {
         goat2_engine_api::private_fs::is_unshared_file(&home.join("auth.json")).then_some(home)
     }
 
+    fn account_files(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<goat2_engine_api::vault_fence::AccountFiles, String> {
+        let system = Path::new(account_files::SYSTEM_FOLDER);
+        account_files::account_files(&self.options, target, system)
+    }
+
+    fn vault_fence_support(
+        &self,
+        target: &ProviderTarget,
+    ) -> goat2_engine_api::vault_fence::VaultFenceSupport {
+        fence::support(&self.options, target)
+    }
+
     fn codex_config_home(&self, target: &ProviderTarget) -> Option<PathBuf> {
         Some(crate::hooks::resolved_config_home(
             &self.options,
@@ -613,10 +630,11 @@ pub(crate) fn materialize(layout: &HomeLayout) -> Result<(), String> {
 /// settings so an instance's environment cannot move the shared home) and options
 /// ([instance_options]) through [base_launch], with the redactor for its private home.
 pub(super) fn launch_for(
-    options: &CodexEngineOptions,
+    own: &CodexEngineOptions,
     spec: &SessionSpec,
+    purpose: Purpose,
 ) -> Result<(Launch, Redactor), EngineError> {
-    let layout = instance_layout(options, spec.instance.as_ref());
+    let layout = instance_layout(own, spec.instance.as_ref());
     if let Some(layout) = &layout {
         materialize(layout).map_err(EngineError::StartFailed)?;
     }
@@ -629,7 +647,7 @@ pub(super) fn launch_for(
             .flat_map(goat2_engine_api::ResolvedExternalMcpServer::redactable_secret_values)
             .map(str::to_owned),
     );
-    let mut options = options.clone();
+    let mut options = own.clone();
     options.env_set.extend(
         spec.skills
             .safe_env()
@@ -637,12 +655,17 @@ pub(super) fn launch_for(
             .map(|(k, v)| (OsString::from(k), OsString::from(v))),
     );
     let options = instance_options(&options, spec.launch());
-    let launch = base_launch(
+    let mut launch = base_launch(
         &options,
         &options.program,
         PathBuf::from(&spec.engine.cwd),
         layout.as_ref(),
     );
+    match &spec.vault_fence {
+        Some(request) => launch.fence = ProgramFence::Session(request.clone()),
+        None => fence::set(&mut launch, own, spec.instance.as_ref(), purpose)
+            .map_err(EngineError::StartFailed)?,
+    }
     Ok((launch, redact))
 }
 

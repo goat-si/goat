@@ -3,11 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_contracts::{
     CommandError, LogEvent, LogLine, MarkReadManyResult, ReadMark, ReadMarkFailure, ThreadCard,
-    ThreadId, TurnItemBody,
+    ThreadId,
 };
 use serde_json::{Map, Value};
 
@@ -86,15 +86,14 @@ pub fn state_file_path(data_dir: &Path) -> PathBuf {
 }
 
 /// A line the person did not write: what makes a thread unread.
-pub fn is_news(line: &LogLine) -> bool {
-    match &line.event {
-        LogEvent::ItemCompleted(done) => {
-            !matches!(done.item.body, TurnItemBody::UserMessage { .. })
-        }
-        LogEvent::UserNotified(_) | LogEvent::RequestOpened(_) => true,
-        LogEvent::InputAccepted(i) => !i.from.is_human(),
-        _ => false,
-    }
+pub use goat2_host_store::is_news;
+
+/// The higher of the mark here and the store's: a group read moves the store's first.
+fn read_mark(store: &dyn ThreadStore, thread: &ThreadId) -> u64 {
+    store
+        .rollups()
+        .and_then(|rollups| rollups.read_state(thread))
+        .map_or(0, |state| state.read)
 }
 
 /// Read marks to make, and whether a person was there ([crate::push::dismiss::ThreadRead]).
@@ -356,6 +355,10 @@ pub fn noted_with(
     }
 }
 
+fn held(attention: &Mutex<Attention>) -> MutexGuard<'_, Attention> {
+    attention.lock().expect("attention")
+}
+
 /// The card as the UI sees it: `unread` and `woke_at` derived from persisted UI state.
 pub fn serve_with(
     data_dir: &Path,
@@ -363,9 +366,19 @@ pub fn serve_with(
     store: &dyn ThreadStore,
     mut card: ThreadCard,
 ) -> ThreadCard {
-    let mut a = attention.lock().expect("attention");
+    // Before the attention lock, which every append takes: the store's lock is held through its writes.
+    let stored = read_mark(store, &card.id);
+    let mut a = held(attention);
     load_at(data_dir, &mut a);
-    let read = a.read.get(&card.id).copied().unwrap_or(0);
+    let own = a.read.get(&card.id).copied().unwrap_or(0);
+    let read = own.max(stored);
+    if own > stored
+        && let Some(rollups) = store.rollups()
+    {
+        drop(a);
+        rollups.note_read(&card.id, own);
+        a = held(attention);
+    }
     card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
     if read >= card.applied_seq || card.applied_seq <= 1 {
         card.unread = false;
@@ -380,7 +393,7 @@ pub fn serve_with(
             let generation = a.generations.get(&card.id).copied().unwrap_or(0);
             drop(a);
             let scanned = scan_news(store, &card.id);
-            let mut a = attention.lock().expect("attention");
+            let mut a = held(attention);
             a.scanning.remove(&card.id);
             if a.generations.get(&card.id).copied().unwrap_or(0) != generation {
                 card.unread = false;
@@ -398,10 +411,12 @@ pub fn serve_with(
 /// Memory-only overlay for a snapshot; unknown history is resolved after the answer.
 pub fn serve_snapshot_with(
     attention: &Mutex<Attention>,
+    store: &dyn ThreadStore,
     mut card: ThreadCard,
 ) -> (ThreadCard, bool) {
+    let stored = read_mark(store, &card.id);
     let a = attention.lock().expect("attention");
-    let read = a.read.get(&card.id).copied().unwrap_or(0);
+    let read = a.read.get(&card.id).copied().unwrap_or(0).max(stored);
     card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
     let known = read >= card.applied_seq || card.applied_seq <= 1;
     let news = a.news.get(&card.id).copied();

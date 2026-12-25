@@ -48,7 +48,7 @@ pub(super) struct PrCreatePin {
     pub base: String,
     pub snapshot: CredentialSnapshot,
     // gh must never load another login, aliases or protocol overrides from its ambient config.
-    pub config: tempfile::TempDir,
+    pub config: crate::forge::fenced_starts::CredentialFolder,
 }
 
 pub struct PrCreateSession {
@@ -119,7 +119,9 @@ impl ForgeHost {
         let pin = Arc::new(PrCreatePin {
             base: base_repository.to_owned(),
             snapshot: self.pr_create_snapshot(base_repository).await?,
-            config: tempfile::tempdir().map_err(|_| transient())?,
+            config: crate::forge::fenced_starts::CredentialFolder::new("goat2-gh-pr-")
+                .await
+                .map_err(|_| transient())?,
         });
         Ok(PrCreateSession {
             driver: Arc::new(GhCliPrDriver {

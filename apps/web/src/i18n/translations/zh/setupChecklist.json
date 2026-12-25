@@ -26,7 +26,7 @@
   "setupChecklist.step.providers.action": "打开提供商",
   "setupChecklist.step.providers.description": "登录提供商 CLI 或配置模型以开始对话。",
   "setupChecklist.step.providers.title": "连接 AI 提供商",
-  "setupChecklist.step.verify_connection.action": "检查机器",
+  "setupChecklist.step.verify_connection.action": "检查设备",
   "setupChecklist.step.verify_connection.description": "确认 GOAT 主机通信在线且就绪。",
   "setupChecklist.step.verify_connection.title": "验证实时主机连接",
   "setupChecklist.title": "设置清单"

@@ -37,7 +37,7 @@
   "rail.hostPressure.diskTitle": "Почти нет места на диске",
   "rail.hostPressure.diskTitleNamed": "На {name} почти нет места на диске",
   "rail.hostPressure.foldersExplanation": "Файлы, Git и агенты в этих папках не работают, пока диск не ответит. На Mac обычно это запрос конфиденциальности, ожидающий подтверждения.",
-  "rail.hostPressure.foldersMachines": "Рабочие папки не отвечают на {count} машинах",
+  "rail.hostPressure.foldersMachines": "Рабочие папки не отвечают. Машин: {count}",
   "rail.hostPressure.foldersTitle": "Рабочая папка не отвечает",
   "rail.hostPressure.foldersTitleNamed": "Рабочая папка на {name} не отвечает",
   "rail.hostPressure.machinesNeedAttention": "Машин, требующих внимания: {count}",

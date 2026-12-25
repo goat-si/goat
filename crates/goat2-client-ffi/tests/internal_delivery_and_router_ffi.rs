@@ -23,9 +23,9 @@ fn workspace_root() -> PathBuf {
 #[test]
 fn ffi_router_exports_all_90_host_frames_and_routes_every_golden_fixture() {
     let wire_types = known_host_frame_wire_types();
-    assert_eq!(wire_types.len(), 90);
+    assert_eq!(wire_types.len(), 91);
     let unique: BTreeSet<&str> = wire_types.iter().map(String::as_str).collect();
-    assert_eq!(unique.len(), 90);
+    assert_eq!(unique.len(), 91);
 
     let fixture_dir = workspace_root().join("crates/goat2-contracts/tests/fixtures/host_frame");
     let mut routed_count = 0usize;
@@ -41,7 +41,7 @@ fn ffi_router_exports_all_90_host_frames_and_routes_every_golden_fixture() {
         assert!(unique.contains(routed.wire_type.as_str()));
         routed_count += 1;
     }
-    assert!(routed_count >= 90);
+    assert!(routed_count >= 91);
 }
 
 #[test]

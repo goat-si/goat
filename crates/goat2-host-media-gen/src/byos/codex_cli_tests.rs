@@ -32,6 +32,7 @@ fn codex_request(aspect_ratio: Option<&str>) -> ValidatedImageRequest {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        fenced: None,
     };
     let live = LiveRoutesSnapshot {
         codex_cli: MediaCliAuthState::SignedIn,
@@ -235,6 +236,7 @@ fn codex_ignores_resolution_so_it_is_neither_sent_nor_recorded() {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        fenced: None,
     };
     let live = LiveRoutesSnapshot {
         codex_cli: MediaCliAuthState::SignedIn,

@@ -791,6 +791,10 @@ impl_fake_host! {
             .unwrap()
             .contains(caller.thread_id.as_str())
     }
+    async fn thread_runs_fenced(&self, thread: &str) -> bool {
+        thread == "behind"
+    }
+
     async fn caller_in_plan_mode(&self, caller: &api::Caller) -> bool {
         self.caller_plan_mode_threads
             .lock()

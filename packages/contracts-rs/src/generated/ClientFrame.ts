@@ -49,6 +49,7 @@ import type { DiffFileChangeType } from "./DiffFileChangeType.ts";
 import type { DiffScope } from "./DiffScope.ts";
 import type { DirectMode } from "./DirectMode.ts";
 import type { EnvironmentThemeRecord } from "./EnvironmentThemeRecord.ts";
+import type { Epoch } from "./Epoch.ts";
 import type { ExpectedPoolOwner } from "./ExpectedPoolOwner.ts";
 import type { ExternalJobId } from "./ExternalJobId.ts";
 import type { ExternalJobListState } from "./ExternalJobListState.ts";
@@ -437,6 +438,12 @@ cuaStrictInputGuards?: boolean,
  * A person's setting: controls whether normal threads ask before external actions.
  */
 finalConfirm?: boolean,
+/**
+ * Sets [crate::HostSettings::vault_fence_enabled]. Absent leaves it; null is invalid.
+ * A person's setting. Linked machines, web sessions and browsers that the host cannot
+ * place are refused.
+ */
+vaultFenceEnabled?: boolean,
 /**
  * Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.
  * A person's setting: whether the composer offers a predicted next prompt.
@@ -914,7 +921,23 @@ machine?: MachineRef, seq: number,
  * Whether a person was there (host_status readAttended); absent means true. false only moves the read
  * mark: the person's phone keeps its alert until an attended read, which may name the same seq.
  */
-attended?: boolean, } | { "type": "mark_read_many", reqId: string, clientRequestId: string,
+attended?: boolean, } | { "type": "mark_group_read", reqId: string, clientRequestId: string,
+/**
+ * `groupKey` of the row.
+ */
+groupKey: string,
+/**
+ * `latestSeq` of the row the person saw.
+ */
+untilSeq: number,
+/**
+ * `epoch` of the frame that carried the row.
+ */
+epoch: Epoch,
+/**
+ * Machine of the row; omitted for this host.
+ */
+machine?: MachineRef, } | { "type": "mark_read_many", reqId: string, clientRequestId: string,
 /**
  * Machine that owns the threads; omitted for this host. This host answers remote_outdated,
  * with nothing sent, when that machine does not take the batch: send single mark_read then.
