@@ -769,6 +769,31 @@ pub(super) async fn execute_11(host: &Host, frame: Command) -> Executed {
     res.map_err(Into::into)
 }
 
+/// One step of the Codex import (#7315), off the async runtime.
+pub(super) async fn codex_import(host: &Host, step: Step) -> Executed {
+    let request = CodexImport {
+        data_dir: host.inner.opts.data_dir.clone(),
+        default_cwd: host.inner.opts.default_cwd.clone(),
+        fallback_model: outside_model(host, None),
+        providers: host.inner.providers.clone(),
+    };
+    let host = host.clone();
+    let job = move || {
+        let inner = &host.inner;
+        // A thread deleted for good leaves its id fenced for screen and code cells.
+        let installed = |id: &ThreadId| {
+            if let Err(error) = inner.screen.cell_journals().unfence_thread(id.as_str()) {
+                tracing::warn!(thread = %id, %error, "an imported thread stays fenced for code cells");
+            }
+        };
+        let (lock, projects) = (&inner.dev_import_lock, inner.forge.projects());
+        request.run(step, lock, &*inner.store, projects, &installed)
+    };
+    let joined = tokio::task::spawn_blocking(job).await;
+    let done = joined.map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+    done.map_err(|(reason, message)| Refused::passing(reason, message))
+}
+
 #[cfg(test)]
 mod mcp_event_tests {
     use super::*;
@@ -861,29 +886,4 @@ mod mcp_event_tests {
         );
         host.shutdown().await;
     }
-}
-
-/// One step of the Codex import (#7315), off the async runtime.
-pub(super) async fn codex_import(host: &Host, step: Step) -> Executed {
-    let request = CodexImport {
-        data_dir: host.inner.opts.data_dir.clone(),
-        default_cwd: host.inner.opts.default_cwd.clone(),
-        fallback_model: outside_model(host, None),
-        providers: host.inner.providers.clone(),
-    };
-    let host = host.clone();
-    let job = move || {
-        let inner = &host.inner;
-        // A thread deleted for good leaves its id fenced for screen and code cells.
-        let installed = |id: &ThreadId| {
-            if let Err(error) = inner.screen.cell_journals().unfence_thread(id.as_str()) {
-                tracing::warn!(thread = %id, %error, "an imported thread stays fenced for code cells");
-            }
-        };
-        let (lock, projects) = (&inner.dev_import_lock, inner.forge.projects());
-        request.run(step, lock, &*inner.store, projects, &installed)
-    };
-    let joined = tokio::task::spawn_blocking(job).await;
-    let done = joined.map_err(|e| command_error(Reason::Internal, e.to_string()))?;
-    done.map_err(|(reason, message)| Refused::passing(reason, message))
 }

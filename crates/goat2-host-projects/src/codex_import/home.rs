@@ -53,8 +53,7 @@ type HeadKey = (u64, SystemTime);
 type HeadCache = HashMap<PathBuf, (HeadKey, Option<Arc<Head>>)>;
 
 /// Heads by path. A head is read again when the file's size or time changed.
-static HEADS: LazyLock<Mutex<HeadCache>> =
-    LazyLock::new(Default::default);
+static HEADS: LazyLock<Mutex<HeadCache>> = LazyLock::new(Default::default);
 
 /// The id in `rollout-<time>-<uuid>.jsonl`.
 fn id_in_name(name: &str) -> Option<String> {

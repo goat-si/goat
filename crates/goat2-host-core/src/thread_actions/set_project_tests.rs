@@ -245,7 +245,9 @@ async fn side_chats_go_along_and_a_repeated_move_takes_the_ones_left_behind() {
 async fn a_session_kept_by_folder_stays_when_the_folder_does() {
     let env = Env::new().await;
     let a = env.project("a");
-    let id = env.thread("t", "a", |t| t.engine_ref = session(EngineDriver::ClaudeAgent));
+    let id = env.thread("t", "a", |t| {
+        t.engine_ref = session(EngineDriver::ClaudeAgent)
+    });
     let card = env
         .host
         .set_thread_project(&id, Some(&a), None)
@@ -263,7 +265,7 @@ async fn a_project_delete_leaves_a_thread_that_moved_out_meanwhile() {
     let id = env.thread("t", "a", |t| t.project_id = Some(a.clone()));
     let threads = HostThreads::new(env.host.clone());
     let listed = threads.thread_ids(&a).unwrap();
-    assert_eq!(listed, [id.clone()]);
+    assert_eq!(listed, std::slice::from_ref(&id));
     env.host
         .set_thread_project(&id, Some(&b), None)
         .await
