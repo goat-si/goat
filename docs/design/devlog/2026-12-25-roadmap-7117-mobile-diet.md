@@ -137,6 +137,15 @@ Push notifications, `GoatBotPageProjection*.swift`, `GoatBotReplyText.kt`, `apps
   not end in this mode, a bot face test loops, so it was stopped.
 - Already red on 35f7f0c3a7: `ThreadsRenderTest`, `ThreadsRosterAndEmptyRenderTest` and `WorkspaceNavigationRobolectricTest` of `contactSheetPreviewDebug`, with the
   same messages. Not touched here.
+- After the merge with goat2 at e1b432fe3f: Rust 1,580 passed, 0 failed, Clippy and `cargo fmt --check` clean, and the iOS and arm64 Android libraries built with
+  `build-goat-pen-rs.sh`.
+- iOS with the real library, simulator: the four shared vector tests pass. Of 301 tests in the 34 files that use deep links, approval codes or the
+  composer ranking, 298 pass, 2 are skipped and 1 fails: `SealedPushTests.testAnOpenedAlertShowsWhatThePhoneAllows`. It fails with the same message on the Swift
+  sources of 35f7f0c3a7 with the same library.
+- Release APK (preview, minified, arm64, no push, local debug key) on Android 15: starts cold in 1.2 s, no crash, and maps `libgoat2_client_ffi.so`. The APK stores the
+  library uncompressed, so it shrinks by the same 829,424 bytes.
+- Android dev app with the real library, paired with a scratch host of `mobile-paired-e2e.ts`: pairing, a seeded thread and the ranked composer picker work, Light and Dark.
+  GOAT Phone Use refused every read and tap on this emulator (`transport_error`), so `adb` did the input and the captures.
 
 ### What fills the library
 
